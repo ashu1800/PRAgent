@@ -34,7 +34,7 @@ import {
 import { safeCopyText } from "@/lib/clipboard";
 import { useI18n } from "@/lib/i18n";
 import { ThinkingLevelSlider } from "./ThinkingLevelSlider";
-import type { ThinkingLevel } from "@/types/ipc";
+import type { ImageAttachment, ThinkingLevel } from "@/types/ipc";
 
 const THINKING_OPTIONS: { value: ThinkingLevel; label: string }[] = [
   { value: "off", label: "Off" },
@@ -103,6 +103,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const [acIndex, setAcIndex] = useState(0);
   const [acTrigger, setAcTrigger] = useState<"slash" | "at" | null>(null);
   const [notice, setNotice] = useState<{ text: string; isError: boolean } | null>(null);
+  const [previewImage, setPreviewImage] = useState<ImageAttachment | null>(null);
 
   const images = useSessionStore((s) => s.composerImages);
   const setImages = useSessionStore((s) => s.setComposerImages);
@@ -123,6 +124,15 @@ export const Composer: React.FC<ComposerProps> = ({
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (!previewImage) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPreviewImage(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [previewImage]);
 
   useEffect(() => {
     if (!modelPopoverOpen) return;
@@ -902,15 +912,29 @@ export const Composer: React.FC<ComposerProps> = ({
           <div className="flex flex-wrap gap-2 px-1">
             {images.map((im, idx) => (
               <div key={idx} className="relative group">
-                <img
-                  src={`data:${im.mimeType};base64,${im.data}`}
-                  alt={im.name || "image"}
-                  className="h-14 w-14 rounded-xl object-cover border-[0.5px] border-bd-strong"
-                />
                 <button
                   type="button"
-                  onClick={() => setImages(images.filter((_, i) => i !== idx))}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setPreviewImage(im);
+                  }}
+                  title={t("composer.previewImage")}
+                  className="block cursor-zoom-in"
+                >
+                  <img
+                    src={`data:${im.mimeType};base64,${im.data}`}
+                    alt={im.name || "image"}
+                    className="h-14 w-14 rounded-xl object-cover border-[0.5px] border-bd-strong"
+                  />
+                </button>
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setImages(images.filter((_, i) => i !== idx));
+                  }}
                   className="absolute -top-1.5 -right-1.5 rounded-full bg-brand text-brand-fg p-0.5 shadow"
+                  title={t("composer.removeImage")}
                 >
                   <X className="w-3 h-3" />
                 </button>
@@ -1275,6 +1299,35 @@ export const Composer: React.FC<ComposerProps> = ({
           </div>
         </div>
       </div>
+
+      {previewImage && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-6 backdrop-blur-sm"
+          onClick={() => setPreviewImage(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={t("composer.previewImage")}
+            className="relative max-h-full max-w-full"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <img
+              src={`data:${previewImage.mimeType};base64,${previewImage.data}`}
+              alt={previewImage.name || "image"}
+              className="max-h-[85vh] max-w-[90vw] rounded-xl object-contain shadow-2xl"
+            />
+            <button
+              type="button"
+              onClick={() => setPreviewImage(null)}
+              className="absolute -right-2 -top-2 grid h-7 w-7 place-items-center rounded-full bg-elevated text-tx-primary shadow-lg hover:bg-hover-solid"
+              title={t("composer.closePreview")}
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
