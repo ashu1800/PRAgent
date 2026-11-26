@@ -121,9 +121,9 @@ export const SessionPanel: React.FC = () => {
   );
 
   return (
-    <aside className="my-2 mr-2 flex h-[calc(100%-16px)] w-[330px] max-w-[calc(100%-24px)] shrink-0 flex-col overflow-hidden rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover">
-      <div className="flex shrink-0 items-center justify-between border-b-[0.5px] border-bd-subtle px-4 py-3">
-        <div className="flex items-center gap-2 text-[13px] font-semibold text-tx-primary">
+    <aside className="hidden h-full w-[256px] shrink-0 flex-col bg-sidebar px-2.5 pb-2 select-none md:flex">
+      <div className="flex h-[46px] shrink-0 items-center justify-between px-2 pt-1">
+        <div className="flex items-center gap-2 text-[14px] font-semibold text-tx-primary">
           <Activity className="h-4 w-4 text-accent" />
           {t("session.panel.title")}
         </div>
@@ -159,7 +159,7 @@ export const SessionPanel: React.FC = () => {
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-3.5 text-xs">
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-0.5 pb-2 pt-2 text-xs">
         <div className="space-y-2 rounded-xl bg-surface/70 p-3">
           <div className="flex min-w-0 items-center gap-2">
             <FolderKanban className="h-4 w-4 shrink-0 text-tx-secondary" />

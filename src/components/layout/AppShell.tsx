@@ -236,9 +236,10 @@ export const AppShell: React.FC = () => {
 
           <div className="flex min-h-0 min-w-0 flex-1">
             <ChatView isHeroPhase={isHeroPhase} />
-            {current && <SessionPanel />}
           </div>
         </div>
+
+        {current && <SessionPanel />}
 
         {/* Right Multi-tab Workbench kept mounted to preserve live PTY terminals */}
         <RightWorkbench visible={workbenchOpen} />
