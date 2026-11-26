@@ -43,11 +43,10 @@ interface ChatViewProps {
 interface StreamingTurnSectionProps {
   scrollRef: React.RefObject<HTMLDivElement | null>;
   autoStick: boolean;
-  hideThinking: boolean;
 }
 
 const StreamingTurnSection: React.FC<StreamingTurnSectionProps> = memo(
-  ({ scrollRef, autoStick, hideThinking }) => {
+  ({ scrollRef, autoStick }) => {
     const streaming = useSessionStore((s) => s.streaming);
     const liveTools = useSessionStore((s) => s.liveTools);
 
@@ -85,11 +84,7 @@ const StreamingTurnSection: React.FC<StreamingTurnSectionProps> = memo(
         });
       } else {
         flushTools(String(idx));
-        if (part.type === "thinking") {
-          if (!hideThinking) {
-            out.push(<ThinkingBlock key={`st-th-${idx}`} thinking={part.thinking} isStreaming />);
-          }
-        } else if (part.type === "text") {
+        if (part.type === "text") {
           out.push(<MarkdownRenderer key={`st-tx-${idx}`} content={part.text} streaming />);
         }
       }
@@ -101,6 +96,34 @@ const StreamingTurnSection: React.FC<StreamingTurnSectionProps> = memo(
 );
 
 StreamingTurnSection.displayName = "StreamingTurnSection";
+
+interface StreamingThinkingStatusProps {
+  hideThinking: boolean;
+}
+
+const StreamingThinkingStatus: React.FC<StreamingThinkingStatusProps> = memo(
+  ({ hideThinking }) => {
+    const streaming = useSessionStore((s) => s.streaming);
+    if (!streaming || hideThinking) return null;
+
+    const thinkingPart = [...streaming.parts]
+      .reverse()
+      .find(
+        (part): part is { type: "thinking"; thinking: string } =>
+          part?.type === "thinking" && Boolean(part.thinking.trim())
+      );
+
+    if (!thinkingPart) return null;
+
+    return (
+      <div className="px-1 pb-1">
+        <ThinkingBlock thinking={thinkingPart.thinking} isStreaming />
+      </div>
+    );
+  }
+);
+
+StreamingThinkingStatus.displayName = "StreamingThinkingStatus";
 
 export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const current = useSessionStore((s) => s.current);
@@ -437,7 +460,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
           <StreamingTurnSection
             scrollRef={scrollRef}
             autoStick={autoStick}
-            hideThinking={hideThinking}
           />
 
           <LiveSessionStatusBar />
@@ -503,6 +525,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
           <div className="mx-auto w-full max-w-[772px]">
             <GoalBanner />
             <QueueBanner />
+            <StreamingThinkingStatus hideThinking={hideThinking} />
             <Composer />
             <StatsPills />
           </div>
