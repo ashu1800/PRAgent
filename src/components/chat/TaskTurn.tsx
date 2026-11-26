@@ -17,6 +17,7 @@ interface TaskTurnProps {
   usageByEntryId: Record<string, TurnUsage>;
   latestAssistantId?: string;
   running: boolean;
+  isLatestTurn?: boolean;
 }
 
 function entryTime(entry: DisplayEntry): number | null {
@@ -76,9 +77,11 @@ export const TaskTurn: React.FC<TaskTurnProps> = ({
   usageByEntryId,
   latestAssistantId,
   running,
+  isLatestTurn = false,
 }) => {
   const { t } = useI18n();
   const hasAssistant = entries.some(isAssistantEntry);
+  const showRetry = isLatestTurn && !hasAssistant && !running;
   const completed = hasAssistant && !running;
   const [open, setOpen] = useState(!completed);
   const wasCompleted = useRef(completed);
@@ -123,6 +126,7 @@ export const TaskTurn: React.FC<TaskTurnProps> = ({
         usageCacheRead={usageByEntryId[entry.id]?.cacheRead}
         usageOutput={usageByEntryId[entry.id]?.output}
         compactProcess={compactProcess}
+        showRetry={showRetry && isUserEntry(entry)}
       />
     </div>
   );

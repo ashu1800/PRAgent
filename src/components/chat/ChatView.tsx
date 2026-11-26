@@ -453,6 +453,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
               usageByEntryId={turnUsageByEntryId}
               latestAssistantId={latestAssistantId}
               running={isRunningInSession && turnIndex === visibleTurnGroups.length - 1}
+              isLatestTurn={turnIndex === visibleTurnGroups.length - 1}
             />
           ))}
 

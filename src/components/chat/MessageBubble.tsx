@@ -11,6 +11,7 @@ import {
   ArrowRight,
   Terminal,
   Paperclip,
+  RotateCcw,
 } from "lucide-react";
 import type { DisplayEntry, ToolResultContentPart, ToolResultDetails } from "@/types/ipc";
 import { MarkdownRenderer } from "./MarkdownRenderer";
@@ -40,6 +41,7 @@ interface MessageBubbleProps {
   usageCacheRead?: number;
   usageOutput?: number;
   compactProcess?: boolean;
+  showRetry?: boolean;
 }
 
 export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
@@ -51,6 +53,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   usageCacheRead,
   usageOutput,
   compactProcess = false,
+  showRetry = false,
 }) => {
   const hideThinking = useConfigStore(
     (s) => s.bundle?.effectiveSettings.hideThinkingBlock ?? false
@@ -71,6 +74,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   const forkFrom = useSessionStore((s) => s.forkFrom);
   const switchBranch = useSessionStore((s) => s.switchBranch);
   const setLabel = useSessionStore((s) => s.setLabel);
+  const sendPrompt = useSessionStore((s) => s.sendPrompt);
 
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [bashOpen, setBashOpen] = useState(true);
@@ -233,12 +237,30 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
     }
   };
 
+  const handleRetry = () => {
+    if (message.role !== "user" || isPending) return;
+    const retryImages = message.content
+      .filter((part): part is { type: "image"; data: string; mimeType: string } => part.type === "image")
+      .map((part) => ({ data: part.data, mimeType: part.mimeType }));
+    void sendPrompt(plainText, retryImages, "normal").catch((err) => {
+      console.error("Failed to retry prompt:", err);
+    });
+  };
+
+  const isUserMessage = message.role === "user";
+
   // DSH 28px circle icon actions
   const isToolProcessMessage =
     message.role === "assistant" &&
     message.content.some((part) => part.type === "toolCall");
   const ActionBar = isToolProcessMessage ? null : (
-    <div className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity flex items-center gap-0.5 text-tx-tertiary">
+    <div
+      className={`${
+        isUserMessage && showRetry
+          ? "opacity-100"
+          : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+      } transition-opacity flex items-center gap-0.5 text-tx-tertiary`}
+    >
       {copyText && (
         <button
           type="button"
@@ -249,35 +271,48 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
           {copied ? <Check className="w-[14px] h-[14px] text-success" /> : <Copy className="w-[14px] h-[14px]" />}
         </button>
       )}
-      {!isPending && (
-        <>
+      {isUserMessage ? (
+        showRetry && !isPending && (
           <button
             type="button"
-            onClick={handleLabel}
+            onClick={handleRetry}
             className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors"
-            title={t("msg.label")}
+            title={t("app.retry")}
           >
-            <Bookmark className="w-[14px] h-[14px]" />
+            <RotateCcw className="w-[14px] h-[14px]" />
           </button>
-          <button
-            type="button"
-            onClick={() => forkFrom(entry.id)}
-            className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors"
-            title={t("msg.fork")}
-          >
-            <GitFork className="w-[14px] h-[14px]" />
-          </button>
-          {!isRunning && (
+        )
+      ) : (
+        !isPending && (
+          <>
             <button
               type="button"
-              onClick={() => switchBranch(entry.id, false)}
+              onClick={handleLabel}
               className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors"
-              title={t("msg.jump")}
+              title={t("msg.label")}
             >
-              <ArrowRight className="w-[14px] h-[14px]" />
+              <Bookmark className="w-[14px] h-[14px]" />
             </button>
-          )}
-        </>
+            <button
+              type="button"
+              onClick={() => forkFrom(entry.id)}
+              className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors"
+              title={t("msg.fork")}
+            >
+              <GitFork className="w-[14px] h-[14px]" />
+            </button>
+            {!isRunning && (
+              <button
+                type="button"
+                onClick={() => switchBranch(entry.id, false)}
+                className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors"
+                title={t("msg.jump")}
+              >
+                <ArrowRight className="w-[14px] h-[14px]" />
+              </button>
+            )}
+          </>
+        )
       )}
     </div>
   );
