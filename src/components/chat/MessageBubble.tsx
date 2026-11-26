@@ -238,7 +238,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
     message.role === "assistant" &&
     message.content.some((part) => part.type === "toolCall");
   const ActionBar = isToolProcessMessage ? null : (
-    <div className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-0.5 text-tx-tertiary">
+    <div className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity flex items-center gap-0.5 text-tx-tertiary">
       {copyText && (
         <button
           type="button"
@@ -445,7 +445,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
       {hasTaskUsage ? (
         <div className="mt-0.5 flex items-center justify-between gap-2 min-h-[28px]">
           {ActionBar}
-          <div className="flex items-center gap-1.5 text-[11px] text-tx-muted tabular-nums">
+          <div className="flex items-center gap-1.5 text-[11px] text-tx-muted tabular-nums opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
             <span>{usageModel || message.model}</span>
             <span>·</span>
             <span>
@@ -462,7 +462,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
           </div>
         </div>
       ) : !isPending ? (
-        <div className="max-h-0 overflow-hidden opacity-0 group-hover:max-h-8 group-hover:opacity-100 transition-all duration-150 flex items-center">
+        <div className="max-h-0 overflow-hidden opacity-0 group-hover:max-h-8 group-hover:opacity-100 group-focus-within:max-h-8 group-focus-within:opacity-100 transition-all duration-150 flex items-center">
           {ActionBar}
         </div>
       ) : null}
