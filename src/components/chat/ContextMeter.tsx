@@ -21,7 +21,7 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({ stats, className = "
   const circumference = 2 * Math.PI * radius;
   const dashOffset = circumference * (1 - pct / 100);
   const color =
-    pct > 85 ? "var(--dsw-danger)" : pct > 65 ? "var(--dsw-warning)" : "currentColor";
+    pct > 85 ? "var(--dsw-danger)" : pct > 65 ? "var(--dsw-warning)" : "var(--dsw-success)";
 
   const contextWindow = Math.max(1, stats.contextWindow);
   const systemTokens = stats.systemTokens ?? 0;

@@ -284,12 +284,18 @@ export const SessionPanel: React.FC = () => {
       <div className="shrink-0 border-t-[0.5px] border-bd-subtle px-3 pb-3 pt-3">
         <div className="flex items-center justify-between text-[10px] text-tx-muted">
           <span>{t("session.panel.contextLabel")}</span>
-          <span className="font-mono tabular-nums text-tx-secondary">{contextPct}%</span>
+          <span
+            className={`font-mono tabular-nums ${
+              contextPct > 85 ? "text-danger" : contextPct > 65 ? "text-warning" : "text-success"
+            }`}
+          >
+            {contextPct}%
+          </span>
         </div>
         <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-hover">
           <div
             className={`h-full rounded-full transition-all ${
-              contextPct > 85 ? "bg-danger" : contextPct > 65 ? "bg-warning" : "bg-accent"
+              contextPct > 85 ? "bg-danger" : contextPct > 65 ? "bg-warning" : "bg-success"
             }`}
             style={{ width: `${contextPct}%` }}
           />
