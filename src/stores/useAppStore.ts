@@ -102,6 +102,16 @@ function initialLocale(): AppLocale {
   return saved === "en" ? "en" : "zh-CN";
 }
 
+function initialTheme(): "system" | "light" | "dark" {
+  const saved = localStorage.getItem("pragent-theme");
+  return saved === "light" || saved === "dark" ? saved : "system";
+}
+
+function initialFontSize(): number {
+  const saved = Number(localStorage.getItem("pragent-font-size"));
+  return Number.isFinite(saved) && saved >= 12 && saved <= 17 ? saved : 14;
+}
+
 export const useAppStore = create<AppStoreState>((set, get) => {
   if (typeof window !== "undefined" && !systemThemeListenerBound) {
     systemThemeListenerBound = true;
@@ -125,9 +135,9 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
   return {
   locale: initialLocale(),
-  theme: "system",
-  resolvedTheme: resolveThemeValue("system"),
-  fontSize: 14,
+  theme: initialTheme(),
+  resolvedTheme: resolveThemeValue(initialTheme()),
+  fontSize: initialFontSize(),
   sidebarCollapsed: false,
   mobileDrawerOpen: false,
   workbenchOpen: false,
