@@ -428,10 +428,9 @@ async fn run_loop(
                     &built.active_model_id,
                 )
             } else {
-                resolved_providers
-                    .iter()
-                    .find_map(|p| p.models.first().cloned())
+                None
             }
+            .or_else(|| resolved_providers.iter().find_map(|p| p.models.first().cloned()))
             .ok_or_else(|| {
                 if resolved_providers.is_empty() {
                     AppError::Config(

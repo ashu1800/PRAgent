@@ -42,7 +42,7 @@ fn resolve_context_window(provider: &str, model_id: &str) -> u32 {
 }
 
 fn build_normalized_loaded_state(
-    mgr: &SessionManager,
+    mgr: &mut SessionManager,
     settings: &PiSettings,
 ) -> SessionLoadedState {
     let paths = PiPaths::resolve();
@@ -75,6 +75,13 @@ fn build_normalized_loaded_state(
     let mut loaded = mgr.to_loaded_state(settings, cw);
     if !active_valid {
         if let Some((p, m, _)) = fallback_model {
+            // Keep the runtime model and the loaded UI state in sync. Without this,
+            // a session saved under a removed provider would display the fallback
+            // model while the next run still used the stale model ID.
+            let _ = mgr.append_payload(SessionPayload::ModelChange {
+                provider: p.clone(),
+                model_id: m.clone(),
+            });
             loaded.active_provider = p;
             loaded.active_model_id = m;
         } else {
@@ -186,19 +193,19 @@ pub async fn session_load(
         .map(|entry| Arc::clone(entry.value()))
         .collect();
     for existing_arc in loaded_sessions {
-        let existing = existing_arc.lock().await;
+        let mut existing = existing_arc.lock().await;
         if existing.persist && !existing.file_path.as_os_str().is_empty() {
             if let Ok(existing_path) = std::fs::canonicalize(&existing.file_path) {
                 if existing_path == canon_path {
                     let cwd_path = PathBuf::from(&existing.header.cwd);
                     let settings = load_effective_settings_for_cwd(&cwd_path)?;
-                    return Ok(build_normalized_loaded_state(&existing, &settings));
+                    return Ok(build_normalized_loaded_state(&mut existing, &settings));
                 }
             }
         }
     }
 
-    let mgr = SessionManager::open(&canon_path)?;
+    let mut mgr = SessionManager::open(&canon_path)?;
     let cwd_path = PathBuf::from(&mgr.header.cwd);
     let settings = load_effective_settings_for_cwd(&cwd_path)?;
     let sid = mgr.header.id.clone();
@@ -206,12 +213,12 @@ pub async fn session_load(
     // Never replace a session Arc that currently has an active background run
     if state.is_running(&sid) {
         if let Some(existing_arc) = state.sessions.get(&sid).map(|r| Arc::clone(r.value())) {
-            let existing_mgr = existing_arc.lock().await;
-            return Ok(build_normalized_loaded_state(&existing_mgr, &settings));
+            let mut existing_mgr = existing_arc.lock().await;
+            return Ok(build_normalized_loaded_state(&mut existing_mgr, &settings));
         }
     }
 
-    let loaded = build_normalized_loaded_state(&mgr, &settings);
+    let loaded = build_normalized_loaded_state(&mut mgr, &settings);
     state
         .sessions
         .insert(sid, Arc::new(tokio::sync::Mutex::new(mgr)));
@@ -350,7 +357,7 @@ pub async fn session_switch_branch(
         let name = mgr.session_name();
         mgr.append_payload_under(Some(target_entry_id), SessionPayload::SessionInfo { name })?;
     }
-    Ok(build_normalized_loaded_state(&mgr, &settings))
+    Ok(build_normalized_loaded_state(&mut mgr, &settings))
 }
 
 #[tauri::command]
@@ -364,13 +371,13 @@ pub async fn session_fork(
         .get(&session_id)
         .map(|r| Arc::clone(r.value()))
         .ok_or_else(|| AppError::NotFound(format!("Session not loaded: {session_id}")))?;
-    let forked = {
+    let mut forked = {
         let mgr = session_arc.lock().await;
         mgr.fork_from(&entry_id)?
     };
     let cwd_path = PathBuf::from(&forked.header.cwd);
     let settings = load_effective_settings_for_cwd(&cwd_path)?;
-    let loaded = build_normalized_loaded_state(&forked, &settings);
+    let loaded = build_normalized_loaded_state(&mut forked, &settings);
     let new_id = loaded.session_id.clone();
     state
         .sessions
