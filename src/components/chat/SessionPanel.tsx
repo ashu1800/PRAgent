@@ -1,59 +1,32 @@
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Activity,
-  CheckCircle2,
-  Clock3,
   FolderKanban,
   GitBranch,
   GitCompare,
   Loader2,
   X,
-  XCircle,
 } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
-import { useTerminalStore } from "@/stores/useTerminalStore";
-import { useI18n, type I18nKey } from "@/lib/i18n";
+import { useI18n } from "@/lib/i18n";
 import { formatElapsedDuration, formatCacheHitRate } from "@/lib/agentHelpers";
-import type { AssistantContentPart, DisplayEntry } from "@/types/ipc";
+import type { DisplayEntry } from "@/types/ipc";
 
 interface SessionPanelProps {
   onClose: () => void;
 }
 
-interface Operation {
+interface BackgroundTask {
   id: string;
-  name: string;
-  detail: string;
-  status: "streamingArgs" | "running" | "done" | "error";
-  durationMs?: number;
+  command: string;
+  startedAt?: number;
 }
-
-const TOOL_LABEL_KEYS: Record<string, I18nKey> = {
-  read: "tool.read",
-  write: "tool.write",
-  edit: "tool.edit",
-  grep: "tool.grep",
-  find: "tool.find",
-  ls: "tool.ls",
-  bash: "tool.bash",
-};
 
 function formatCompactTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}K`;
   return String(n);
-}
-
-function toolDetail(name: string, args: Record<string, unknown> | undefined): string {
-  if (!args) return "";
-  const value =
-    name === "bash"
-      ? args.command
-      : name === "grep" || name === "find"
-        ? args.pattern
-        : args.path ?? args.title;
-  return typeof value === "string" ? value : "";
 }
 
 function isGoalContinueEntry(entry: DisplayEntry): boolean {
@@ -63,16 +36,10 @@ function isGoalContinueEntry(entry: DisplayEntry): boolean {
     .some((part) => part.text.includes("<goal_continue"));
 }
 
-function toolCallParts(entry: DisplayEntry): AssistantContentPart[] {
-  if (entry.kind !== "message" || entry.message.role !== "assistant") return [];
-  return entry.message.content;
-}
-
 export const SessionPanel: React.FC<SessionPanelProps> = ({ onClose }) => {
   const current = useSessionStore((s) => s.current);
   const liveTools = useSessionStore((s) => s.liveTools);
   const liveInlineBash = useSessionStore((s) => s.liveInlineBash);
-  const tabs = useTerminalStore((s) => s.tabs);
   const cwd = useWorkspaceStore((s) => s.cwd);
   const gitDiff = useWorkspaceStore((s) => s.gitDiff);
   const { locale, t } = useI18n();
@@ -106,73 +73,37 @@ export const SessionPanel: React.FC<SessionPanelProps> = ({ onClose }) => {
     return { turns, steps, totalTokens, cachePct };
   }, [current?.linearEntries]);
 
-  const operations = useMemo(() => {
-    const results = new Map<string, { isError: boolean; durationMs?: number }>();
-    for (const entry of current?.linearEntries ?? []) {
-      if (entry.kind === "message" && entry.message.role === "toolResult") {
-        results.set(entry.message.toolCallId, {
-          isError: entry.message.isError,
-          durationMs: entry.message.details?.durationMs,
-        });
-      }
-    }
-
-    const list: Operation[] = [];
-    const seen = new Set<string>();
-    for (const entry of current?.linearEntries ?? []) {
-      for (const part of toolCallParts(entry)) {
-        if (part.type !== "toolCall") continue;
-        seen.add(part.id);
-        const result = results.get(part.id);
-        list.push({
-          id: part.id,
-          name: part.name,
-          detail: toolDetail(part.name, part.arguments),
-          status: result ? (result.isError ? "error" : "done") : "running",
-          durationMs: result?.durationMs,
-        });
-      }
-    }
-    for (const [id, tool] of Object.entries(liveTools)) {
-      if (seen.has(id)) continue;
-      list.push({
-        id,
-        name: tool.toolName,
-        detail: toolDetail(tool.toolName, tool.arguments),
-        status: tool.status,
-        durationMs: tool.durationMs,
-      });
-    }
-    return list.reverse();
-  }, [current?.linearEntries, liveTools]);
-
   const backgroundTasks = useMemo(() => {
-    const tasks: Array<{ id: string; label: string; detail?: string; status: Operation["status"] }> = [];
+    const tasks: BackgroundTask[] = [];
     for (const [id, tool] of Object.entries(liveTools)) {
-      if (tool.status === "running" || tool.status === "streamingArgs") {
+      if (tool.status === "running" && tool.toolName === "bash") {
         tasks.push({
           id,
-          label: tool.toolName,
-          detail: toolDetail(tool.toolName, tool.arguments),
-          status: tool.status,
+          command:
+            typeof tool.arguments.command === "string"
+              ? tool.arguments.command
+              : tool.output || "bash",
+          startedAt: tool.startedAt,
         });
       }
     }
     if (liveInlineBash) {
       tasks.push({
         id: "inline-bash",
-        label: t("session.panel.bash"),
-        detail: liveInlineBash.command,
-        status: "running",
+        command: liveInlineBash.command,
+        startedAt: liveInlineBash.startedAt,
       });
     }
-    for (const tab of tabs) {
-      if (!tab.exited && tab.cwd === cwd) {
-        tasks.push({ id: tab.id, label: t("session.panel.terminal"), detail: tab.title, status: "running" });
-      }
-    }
     return tasks;
-  }, [liveTools, liveInlineBash, tabs, cwd, t]);
+  }, [liveTools, liveInlineBash]);
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (backgroundTasks.length === 0) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [backgroundTasks.length]);
 
   if (!current) return null;
 
@@ -188,7 +119,7 @@ export const SessionPanel: React.FC<SessionPanelProps> = ({ onClose }) => {
   );
 
   return (
-    <aside className="absolute right-3 top-[54px] bottom-[120px] z-30 flex w-[330px] max-w-[calc(100%-24px)] flex-col overflow-hidden rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover">
+    <aside className="my-2 mr-2 flex h-[calc(100%-16px)] w-[330px] max-w-[calc(100%-24px)] shrink-0 flex-col overflow-hidden rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover">
       <div className="flex shrink-0 items-center justify-between border-b-[0.5px] border-bd-subtle px-4 py-3">
         <div className="flex items-center gap-2 text-[13px] font-semibold text-tx-primary">
           <Activity className="h-4 w-4 text-accent" />
@@ -266,45 +197,23 @@ export const SessionPanel: React.FC<SessionPanelProps> = ({ onClose }) => {
             <div className="px-1 text-[11px] text-tx-muted">{t("session.panel.noBackground")}</div>
           ) : (
             <div className="space-y-1">
-              {backgroundTasks.map((task) => (
-                <div key={task.id} className="flex items-center gap-2 rounded-lg bg-surface/70 px-2 py-1.5">
-                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
-                  <span className="truncate flex-1 text-[11px] text-tx-secondary" title={task.detail}>
-                    {task.label}
-                    {task.detail ? ` · ${task.detail}` : ""}
-                  </span>
-                  <span className="shrink-0 text-[10px] text-accent">{t("session.panel.running")}</span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div>
-          {sectionTitle(<Clock3 className="h-3.5 w-3.5" />, t("session.panel.operations"))}
-          {operations.length === 0 ? (
-            <div className="px-1 text-[11px] text-tx-muted">{t("session.panel.noOperations")}</div>
-          ) : (
-            <div className="space-y-0.5">
-              {operations.slice(0, 8).map((operation) => {
-                const labelKey = TOOL_LABEL_KEYS[operation.name];
-                const label = labelKey ? t(labelKey) : operation.name;
+              {backgroundTasks.map((task) => {
+                const elapsed =
+                  task.startedAt !== undefined
+                    ? formatElapsedDuration(Math.max(0, nowMs - task.startedAt), locale)
+                    : "";
                 return (
-                  <div key={operation.id} className="flex items-center gap-2 rounded-lg px-1 py-1">
-                    {operation.status === "error" ? (
-                      <XCircle className="h-3.5 w-3.5 shrink-0 text-danger" />
-                    ) : operation.status === "done" ? (
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" />
-                    ) : (
-                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
-                    )}
-                    <span className="truncate flex-1 text-[11px] text-tx-secondary" title={operation.detail}>
-                      {label}
-                      {operation.detail ? ` · ${operation.detail}` : ""}
+                  <div key={task.id} className="flex items-center gap-2 rounded-lg bg-surface/70 px-2 py-1.5">
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
+                    <span
+                      className="min-w-0 flex-1 truncate font-mono text-[10px] text-tx-secondary"
+                      title={task.command}
+                    >
+                      {task.command}
                     </span>
-                    {operation.durationMs !== undefined && (
-                      <span className="shrink-0 font-mono text-[10px] text-tx-muted">
-                        {formatElapsedDuration(operation.durationMs, locale)}
+                    {elapsed && (
+                      <span className="shrink-0 font-mono text-[10px] text-accent tabular-nums">
+                        {elapsed}
                       </span>
                     )}
                   </div>

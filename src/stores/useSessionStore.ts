@@ -34,6 +34,7 @@ export interface LiveInlineBash {
   command: string;
   excludeFromContext: boolean;
   output: string;
+  startedAt?: number;
 }
 
 export interface PendingPlanReview {
@@ -743,7 +744,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         ...rs,
         isRunning: true,
         lastError: null,
-        liveInlineBash: { command, excludeFromContext, output: "" },
+        liveInlineBash: { command, excludeFromContext, output: "", startedAt: Date.now() },
       }))
     );
 
