@@ -83,7 +83,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
           {selected ? selected.name : t("composer.noModel")}
         </span>
         {selected?.reasoning && activeThinking && (
-          <span className="text-[11px] text-tx-tertiary">{activeThinking.label}</span>
+          <span className="text-[13px] text-tx-tertiary">{activeThinking.label}</span>
         )}
         <ChevronDown className="ml-0.5 h-3.5 w-3.5 shrink-0 text-tx-tertiary" />
       </button>

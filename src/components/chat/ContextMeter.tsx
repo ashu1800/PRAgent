@@ -12,7 +12,7 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({ stats, className = "
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const pct = Math.min(100, Math.round(stats.usageRatio * 100));
-  const radius = 5.5;
+  const radius = 6.5;
   const circumference = 2 * Math.PI * radius;
   const dashOffset = circumference * (1 - pct / 100);
   const color =
@@ -60,14 +60,14 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({ stats, className = "
         type="button"
         onFocus={() => setOpen(true)}
         onBlur={() => setOpen(false)}
-        className="inline-flex h-6 w-6 items-center justify-center rounded-md text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-secondary"
+        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-secondary"
         aria-label={t("stats.ctxUsedTitle") + ` ${pct}%`}
         aria-expanded={open}
       >
-        <svg width="14" height="14" viewBox="0 0 14 14" className="-rotate-90" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 16 16" className="-rotate-90" aria-hidden="true">
           <circle
-            cx="7"
-            cy="7"
+            cx="8"
+            cy="8"
             r={radius}
             fill="none"
             stroke="currentColor"
@@ -75,8 +75,8 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({ stats, className = "
             strokeWidth="1.8"
           />
           <circle
-            cx="7"
-            cy="7"
+            cx="8"
+            cy="8"
             r={radius}
             fill="none"
             stroke={color}
