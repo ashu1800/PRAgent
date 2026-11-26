@@ -1,5 +1,5 @@
 import React, { useEffect } from "react";
-import { PanelLeft, PanelRight, GitBranch, MoreHorizontal, ListTree } from "lucide-react";
+import { PanelLeft } from "lucide-react";
 import { DEFAULT_HOTKEYS, type HotkeyAction, useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -36,8 +36,6 @@ export const AppShell: React.FC = () => {
   const setMobileDrawerOpen = useAppStore((s) => s.setMobileDrawerOpen);
   const workbenchOpen = useAppStore((s) => s.workbenchOpen);
   const setWorkbenchOpen = useAppStore((s) => s.setWorkbenchOpen);
-  const sessionPanelOpen = useAppStore((s) => s.sessionPanelOpen);
-  const setSessionPanelOpen = useAppStore((s) => s.setSessionPanelOpen);
   const setTreeModalOpen = useAppStore((s) => s.setTreeModalOpen);
   const openSettings = useAppStore((s) => s.openSettings);
 
@@ -234,68 +232,11 @@ export const AppShell: React.FC = () => {
                 </div>
               )}
             </div>
-
-            {/* Trailing Header Controls (Tree / Settings / RightPanel) matching DSH screenshot */}
-            <div className="flex items-center gap-1 shrink-0">
-              {current && (
-                <button
-                  type="button"
-                  onClick={() => setTreeModalOpen(true)}
-                  className="flex h-7 w-7 items-center justify-center rounded-lg text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors"
-                  title={`${t("header.treeTooltip")} (${current.totalEntries})`}
-                >
-                  <GitBranch className="w-[15px] h-[15px] text-accent" />
-                </button>
-              )}
-
-              {current && (
-                <button
-                  type="button"
-                  onClick={() => setSessionPanelOpen(!sessionPanelOpen)}
-                  className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
-                    sessionPanelOpen
-                      ? "bg-hover text-accent"
-                      : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
-                  }`}
-                  title={
-                    sessionPanelOpen
-                      ? t("header.sessionPanelHide")
-                      : t("header.sessionPanelShow")
-                  }
-                >
-                  <ListTree className="w-[15px] h-[15px]" />
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => openSettings("models")}
-                className="flex h-7 w-7 items-center justify-center rounded-lg text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors"
-                title={t("header.settingsTooltip")}
-              >
-                <MoreHorizontal className="w-[15px] h-[15px]" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setWorkbenchOpen(!workbenchOpen)}
-                className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
-                  workbenchOpen
-                    ? "bg-hover text-accent"
-                    : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
-                }`}
-                title={t("header.workbenchTooltip")}
-              >
-                <PanelRight className="w-[15px] h-[15px]" />
-              </button>
-            </div>
           </header>
 
           <div className="flex min-h-0 min-w-0 flex-1">
             <ChatView isHeroPhase={isHeroPhase} />
-            {current && sessionPanelOpen && (
-              <SessionPanel onClose={() => setSessionPanelOpen(false)} />
-            )}
+            {current && <SessionPanel />}
           </div>
         </div>
 

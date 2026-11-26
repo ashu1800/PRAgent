@@ -33,7 +33,6 @@ interface AppStoreState {
   groupToolCalls: boolean;
   settingsOpen: boolean;
   settingsSection: SettingsSection;
-  sessionPanelOpen: boolean;
   treeModalOpen: boolean;
   sessionSearchTrigger: number;
   lastCwd?: string;
@@ -54,7 +53,6 @@ interface AppStoreState {
   setGroupToolCalls: (enabled: boolean) => void;
   openSettings: (section?: SettingsSection) => void;
   closeSettings: () => void;
-  setSessionPanelOpen: (open: boolean) => void;
   setTreeModalOpen: (open: boolean) => void;
   triggerSessionSearch: () => void;
   pushRecentCwd: (cwd: string) => void;
@@ -132,7 +130,6 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   groupToolCalls: true,
   settingsOpen: false,
   settingsSection: "general",
-  sessionPanelOpen: true,
   treeModalOpen: false,
   sessionSearchTrigger: 0,
   recentCwds: [],
@@ -217,10 +214,6 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
   closeSettings() {
     set({ settingsOpen: false });
-  },
-
-  setSessionPanelOpen(open) {
-    set({ sessionPanelOpen: open });
   },
 
   setTreeModalOpen(open) {
