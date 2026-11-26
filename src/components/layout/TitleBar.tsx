@@ -42,6 +42,11 @@ export const TitleBar: React.FC = () => {
   const { locale, setLocale, t } = useI18n();
   const createNewSession = useSessionStore((s) => s.createNewSession);
   const currentSession = useSessionStore((s) => s.current);
+  const hasActiveConversation = Boolean(
+    currentSession?.linearEntries.some(
+      (entry) => entry.kind === "message" && entry.message.role === "user"
+    )
+  );
   const cwd = useWorkspaceStore((s) => s.cwd);
   const setCwd = useWorkspaceStore((s) => s.setCwd);
 
@@ -264,7 +269,7 @@ export const TitleBar: React.FC = () => {
             </button>
           );
         })}
-        {currentSession && (
+        {hasActiveConversation && (
           <button
             type="button"
             onClick={() => setSessionStatusOpen(!sessionStatusOpen)}

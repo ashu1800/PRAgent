@@ -42,6 +42,11 @@ export const SessionPanel: React.FC = () => {
   const gitDiff = useWorkspaceStore((s) => s.gitDiff);
   const sessionStatusOpen = useAppStore((s) => s.sessionStatusOpen);
   const setSessionStatusOpen = useAppStore((s) => s.setSessionStatusOpen);
+  const hasActiveConversation = Boolean(
+    current?.linearEntries.some(
+      (entry) => entry.kind === "message" && entry.message.role === "user"
+    )
+  );
   const { locale, t } = useI18n();
 
   const metrics = useMemo(() => {
@@ -106,12 +111,12 @@ export const SessionPanel: React.FC = () => {
   }, [backgroundTasks.length]);
 
   useEffect(() => {
-    if (!current && sessionStatusOpen) {
+    if (!hasActiveConversation && sessionStatusOpen) {
       setSessionStatusOpen(false);
     }
-  }, [current, sessionStatusOpen, setSessionStatusOpen]);
+  }, [hasActiveConversation, sessionStatusOpen, setSessionStatusOpen]);
 
-  if (!current || !sessionStatusOpen) return null;
+  if (!current || !sessionStatusOpen || !hasActiveConversation) return null;
 
   const contextStats = current?.contextStats;
   const contextPct = contextStats
