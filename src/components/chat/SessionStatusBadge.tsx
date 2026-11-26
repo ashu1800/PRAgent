@@ -1,12 +1,5 @@
 import React, { useEffect, useState } from "react";
-import {
-  AlertCircle,
-  CheckCircle2,
-  Compass,
-  Loader2,
-  RefreshCw,
-  ShieldAlert,
-} from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
 
@@ -191,49 +184,6 @@ function useDerivedSessionStatus(): DerivedSessionStatus {
     tone: "muted",
   };
 }
-
-export const SessionStatusBadge: React.FC = () => {
-  const status = useDerivedSessionStatus();
-
-  const toneClass =
-    status.tone === "accent"
-      ? "bg-accent-subtle text-accent border-accent/25"
-      : status.tone === "warning"
-        ? "bg-warning-bg text-warning border-warning/25"
-        : status.tone === "danger"
-          ? "bg-danger-bg text-danger border-danger/25"
-          : status.tone === "success"
-            ? "bg-success-bg text-success border-success/25"
-            : "bg-surface text-tx-muted border-bd-subtle";
-
-  return (
-    <span
-      className={`inline-flex items-center gap-1.5 rounded-full border-[0.5px] px-2 py-0.5 text-[11px] font-medium shrink-0 tabular-nums ${toneClass}`}
-    >
-      {status.kind === "compacting" || status.kind === "retrying" ? (
-        <RefreshCw className="w-3 h-3 animate-spin shrink-0" />
-      ) : status.kind === "awaitingApproval" ? (
-        <ShieldAlert className="w-3 h-3 shrink-0" />
-      ) : status.kind === "awaitingPlan" ? (
-        <Compass className="w-3 h-3 shrink-0" />
-      ) : status.active ? (
-        <Loader2 className="w-3 h-3 animate-spin shrink-0" />
-      ) : status.kind === "error" ? (
-        <AlertCircle className="w-3 h-3 shrink-0" />
-      ) : status.kind === "completed" ? (
-        <CheckCircle2 className="w-3 h-3 shrink-0" />
-      ) : (
-        <span className="h-1.5 w-1.5 rounded-full bg-current opacity-70 shrink-0" />
-      )}
-      <span className="truncate max-w-[160px]">{status.label}</span>
-      {status.elapsedMs !== undefined && status.active && (
-        <span className="font-mono text-[10px] opacity-80">
-          {formatShortElapsed(status.elapsedMs)}
-        </span>
-      )}
-    </span>
-  );
-};
 
 export const LiveSessionStatusBar: React.FC = () => {
   const isRunning = useSessionStore((s) => s.isRunning);

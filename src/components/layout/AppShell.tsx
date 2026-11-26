@@ -9,7 +9,6 @@ import { TitleBar } from "./TitleBar";
 import { LeftSidebar } from "./LeftSidebar";
 import { RightWorkbench } from "./RightWorkbench";
 import { ChatView } from "@/components/chat/ChatView";
-import { SessionStatusBadge } from "@/components/chat/SessionStatusBadge";
 
 function matchesHotkey(e: KeyboardEvent, combo: string): boolean {
   if (!combo) return false;
@@ -229,20 +228,6 @@ export const AppShell: React.FC = () => {
                   >
                     {current.name || t("header.untitledSession")}
                   </button>
-                  <span className="hidden sm:inline-flex items-center gap-1 text-[12px] text-tx-tertiary shrink-0">
-                    <span>·</span>
-                    <span>
-                      {current.planMode
-                        ? t("session.mode.plan")
-                        : current.goalState && current.goalState.phase !== "complete"
-                          ? t("session.mode.goal", {
-                              used: current.goalState.roundsUsed,
-                              max: current.goalState.maxGoalRounds,
-                            })
-                          : t("header.standardMode")}
-                    </span>
-                  </span>
-                  <SessionStatusBadge />
                 </div>
               )}
             </div>
