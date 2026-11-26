@@ -6,9 +6,7 @@ import {
   GitBranch,
   GitCompare,
   Loader2,
-  PanelRight,
 } from "lucide-react";
-import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
@@ -41,8 +39,6 @@ export const SessionPanel: React.FC = () => {
   const liveInlineBash = useSessionStore((s) => s.liveInlineBash);
   const cwd = useWorkspaceStore((s) => s.cwd);
   const gitDiff = useWorkspaceStore((s) => s.gitDiff);
-  const workbenchOpen = useAppStore((s) => s.workbenchOpen);
-  const setWorkbenchOpen = useAppStore((s) => s.setWorkbenchOpen);
   const { locale, t } = useI18n();
 
   const metrics = useMemo(() => {
@@ -170,25 +166,10 @@ export const SessionPanel: React.FC = () => {
 
   return (
     <aside className="hidden h-full w-[256px] shrink-0 flex-col bg-sidebar px-2.5 pb-2 select-none md:flex">
-      <div className="flex h-[46px] shrink-0 items-center justify-between px-2 pt-1">
+      <div className="flex h-[46px] shrink-0 items-center px-2 pt-1">
         <div className="flex items-center gap-2 text-[14px] font-semibold text-tx-primary">
           <Activity className="h-4 w-4 text-accent" />
           {t("session.panel.title")}
-        </div>
-        <div className="flex items-center gap-0.5">
-          <button
-            type="button"
-            onClick={() => setWorkbenchOpen(!workbenchOpen)}
-            className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
-              workbenchOpen
-                ? "bg-hover text-accent"
-                : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
-            }`}
-            title={t("header.workbenchTooltip")}
-            aria-label={t("header.workbenchTooltip")}
-          >
-            <PanelRight className="h-[15px] w-[15px]" />
-          </button>
         </div>
       </div>
 
