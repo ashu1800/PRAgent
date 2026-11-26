@@ -10,8 +10,6 @@ import {
   Monitor,
   Search,
   ChevronsUpDown,
-  Cpu,
-  Blocks,
   Loader2,
   X,
   MoreHorizontal,
@@ -87,7 +85,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
   const openSettings = useAppStore((s) => s.openSettings);
-  const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
   const pushRecentCwd = useAppStore((s) => s.pushRecentCwd);
   const recentCwds = useAppStore((s) => s.recentCwds);
   const sessionSearchTrigger = useAppStore((s) => s.sessionSearchTrigger);
@@ -416,26 +413,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         >
           <Plus className="w-4 h-4 text-tx-secondary" />
           <span>{t("sidebar.newSession")}</span>
-        </button>
-      </div>
-
-      {/* Quick Navigation Rows (mirroring DSH 插件 / 更多) */}
-      <div className="space-y-0.5 mb-3 shrink-0">
-        <button
-          type="button"
-          onClick={() => openSettings("models")}
-          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-[13px] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors"
-        >
-          <Cpu className="w-4 h-4 text-tx-tertiary" />
-          <span>{t("sidebar.models")}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveWorkbenchTab("context")}
-          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-[13px] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors"
-        >
-          <Blocks className="w-4 h-4 text-tx-tertiary" />
-          <span>{t("sidebar.skills")}</span>
         </button>
       </div>
 

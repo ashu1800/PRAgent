@@ -21,8 +21,6 @@ const zhCN = {
 
   // LeftSidebar
   "sidebar.newSession": "新会话",
-  "sidebar.models": "模型与密钥",
-  "sidebar.skills": "Skills 与上下文",
   "sidebar.workspaces": "工作区",
   "sidebar.searchTooltip": "搜索会话或工作区",
   "sidebar.collapseAll": "全部折叠",
@@ -584,8 +582,6 @@ const en: Record<I18nKey, string> = {
   "win.close": "Close",
 
   "sidebar.newSession": "New session",
-  "sidebar.models": "Models & Keys",
-  "sidebar.skills": "Skills & Context",
   "sidebar.workspaces": "Workspaces",
   "sidebar.searchTooltip": "Search workspaces or sessions",
   "sidebar.collapseAll": "Collapse all",
