@@ -107,10 +107,24 @@ export const SessionPanel: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [backgroundTasks.length]);
 
-  if (!current || !sessionStatusOpen) return null;
+  if (!sessionStatusOpen) return null;
 
-  const contextPct = Math.min(100, Math.round(current.contextStats.usageRatio * 100));
-  const breakdown = getContextBreakdown(current.contextStats);
+  const contextStats = current?.contextStats;
+  const contextPct = contextStats
+    ? Math.min(100, Math.round(contextStats.usageRatio * 100))
+    : 0;
+  const breakdown = contextStats
+    ? getContextBreakdown(contextStats)
+    : {
+        systemPromptTokens: 0,
+        toolsTokens: 0,
+        messagesTokens: 0,
+        freeTokens: 0,
+        systemPromptPct: 0,
+        toolsPct: 0,
+        messagesPct: 0,
+        freePct: 100,
+      };
   const workspaceName = cwd
     ? cwd.split(/[\\/]/).filter(Boolean).pop() || cwd
     : t("session.panel.noWorkspace");
@@ -233,13 +247,13 @@ export const SessionPanel: React.FC = () => {
             </div>
             <div className="flex items-center gap-1.5">
               <span className="font-mono text-[9px] text-tx-muted tabular-nums">
-                {formatContextTokens(current.contextStats.estimatedTokens)} /{" "}
-                {formatContextTokens(current.contextStats.contextWindow)}
+                {formatContextTokens(contextStats?.estimatedTokens ?? 0)} /{" "}
+                {formatContextTokens(contextStats?.contextWindow ?? 0)}
               </span>
               <ChevronDown className="h-3 w-3 text-tx-muted" />
             </div>
           </div>
-          {current.contextStats.estimatedTokens === 0 ? (
+          {(contextStats?.estimatedTokens ?? 0) === 0 ? (
             <p className="mt-2 text-[10px] text-tx-muted">
               {t("session.panel.contextEmpty")}
             </p>
