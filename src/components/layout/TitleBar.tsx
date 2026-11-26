@@ -287,7 +287,10 @@ export const TitleBar: React.FC = () => {
       </div>
 
       {currentSession && (
-        <div className="relative ml-2 min-w-0">
+        <div
+          className="relative min-w-0"
+          style={{ marginLeft: sidebarCollapsed ? 8 : 112 }}
+        >
           <button
             type="button"
             onClick={() => {
