@@ -123,6 +123,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const [allExpanded, setAllExpanded] = useState(true);
   const [menuSessionPath, setMenuSessionPath] = useState<string | null>(null);
   const [menuWorkspaceKey, setMenuWorkspaceKey] = useState<string | null>(null);
+  const [pendingWorkspaceDelete, setPendingWorkspaceDelete] = useState<{
+    wsKey: string;
+    wsPath: string;
+    label: string;
+  } | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -297,11 +302,17 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     }
   };
 
-  const handleRemoveWorkspace = async (group: { wsKey: string; wsPath: string; label: string }) => {
+  const handleRemoveWorkspace = (group: { wsKey: string; wsPath: string; label: string }) => {
     setMenuWorkspaceKey(null);
-    if (!window.confirm(t("sidebar.deleteWorkspaceConfirm", { name: group.label }))) return;
-    removeWorkspace(group.wsKey);
-    if (cwd && normWs(cwd) === group.wsKey) {
+    setPendingWorkspaceDelete(group);
+  };
+
+  const confirmRemoveWorkspace = async () => {
+    const target = pendingWorkspaceDelete;
+    if (!target) return;
+    setPendingWorkspaceDelete(null);
+    removeWorkspace(target.wsKey);
+    if (cwd && normWs(cwd) === target.wsKey) {
       useSessionStore.setState({ current: null, composerDraft: "", composerImages: [] });
       await setCwd("");
     }
@@ -765,6 +776,53 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           </button>
         </div>
       </div>
+
+      {pendingWorkspaceDelete && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/20 p-4"
+          onClick={() => setPendingWorkspaceDelete(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-workspace-title"
+            className="w-full max-w-[440px] overflow-hidden rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b-[0.5px] border-bd-subtle px-4 py-3">
+              <h3 id="delete-workspace-title" className="text-[13px] font-semibold text-tx-primary">
+                {t("sidebar.deleteWorkspace")}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPendingWorkspaceDelete(null)}
+                className="rounded-lg p-1 text-tx-tertiary hover:bg-hover hover:text-tx-primary"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="px-4 py-5 text-[13px] leading-relaxed text-tx-secondary">
+              {t("sidebar.deleteWorkspaceConfirm", { name: pendingWorkspaceDelete.label })}
+            </div>
+            <div className="flex justify-end gap-2 border-t-[0.5px] border-bd-subtle px-4 py-3">
+              <button
+                type="button"
+                onClick={() => setPendingWorkspaceDelete(null)}
+                className="rounded-lg border-[0.5px] border-bd-strong px-3 py-1.5 text-[12px] text-tx-secondary hover:bg-hover"
+              >
+                {t("common.cancel")}
+              </button>
+              <button
+                type="button"
+                onClick={confirmRemoveWorkspace}
+                className="rounded-lg bg-danger px-3 py-1.5 text-[12px] font-medium text-white hover:opacity-90"
+              >
+                {t("common.confirm")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </aside>
   );
 };
