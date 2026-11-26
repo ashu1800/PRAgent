@@ -30,6 +30,10 @@ pub struct UiPreferences {
     pub recent_cwds: Vec<String>,
     #[serde(default)]
     pub hotkeys: HashMap<String, String>,
+    #[serde(default)]
+    pub pinned_session_ids: Vec<String>,
+    #[serde(default)]
+    pub archived_session_ids: Vec<String>,
 }
 
 impl Default for UiPreferences {
@@ -46,6 +50,8 @@ impl Default for UiPreferences {
             last_cwd: None,
             recent_cwds: Vec::new(),
             hotkeys: HashMap::new(),
+            pinned_session_ids: Vec::new(),
+            archived_session_ids: Vec::new(),
         }
     }
 }

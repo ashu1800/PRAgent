@@ -5,7 +5,6 @@ import {
   Folder,
   FolderPlus,
   Settings,
-  Trash2,
   Sun,
   Moon,
   Monitor,
@@ -15,7 +14,14 @@ import {
   Blocks,
   Loader2,
   X,
+  MoreHorizontal,
+  Pin,
+  PinOff,
+  Pencil,
+  ExternalLink,
+  Archive,
 } from "lucide-react";
+import { openPath } from "@tauri-apps/plugin-opener";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
@@ -93,7 +99,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const loadSessionList = useSessionStore((s) => s.loadSessionList);
   const createNewSession = useSessionStore((s) => s.createNewSession);
   const openSession = useSessionStore((s) => s.openSession);
-  const deleteSession = useSessionStore((s) => s.deleteSession);
+  const renameSession = useSessionStore((s) => s.renameSession);
+  const pinnedSessionIds = useAppStore((s) => s.pinnedSessionIds);
+  const archivedSessionIds = useAppStore((s) => s.archivedSessionIds);
+  const pinSession = useAppStore((s) => s.pinSession);
+  const archiveSession = useAppStore((s) => s.archiveSession);
 
   const cwd = useWorkspaceStore((s) => s.cwd);
   const setCwd = useWorkspaceStore((s) => s.setCwd);
@@ -106,6 +116,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const [searchQuery, setSearchQuery] = useState("");
   const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<Record<string, boolean>>({});
   const [allExpanded, setAllExpanded] = useState(true);
+  const [menuSessionPath, setMenuSessionPath] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -138,7 +149,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       }
     }
     const q = searchQuery.trim().toLowerCase();
+    const archived = new Set(archivedSessionIds);
     for (const s of sessions) {
+      if (archived.has(s.sessionId)) continue;
       const ws = s.cwd || t("sidebar.defaultWorkspace");
       const group = ensureWs(ws);
       if (
@@ -151,10 +164,24 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       }
     }
 
+    const pinRank = new Map(pinnedSessionIds.map((id, index) => [id, index]));
+    for (const group of map.values()) {
+      group.items.sort((a, b) => {
+        const aRank = pinRank.get(a.sessionId);
+        const bRank = pinRank.get(b.sessionId);
+        if (aRank !== undefined || bRank !== undefined) {
+          if (aRank === undefined) return 1;
+          if (bRank === undefined) return -1;
+          return aRank - bRank;
+        }
+        return b.updatedAt.localeCompare(a.updatedAt);
+      });
+    }
+
     const activeKey = normWs(cwd);
     let entries = Array.from(map.entries()).map(([key, { displayPath, items }]) => {
       const label = displayPath.split(/[\\/]/).filter(Boolean).pop() || displayPath;
-      const latest = items[0]?.updatedAt || "";
+      const latest = items.reduce((max, item) => (item.updatedAt > max ? item.updatedAt : max), "");
       return { wsPath: displayPath, wsKey: key, label, sessions: items, latest };
     });
 
@@ -172,7 +199,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     });
 
     return entries;
-  }, [sessions, cwd, recentCwds, searchQuery, t]);
+  }, [sessions, cwd, recentCwds, searchQuery, t, pinnedSessionIds, archivedSessionIds]);
 
   // Collapse in desktop mode is handled smoothly by TitleBar & zero-width or compact mode:
   // In DSH Windows screenshot, sidebar collapses cleanly via TitleBar toggle
@@ -229,6 +256,44 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       ...prev,
       [wsKey]: !(prev[wsKey] ?? false),
     }));
+  };
+
+  const handleRenameFromMenu = async (s: SessionSummary) => {
+    setMenuSessionPath(null);
+    const next = window.prompt(t("header.renamePrompt"), s.name || "");
+    if (!next || !next.trim()) return;
+    try {
+      if (current?.sessionId === s.sessionId) {
+        await renameSession(next.trim());
+      } else {
+        await api.sessionRenameByPath(s.sessionPath, next.trim());
+      }
+      await loadSessionList();
+    } catch (err) {
+      console.error("Failed to rename session:", err);
+    }
+  };
+
+  const handleArchiveFromMenu = (s: SessionSummary) => {
+    setMenuSessionPath(null);
+    if (useSessionStore.getState().runStates[s.sessionId]?.isRunning) {
+      window.alert(t("sidebar.archiveRunning"));
+      return;
+    }
+    archiveSession(s.sessionId);
+    if (current?.sessionId === s.sessionId) {
+      useSessionStore.setState({ current: null, composerDraft: "", composerImages: [] });
+    }
+  };
+
+  const handleOpenInApp = async (s: SessionSummary) => {
+    setMenuSessionPath(null);
+    if (!s.cwd) return;
+    try {
+      await openPath(s.cwd);
+    } catch (err) {
+      console.error("Failed to open session directory:", err);
+    }
   };
 
   const toggleAllWorkspaces = () => {
@@ -439,6 +504,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   <div className="space-y-0.5 pl-3">
                     {group.sessions.map((s) => {
                       const isActiveSess = current?.sessionPath === s.sessionPath;
+                      const isPinned = pinnedSessionIds.includes(s.sessionId);
                       return (
                         <div
                           key={s.sessionPath}
@@ -451,13 +517,14 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                               handleOpenSession(s.sessionPath);
                             }
                           }}
-                          className={`group flex items-center gap-2 rounded-xl px-2.5 py-[6px] text-[13px] cursor-pointer transition-colors ${
+                          className={`group relative flex items-center gap-2 rounded-xl px-2.5 py-[6px] text-[13px] cursor-pointer transition-colors ${
                             isActiveSess
                               ? "bg-active text-tx-primary font-medium"
                               : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
                           }`}
                           title={s.name || s.previewText}
                         >
+                          {isPinned && <Pin className="w-3 h-3 shrink-0 text-accent" />}
                           <SidebarSessionStatus sessionId={s.sessionId} />
                           <span className="truncate flex-1">
                             {s.name || s.previewText}
@@ -469,15 +536,72 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              deleteSession(s.sessionPath).catch((err) => {
-                                console.error("Failed to delete session:", err);
-                              });
+                              setMenuSessionPath((open) =>
+                                open === s.sessionPath ? null : s.sessionPath
+                              );
                             }}
-                            className="hidden group-hover:inline-flex p-0.5 rounded hover:bg-danger-bg hover:text-danger shrink-0"
-                            title={t("sidebar.deleteSession")}
+                            className="hidden group-hover:inline-flex p-0.5 rounded hover:bg-hover-solid text-tx-tertiary hover:text-tx-primary shrink-0"
+                            title={t("sidebar.moreActions")}
                           >
-                            <Trash2 className="w-3 h-3" />
+                            <MoreHorizontal className="w-3.5 h-3.5" />
                           </button>
+
+                          {menuSessionPath === s.sessionPath && (
+                            <>
+                              <div
+                                className="fixed inset-0 z-20"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setMenuSessionPath(null);
+                                }}
+                              />
+                              <div
+                                className="absolute right-0 top-full z-30 mt-1 w-44 rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover p-1.5 text-[12px]"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    pinSession(s.sessionId, !isPinned);
+                                    setMenuSessionPath(null);
+                                  }}
+                                  className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors"
+                                >
+                                  {isPinned ? (
+                                    <PinOff className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <Pin className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>{isPinned ? t("sidebar.unpinSession") : t("sidebar.pinSession")}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRenameFromMenu(s)}
+                                  className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                  <span>{t("sidebar.renameSession")}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenInApp(s)}
+                                  className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5" />
+                                  <span>{t("sidebar.openInApp")}</span>
+                                </button>
+                                <div className="my-1 h-[0.5px] bg-bd-subtle" />
+                                <button
+                                  type="button"
+                                  onClick={() => handleArchiveFromMenu(s)}
+                                  className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors"
+                                >
+                                  <Archive className="w-3.5 h-3.5" />
+                                  <span>{t("sidebar.archiveSession")}</span>
+                                </button>
+                              </div>
+                            </>
+                          )}
                         </div>
                       );
                     })}

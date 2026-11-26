@@ -189,6 +189,8 @@ export interface UiPreferences {
   lastCwd?: string;
   recentCwds: string[];
   hotkeys?: Record<string, string>;
+  pinnedSessionIds?: string[];
+  archivedSessionIds?: string[];
 }
 
 export interface ConfigBundle {

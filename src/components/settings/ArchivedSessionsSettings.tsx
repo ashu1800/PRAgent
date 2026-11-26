@@ -1,0 +1,94 @@
+import React, { useEffect, useState } from "react";
+import { Archive, ArchiveRestore, Trash2 } from "lucide-react";
+import { useAppStore } from "@/stores/useAppStore";
+import { useSessionStore } from "@/stores/useSessionStore";
+import { useI18n } from "@/lib/i18n";
+
+export const ArchivedSessionsSettings: React.FC = () => {
+  const { t } = useI18n();
+  const sessions = useSessionStore((s) => s.sessions);
+  const loadSessionList = useSessionStore((s) => s.loadSessionList);
+  const deleteSession = useSessionStore((s) => s.deleteSession);
+  const archivedSessionIds = useAppStore((s) => s.archivedSessionIds);
+  const unarchiveSession = useAppStore((s) => s.unarchiveSession);
+  const removeArchivedSession = useAppStore((s) => s.removeArchivedSession);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    loadSessionList().catch(() => {});
+  }, [loadSessionList]);
+
+  const archived = sessions.filter((session) => archivedSessionIds.includes(session.sessionId));
+
+  const handleDelete = async (sessionPath: string, sessionId: string, name: string) => {
+    if (!window.confirm(t("settings.archived.deleteConfirm", { name }))) return;
+    setBusyId(sessionId);
+    try {
+      await deleteSession(sessionPath);
+      removeArchivedSession(sessionId);
+    } catch (err) {
+      console.error("Failed to delete archived session:", err);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <div className="space-y-4 max-w-2xl">
+      <div>
+        <h3 className="flex items-center gap-2 text-sm font-semibold text-tx-primary">
+          <Archive className="w-4 h-4 text-accent" />
+          {t("settings.archived.title")}
+        </h3>
+        <p className="mt-1 text-[11px] text-tx-muted">{t("settings.archived.desc")}</p>
+      </div>
+
+      {archived.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-bd-subtle px-4 py-8 text-center text-tx-muted">
+          {t("settings.archived.empty")}
+        </div>
+      ) : (
+        <div className="overflow-hidden rounded-xl border-[0.5px] border-bd-subtle">
+          {archived.map((session) => (
+            <div
+              key={session.sessionId}
+              className="flex items-center gap-3 border-b-[0.5px] border-bd-subtle px-3 py-2.5 last:border-b-0"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[12px] font-medium text-tx-primary">
+                  {session.name || session.previewText}
+                </div>
+                <div className="mt-0.5 truncate text-[10px] text-tx-muted" title={session.cwd}>
+                  {session.cwd}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => unarchiveSession(session.sessionId)}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-accent hover:bg-accent-subtle"
+              >
+                <ArchiveRestore className="w-3.5 h-3.5" />
+                {t("settings.archived.unarchive")}
+              </button>
+              <button
+                type="button"
+                disabled={busyId === session.sessionId}
+                onClick={() =>
+                  handleDelete(
+                    session.sessionPath,
+                    session.sessionId,
+                    session.name || session.previewText
+                  )
+                }
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-danger hover:bg-danger-bg disabled:opacity-40"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {t("settings.archived.delete")}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};

@@ -58,6 +58,7 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::session_cmd::session_fork,
             commands::session_cmd::session_set_label,
             commands::session_cmd::session_rename,
+            commands::session_cmd::session_rename_by_path,
             commands::session_cmd::session_compact,
             commands::session_cmd::session_delete,
             commands::session_cmd::session_export_html,

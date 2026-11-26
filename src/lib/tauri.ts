@@ -183,6 +183,10 @@ export const api = {
     return invoke("session_rename", { sessionId, name });
   },
 
+  sessionRenameByPath(sessionPath: string, name: string): Promise<void> {
+    return invoke("session_rename_by_path", { sessionPath, name });
+  },
+
   sessionCompact(
     sessionId: string,
     customInstructions: string | undefined,

@@ -412,6 +412,54 @@ pub async fn session_rename(
 }
 
 #[tauri::command]
+pub async fn session_rename_by_path(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_path: String,
+    name: String,
+) -> AppResult<()> {
+    let path = PathBuf::from(&session_path);
+    if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+        return Err(AppError::InvalidArg(format!(
+            "Invalid session file path: {}",
+            path.display()
+        )));
+    }
+    let paths = PiPaths::resolve();
+    let canon_sessions = std::fs::canonicalize(paths.sessions_dir())
+        .map_err(|_| AppError::NotFound("Sessions directory not found".to_string()))?;
+    let canon_path = std::fs::canonicalize(&path)
+        .map_err(|_| AppError::NotFound(format!("Session file not found: {}", path.display())))?;
+    if !canon_path.starts_with(&canon_sessions) {
+        return Err(AppError::InvalidArg(
+            "Access denied: session path is outside sessions directory".to_string(),
+        ));
+    }
+
+    let loaded_sessions: Vec<_> = state
+        .sessions
+        .iter()
+        .map(|entry| Arc::clone(entry.value()))
+        .collect();
+    for existing_arc in loaded_sessions {
+        let mut existing = existing_arc.lock().await;
+        if existing.persist && !existing.file_path.as_os_str().is_empty() {
+            if let Ok(existing_path) = std::fs::canonicalize(&existing.file_path) {
+                if existing_path == canon_path {
+                    existing.append_payload(SessionPayload::SessionInfo {
+                        name: Some(name.clone()),
+                    })?;
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    let mut mgr = SessionManager::open(&canon_path)?;
+    mgr.append_payload(SessionPayload::SessionInfo { name: Some(name) })?;
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn session_compact(
     state: State<'_, Arc<AppRuntimeState>>,
     session_id: String,

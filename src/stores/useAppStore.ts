@@ -3,7 +3,7 @@ import { api } from "@/lib/tauri";
 import type { AppLocale, UiPreferences } from "@/types/ipc";
 
 export type WorkbenchTab = "files" | "changes" | "terminal" | "context";
-export type SettingsSection = "general" | "agent" | "models" | "hotkeys" | "mcp";
+export type SettingsSection = "general" | "agent" | "models" | "hotkeys" | "mcp" | "archived";
 
 export const DEFAULT_HOTKEYS = {
   togglePlanMode: "Shift+Tab",
@@ -38,6 +38,8 @@ interface AppStoreState {
   lastCwd?: string;
   recentCwds: string[];
   hotkeys: Record<string, string>;
+  pinnedSessionIds: string[];
+  archivedSessionIds: string[];
 
   hydrateFromPrefs: (prefs: UiPreferences) => void;
   setLocale: (locale: AppLocale) => void;
@@ -56,6 +58,10 @@ interface AppStoreState {
   pushRecentCwd: (cwd: string) => void;
   setHotkey: (action: HotkeyAction, combo: string) => void;
   resetHotkeys: () => void;
+  pinSession: (sessionId: string, pinned: boolean) => void;
+  archiveSession: (sessionId: string) => void;
+  unarchiveSession: (sessionId: string) => void;
+  removeArchivedSession: (sessionId: string) => void;
   persistPrefs: () => void;
 }
 
@@ -128,6 +134,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   sessionSearchTrigger: 0,
   recentCwds: [],
   hotkeys: {},
+  pinnedSessionIds: [],
+  archivedSessionIds: [],
 
   hydrateFromPrefs(prefs) {
     const resolved = applyDomTheme(prefs.theme, prefs.fontSize);
@@ -147,6 +155,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       lastCwd: prefs.lastCwd,
       recentCwds: prefs.recentCwds || [],
       hotkeys: prefs.hotkeys || {},
+      pinnedSessionIds: prefs.pinnedSessionIds || [],
+      archivedSessionIds: prefs.archivedSessionIds || [],
     });
   },
 
@@ -238,6 +248,39 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     get().persistPrefs();
   },
 
+  pinSession(sessionId, pinned) {
+    set((s) => ({
+      pinnedSessionIds: pinned
+        ? [sessionId, ...s.pinnedSessionIds.filter((id) => id !== sessionId)]
+        : s.pinnedSessionIds.filter((id) => id !== sessionId),
+    }));
+    get().persistPrefs();
+  },
+
+  archiveSession(sessionId) {
+    set((s) => ({
+      archivedSessionIds: s.archivedSessionIds.includes(sessionId)
+        ? s.archivedSessionIds
+        : [...s.archivedSessionIds, sessionId],
+      pinnedSessionIds: s.pinnedSessionIds.filter((id) => id !== sessionId),
+    }));
+    get().persistPrefs();
+  },
+
+  unarchiveSession(sessionId) {
+    set((s) => ({
+      archivedSessionIds: s.archivedSessionIds.filter((id) => id !== sessionId),
+    }));
+    get().persistPrefs();
+  },
+
+  removeArchivedSession(sessionId) {
+    set((s) => ({
+      archivedSessionIds: s.archivedSessionIds.filter((id) => id !== sessionId),
+    }));
+    get().persistPrefs();
+  },
+
   persistPrefs() {
     const s = get();
     api
@@ -253,6 +296,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         lastCwd: s.lastCwd,
         recentCwds: s.recentCwds,
         hotkeys: s.hotkeys,
+        pinnedSessionIds: s.pinnedSessionIds,
+        archivedSessionIds: s.archivedSessionIds,
       })
       .catch(() => {});
   },

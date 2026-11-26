@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { X, Sliders, Cpu, Key, Keyboard, RotateCcw, Plug } from "lucide-react";
+import { X, Sliders, Cpu, Key, Keyboard, RotateCcw, Plug, Archive } from "lucide-react";
 import { DEFAULT_HOTKEYS, type HotkeyAction, useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
@@ -7,6 +7,7 @@ import { useI18n } from "@/lib/i18n";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { ModelsSettings } from "./ModelsSettings";
 import { McpSettings } from "./McpSettings";
+import { ArchivedSessionsSettings } from "./ArchivedSessionsSettings";
 import type { PiSettings } from "@/types/ipc";
 
 function formatComboFromKeyEvent(e: React.KeyboardEvent): string | null {
@@ -184,6 +185,18 @@ export const SettingsModal: React.FC = () => {
             >
               <Plug className="w-4 h-4" />
               <span>{t("settings.nav.mcp")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openSettings("archived")}
+              className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left ${
+                section === "archived"
+                  ? "bg-active text-accent font-medium"
+                  : "text-tx-secondary hover:bg-hover"
+              }`}
+            >
+              <Archive className="w-4 h-4" />
+              <span>{t("settings.nav.archived")}</span>
             </button>
           </nav>
 
@@ -649,6 +662,7 @@ export const SettingsModal: React.FC = () => {
 
             {section === "models" && <ModelsSettings />}
             {section === "mcp" && <McpSettings />}
+            {section === "archived" && <ArchivedSessionsSettings />}
           </div>
         </div>
       </div>
