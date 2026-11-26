@@ -152,6 +152,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     const archived = new Set(archivedSessionIds);
     for (const s of sessions) {
       if (archived.has(s.sessionId)) continue;
+      // Empty sessions stay hidden once the user leaves them, but the active
+      // blank session remains visible while its draft is being composed.
+      if (!s.hasUserMessage && s.sessionId !== current?.sessionId) continue;
       const ws = s.cwd || t("sidebar.defaultWorkspace");
       const group = ensureWs(ws);
       if (

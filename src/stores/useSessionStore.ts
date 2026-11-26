@@ -133,6 +133,14 @@ interface DraftState {
 
 const HERO_DRAFT_KEY = "__hero__";
 
+function hasUserPrompt(entries: DisplayEntry[] | undefined): boolean {
+  return Boolean(
+    entries?.some(
+      (entry) => entry.kind === "message" && entry.message.role === "user"
+    )
+  );
+}
+
 function createEmptyRunState(): SessionRunState {
   return {
     isRunning: false,
@@ -370,6 +378,19 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     const initialPlan = get().draftPlanMode || undefined;
     const initialGoal = get().draftGoalObjective || undefined;
     const heroDraft = get().draftsBySession[HERO_DRAFT_KEY];
+    const previous = get().current;
+    const previousDraft = previous
+      ? get().draftsBySession[previous.sessionId] ?? {
+          text: get().composerDraft,
+          images: get().composerImages,
+        }
+      : undefined;
+    const pendingDraft =
+      previous &&
+      !hasUserPrompt(previous.linearEntries) &&
+      (previousDraft?.text || previousDraft?.images.length)
+        ? previousDraft
+        : heroDraft;
     const loaded = await api.sessionCreate(
       cwd,
       provider,
@@ -383,11 +404,9 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     const sid = loaded.sessionId;
     set((s) => {
       const nextDrafts = { ...s.draftsBySession };
-      const carriedText = s.current ? "" : (heroDraft?.text ?? s.composerDraft);
-      const carriedImgs = s.current ? [] : (heroDraft?.images ?? s.composerImages);
-      if (!s.current) {
-        delete nextDrafts[HERO_DRAFT_KEY];
-      }
+      const carriedText = pendingDraft?.text ?? "";
+      const carriedImgs = pendingDraft?.images ?? [];
+      delete nextDrafts[HERO_DRAFT_KEY];
       if (carriedText || carriedImgs.length > 0) {
         nextDrafts[sid] = { text: carriedText, images: carriedImgs };
       }
@@ -422,9 +441,25 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         mergedEntries === loaded.linearEntries
           ? loaded
           : { ...loaded, linearEntries: mergedEntries };
-      const draft = s.draftsBySession[sid];
+      const nextDrafts = { ...s.draftsBySession };
+      const previous = s.current;
+      if (
+        previous &&
+        previous.sessionId !== sid &&
+        !hasUserPrompt(previous.linearEntries)
+      ) {
+        const previousDraft = nextDrafts[previous.sessionId] ?? {
+          text: s.composerDraft,
+          images: s.composerImages,
+        };
+        if (previousDraft.text || previousDraft.images.length) {
+          nextDrafts[HERO_DRAFT_KEY] = previousDraft;
+        }
+      }
+      const draft = nextDrafts[sid];
       return {
         current: mergedLoaded,
+        draftsBySession: nextDrafts,
         composerDraft: draft?.text ?? "",
         composerImages: draft?.images ?? [],
         sessionModifiedFiles: extractModifiedFiles(mergedLoaded.linearEntries),

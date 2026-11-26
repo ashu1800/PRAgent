@@ -386,6 +386,7 @@ export interface SessionSummary {
   previewText: string;
   updatedAt: string;
   entryCount: number;
+  hasUserMessage: boolean;
 }
 
 export type GoalPhase = "active" | "paused" | "blocked" | "complete";

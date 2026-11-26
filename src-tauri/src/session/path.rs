@@ -18,6 +18,7 @@ pub struct SessionSummary {
     pub preview_text: String,
     pub updated_at: String,
     pub entry_count: usize,
+    pub has_user_message: bool,
 }
 
 pub fn encode_cwd(cwd: &Path) -> String {
@@ -107,6 +108,7 @@ fn read_session_summary(path: &Path) -> AppResult<Option<SessionSummary>> {
     let mut name: Option<String> = None;
     let mut preview_text = String::new();
     let mut updated_at = header.timestamp.clone();
+    let mut has_user_message = false;
 
     for line in lines {
         if line.trim().is_empty() {
@@ -122,13 +124,16 @@ fn read_session_summary(path: &Path) -> AppResult<Option<SessionSummary>> {
                 SessionPayload::SessionInfo { name: None } => {}
                 SessionPayload::Message {
                     message: AgentMessage::User { content, .. },
-                } if preview_text.is_empty() => {
-                    for part in content {
-                        if let UserContentPart::Text { text } = part {
-                            let clean = text.trim();
-                            if !clean.is_empty() {
-                                preview_text = clean.chars().take(120).collect();
-                                break;
+                } => {
+                    has_user_message = true;
+                    if preview_text.is_empty() {
+                        for part in content {
+                            if let UserContentPart::Text { text } = part {
+                                let clean = text.trim();
+                                if !clean.is_empty() {
+                                    preview_text = clean.chars().take(120).collect();
+                                    break;
+                                }
                             }
                         }
                     }
@@ -150,5 +155,6 @@ fn read_session_summary(path: &Path) -> AppResult<Option<SessionSummary>> {
         preview_text,
         updated_at,
         entry_count,
+        has_user_message,
     }))
 }
