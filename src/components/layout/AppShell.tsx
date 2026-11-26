@@ -202,7 +202,7 @@ export const AppShell: React.FC = () => {
         )}
 
         {/* Center Canvas with signature DSH 16px Top-Left Rounded Corner */}
-        <div className="relative flex flex-1 min-w-0 flex-col bg-canvas md:rounded-tl-[16px] overflow-hidden shadow-[inset_0_0_0_0.5px_var(--dsw-border-subtle)]">
+        <div className="relative flex flex-1 min-w-0 flex-col bg-canvas md:rounded-tl-[16px] md:rounded-tr-[16px] overflow-hidden shadow-[inset_0_0_0_0.5px_var(--dsw-border-subtle)]">
           {/* DSH Conversation Header (46px) */}
           <header
             className={`flex h-[46px] shrink-0 items-center justify-between px-5 gap-3 ${
