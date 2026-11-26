@@ -47,23 +47,23 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ content
         rehypePlugins={[rehypeKatex]}
         components={{
           h1: ({ children }) => (
-            <h1 className="text-lg font-semibold text-accent mt-3 mb-1">{children}</h1>
+            <h1 className="text-lg font-semibold text-warning mt-3 mb-1">{children}</h1>
           ),
           h2: ({ children }) => (
-            <h2 className="text-base font-semibold text-accent mt-3 mb-1">{children}</h2>
+            <h2 className="text-base font-semibold text-warning mt-3 mb-1">{children}</h2>
           ),
           h3: ({ children }) => (
-            <h3 className="text-sm font-semibold text-accent-ink mt-2 mb-1">{children}</h3>
+            <h3 className="text-sm font-semibold text-tx-primary mt-2 mb-1">{children}</h3>
           ),
           h4: ({ children }) => (
             <h4 className="text-sm font-semibold text-tx-primary mt-2 mb-1">{children}</h4>
           ),
           p: ({ children }) => <p className="leading-relaxed">{children}</p>,
           ul: ({ children }) => (
-            <ul className="list-disc pl-5 space-y-1 marker:text-accent">{children}</ul>
+            <ul className="list-disc pl-5 space-y-1 marker:text-warning">{children}</ul>
           ),
           ol: ({ children }) => (
-            <ol className="list-decimal pl-5 space-y-1 marker:text-accent">{children}</ol>
+            <ol className="list-decimal pl-5 space-y-1 marker:text-warning">{children}</ol>
           ),
           li: ({ children }) => <li className="leading-relaxed">{children}</li>,
           a: ({ href, children }) =>
@@ -75,7 +75,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ content
                   openUrl(href).catch(() => {});
                 }}
                 rel="noreferrer"
-                className="text-accent hover:underline cursor-pointer"
+                className="text-state-done hover:underline cursor-pointer"
               >
                 {children}
               </a>
@@ -88,9 +88,9 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ content
             </blockquote>
           ),
           strong: ({ children }) => (
-            <strong className="font-semibold text-accent-ink">{children}</strong>
+            <strong className="font-semibold text-tx-primary">{children}</strong>
           ),
-          em: ({ children }) => <em className="text-accent-ink italic">{children}</em>,
+          em: ({ children }) => <em className="text-tx-secondary italic">{children}</em>,
           del: ({ children }) => <del className="text-tx-muted line-through">{children}</del>,
           hr: () => <hr className="my-4 border-bd-subtle" />,
           table: ({ children }) => (
@@ -101,7 +101,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ content
             </div>
           ),
           th: ({ children }) => (
-            <th className="border border-bd-subtle bg-accent-subtle px-2.5 py-1.5 text-left font-medium text-accent">
+            <th className="border border-bd-subtle bg-warning-bg/40 px-2.5 py-1.5 text-left font-medium text-warning">
               {children}
             </th>
           ),
@@ -115,7 +115,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ content
             if (!isBlock) {
               return (
                 <code
-                  className="rounded bg-code px-1.5 py-0.5 font-mono text-[0.88em] text-accent-ink border border-accent-border/40"
+                  className="rounded bg-code px-1.5 py-0.5 font-mono text-[0.88em] text-warning border border-warning/30"
                   {...props}
                 >
                   {children}
