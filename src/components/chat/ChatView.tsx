@@ -262,6 +262,20 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   }, []);
 
   const latestAssistantId = entries[lastAssistantIdx]?.id;
+  const latestUserTurnId = useMemo(() => {
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const entry = entries[i];
+      if (entry.kind !== "message" || entry.message.role !== "user") continue;
+      const text = entry.message.content
+        .filter((part): part is { type: "text"; text: string } => part.type === "text")
+        .map((part) => part.text)
+        .join("\n")
+        .trim();
+      if (isGoalContinuePrompt(text)) continue;
+      return entry.id;
+    }
+    return null;
+  }, [entries]);
   const visibleEntries = showAllEntries ? entries : entries.slice(-MAX_RENDERED_ENTRIES);
   const visibleTurnGroups = groupEntriesIntoTurns(visibleEntries);
 
@@ -273,6 +287,13 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       if (!el) return;
       const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
       setAutoStick(distance < 64);
+
+      // At the bottom, the latest turn is what the user is looking at even
+      // though its top may be far below the viewport's top threshold.
+      if (distance < 64) {
+        setActiveTurnId(latestUserTurnId);
+        return;
+      }
 
       // Track nearest visible turn for TurnNavigator highlight
       const turnEls = el.querySelectorAll<HTMLElement>("[data-turn-id]");
@@ -291,8 +312,9 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   useEffect(() => {
     if (!isHeroPhase && autoStick && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+      if (latestUserTurnId) setActiveTurnId(latestUserTurnId);
     }
-  }, [isHeroPhase, current?.linearEntries.length, liveInlineBash, isCompacting, autoStick]);
+  }, [isHeroPhase, current?.linearEntries.length, liveInlineBash, isCompacting, autoStick, latestUserTurnId]);
 
   const scrollToBottom = () => {
     if (scrollRef.current) {
