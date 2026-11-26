@@ -239,11 +239,11 @@ export const AppShell: React.FC = () => {
           </div>
         </div>
 
+        {current && <SessionPanel />}
+
         {/* Right Multi-tab Workbench kept mounted to preserve live PTY terminals */}
         <RightWorkbench visible={workbenchOpen} />
       </div>
-
-      {current && <SessionPanel />}
     </div>
   );
 };

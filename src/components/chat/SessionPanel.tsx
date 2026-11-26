@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   CheckCircle2,
+  ChevronDown,
   FolderKanban,
   GitBranch,
   GitCompare,
@@ -169,10 +170,10 @@ export const SessionPanel: React.FC = () => {
   );
 
   return (
-    <aside className="fixed right-3 top-[52px] z-50 flex w-[300px] max-w-[calc(100vw-24px)] flex-col select-none">
-      <div className="mb-2 flex h-8 items-center justify-between rounded-xl border-[0.5px] border-bd-strong bg-elevated px-3 shadow-sm">
-        <div className="flex items-center gap-2 text-[13px] font-semibold text-tx-primary">
-          <Activity className="h-3.5 w-3.5 text-accent" />
+    <aside className="flex h-full w-[300px] shrink-0 flex-col bg-sidebar px-2 pb-2 select-none">
+      <div className="flex h-[46px] shrink-0 items-center justify-between px-2 pt-1">
+        <div className="flex items-center gap-2 text-[14px] font-semibold text-tx-primary">
+          <Activity className="h-4 w-4 text-accent" />
           {t("session.panel.title")}
         </div>
         <button
@@ -186,8 +187,14 @@ export const SessionPanel: React.FC = () => {
         </button>
       </div>
 
-      <div className="min-h-0 max-h-[calc(100vh-96px)] space-y-2 overflow-y-auto pb-3 text-xs">
+      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-0.5 pb-3 pt-2 text-xs">
         <div className="rounded-xl border-[0.5px] border-bd-strong bg-elevated p-3 shadow-sm">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-[11px] font-medium text-tx-secondary">
+              {t("session.panel.title")}
+            </span>
+            <ChevronDown className="h-3 w-3 text-tx-muted" />
+          </div>
           <div className="flex items-start gap-2.5">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
               <FolderKanban className="h-4 w-4" />
@@ -224,11 +231,20 @@ export const SessionPanel: React.FC = () => {
                 {t("session.panel.contextUsed", { pct: contextPct })}
               </span>
             </div>
-            <span className="font-mono text-[9px] text-tx-muted tabular-nums">
-              {formatContextTokens(current.contextStats.estimatedTokens)} /{" "}
-              {formatContextTokens(current.contextStats.contextWindow)}
-            </span>
+            <div className="flex items-center gap-1.5">
+              <span className="font-mono text-[9px] text-tx-muted tabular-nums">
+                {formatContextTokens(current.contextStats.estimatedTokens)} /{" "}
+                {formatContextTokens(current.contextStats.contextWindow)}
+              </span>
+              <ChevronDown className="h-3 w-3 text-tx-muted" />
+            </div>
           </div>
+          {current.contextStats.estimatedTokens === 0 ? (
+            <p className="mt-2 text-[10px] text-tx-muted">
+              {t("session.panel.contextEmpty")}
+            </p>
+          ) : (
+            <>
           <div className="mt-2.5 flex h-1.5 w-full items-center gap-[2px] overflow-hidden rounded-full bg-hover-solid/80">
             {contextRows.map(
               (row) =>
@@ -261,6 +277,8 @@ export const SessionPanel: React.FC = () => {
               {formatCacheHitRate(metrics.cachePct)}%
             </span>
           </div>
+            </>
+          )}
         </section>
 
         <div className="grid grid-cols-3 overflow-hidden rounded-xl border-[0.5px] border-bd-strong bg-elevated shadow-sm">
