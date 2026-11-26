@@ -15,6 +15,9 @@ import {
   Languages,
   MoreHorizontal,
   Terminal,
+  Files,
+  GitCompare,
+  Cpu,
 } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -30,6 +33,7 @@ export const TitleBar: React.FC = () => {
   const openSettings = useAppStore((s) => s.openSettings);
   const pushRecentCwd = useAppStore((s) => s.pushRecentCwd);
   const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
+  const activeWorkbenchTab = useAppStore((s) => s.activeWorkbenchTab);
   const { locale, setLocale, t } = useI18n();
   const createNewSession = useSessionStore((s) => s.createNewSession);
   const cwd = useWorkspaceStore((s) => s.cwd);
@@ -97,15 +101,6 @@ export const TitleBar: React.FC = () => {
         </button>
 
         <div className="mx-1 h-4 w-[0.5px] bg-bd-subtle" />
-
-        <button
-          type="button"
-          onClick={() => setActiveWorkbenchTab("terminal")}
-          className={iconButton}
-          title={t("wb.tab.terminal")}
-        >
-          <Terminal className="h-[15px] w-[15px]" />
-        </button>
 
         <button
           type="button"
@@ -232,6 +227,34 @@ export const TitleBar: React.FC = () => {
         onDoubleClick={() => appWin.toggleMaximize().catch(() => {})}
         className="h-full flex-1 cursor-default"
       />
+
+      <div className="flex items-center gap-0.5">
+        {[
+          { id: "files" as const, label: t("wb.tab.files"), Icon: Files },
+          { id: "changes" as const, label: t("wb.tab.changes"), Icon: GitCompare },
+          { id: "terminal" as const, label: t("wb.tab.terminal"), Icon: Terminal },
+          { id: "context" as const, label: t("wb.tab.context"), Icon: Cpu },
+        ].map(({ id, label, Icon }) => {
+          const active = activeWorkbenchTab === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setActiveWorkbenchTab(id)}
+              className={`${iconButton} ${
+                active ? "bg-hover text-accent" : ""
+              }`}
+              title={label}
+              aria-label={label}
+              aria-pressed={active}
+            >
+              <Icon className="h-[15px] w-[15px]" />
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="mx-1 h-4 w-[0.5px] bg-bd-subtle" />
 
       <div className="-mr-2.5 flex h-full items-center">
         <button

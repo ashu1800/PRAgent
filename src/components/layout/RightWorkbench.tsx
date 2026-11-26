@@ -1,29 +1,16 @@
 import React, { useEffect, useRef } from "react";
-import { Files, GitCompare, Terminal as TerminalIcon, Cpu } from "lucide-react";
-import { useAppStore, type WorkbenchTab } from "@/stores/useAppStore";
-import { useI18n, type I18nKey } from "@/lib/i18n";
+import { useAppStore } from "@/stores/useAppStore";
+import { useI18n } from "@/lib/i18n";
 import { FileTreeTab } from "@/components/workbench/FileTreeTab";
 import { ChangesDiffTab } from "@/components/workbench/ChangesDiffTab";
 import { TerminalTab } from "@/components/workbench/TerminalTab";
 import { ContextStatsTab } from "@/components/workbench/ContextStatsTab";
-
-const TABS: {
-  id: WorkbenchTab;
-  labelKey: I18nKey;
-  icon: React.ComponentType<{ className?: string }>;
-}[] = [
-  { id: "files", labelKey: "wb.tab.files", icon: Files },
-  { id: "changes", labelKey: "wb.tab.changes", icon: GitCompare },
-  { id: "terminal", labelKey: "wb.tab.terminal", icon: TerminalIcon },
-  { id: "context", labelKey: "wb.tab.context", icon: Cpu },
-];
 
 export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
   const workbenchWidth = useAppStore((s) => s.workbenchWidth);
   const setWorkbenchWidth = useAppStore((s) => s.setWorkbenchWidth);
   const persistPrefs = useAppStore((s) => s.persistPrefs);
   const activeWorkbenchTab = useAppStore((s) => s.activeWorkbenchTab);
-  const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
   const { t } = useI18n();
 
   const dragging = useRef(false);
@@ -83,29 +70,6 @@ export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
         title={t("wb.resizeTip")}
       >
         <div className="mx-auto h-full w-[2px] bg-transparent group-hover:bg-accent/50 transition-colors" />
-      </div>
-
-      {/* Compact tab strip with blue active underline */}
-      <div className="flex h-[42px] shrink-0 items-stretch gap-4 border-b-[0.5px] border-bd-divider bg-canvas px-3">
-        {TABS.map((tab) => {
-          const Icon = tab.icon;
-          const active = activeWorkbenchTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setActiveWorkbenchTab(tab.id)}
-              className={`relative flex items-center gap-1.5 text-[12.5px] font-medium transition-colors cursor-pointer ${
-                active
-                  ? "text-accent after:absolute after:bottom-0 after:left-0 after:right-0 after:h-[2px] after:rounded-full after:bg-accent after:content-['']"
-                  : "text-tx-tertiary hover:text-tx-primary"
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              <span>{t(tab.labelKey)}</span>
-            </button>
-          );
-        })}
       </div>
 
       {/* Tab Body */}
