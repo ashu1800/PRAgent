@@ -6,7 +6,6 @@ import {
   GitBranch,
   GitCompare,
   Loader2,
-  MoreHorizontal,
   PanelRight,
 } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
@@ -43,8 +42,6 @@ export const SessionPanel: React.FC = () => {
   const gitDiff = useWorkspaceStore((s) => s.gitDiff);
   const workbenchOpen = useAppStore((s) => s.workbenchOpen);
   const setWorkbenchOpen = useAppStore((s) => s.setWorkbenchOpen);
-  const setTreeModalOpen = useAppStore((s) => s.setTreeModalOpen);
-  const openSettings = useAppStore((s) => s.openSettings);
   const { locale, t } = useI18n();
 
   const metrics = useMemo(() => {
@@ -144,24 +141,6 @@ export const SessionPanel: React.FC = () => {
           {t("session.panel.title")}
         </div>
         <div className="flex items-center gap-0.5">
-          <button
-            type="button"
-            onClick={() => setTreeModalOpen(true)}
-            className="flex h-7 w-7 items-center justify-center rounded-lg text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
-            title={`${t("header.treeTooltip")} (${current.totalEntries})`}
-            aria-label={t("header.treeTooltip")}
-          >
-            <GitBranch className="h-[15px] w-[15px] text-accent" />
-          </button>
-          <button
-            type="button"
-            onClick={() => openSettings("models")}
-            className="flex h-7 w-7 items-center justify-center rounded-lg text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
-            title={t("header.settingsTooltip")}
-            aria-label={t("header.settingsTooltip")}
-          >
-            <MoreHorizontal className="h-[15px] w-[15px]" />
-          </button>
           <button
             type="button"
             onClick={() => setWorkbenchOpen(!workbenchOpen)}
