@@ -130,7 +130,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
     if (cwd) ensureWs(cwd);
     for (const rc of recentCwds) {
-      if (rc) ensureWs(rc);
+      if (!rc) continue;
+      const recentKey = normWs(rc);
+      const hasSession = sessions.some((s) => normWs(s.cwd || "") === recentKey);
+      if (recentKey === normWs(cwd) || hasSession) {
+        ensureWs(rc);
+      }
     }
     const q = searchQuery.trim().toLowerCase();
     for (const s of sessions) {

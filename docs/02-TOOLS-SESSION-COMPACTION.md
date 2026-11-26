@@ -120,7 +120,7 @@ Pi 的核心约束：**所有工具返回给模型的文本上限为 `2000 行` 
 ## 2. JSONL v3 会话树与 `SessionManager` (`session/`)
 
 ### 2.1 目录编码规则 (`session/path.rs`)
-- **根目录**：`<agent_dir>/sessions/`
+- **根目录**：`~/.pragent/sessions/`（PRAgent 独立会话库；显式设置 `PRAGENT_AGENT_DIR`/`PI_CODING_AGENT_DIR` 时使用该目录下的 `sessions/`）
 - **项目子目录名** `encode_cwd(cwd: &Path) -> String`：
   - 将路径字符串去除前导 `/` 或 `\` 后，把所有 `/`、`\`、`:` 替换为 `-`，再在前后包裹 `--`。
   - 例：`/Users/me/app` -> `--Users-me-app--`

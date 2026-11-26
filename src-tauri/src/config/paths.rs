@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone)]
 pub struct PiPaths {
     pub agent_dir: PathBuf,
+    pub sessions_dir: PathBuf,
 }
 
 impl PiPaths {
@@ -14,6 +15,7 @@ impl PiPaths {
         if let Some(dir) = custom_dir {
             return Self {
                 agent_dir: dir.to_path_buf(),
+                sessions_dir: dir.join("sessions"),
             };
         }
         // Native Pi environment variable first, then the legacy PRAgent override.
@@ -21,8 +23,10 @@ impl PiPaths {
             if let Ok(custom) = std::env::var(env_key) {
                 let trimmed = custom.trim();
                 if !trimmed.is_empty() {
+                    let expanded = expand_tilde(trimmed);
                     return Self {
-                        agent_dir: expand_tilde(trimmed),
+                        agent_dir: expanded.clone(),
+                        sessions_dir: expanded.join("sessions"),
                     };
                 }
             }
@@ -31,12 +35,15 @@ impl PiPaths {
         let native = home.join(".pi").join("agent");
         let legacy = home.join(".pragent");
         // Preserve data from older PRAgent builds only when no native Pi dir exists.
+        let agent_dir = if native.exists() || !legacy.exists() {
+            native
+        } else {
+            legacy
+        };
+        // PRAgent sessions must not be mixed with Pi's shared session history.
         Self {
-            agent_dir: if native.exists() || !legacy.exists() {
-                native
-            } else {
-                legacy
-            },
+            sessions_dir: home.join(".pragent").join("sessions"),
+            agent_dir,
         }
     }
 
@@ -83,7 +90,7 @@ impl PiPaths {
     }
 
     pub fn sessions_dir(&self) -> PathBuf {
-        self.agent_dir.join("sessions")
+        self.sessions_dir.clone()
     }
 
     pub fn global_skills_dir(&self) -> PathBuf {

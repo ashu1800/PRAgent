@@ -49,7 +49,7 @@ export type AgentStreamEvent =
 ### 2.2 Session 与 Tree 管理 (`commands/session_cmd.rs`)
 | Command 名 | 参数 | 返回值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `session_list` | `cwd?: string`, `limit?: number` | `Promise<SessionSummary[]>` | 扫描 `~/.pi/agent/sessions/`（按 `cwd` 过滤或全局），返回标题/首句/时间/消息数/路径 |
+| `session_list` | `cwd?: string`, `limit?: number` | `Promise<SessionSummary[]>` | 扫描 `~/.pragent/sessions/`（按 `cwd` 过滤或全局），返回标题/首句/时间/消息数/路径 |
 | `session_create` | `cwd: string`, `provider?: string`, `modelId?: string` | `Promise<SessionLoadedState>` | 新建 JSONL v3 文件，返回初始空状态与当前有效配置 |
 | `session_load` | `sessionPath: string` | `Promise<SessionLoadedState>` | 解析 JSONL 构建内存树，返回全量树节点、默认活跃 `leafId`、线性化展示条目及当前模型/Thinking 状态 |
 | `session_get_tree` | `sessionId: string` | `Promise<SessionTreeNode[]>` | 返回树形可视化所需节点列表（`id`, `parentId`, `type`, `previewText`, `label`, `timestamp`, `isOnActivePath`） |

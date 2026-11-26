@@ -2,7 +2,8 @@
 
 > 状态日期：2026-11-26  
 > 对应审查报告：[CODE_QUALITY_REVIEW.md](<E:/PRAgent/CODE_QUALITY_REVIEW.md>)  
-> 本文件记录本轮实际修改；审查报告保留原始问题清单，不随修复改写。
+> 本文件记录本轮实际修改；审查报告保留原始问题清单，不随修复改写。  
+> 会话库独立：PRAgent 默认会话目录为 `~/.pragent/sessions`，不再扫描/共享 Pi 的 `~/.pi/agent/sessions`；显式设置 `PRAGENT_AGENT_DIR`/`PI_CODING_AGENT_DIR` 时使用该目录下的 `sessions/`。
 
 ## 1. 当前结论
 
@@ -15,7 +16,7 @@
 
 | 编号 | 状态 | 修复内容 |
 |---|---|---|
-| P0-1 | 已修复 | `PiPaths` 默认改为 `~/.pi/agent` 与 `<cwd>/.pi`；支持 `PI_CODING_AGENT_DIR`，保留 `PRAGENT_AGENT_DIR` 和旧目录回退；前端文案同步 |
+| P0-1 | 已修复 | `PiPaths` 配置默认改为 `~/.pi/agent` 与 `<cwd>/.pi`；会话库单独使用 `~/.pragent/sessions`；支持 `PI_CODING_AGENT_DIR`，保留 `PRAGENT_AGENT_DIR` 和旧目录回退；前端文案同步 |
 | P1-1 | 已修复 | `auth.json` 恢复 Pi 兼容明文写入；旧 `dpapi:v1:` 仍可读取，下次保存迁移为明文 |
 | P1-2 | 已修复 | OAuth 登录改用 `AuthStore::load(auth_path)?`，解析失败不再用空 store 覆盖全部凭据 |
 | P1-3 | 已修复 | 新增 Anthropic/OpenAI/Google/DeepSeek/OpenRouter/Ollama 六个内置 Provider 与默认模型；`models.json` 可覆盖 |

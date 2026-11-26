@@ -12,7 +12,7 @@
    - `<agent_dir>/settings.json`（全局设置）与 `<cwd>/.pi/settings.json`（项目覆盖设置，合并时项目级字段覆盖全局字段；数组字段如 `enabledModels` 按项目级替换或根据设置语义合并）
    - `<agent_dir>/models.json`（自定义 Provider / 模型覆盖）
    - `<agent_dir>/auth.json`（凭证存储；Unix 下新建/写入后设置 `0o600` 权限，Windows 使用默认用户权限）
-   - `<agent_dir>/sessions/`（JSONL 会话根目录）
+   - `<agent_dir>/sessions/`（JSONL 会话根目录；默认实际使用独立的 `~/.pragent/sessions/`，不与 Pi 会话库共享）
    - `<agent_dir>/skills/` 与 `<cwd>/.pi/skills/`（及兼容 `<cwd>/.agents/skills/`）
    - `<agent_dir>/prompts/` 与 `<cwd>/.pi/prompts/`
 
