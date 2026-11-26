@@ -18,8 +18,44 @@ import {
   normalizePermissionPolicy,
   normalizeWorkspacePathKey,
 } from "../src/lib/agentHelpers.ts";
+import { groupEntriesIntoTurns } from "../src/lib/chatTurns.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+describe("chatTurns", () => {
+  it("groups each user prompt and its following entries into one task", () => {
+    const user = (id: string, text: string) =>
+      ({
+        kind: "message",
+        id,
+        timestamp: new Date().toISOString(),
+        message: { role: "user", content: [{ type: "text", text }], timestamp: 1 },
+      }) as any;
+    const assistant = (id: string) =>
+      ({
+        kind: "message",
+        id,
+        timestamp: new Date().toISOString(),
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "done" }],
+          api: "openai-completions",
+          provider: "test",
+          model: "test",
+          timestamp: 2,
+        },
+      }) as any;
+
+    const groups = groupEntriesIntoTurns([
+      user("u1", "first task"),
+      assistant("a1"),
+      user("u2", "second task"),
+      assistant("a2"),
+    ]);
+    assert.deepEqual(groups.map((group) => group.id), ["u1", "u2"]);
+    assert.deepEqual(groups.map((group) => group.entries.length), [2, 2]);
+  });
+});
 
 describe("agentHelpers", () => {
   it("normalizes and cycles execution permission policies", () => {

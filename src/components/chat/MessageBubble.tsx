@@ -39,6 +39,7 @@ interface MessageBubbleProps {
   usageInput?: number;
   usageCacheRead?: number;
   usageOutput?: number;
+  compactProcess?: boolean;
 }
 
 export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
@@ -49,6 +50,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   usageInput,
   usageCacheRead,
   usageOutput,
+  compactProcess = false,
 }) => {
   const hideThinking = useConfigStore(
     (s) => s.bundle?.effectiveSettings.hideThinkingBlock ?? false
@@ -370,6 +372,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
 
     message.content.forEach((part, idx) => {
       if (part.type === "toolCall") {
+        if (compactProcess) return;
         const paired = toolResultMap[part.id];
         const live = liveTools[part.id];
         const canStillBeRunning = activeRunInThisSession && isLatestAssistant;
@@ -403,7 +406,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
       } else {
         flush(String(idx));
         if (part.type === "thinking") {
-          if (!hideThinking) {
+          if (!hideThinking && !compactProcess) {
             nodes.push(<ThinkingBlock key={`th-${idx}`} thinking={part.thinking} />);
           }
         } else if (part.type === "text") {

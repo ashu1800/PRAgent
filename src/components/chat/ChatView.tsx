@@ -14,7 +14,9 @@ import { useConfigStore } from "@/stores/useConfigStore";
 import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
 import { isGoalContinuePrompt } from "@/lib/agentHelpers";
-import { MessageBubble, type PairedToolResult } from "./MessageBubble";
+import { groupEntriesIntoTurns } from "@/lib/chatTurns";
+import type { PairedToolResult } from "./MessageBubble";
+import { TaskTurn, type TurnUsage } from "./TaskTurn";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ToolCallGroup } from "@/components/tools/ToolCallGroup";
@@ -172,10 +174,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const { entries, lastAssistantIdx, turnUsageByEntryId } = useMemo(() => {
     const list = current?.linearEntries || [];
     let lastIdx = -1;
-    const usageMap: Record<
-      string,
-      { model: string; input: number; cacheRead: number; output: number }
-    > = {};
+    const usageMap: Record<string, TurnUsage> = {};
 
     let turnAssistantId: string | null = null;
     let turnModel = "";
@@ -239,6 +238,10 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       }
     };
   }, []);
+
+  const latestAssistantId = entries[lastAssistantIdx]?.id;
+  const visibleEntries = showAllEntries ? entries : entries.slice(-MAX_RENDERED_ENTRIES);
+  const visibleTurnGroups = groupEntriesIntoTurns(visibleEntries);
 
   const handleScroll = () => {
     if (scrollRafRef.current !== null) return;
@@ -420,28 +423,16 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
               </button>
             </div>
           )}
-          {(showAllEntries ? entries : entries.slice(-MAX_RENDERED_ENTRIES)).map((entry) => {
-            const turnUsage = turnUsageByEntryId[entry.id];
-            return (
-              <div
-                key={entry.id}
-                style={{
-                  contentVisibility: "auto",
-                  containIntrinsicSize: "auto 120px",
-                }}
-              >
-                <MessageBubble
-                  entry={entry}
-                  toolResultMap={toolResultMap}
-                  isLatestAssistant={entry.id === entries[lastAssistantIdx]?.id}
-                  usageModel={turnUsage?.model}
-                  usageInput={turnUsage?.input}
-                  usageCacheRead={turnUsage?.cacheRead}
-                  usageOutput={turnUsage?.output}
-                />
-              </div>
-            );
-          })}
+          {visibleTurnGroups.map((turn, turnIndex) => (
+            <TaskTurn
+              key={turn.id}
+              entries={turn.entries}
+              toolResultMap={toolResultMap}
+              usageByEntryId={turnUsageByEntryId}
+              latestAssistantId={latestAssistantId}
+              running={isRunningInSession && turnIndex === visibleTurnGroups.length - 1}
+            />
+          ))}
 
           <StreamingTurnSection
             scrollRef={scrollRef}

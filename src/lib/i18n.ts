@@ -61,6 +61,10 @@ const zhCN = {
   "chat.dismiss": "关闭",
   "chat.scrollToBottom": "回到底部",
   "chat.showEarlier": "显示更早的 {count} 条消息",
+  "chat.taskCompleted": "已完成",
+  "chat.taskCompletedWithDuration": "已完成，用时 {duration}",
+  "chat.expandTask": "展开本轮任务",
+  "chat.collapseTask": "收起本轮任务",
   "chat.loadWarning": "会话文件有 {count} 行损坏，已跳过；历史可能不完整",
   "chat.retrying": "触发限流或网络波动 — 第 {attempt}/{maxAttempts} 次重试（{seconds}s 后）...",
 
@@ -559,6 +563,10 @@ const en: Record<I18nKey, string> = {
   "chat.dismiss": "Dismiss",
   "chat.scrollToBottom": "Scroll to bottom",
   "chat.showEarlier": "Show {count} earlier messages",
+  "chat.taskCompleted": "Completed",
+  "chat.taskCompletedWithDuration": "Completed in {duration}",
+  "chat.expandTask": "Expand this turn",
+  "chat.collapseTask": "Collapse this turn",
   "chat.loadWarning": "{count} malformed JSONL line(s) were skipped; history may be incomplete",
   "chat.retrying": "Rate limited or network error — retrying ({attempt}/{maxAttempts}) in {seconds}s...",
 
