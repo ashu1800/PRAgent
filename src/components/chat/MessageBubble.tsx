@@ -234,7 +234,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   };
 
   // DSH 28px circle icon actions
-  const ActionBar = (
+  const isToolProcessMessage =
+    message.role === "assistant" &&
+    message.content.some((part) => part.type === "toolCall");
+  const ActionBar = isToolProcessMessage ? null : (
     <div className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-0.5 text-tx-tertiary">
       {copyText && (
         <button
