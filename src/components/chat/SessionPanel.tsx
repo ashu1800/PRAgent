@@ -13,6 +13,7 @@ import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
 import { formatElapsedDuration, formatCacheHitRate } from "@/lib/agentHelpers";
+import { formatContextTokens, getContextBreakdown } from "@/lib/contextStats";
 import type { DisplayEntry } from "@/types/ipc";
 
 interface BackgroundTask {
@@ -108,6 +109,40 @@ export const SessionPanel: React.FC = () => {
   if (!current) return null;
 
   const contextPct = Math.min(100, Math.round(current.contextStats.usageRatio * 100));
+  const breakdown = getContextBreakdown(current.contextStats);
+  const workspaceName = cwd
+    ? cwd.split(/[\\/]/).filter(Boolean).pop() || cwd
+    : t("session.panel.noWorkspace");
+  const contextRows = [
+    {
+      key: "messages",
+      label: t("stats.ctxConversation"),
+      color: "bg-blue-500",
+      tokens: breakdown.messagesTokens,
+      pct: breakdown.messagesPct,
+    },
+    {
+      key: "tools",
+      label: t("stats.ctxToolsDef"),
+      color: "bg-warning",
+      tokens: breakdown.toolsTokens,
+      pct: breakdown.toolsPct,
+    },
+    {
+      key: "system",
+      label: t("stats.ctxSystemPrompt"),
+      color: "bg-success",
+      tokens: breakdown.systemPromptTokens,
+      pct: breakdown.systemPromptPct,
+    },
+    {
+      key: "free",
+      label: t("stats.ctxFreeSpace"),
+      color: "bg-hover-solid",
+      tokens: breakdown.freeTokens,
+      pct: breakdown.freePct,
+    },
+  ];
   const gitFiles = gitDiff?.files ?? [];
   const branch = gitDiff?.branch;
 
@@ -164,10 +199,13 @@ export const SessionPanel: React.FC = () => {
               <FolderKanban className="h-4 w-4" />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5">
-                <span className="text-[12px] font-semibold text-tx-primary">PRAgent</span>
+              <div className="text-[10px] text-tx-muted">
+                {t("session.panel.thisComputer")}
               </div>
-              <div className="mt-0.5 truncate text-[10px] text-tx-muted" title={cwd}>
+              <div className="mt-0.5 truncate text-[12px] font-semibold text-tx-primary" title={cwd}>
+                {workspaceName}
+              </div>
+              <div className="mt-0.5 truncate font-mono text-[9px] text-tx-muted" title={cwd}>
                 {cwd || t("session.panel.noWorkspace")}
               </div>
             </div>
@@ -181,6 +219,55 @@ export const SessionPanel: React.FC = () => {
             <span className="shrink-0">{t("session.panel.projectDir")}</span>
           </div>
         </div>
+
+        <section className="rounded-xl border-[0.5px] border-bd-subtle bg-surface/60 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-medium text-tx-secondary">
+                {t("session.panel.contextLabel")}
+              </span>
+              <span className="rounded-full bg-hover px-1.5 py-0.5 font-mono text-[9px] text-tx-tertiary">
+                {t("session.panel.contextUsed", { pct: contextPct })}
+              </span>
+            </div>
+            <span className="font-mono text-[9px] text-tx-muted tabular-nums">
+              {formatContextTokens(current.contextStats.estimatedTokens)} /{" "}
+              {formatContextTokens(current.contextStats.contextWindow)}
+            </span>
+          </div>
+          <div className="mt-2.5 flex h-1.5 w-full items-center gap-[2px] overflow-hidden rounded-full bg-hover-solid/80">
+            {contextRows.map(
+              (row) =>
+                row.tokens > 0 && (
+                  <div
+                    key={row.key}
+                    className={`h-full rounded-full ${row.color}`}
+                    style={{ width: `${row.pct}%`, minWidth: "3px" }}
+                  />
+                )
+            )}
+          </div>
+          <div className="mt-2.5 space-y-1.5">
+            {contextRows.map((row) => (
+              <div key={row.key} className="flex items-center justify-between gap-2 text-[10px]">
+                <div className="flex min-w-0 items-center gap-1.5 text-tx-secondary">
+                  <span className={`h-2 w-2 shrink-0 rounded-[2px] ${row.color}`} />
+                  <span className="truncate">{row.label}</span>
+                </div>
+                <div className="flex shrink-0 items-center gap-2 font-mono tabular-nums">
+                  <span className="text-tx-primary">{formatContextTokens(row.tokens)}</span>
+                  <span className="w-9 text-right text-tx-muted">{row.pct.toFixed(1)}%</span>
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="mt-2.5 flex items-center justify-between border-t-[0.5px] border-bd-subtle pt-2 text-[10px] text-tx-muted">
+            <span>{t("session.panel.cacheLabel")}</span>
+            <span className="font-mono tabular-nums text-tx-secondary">
+              {formatCacheHitRate(metrics.cachePct)}%
+            </span>
+          </div>
+        </section>
 
         <div className="grid grid-cols-3 overflow-hidden rounded-xl border-[0.5px] border-bd-subtle bg-surface/60">
           {[
@@ -276,33 +363,6 @@ export const SessionPanel: React.FC = () => {
             </div>
           )
         )}
-      </div>
-
-      <div className="shrink-0 border-t-[0.5px] border-bd-subtle px-3 pb-3 pt-3">
-        <div className="flex items-center justify-between text-[10px] text-tx-muted">
-          <span>{t("session.panel.contextLabel")}</span>
-          <span
-            className={`font-mono tabular-nums ${
-              contextPct > 85 ? "text-danger" : contextPct > 65 ? "text-warning" : "text-success"
-            }`}
-          >
-            {contextPct}%
-          </span>
-        </div>
-        <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-hover">
-          <div
-            className={`h-full rounded-full transition-all ${
-              contextPct > 85 ? "bg-danger" : contextPct > 65 ? "bg-warning" : "bg-success"
-            }`}
-            style={{ width: `${contextPct}%` }}
-          />
-        </div>
-        <div className="mt-2 flex items-center justify-between text-[10px] text-tx-muted">
-          <span>{t("session.panel.cacheLabel")}</span>
-          <span className="font-mono tabular-nums text-tx-secondary">
-            {formatCacheHitRate(metrics.cachePct)}%
-          </span>
-        </div>
       </div>
     </aside>
   );

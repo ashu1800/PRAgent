@@ -1,16 +1,11 @@
 import React, { useState } from "react";
 import { useI18n } from "@/lib/i18n";
+import { formatContextTokens, getContextBreakdown } from "@/lib/contextStats";
 import type { ContextStats } from "@/types/ipc";
 
 interface ContextMeterProps {
   stats: ContextStats;
   className?: string;
-}
-
-function formatPopoverTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}K`;
-  return String(Math.max(0, Math.round(n)));
 }
 
 export const ContextMeter: React.FC<ContextMeterProps> = ({ stats, className = "" }) => {
@@ -22,20 +17,38 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({ stats, className = "
   const dashOffset = circumference * (1 - pct / 100);
   const color =
     pct > 85 ? "var(--dsw-danger)" : pct > 65 ? "var(--dsw-warning)" : "var(--dsw-success)";
+  const breakdown = getContextBreakdown(stats);
 
-  const contextWindow = Math.max(1, stats.contextWindow);
-  const systemTokens = stats.systemTokens ?? 0;
-  const systemPromptTokens = stats.systemPromptTokens ?? systemTokens;
-  const toolsTokens = stats.toolsTokens ?? 0;
-  const messagesTokens =
-    stats.messagesTokens ??
-    Math.max(0, stats.estimatedTokens - systemPromptTokens - toolsTokens);
-  const systemPct = Math.min(100, (systemPromptTokens / contextWindow) * 100);
-  const toolsPct = Math.min(Math.max(0, 100 - systemPct), (toolsTokens / contextWindow) * 100);
-  const messagesPct = Math.min(
-    Math.max(0, 100 - systemPct - toolsPct),
-    (messagesTokens / contextWindow) * 100
-  );
+  const rows = [
+    {
+      key: "messages",
+      label: t("stats.ctxConversation"),
+      color: "bg-blue-500",
+      tokens: breakdown.messagesTokens,
+      pct: breakdown.messagesPct,
+    },
+    {
+      key: "tools",
+      label: t("stats.ctxToolsDef"),
+      color: "bg-warning",
+      tokens: breakdown.toolsTokens,
+      pct: breakdown.toolsPct,
+    },
+    {
+      key: "system",
+      label: t("stats.ctxSystemPrompt"),
+      color: "bg-success",
+      tokens: breakdown.systemPromptTokens,
+      pct: breakdown.systemPromptPct,
+    },
+    {
+      key: "free",
+      label: t("stats.ctxFreeSpace"),
+      color: "bg-hover-solid",
+      tokens: breakdown.freeTokens,
+      pct: breakdown.freePct,
+    },
+  ];
 
   return (
     <div
@@ -78,67 +91,44 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({ stats, className = "
       {open && (
         <div
           role="tooltip"
-          className="absolute bottom-full right-0 z-40 mb-2.5 w-[264px] rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover p-3.5 text-[12px] leading-5"
+          className="absolute bottom-full right-0 z-40 mb-2.5 w-[286px] rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover p-3.5 text-[12px] leading-5"
         >
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-baseline gap-1.5">
-              <span className="text-tx-secondary">{t("stats.ctxUsedTitle")}</span>
-              <span className="font-semibold text-tx-primary tabular-nums">{pct}%</span>
-            </div>
-            <span className="font-semibold text-tx-primary tabular-nums">
-              ~{formatPopoverTokens(stats.estimatedTokens)} / {formatPopoverTokens(stats.contextWindow)}
+            <span className="font-medium text-tx-primary">{t("stats.ctxWindowTitle")}</span>
+            <span className="font-mono text-[11px] text-tx-secondary tabular-nums">
+              {formatContextTokens(stats.estimatedTokens)} /{" "}
+              {formatContextTokens(stats.contextWindow)} ({pct}%)
             </span>
           </div>
 
           <div className="my-2.5 flex h-1.5 w-full items-center gap-[2px] overflow-hidden rounded-full bg-hover-solid/80">
-            {systemPromptTokens > 0 && (
-              <div
-                className="h-full rounded-full bg-zinc-400"
-                style={{ width: `${systemPct}%`, minWidth: "3px" }}
-              />
-            )}
-            {toolsTokens > 0 && (
-              <div
-                className="h-full rounded-full bg-violet-400"
-                style={{ width: `${toolsPct}%`, minWidth: "3px" }}
-              />
-            )}
-            {messagesTokens > 0 && (
-              <div
-                className="h-full rounded-full bg-blue-500"
-                style={{ width: `${messagesPct}%`, minWidth: "3px" }}
-              />
+            {rows.map(
+              (row) =>
+                row.tokens > 0 && (
+                  <div
+                    key={row.key}
+                    className={`h-full rounded-full ${row.color}`}
+                    style={{ width: `${row.pct}%`, minWidth: "3px" }}
+                  />
+                )
             )}
           </div>
 
           <div className="space-y-1.5 text-[12px]">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-tx-secondary">
-                <span className="h-2.5 w-2.5 shrink-0 rounded-[3px] bg-zinc-400" />
-                <span>{t("stats.ctxSystemPrompt")}</span>
+            {rows.map((row) => (
+              <div key={row.key} className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-tx-secondary">
+                  <span className={`h-2.5 w-2.5 shrink-0 rounded-[3px] ${row.color}`} />
+                  <span>{row.label}</span>
+                </div>
+                <div className="flex items-center gap-2 font-mono tabular-nums">
+                  <span className="text-tx-primary">{formatContextTokens(row.tokens)}</span>
+                  <span className="w-10 text-right text-tx-muted">
+                    {row.pct.toFixed(1)}%
+                  </span>
+                </div>
               </div>
-              <span className="font-medium text-tx-primary tabular-nums">
-                ~{formatPopoverTokens(systemPromptTokens)}
-              </span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-tx-secondary">
-                <span className="h-2.5 w-2.5 shrink-0 rounded-[3px] bg-violet-400" />
-                <span>{t("stats.ctxToolsDef")}</span>
-              </div>
-              <span className="font-medium text-tx-primary tabular-nums">
-                ~{formatPopoverTokens(toolsTokens)}
-              </span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-tx-secondary">
-                <span className="h-2.5 w-2.5 shrink-0 rounded-[3px] bg-blue-500" />
-                <span>{t("stats.ctxConversation")}</span>
-              </div>
-              <span className="font-medium text-tx-primary tabular-nums">
-                ~{formatPopoverTokens(messagesTokens)}
-              </span>
-            </div>
+            ))}
           </div>
         </div>
       )}

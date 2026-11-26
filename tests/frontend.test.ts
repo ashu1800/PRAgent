@@ -19,6 +19,7 @@ import {
   normalizeWorkspacePathKey,
 } from "../src/lib/agentHelpers.ts";
 import { groupEntriesIntoTurns } from "../src/lib/chatTurns.ts";
+import { getContextBreakdown } from "../src/lib/contextStats.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -54,6 +55,32 @@ describe("chatTurns", () => {
     ]);
     assert.deepEqual(groups.map((group) => group.id), ["u1", "u2"]);
     assert.deepEqual(groups.map((group) => group.entries.length), [2, 2]);
+  });
+});
+
+describe("contextStats", () => {
+  it("splits context usage into prompt, tools, messages, and free space", () => {
+    const breakdown = getContextBreakdown({
+      estimatedTokens: 380,
+      contextWindow: 1000,
+      usageRatio: 0.38,
+      compactionCount: 0,
+      systemPromptTokens: 50,
+      toolsTokens: 100,
+      messagesTokens: 230,
+    });
+
+    assert.equal(breakdown.systemPromptTokens, 50);
+    assert.equal(breakdown.toolsTokens, 100);
+    assert.equal(breakdown.messagesTokens, 230);
+    assert.equal(breakdown.freeTokens, 620);
+    assert.ok(Math.abs(
+      breakdown.systemPromptPct +
+        breakdown.toolsPct +
+        breakdown.messagesPct +
+        breakdown.freePct -
+        100
+    ) < 0.001);
   });
 });
 

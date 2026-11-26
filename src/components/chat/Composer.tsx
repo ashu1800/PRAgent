@@ -5,15 +5,12 @@ import {
   ArrowUp,
   Plus,
   X,
-  ChevronDown,
   FastForward,
   FileCode2,
   Terminal,
   Sparkles,
   Shield,
   ShieldAlert,
-  Check,
-  Settings,
   Compass,
   Target,
 } from "lucide-react";
@@ -33,15 +30,15 @@ import {
 } from "@/lib/agentHelpers";
 import { safeCopyText } from "@/lib/clipboard";
 import { useI18n } from "@/lib/i18n";
-import { ThinkingLevelSlider } from "./ThinkingLevelSlider";
+import { ModelEffortSelector, type ThinkingOption } from "./ModelEffortSelector";
 import { ContextMeter } from "./ContextMeter";
 import type { ImageAttachment, ThinkingLevel } from "@/types/ipc";
 
-const THINKING_OPTIONS: { value: ThinkingLevel; label: string }[] = [
+const THINKING_OPTIONS: ThinkingOption[] = [
   { value: "off", label: "Off" },
   { value: "minimal", label: "Min" },
   { value: "low", label: "Low" },
-  { value: "medium", label: "Med" },
+  { value: "medium", label: "Medium" },
   { value: "high", label: "High" },
   { value: "xhigh", label: "Max" },
 ];
@@ -99,7 +96,6 @@ export const Composer: React.FC<ComposerProps> = ({
   const { t } = useI18n();
 
   const [queueMode, setQueueMode] = useState<"steer" | "followUp">("steer");
-  const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
   const [acItems, setAcItems] = useState<AutocompleteItem[]>([]);
   const [acIndex, setAcIndex] = useState(0);
   const [acTrigger, setAcTrigger] = useState<"slash" | "at" | null>(null);
@@ -134,18 +130,6 @@ export const Composer: React.FC<ComposerProps> = ({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [previewImage]);
-
-  useEffect(() => {
-    if (!modelPopoverOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        setModelPopoverOpen(false);
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [modelPopoverOpen]);
 
   const promptHistory = useMemo(() => {
     const hist: string[] = [];
@@ -1080,155 +1064,36 @@ export const Composer: React.FC<ComposerProps> = ({
             )}
           </div>
 
-          {/* Trailing: Context meter + Model + Thinking selector + 32x32 circular Send/Stop */}
+          {/* Trailing: Context meter + Model/Effort selector + 32x32 circular Send/Stop */}
           <div className="flex items-center gap-1.5">
             {current && <ContextMeter stats={current.contextStats} />}
             {(current || cwd) && (
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => setModelPopoverOpen((v) => !v)}
-                  className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[13px] leading-5 hover:bg-hover transition-colors cursor-pointer"
-                >
-                  <span
-                    className={`font-medium truncate max-w-[190px] ${
-                      displayModelObj ? "text-tx-primary" : "text-tx-tertiary"
-                    }`}
-                  >
-                    {displayModelObj ? displayModelObj.name : t("composer.noModel")}
-                  </span>
-                  <ChevronDown className="w-3.5 h-3.5 text-tx-tertiary ml-0.5 shrink-0" />
-                </button>
-
-                {modelPopoverOpen && (
-                  <>
-                    <div
-                      className="fixed inset-0 z-30"
-                      onClick={() => setModelPopoverOpen(false)}
-                    />
-                    <div className="absolute bottom-full right-0 mb-2 w-[21rem] overflow-hidden rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover z-40 text-xs">
-                      <div className="flex items-center justify-between px-3.5 pt-3 pb-2">
-                        <span className="text-[12px] font-semibold text-tx-primary">
-                          {t("composer.chooseModel")}
-                        </span>
-                        <span className="rounded-full bg-surface px-1.5 py-0.5 text-[10px] text-tx-muted">
-                          {allModels.length}
-                        </span>
-                      </div>
-                      {isScoped && (
-                        <div className="px-3.5 pb-2 -mt-1 text-[10px] text-accent">
-                          {t("composer.scopedBadge")}
-                        </div>
-                      )}
-                      <div className="max-h-[280px] space-y-1 overflow-y-auto px-2 pb-1.5">
-                        {allModels.length === 0 ? (
-                          <div className="px-2.5 py-8 text-center text-[11px] text-tx-muted">
-                            {t("composer.noModelsHint")}
-                          </div>
-                        ) : (
-                          allModels.map((m) => {
-                            const selected =
-                              displayModelObj?.provider === m.provider &&
-                              displayModelObj?.id === m.id;
-                            return (
-                              <button
-                                key={`${m.provider}/${m.id}`}
-                                type="button"
-                                onClick={async () => {
-                                  try {
-                                    if (!current && cwd) {
-                                      await createNewSession(cwd, m.provider, m.id);
-                                    } else {
-                                      await setModel(m.provider, m.id);
-                                    }
-                                    setModelPopoverOpen(false);
-                                  } catch (err) {
-                                    flashNotice(String(err), true);
-                                  }
-                                }}
-                                className={`group flex w-full items-center gap-2 rounded-xl border-[0.5px] px-2.5 py-2 text-left transition-colors cursor-pointer ${
-                                  selected
-                                    ? "border-accent/35 bg-accent-subtle"
-                                    : "border-transparent hover:border-bd-subtle hover:bg-hover"
-                                }`}
-                              >
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex items-center gap-1.5">
-                                    <span
-                                      className={`truncate text-[12.5px] ${
-                                        selected
-                                          ? "font-semibold text-accent-ink"
-                                          : "font-medium text-tx-primary"
-                                      }`}
-                                    >
-                                      {m.name}
-                                    </span>
-                                    {m.reasoning && (
-                                      <span className="shrink-0 rounded-full border-[0.5px] border-bd-subtle bg-surface px-1.5 py-px text-[9px] text-tx-muted">
-                                        {t("composer.reasoningModel")}
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-tx-muted">
-                                    {hasMultipleProviders && (
-                                      <>
-                                        <span className="truncate">{m.provider}</span>
-                                        <span>·</span>
-                                      </>
-                                    )}
-                                    <span>
-                                      {t("composer.contextLength", {
-                                        size: `${Math.round(m.contextWindow / 1000)}k`,
-                                      })}
-                                    </span>
-                                  </div>
-                                </div>
-                                <span
-                                  className={`grid h-5 w-5 shrink-0 place-items-center rounded-full ${
-                                    selected
-                                      ? "bg-accent text-brand-fg"
-                                      : "text-transparent group-hover:border-[0.5px] group-hover:border-bd-strong group-hover:text-tx-tertiary"
-                                  }`}
-                                >
-                                  <Check className="w-3 h-3" />
-                                </span>
-                              </button>
-                            );
-                          })
-                        )}
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setModelPopoverOpen(false);
-                          openSettings("models");
-                        }}
-                        className="mt-1 flex w-full items-center justify-center gap-1.5 border-t-[0.5px] border-bd-subtle px-3.5 py-2.5 text-[11px] text-accent hover:bg-accent-subtle/40 transition-colors cursor-pointer"
-                      >
-                        <Settings className="w-3 h-3" />
-                        <span>{t("composer.configureModels")}</span>
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
-
-            {displayModelObj?.reasoning && (
-              <ThinkingLevelSlider
-                value={effectiveThinkingLevel}
-                options={visibleThinkingOptions}
-                onChange={async (level) => {
-                  try {
-                    if (!current && cwd) {
-                      await createNewSession(cwd, displayModelObj.provider, displayModelObj.id);
-                    }
-                    await setThinkingLevel(level);
-                  } catch (err) {
-                    flashNotice(String(err), true);
+              <ModelEffortSelector
+                models={allModels}
+                selected={displayModelObj}
+                hasMultipleProviders={hasMultipleProviders}
+                isScoped={isScoped}
+                thinkingLevel={effectiveThinkingLevel}
+                thinkingOptions={visibleThinkingOptions}
+                onSelectModel={async (model) => {
+                  if (!current && cwd) {
+                    await createNewSession(cwd, model.provider, model.id);
+                  } else {
+                    await setModel(model.provider, model.id);
                   }
                 }}
+                onSelectThinking={async (level) => {
+                  if (!current && cwd && displayModelObj) {
+                    await createNewSession(
+                      cwd,
+                      displayModelObj.provider,
+                      displayModelObj.id
+                    );
+                  }
+                  await setThinkingLevel(level);
+                }}
+                onConfigure={() => openSettings("models")}
+                onError={(message) => flashNotice(message, true)}
               />
             )}
 
