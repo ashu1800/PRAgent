@@ -1062,14 +1062,14 @@ export const Composer: React.FC<ComposerProps> = ({
             )}
           </div>
 
-          {/* Trailing: Combined Model + Thinking selector ("DeepSeek-V4.1-Flash Max ▾") + 32x32 circular Send/Stop */}
-          <div className="flex items-center gap-2.5">
+          {/* Trailing: Model + Thinking selector + 32x32 circular Send/Stop */}
+          <div className="flex items-center gap-1.5">
             {(current || cwd) && (
               <div className="relative">
                 <button
                   type="button"
                   onClick={() => setModelPopoverOpen((v) => !v)}
-                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[13px] leading-5 hover:bg-hover transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[13px] leading-5 hover:bg-hover transition-colors cursor-pointer"
                 >
                   <span
                     className={`font-medium truncate max-w-[190px] ${

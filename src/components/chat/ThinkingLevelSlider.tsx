@@ -50,7 +50,7 @@ export const ThinkingLevelSlider: React.FC<ThinkingLevelSliderProps> = ({
           setDraftIndex(index);
           setOpen((value) => !value);
         }}
-        className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[12px] leading-5 transition-colors cursor-pointer disabled:opacity-40 ${
+        className={`inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[12px] leading-5 transition-colors cursor-pointer disabled:opacity-40 ${
           atMax ? "text-accent" : "text-tx-tertiary hover:bg-hover hover:text-tx-primary"
         }`}
         title={t("composer.thinkingTitle")}
