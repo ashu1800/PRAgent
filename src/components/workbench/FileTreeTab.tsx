@@ -1,0 +1,254 @@
+import React, { useEffect, useState } from "react";
+import {
+  ChevronDown,
+  ChevronRight,
+  Folder,
+  FolderOpen,
+  File,
+  RefreshCw,
+  Copy,
+  Eye,
+  Code2,
+} from "lucide-react";
+import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
+import { useAppStore } from "@/stores/useAppStore";
+import { useI18n } from "@/lib/i18n";
+import { highlightCodeHtml, inferLangFromPath } from "@/lib/shiki";
+import { safeCopyText } from "@/lib/clipboard";
+import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer";
+import type { FileTreeNode } from "@/types/ipc";
+
+export const FileTreeTab: React.FC = () => {
+  const cwd = useWorkspaceStore((s) => s.cwd);
+  const tree = useWorkspaceStore((s) => s.tree);
+  const selectedFile = useWorkspaceStore((s) => s.selectedFile);
+  const loadingTree = useWorkspaceStore((s) => s.loadingTree);
+  const loadingPreview = useWorkspaceStore((s) => s.loadingPreview);
+  const refreshTree = useWorkspaceStore((s) => s.refreshTree);
+  const openFilePreview = useWorkspaceStore((s) => s.openFilePreview);
+  const resolvedTheme = useAppStore((s) => s.resolvedTheme);
+
+  const [highlightHtml, setHighlightHtml] = useState<string | null>(null);
+  const [renderMarkdown, setRenderMarkdown] = useState(true);
+  const { t } = useI18n();
+
+  const isMarkdown =
+    selectedFile?.relPath.toLowerCase().endsWith(".md") ||
+    selectedFile?.relPath.toLowerCase().endsWith(".mdx");
+
+  useEffect(() => {
+    let cancelled = false;
+    setHighlightHtml(null);
+    if (
+      !selectedFile ||
+      selectedFile.kind !== "text" ||
+      !selectedFile.content ||
+      selectedFile.content.length > 100_000
+    ) {
+      return;
+    }
+    const lang = inferLangFromPath(selectedFile.relPath);
+    highlightCodeHtml(selectedFile.content, lang, resolvedTheme)
+      .then((out) => {
+        if (!cancelled) setHighlightHtml(out);
+      })
+      .catch(() => {
+        if (!cancelled) setHighlightHtml(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedFile, resolvedTheme]);
+
+  if (!cwd) {
+    return (
+      <div className="flex h-full items-center justify-center p-4 text-xs text-tx-muted">
+        {t("files.openWs")}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-full flex-col">
+      {/* Top File Tree */}
+      <div
+        className={`flex flex-col border-b border-bd-subtle ${
+          selectedFile ? "h-[42%]" : "flex-1"
+        }`}
+      >
+        <div className="flex items-center justify-between px-3 py-1.5 border-b border-bd-subtle/60 text-[11px] text-tx-muted">
+          <span className="truncate font-mono">{cwd}</span>
+          <button
+            type="button"
+            onClick={refreshTree}
+            className="p-1 rounded hover:bg-hover hover:text-tx-primary"
+            title={t("files.refresh")}
+          >
+            <RefreshCw className={`w-3 h-3 ${loadingTree ? "animate-spin" : ""}`} />
+          </button>
+        </div>
+        <div className="flex-1 overflow-y-auto p-1.5">
+          {tree.map((node) => (
+            <TreeNodeRow
+              key={`${cwd}:${node.relPath}`}
+              node={node}
+              depth={0}
+              selectedPath={selectedFile?.relPath}
+              onSelectFile={openFilePreview}
+            />
+          ))}
+        </div>
+      </div>
+
+      {/* Bottom File Preview */}
+      {selectedFile && (
+        <div className="flex flex-1 min-h-0 flex-col bg-code">
+          <div className="flex items-center justify-between gap-2 border-b border-bd-subtle bg-surface px-3 py-1.5 text-[11px]">
+            <span className="font-mono text-tx-primary truncate flex-1">
+              {selectedFile.relPath}
+            </span>
+            <div className="flex items-center gap-1 shrink-0">
+              {isMarkdown && (
+                <button
+                  type="button"
+                  onClick={() => setRenderMarkdown((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-tx-secondary hover:text-tx-primary hover:bg-hover"
+                  title={renderMarkdown ? t("files.viewSource") : t("files.previewMd")}
+                >
+                  {renderMarkdown ? (
+                    <Code2 className="w-3 h-3" />
+                  ) : (
+                    <Eye className="w-3 h-3" />
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  void safeCopyText(selectedFile.relPath);
+                }}
+                className="p-1 rounded text-tx-muted hover:text-tx-primary hover:bg-hover"
+                title={t("files.copyPath")}
+              >
+                <Copy className="w-3 h-3" />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-auto p-3">
+            {loadingPreview ? (
+              <div className="text-xs text-tx-muted">{t("files.loading")}</div>
+            ) : selectedFile.kind === "image" && selectedFile.content ? (
+              <img
+                src={`data:${selectedFile.mimeType};base64,${selectedFile.content}`}
+                alt={selectedFile.relPath}
+                className="max-w-full rounded border border-bd-subtle"
+              />
+            ) : selectedFile.kind === "binary" ? (
+              <div className="text-xs text-tx-muted">
+                {t("files.binary", { size: selectedFile.size })}
+              </div>
+            ) : isMarkdown && renderMarkdown ? (
+              <MarkdownRenderer content={selectedFile.content || ""} />
+            ) : highlightHtml ? (
+              <div
+                className="text-[11px] leading-5 [&>pre]:!bg-transparent [&>pre]:!m-0 [&>pre]:!p-0 [&_code]:font-mono"
+                dangerouslySetInnerHTML={{ __html: highlightHtml }}
+              />
+            ) : (
+              <pre className="font-mono text-[11px] leading-5 text-tx-primary whitespace-pre">
+                {selectedFile.content || ""}
+              </pre>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+const TreeNodeRow: React.FC<{
+  node: FileTreeNode;
+  depth: number;
+  selectedPath?: string;
+  onSelectFile: (path: string) => void;
+}> = ({ node, depth, selectedPath, onSelectFile }) => {
+  const expandDir = useWorkspaceStore((s) => s.expandDir);
+  const [open, setOpen] = useState(false);
+  const [children, setChildren] = useState<FileTreeNode[] | undefined>(node.children);
+
+  useEffect(() => {
+    if (node.children !== undefined) {
+      setChildren(node.children);
+    }
+  }, [node.children]);
+
+  const handleClick = async () => {
+    if (node.isDir) {
+      const next = !open;
+      setOpen(next);
+      if (next && !children) {
+        try {
+          const loaded = await expandDir(node.relPath);
+          setChildren(loaded);
+        } catch (err) {
+          console.error("Failed to expand directory:", err);
+          setOpen(false);
+        }
+      }
+    } else {
+      onSelectFile(node.relPath);
+    }
+  };
+
+  const isSelected = !node.isDir && selectedPath === node.relPath;
+
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={handleClick}
+        style={{ paddingLeft: `${depth * 12 + 6}px` }}
+        className={`flex w-full items-center gap-1.5 rounded py-1 pr-2 text-left text-xs cursor-pointer transition-colors ${
+          isSelected
+            ? "bg-active text-accent font-medium"
+            : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
+        }`}
+      >
+        {node.isDir ? (
+          <>
+            {open ? (
+              <ChevronDown className="w-3 h-3 shrink-0 text-tx-muted" />
+            ) : (
+              <ChevronRight className="w-3 h-3 shrink-0 text-tx-muted" />
+            )}
+            {open ? (
+              <FolderOpen className="w-3.5 h-3.5 shrink-0 text-accent" />
+            ) : (
+              <Folder className="w-3.5 h-3.5 shrink-0 text-tx-muted" />
+            )}
+          </>
+        ) : (
+          <>
+            <span className="w-3 shrink-0" />
+            <File className="w-3.5 h-3.5 shrink-0 text-tx-muted" />
+          </>
+        )}
+        <span className="truncate">{node.name}</span>
+      </button>
+      {node.isDir && open && children && (
+        <div>
+          {children.map((child) => (
+            <TreeNodeRow
+              key={child.relPath}
+              node={child}
+              depth={depth + 1}
+              selectedPath={selectedPath}
+              onSelectFile={onSelectFile}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};

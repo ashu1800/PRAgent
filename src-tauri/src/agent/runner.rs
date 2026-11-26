@@ -1,0 +1,1792 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+use tauri::ipc::Channel;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use crate::agent::state::{
+    ActiveRunHandle, AppRuntimeState, PendingPlanReview, PendingToolApproval, PlanReviewDecision,
+    QueuedInput, ToolApprovalDecision,
+};
+use crate::agent::system_prompt::{
+    apply_turn_mode_guidance, build_system_prompt_with_options, SystemPromptOptions,
+};
+use crate::config::auth::AuthStore;
+use crate::config::models::{
+    build_resolved_providers, find_resolved_model, load_models_config, resolve_provider_retry,
+    ResolvedModel,
+};
+use crate::config::oauth::refresh_oauth_if_expired;
+use crate::config::paths::PiPaths;
+use crate::config::settings::{load_settings, merge_settings, PiSettings};
+use crate::error::{AppError, AppResult};
+use crate::llm::registry::ProviderRegistry;
+use crate::llm::{
+    is_context_overflow_error, AgentMessage, AssistantContentPart, LlmRequest, LlmStreamEvent,
+    StopReason, TokenUsage, ToolResultContentPart, UserContentPart,
+};
+use crate::session::compaction::{
+    commit_compaction_summary, execute_compaction_job, prepare_compaction_job,
+};
+use crate::session::goal::{
+    advance_continuation_round, agent_create_goal, agent_update_goal, AgentUpdateGoalArgs,
+    GoalPhase, GoalState, DEFAULT_MAX_GOAL_ROUNDS,
+};
+use crate::session::manager::SessionManager;
+use crate::session::schema::SessionPayload;
+use crate::tools::{
+    exit_plan_mode_tool_definition, tool_definitions_for_selection, tools_for_selection,
+    ToolContext, ToolExecutionOutput,
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum AgentStreamEvent {
+    RunStarted {
+        #[serde(rename = "sessionId")]
+        session_id: String,
+        #[serde(rename = "runId")]
+        run_id: String,
+    },
+    TurnStarted {
+        #[serde(rename = "turnIndex")]
+        turn_index: usize,
+    },
+    InlineBashStart {
+        command: String,
+        #[serde(rename = "excludeFromContext")]
+        exclude_from_context: bool,
+    },
+    InlineBashDelta {
+        delta: String,
+    },
+    MessageStart {
+        #[serde(rename = "entryId")]
+        entry_id: String,
+        role: String,
+    },
+    TextDelta {
+        #[serde(rename = "contentIndex")]
+        content_index: usize,
+        delta: String,
+    },
+    ThinkingStart {
+        #[serde(rename = "contentIndex")]
+        content_index: usize,
+    },
+    ThinkingDelta {
+        #[serde(rename = "contentIndex")]
+        content_index: usize,
+        delta: String,
+    },
+    ToolCallStart {
+        #[serde(rename = "contentIndex")]
+        content_index: usize,
+        #[serde(rename = "toolCallId")]
+        tool_call_id: String,
+        #[serde(rename = "toolName")]
+        tool_name: String,
+    },
+    ToolCallArgsDelta {
+        #[serde(rename = "contentIndex")]
+        content_index: usize,
+        #[serde(rename = "partialJson")]
+        partial_json: String,
+    },
+    ToolCallReady {
+        #[serde(rename = "toolCallId")]
+        tool_call_id: String,
+        #[serde(rename = "toolName")]
+        tool_name: String,
+        arguments: serde_json::Value,
+    },
+    ToolExecStart {
+        #[serde(rename = "toolCallId")]
+        tool_call_id: String,
+        #[serde(rename = "toolName")]
+        tool_name: String,
+    },
+    ToolExecOutputDelta {
+        #[serde(rename = "toolCallId")]
+        tool_call_id: String,
+        stream: String,
+        chunk: String,
+    },
+    ToolExecEnd {
+        #[serde(rename = "toolCallId")]
+        tool_call_id: String,
+        #[serde(rename = "toolName")]
+        tool_name: String,
+        #[serde(rename = "isError")]
+        is_error: bool,
+        #[serde(rename = "durationMs")]
+        duration_ms: u64,
+        result: ToolExecResultPayload,
+    },
+    MessageEnd {
+        #[serde(rename = "entryId")]
+        entry_id: String,
+        usage: Option<TokenUsage>,
+        #[serde(rename = "stopReason")]
+        stop_reason: StopReason,
+        api: crate::config::models::ApiProtocol,
+        provider: String,
+        #[serde(rename = "modelId")]
+        model_id: String,
+    },
+    QueueUpdated {
+        steering: Vec<QueuedInput>,
+        #[serde(rename = "followUp")]
+        follow_up: Vec<QueuedInput>,
+    },
+    Retrying {
+        attempt: u32,
+        #[serde(rename = "maxAttempts")]
+        max_attempts: u32,
+        #[serde(rename = "delayMs")]
+        delay_ms: u64,
+        reason: String,
+    },
+    CompactionStart {
+        reason: String,
+    },
+    CompactionEnd {
+        #[serde(rename = "entryId")]
+        entry_id: String,
+        summary: String,
+        #[serde(rename = "tokensBefore")]
+        tokens_before: u32,
+        #[serde(rename = "firstKeptEntryId")]
+        first_kept_entry_id: String,
+    },
+    PlanModeChanged {
+        #[serde(rename = "planMode")]
+        plan_mode: bool,
+    },
+    PlanReviewRequested {
+        #[serde(rename = "reviewId")]
+        review_id: String,
+        title: Option<String>,
+        plan: String,
+    },
+    PlanReviewResolved {
+        #[serde(rename = "reviewId")]
+        review_id: String,
+        approved: bool,
+    },
+    ToolApprovalRequested {
+        #[serde(rename = "approvalId")]
+        approval_id: String,
+        #[serde(rename = "toolCallId")]
+        tool_call_id: String,
+        #[serde(rename = "toolName")]
+        tool_name: String,
+        arguments: serde_json::Value,
+    },
+    ToolApprovalResolved {
+        #[serde(rename = "approvalId")]
+        approval_id: String,
+        approved: bool,
+    },
+    GoalUpdated {
+        goal: Option<GoalState>,
+    },
+    RunFinished {
+        #[serde(rename = "sessionId")]
+        session_id: String,
+        #[serde(rename = "runId")]
+        run_id: String,
+        status: String,
+        error: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolExecResultPayload {
+    pub content: Vec<ToolResultContentPart>,
+    pub details: Option<serde_json::Value>,
+}
+
+#[derive(Clone)]
+pub enum EventSink {
+    Tauri(Channel<AgentStreamEvent>),
+    Channel(mpsc::UnboundedSender<AgentStreamEvent>),
+}
+
+impl EventSink {
+    pub fn send(&self, event: AgentStreamEvent) {
+        match self {
+            EventSink::Tauri(ch) => {
+                let _ = ch.send(event);
+            }
+            EventSink::Channel(tx) => {
+                let _ = tx.send(event);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AgentRunOptions {
+    pub tools_override: Option<Vec<String>>,
+    pub custom_system_prompt: Option<String>,
+    pub append_system_prompt: Option<String>,
+    pub api_key_override: Option<String>,
+    pub non_interactive: bool,
+    pub agent_dir_override: Option<PathBuf>,
+}
+
+pub async fn start_agent_run(
+    state: Arc<AppRuntimeState>,
+    session_arc: Arc<tokio::sync::Mutex<SessionManager>>,
+    session_id: String,
+    run_id: String,
+    initial_user_msg: AgentMessage,
+    handle: ActiveRunHandle,
+    channel: Channel<AgentStreamEvent>,
+) {
+    start_agent_run_with_sink(
+        state,
+        session_arc,
+        session_id,
+        run_id,
+        initial_user_msg,
+        handle,
+        AgentRunOptions::default(),
+        EventSink::Tauri(channel),
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn start_agent_run_with_sink(
+    state: Arc<AppRuntimeState>,
+    session_arc: Arc<tokio::sync::Mutex<SessionManager>>,
+    session_id: String,
+    run_id: String,
+    initial_user_msg: AgentMessage,
+    handle: ActiveRunHandle,
+    options: AgentRunOptions,
+    sink: EventSink,
+) {
+    handle.set_sink(sink.clone());
+    sink.send(AgentStreamEvent::RunStarted {
+        session_id: session_id.clone(),
+        run_id: run_id.clone(),
+    });
+
+    let result = run_loop(&session_arc, initial_user_msg, &handle, &options, &sink).await;
+    flush_queued_inputs(&session_arc, &handle).await;
+
+    state
+        .active_runs
+        .remove_if(&session_id, |_, existing| existing.run_id == run_id);
+
+    match result {
+        Ok(aborted) => {
+            sink.send(AgentStreamEvent::RunFinished {
+                session_id,
+                run_id,
+                status: if aborted {
+                    "aborted".to_string()
+                } else {
+                    "completed".to_string()
+                },
+                error: None,
+            });
+        }
+        Err(AppError::Aborted) => {
+            sink.send(AgentStreamEvent::RunFinished {
+                session_id,
+                run_id,
+                status: "aborted".to_string(),
+                error: None,
+            });
+        }
+        Err(e) => {
+            sink.send(AgentStreamEvent::RunFinished {
+                session_id,
+                run_id,
+                status: "error".to_string(),
+                error: Some(e.to_string()),
+            });
+        }
+    }
+}
+
+async fn run_loop(
+    session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
+    initial_user_msg: AgentMessage,
+    handle: &ActiveRunHandle,
+    options: &AgentRunOptions,
+    channel: &EventSink,
+) -> AppResult<bool> {
+    {
+        let mut mgr = session_arc.lock().await;
+        mgr.append_payload(SessionPayload::Message {
+            message: initial_user_msg,
+        })?;
+    }
+
+    let registry = ProviderRegistry::new();
+    let session_id = {
+        let mgr = session_arc.lock().await;
+        mgr.header.id.clone()
+    };
+    type SystemPromptCacheKey = (
+        PathBuf,
+        Option<String>,
+        Option<Vec<String>>,
+        Option<String>,
+        Option<String>,
+    );
+    let mut cached_system_key: Option<SystemPromptCacheKey> = None;
+    let mut cached_system_prompt = String::new();
+    let mut turn_index = 0usize;
+
+    loop {
+        if handle.cancel.is_cancelled() {
+            return Ok(true);
+        }
+
+        channel.send(AgentStreamEvent::TurnStarted { turn_index });
+        turn_index += 1;
+
+        // 1. Load fresh settings, models, auth, and build context
+        let paths = PiPaths::resolve_with_dir(options.agent_dir_override.as_deref());
+        let cwd = {
+            let mgr = session_arc.lock().await;
+            PathBuf::from(&mgr.header.cwd)
+        };
+        let global_settings = load_settings(&paths.global_settings_path())?;
+        let proj_settings = {
+            let p = paths.project_settings_path(&cwd);
+            if p.exists() {
+                Some(load_settings(&p)?)
+            } else {
+                None
+            }
+        };
+        let settings = merge_settings(&global_settings, proj_settings.as_ref());
+        let models_cfg = load_models_config(&paths.models_path())?;
+        let resolved_providers = build_resolved_providers(&models_cfg);
+        let auth_store = AuthStore::load(&paths.auth_path())?;
+
+        let (mut context_build, mut api_key, model) = {
+            let mgr = session_arc.lock().await;
+            let built = mgr.build_context(&settings);
+            let resolved_model = if !built.active_provider.trim().is_empty()
+                && !built.active_model_id.trim().is_empty()
+            {
+                find_resolved_model(
+                    &resolved_providers,
+                    &built.active_provider,
+                    &built.active_model_id,
+                )
+            } else {
+                resolved_providers
+                    .iter()
+                    .find_map(|p| p.models.first().cloned())
+            }
+            .ok_or_else(|| {
+                if resolved_providers.is_empty() {
+                    AppError::Config(
+                        "尚未配置模型供应商，请前往「设置 → 模型与密钥」添加供应商与模型。"
+                            .to_string(),
+                    )
+                } else {
+                    AppError::Config(format!(
+                        "Model not found: {}/{}",
+                        built.active_provider, built.active_model_id
+                    ))
+                }
+            })?;
+            let key = options
+                .api_key_override
+                .as_deref()
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+                .map(|k| k.to_string())
+                .or_else(|| {
+                    auth_store
+                        .resolve_api_key(&resolved_model.provider, &models_cfg)
+                        .map(|(k, _)| k)
+                });
+            (built, key, resolved_model)
+        };
+        if options.api_key_override.is_none() {
+            if let Some(fresh_oauth) =
+                refresh_oauth_if_expired(&paths.auth_path(), &model.provider).await
+            {
+                api_key = Some(fresh_oauth);
+            }
+        }
+
+        let provider = registry.get(model.api);
+
+        let effective_tool_selection = options
+            .tools_override
+            .clone()
+            .or_else(|| settings.default_tools.clone());
+        let tools_impl = tools_for_selection(effective_tool_selection.as_deref());
+        let mut turn_tools =
+            tool_definitions_for_selection(effective_tool_selection.as_deref(), true);
+        let allow_special_tools = effective_tool_selection
+            .as_ref()
+            .is_none_or(|s| !s.is_empty());
+        if context_build.plan_mode && allow_special_tools {
+            turn_tools.push(exit_plan_mode_tool_definition());
+        }
+
+        // Keep base system prompt bytes stable across turns unless cwd, shell override, tool selection, or CLI prompt overrides changed
+        let sys_key: SystemPromptCacheKey = (
+            cwd.clone(),
+            settings.shell_path.clone(),
+            effective_tool_selection.clone(),
+            options.custom_system_prompt.clone(),
+            options.append_system_prompt.clone(),
+        );
+        if cached_system_key.as_ref() != Some(&sys_key) {
+            cached_system_prompt = build_system_prompt_with_options(
+                &cwd,
+                SystemPromptOptions {
+                    shell_override: settings.shell_path.as_deref(),
+                    selected_tools: effective_tool_selection.as_deref(),
+                    custom_system_prompt: options.custom_system_prompt.as_deref(),
+                    append_system_prompt: options.append_system_prompt.as_deref(),
+                },
+            );
+            cached_system_key = Some(sys_key);
+        }
+        let system_prompt = apply_turn_mode_guidance(
+            &cached_system_prompt,
+            context_build.plan_mode,
+            context_build.goal_state.as_ref(),
+        );
+
+        // 2. Check Auto-Compaction before LLM call
+        let comp_cfg = settings.compaction.clone().unwrap_or_default();
+        if comp_cfg.enabled.unwrap_or(true) {
+            let reserve = comp_cfg.reserve_tokens.unwrap_or(16_384);
+            let keep_recent = comp_cfg.keep_recent_tokens.unwrap_or(20_000);
+            let est = context_build.estimated_tokens;
+            if model.context_window > reserve && est > model.context_window - reserve {
+                channel.send(AgentStreamEvent::CompactionStart {
+                    reason: "auto".to_string(),
+                });
+                let job_res = {
+                    let mgr = session_arc.lock().await;
+                    prepare_compaction_job(&mgr, keep_recent)
+                };
+                let mut completed_ev = None;
+                if let Ok(job) = job_res {
+                    match execute_compaction_job(
+                        job,
+                        provider.as_ref(),
+                        &model,
+                        api_key.clone(),
+                        None,
+                        handle.cancel.clone(),
+                    )
+                    .await
+                    {
+                        Ok(computed) => {
+                            let mut mgr = session_arc.lock().await;
+                            if let Ok(out) = commit_compaction_summary(&mut mgr, computed) {
+                                context_build = mgr.build_context(&settings);
+                                completed_ev = Some(AgentStreamEvent::CompactionEnd {
+                                    entry_id: out.entry_id,
+                                    summary: out.summary,
+                                    tokens_before: out.tokens_before,
+                                    first_kept_entry_id: out.first_kept_entry_id,
+                                });
+                            }
+                        }
+                        Err(AppError::Aborted) => {
+                            channel.send(AgentStreamEvent::CompactionEnd {
+                                entry_id: String::new(),
+                                summary: String::new(),
+                                tokens_before: 0,
+                                first_kept_entry_id: String::new(),
+                            });
+                            return Ok(true);
+                        }
+                        Err(_) => {}
+                    }
+                }
+                channel.send(
+                    completed_ev.unwrap_or_else(|| AgentStreamEvent::CompactionEnd {
+                        entry_id: String::new(),
+                        summary: String::new(),
+                        tokens_before: 0,
+                        first_kept_entry_id: String::new(),
+                    }),
+                );
+            }
+        }
+
+        // 3. Call LLM with retry & overflow recovery loop
+        let retry_policy = resolve_provider_retry(
+            &resolved_providers,
+            &model.provider,
+            settings.retry.as_ref(),
+        );
+        let max_attempts = if retry_policy.enabled {
+            retry_policy.max_retries + 1
+        } else {
+            1
+        };
+
+        let pending_entry_id = uuid::Uuid::new_v4().to_string()[..8].to_string();
+        let mut attempt = 0u32;
+        let mut overflow_recovered = false;
+
+        let assistant_msg = loop {
+            attempt += 1;
+            if handle.cancel.is_cancelled() {
+                return Ok(true);
+            }
+
+            let req = LlmRequest {
+                model: model.clone(),
+                api_key: api_key.clone(),
+                system_prompt: system_prompt.clone(),
+                messages: context_build.llm_messages.clone(),
+                tools: turn_tools.clone(),
+                thinking_level: context_build.thinking_level,
+                thinking_budgets: settings.thinking_budgets.clone().unwrap_or_default(),
+                max_tokens_override: None,
+                extra_headers: HashMap::new(),
+                session_id: Some(session_id.clone()),
+            };
+
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let prov_clone = Arc::clone(&provider);
+            let cancel_clone = handle.cancel.clone();
+            let stream_task =
+                tokio::spawn(async move { prov_clone.stream(req, tx, cancel_clone).await });
+
+            channel.send(AgentStreamEvent::MessageStart {
+                entry_id: pending_entry_id.clone(),
+                role: "assistant".to_string(),
+            });
+
+            let raw_outcome = collect_stream_events(&mut rx, &model, channel, &handle.cancel).await;
+            let task_res = stream_task
+                .await
+                .map_err(|e| AppError::Llm(e.to_string()))?;
+
+            let outcome = match raw_outcome {
+                StreamCollectOutcome::Success(msg) => match task_res {
+                    Ok(()) => StreamCollectOutcome::Success(msg),
+                    Err(AppError::Aborted) => StreamCollectOutcome::Aborted(msg),
+                    Err(AppError::Http(http_err)) if !handle.cancel.is_cancelled() => {
+                        StreamCollectOutcome::Error {
+                            message: format!("HTTP request error: {http_err}"),
+                            retryable: true,
+                            retry_after_ms: None,
+                        }
+                    }
+                    Err(other) => return Err(other),
+                },
+                StreamCollectOutcome::Aborted(msg) => StreamCollectOutcome::Aborted(msg),
+                StreamCollectOutcome::Error {
+                    message,
+                    retryable,
+                    retry_after_ms,
+                } => {
+                    if matches!(task_res, Err(AppError::Aborted)) || handle.cancel.is_cancelled() {
+                        return Ok(true);
+                    }
+                    StreamCollectOutcome::Error {
+                        message,
+                        retryable,
+                        retry_after_ms,
+                    }
+                }
+            };
+
+            match outcome {
+                StreamCollectOutcome::Success(msg) => {
+                    break msg;
+                }
+                StreamCollectOutcome::Aborted(partial_msg) => {
+                    let mut mgr = session_arc.lock().await;
+                    let (api, provider, model_id) = match &partial_msg {
+                        crate::llm::AgentMessage::Assistant {
+                            api,
+                            provider,
+                            model,
+                            ..
+                        } => (*api, provider.clone(), model.clone()),
+                        _ => (
+                            crate::config::models::ApiProtocol::OpenaiCompletions,
+                            String::new(),
+                            String::new(),
+                        ),
+                    };
+                    let saved = mgr.append_payload(SessionPayload::Message {
+                        message: partial_msg,
+                    })?;
+                    channel.send(AgentStreamEvent::MessageEnd {
+                        entry_id: saved.id,
+                        usage: None,
+                        stop_reason: StopReason::Aborted,
+                        api,
+                        provider,
+                        model_id,
+                    });
+                    return Ok(true);
+                }
+                StreamCollectOutcome::Error {
+                    message,
+                    retryable,
+                    retry_after_ms,
+                } => {
+                    if !overflow_recovered
+                        && is_context_overflow_error(&message)
+                        && comp_cfg.enabled.unwrap_or(true)
+                    {
+                        overflow_recovered = true;
+                        let keep_recent = comp_cfg.keep_recent_tokens.unwrap_or(20_000);
+                        let emergency_keep = keep_recent.min((model.context_window / 4).max(2048));
+                        channel.send(AgentStreamEvent::CompactionStart {
+                            reason: "auto".to_string(),
+                        });
+                        let job_res = {
+                            let mgr = session_arc.lock().await;
+                            prepare_compaction_job(&mgr, emergency_keep)
+                        };
+                        let mut compacted_ok = false;
+                        let mut completed_ev = None;
+                        if let Ok(job) = job_res {
+                            match execute_compaction_job(
+                                job,
+                                provider.as_ref(),
+                                &model,
+                                api_key.clone(),
+                                Some("Emergency compaction after context window overflow error."),
+                                handle.cancel.clone(),
+                            )
+                            .await
+                            {
+                                Ok(computed) => {
+                                    let mut mgr = session_arc.lock().await;
+                                    if let Ok(out) = commit_compaction_summary(&mut mgr, computed) {
+                                        context_build = mgr.build_context(&settings);
+                                        compacted_ok = true;
+                                        completed_ev = Some(AgentStreamEvent::CompactionEnd {
+                                            entry_id: out.entry_id,
+                                            summary: out.summary,
+                                            tokens_before: out.tokens_before,
+                                            first_kept_entry_id: out.first_kept_entry_id,
+                                        });
+                                    }
+                                }
+                                Err(AppError::Aborted) => {
+                                    channel.send(AgentStreamEvent::CompactionEnd {
+                                        entry_id: String::new(),
+                                        summary: String::new(),
+                                        tokens_before: 0,
+                                        first_kept_entry_id: String::new(),
+                                    });
+                                    return Ok(true);
+                                }
+                                Err(_) => {}
+                            }
+                        }
+                        channel.send(completed_ev.unwrap_or_else(|| {
+                            AgentStreamEvent::CompactionEnd {
+                                entry_id: String::new(),
+                                summary: String::new(),
+                                tokens_before: 0,
+                                first_kept_entry_id: String::new(),
+                            }
+                        }));
+                        if compacted_ok {
+                            attempt = 0;
+                            continue;
+                        }
+                    }
+                    if retryable && attempt < max_attempts {
+                        let base = retry_policy.base_delay_ms;
+                        let max_d = retry_policy.max_delay_ms;
+                        let exp = 2u64.saturating_pow((attempt - 1).min(10));
+                        let jitter = (chrono::Utc::now().timestamp_millis() as u64) % 250;
+                        let delay_ms = retry_after_ms
+                            .unwrap_or_else(|| base.saturating_mul(exp))
+                            .saturating_add(jitter)
+                            .min(max_d);
+                        channel.send(AgentStreamEvent::Retrying {
+                            attempt,
+                            max_attempts,
+                            delay_ms,
+                            reason: message,
+                        });
+                        tokio::select! {
+                            _ = handle.cancel.cancelled() => return Ok(true),
+                            _ = tokio::time::sleep(std::time::Duration::from_millis(delay_ms)) => {}
+                        }
+                        continue;
+                    }
+                    return Err(AppError::Llm(message));
+                }
+            }
+        };
+
+        let (tool_calls, usage_opt, stop_reason) = match &assistant_msg {
+            AgentMessage::Assistant {
+                content,
+                usage,
+                stop_reason,
+                ..
+            } => {
+                let tcs: Vec<(String, String, serde_json::Value)> = content
+                    .iter()
+                    .filter_map(|p| match p {
+                        AssistantContentPart::ToolCall {
+                            id,
+                            name,
+                            arguments,
+                        } => Some((id.clone(), name.clone(), arguments.clone())),
+                        _ => None,
+                    })
+                    .collect();
+                (
+                    tcs,
+                    usage.clone(),
+                    stop_reason.clone().unwrap_or(StopReason::Stop),
+                )
+            }
+            _ => (Vec::new(), None, StopReason::Stop),
+        };
+
+        let (assistant_api, assistant_provider, assistant_model_id) = match &assistant_msg {
+            crate::llm::AgentMessage::Assistant {
+                api,
+                provider,
+                model,
+                ..
+            } => (*api, provider.clone(), model.clone()),
+            _ => (
+                crate::config::models::ApiProtocol::OpenaiCompletions,
+                String::new(),
+                String::new(),
+            ),
+        };
+        let saved_assistant = {
+            let mut mgr = session_arc.lock().await;
+            mgr.append_payload(SessionPayload::Message {
+                message: assistant_msg,
+            })?
+        };
+        channel.send(AgentStreamEvent::MessageEnd {
+            entry_id: saved_assistant.id,
+            usage: usage_opt,
+            stop_reason: stop_reason.clone(),
+            api: assistant_api,
+            provider: assistant_provider,
+            model_id: assistant_model_id,
+        });
+
+        // 4. Execute tool calls if any
+        if tool_calls.is_empty() {
+            // Drain any queued steering messages first so mid-run user redirections are never lost
+            // when a turn ends with text only.
+            let steering_msgs = drain_steering_messages(handle, channel);
+            if !steering_msgs.is_empty() {
+                let mut mgr = session_arc.lock().await;
+                for u_msg in steering_msgs {
+                    mgr.append_payload(SessionPayload::Message { message: u_msg })?;
+                }
+                continue;
+            }
+
+            // Check Follow-up queue
+            let next_follow = pop_follow_up_message(handle, channel);
+            if let Some(user_msg) = next_follow {
+                let mut mgr = session_arc.lock().await;
+                mgr.append_payload(SessionPayload::Message { message: user_msg })?;
+                continue;
+            }
+
+            // DeepSeek Harness Goal Mode automatic round continuation
+            if stop_reason != StopReason::Aborted && !context_build.plan_mode {
+                let mut mgr = session_arc.lock().await;
+                let fresh_goal = mgr.build_context(&settings).goal_state;
+                if let Some(goal) = fresh_goal.filter(|g| g.phase == GoalPhase::Active) {
+                    let (next_goal, can_continue) = advance_continuation_round(&goal);
+                    mgr.append_payload(SessionPayload::GoalUpdate {
+                        goal: Some(next_goal.clone()),
+                    })?;
+                    channel.send(AgentStreamEvent::GoalUpdated {
+                        goal: Some(next_goal.clone()),
+                    });
+                    if can_continue {
+                        let nudge = format!(
+                            "<goal_continue round=\"{}\" max=\"{}\" goalId=\"{}\" revision=\"{}\">\n\
+                            Goal \"{}\" is still active. Continue making autonomous progress and verify your work, \
+                            or call `update_goal` with action=\"complete\" when genuinely finished, \
+                            or action=\"blocked\" if you need user input.\n</goal_continue>",
+                            next_goal.rounds_used,
+                            next_goal.max_goal_rounds,
+                            next_goal.goal_id,
+                            next_goal.revision,
+                            next_goal.objective
+                        );
+                        mgr.append_payload(SessionPayload::Message {
+                            message: AgentMessage::User {
+                                content: vec![UserContentPart::Text { text: nudge }],
+                                timestamp: chrono::Utc::now().timestamp_millis(),
+                            },
+                        })?;
+                        continue;
+                    }
+                }
+            }
+            return Ok(false);
+        }
+
+        let mut steered = false;
+        for (tc_idx, (tc_id, tc_name, tc_args)) in tool_calls.iter().enumerate() {
+            if handle.cancel.is_cancelled() {
+                persist_aborted_tool_results(session_arc, channel, &tool_calls[tc_idx..]).await;
+                return Ok(true);
+            }
+
+            channel.send(AgentStreamEvent::ToolExecStart {
+                tool_call_id: tc_id.clone(),
+                tool_name: tc_name.clone(),
+            });
+
+            let started = Instant::now();
+            let (out_tx, mut out_rx) = mpsc::unbounded_channel::<(String, String)>();
+            let chan_clone = channel.clone();
+            let tc_id_clone = tc_id.clone();
+            let fwd_handle = tokio::spawn(async move {
+                while let Some((stream, chunk)) = out_rx.recv().await {
+                    chan_clone.send(AgentStreamEvent::ToolExecOutputDelta {
+                        tool_call_id: tc_id_clone.clone(),
+                        stream,
+                        chunk,
+                    });
+                }
+            });
+
+            let ctx = ToolContext {
+                cwd: cwd.clone(),
+                supports_image: model.supports_image,
+                shell_path_override: settings.shell_path.clone(),
+                output_tx: Some(out_tx),
+            };
+
+            let perm_mode = settings
+                .permission_mode
+                .as_deref()
+                .unwrap_or("full")
+                .trim()
+                .to_ascii_lowercase();
+            let is_mutating_tool = matches!(tc_name.as_str(), "write" | "edit" | "bash");
+
+            let malformed_json_err = tc_args
+                .get("__pragent_json_error")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+
+            let exec_res = if let Some(parse_err) = malformed_json_err {
+                Ok(ToolExecutionOutput {
+                    content: vec![ToolResultContentPart::Text {
+                        text: format!(
+                            "Malformed JSON arguments for tool `{tc_name}`: {parse_err}. Re-emit valid JSON matching the tool parameters schema."
+                        ),
+                    }],
+                    is_error: true,
+                    details: None,
+                })
+            } else if is_mutating_tool
+                && matches!(perm_mode.as_str(), "readonly" | "read_only" | "read-only")
+            {
+                Ok(ToolExecutionOutput {
+                    content: vec![ToolResultContentPart::Text {
+                        text: format!(
+                            "Blocked by Read-Only permission policy: `{tc_name}` is disabled in Read-Only mode."
+                        ),
+                    }],
+                    is_error: true,
+                    details: None,
+                })
+            } else if is_mutating_tool && perm_mode == "confirm" {
+                match check_tool_approval(
+                    tc_id,
+                    tc_name,
+                    tc_args,
+                    handle,
+                    channel,
+                    options.non_interactive,
+                )
+                .await
+                {
+                    Ok(None) => {
+                        if let Some(tool) =
+                            tools_impl.iter().find(|t| t.definition().name == *tc_name)
+                        {
+                            tool.execute(tc_args.clone(), &ctx, handle.cancel.clone())
+                                .await
+                        } else {
+                            Ok(ToolExecutionOutput {
+                                content: vec![ToolResultContentPart::Text {
+                                    text: format!("Unknown tool: {tc_name}"),
+                                }],
+                                is_error: true,
+                                details: None,
+                            })
+                        }
+                    }
+                    Ok(Some(denied_out)) => Ok(denied_out),
+                    Err(e) => Err(e),
+                }
+            } else if tc_name == "exit_plan_mode" {
+                handle_exit_plan_mode_tool(
+                    tc_args,
+                    session_arc,
+                    handle,
+                    channel,
+                    options.non_interactive,
+                )
+                .await
+            } else if matches!(tc_name.as_str(), "get_goal" | "create_goal" | "update_goal") {
+                handle_goal_tool(tc_name, tc_args, session_arc, &settings, channel).await
+            } else if let Some(tool) = tools_impl.iter().find(|t| t.definition().name == *tc_name) {
+                tool.execute(tc_args.clone(), &ctx, handle.cancel.clone())
+                    .await
+            } else {
+                Ok(ToolExecutionOutput {
+                    content: vec![ToolResultContentPart::Text {
+                        text: format!("Unknown tool: {tc_name}"),
+                    }],
+                    is_error: true,
+                    details: None,
+                })
+            };
+
+            drop(ctx);
+            let _ = fwd_handle.await;
+
+            let duration_ms = started.elapsed().as_millis() as u64;
+            let tool_out = match exec_res {
+                Ok(o) => o,
+                Err(AppError::Aborted) => {
+                    persist_aborted_tool_results(session_arc, channel, &tool_calls[tc_idx..]).await;
+                    return Ok(true);
+                }
+                Err(e) => crate::tools::ToolExecutionOutput {
+                    content: vec![ToolResultContentPart::Text {
+                        text: format!("Tool execution failed: {e}"),
+                    }],
+                    is_error: true,
+                    details: None,
+                },
+            };
+
+            let persisted_details = match tool_out.details.clone() {
+                Some(serde_json::Value::Object(mut map)) => {
+                    map.insert("durationMs".to_string(), serde_json::json!(duration_ms));
+                    Some(serde_json::Value::Object(map))
+                }
+                _ => Some(serde_json::json!({ "durationMs": duration_ms })),
+            };
+
+            channel.send(AgentStreamEvent::ToolExecEnd {
+                tool_call_id: tc_id.clone(),
+                tool_name: tc_name.clone(),
+                is_error: tool_out.is_error,
+                duration_ms,
+                result: ToolExecResultPayload {
+                    content: tool_out.content.clone(),
+                    details: tool_out.details.clone(),
+                },
+            });
+
+            {
+                let mut mgr = session_arc.lock().await;
+                mgr.append_payload(SessionPayload::Message {
+                    message: AgentMessage::ToolResult {
+                        tool_call_id: tc_id.clone(),
+                        tool_name: tc_name.clone(),
+                        content: tool_out.content,
+                        is_error: tool_out.is_error,
+                        details: persisted_details,
+                        timestamp: chrono::Utc::now().timestamp_millis(),
+                    },
+                })?;
+            }
+
+            // Check Steering queue mid-turn
+            let steering_msgs = drain_steering_messages(handle, channel);
+            if !steering_msgs.is_empty() {
+                let mut mgr = session_arc.lock().await;
+                // Fill remaining unexecuted tool calls with Skipped ToolResult to preserve valid tool pairing
+                for (rem_id, rem_name, _) in &tool_calls[tc_idx + 1..] {
+                    let skipped_text = "Skipped due to queued user message.";
+                    channel.send(AgentStreamEvent::ToolExecEnd {
+                        tool_call_id: rem_id.clone(),
+                        tool_name: rem_name.clone(),
+                        is_error: true,
+                        duration_ms: 0,
+                        result: ToolExecResultPayload {
+                            content: vec![ToolResultContentPart::Text {
+                                text: skipped_text.to_string(),
+                            }],
+                            details: None,
+                        },
+                    });
+                    mgr.append_payload(SessionPayload::Message {
+                        message: AgentMessage::ToolResult {
+                            tool_call_id: rem_id.clone(),
+                            tool_name: rem_name.clone(),
+                            content: vec![ToolResultContentPart::Text {
+                                text: skipped_text.to_string(),
+                            }],
+                            is_error: true,
+                            details: None,
+                            timestamp: chrono::Utc::now().timestamp_millis(),
+                        },
+                    })?;
+                }
+                for u_msg in steering_msgs {
+                    mgr.append_payload(SessionPayload::Message { message: u_msg })?;
+                }
+                steered = true;
+                break;
+            }
+        }
+
+        if steered {
+            continue;
+        }
+    }
+}
+
+enum StreamCollectOutcome {
+    Success(AgentMessage),
+    Aborted(AgentMessage),
+    Error {
+        message: String,
+        retryable: bool,
+        retry_after_ms: Option<u64>,
+    },
+}
+
+async fn check_tool_approval(
+    tool_call_id: &str,
+    tool_name: &str,
+    arguments: &serde_json::Value,
+    handle: &ActiveRunHandle,
+    channel: &EventSink,
+    non_interactive: bool,
+) -> AppResult<Option<ToolExecutionOutput>> {
+    {
+        let approved_set = handle
+            .session_approved_tools
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if approved_set.contains(tool_name) {
+            return Ok(None);
+        }
+    }
+    if non_interactive {
+        return Ok(Some(ToolExecutionOutput {
+            content: vec![ToolResultContentPart::Text {
+                text: format!(
+                    "Tool `{tool_name}` requires interactive approval under `confirm` permission mode."
+                ),
+            }],
+            is_error: true,
+            details: None,
+        }));
+    }
+
+    let approval_id = uuid::Uuid::new_v4().to_string()[..8].to_string();
+    let (tx, rx) = tokio::sync::oneshot::channel::<ToolApprovalDecision>();
+    {
+        let mut guard = handle
+            .pending_tool_approval
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = Some(PendingToolApproval {
+            approval_id: approval_id.clone(),
+            responder: tx,
+        });
+    }
+
+    channel.send(AgentStreamEvent::ToolApprovalRequested {
+        approval_id: approval_id.clone(),
+        tool_call_id: tool_call_id.to_string(),
+        tool_name: tool_name.to_string(),
+        arguments: arguments.clone(),
+    });
+
+    let decision = tokio::select! {
+        _ = handle.cancel.cancelled() => {
+            *handle.pending_tool_approval.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            return Err(AppError::Aborted);
+        }
+        res = rx => {
+            *handle.pending_tool_approval.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            res.unwrap_or(ToolApprovalDecision {
+                approved: false,
+                allow_for_session: false,
+                feedback: Some("Tool approval closed without confirmation.".to_string()),
+            })
+        }
+    };
+
+    channel.send(AgentStreamEvent::ToolApprovalResolved {
+        approval_id,
+        approved: decision.approved,
+    });
+
+    if decision.approved {
+        if decision.allow_for_session {
+            handle
+                .session_approved_tools
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(tool_name.to_string());
+        }
+        return Ok(None);
+    }
+
+    let msg = decision
+        .feedback
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|f| format!("User denied `{tool_name}` execution. Feedback: {f}"))
+        .unwrap_or_else(|| format!("User denied `{tool_name}` execution."));
+    Ok(Some(ToolExecutionOutput {
+        content: vec![ToolResultContentPart::Text { text: msg }],
+        is_error: true,
+        details: None,
+    }))
+}
+
+async fn persist_aborted_tool_results(
+    session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
+    channel: &EventSink,
+    cancelled_calls: &[(String, String, serde_json::Value)],
+) {
+    let msg = "Tool execution aborted by user.";
+    let mut mgr = session_arc.lock().await;
+    for (tc_id, tc_name, _) in cancelled_calls {
+        let details = Some(serde_json::json!({ "durationMs": 0, "aborted": true }));
+        let content = vec![ToolResultContentPart::Text {
+            text: msg.to_string(),
+        }];
+        channel.send(AgentStreamEvent::ToolExecEnd {
+            tool_call_id: tc_id.clone(),
+            tool_name: tc_name.clone(),
+            is_error: true,
+            duration_ms: 0,
+            result: ToolExecResultPayload {
+                content: content.clone(),
+                details: details.clone(),
+            },
+        });
+        let _ = mgr.append_payload(SessionPayload::Message {
+            message: AgentMessage::ToolResult {
+                tool_call_id: tc_id.clone(),
+                tool_name: tc_name.clone(),
+                content,
+                is_error: true,
+                details,
+                timestamp: chrono::Utc::now().timestamp_millis(),
+            },
+        });
+    }
+}
+
+/// Pauses tool execution for user approval when the agent calls `exit_plan_mode`.
+async fn handle_exit_plan_mode_tool(
+    tc_args: &serde_json::Value,
+    session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
+    handle: &ActiveRunHandle,
+    channel: &EventSink,
+    non_interactive: bool,
+) -> AppResult<ToolExecutionOutput> {
+    let plan = tc_args
+        .get("plan")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if plan.is_empty() {
+        return Ok(ToolExecutionOutput {
+            content: vec![ToolResultContentPart::Text {
+                text: "Missing required parameter: plan".to_string(),
+            }],
+            is_error: true,
+            details: None,
+        });
+    }
+    let title = tc_args
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let review_id = uuid::Uuid::new_v4().to_string()[..8].to_string();
+    if non_interactive {
+        channel.send(AgentStreamEvent::PlanReviewRequested {
+            review_id: review_id.clone(),
+            title: title.clone(),
+            plan: plan.clone(),
+        });
+        return Ok(ToolExecutionOutput {
+            content: vec![ToolResultContentPart::Text {
+                text: format!(
+                    "Plan presented in non-interactive mode (reviewId: {review_id}). Do not modify workspace files yet.\n\n{plan}"
+                ),
+            }],
+            is_error: false,
+            details: Some(serde_json::json!({
+                "title": title,
+                "approved": false,
+                "nonInteractive": true,
+                "plan": plan,
+            })),
+        });
+    }
+
+    let (tx, rx) = tokio::sync::oneshot::channel::<PlanReviewDecision>();
+    {
+        let mut guard = handle
+            .pending_plan_review
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = Some(PendingPlanReview {
+            review_id: review_id.clone(),
+            responder: tx,
+        });
+    }
+
+    channel.send(AgentStreamEvent::PlanReviewRequested {
+        review_id: review_id.clone(),
+        title: title.clone(),
+        plan: plan.clone(),
+    });
+
+    let decision = tokio::select! {
+        _ = handle.cancel.cancelled() => {
+            *handle.pending_plan_review.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            return Err(AppError::Aborted);
+        }
+        res = rx => {
+            *handle.pending_plan_review.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            res.unwrap_or(PlanReviewDecision {
+                approved: false,
+                feedback: Some("Plan review was closed without approval.".to_string()),
+            })
+        }
+    };
+
+    channel.send(AgentStreamEvent::PlanReviewResolved {
+        review_id,
+        approved: decision.approved,
+    });
+
+    if decision.approved {
+        {
+            let mut mgr = session_arc.lock().await;
+            mgr.append_payload(SessionPayload::PlanModeChange { plan_mode: false })?;
+        }
+        channel.send(AgentStreamEvent::PlanModeChanged { plan_mode: false });
+        let mut msg =
+            "Plan approved by user. Plan Mode has been exited — proceed with implementing the approved plan."
+                .to_string();
+        if let Some(note) = decision
+            .feedback
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            msg.push_str(&format!("\n\nUser note: {note}"));
+        }
+        Ok(ToolExecutionOutput {
+            content: vec![ToolResultContentPart::Text { text: msg }],
+            is_error: false,
+            details: Some(serde_json::json!({
+                "title": title,
+                "approved": true,
+                "plan": plan,
+            })),
+        })
+    } else {
+        let fb = decision
+            .feedback
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("User requested plan revisions before proceeding.");
+        Ok(ToolExecutionOutput {
+            content: vec![ToolResultContentPart::Text {
+                text: format!(
+                    "Plan was NOT approved (still in Plan Mode). User feedback:\n{fb}\n\nDo not modify project files yet. Address the feedback and call `exit_plan_mode` again when ready."
+                ),
+            }],
+            is_error: false,
+            details: Some(serde_json::json!({
+                "title": title,
+                "approved": false,
+                "feedback": fb,
+                "plan": plan,
+            })),
+        })
+    }
+}
+
+/// Handles `get_goal`, `create_goal`, and `update_goal` tools with durable session updates.
+async fn handle_goal_tool(
+    tool_name: &str,
+    tc_args: &serde_json::Value,
+    session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
+    settings: &PiSettings,
+    channel: &EventSink,
+) -> AppResult<ToolExecutionOutput> {
+    let default_max = settings
+        .default_max_goal_rounds
+        .unwrap_or(DEFAULT_MAX_GOAL_ROUNDS);
+    let mut mgr = session_arc.lock().await;
+    let current = mgr.build_context(settings).goal_state;
+
+    let res: Result<Option<GoalState>, String> = match tool_name {
+        "get_goal" => Ok(current),
+        "create_goal" => {
+            let objective = tc_args
+                .get("objective")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let max_r = tc_args
+                .get("max_goal_rounds")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u32);
+            agent_create_goal(current.as_ref(), objective, max_r, default_max).map(Some)
+        }
+        "update_goal" => {
+            let goal_id = tc_args
+                .get("goal_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let revision = tc_args
+                .get("revision")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32;
+            let action = tc_args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let objective = tc_args
+                .get("objective")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let max_r = tc_args
+                .get("max_goal_rounds")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u32);
+            let blocked_reason = tc_args
+                .get("blocked_reason")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let summary = tc_args
+                .get("summary")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            agent_update_goal(
+                current.as_ref(),
+                AgentUpdateGoalArgs {
+                    goal_id,
+                    revision,
+                    action,
+                    objective,
+                    max_goal_rounds: max_r,
+                    blocked_reason,
+                    summary,
+                },
+            )
+            .map(Some)
+        }
+        _ => Err(format!("Unknown goal tool: {tool_name}")),
+    };
+
+    match res {
+        Ok(goal_opt) => {
+            if tool_name != "get_goal" {
+                mgr.append_payload(SessionPayload::GoalUpdate {
+                    goal: goal_opt.clone(),
+                })?;
+                channel.send(AgentStreamEvent::GoalUpdated {
+                    goal: goal_opt.clone(),
+                });
+            }
+            let json_str =
+                serde_json::to_string_pretty(&goal_opt).unwrap_or_else(|_| "null".to_string());
+            Ok(ToolExecutionOutput {
+                content: vec![ToolResultContentPart::Text { text: json_str }],
+                is_error: false,
+                details: Some(serde_json::json!({ "goal": goal_opt })),
+            })
+        }
+        Err(err_msg) => Ok(ToolExecutionOutput {
+            content: vec![ToolResultContentPart::Text { text: err_msg }],
+            is_error: true,
+            details: None,
+        }),
+    }
+}
+
+enum PartialBlock {
+    Text(String),
+    Thinking {
+        thinking: String,
+        signature: Option<String>,
+    },
+    ToolCall {
+        id: String,
+        name: String,
+        json_buf: String,
+    },
+}
+
+async fn collect_stream_events(
+    rx: &mut mpsc::UnboundedReceiver<LlmStreamEvent>,
+    model: &ResolvedModel,
+    channel: &EventSink,
+    cancel: &CancellationToken,
+) -> StreamCollectOutcome {
+    let stream_started = Instant::now();
+    let mut first_token_ms: Option<u64> = None;
+    let mut blocks: HashMap<usize, PartialBlock> = HashMap::new();
+    let mut max_idx: usize = 0;
+    let mut usage: Option<TokenUsage> = None;
+    let mut stop_reason = StopReason::Stop;
+
+    loop {
+        let ev = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                let mut u = usage.unwrap_or_default();
+                u.duration_ms = Some(stream_started.elapsed().as_millis() as u64);
+                u.ttft_ms = first_token_ms;
+                return StreamCollectOutcome::Aborted(finalize_assistant_msg(
+                    model,
+                    blocks,
+                    max_idx,
+                    Some(u),
+                    StopReason::Aborted,
+                ));
+            }
+            item = rx.recv() => item,
+        };
+
+        let Some(ev) = ev else {
+            break;
+        };
+
+        match ev {
+            LlmStreamEvent::Start => {}
+            LlmStreamEvent::TextDelta {
+                content_index,
+                delta,
+            } => {
+                if first_token_ms.is_none() {
+                    first_token_ms = Some(stream_started.elapsed().as_millis() as u64);
+                }
+                max_idx = max_idx.max(content_index + 1);
+                match blocks.entry(content_index) {
+                    std::collections::hash_map::Entry::Occupied(mut e) => {
+                        if let PartialBlock::Text(ref mut buf) = e.get_mut() {
+                            buf.push_str(&delta);
+                        }
+                    }
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        e.insert(PartialBlock::Text(delta.clone()));
+                    }
+                }
+                channel.send(AgentStreamEvent::TextDelta {
+                    content_index,
+                    delta,
+                });
+            }
+            LlmStreamEvent::ThinkingStart { content_index } => {
+                max_idx = max_idx.max(content_index + 1);
+                blocks
+                    .entry(content_index)
+                    .or_insert(PartialBlock::Thinking {
+                        thinking: String::new(),
+                        signature: None,
+                    });
+                channel.send(AgentStreamEvent::ThinkingStart { content_index });
+            }
+            LlmStreamEvent::ThinkingDelta {
+                content_index,
+                delta,
+            } => {
+                if first_token_ms.is_none() {
+                    first_token_ms = Some(stream_started.elapsed().as_millis() as u64);
+                }
+                max_idx = max_idx.max(content_index + 1);
+                if let Some(PartialBlock::Thinking { thinking, .. }) =
+                    blocks.get_mut(&content_index)
+                {
+                    thinking.push_str(&delta);
+                }
+                channel.send(AgentStreamEvent::ThinkingDelta {
+                    content_index,
+                    delta,
+                });
+            }
+            LlmStreamEvent::ThinkingSignature {
+                content_index,
+                signature,
+            } => {
+                if let Some(PartialBlock::Thinking {
+                    signature: ref mut sig,
+                    ..
+                }) = blocks.get_mut(&content_index)
+                {
+                    *sig = Some(match sig.take() {
+                        Some(prev) => prev + &signature,
+                        None => signature,
+                    });
+                }
+            }
+            LlmStreamEvent::ToolCallStart {
+                content_index,
+                id,
+                name,
+            } => {
+                if first_token_ms.is_none() {
+                    first_token_ms = Some(stream_started.elapsed().as_millis() as u64);
+                }
+                max_idx = max_idx.max(content_index + 1);
+                blocks.insert(
+                    content_index,
+                    PartialBlock::ToolCall {
+                        id: id.clone(),
+                        name: name.clone(),
+                        json_buf: String::new(),
+                    },
+                );
+                channel.send(AgentStreamEvent::ToolCallStart {
+                    content_index,
+                    tool_call_id: id,
+                    tool_name: name,
+                });
+            }
+            LlmStreamEvent::ToolCallArgsDelta {
+                content_index,
+                partial_json,
+            } => {
+                if let Some(PartialBlock::ToolCall { json_buf, .. }) =
+                    blocks.get_mut(&content_index)
+                {
+                    json_buf.push_str(&partial_json);
+                }
+                channel.send(AgentStreamEvent::ToolCallArgsDelta {
+                    content_index,
+                    partial_json,
+                });
+            }
+            LlmStreamEvent::ToolCallEnd { content_index } => {
+                if let Some(PartialBlock::ToolCall { id, name, json_buf }) =
+                    blocks.get(&content_index)
+                {
+                    let args = parse_tool_args_or_marker(json_buf);
+                    channel.send(AgentStreamEvent::ToolCallReady {
+                        tool_call_id: id.clone(),
+                        tool_name: name.clone(),
+                        arguments: args,
+                    });
+                }
+            }
+            LlmStreamEvent::Usage(u) => {
+                usage = Some(u);
+            }
+            LlmStreamEvent::Done { stop_reason: sr } => {
+                stop_reason = sr;
+                break;
+            }
+            LlmStreamEvent::Error {
+                message,
+                retryable,
+                retry_after_ms,
+            } => {
+                return StreamCollectOutcome::Error {
+                    message,
+                    retryable,
+                    retry_after_ms,
+                };
+            }
+        }
+    }
+
+    let mut final_usage = usage.unwrap_or_default();
+    final_usage.duration_ms = Some(stream_started.elapsed().as_millis() as u64);
+    final_usage.ttft_ms = first_token_ms;
+
+    if cancel.is_cancelled() {
+        return StreamCollectOutcome::Aborted(finalize_assistant_msg(
+            model,
+            blocks,
+            max_idx,
+            Some(final_usage),
+            StopReason::Aborted,
+        ));
+    }
+
+    StreamCollectOutcome::Success(finalize_assistant_msg(
+        model,
+        blocks,
+        max_idx,
+        Some(final_usage),
+        stop_reason,
+    ))
+}
+
+fn finalize_assistant_msg(
+    model: &ResolvedModel,
+    mut blocks: HashMap<usize, PartialBlock>,
+    max_idx: usize,
+    usage: Option<TokenUsage>,
+    stop_reason: StopReason,
+) -> AgentMessage {
+    let mut parts = Vec::new();
+    for idx in 0..max_idx {
+        if let Some(block) = blocks.remove(&idx) {
+            match block {
+                PartialBlock::Text(text) if !text.is_empty() => {
+                    parts.push(AssistantContentPart::Text { text });
+                }
+                PartialBlock::Thinking {
+                    thinking,
+                    signature,
+                } if !thinking.is_empty() || signature.is_some() => {
+                    parts.push(AssistantContentPart::Thinking {
+                        thinking,
+                        thinking_signature: signature,
+                    });
+                }
+                PartialBlock::ToolCall { id, name, json_buf } => {
+                    let arguments = parse_tool_args_or_marker(&json_buf);
+                    parts.push(AssistantContentPart::ToolCall {
+                        id,
+                        name,
+                        arguments,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    AgentMessage::Assistant {
+        content: parts,
+        api: model.api,
+        provider: model.provider.clone(),
+        model: model.id.clone(),
+        usage,
+        stop_reason: Some(stop_reason),
+        error_message: None,
+        timestamp: chrono::Utc::now().timestamp_millis(),
+    }
+}
+
+fn parse_tool_args_or_marker(json_buf: &str) -> serde_json::Value {
+    let trimmed = json_buf.trim();
+    if trimmed.is_empty() {
+        return serde_json::json!({});
+    }
+    match serde_json::from_str::<serde_json::Value>(trimmed) {
+        Ok(v) => v,
+        Err(err) => {
+            let preview: String = trimmed.chars().take(300).collect();
+            serde_json::json!({
+                "__pragent_json_error": err.to_string(),
+                "__raw": preview
+            })
+        }
+    }
+}
+
+async fn flush_queued_inputs(
+    session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
+    handle: &ActiveRunHandle,
+) {
+    let items: Vec<QueuedInput> = {
+        let mut guard = handle.queues.lock().unwrap_or_else(|e| e.into_inner());
+        let mut items: Vec<QueuedInput> = guard.steering.drain(..).collect();
+        items.extend(guard.follow_up.drain(..));
+        items
+    };
+    if items.is_empty() {
+        return;
+    }
+    let mut mgr = session_arc.lock().await;
+    for item in items {
+        if let Err(err) = mgr.append_payload(SessionPayload::Message {
+            message: queued_to_user_message(item),
+        }) {
+            tracing::warn!("Failed to persist queued user input after run end: {err}");
+            break;
+        }
+    }
+}
+
+fn queued_to_user_message(q: QueuedInput) -> AgentMessage {
+    let mut parts = vec![UserContentPart::Text { text: q.text }];
+    for img in q.images {
+        parts.push(UserContentPart::Image {
+            data: img.data,
+            mime_type: img.mime_type,
+        });
+    }
+    AgentMessage::User {
+        content: parts,
+        timestamp: q.created_at,
+    }
+}
+
+fn drain_steering_messages(handle: &ActiveRunHandle, channel: &EventSink) -> Vec<AgentMessage> {
+    let mut guard = handle.queues.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.steering.is_empty() {
+        return Vec::new();
+    }
+    let drained: Vec<QueuedInput> = guard.steering.drain(..).collect();
+    let follow_up: Vec<QueuedInput> = guard.follow_up.iter().cloned().collect();
+    drop(guard);
+    channel.send(AgentStreamEvent::QueueUpdated {
+        steering: Vec::new(),
+        follow_up,
+    });
+    drained.into_iter().map(queued_to_user_message).collect()
+}
+
+fn pop_follow_up_message(handle: &ActiveRunHandle, channel: &EventSink) -> Option<AgentMessage> {
+    let mut guard = handle.queues.lock().unwrap_or_else(|e| e.into_inner());
+    let item = guard.follow_up.pop_front()?;
+    let steering: Vec<QueuedInput> = guard.steering.iter().cloned().collect();
+    let follow_up: Vec<QueuedInput> = guard.follow_up.iter().cloned().collect();
+    drop(guard);
+    channel.send(AgentStreamEvent::QueueUpdated {
+        steering,
+        follow_up,
+    });
+    Some(queued_to_user_message(item))
+}

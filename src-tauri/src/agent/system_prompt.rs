@@ -1,0 +1,174 @@
+use std::path::Path;
+
+use chrono::Local;
+
+use crate::resources::agents_md::{discover_agents_md, load_system_override};
+use crate::resources::skills::{discover_skills, format_skills_xml};
+use crate::session::goal::{GoalPhase, GoalState};
+use crate::tools::bash::detect_shell;
+use crate::tools::ALL_BUILTIN_TOOL_NAMES;
+
+fn tool_description_bullet(name: &str) -> Option<&'static str> {
+    match name {
+        "read" => Some("- `read`: Read file contents (supports line offset/limit and images). Always read files before modifying them."),
+        "edit" => Some("- `edit`: Replace exact text in an existing file. Prefer `edit` over `write` for targeted changes."),
+        "write" => Some("- `write`: Create new files or completely overwrite existing files."),
+        "bash" => Some("- `bash`: Execute shell commands in the workspace directory (tests, builds, git, commands)."),
+        "grep" => Some("- `grep`: Search file contents with regex or literal pattern (respects .gitignore). Prefer `grep` over shelling out to ripgrep/grep."),
+        "find" => Some("- `find`: Find files and directories by glob pattern (respects .gitignore). Prefer `find` over shelling out to find."),
+        "ls" => Some("- `ls`: List directory contents sorted alphabetically (includes hidden dotfiles)."),
+        _ => None,
+    }
+}
+
+pub fn build_default_base_prompt(selected_tools: Option<&[String]>) -> String {
+    let active_names: Vec<String> = match selected_tools {
+        Some(list) => list
+            .iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        None => ALL_BUILTIN_TOOL_NAMES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+    };
+
+    let mut bullets = Vec::new();
+    for name in &active_names {
+        if let Some(b) = tool_description_bullet(name) {
+            bullets.push(b);
+        }
+    }
+
+    let tools_section = if bullets.is_empty() {
+        "Available tools:\n- (none — no filesystem/shell tools enabled for this run)".to_string()
+    } else {
+        format!("Available tools:\n{}", bullets.join("\n"))
+    };
+
+    format!(
+        "You are an expert coding assistant operating inside a local codebase. Help the user efficiently by reading, editing, creating files, and running commands using your tools:\n\n\
+        {tools_section}\n\n\
+        Guidelines:\n\
+        - Inspect relevant files with `read`, `grep`, `find`, or `ls` before making assumptions.\n\
+        - Prefer dedicated `grep`, `find`, `ls`, `read`, `edit`, and `write` tools over `bash` for file exploration and edits.\n\
+        - Keep responses concise, accurate, and grounded in observed tool outputs and file paths.\n\
+        - When reporting code changes or test results, mention exact file paths and observed outcomes."
+    )
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SystemPromptOptions<'a> {
+    pub shell_override: Option<&'a str>,
+    pub selected_tools: Option<&'a [String]>,
+    pub custom_system_prompt: Option<&'a str>,
+    pub append_system_prompt: Option<&'a str>,
+}
+
+pub fn build_system_prompt(cwd: &Path, shell_override: Option<&str>) -> String {
+    build_system_prompt_with_options(
+        cwd,
+        SystemPromptOptions {
+            shell_override,
+            ..Default::default()
+        },
+    )
+}
+
+pub fn build_system_prompt_with_options(cwd: &Path, opts: SystemPromptOptions<'_>) -> String {
+    let (sys_override, append_override) = load_system_override(cwd);
+    let mut parts: Vec<String> = Vec::new();
+
+    if let Some(cli_custom) = opts.custom_system_prompt.filter(|s| !s.trim().is_empty()) {
+        parts.push(cli_custom.to_string());
+    } else if let Some(custom) = sys_override {
+        parts.push(custom);
+    } else {
+        parts.push(build_default_base_prompt(opts.selected_tools));
+    }
+
+    if let Some(append) = append_override {
+        parts.push(append);
+    }
+    if let Some(cli_append) = opts.append_system_prompt.filter(|s| !s.trim().is_empty()) {
+        parts.push(cli_append.to_string());
+    }
+
+    let agents_files = discover_agents_md(cwd);
+    if !agents_files.is_empty() {
+        let mut ctx_buf = String::from("# Project Context\n");
+        for af in agents_files {
+            ctx_buf.push_str(&format!("\n## {}\n{}\n", af.path, af.content));
+        }
+        parts.push(ctx_buf);
+    }
+
+    let skills = discover_skills(cwd);
+    if !skills.is_empty() {
+        let xml = format_skills_xml(&skills);
+        parts.push(format!(
+            "The following skills provide specialized instructions for specific tasks. Use the `read` tool to load a skill's SKILL.md when relevant:\n\n{xml}"
+        ));
+    }
+
+    let shell = detect_shell(opts.shell_override);
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    parts.push(format!(
+        "Environment:\n- Current date: {today}\n- OS: {} ({})\n- Shell: {}\n- Working directory: {}",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        shell.display_name,
+        cwd.display()
+    ));
+
+    parts.join("\n\n")
+}
+
+pub const PLAN_MODE_GUIDANCE: &str = r#"# Plan Mode (Active)
+You are currently in **Plan Mode** (inspired by DeepSeek Harness `@deepseek-ai/dsh-plan-mode`).
+While Plan Mode is active:
+1. Focus on read-only exploration first: inspect files (`read`) and gather facts before proposing changes. Do NOT modify workspace files or run mutating commands yet.
+2. Design a concrete, structured Markdown plan covering goal, target file paths/symbols, ordered implementation steps, key edge cases, and verification commands.
+3. When your design is ready for review, call the `exit_plan_mode` tool with the complete Markdown `plan` (and optional concise `title`).
+4. Wait for the user's decision: if approved, Plan Mode exits automatically and you may proceed with implementation; if revisions are requested, refine the plan and call `exit_plan_mode` again."#;
+
+/// Appends Plan Mode and/or active Goal Mode guidance at the tail of the system prompt,
+/// keeping the base prompt + project context + skills prefix stable for KV cache reuse.
+pub fn apply_turn_mode_guidance(
+    base_prompt: &str,
+    plan_mode: bool,
+    goal_state: Option<&GoalState>,
+) -> String {
+    let mut out = base_prompt.to_string();
+    if let Some(goal) = goal_state {
+        if goal.phase != GoalPhase::Complete {
+            // Keep per-round volatile fields (`roundsUsed`) out of the system prompt so KV prefix cache
+            // stays invariant across continuation rounds; live revision & rounds appear in `<goal_continue>` / `get_goal`.
+            out.push_str(&format!(
+                "\n\n# Long-Running Goal Mode ({phase})\n\
+                - Goal ID: `{id}`\n\
+                - Objective: {obj}\n\
+                - Max rounds: {max}\n\
+                - Behavior (DeepSeek Harness Goal Mode): Keep working persistently across turns until the objective is genuinely achieved and verified. \
+                If completed, call `update_goal(goal_id=\"{id}\", revision=<current_revision>, action=\"complete\", summary=\"...\")`. \
+                Call `get_goal` if you need the latest revision before calling `update_goal` (also provided inside `<goal_continue>`). \
+                If blocked on missing external credentials, permissions, or human input, call `update_goal(..., action=\"blocked\", blocked_reason=\"...\")`.",
+                phase = goal.phase.as_str(),
+                id = goal.goal_id,
+                obj = goal.objective,
+                max = goal.max_goal_rounds,
+            ));
+        }
+    }
+    if plan_mode {
+        out.push_str("\n\n");
+        out.push_str(PLAN_MODE_GUIDANCE);
+    }
+    out
+}
+
+#[cfg(test)]
+pub fn apply_plan_mode_guidance(base_prompt: &str, plan_mode: bool) -> String {
+    apply_turn_mode_guidance(base_prompt, plan_mode, None)
+}

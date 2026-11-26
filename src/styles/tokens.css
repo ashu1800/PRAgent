@@ -1,0 +1,103 @@
+:root,
+[data-theme="light"] {
+  --dsw-brand-primary: #0f1115;
+  --dsw-brand-primary-fg: #ffffff;
+  --dsw-accent: rgb(65, 118, 230);
+  --dsw-accent-hover: rgb(52, 102, 212);
+  --dsw-accent-subtle: rgb(228, 237, 253);
+  --dsw-accent-tint: rgb(237, 243, 254);
+  --dsw-accent-border: rgba(65, 118, 230, 0.28);
+  --dsw-accent-ink: rgb(14, 48, 116);
+
+  /* DSH Light Surfaces (Shell/Sidebar slightly tinted, Center Canvas pure white with 16px TL corner) */
+  --dsw-bg-canvas: #ffffff;
+  --dsw-bg-sidebar: rgb(244, 245, 247);
+  --dsw-bg-surface: rgb(248, 249, 250);
+  --dsw-bg-elevated: #ffffff;
+  --dsw-bg-composer: #ffffff;
+  --dsw-bg-selector: rgb(241, 243, 245);
+  --dsw-bg-user-bubble: rgb(237, 243, 254);
+  --dsw-bg-hover: rgba(38, 49, 72, 0.055);
+  --dsw-bg-hover-solid: rgb(237, 240, 244);
+  --dsw-bg-active: rgba(65, 118, 230, 0.10);
+  --dsw-bg-code: rgb(247, 248, 250);
+
+  --dsw-text-primary: rgb(15, 17, 21);
+  --dsw-text-secondary: rgb(88, 93, 100);
+  --dsw-text-tertiary: rgb(125, 130, 138);
+  --dsw-text-muted: rgb(166, 172, 180);
+
+  --dsw-border-subtle: rgba(0, 0, 0, 0.05);
+  --dsw-border-strong: rgba(0, 0, 0, 0.09);
+  --dsw-border-divider: rgba(0, 0, 0, 0.10);
+  --dsw-border-focus: rgb(65, 118, 230);
+  --dsw-shadow-composer: 0 2px 16px rgba(15, 17, 21, 0.055), 0 0 0 0.5px rgba(0, 0, 0, 0.10);
+  --dsw-shadow-popover: 0 12px 32px rgba(15, 17, 21, 0.10), 0 0 0 0.5px rgba(0, 0, 0, 0.10);
+
+  --dsw-state-done: rgb(124, 58, 237);
+  --dsw-success: rgb(22, 163, 74);
+  --dsw-success-bg: rgb(230, 250, 237);
+  --dsw-warning: rgb(221, 134, 41);
+  --dsw-warning-bg: rgb(254, 245, 231);
+  --dsw-danger: rgb(220, 38, 38);
+  --dsw-danger-bg: rgb(254, 242, 242);
+
+  --dsw-diff-add-bg: rgb(230, 244, 231);
+  --dsw-diff-add-text: rgb(1, 162, 65);
+  --dsw-diff-del-bg: rgb(252, 230, 226);
+  --dsw-diff-del-text: rgb(186, 39, 35);
+
+  --dsw-font-size-base: 14px;
+  --dsw-font-sans: "Anthropic Sans Web Text", "Noto Sans SC", "Source Han Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --dsw-font-serif: "Anthropic Serif Web Text", Georgia, "Times New Roman", "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", serif;
+  --dsw-font-mono: "Anthropic Mono Variable", "Source Han Sans SC", ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", Consolas, "Liberation Mono", Menlo, Courier, monospace;
+}
+
+[data-theme="dark"] {
+  --dsw-brand-primary: rgb(244, 245, 247);
+  --dsw-brand-primary-fg: rgb(20, 21, 24);
+  --dsw-accent: rgb(92, 143, 255);
+  --dsw-accent-hover: rgb(115, 160, 255);
+  --dsw-accent-subtle: rgba(92, 143, 255, 0.16);
+  --dsw-accent-tint: rgb(36, 44, 62);
+  --dsw-accent-border: rgba(115, 160, 255, 0.30);
+  --dsw-accent-ink: rgb(219, 232, 255);
+
+  /* DSH Dark Surfaces matched directly against official DSH dark theme */
+  --dsw-bg-canvas: #19191b;
+  --dsw-bg-sidebar: #121214;
+  --dsw-bg-surface: #222225;
+  --dsw-bg-elevated: #2a2a2e;
+  --dsw-bg-composer: #262629;
+  --dsw-bg-selector: #343538;
+  --dsw-bg-user-bubble: #263147;
+  --dsw-bg-hover: rgba(255, 255, 255, 0.06);
+  --dsw-bg-hover-solid: #323337;
+  --dsw-bg-active: rgba(255, 255, 255, 0.09);
+  --dsw-bg-code: #141416;
+
+  --dsw-text-primary: #eceef2;
+  --dsw-text-secondary: #a2a7b2;
+  --dsw-text-tertiary: #7c828f;
+  --dsw-text-muted: #5b606b;
+
+  --dsw-border-subtle: rgba(255, 255, 255, 0.055);
+  --dsw-border-strong: rgba(255, 255, 255, 0.10);
+  --dsw-border-divider: rgba(255, 255, 255, 0.09);
+  --dsw-border-focus: rgb(92, 143, 255);
+  --dsw-shadow-composer: 0 6px 24px rgba(0, 0, 0, 0.30), 0 0 0 0.5px rgba(255, 255, 255, 0.10);
+  --dsw-shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.12);
+
+  --dsw-state-done: rgb(167, 139, 250);
+  --dsw-success: rgb(78, 209, 126);
+  --dsw-success-bg: rgb(34 197 94 / 12%);
+  --dsw-warning: rgb(247, 173, 49);
+  --dsw-warning-bg: rgb(39, 36, 31);
+  --dsw-danger: rgb(242, 90, 90);
+  --dsw-danger-bg: rgb(242 90 90 / 12%);
+
+  --dsw-diff-add-bg: rgb(34 197 94 / 12%);
+  --dsw-diff-add-text: rgb(78, 209, 126);
+  --dsw-diff-del-bg: rgb(242 90 90 / 12%);
+  --dsw-diff-del-text: rgb(242, 90, 90);
+}

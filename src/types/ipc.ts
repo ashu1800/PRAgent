@@ -1,0 +1,489 @@
+export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
+export type ApiProtocol =
+  | "anthropic-messages"
+  | "openai-completions"
+  | "openai-responses"
+  | "google-generative-ai";
+
+export type StopReason = "stop" | "length" | "toolUse" | "aborted" | "error";
+
+export interface TokenUsage {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  totalTokens: number;
+  durationMs?: number;
+  ttftMs?: number;
+}
+
+export interface ThinkingBudgets {
+  minimal?: number;
+  low?: number;
+  medium?: number;
+  high?: number;
+}
+
+export interface CompactionSettings {
+  enabled?: boolean;
+  reserveTokens?: number;
+  keepRecentTokens?: number;
+}
+
+export interface RetrySettings {
+  enabled?: boolean;
+  maxRetries?: number;
+  baseDelayMs?: number;
+  maxDelayMs?: number;
+}
+
+export interface PiSettings {
+  $schema?: string;
+  defaultProvider?: string;
+  defaultModel?: string;
+  defaultThinkingLevel?: ThinkingLevel;
+  modelThinkingLevels?: Record<string, ThinkingLevel>;
+  thinkingBudgets?: ThinkingBudgets;
+  enabledModels?: string[];
+  defaultTools?: string[];
+  hideThinkingBlock?: boolean;
+  permissionMode?: "full" | "confirm" | "readOnly";
+  shellPath?: string;
+  compaction?: CompactionSettings;
+  retry?: RetrySettings;
+  defaultMaxGoalRounds?: number;
+  [key: string]: unknown;
+}
+
+export interface ReasoningLevelOption {
+  level: string;
+  apiValue: string;
+}
+
+export interface ModelCost {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
+export interface OpenAiCompat {
+  supportsStore?: boolean;
+  supportsDeveloperRole?: boolean;
+  supportsReasoningEffort?: boolean;
+  supportsUsageInStreaming?: boolean;
+  maxTokensField?: "max_tokens" | "max_completion_tokens" | string;
+  requiresToolResultName?: boolean;
+}
+
+export interface ModelDefinition {
+  id: string;
+  name?: string;
+  api?: ApiProtocol;
+  reasoning: boolean;
+  reasoningLevels?: ReasoningLevelOption[];
+  input?: string[];
+  contextWindow?: number;
+  maxTokens?: number;
+  cost?: ModelCost;
+  headers?: Record<string, string>;
+  compat?: OpenAiCompat;
+}
+
+export interface ProviderConfig {
+  name?: string;
+  baseUrl: string;
+  api?: ApiProtocol;
+  apiKey?: string;
+  retryPolicy?: string;
+  headers?: Record<string, string>;
+  authHeader?: boolean;
+  compat?: OpenAiCompat;
+  models: ModelDefinition[];
+}
+
+export interface ModelsConfig {
+  $schema?: string;
+  providers: Record<string, ProviderConfig>;
+}
+
+export interface ResolvedModel {
+  id: string;
+  name: string;
+  provider: string;
+  api: ApiProtocol;
+  baseUrl: string;
+  reasoning: boolean;
+  reasoningLevels?: ReasoningLevelOption[];
+  supportsImage: boolean;
+  contextWindow: number;
+  maxTokens: number;
+  headers: Record<string, string>;
+  cost?: ModelCost;
+}
+
+export interface ResolvedProvider {
+  id: string;
+  name: string;
+  baseUrl: string;
+  api: ApiProtocol;
+  retryPolicy?: string;
+  isBuiltin: boolean;
+  models: ResolvedModel[];
+}
+
+export interface AuthStatusEntry {
+  provider: string;
+  configured: boolean;
+  source: string;
+  maskedPreview?: string;
+  authType?: string;
+}
+
+export type AppLocale = "zh-CN" | "en";
+
+export interface UiPreferences {
+  locale: AppLocale;
+  theme: "system" | "light" | "dark";
+  fontSize: number;
+  sidebarCollapsed: boolean;
+  workbenchOpen: boolean;
+  workbenchWidth: number;
+  activeWorkbenchTab: "files" | "changes" | "terminal" | "context";
+  groupToolCalls?: boolean;
+  lastCwd?: string;
+  recentCwds: string[];
+  hotkeys?: Record<string, string>;
+}
+
+export interface ConfigBundle {
+  agentDir: string;
+  globalSettings: PiSettings;
+  projectSettings?: PiSettings;
+  effectiveSettings: PiSettings;
+  modelsConfig: ModelsConfig;
+  resolvedProviders: ResolvedProvider[];
+  authStatuses: AuthStatusEntry[];
+  uiPrefs: UiPreferences;
+}
+
+export interface ProviderTestReport {
+  provider: string;
+  baseUrl: string;
+  api: ApiProtocol;
+  ok: boolean;
+  statusCode?: number;
+  latencyMs: number;
+  modelCount?: number;
+  authSource: string;
+  message: string;
+}
+
+export interface DoctorReport {
+  agentDir: string;
+  settingsOk: boolean;
+  modelsOk: boolean;
+  authOk: boolean;
+  providerCount: number;
+  modelCount: number;
+  shellName: string;
+  shellProgram: string;
+  gitVersion?: string;
+  ripgrepAvailable: boolean;
+  cwdExists: boolean;
+  issues: string[];
+}
+
+export interface CliStartupOptions {
+  cwd?: string;
+  continueLatest: boolean;
+  resumeQuery?: string | null;
+  sessionPath?: string;
+  forkFrom?: string;
+  provider?: string;
+  model?: string;
+  thinking?: ThinkingLevel;
+  tools?: string[];
+  planMode: boolean;
+  goal?: string;
+}
+
+export interface ImageAttachment {
+  data: string; // base64 without data: prefix
+  mimeType: string;
+  name?: string;
+}
+
+export interface QueuedInput {
+  id: string;
+  text: string;
+  images: ImageAttachment[];
+  mode: "steer" | "followUp";
+  createdAt: number;
+}
+
+export interface DiffLine {
+  kind: "context" | "add" | "del";
+  oldLine?: number;
+  newLine?: number;
+  content: string;
+}
+
+export interface DiffHunk {
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  lines: DiffLine[];
+}
+
+export interface ToolResultDetails {
+  path?: string;
+  diff?: string;
+  hunks?: DiffHunk[];
+  addedLines?: number;
+  removedLines?: number;
+  firstChangedLine?: number;
+  truncated?: boolean;
+  fullOutputPath?: string;
+  exitCode?: number;
+  totalLines?: number;
+  shownLines?: string;
+  durationMs?: number;
+}
+
+export type UserContentPart =
+  | { type: "text"; text: string }
+  | { type: "image"; data: string; mimeType: string };
+
+export type AssistantContentPart =
+  | { type: "text"; text: string }
+  | { type: "thinking"; thinking: string; thinkingSignature?: string }
+  | { type: "toolCall"; id: string; name: string; arguments: Record<string, unknown> };
+
+export type ToolResultContentPart =
+  | { type: "text"; text: string }
+  | { type: "image"; data: string; mimeType: string };
+
+export type AgentMessage =
+  | { role: "user"; content: UserContentPart[]; timestamp: number }
+  | {
+      role: "assistant";
+      content: AssistantContentPart[];
+      api: ApiProtocol;
+      provider: string;
+      model: string;
+      usage?: TokenUsage;
+      stopReason?: StopReason;
+      errorMessage?: string;
+      timestamp: number;
+    }
+  | {
+      role: "toolResult";
+      toolCallId: string;
+      toolName: string;
+      content: ToolResultContentPart[];
+      isError: boolean;
+      details?: ToolResultDetails;
+      timestamp: number;
+    };
+
+export type DisplayEntry =
+  | {
+      kind: "message";
+      id: string;
+      timestamp: string;
+      label?: string;
+      message: AgentMessage;
+    }
+  | {
+      kind: "bashExecution";
+      id: string;
+      timestamp: string;
+      command: string;
+      output: string;
+      exitCode?: number;
+      cancelled: boolean;
+      truncated: boolean;
+      fullOutputPath?: string;
+      excludeFromContext: boolean;
+    }
+  | {
+      kind: "compaction";
+      id: string;
+      timestamp: string;
+      summary: string;
+      tokensBefore: number;
+      firstKeptEntryId: string;
+      readFiles: string[];
+      modifiedFiles: string[];
+    }
+  | {
+      kind: "branchSummary";
+      id: string;
+      timestamp: string;
+      fromId: string;
+      summary: string;
+    };
+
+export interface ContextStats {
+  estimatedTokens: number;
+  contextWindow: number;
+  usageRatio: number;
+  compactionCount: number;
+  systemTokens?: number;
+  systemPromptTokens?: number;
+  toolsTokens?: number;
+  messagesTokens?: number;
+  uncachedInputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  outputTokens?: number;
+}
+
+export interface SessionSummary {
+  sessionId: string;
+  sessionPath: string;
+  cwd: string;
+  name?: string;
+  previewText: string;
+  updatedAt: string;
+  entryCount: number;
+}
+
+export type GoalPhase = "active" | "paused" | "blocked" | "complete";
+
+export interface GoalState {
+  goalId: string;
+  revision: number;
+  objective: string;
+  phase: GoalPhase;
+  roundsUsed: number;
+  maxGoalRounds: number;
+  blockedCode?: string;
+  blockedReason?: string;
+  summary?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SessionLoadedState {
+  sessionId: string;
+  sessionPath: string;
+  cwd: string;
+  name?: string;
+  activeLeafId: string | null;
+  activeProvider: string;
+  activeModelId: string;
+  thinkingLevel: ThinkingLevel;
+  planMode: boolean;
+  goalState?: GoalState | null;
+  linearEntries: DisplayEntry[];
+  totalEntries: number;
+  loadWarnings?: string[];
+  contextStats: ContextStats;
+}
+
+export interface SessionTreeNode {
+  id: string;
+  parentId: string | null;
+  entryType: string;
+  timestamp: string;
+  previewText: string;
+  label?: string;
+  isOnActivePath: boolean;
+}
+
+export interface SkillInfo {
+  name: string;
+  description: string;
+  location: string;
+  source: "global" | "project";
+}
+
+export interface PromptTemplateInfo {
+  name: string;
+  description?: string;
+  content: string;
+  location: string;
+  source: "global" | "project";
+}
+
+export interface ResourcesBundle {
+  skills: SkillInfo[];
+  promptTemplates: PromptTemplateInfo[];
+  agentsMdFiles: string[];
+}
+
+export interface FileTreeNode {
+  name: string;
+  relPath: string;
+  isDir: boolean;
+  size?: number;
+  children?: FileTreeNode[];
+}
+
+export interface FilePreviewPayload {
+  relPath: string;
+  kind: "text" | "image" | "binary";
+  content?: string;
+  mimeType?: string;
+  size: number;
+  truncated: boolean;
+}
+
+export interface GitFileDiff {
+  path: string;
+  status: string;
+  addedLines: number;
+  removedLines: number;
+  hunks: DiffHunk[];
+}
+
+export interface GitWorkspaceDiff {
+  isGitRepo: boolean;
+  files: GitFileDiff[];
+}
+
+export type AgentStreamEvent =
+  | { type: "runStarted"; sessionId: string; runId: string }
+  | { type: "turnStarted"; turnIndex: number }
+  | { type: "inlineBashStart"; command: string; excludeFromContext: boolean }
+  | { type: "inlineBashDelta"; delta: string }
+  | { type: "messageStart"; entryId: string; role: "assistant" }
+  | { type: "textDelta"; contentIndex: number; delta: string }
+  | { type: "thinkingStart"; contentIndex: number }
+  | { type: "thinkingDelta"; contentIndex: number; delta: string }
+  | { type: "toolCallStart"; contentIndex: number; toolCallId: string; toolName: string }
+  | { type: "toolCallArgsDelta"; contentIndex: number; partialJson: string }
+  | { type: "toolCallReady"; toolCallId: string; toolName: string; arguments: Record<string, unknown> }
+  | { type: "toolExecStart"; toolCallId: string; toolName: string }
+  | { type: "toolExecOutputDelta"; toolCallId: string; stream: "stdout" | "stderr"; chunk: string }
+  | {
+      type: "toolExecEnd";
+      toolCallId: string;
+      toolName: string;
+      isError: boolean;
+      durationMs: number;
+      result: {
+        content: ToolResultContentPart[];
+        details?: ToolResultDetails;
+      };
+    }
+  | { type: "messageEnd"; entryId: string; usage?: TokenUsage; stopReason: StopReason; api: ApiProtocol; provider: string; modelId: string }
+  | { type: "queueUpdated"; steering: QueuedInput[]; followUp: QueuedInput[] }
+  | { type: "retrying"; attempt: number; maxAttempts: number; delayMs: number; reason: string }
+  | { type: "compactionStart"; reason: "auto" | "manual" }
+  | { type: "compactionEnd"; entryId: string; summary: string; tokensBefore: number; firstKeptEntryId: string }
+  | { type: "planModeChanged"; planMode: boolean }
+  | { type: "planReviewRequested"; reviewId: string; title?: string; plan: string }
+  | { type: "planReviewResolved"; reviewId: string; approved: boolean }
+  | { type: "toolApprovalRequested"; approvalId: string; toolCallId: string; toolName: string; arguments: Record<string, unknown> }
+  | { type: "toolApprovalResolved"; approvalId: string; approved: boolean }
+  | { type: "goalUpdated"; goal?: GoalState | null }
+  | { type: "runFinished"; sessionId: string; runId: string; status: "completed" | "aborted" | "error"; error?: string };
+
+export type TerminalEvent =
+  | { type: "data"; chunk: string }
+  | { type: "exit"; exitCode?: number };

@@ -1,0 +1,635 @@
+import React, { useEffect, useRef, useState } from "react";
+import {
+  ChevronDown,
+  ChevronRight,
+  GripVertical,
+  HelpCircle,
+  Plus,
+  Trash2,
+} from "lucide-react";
+import { api } from "@/lib/tauri";
+import { useI18n } from "@/lib/i18n";
+import type {
+  ApiProtocol,
+  ModelDefinition,
+  ReasoningLevelOption,
+} from "@/types/ipc";
+
+interface ModelCatalogEditorProps {
+  models: ModelDefinition[];
+  onChange: (nextModels: ModelDefinition[]) => void;
+  baseUrl: string;
+  protocol: ApiProtocol;
+  apiKey?: string;
+  providerId?: string;
+  showCustomizedSubtitle?: boolean;
+}
+
+const DEFAULT_LEVEL_OPTIONS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
+
+export function formatTokenCountK(n?: number): string {
+  const val = n ?? 128_000;
+  if (val >= 1000 && val % 1000 === 0) {
+    return `${val / 1000}K`;
+  }
+  return String(val);
+}
+
+export function parseTokenCountK(raw: string, fallback: number): number {
+  const clean = raw.trim().toUpperCase().replace(/,/g, "");
+  if (!clean) return fallback;
+  if (clean.endsWith("M")) {
+    const num = Number.parseFloat(clean.slice(0, -1));
+    return Number.isFinite(num) && num > 0 ? Math.round(num * 1_000_000) : fallback;
+  }
+  if (clean.endsWith("K")) {
+    const num = Number.parseFloat(clean.slice(0, -1));
+    return Number.isFinite(num) && num > 0 ? Math.round(num * 1_000) : fallback;
+  }
+  const num = Number.parseInt(clean, 10);
+  return Number.isFinite(num) && num > 0 ? num : fallback;
+}
+
+export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
+  models,
+  onChange,
+  baseUrl,
+  protocol,
+  apiKey,
+  providerId,
+  showCustomizedSubtitle = false,
+}) => {
+  const { t } = useI18n();
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [fetching, setFetching] = useState(false);
+  const [fetchInfo, setFetchInfo] = useState<{ text: string; isError?: boolean } | null>(
+    null
+  );
+  const [dragIdx, setDragIdx] = useState<number | null>(null);
+  const [dragArmedIdx, setDragArmedIdx] = useState<number | null>(null);
+  // Keep raw text drafts while typing K-formatted numbers (e.g. "500K")
+  const [tokenDrafts, setTokenDrafts] = useState<Record<string, string>>({});
+
+  const uidMapRef = useRef<WeakMap<object, string>>(new WeakMap());
+  const uidCounterRef = useRef(0);
+  const latestModelsRef = useRef(models);
+  latestModelsRef.current = models;
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const getUid = (obj: object): string => {
+    let existing = uidMapRef.current.get(obj);
+    if (!existing) {
+      uidCounterRef.current += 1;
+      existing = `uid-${uidCounterRef.current}`;
+      uidMapRef.current.set(obj, existing);
+    }
+    return existing;
+  };
+
+  const cloneWithUid = <T extends object>(obj: T, patch: Partial<T>): T => {
+    const uid = getUid(obj);
+    const next = { ...obj, ...patch };
+    uidMapRef.current.set(next, uid);
+    return next;
+  };
+
+  const toggleExpand = (uid: string) => {
+    setExpandedIds((prev) => ({ ...prev, [uid]: !prev[uid] }));
+  };
+
+  const updateModelAt = (idx: number, patch: Partial<ModelDefinition>) => {
+    const next = models.map((m, i) => (i === idx ? cloneWithUid(m, patch) : m));
+    onChange(next);
+  };
+
+  const removeModelAt = (idx: number) => {
+    const target = models[idx];
+    if (target) {
+      const uid = getUid(target);
+      setExpandedIds((prev) => {
+        if (!(uid in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[uid];
+        return copy;
+      });
+      setTokenDrafts((prev) => {
+        const ctxKey = `${uid}-ctx`;
+        const maxKey = `${uid}-max`;
+        if (!(ctxKey in prev) && !(maxKey in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[ctxKey];
+        delete copy[maxKey];
+        return copy;
+      });
+    }
+    onChange(models.filter((_, i) => i !== idx));
+  };
+
+  const handleAddModel = () => {
+    const created: ModelDefinition = {
+      id: "",
+      name: "",
+      reasoning: false,
+      input: ["text"],
+      contextWindow: 128_000,
+      maxTokens: 16_000,
+      reasoningLevels: [],
+    };
+    const uid = getUid(created);
+    onChange([...models, created]);
+    setExpandedIds((prev) => ({ ...prev, [uid]: true }));
+  };
+
+  const handleFetchModels = async () => {
+    if (!baseUrl.trim() || fetching) return;
+    setFetching(true);
+    setFetchInfo(null);
+    try {
+      const fetched = await api.configFetchModels(
+        baseUrl.trim(),
+        protocol,
+        apiKey?.trim() || undefined,
+        providerId
+      );
+      if (!mountedRef.current) return;
+      const latest = latestModelsRef.current;
+      const byId = new Map(latest.map((m) => [m.id, m]));
+      const merged: ModelDefinition[] = [...latest];
+      let added = 0;
+      for (const fm of fetched) {
+        if (!byId.has(fm.id)) {
+          merged.push({
+            ...fm,
+            name: fm.name || fm.id,
+            contextWindow: fm.contextWindow || 128_000,
+            maxTokens: fm.maxTokens || 16_000,
+            input: fm.input || ["text"],
+            reasoningLevels: fm.reasoning ? fm.reasoningLevels || [] : [],
+          });
+          added++;
+        }
+      }
+      onChange(merged);
+      setFetchInfo({
+        text: t("models.fetchCount", { count: fetched.length }) + (added > 0 ? ` (+${added})` : ""),
+      });
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setFetchInfo({ text: String(err), isError: true });
+    } finally {
+      if (mountedRef.current) {
+        setFetching(false);
+      }
+    }
+  };
+
+  const handleDrop = (targetIdx: number) => {
+    setDragArmedIdx(null);
+    if (dragIdx === null || dragIdx === targetIdx) {
+      setDragIdx(null);
+      return;
+    }
+    const copy = [...models];
+    const [moved] = copy.splice(dragIdx, 1);
+    copy.splice(targetIdx, 0, moved);
+    setDragIdx(null);
+    onChange(copy);
+  };
+
+  return (
+    <div className="space-y-2.5">
+      {/* Header Row matching Screenshot 2 & 3 */}
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <div className="text-[12.5px] font-medium text-tx-primary">
+            {t("models.catalogTitle")}
+          </div>
+          {showCustomizedSubtitle && models.length > 0 && (
+            <div className="text-[11px] text-tx-muted mt-0.5">
+              {t("models.catalogCustomized")}
+            </div>
+          )}
+        </div>
+
+        <button
+          type="button"
+          disabled={!baseUrl.trim() || fetching}
+          onClick={handleFetchModels}
+          className="text-[12px] text-tx-secondary hover:text-tx-primary disabled:opacity-40 transition-colors cursor-pointer"
+        >
+          {fetching ? t("models.fetching") : t("models.fetchAvailable")}
+        </button>
+      </div>
+
+      {fetchInfo && (
+        <div
+          className={`text-[11px] rounded-lg px-2.5 py-1.5 ${
+            fetchInfo.isError
+              ? "bg-danger-bg text-danger"
+              : "bg-success-bg text-success"
+          }`}
+        >
+          {fetchInfo.text}
+        </div>
+      )}
+
+      {/* Empty State Dashed Box */}
+      {models.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-bd-strong px-4 py-4 text-center text-[12px] text-tx-muted">
+          {t("models.catalogEmpty")}
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {/* Column Header Labels so left=Model ID vs right=Display Name is unmistakable */}
+          <div className="grid grid-cols-[14px_1fr_1fr_24px_24px] items-center gap-2 px-3 text-[11px] font-medium text-tx-muted">
+            <span />
+            <span>{t("models.colModelId")}</span>
+            <span>{t("models.colDisplayName")}</span>
+            <span />
+            <span />
+          </div>
+
+          {models.map((m, idx) => {
+            const uid = getUid(m);
+            const isExpanded = Boolean(expandedIds[uid]);
+            const inputTypes = m.input || ["text"];
+            const hasText = inputTypes.includes("text");
+            const hasImage = inputTypes.includes("image");
+            const levels = m.reasoningLevels || [];
+
+            const ctxKey = `${uid}-ctx`;
+            const maxKey = `${uid}-max`;
+
+            const updateLevels = (nextLevels: ReasoningLevelOption[]) => {
+              updateModelAt(idx, { reasoningLevels: nextLevels });
+            };
+
+            return (
+              <div
+                key={uid}
+                draggable={dragArmedIdx === idx}
+                onDragStart={(e) => {
+                  if (dragArmedIdx !== idx) {
+                    e.preventDefault();
+                    return;
+                  }
+                  setDragIdx(idx);
+                }}
+                onDragEnd={() => {
+                  setDragIdx(null);
+                  setDragArmedIdx(null);
+                }}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={() => handleDrop(idx)}
+                className={`rounded-xl border-[0.5px] border-bd-strong bg-surface/50 px-3 py-2.5 transition-colors ${
+                  dragIdx === idx ? "opacity-60" : ""
+                }`}
+              >
+                {/* Row Header: ≡ | Model ID input | Display Name input | > | Trash */}
+                <div className="grid grid-cols-[14px_1fr_1fr_24px_24px] items-center gap-2">
+                  <span
+                    onMouseDown={() => setDragArmedIdx(idx)}
+                    onMouseUp={() => setDragArmedIdx(null)}
+                    className="text-tx-muted hover:text-tx-secondary cursor-grab flex justify-center"
+                    title="Drag to reorder"
+                  >
+                    <GripVertical className="w-3.5 h-3.5" />
+                  </span>
+
+                  <input
+                    type="text"
+                    value={m.id}
+                    onChange={(e) => updateModelAt(idx, { id: e.target.value })}
+                    placeholder={t("models.modelIdInputPlaceholder")}
+                    title={t("models.colModelId")}
+                    className="w-full min-w-0 rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 font-mono text-[12px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus"
+                  />
+
+                  <input
+                    type="text"
+                    value={m.name ?? ""}
+                    onChange={(e) => updateModelAt(idx, { name: e.target.value })}
+                    placeholder={t("models.displayNameInputPlaceholder")}
+                    title={t("models.colDisplayName")}
+                    className="w-full min-w-0 rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 text-[12px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus"
+                  />
+
+                  <button
+                    type="button"
+                    onClick={() => toggleExpand(uid)}
+                    className="flex h-6 w-6 items-center justify-center rounded-md text-tx-tertiary hover:bg-hover hover:text-tx-primary cursor-pointer"
+                  >
+                    {isExpanded ? (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => removeModelAt(idx)}
+                    className="flex h-6 w-6 items-center justify-center rounded-md text-tx-tertiary hover:bg-danger-bg hover:text-danger cursor-pointer"
+                    title={t("models.removeModel")}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {/* Expanded Model Config Body */}
+                {isExpanded && (
+                  <div className="mt-3 pl-5 pr-1 space-y-3">
+                    {/* Context Window & Max Output Tokens */}
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] text-tx-secondary mb-1">
+                          {t("models.contextWindowLabel")}
+                        </label>
+                        <input
+                          type="text"
+                          value={
+                            tokenDrafts[ctxKey] ?? formatTokenCountK(m.contextWindow ?? 128_000)
+                          }
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            setTokenDrafts((prev) => ({ ...prev, [ctxKey]: raw }));
+                            const parsed = parseTokenCountK(raw, -1);
+                            if (parsed > 0) {
+                              updateModelAt(idx, { contextWindow: parsed });
+                            }
+                          }}
+                          onBlur={(e) => {
+                            const parsed = parseTokenCountK(
+                              e.target.value,
+                              m.contextWindow ?? 128_000
+                            );
+                            setTokenDrafts((prev) => {
+                              const next = { ...prev };
+                              delete next[ctxKey];
+                              return next;
+                            });
+                            updateModelAt(idx, { contextWindow: parsed });
+                          }}
+                          className="w-full rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 font-mono text-[12px] text-tx-primary focus:outline-none focus:border-bd-focus"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] text-tx-secondary mb-1">
+                          {t("models.maxOutputLabel")}
+                        </label>
+                        <input
+                          type="text"
+                          value={
+                            tokenDrafts[maxKey] ?? formatTokenCountK(m.maxTokens ?? 16_000)
+                          }
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            setTokenDrafts((prev) => ({ ...prev, [maxKey]: raw }));
+                            const parsed = parseTokenCountK(raw, -1);
+                            if (parsed > 0) {
+                              updateModelAt(idx, { maxTokens: parsed });
+                            }
+                          }}
+                          onBlur={(e) => {
+                            const parsed = parseTokenCountK(
+                              e.target.value,
+                              m.maxTokens ?? 16_000
+                            );
+                            setTokenDrafts((prev) => {
+                              const next = { ...prev };
+                              delete next[maxKey];
+                              return next;
+                            });
+                            updateModelAt(idx, { maxTokens: parsed });
+                          }}
+                          className="w-full rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 font-mono text-[12px] text-tx-primary focus:outline-none focus:border-bd-focus"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Input Types */}
+                    <div>
+                      <div className="text-[11px] text-tx-secondary mb-1.5">
+                        {t("models.inputTypesLabel")}
+                      </div>
+                      <div className="flex items-center gap-4 text-[12px] text-tx-primary">
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={hasText}
+                            onChange={(e) => {
+                              const next = e.target.checked
+                                ? Array.from(new Set(["text", ...inputTypes]))
+                                : inputTypes.filter((x) => x !== "text");
+                              updateModelAt(idx, {
+                                input: next.length > 0 ? next : ["text"],
+                              });
+                            }}
+                            className="rounded border-bd-strong accent-[var(--dsw-accent)]"
+                          />
+                          <span>{t("models.inputText")}</span>
+                        </label>
+
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={hasImage}
+                            onChange={(e) => {
+                              const next = e.target.checked
+                                ? Array.from(new Set([...inputTypes, "image"]))
+                                : inputTypes.filter((x) => x !== "image");
+                              updateModelAt(idx, {
+                                input: next.length > 0 ? next : ["text"],
+                              });
+                            }}
+                            className="rounded border-bd-strong accent-[var(--dsw-accent)]"
+                          />
+                          <span>{t("models.inputImage")}</span>
+                        </label>
+                      </div>
+                    </div>
+
+                    {/* Optional Per-Million Cost Rates */}
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] text-tx-secondary">{t("models.costTitle")}</div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        {(
+                          [
+                            ["input", t("models.costInput")],
+                            ["output", t("models.costOutput")],
+                            ["cacheRead", t("models.costCacheRead")],
+                            ["cacheWrite", t("models.costCacheWrite")],
+                          ] as const
+                        ).map(([field, label]) => (
+                          <label key={field} className="space-y-0.5">
+                            <span className="block text-[10px] text-tx-muted">{label}</span>
+                            <input
+                              type="number"
+                              step="any"
+                              min="0"
+                              value={m.cost ? m.cost[field] : ""}
+                              placeholder="0"
+                              onChange={(e) => {
+                                const raw = e.target.value;
+                                const nextCost = {
+                                  input: m.cost?.input ?? 0,
+                                  output: m.cost?.output ?? 0,
+                                  cacheRead: m.cost?.cacheRead ?? 0,
+                                  cacheWrite: m.cost?.cacheWrite ?? 0,
+                                  [field]: raw === "" ? 0 : Number(raw),
+                                };
+                                const allZero =
+                                  raw === "" &&
+                                  nextCost.input === 0 &&
+                                  nextCost.output === 0 &&
+                                  nextCost.cacheRead === 0 &&
+                                  nextCost.cacheWrite === 0;
+                                updateModelAt(idx, { cost: allZero ? undefined : nextCost });
+                              }}
+                              className="w-full rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2 py-1 font-mono text-[11.5px] text-tx-primary focus:outline-none focus:border-bd-focus"
+                            />
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Reasoning Toggle & Level Mappings */}
+                    <div className="space-y-2 pt-1">
+                      <div className="flex items-center justify-between">
+                        <div className="inline-flex items-center gap-1.5 text-[11px] text-tx-secondary">
+                          <span>{t("models.reasoningLevels")}</span>
+                          <HelpCircle className="w-3.5 h-3.5 text-tx-muted" />
+                        </div>
+
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={m.reasoning}
+                          onClick={() => {
+                            const nextVal = !m.reasoning;
+                            updateModelAt(idx, {
+                              reasoning: nextVal,
+                              reasoningLevels:
+                                nextVal && levels.length === 0
+                                  ? [
+                                      { level: "low", apiValue: "low" },
+                                      { level: "high", apiValue: "high" },
+                                      { level: "max", apiValue: "max" },
+                                    ]
+                                  : levels,
+                            });
+                          }}
+                          className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                            m.reasoning ? "bg-tx-primary" : "bg-bd-strong"
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-3.5 w-3.5 transform rounded-full bg-canvas transition-transform ${
+                              m.reasoning ? "translate-x-[18px]" : "translate-x-[3px]"
+                            }`}
+                          />
+                        </button>
+                      </div>
+
+                      {m.reasoning && (
+                        <div className="space-y-1.5 pt-1">
+                          {levels.length > 0 && (
+                            <div className="grid grid-cols-[1fr_1fr_auto] gap-2 px-0.5 text-[10.5px] text-tx-muted">
+                              <span>{t("models.reasoningLevelCol")}</span>
+                              <span>{t("models.reasoningApiCol")}</span>
+                              <span className="w-6" />
+                            </div>
+                          )}
+
+                          {levels.map((lv, lIdx) => (
+                            <div
+                              key={getUid(lv)}
+                              className="grid grid-cols-[1fr_1fr_auto] items-center gap-2"
+                            >
+                              <select
+                                value={lv.level}
+                                onChange={(e) => {
+                                  const next = levels.map((item, i) =>
+                                    i === lIdx ? cloneWithUid(item, { level: e.target.value }) : item
+                                  );
+                                  updateLevels(next);
+                                }}
+                                className="w-full rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 text-[12px] text-tx-primary focus:outline-none focus:border-bd-focus"
+                              >
+                                {DEFAULT_LEVEL_OPTIONS.map((opt) => (
+                                  <option key={opt} value={opt}>
+                                    {opt}
+                                  </option>
+                                ))}
+                              </select>
+
+                              <input
+                                type="text"
+                                value={lv.apiValue}
+                                onChange={(e) => {
+                                  const next = levels.map((item, i) =>
+                                    i === lIdx ? cloneWithUid(item, { apiValue: e.target.value }) : item
+                                  );
+                                  updateLevels(next);
+                                }}
+                                className="w-full rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 font-mono text-[12px] text-tx-primary focus:outline-none focus:border-bd-focus"
+                              />
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateLevels(levels.filter((_, i) => i !== lIdx))
+                                }
+                                className="p-1.5 rounded-md text-tx-muted hover:bg-danger-bg hover:text-danger cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const used = new Set(levels.map((l) => l.level));
+                              const pick =
+                                DEFAULT_LEVEL_OPTIONS.find((o) => !used.has(o)) || "medium";
+                              updateLevels([...levels, { level: pick, apiValue: pick }]);
+                            }}
+                            className="mt-1 inline-flex items-center gap-1 rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1 text-[11.5px] text-tx-primary hover:bg-hover transition-colors cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>{t("models.addLevelBtn")}</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* + 添加模型 button */}
+      <div>
+        <button
+          type="button"
+          onClick={handleAddModel}
+          className="inline-flex items-center gap-1.5 rounded-lg border-[0.5px] border-bd-strong bg-surface/60 px-3 py-1.5 text-[12px] text-tx-primary hover:bg-hover transition-colors cursor-pointer"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          <span>{t("models.addModelBtn")}</span>
+        </button>
+      </div>
+    </div>
+  );
+};

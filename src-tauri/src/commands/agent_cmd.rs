@@ -1,0 +1,734 @@
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use chrono::Utc;
+use serde::Serialize;
+use serde_json::json;
+use tauri::ipc::Channel;
+use tauri::State;
+use tokio::sync::mpsc;
+
+use crate::agent::runner::{start_agent_run, AgentStreamEvent, EventSink};
+use crate::agent::state::{
+    ActiveRunHandle, AppRuntimeState, PlanReviewDecision, QueuedInput, ToolApprovalDecision,
+};
+use crate::config::models::{build_resolved_providers, find_resolved_model, load_models_config};
+use crate::config::paths::PiPaths;
+use crate::config::settings::{load_settings, merge_settings, save_settings, ThinkingLevel};
+use crate::error::{AppError, AppResult};
+use crate::llm::{AgentMessage, ImageAttachment, ToolResultContentPart, UserContentPart};
+use crate::session::goal::{human_goal_action, GoalState, DEFAULT_MAX_GOAL_ROUNDS};
+use crate::session::schema::{DisplayEntry, SessionPayload};
+use crate::tools::bash::BashTool;
+use crate::tools::read::{image_mime_for_path, normalize_image_for_llm};
+use crate::tools::{truncate_utf8_prefix, AgentTool, ToolContext};
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptAck {
+    pub run_id: String,
+    pub queued: bool,
+}
+
+#[tauri::command]
+pub async fn agent_prompt(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+    text: String,
+    images: Option<Vec<ImageAttachment>>,
+    mode: Option<String>,
+    on_event: Channel<AgentStreamEvent>,
+) -> AppResult<PromptAck> {
+    let session_arc = state
+        .sessions
+        .get(&session_id)
+        .map(|r| Arc::clone(r.value()))
+        .ok_or_else(|| AppError::NotFound(format!("Session not loaded: {session_id}")))?;
+
+    let raw_imgs = images.unwrap_or_default();
+    let cwd = {
+        let mgr = session_arc.lock().await;
+        PathBuf::from(&mgr.header.cwd)
+    };
+    let (prepared_text, prepared_imgs) = prepare_user_prompt_parts(&cwd, &text, raw_imgs);
+
+    if state.is_branch_switching(&session_id) {
+        return Err(AppError::Session(
+            "A branch switch is in progress for this session".to_string(),
+        ));
+    }
+
+    // If a run is active, push atomically into steering or followUp queue; otherwise start new run
+    match state.active_runs.entry(session_id.clone()) {
+        dashmap::mapref::entry::Entry::Occupied(entry) => {
+            let active = entry.get();
+            let queue_mode = mode.unwrap_or_else(|| "steer".to_string());
+            let item = QueuedInput {
+                id: uuid::Uuid::new_v4().to_string()[..8].to_string(),
+                text: prepared_text,
+                images: prepared_imgs,
+                mode: queue_mode.clone(),
+                created_at: Utc::now().timestamp_millis(),
+            };
+            let (steering, follow_up) = {
+                let mut guard = active.queues.lock().unwrap_or_else(|e| e.into_inner());
+                if queue_mode == "followUp" {
+                    guard.follow_up.push_back(item);
+                } else {
+                    guard.steering.push_back(item);
+                }
+                (
+                    guard.steering.iter().cloned().collect::<Vec<_>>(),
+                    guard.follow_up.iter().cloned().collect::<Vec<_>>(),
+                )
+            };
+            let ev = AgentStreamEvent::QueueUpdated {
+                steering,
+                follow_up,
+            };
+            active.emit_event(ev.clone());
+            let _ = on_event.send(ev);
+            Ok(PromptAck {
+                run_id: active.run_id.clone(),
+                queued: true,
+            })
+        }
+        dashmap::mapref::entry::Entry::Vacant(entry) => {
+            let mut parts = vec![UserContentPart::Text {
+                text: prepared_text,
+            }];
+            for img in prepared_imgs {
+                parts.push(UserContentPart::Image {
+                    data: img.data,
+                    mime_type: img.mime_type,
+                });
+            }
+            let user_msg = AgentMessage::User {
+                content: parts,
+                timestamp: Utc::now().timestamp_millis(),
+            };
+
+            let run_id = uuid::Uuid::new_v4().to_string();
+            let run_id_ret = run_id.clone();
+            let handle = ActiveRunHandle::new(run_id.clone());
+            handle.set_sink(EventSink::Tauri(on_event.clone()));
+            entry.insert(handle.clone());
+
+            let state_arc = Arc::clone(state.inner());
+            tokio::spawn(async move {
+                start_agent_run(
+                    state_arc,
+                    session_arc,
+                    session_id,
+                    run_id,
+                    user_msg,
+                    handle,
+                    on_event,
+                )
+                .await;
+            });
+
+            Ok(PromptAck {
+                run_id: run_id_ret,
+                queued: false,
+            })
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn agent_abort(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+) -> AppResult<()> {
+    if let Some(handle) = state.active_runs.get(&session_id) {
+        handle.cancel.cancel();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn agent_remove_queued(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+    queue_type: String,
+    item_id: String,
+) -> AppResult<Option<QueuedInput>> {
+    let Some(handle) = state.active_runs.get(&session_id) else {
+        return Ok(None);
+    };
+    let (removed, steering, follow_up) = {
+        let mut guard = handle.queues.lock().unwrap_or_else(|e| e.into_inner());
+        let removed = if queue_type == "followUp" {
+            if let Some(pos) = guard.follow_up.iter().position(|x| x.id == item_id) {
+                guard.follow_up.remove(pos)
+            } else {
+                None
+            }
+        } else if let Some(pos) = guard.steering.iter().position(|x| x.id == item_id) {
+            guard.steering.remove(pos)
+        } else {
+            None
+        };
+        (
+            removed,
+            guard.steering.iter().cloned().collect::<Vec<_>>(),
+            guard.follow_up.iter().cloned().collect::<Vec<_>>(),
+        )
+    };
+    if removed.is_some() {
+        handle.emit_event(AgentStreamEvent::QueueUpdated {
+            steering,
+            follow_up,
+        });
+    }
+    Ok(removed)
+}
+
+#[tauri::command]
+pub async fn agent_set_model(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+    provider: String,
+    model_id: String,
+) -> AppResult<ThinkingLevel> {
+    let session_arc = state
+        .sessions
+        .get(&session_id)
+        .map(|r| Arc::clone(r.value()))
+        .ok_or_else(|| AppError::NotFound(format!("Session not loaded: {session_id}")))?;
+    let mut mgr = session_arc.lock().await;
+
+    let paths = PiPaths::resolve();
+    let global = load_settings(&paths.global_settings_path())?;
+    let cwd = PathBuf::from(&mgr.header.cwd);
+    let proj_path = paths.project_settings_path(&cwd);
+    let proj = if proj_path.exists() {
+        Some(load_settings(&proj_path)?)
+    } else {
+        None
+    };
+    let effective = merge_settings(&global, proj.as_ref());
+
+    let models_cfg = load_models_config(&paths.models_path()).unwrap_or_default();
+    let providers = build_resolved_providers(&models_cfg);
+    let resolved_opt = find_resolved_model(&providers, &provider, &model_id);
+    let key = format!("{provider}/{model_id}");
+
+    let current_thinking = mgr.build_context(&effective).thinking_level;
+    let target_thinking = if let Some(&remembered) = effective.model_thinking_levels.get(&key) {
+        remembered
+    } else if resolved_opt.as_ref().is_some_and(|m| !m.reasoning) {
+        ThinkingLevel::Off
+    } else {
+        effective.default_thinking_level.unwrap_or(current_thinking)
+    };
+
+    mgr.append_payload(SessionPayload::ModelChange { provider, model_id })?;
+    if target_thinking != current_thinking {
+        mgr.append_payload(SessionPayload::ThinkingLevelChange {
+            thinking_level: target_thinking,
+        })?;
+    }
+    Ok(target_thinking)
+}
+
+#[tauri::command]
+pub async fn agent_set_thinking(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+    level: ThinkingLevel,
+) -> AppResult<()> {
+    let session_arc = state
+        .sessions
+        .get(&session_id)
+        .map(|r| Arc::clone(r.value()))
+        .ok_or_else(|| AppError::NotFound(format!("Session not loaded: {session_id}")))?;
+
+    let paths = PiPaths::resolve();
+    let mut global = load_settings(&paths.global_settings_path())?;
+    let models_cfg = load_models_config(&paths.models_path()).unwrap_or_default();
+    let resolved_providers = build_resolved_providers(&models_cfg);
+
+    let (active_provider, active_model_id) = {
+        let mut mgr = session_arc.lock().await;
+        let built = mgr.build_context(&global);
+        mgr.append_payload(SessionPayload::ThinkingLevelChange {
+            thinking_level: level,
+        })?;
+        if !built.active_provider.is_empty() && !built.active_model_id.is_empty() {
+            (built.active_provider, built.active_model_id)
+        } else if let Some(first) = resolved_providers.iter().find_map(|p| p.models.first()) {
+            (first.provider.clone(), first.id.clone())
+        } else {
+            (String::new(), String::new())
+        }
+    };
+
+    if !active_provider.is_empty() && !active_model_id.is_empty() {
+        let key = format!("{active_provider}/{active_model_id}");
+        global.model_thinking_levels.insert(key, level);
+        save_settings(&paths.global_settings_path(), &global)?;
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn agent_set_plan_mode(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+    enabled: bool,
+) -> AppResult<bool> {
+    let session_arc = state
+        .sessions
+        .get(&session_id)
+        .map(|r| Arc::clone(r.value()))
+        .ok_or_else(|| AppError::NotFound(format!("Session not loaded: {session_id}")))?;
+    {
+        let mut mgr = session_arc.lock().await;
+        mgr.append_payload(SessionPayload::PlanModeChange { plan_mode: enabled })?;
+    }
+    if !enabled {
+        if let Some(active) = state.active_runs.get(&session_id) {
+            if let Some(pending) = active
+                .pending_plan_review
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
+                let _ = pending.responder.send(PlanReviewDecision {
+                    approved: false,
+                    feedback: Some("User exited Plan Mode manually. Pause implementation and wait for instructions.".to_string()),
+                });
+            }
+        }
+    }
+    Ok(enabled)
+}
+
+#[tauri::command]
+pub async fn agent_resolve_plan_review(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+    review_id: String,
+    approved: bool,
+    feedback: Option<String>,
+) -> AppResult<()> {
+    let active = state
+        .active_runs
+        .get(&session_id)
+        .ok_or_else(|| AppError::Session("No active run waiting for plan review.".to_string()))?;
+    let pending = {
+        let mut guard = active
+            .pending_plan_review
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(ref p) = *guard else {
+            return Err(AppError::Session("No pending plan review.".to_string()));
+        };
+        if p.review_id != review_id {
+            return Err(AppError::InvalidArg("Plan review ID mismatch.".to_string()));
+        }
+        guard.take().unwrap()
+    };
+    let _ = pending
+        .responder
+        .send(PlanReviewDecision { approved, feedback });
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn agent_resolve_tool_approval(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+    approval_id: String,
+    approved: bool,
+    allow_for_session: Option<bool>,
+    feedback: Option<String>,
+) -> AppResult<()> {
+    let active = state
+        .active_runs
+        .get(&session_id)
+        .ok_or_else(|| AppError::Session("No active run waiting for tool approval.".to_string()))?;
+    let pending = {
+        let mut guard = active
+            .pending_tool_approval
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(ref p) = *guard else {
+            return Err(AppError::Session("No pending tool approval.".to_string()));
+        };
+        if p.approval_id != approval_id {
+            return Err(AppError::InvalidArg(
+                "Tool approval ID mismatch.".to_string(),
+            ));
+        }
+        guard.take().unwrap()
+    };
+    let _ = pending.responder.send(ToolApprovalDecision {
+        approved,
+        allow_for_session: allow_for_session.unwrap_or(false),
+        feedback,
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn agent_goal_command(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+    action: String,
+    objective: Option<String>,
+    max_goal_rounds: Option<u32>,
+) -> AppResult<Option<GoalState>> {
+    let session_arc = state
+        .sessions
+        .get(&session_id)
+        .map(|r| Arc::clone(r.value()))
+        .ok_or_else(|| AppError::NotFound(format!("Session not loaded: {session_id}")))?;
+
+    let mut mgr = session_arc.lock().await;
+    let cwd = PathBuf::from(&mgr.header.cwd);
+    let paths = PiPaths::resolve();
+    let global = load_settings(&paths.global_settings_path()).unwrap_or_default();
+    let proj_path = paths.project_settings_path(&cwd);
+    let proj = if proj_path.exists() {
+        load_settings(&proj_path).ok()
+    } else {
+        None
+    };
+    let effective = merge_settings(&global, proj.as_ref());
+    let default_max = effective
+        .default_max_goal_rounds
+        .unwrap_or(DEFAULT_MAX_GOAL_ROUNDS);
+
+    let current_goal = mgr.build_context(&effective).goal_state;
+    let next_goal = human_goal_action(
+        current_goal.as_ref(),
+        &action,
+        objective.as_deref(),
+        max_goal_rounds,
+        default_max,
+    )
+    .map_err(AppError::Session)?;
+
+    mgr.append_payload(SessionPayload::GoalUpdate {
+        goal: next_goal.clone(),
+    })?;
+    Ok(next_goal)
+}
+
+#[tauri::command]
+pub async fn agent_run_inline_bash(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+    command: String,
+    exclude_from_context: bool,
+    on_event: Channel<AgentStreamEvent>,
+) -> AppResult<DisplayEntry> {
+    let cmd_trimmed = command.trim().to_string();
+    if cmd_trimmed.is_empty() {
+        return Err(AppError::Tool("Command cannot be empty".to_string()));
+    }
+    let session_arc = state
+        .sessions
+        .get(&session_id)
+        .map(|r| Arc::clone(r.value()))
+        .ok_or_else(|| AppError::NotFound(format!("Session not loaded: {session_id}")))?;
+
+    let cwd = {
+        let mgr = session_arc.lock().await;
+        PathBuf::from(&mgr.header.cwd)
+    };
+    let paths = PiPaths::resolve();
+    let global = load_settings(&paths.global_settings_path()).unwrap_or_default();
+    let proj_path = paths.project_settings_path(&cwd);
+    let proj = if proj_path.exists() {
+        load_settings(&proj_path).ok()
+    } else {
+        None
+    };
+    let effective = merge_settings(&global, proj.as_ref());
+
+    let run_id = uuid::Uuid::new_v4().to_string();
+    let handle = ActiveRunHandle::new(run_id.clone());
+    match state.active_runs.entry(session_id.clone()) {
+        dashmap::mapref::entry::Entry::Occupied(_) => {
+            return Err(AppError::Session(
+                "An agent run or inline command is already active in this session.".to_string(),
+            ));
+        }
+        dashmap::mapref::entry::Entry::Vacant(entry) => {
+            entry.insert(handle.clone());
+        }
+    }
+
+    let _ = on_event.send(AgentStreamEvent::InlineBashStart {
+        command: cmd_trimmed.clone(),
+        exclude_from_context,
+    });
+
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<(String, String)>();
+    let ev_chan = on_event.clone();
+    let forwarder = tokio::spawn(async move {
+        while let Some((_stream, delta)) = out_rx.recv().await {
+            let _ = ev_chan.send(AgentStreamEvent::InlineBashDelta { delta });
+        }
+    });
+
+    let ctx = ToolContext {
+        cwd,
+        supports_image: false,
+        shell_path_override: effective.shell_path,
+        output_tx: Some(out_tx),
+    };
+    let exec_res = BashTool
+        .execute(
+            json!({ "command": cmd_trimmed }),
+            &ctx,
+            handle.cancel.clone(),
+        )
+        .await;
+    drop(ctx);
+    let _ = forwarder.await;
+
+    let out = match exec_res {
+        Ok(out) => out,
+        Err(err) => {
+            state
+                .active_runs
+                .remove_if(&session_id, |_, h| h.run_id == run_id);
+            return Err(err);
+        }
+    };
+    let output_text = out
+        .content
+        .iter()
+        .filter_map(|p| match p {
+            ToolResultContentPart::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let details = out.details.unwrap_or_else(|| json!({}));
+    let exit_code = details
+        .get("exitCode")
+        .and_then(|v| v.as_i64())
+        .map(|n| n as i32);
+    let truncated = details
+        .get("truncated")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let full_output_path = details
+        .get("fullOutputPath")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let cancelled = handle.cancel.is_cancelled();
+
+    let mut mgr = session_arc.lock().await;
+    let entry = mgr.append_payload(SessionPayload::BashExecution {
+        command: cmd_trimmed.clone(),
+        output: output_text.clone(),
+        exit_code,
+        cancelled,
+        truncated,
+        full_output_path: full_output_path.clone(),
+        exclude_from_context,
+    })?;
+    drop(mgr);
+    state
+        .active_runs
+        .remove_if(&session_id, |_, h| h.run_id == run_id);
+
+    Ok(DisplayEntry::BashExecution {
+        id: entry.id,
+        timestamp: entry.timestamp,
+        command: cmd_trimmed,
+        output: output_text,
+        exit_code,
+        cancelled,
+        truncated,
+        full_output_path,
+        exclude_from_context,
+    })
+}
+
+/// Normalizes frontend image attachments and expands `@path` workspace file references inline.
+pub fn prepare_user_prompt_parts(
+    cwd: &Path,
+    raw_text: &str,
+    images: Vec<ImageAttachment>,
+) -> (String, Vec<ImageAttachment>) {
+    let mut out_images: Vec<ImageAttachment> =
+        images.into_iter().map(normalize_attachment).collect();
+
+    const MAX_INLINE_FILES: usize = 8;
+    const MAX_INLINE_FILE_BYTES: usize = 40 * 1024;
+    const MAX_INLINE_TOTAL_BYTES: usize = 128 * 1024;
+    const MAX_INLINE_IMAGE_RAW_BYTES: usize = 25 * 1024 * 1024;
+
+    let tokens = extract_at_tokens(raw_text);
+    if tokens.is_empty() {
+        return (raw_text.to_string(), out_images);
+    }
+
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut blocks: Vec<String> = Vec::new();
+    let mut total_bytes = 0usize;
+
+    for token in tokens {
+        if blocks.len() >= MAX_INLINE_FILES || total_bytes >= MAX_INLINE_TOTAL_BYTES {
+            break;
+        }
+        let candidate = Path::new(&token);
+        let raw_abs = if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else {
+            cwd.join(candidate)
+        };
+        // Security invariant: @file auto-inlining must never escape the active workspace
+        let Ok(canon) = crate::workspace::ensure_within_workspace(cwd, &raw_abs) else {
+            continue;
+        };
+        if !canon.is_file() {
+            continue;
+        }
+        if !seen.insert(canon.clone()) {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(&canon) else {
+            continue;
+        };
+
+        if let Some(mime) = image_mime_for_path(&canon) {
+            if meta.len() as usize <= MAX_INLINE_IMAGE_RAW_BYTES {
+                if let Ok(bytes) = std::fs::read(&canon) {
+                    let norm = normalize_image_for_llm(&bytes, mime);
+                    out_images.push(ImageAttachment {
+                        data: BASE64.encode(&norm.data),
+                        mime_type: norm.mime_type.clone(),
+                        name: Some(token.clone()),
+                    });
+                    blocks.push(format!(
+                        r#"<file path="{}" kind="image" mime="{}" />"#,
+                        escape_attr(&token),
+                        escape_attr(&norm.mime_type)
+                    ));
+                }
+            }
+            continue;
+        }
+
+        const MAX_INLINE_READ_BYTES: u64 = 512 * 1024;
+        let Ok(f) = std::fs::File::open(&canon) else {
+            continue;
+        };
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        if f.take(MAX_INLINE_READ_BYTES)
+            .read_to_end(&mut bytes)
+            .is_err()
+        {
+            continue;
+        }
+        let probe_len = bytes.len().min(8192);
+        if bytes[..probe_len].contains(&0) {
+            blocks.push(format!(
+                r#"<file path="{}" note="binary file skipped" />"#,
+                escape_attr(&token)
+            ));
+            continue;
+        }
+        let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
+        let budget = (MAX_INLINE_TOTAL_BYTES - total_bytes).min(MAX_INLINE_FILE_BYTES);
+        let snippet = truncate_utf8_prefix(&text, budget);
+        let truncated = snippet.len() < text.len();
+        total_bytes += snippet.len();
+        let trunc_attr = if truncated {
+            r#" truncated="true""#
+        } else {
+            ""
+        };
+        blocks.push(format!(
+            "<file path=\"{}\"{trunc_attr}>\n{snippet}\n</file>",
+            escape_attr(&token)
+        ));
+    }
+
+    if blocks.is_empty() {
+        return (raw_text.to_string(), out_images);
+    }
+
+    let final_text = format!(
+        "{raw_text}\n\n<attached_files>\n{}\n</attached_files>",
+        blocks.join("\n")
+    );
+    (final_text, out_images)
+}
+
+fn normalize_attachment(img: ImageAttachment) -> ImageAttachment {
+    if let Ok(bytes) = BASE64.decode(&img.data) {
+        let norm = normalize_image_for_llm(&bytes, &img.mime_type);
+        ImageAttachment {
+            data: BASE64.encode(&norm.data),
+            mime_type: norm.mime_type,
+            name: img.name,
+        }
+    } else {
+        img
+    }
+}
+
+fn extract_at_tokens(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let (_, ch) = chars[i];
+        if ch == '@' {
+            let valid_prefix = if i == 0 {
+                true
+            } else {
+                let prev = chars[i - 1].1;
+                prev.is_whitespace() || matches!(prev, '(' | '[' | '{' | ',' | '\'' | '"')
+            };
+            if valid_prefix && i + 1 < chars.len() {
+                if chars[i + 1].1 == '"' {
+                    let mut j = i + 2;
+                    while j < chars.len() && chars[j].1 != '"' && chars[j].1 != '\n' {
+                        j += 1;
+                    }
+                    let slice: String = chars[i + 2..j].iter().map(|(_, c)| *c).collect();
+                    if !slice.trim().is_empty() {
+                        out.push(slice.trim().to_string());
+                    }
+                    i = j + 1;
+                    continue;
+                } else {
+                    let mut j = i + 1;
+                    while j < chars.len() && !chars[j].1.is_whitespace() {
+                        j += 1;
+                    }
+                    let raw: String = chars[i + 1..j].iter().map(|(_, c)| *c).collect();
+                    let cleaned = raw.trim_end_matches(
+                        &[',', ';', ')', ']', '}', '\'', '"', '。', '，', '；'][..],
+                    );
+                    if !cleaned.is_empty() {
+                        out.push(cleaned.to_string());
+                    }
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn escape_attr(s: &str) -> String {
+    s.replace('&', "&amp;").replace('"', "&quot;")
+}

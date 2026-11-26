@@ -1,0 +1,663 @@
+use std::collections::{BTreeSet, HashMap};
+
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use crate::config::models::ResolvedModel;
+use crate::config::settings::ThinkingBudgets;
+use crate::config::settings::ThinkingLevel;
+use crate::error::{AppError, AppResult};
+use crate::llm::{
+    AgentMessage, AssistantContentPart, LlmProvider, LlmRequest, LlmStreamEvent,
+    ToolResultContentPart, UserContentPart,
+};
+use crate::session::manager::{bash_execution_to_user_message, estimate_msg_chars, SessionManager};
+use crate::session::schema::{CompactionDetails, SessionLine, SessionPayload};
+
+const SPLIT_TURN_PREFIX_PROMPT: &str = r#"You are summarizing the earlier portion of an ongoing turn before the kept recent messages/tool calls.
+Provide a concise handoff of what was already tried, discovered, and decided in this turn so far:
+
+## Turn Goal So Far
+[What this turn is executing]
+
+## Completed Steps in This Turn
+- [Tool calls, files inspected, or edits made earlier in this turn]
+
+## Open State
+- [What remains or what the kept assistant/tool messages are continuing from]
+"#;
+
+const COMPACTION_PROMPT: &str = r#"You are performing a context compaction for an ongoing software engineering session.
+Summarize the conversation segment below into a concise, high-signal handoff document using this exact structure:
+
+## Goal
+[What the user is trying to accomplish]
+
+## Constraints & Preferences
+- [Constraints, preferences, rules mentioned by the user]
+
+## Progress
+### Done
+- [x] [Completed tasks and verified changes]
+### In Progress
+- [ ] [Current task]
+### Blocked
+- [Issues or blockers, if any]
+
+## Key Decisions
+- **[Decision]**: [Rationale]
+
+## Next Steps
+1. [Immediate next action]
+
+## Critical Context
+- [Exact file paths, symbol names, error messages, or commands needed to continue smoothly]
+"#;
+
+pub struct CompactionOutput {
+    pub entry_id: String,
+    pub summary: String,
+    pub first_kept_entry_id: String,
+    pub tokens_before: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct CompactionPlan {
+    pub prev_summary: Option<String>,
+    pub prev_details: CompactionDetails,
+    pub history_entries: Vec<SessionLine>,
+    pub turn_prefix_entries: Vec<SessionLine>,
+    pub first_kept_entry_id: String,
+    pub is_split_turn: bool,
+}
+
+/// Computes which entries get summarized vs kept, including split-turn handling when a single
+/// turn exceeds `keep_recent_tokens`.
+pub fn compute_compaction_plan(
+    path: &[SessionLine],
+    keep_recent_tokens: u32,
+) -> AppResult<CompactionPlan> {
+    if path.is_empty() {
+        return Err(AppError::Session("Nothing to compact".to_string()));
+    }
+
+    let last_compaction_idx = path
+        .iter()
+        .rposition(|e| matches!(e.payload, SessionPayload::Compaction { .. }));
+
+    let (prev_summary, prev_details, active_entries) = if let Some(c_idx) = last_compaction_idx {
+        if let SessionPayload::Compaction {
+            summary,
+            first_kept_entry_id,
+            details,
+            ..
+        } = &path[c_idx].payload
+        {
+            let kept_start = path
+                .iter()
+                .position(|e| e.id == *first_kept_entry_id)
+                .unwrap_or(c_idx + 1);
+            let mut list = Vec::new();
+            if kept_start < c_idx {
+                list.extend(path[kept_start..c_idx].iter().cloned());
+                list.extend(path[c_idx + 1..].iter().cloned());
+            } else {
+                list.extend(path[kept_start.max(c_idx + 1)..].iter().cloned());
+            }
+            (
+                Some(summary.clone()),
+                details.clone().unwrap_or_default(),
+                list,
+            )
+        } else {
+            (None, CompactionDetails::default(), path.to_vec())
+        }
+    } else {
+        (None, CompactionDetails::default(), path.to_vec())
+    };
+
+    if active_entries.len() < 2 {
+        return Err(AppError::Session(
+            "Conversation is too short to compact".to_string(),
+        ));
+    }
+
+    let cut_idx = find_cut_index_in_active(&active_entries, keep_recent_tokens);
+    if cut_idx == 0 && prev_summary.is_none() {
+        return Err(AppError::Session(
+            "Conversation is too short to compact".to_string(),
+        ));
+    }
+
+    let first_kept_entry_id = active_entries[cut_idx].id.clone();
+
+    let is_turn_start = matches!(
+        active_entries[cut_idx].payload,
+        SessionPayload::Message {
+            message: AgentMessage::User { .. }
+        } | SessionPayload::BashExecution { .. }
+    );
+
+    let mut is_split_turn = false;
+    let (history_entries, turn_prefix_entries) = if !is_turn_start {
+        if let Some(turn_start) = active_entries[..cut_idx].iter().rposition(|e| {
+            matches!(
+                e.payload,
+                SessionPayload::Message {
+                    message: AgentMessage::User { .. }
+                }
+            )
+        }) {
+            is_split_turn = true;
+            (
+                active_entries[..turn_start].to_vec(),
+                active_entries[turn_start..cut_idx].to_vec(),
+            )
+        } else {
+            (active_entries[..cut_idx].to_vec(), Vec::new())
+        }
+    } else {
+        (active_entries[..cut_idx].to_vec(), Vec::new())
+    };
+
+    Ok(CompactionPlan {
+        prev_summary,
+        prev_details,
+        history_entries,
+        turn_prefix_entries,
+        first_kept_entry_id,
+        is_split_turn,
+    })
+}
+
+pub struct PreparedCompactionJob {
+    pub plan: CompactionPlan,
+    pub history_transcript: String,
+    pub prefix_transcript: String,
+    pub details: CompactionDetails,
+    pub tokens_before: u32,
+}
+
+pub struct ComputedCompactionSummary {
+    pub summary: String,
+    pub first_kept_entry_id: String,
+    pub tokens_before: u32,
+    pub details: CompactionDetails,
+}
+
+pub fn prepare_compaction_job(
+    mgr: &SessionManager,
+    keep_recent_tokens: u32,
+) -> AppResult<PreparedCompactionJob> {
+    let path: Vec<SessionLine> = mgr.active_path_entries().into_iter().cloned().collect();
+    let plan = compute_compaction_plan(&path, keep_recent_tokens)?;
+
+    let (mut history_transcript, hist_details, hist_tokens) =
+        serialize_segment_for_summary(&plan.history_entries);
+    if let Some(prev) = &plan.prev_summary {
+        history_transcript = format!("[Previous Summary]\n{prev}\n\n{history_transcript}");
+    }
+
+    let (prefix_transcript, prefix_details, prefix_tokens) =
+        serialize_segment_for_summary(&plan.turn_prefix_entries);
+
+    let read_files: BTreeSet<String> = plan
+        .prev_details
+        .read_files
+        .iter()
+        .cloned()
+        .chain(hist_details.read_files)
+        .chain(prefix_details.read_files)
+        .collect();
+    let modified_files: BTreeSet<String> = plan
+        .prev_details
+        .modified_files
+        .iter()
+        .cloned()
+        .chain(hist_details.modified_files)
+        .chain(prefix_details.modified_files)
+        .collect();
+
+    let details = CompactionDetails {
+        read_files: read_files.into_iter().collect(),
+        modified_files: modified_files.into_iter().collect(),
+    };
+    let tokens_before = hist_tokens + prefix_tokens;
+
+    Ok(PreparedCompactionJob {
+        plan,
+        history_transcript,
+        prefix_transcript,
+        details,
+        tokens_before,
+    })
+}
+
+pub async fn execute_compaction_job(
+    job: PreparedCompactionJob,
+    provider: &dyn LlmProvider,
+    model: &ResolvedModel,
+    api_key: Option<String>,
+    custom_instructions: Option<&str>,
+    cancel: CancellationToken,
+) -> AppResult<ComputedCompactionSummary> {
+    let history_summary = if !job.history_transcript.trim().is_empty() {
+        let safe_hist = job
+            .history_transcript
+            .replace("</conversation>", "</_conversation>");
+        let mut prompt_text =
+            format!("{COMPACTION_PROMPT}\n\n<conversation>\n{safe_hist}\n</conversation>");
+        if let Some(extra) = custom_instructions {
+            if !extra.trim().is_empty() {
+                prompt_text.push_str(&format!("\n\nAdditional focus instructions: {extra}"));
+            }
+        }
+        Some(
+            call_summarizer(
+                provider,
+                model,
+                api_key.clone(),
+                prompt_text,
+                cancel.clone(),
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+
+    let prefix_summary = if !job.prefix_transcript.trim().is_empty() {
+        let safe_prefix = job
+            .prefix_transcript
+            .replace("</turn_prefix>", "</_turn_prefix>");
+        let prompt_text =
+            format!("{SPLIT_TURN_PREFIX_PROMPT}\n\n<turn_prefix>\n{safe_prefix}\n</turn_prefix>");
+        Some(call_summarizer(provider, model, api_key, prompt_text, cancel).await?)
+    } else {
+        None
+    };
+
+    let summary = match (history_summary, prefix_summary) {
+        (Some(h), Some(p)) => format!("{h}\n\n---\n\n{p}"),
+        (Some(h), None) => h,
+        (None, Some(p)) => p,
+        (None, None) => {
+            return Err(AppError::Session(
+                "Nothing substantial to compact".to_string(),
+            ));
+        }
+    };
+
+    Ok(ComputedCompactionSummary {
+        summary,
+        first_kept_entry_id: job.plan.first_kept_entry_id,
+        tokens_before: job.tokens_before,
+        details: job.details,
+    })
+}
+
+pub fn commit_compaction_summary(
+    mgr: &mut SessionManager,
+    computed: ComputedCompactionSummary,
+) -> AppResult<CompactionOutput> {
+    let appended = mgr.append_payload(SessionPayload::Compaction {
+        summary: computed.summary.clone(),
+        first_kept_entry_id: computed.first_kept_entry_id.clone(),
+        tokens_before: computed.tokens_before,
+        details: Some(computed.details),
+    })?;
+
+    Ok(CompactionOutput {
+        entry_id: appended.id,
+        summary: computed.summary,
+        first_kept_entry_id: computed.first_kept_entry_id,
+        tokens_before: computed.tokens_before,
+    })
+}
+
+pub async fn run_compaction(
+    mgr: &mut SessionManager,
+    provider: &dyn LlmProvider,
+    model: &ResolvedModel,
+    api_key: Option<String>,
+    keep_recent_tokens: u32,
+    custom_instructions: Option<&str>,
+    cancel: CancellationToken,
+) -> AppResult<CompactionOutput> {
+    let job = prepare_compaction_job(mgr, keep_recent_tokens)?;
+    let computed =
+        execute_compaction_job(job, provider, model, api_key, custom_instructions, cancel).await?;
+    commit_compaction_summary(mgr, computed)
+}
+
+pub async fn run_branch_summary(
+    abandoned_entries: &[SessionLine],
+    provider: &dyn LlmProvider,
+    model: &ResolvedModel,
+    api_key: Option<String>,
+    cancel: CancellationToken,
+) -> AppResult<(String, CompactionDetails)> {
+    let (transcript, details, _) = serialize_segment_for_summary(abandoned_entries);
+    if transcript.trim().is_empty() {
+        return Ok((
+            "No significant context in abandoned branch.".to_string(),
+            details,
+        ));
+    }
+    let safe_branch = transcript.replace("</abandoned_branch>", "</_abandoned_branch>");
+    let prompt_text = format!(
+        "Summarize what was explored, decided, and changed in this abandoned conversation branch so the active branch stays informed:\n\n{COMPACTION_PROMPT}\n\n<abandoned_branch>\n{safe_branch}\n</abandoned_branch>"
+    );
+    let summary = call_summarizer(provider, model, api_key, prompt_text, cancel).await?;
+    Ok((summary, details))
+}
+
+async fn call_summarizer(
+    provider: &dyn LlmProvider,
+    model: &ResolvedModel,
+    api_key: Option<String>,
+    prompt_text: String,
+    cancel: CancellationToken,
+) -> AppResult<String> {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let req = LlmRequest {
+        model: model.clone(),
+        api_key,
+        system_prompt: "You are a precise technical summarizer for a coding agent.".to_string(),
+        messages: vec![AgentMessage::User {
+            content: vec![UserContentPart::Text { text: prompt_text }],
+            timestamp: chrono::Utc::now().timestamp_millis(),
+        }],
+        tools: Vec::new(),
+        thinking_level: ThinkingLevel::Off,
+        thinking_budgets: ThinkingBudgets::default(),
+        max_tokens_override: Some(4096),
+        extra_headers: HashMap::new(),
+        session_id: None,
+    };
+
+    provider.stream(req, tx, cancel).await?;
+
+    let mut summary = String::new();
+    while let Some(ev) = rx.recv().await {
+        match ev {
+            LlmStreamEvent::TextDelta { delta, .. } => summary.push_str(&delta),
+            LlmStreamEvent::Error { message, .. } => return Err(AppError::Llm(message)),
+            LlmStreamEvent::Done { .. } => break,
+            _ => {}
+        }
+    }
+    if summary.trim().is_empty() {
+        return Err(AppError::Llm("Summarizer returned empty text".to_string()));
+    }
+    Ok(summary)
+}
+
+fn estimate_entry_chars(entry: &SessionLine) -> usize {
+    match &entry.payload {
+        SessionPayload::Message { message } => estimate_msg_chars(message),
+        SessionPayload::BashExecution {
+            command,
+            output,
+            exit_code,
+            cancelled,
+            exclude_from_context,
+            ..
+        } if !*exclude_from_context => estimate_msg_chars(&bash_execution_to_user_message(
+            command, output, *exit_code, *cancelled,
+        )),
+        _ => 0,
+    }
+}
+
+fn has_unpaired_leading_tool_result(slice: &[SessionLine]) -> bool {
+    let mut seen_calls = std::collections::HashSet::new();
+    for entry in slice {
+        if let SessionPayload::Message { message } = &entry.payload {
+            match message {
+                AgentMessage::Assistant { content, .. } => {
+                    for p in content {
+                        if let AssistantContentPart::ToolCall { id, .. } = p {
+                            seen_calls.insert(id.as_str());
+                        }
+                    }
+                }
+                AgentMessage::ToolResult { tool_call_id, .. } => {
+                    if !seen_calls.contains(tool_call_id.as_str()) {
+                        return true;
+                    }
+                }
+                AgentMessage::User { .. } => {}
+            }
+        }
+    }
+    false
+}
+
+fn find_cut_index_in_active(entries: &[SessionLine], keep_recent_tokens: u32) -> usize {
+    let mut accumulated = 0usize;
+    let target_chars = (keep_recent_tokens as usize) * 4;
+    let mut cut = None;
+
+    for i in (0..entries.len()).rev() {
+        let chars = estimate_entry_chars(&entries[i]);
+        if chars > 0 {
+            accumulated += chars;
+            if accumulated >= target_chars {
+                cut = Some(i);
+                break;
+            }
+        }
+    }
+
+    // If total context is smaller than keep_recent_tokens (e.g. manual /compact),
+    // compact the older half while keeping at least the tail entry.
+    let mut cut_idx = cut.unwrap_or_else(|| (entries.len() / 2).min(entries.len() - 1));
+
+    // Never leave an orphaned ToolResult at the cut boundary, even across intervening metadata entries.
+    while cut_idx > 0
+        && cut_idx < entries.len()
+        && has_unpaired_leading_tool_result(&entries[cut_idx..])
+    {
+        cut_idx -= 1;
+    }
+
+    cut_idx
+}
+
+#[cfg(test)]
+pub fn find_safe_cut_index(path: &[SessionLine], min_idx: usize, keep_recent_tokens: u32) -> usize {
+    let mut accumulated = 0usize;
+    let target_chars = (keep_recent_tokens as usize) * 4;
+    let mut cut = path.len();
+
+    for i in (min_idx..path.len()).rev() {
+        let chars = estimate_entry_chars(&path[i]);
+        if chars > 0 {
+            accumulated += chars;
+            if accumulated >= target_chars {
+                cut = i;
+                break;
+            }
+        }
+    }
+
+    // Never leave an orphaned ToolResult or split ToolCall pair in turn-boundary mode,
+    // including across intervening metadata entries.
+    while cut > min_idx && cut < path.len() {
+        let unpaired = has_unpaired_leading_tool_result(&path[cut..]);
+        let is_tool_call_assistant = matches!(
+            path[cut].payload,
+            SessionPayload::Message {
+                message: AgentMessage::Assistant { .. }
+            }
+        );
+        if unpaired || is_tool_call_assistant {
+            cut -= 1;
+        } else {
+            break;
+        }
+    }
+
+    cut.max(min_idx)
+}
+
+fn serialize_segment_for_summary(entries: &[SessionLine]) -> (String, CompactionDetails, u32) {
+    let mut read_files = BTreeSet::new();
+    let mut modified_files = BTreeSet::new();
+    // Maps tool_call_id -> (is_modify, path) until a non-error ToolResult confirms execution
+    let mut pending_file_ops: HashMap<String, (bool, String)> = HashMap::new();
+    let mut out = String::new();
+    let mut total_chars = 0usize;
+
+    for e in entries {
+        match &e.payload {
+            SessionPayload::Compaction {
+                summary, details, ..
+            } => {
+                if let Some(d) = details {
+                    for f in &d.read_files {
+                        read_files.insert(f.clone());
+                    }
+                    for f in &d.modified_files {
+                        modified_files.insert(f.clone());
+                    }
+                }
+                out.push_str(&format!("[Previous Summary]\n{summary}\n\n"));
+                total_chars += summary.len();
+            }
+            SessionPayload::Message { message } => {
+                total_chars += estimate_msg_chars(message);
+                match message {
+                    AgentMessage::User { content, .. } => {
+                        let txt: String = content
+                            .iter()
+                            .filter_map(|p| match p {
+                                UserContentPart::Text { text } => Some(text.as_str()),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        out.push_str(&format!("User: {txt}\n\n"));
+                    }
+                    AgentMessage::Assistant { content, .. } => {
+                        for p in content {
+                            match p {
+                                AssistantContentPart::Text { text } => {
+                                    out.push_str(&format!("Assistant: {text}\n"));
+                                }
+                                AssistantContentPart::ToolCall {
+                                    id,
+                                    name,
+                                    arguments,
+                                } => {
+                                    if let Some(path) =
+                                        arguments.get("path").and_then(|v| v.as_str())
+                                    {
+                                        match name.as_str() {
+                                            "read" => {
+                                                pending_file_ops
+                                                    .insert(id.clone(), (false, path.to_string()));
+                                            }
+                                            "write" | "edit" => {
+                                                pending_file_ops
+                                                    .insert(id.clone(), (true, path.to_string()));
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                    out.push_str(&format!(
+                                        "[ToolCall {name}]: {}\n",
+                                        truncate_str(&arguments.to_string(), 300)
+                                    ));
+                                }
+                                _ => {}
+                            }
+                        }
+                        out.push('\n');
+                    }
+                    AgentMessage::ToolResult {
+                        tool_call_id,
+                        tool_name,
+                        content,
+                        is_error,
+                        ..
+                    } => {
+                        if !*is_error {
+                            if let Some((is_modify, path)) = pending_file_ops.remove(tool_call_id) {
+                                if is_modify {
+                                    modified_files.insert(path);
+                                } else {
+                                    read_files.insert(path);
+                                }
+                            }
+                        } else {
+                            pending_file_ops.remove(tool_call_id);
+                        }
+                        let txt: String = content
+                            .iter()
+                            .filter_map(|p| match p {
+                                ToolResultContentPart::Text { text } => Some(text.as_str()),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        let status = if *is_error { "ERROR" } else { "OK" };
+                        out.push_str(&format!(
+                            "[ToolResult {tool_name} ({status})]: {}\n\n",
+                            truncate_str(&txt, 600)
+                        ));
+                    }
+                }
+            }
+            SessionPayload::BashExecution {
+                command,
+                output,
+                exit_code,
+                cancelled,
+                exclude_from_context,
+                ..
+            } if !*exclude_from_context => {
+                let msg = bash_execution_to_user_message(command, output, *exit_code, *cancelled);
+                total_chars += estimate_msg_chars(&msg);
+                out.push_str(&format!(
+                    "[User Bash ! {command} (exit {:?})]: {}\n\n",
+                    exit_code,
+                    truncate_str(output, 600)
+                ));
+            }
+            SessionPayload::BranchSummary {
+                summary, details, ..
+            } => {
+                if let Some(d) = details {
+                    for f in &d.read_files {
+                        read_files.insert(f.clone());
+                    }
+                    for f in &d.modified_files {
+                        modified_files.insert(f.clone());
+                    }
+                }
+                out.push_str(&format!("[Branch Summary]\n{summary}\n\n"));
+                total_chars += summary.len();
+            }
+            _ => {}
+        }
+    }
+
+    let details = CompactionDetails {
+        read_files: read_files.into_iter().collect(),
+        modified_files: modified_files.into_iter().collect(),
+    };
+
+    (out, details, (total_chars / 4) as u32)
+}
+
+fn truncate_str(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let mut t: String = s.chars().take(max).collect();
+        t.push_str("...");
+        t
+    }
+}

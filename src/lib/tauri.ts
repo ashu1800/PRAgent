@@ -1,0 +1,320 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+import type {
+  AgentStreamEvent,
+  ConfigBundle,
+  DisplayEntry,
+  FilePreviewPayload,
+  FileTreeNode,
+  GitWorkspaceDiff,
+  GoalState,
+  ImageAttachment,
+  ModelDefinition,
+  ModelsConfig,
+  ApiProtocol,
+  PiSettings,
+  QueuedInput,
+  ResourcesBundle,
+  SessionLoadedState,
+  SessionSummary,
+  SessionTreeNode,
+  TerminalEvent,
+  ThinkingLevel,
+  UiPreferences,
+} from "@/types/ipc";
+
+export const api = {
+  // Agent
+  agentPrompt(
+    sessionId: string,
+    text: string,
+    images: ImageAttachment[],
+    mode: "normal" | "steer" | "followUp",
+    onEvent: (ev: AgentStreamEvent) => void
+  ): Promise<{ runId: string; queued: boolean }> {
+    const channel = new Channel<AgentStreamEvent>();
+    channel.onmessage = onEvent;
+    return invoke("agent_prompt", {
+      sessionId,
+      text,
+      images,
+      mode,
+      onEvent: channel,
+    });
+  },
+
+  agentAbort(sessionId: string): Promise<void> {
+    return invoke("agent_abort", { sessionId });
+  },
+
+  agentRemoveQueued(
+    sessionId: string,
+    queueType: "steer" | "followUp",
+    itemId: string
+  ): Promise<QueuedInput | null> {
+    return invoke("agent_remove_queued", { sessionId, queueType, itemId });
+  },
+
+  agentSetModel(sessionId: string, provider: string, modelId: string): Promise<ThinkingLevel> {
+    return invoke("agent_set_model", { sessionId, provider, modelId });
+  },
+
+  agentSetThinking(sessionId: string, level: ThinkingLevel): Promise<void> {
+    return invoke("agent_set_thinking", { sessionId, level });
+  },
+
+  agentSetPlanMode(sessionId: string, enabled: boolean): Promise<boolean> {
+    return invoke("agent_set_plan_mode", { sessionId, enabled });
+  },
+
+  agentResolvePlanReview(
+    sessionId: string,
+    reviewId: string,
+    approved: boolean,
+    feedback?: string
+  ): Promise<void> {
+    return invoke("agent_resolve_plan_review", {
+      sessionId,
+      reviewId,
+      approved,
+      feedback,
+    });
+  },
+
+  agentResolveToolApproval(
+    sessionId: string,
+    approvalId: string,
+    approved: boolean,
+    allowForSession = false,
+    feedback?: string
+  ): Promise<void> {
+    return invoke("agent_resolve_tool_approval", {
+      sessionId,
+      approvalId,
+      approved,
+      allowForSession,
+      feedback,
+    });
+  },
+
+  agentGoalCommand(
+    sessionId: string,
+    action: "set" | "edit" | "pause" | "resume" | "complete" | "clear",
+    objective?: string,
+    maxGoalRounds?: number
+  ): Promise<GoalState | null> {
+    return invoke("agent_goal_command", {
+      sessionId,
+      action,
+      objective,
+      maxGoalRounds,
+    });
+  },
+
+  agentRunInlineBash(
+    sessionId: string,
+    command: string,
+    excludeFromContext: boolean,
+    onEvent: (ev: AgentStreamEvent) => void
+  ): Promise<DisplayEntry> {
+    const channel = new Channel<AgentStreamEvent>();
+    channel.onmessage = onEvent;
+    return invoke("agent_run_inline_bash", {
+      sessionId,
+      command,
+      excludeFromContext,
+      onEvent: channel,
+    });
+  },
+
+  // Sessions
+  sessionList(cwd?: string, limit = 100): Promise<SessionSummary[]> {
+    return invoke("session_list", { cwd, limit });
+  },
+
+  sessionCreate(
+    cwd: string,
+    provider?: string,
+    modelId?: string,
+    planMode?: boolean,
+    goalObjective?: string,
+    maxGoalRounds?: number
+  ): Promise<SessionLoadedState> {
+    return invoke("session_create", {
+      cwd,
+      provider,
+      modelId,
+      planMode,
+      goalObjective,
+      maxGoalRounds,
+    });
+  },
+
+  sessionLoad(sessionPath: string): Promise<SessionLoadedState> {
+    return invoke("session_load", { sessionPath });
+  },
+
+  sessionGetTree(sessionId: string): Promise<SessionTreeNode[]> {
+    return invoke("session_get_tree", { sessionId });
+  },
+
+  sessionSwitchBranch(
+    sessionId: string,
+    targetEntryId: string,
+    summarizeAbandoned = false
+  ): Promise<SessionLoadedState> {
+    return invoke("session_switch_branch", {
+      sessionId,
+      targetEntryId,
+      summarizeAbandoned,
+    });
+  },
+
+  sessionFork(sessionId: string, entryId: string): Promise<SessionLoadedState> {
+    return invoke("session_fork", { sessionId, entryId });
+  },
+
+  sessionSetLabel(sessionId: string, targetId: string, label: string | null): Promise<void> {
+    return invoke("session_set_label", { sessionId, targetId, label });
+  },
+
+  sessionRename(sessionId: string, name: string): Promise<void> {
+    return invoke("session_rename", { sessionId, name });
+  },
+
+  sessionCompact(
+    sessionId: string,
+    customInstructions: string | undefined,
+    onEvent: (ev: AgentStreamEvent) => void
+  ): Promise<void> {
+    const channel = new Channel<AgentStreamEvent>();
+    channel.onmessage = onEvent;
+    return invoke("session_compact", {
+      sessionId,
+      customInstructions,
+      onEvent: channel,
+    });
+  },
+
+  sessionDelete(sessionPath: string): Promise<void> {
+    return invoke("session_delete", { sessionPath });
+  },
+
+  sessionExportHtml(sessionId: string, outPath: string): Promise<string> {
+    return invoke("session_export_html", { sessionId, outPath });
+  },
+
+  // Config & Resources
+  configGetState(cwd?: string): Promise<ConfigBundle> {
+    return invoke("config_get_state", { cwd });
+  },
+
+  configGetStartupOptions(): Promise<import("@/types/ipc").CliStartupOptions | null> {
+    return invoke("config_get_startup_options");
+  },
+
+  configSaveSettings(
+    settings: PiSettings,
+    scope: "global" | "project",
+    cwd?: string
+  ): Promise<void> {
+    return invoke("config_save_settings", { settings, scope, cwd });
+  },
+
+  configSaveModels(models: ModelsConfig): Promise<void> {
+    return invoke("config_save_models", { models });
+  },
+
+  configSaveAuthKey(provider: string, apiKey: string | null): Promise<void> {
+    return invoke("config_save_auth_key", { provider, apiKey });
+  },
+
+  authOauthLogin(params: {
+    providerId: string;
+    authUrl: string;
+    tokenUrl: string;
+    clientId: string;
+    clientSecret?: string;
+    scopes?: string;
+  }): Promise<{ provider: string; expiresAt?: number; hasRefreshToken: boolean }> {
+    return invoke("auth_oauth_login", { params });
+  },
+
+  authLogout(provider: string): Promise<void> {
+    return invoke("auth_logout", { provider });
+  },
+
+  configSaveUiPrefs(prefs: UiPreferences): Promise<void> {
+    return invoke("config_save_ui_prefs", { prefs });
+  },
+
+  configFetchModels(
+    baseUrl: string,
+    api: ApiProtocol,
+    apiKey?: string,
+    providerId?: string
+  ): Promise<ModelDefinition[]> {
+    return invoke("config_fetch_models", { baseUrl, api, apiKey, providerId });
+  },
+
+  configTestProvider(
+    providerId: string,
+    baseUrl?: string,
+    api?: ApiProtocol,
+    apiKey?: string
+  ): Promise<import("@/types/ipc").ProviderTestReport> {
+    return invoke("config_test_provider", { providerId, baseUrl, api, apiKey });
+  },
+
+  systemDoctor(cwd?: string): Promise<import("@/types/ipc").DoctorReport> {
+    return invoke("system_doctor", { cwd });
+  },
+
+  resourcesList(cwd: string): Promise<ResourcesBundle> {
+    return invoke("resources_list", { cwd });
+  },
+
+  // Workspace
+  workspacePickDirectory(): Promise<string | null> {
+    return invoke("workspace_pick_directory");
+  },
+
+  workspaceListTree(cwd: string, relPath?: string, maxDepth = 2): Promise<FileTreeNode[]> {
+    return invoke("workspace_list_tree", { cwd, relPath, maxDepth });
+  },
+
+  workspaceSearchFiles(cwd: string, query: string, limit = 50): Promise<string[]> {
+    return invoke("workspace_search_files", { cwd, query, limit });
+  },
+
+  workspaceReadFilePreview(cwd: string, path: string): Promise<FilePreviewPayload> {
+    return invoke("workspace_read_file_preview", { cwd, path });
+  },
+
+  workspaceGitStatusAndDiff(cwd: string): Promise<GitWorkspaceDiff> {
+    return invoke("workspace_git_status_and_diff", { cwd });
+  },
+
+  // Terminal
+  terminalSpawn(
+    cwd: string,
+    cols: number,
+    rows: number,
+    onData: (ev: TerminalEvent) => void
+  ): Promise<{ terminalId: string; shellName: string }> {
+    const channel = new Channel<TerminalEvent>();
+    channel.onmessage = onData;
+    return invoke("terminal_spawn", { cwd, cols, rows, onData: channel });
+  },
+
+  terminalWrite(terminalId: string, data: string): Promise<void> {
+    return invoke("terminal_write", { terminalId, data });
+  },
+
+  terminalResize(terminalId: string, cols: number, rows: number): Promise<void> {
+    return invoke("terminal_resize", { terminalId, cols, rows });
+  },
+
+  terminalKill(terminalId: string): Promise<void> {
+    return invoke("terminal_kill", { terminalId });
+  },
+};

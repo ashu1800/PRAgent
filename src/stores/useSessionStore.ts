@@ -1,0 +1,1385 @@
+import { create } from "zustand";
+import { api } from "@/lib/tauri";
+import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
+import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
+import type {
+  AgentStreamEvent,
+  AssistantContentPart,
+  ContextStats,
+  DisplayEntry,
+  GoalState,
+  ImageAttachment,
+  QueuedInput,
+  SessionLoadedState,
+  SessionSummary,
+  ThinkingLevel,
+  TokenUsage,
+  ToolResultContentPart,
+  ToolResultDetails,
+} from "@/types/ipc";
+
+export interface LiveToolExec {
+  toolCallId: string;
+  toolName: string;
+  arguments: Record<string, unknown>;
+  status: "streamingArgs" | "running" | "done" | "error";
+  output: string;
+  startedAt?: number;
+  durationMs?: number;
+  details?: ToolResultDetails;
+  resultContent?: ToolResultContentPart[];
+}
+
+export interface LiveInlineBash {
+  command: string;
+  excludeFromContext: boolean;
+  output: string;
+}
+
+export interface PendingPlanReview {
+  reviewId: string;
+  title?: string;
+  plan: string;
+}
+
+export interface PendingToolApproval {
+  approvalId: string;
+  toolCallId: string;
+  toolName: string;
+  arguments: Record<string, unknown>;
+}
+
+type MessageEndEvent = Extract<AgentStreamEvent, { type: "messageEnd" }>;
+
+function buildAssistantEntry(
+  ev: MessageEndEvent,
+  content: AssistantContentPart[],
+  usage: TokenUsage | undefined
+): DisplayEntry {
+  return {
+    kind: "message",
+    id: ev.entryId,
+    timestamp: new Date().toISOString(),
+    message: {
+      role: "assistant",
+      content,
+      api: ev.api,
+      provider: ev.provider,
+      model: ev.modelId,
+      usage,
+      stopReason: ev.stopReason,
+      timestamp: Date.now(),
+    },
+  };
+}
+
+const MAX_LIVE_OUTPUT_CHARS = 2_000_000;
+
+function appendCapped(existing: string, chunk: string): string {
+  if (chunk.length >= MAX_LIVE_OUTPUT_CHARS) {
+    return chunk.slice(-MAX_LIVE_OUTPUT_CHARS);
+  }
+  const next = existing + chunk;
+  return next.length > MAX_LIVE_OUTPUT_CHARS
+    ? next.slice(next.length - MAX_LIVE_OUTPUT_CHARS)
+    : next;
+}
+
+export interface StreamingAssistantState {
+  entryId: string;
+  parts: AssistantContentPart[];
+  startedAt: number;
+  firstTokenAt?: number;
+  thinkingStartedAt: Record<number, number>;
+  thinkingDurationMs: Record<number, number>;
+  toolArgsBuffers: Record<number, string>;
+}
+
+export interface SessionRunState {
+  isRunning: boolean;
+  runStartedAt: number | null;
+  waitingForModel: boolean;
+  lastRunStatus: "completed" | "aborted" | "error" | null;
+  isCompacting: boolean;
+  retryInfo: { attempt: number; maxAttempts: number; seconds: number } | null;
+  lastError: string | null;
+  steeringQueue: QueuedInput[];
+  followUpQueue: QueuedInput[];
+  streaming: StreamingAssistantState | null;
+  liveTools: Record<string, LiveToolExec>;
+  liveInlineBash: LiveInlineBash | null;
+  pendingPlanReview: PendingPlanReview | null;
+  pendingToolApproval: PendingToolApproval | null;
+  pendingEntries: DisplayEntry[];
+}
+
+interface DraftState {
+  text: string;
+  images: ImageAttachment[];
+}
+
+const HERO_DRAFT_KEY = "__hero__";
+
+function createEmptyRunState(): SessionRunState {
+  return {
+    isRunning: false,
+    runStartedAt: null,
+    waitingForModel: false,
+    lastRunStatus: null,
+    isCompacting: false,
+    retryInfo: null,
+    lastError: null,
+    steeringQueue: [],
+    followUpQueue: [],
+    streaming: null,
+    liveTools: {},
+    liveInlineBash: null,
+    pendingPlanReview: null,
+    pendingToolApproval: null,
+    pendingEntries: [],
+  };
+}
+
+function projectRunState(sessionId: string | null | undefined, rs?: SessionRunState) {
+  const active = rs ?? createEmptyRunState();
+  return {
+    isRunning: active.isRunning,
+    runStartedAt: active.runStartedAt,
+    waitingForModel: active.waitingForModel,
+    lastRunStatus: active.lastRunStatus,
+    runningSessionId: active.isRunning && sessionId ? sessionId : null,
+    isCompacting: active.isCompacting,
+    retryInfo: active.retryInfo,
+    lastError: active.lastError,
+    steeringQueue: active.steeringQueue,
+    followUpQueue: active.followUpQueue,
+    streaming: active.streaming,
+    liveTools: active.liveTools,
+    liveInlineBash: active.liveInlineBash,
+    pendingPlanReview: active.pendingPlanReview,
+    pendingToolApproval: active.pendingToolApproval,
+  };
+}
+
+function mergePendingEntries(
+  loadedEntries: DisplayEntry[],
+  pendingEntries: DisplayEntry[]
+): DisplayEntry[] {
+  if (pendingEntries.length === 0) return loadedEntries;
+  const seenToolResults = new Set<string>();
+  const seenIds = new Set<string>();
+  const seenUserKeys = new Set<string>();
+  for (const e of loadedEntries) {
+    seenIds.add(e.id);
+    if (e.kind === "message" && e.message.role === "toolResult") {
+      seenToolResults.add(e.message.toolCallId);
+    }
+    if (e.kind === "message" && e.message.role === "user") {
+      seenUserKeys.add(userEntryKey(e));
+    }
+  }
+  const extra = pendingEntries.filter((pe) => {
+    if (seenIds.has(pe.id)) return false;
+    if (pe.kind === "message" && pe.message.role === "toolResult") {
+      return !seenToolResults.has(pe.message.toolCallId);
+    }
+    if (pe.kind === "message" && pe.message.role === "user") {
+      return !seenUserKeys.has(userEntryKey(pe));
+    }
+    return true;
+  });
+  return extra.length > 0 ? [...loadedEntries, ...extra] : loadedEntries;
+}
+
+function userEntryKey(entry: DisplayEntry): string {
+  if (entry.kind !== "message" || entry.message.role !== "user") return "";
+  const text = entry.message.content
+    .filter((p): p is { type: "text"; text: string } => p.type === "text")
+    .map((p) => p.text)
+    .join("");
+  const images = entry.message.content.filter((p) => p.type === "image").length;
+  return `${text}\u0000${images}`;
+}
+
+interface SessionStoreState {
+  sessions: SessionSummary[];
+  current: SessionLoadedState | null;
+  runStates: Record<string, SessionRunState>;
+  activeRunSessionIds: Record<string, boolean>;
+  draftsBySession: Record<string, DraftState>;
+  composerDraft: string;
+  composerImages: ImageAttachment[];
+  isRunning: boolean;
+  runStartedAt: number | null;
+  waitingForModel: boolean;
+  lastRunStatus: "completed" | "aborted" | "error" | null;
+  runningSessionId: string | null;
+  isCompacting: boolean;
+  retryInfo: { attempt: number; maxAttempts: number; seconds: number } | null;
+  lastError: string | null;
+  steeringQueue: QueuedInput[];
+  followUpQueue: QueuedInput[];
+  streaming: StreamingAssistantState | null;
+  liveTools: Record<string, LiveToolExec>;
+  liveInlineBash: LiveInlineBash | null;
+  draftPlanMode: boolean;
+  draftGoalObjective: string | null;
+  pendingPlanReview: PendingPlanReview | null;
+  pendingToolApproval: PendingToolApproval | null;
+  sessionModifiedFiles: string[];
+
+  setComposerDraft: (text: string) => void;
+  setComposerImages: (images: ImageAttachment[]) => void;
+  loadSessionList: (cwd?: string) => Promise<void>;
+  createNewSession: (cwd: string, provider?: string, modelId?: string) => Promise<SessionLoadedState | null>;
+  openSession: (sessionPath: string) => Promise<SessionLoadedState | null>;
+  deleteSession: (sessionPath: string) => Promise<void>;
+  renameSession: (name: string) => Promise<void>;
+  setModel: (provider: string, modelId: string) => Promise<void>;
+  setThinkingLevel: (level: ThinkingLevel) => Promise<void>;
+  setPlanMode: (enabled: boolean) => Promise<boolean>;
+  togglePlanMode: () => Promise<boolean>;
+  resolvePlanReview: (approved: boolean, feedback?: string) => Promise<void>;
+  resolveToolApproval: (approved: boolean, allowForSession?: boolean, feedback?: string) => Promise<void>;
+  runGoalAction: (
+    action: "set" | "edit" | "pause" | "resume" | "complete" | "clear",
+    objective?: string,
+    maxGoalRounds?: number
+  ) => Promise<GoalState | null>;
+  switchBranch: (targetEntryId: string, summarizeAbandoned: boolean) => Promise<void>;
+  forkFrom: (entryId: string) => Promise<void>;
+  setLabel: (targetId: string, label: string | null) => Promise<void>;
+  sendPrompt: (
+    text: string,
+    images: ImageAttachment[],
+    mode: "normal" | "steer" | "followUp",
+    onToolFileChanged?: () => void
+  ) => Promise<void>;
+  runInlineBash: (command: string, excludeFromContext: boolean) => Promise<void>;
+  abortRun: () => Promise<void>;
+  removeQueued: (queueType: "steer" | "followUp", itemId: string) => Promise<QueuedInput | null>;
+  compactNow: (customInstructions?: string) => Promise<void>;
+  clearError: () => void;
+}
+
+let openSessionSeq = 0;
+
+function updateSessionRun(
+  s: SessionStoreState,
+  sessionId: string,
+  updater: (prev: SessionRunState) => SessionRunState,
+  currentUpdater?: (cur: SessionLoadedState) => SessionLoadedState
+): Partial<SessionStoreState> {
+  const prev = s.runStates[sessionId] ?? createEmptyRunState();
+  const nextRs = updater(prev);
+  const nextRunStates = { ...s.runStates, [sessionId]: nextRs };
+  const nextActiveIds = { ...s.activeRunSessionIds };
+  if (nextRs.isRunning) {
+    nextActiveIds[sessionId] = true;
+  } else {
+    delete nextActiveIds[sessionId];
+  }
+
+  const nextCur =
+    currentUpdater && s.current && s.current.sessionId === sessionId
+      ? currentUpdater(s.current)
+      : s.current;
+
+  const isViewing = nextCur?.sessionId === sessionId;
+  return {
+    runStates: nextRunStates,
+    activeRunSessionIds: nextActiveIds,
+    ...(currentUpdater && nextCur !== s.current ? { current: nextCur } : {}),
+    ...(isViewing ? projectRunState(sessionId, nextRs) : {}),
+  };
+}
+
+export const useSessionStore = create<SessionStoreState>((set, get) => ({
+  sessions: [],
+  current: null,
+  runStates: {},
+  activeRunSessionIds: {},
+  draftsBySession: {},
+  composerDraft: "",
+  composerImages: [],
+  isRunning: false,
+  runStartedAt: null,
+  waitingForModel: false,
+  lastRunStatus: null,
+  runningSessionId: null,
+  isCompacting: false,
+  retryInfo: null,
+  lastError: null,
+  steeringQueue: [],
+  followUpQueue: [],
+  streaming: null,
+  liveTools: {},
+  liveInlineBash: null,
+  draftPlanMode: false,
+  draftGoalObjective: null,
+  pendingPlanReview: null,
+  pendingToolApproval: null,
+  sessionModifiedFiles: [],
+
+  setComposerDraft(text) {
+    const key = get().current?.sessionId ?? HERO_DRAFT_KEY;
+    set((s) => ({
+      composerDraft: text,
+      draftsBySession: {
+        ...s.draftsBySession,
+        [key]: { text, images: s.draftsBySession[key]?.images ?? s.composerImages },
+      },
+    }));
+  },
+
+  setComposerImages(images) {
+    const key = get().current?.sessionId ?? HERO_DRAFT_KEY;
+    set((s) => ({
+      composerImages: images,
+      draftsBySession: {
+        ...s.draftsBySession,
+        [key]: { text: s.draftsBySession[key]?.text ?? s.composerDraft, images },
+      },
+    }));
+  },
+
+  async loadSessionList(_cwd) {
+    try {
+      const sessions = await api.sessionList(undefined, 200);
+      set({ sessions });
+    } catch {
+      // Non-fatal
+    }
+  },
+
+  async createNewSession(cwd, provider, modelId) {
+    const reqSeq = ++openSessionSeq;
+    const initialPlan = get().draftPlanMode || undefined;
+    const initialGoal = get().draftGoalObjective || undefined;
+    const heroDraft = get().draftsBySession[HERO_DRAFT_KEY];
+    const loaded = await api.sessionCreate(
+      cwd,
+      provider,
+      modelId,
+      initialPlan,
+      initialGoal
+    );
+    if (reqSeq !== openSessionSeq) {
+      return null;
+    }
+    const sid = loaded.sessionId;
+    set((s) => {
+      const nextDrafts = { ...s.draftsBySession };
+      const carriedText = s.current ? "" : (heroDraft?.text ?? s.composerDraft);
+      const carriedImgs = s.current ? [] : (heroDraft?.images ?? s.composerImages);
+      if (!s.current) {
+        delete nextDrafts[HERO_DRAFT_KEY];
+      }
+      if (carriedText || carriedImgs.length > 0) {
+        nextDrafts[sid] = { text: carriedText, images: carriedImgs };
+      }
+      return {
+        current: loaded,
+        draftsBySession: nextDrafts,
+        composerDraft: nextDrafts[sid]?.text ?? "",
+        composerImages: nextDrafts[sid]?.images ?? [],
+        draftPlanMode: false,
+        draftGoalObjective: null,
+        sessionModifiedFiles: extractModifiedFiles(loaded.linearEntries),
+        ...projectRunState(sid, s.runStates[sid]),
+      };
+    });
+    await get().loadSessionList(cwd);
+    return loaded;
+  },
+
+  async openSession(sessionPath) {
+    const reqSeq = ++openSessionSeq;
+    const loaded = await api.sessionLoad(sessionPath);
+    if (reqSeq !== openSessionSeq) {
+      return null;
+    }
+    const sid = loaded.sessionId;
+    set((s) => {
+      const existingRs = s.runStates[sid];
+      const mergedEntries = existingRs?.isRunning
+        ? mergePendingEntries(loaded.linearEntries, existingRs.pendingEntries)
+        : loaded.linearEntries;
+      const mergedLoaded: SessionLoadedState =
+        mergedEntries === loaded.linearEntries
+          ? loaded
+          : { ...loaded, linearEntries: mergedEntries };
+      const draft = s.draftsBySession[sid];
+      return {
+        current: mergedLoaded,
+        composerDraft: draft?.text ?? "",
+        composerImages: draft?.images ?? [],
+        sessionModifiedFiles: extractModifiedFiles(mergedLoaded.linearEntries),
+        ...projectRunState(sid, existingRs),
+      };
+    });
+    return loaded;
+  },
+
+  async deleteSession(sessionPath) {
+    const cur = get().current;
+    await api.sessionDelete(sessionPath);
+    if (cur?.sessionPath === sessionPath) {
+      const hero = get().draftsBySession[HERO_DRAFT_KEY];
+      set((s) => {
+        const nextRuns = { ...s.runStates };
+        const nextActive = { ...s.activeRunSessionIds };
+        const nextDrafts = { ...s.draftsBySession };
+        delete nextRuns[cur.sessionId];
+        delete nextActive[cur.sessionId];
+        delete nextDrafts[cur.sessionId];
+        return {
+          current: null,
+          runStates: nextRuns,
+          activeRunSessionIds: nextActive,
+          draftsBySession: nextDrafts,
+          composerDraft: hero?.text ?? "",
+          composerImages: hero?.images ?? [],
+          sessionModifiedFiles: [],
+          ...projectRunState(null, undefined),
+        };
+      });
+    }
+    await get().loadSessionList(get().current?.cwd);
+  },
+
+  async renameSession(name) {
+    const cur = get().current;
+    if (!cur) return;
+    await api.sessionRename(cur.sessionId, name);
+    set((s) =>
+      s.current && s.current.sessionId === cur.sessionId
+        ? { current: { ...s.current, name } }
+        : {}
+    );
+    await get().loadSessionList(cur.cwd);
+  },
+
+  async setModel(provider, modelId) {
+    const cur = get().current;
+    if (!cur) return;
+    const thinkingLevel = await api.agentSetModel(cur.sessionId, provider, modelId);
+    set((s) =>
+      s.current && s.current.sessionId === cur.sessionId
+        ? {
+            current: {
+              ...s.current,
+              activeProvider: provider,
+              activeModelId: modelId,
+              thinkingLevel,
+            },
+          }
+        : {}
+    );
+  },
+
+  async setThinkingLevel(level) {
+    const cur = get().current;
+    if (!cur) return;
+    await api.agentSetThinking(cur.sessionId, level);
+    set((s) =>
+      s.current && s.current.sessionId === cur.sessionId
+        ? { current: { ...s.current, thinkingLevel: level } }
+        : {}
+    );
+  },
+
+  async setPlanMode(enabled) {
+    const cur = get().current;
+    if (!cur) {
+      set({ draftPlanMode: enabled });
+      return enabled;
+    }
+    const next = await api.agentSetPlanMode(cur.sessionId, enabled);
+    set((s) =>
+      updateSessionRun(
+        s,
+        cur.sessionId,
+        (rs) => (next ? rs : { ...rs, pendingPlanReview: null }),
+        (c) => ({ ...c, planMode: next })
+      )
+    );
+    return next;
+  },
+
+  async togglePlanMode() {
+    const cur = get().current;
+    const currentFlag = cur ? cur.planMode : get().draftPlanMode;
+    return get().setPlanMode(!currentFlag);
+  },
+
+  async resolvePlanReview(approved, feedback) {
+    const cur = get().current;
+    if (!cur) return;
+    const rev = get().runStates[cur.sessionId]?.pendingPlanReview ?? get().pendingPlanReview;
+    if (!rev) return;
+    try {
+      await api.agentResolvePlanReview(cur.sessionId, rev.reviewId, approved, feedback);
+      set((s) => updateSessionRun(s, cur.sessionId, (rs) => ({ ...rs, pendingPlanReview: null })));
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      set((s) => updateSessionRun(s, cur.sessionId, (rs) => ({ ...rs, lastError: msg })));
+      throw e;
+    }
+  },
+
+  async resolveToolApproval(approved, allowForSession = false, feedback) {
+    const cur = get().current;
+    if (!cur) return;
+    const req = get().runStates[cur.sessionId]?.pendingToolApproval ?? get().pendingToolApproval;
+    if (!req) return;
+    try {
+      await api.agentResolveToolApproval(
+        cur.sessionId,
+        req.approvalId,
+        approved,
+        allowForSession,
+        feedback
+      );
+      set((s) =>
+        updateSessionRun(s, cur.sessionId, (rs) => ({ ...rs, pendingToolApproval: null }))
+      );
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      set((s) => updateSessionRun(s, cur.sessionId, (rs) => ({ ...rs, lastError: msg })));
+      throw e;
+    }
+  },
+
+  async runGoalAction(action, objective, maxGoalRounds) {
+    const cur = get().current;
+    if (!cur) {
+      if (action === "set" && objective?.trim()) {
+        set({ draftGoalObjective: objective.trim() });
+      } else if (action === "clear") {
+        set({ draftGoalObjective: null });
+      }
+      return null;
+    }
+    const nextGoal = await api.agentGoalCommand(
+      cur.sessionId,
+      action,
+      objective,
+      maxGoalRounds
+    );
+    set((s) =>
+      s.current && s.current.sessionId === cur.sessionId
+        ? { current: { ...s.current, goalState: nextGoal } }
+        : {}
+    );
+    return nextGoal;
+  },
+
+  async switchBranch(targetEntryId, summarizeAbandoned) {
+    const cur = get().current;
+    if (!cur) return;
+    const loaded = await api.sessionSwitchBranch(
+      cur.sessionId,
+      targetEntryId,
+      summarizeAbandoned
+    );
+    set((s) => ({
+      current: loaded,
+      sessionModifiedFiles: extractModifiedFiles(loaded.linearEntries),
+      ...updateSessionRun(s, cur.sessionId, () => createEmptyRunState()),
+    }));
+  },
+
+  async forkFrom(entryId) {
+    const cur = get().current;
+    if (!cur) return;
+    const loaded = await api.sessionFork(cur.sessionId, entryId);
+    set((s) => ({
+      current: loaded,
+      sessionModifiedFiles: extractModifiedFiles(loaded.linearEntries),
+      ...projectRunState(loaded.sessionId, s.runStates[loaded.sessionId]),
+    }));
+    await get().loadSessionList(loaded.cwd);
+  },
+
+  async setLabel(targetId, label) {
+    const cur = get().current;
+    if (!cur) return;
+    await api.sessionSetLabel(cur.sessionId, targetId, label);
+    const reloaded = await api.sessionLoad(cur.sessionPath);
+    set((s) =>
+      s.current && s.current.sessionId === cur.sessionId ? { current: reloaded } : {}
+    );
+  },
+
+  async sendPrompt(text, images, mode, onToolFileChanged) {
+    const cur = get().current;
+    if (!cur) return;
+
+    const originSessionId = cur.sessionId;
+    const originSessionPath = cur.sessionPath;
+    const originCwd = cur.cwd;
+    const isOriginActive = Boolean(get().runStates[originSessionId]?.isRunning);
+    const effectiveMode = isOriginActive ? (mode === "normal" ? "steer" : mode) : "normal";
+
+    const optimisticEntry: DisplayEntry | null =
+      effectiveMode === "normal"
+        ? {
+            kind: "message",
+            id: `pending-${Date.now()}`,
+            timestamp: new Date().toISOString(),
+            message: {
+              role: "user",
+              content: [
+                { type: "text", text },
+                ...images.map((im) => ({
+                  type: "image" as const,
+                  data: im.data,
+                  mimeType: im.mimeType,
+                })),
+              ],
+              timestamp: Date.now(),
+            },
+          }
+        : null;
+
+    if (effectiveMode === "normal" && optimisticEntry) {
+      set((s) =>
+        updateSessionRun(
+          s,
+          originSessionId,
+          (rs) => ({
+            ...rs,
+            isRunning: true,
+            runStartedAt: Date.now(),
+            waitingForModel: true,
+            lastRunStatus: null,
+            lastError: null,
+            retryInfo: null,
+            liveTools: {},
+            pendingEntries: [...rs.pendingEntries, optimisticEntry],
+          }),
+          (c) => ({
+            ...c,
+            linearEntries: [...c.linearEntries, optimisticEntry],
+          })
+        )
+      );
+    }
+
+    try {
+      await api.agentPrompt(originSessionId, text, images, effectiveMode, (ev) => {
+        handleStreamEvent(
+          ev,
+          originSessionId,
+          originSessionPath,
+          originCwd,
+          get,
+          set,
+          onToolFileChanged
+        );
+      });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (effectiveMode === "normal") {
+        set((s) =>
+          updateSessionRun(
+            s,
+            originSessionId,
+            (rs) => ({
+              ...rs,
+              isRunning: false,
+              runStartedAt: null,
+              waitingForModel: false,
+              lastRunStatus: "error",
+              streaming: null,
+              lastError: msg,
+              pendingEntries: rs.pendingEntries.filter((x) => x.id !== optimisticEntry?.id),
+            }),
+            (c) => ({
+              ...c,
+              linearEntries: c.linearEntries.filter((x) => x.id !== optimisticEntry?.id),
+            })
+          )
+        );
+      } else {
+        set((s) => updateSessionRun(s, originSessionId, (rs) => ({ ...rs, lastError: msg })));
+      }
+      throw e;
+    }
+  },
+
+  async runInlineBash(command, excludeFromContext) {
+    const cur = get().current;
+    if (!cur) return;
+    if (get().runStates[cur.sessionId]?.isRunning) return;
+
+    const originSessionId = cur.sessionId;
+    set((s) =>
+      updateSessionRun(s, originSessionId, (rs) => ({
+        ...rs,
+        isRunning: true,
+        lastError: null,
+        liveInlineBash: { command, excludeFromContext, output: "" },
+      }))
+    );
+
+    try {
+      const entry = await api.agentRunInlineBash(
+        originSessionId,
+        command,
+        excludeFromContext,
+        (ev) => {
+          if (ev.type === "inlineBashDelta") {
+            set((s) =>
+              updateSessionRun(s, originSessionId, (rs) =>
+                rs.liveInlineBash
+                  ? {
+                      ...rs,
+                      liveInlineBash: {
+                        ...rs.liveInlineBash,
+                        output: appendCapped(rs.liveInlineBash.output, ev.delta),
+                      },
+                    }
+                  : rs
+              )
+            );
+          }
+        }
+      );
+      set((s) =>
+        updateSessionRun(
+          s,
+          originSessionId,
+          (rs) => ({
+            ...rs,
+            isRunning: false,
+            liveInlineBash: null,
+            pendingEntries: [...rs.pendingEntries, entry],
+          }),
+          (c) => ({
+            ...c,
+            activeLeafId: entry.id,
+            linearEntries: [...c.linearEntries, entry],
+          })
+        )
+      );
+      const ws = useWorkspaceStore.getState();
+      if (normalizeWorkspacePathKey(cur.cwd) === normalizeWorkspacePathKey(ws.cwd)) {
+        ws.refreshTree().catch(() => {});
+        ws.refreshGitDiff().catch(() => {});
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      set((s) =>
+        updateSessionRun(s, originSessionId, (rs) => ({
+          ...rs,
+          isRunning: false,
+          liveInlineBash: null,
+          lastError: msg,
+        }))
+      );
+      throw e;
+    }
+  },
+
+  async abortRun() {
+    const cur = get().current;
+    if (!cur) return;
+    await api.agentAbort(cur.sessionId);
+  },
+
+  async removeQueued(queueType, itemId) {
+    const cur = get().current;
+    if (!cur) return null;
+    const removed = await api.agentRemoveQueued(cur.sessionId, queueType, itemId);
+    if (removed) {
+      set((s) =>
+        updateSessionRun(s, cur.sessionId, (rs) => ({
+          ...rs,
+          steeringQueue:
+            queueType === "steer"
+              ? rs.steeringQueue.filter((x) => x.id !== itemId)
+              : rs.steeringQueue,
+          followUpQueue:
+            queueType === "followUp"
+              ? rs.followUpQueue.filter((x) => x.id !== itemId)
+              : rs.followUpQueue,
+        }))
+      );
+    }
+    return removed;
+  },
+
+  async compactNow(customInstructions) {
+    const cur = get().current;
+    if (!cur || get().runStates[cur.sessionId]?.isRunning) return;
+    const originSessionId = cur.sessionId;
+    set((s) =>
+      updateSessionRun(s, originSessionId, (rs) => ({
+        ...rs,
+        isCompacting: true,
+        lastError: null,
+      }))
+    );
+    try {
+      await api.sessionCompact(originSessionId, customInstructions, (ev) => {
+        if (ev.type === "compactionEnd") {
+          set((s) =>
+            updateSessionRun(s, originSessionId, (rs) => ({ ...rs, isCompacting: false }))
+          );
+        }
+      });
+      const reloaded = await api.sessionLoad(cur.sessionPath);
+      set((s) => ({
+        ...(s.current?.sessionId === originSessionId ? { current: reloaded } : {}),
+        ...updateSessionRun(s, originSessionId, (rs) => ({ ...rs, isCompacting: false })),
+      }));
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      set((s) =>
+        updateSessionRun(s, originSessionId, (rs) => ({
+          ...rs,
+          isCompacting: false,
+          lastError: msg,
+        }))
+      );
+      throw e;
+    }
+  },
+
+  clearError() {
+    const cur = get().current;
+    if (!cur) {
+      set({ lastError: null });
+      return;
+    }
+    set((s) => updateSessionRun(s, cur.sessionId, (rs) => ({ ...rs, lastError: null })));
+  },
+}));
+
+function handleStreamEvent(
+  ev: AgentStreamEvent,
+  originSessionId: string,
+  originSessionPath: string,
+  originCwd: string,
+  get: () => SessionStoreState,
+  set: (partial: Partial<SessionStoreState> | ((s: SessionStoreState) => Partial<SessionStoreState>)) => void,
+  onToolFileChanged?: () => void
+) {
+  switch (ev.type) {
+    case "runStarted":
+      set((s) =>
+        updateSessionRun(s, originSessionId, (rs) => ({
+          ...rs,
+          isRunning: true,
+          runStartedAt: rs.runStartedAt ?? Date.now(),
+          waitingForModel: true,
+          lastRunStatus: null,
+          retryInfo: null,
+          lastError: null,
+        }))
+      );
+      break;
+
+    case "turnStarted":
+      set((s) =>
+        updateSessionRun(s, originSessionId, (rs) => ({
+          ...rs,
+          waitingForModel: true,
+          retryInfo: null,
+        }))
+      );
+      break;
+
+    case "messageStart":
+      set((s) =>
+        updateSessionRun(s, originSessionId, (rs) => ({
+          ...rs,
+          waitingForModel: true,
+          retryInfo: null,
+          streaming: {
+            entryId: ev.entryId,
+            parts: [],
+            startedAt: Date.now(),
+            thinkingStartedAt: {},
+            thinkingDurationMs: {},
+            toolArgsBuffers: {},
+          },
+        }))
+      );
+      break;
+
+    case "textDelta":
+      set((s) =>
+        updateSessionRun(s, originSessionId, (rs) => {
+          if (!rs.streaming) return rs;
+          const parts = [...rs.streaming.parts];
+          const existing = parts[ev.contentIndex];
+          if (existing && existing.type === "text") {
+            parts[ev.contentIndex] = { type: "text", text: existing.text + ev.delta };
+          } else {
+            parts[ev.contentIndex] = { type: "text", text: ev.delta };
+          }
+          return {
+            ...rs,
+            waitingForModel: false,
+            streaming: {
+              ...rs.streaming,
+              parts,
+              firstTokenAt: rs.streaming.firstTokenAt ?? Date.now(),
+            },
+          };
+        })
+      );
+      break;
+
+    case "thinkingStart":
+      set((s) =>
+        updateSessionRun(s, originSessionId, (rs) => {
+          if (!rs.streaming) return rs;
+          const parts = [...rs.streaming.parts];
+          if (!parts[ev.contentIndex]) {
+            parts[ev.contentIndex] = { type: "thinking", thinking: "" };
+          }
+          return {
+            ...rs,
+            waitingForModel: false,
+            streaming: {
+              ...rs.streaming,
+              parts,
+              thinkingStartedAt: {
+                ...rs.streaming.thinkingStartedAt,
+                [ev.contentIndex]: Date.now(),
+              },
+            },
+          };
+        })
+      );
+      break;
+
+    case "thinkingDelta":
+      set((s) =>
+        updateSessionRun(s, originSessionId, (rs) => {
+          if (!rs.streaming) return rs;
+          const parts = [...rs.streaming.parts];
+          const existing = parts[ev.contentIndex];
+          if (existing && existing.type === "thinking") {
+            parts[ev.contentIndex] = {
+              ...existing,
+              thinking: existing.thinking + ev.delta,
+            };
+          } else {
+            parts[ev.contentIndex] = { type: "thinking", thinking: ev.delta };
+          }
+          return {
+            ...rs,
+            waitingForModel: false,
+            streaming: {
+              ...rs.streaming,
+              parts,
+              firstTokenAt: rs.streaming.firstTokenAt ?? Date.now(),
+            },
+          };
+        })
+      );
+      break;
+
+    case "toolCallStart":
+      set((s) =>
+        updateSessionRun(s, originSessionId, (rs) => {
+          if (!rs.streaming) return rs;
+          const parts = [...rs.streaming.parts];
+          parts[ev.contentIndex] = {
+            type: "toolCall",
+            id: ev.toolCallId,
+            name: ev.toolName,
+            arguments: {},
+          };
+          return {
+            ...rs,
+            waitingForModel: false,
+            streaming: {
+              ...rs.streaming,
+              parts,
+              firstTokenAt: rs.streaming.firstTokenAt ?? Date.now(),
+              toolArgsBuffers: { ...rs.streaming.toolArgsBuffers, [ev.contentIndex]: "" },
+            },
+            liveTools: {
+              ...rs.liveTools,
+              [ev.toolCallId]: {
+                toolCallId: ev.toolCallId,
+                toolName: ev.toolName,
+                arguments: {},
+                status: "streamingArgs",
+                output: "",
+                startedAt: Date.now(),
+              },
+            },
+          };
+        })
+      );
+      break;
+
+    case "toolCallArgsDelta":
+      set((s) =>
+        updateSessionRun(s, originSessionId, (rs) => {
+          if (!rs.streaming) return rs;
+          const prev = rs.streaming.toolArgsBuffers[ev.contentIndex] || "";
+          return {
+            ...rs,
+            streaming: {
+              ...rs.streaming,
+              toolArgsBuffers: {
+                ...rs.streaming.toolArgsBuffers,
+                [ev.contentIndex]: prev + ev.partialJson,
+              },
+            },
+          };
+        })
+      );
+      break;
+
+    case "toolCallReady":
+      set((s) =>
+        updateSessionRun(s, originSessionId, (rs) => {
+          const nextTools = { ...rs.liveTools };
+          const existing = nextTools[ev.toolCallId];
+          if (existing) {
+            nextTools[ev.toolCallId] = { ...existing, arguments: ev.arguments };
+          }
+          if (!rs.streaming) return { ...rs, liveTools: nextTools };
+          const parts = rs.streaming.parts.map((p) =>
+            p && p.type === "toolCall" && p.id === ev.toolCallId
+              ? { ...p, arguments: ev.arguments }
+              : p
+          );
+          return { ...rs, liveTools: nextTools, streaming: { ...rs.streaming, parts } };
+        })
+      );
+      break;
+
+    case "toolExecStart":
+      set((s) =>
+        updateSessionRun(s, originSessionId, (rs) => {
+          const existing = rs.liveTools[ev.toolCallId] || {
+            toolCallId: ev.toolCallId,
+            toolName: ev.toolName,
+            arguments: {},
+            output: "",
+          };
+          return {
+            ...rs,
+            waitingForModel: false,
+            liveTools: {
+              ...rs.liveTools,
+              [ev.toolCallId]: {
+                ...existing,
+                status: "running",
+                startedAt: existing.startedAt ?? Date.now(),
+              },
+            },
+          };
+        })
+      );
+      break;
+
+    case "toolExecOutputDelta":
+      set((s) =>
+        updateSessionRun(s, originSessionId, (rs) => {
+          const existing = rs.liveTools[ev.toolCallId];
+          if (!existing) return rs;
+          return {
+            ...rs,
+            liveTools: {
+              ...rs.liveTools,
+              [ev.toolCallId]: {
+                ...existing,
+                output: appendCapped(existing.output, ev.chunk),
+              },
+            },
+          };
+        })
+      );
+      break;
+
+    case "toolExecEnd": {
+      if (
+        !ev.isError &&
+        (ev.toolName === "write" || ev.toolName === "edit") &&
+        ev.result.details?.path
+      ) {
+        const activeWs = useWorkspaceStore.getState().cwd;
+        if (normalizeWorkspacePathKey(originCwd) === normalizeWorkspacePathKey(activeWs)) {
+          onToolFileChanged?.();
+        }
+      }
+      const syntheticToolResultEntry: DisplayEntry = {
+        kind: "message",
+        id: `live-tr-${ev.toolCallId}`,
+        timestamp: new Date().toISOString(),
+        message: {
+          role: "toolResult",
+          toolCallId: ev.toolCallId,
+          toolName: ev.toolName,
+          content: ev.result.content,
+          isError: ev.isError,
+          details: { ...(ev.result.details || {}), durationMs: ev.durationMs },
+          timestamp: Date.now(),
+        },
+      };
+      set((s) =>
+        updateSessionRun(
+          s,
+          originSessionId,
+          (rs) => {
+            const existing = rs.liveTools[ev.toolCallId] || {
+              toolCallId: ev.toolCallId,
+              toolName: ev.toolName,
+              arguments: {},
+              output: "",
+            };
+            const updatedTool: LiveToolExec = {
+              ...existing,
+              status: ev.isError ? "error" : "done",
+              durationMs: ev.durationMs,
+              details: { ...(ev.result.details || {}), durationMs: ev.durationMs },
+              resultContent: ev.result.content,
+            };
+            const nextTools = { ...rs.liveTools, [ev.toolCallId]: updatedTool };
+            const anyActiveTool = Object.values(nextTools).some(
+              (lt) => lt.status === "running" || lt.status === "streamingArgs"
+            );
+            return {
+              ...rs,
+              waitingForModel: !anyActiveTool && !rs.streaming,
+              liveTools: nextTools,
+              pendingEntries: [...rs.pendingEntries, syntheticToolResultEntry],
+            };
+          },
+          (c) => ({
+            ...c,
+            linearEntries: [...c.linearEntries, syntheticToolResultEntry],
+          })
+        )
+      );
+      break;
+    }
+
+    case "messageEnd":
+      set((s) =>
+        updateSessionRun(
+          s,
+          originSessionId,
+          (rs) => {
+            if (!rs.streaming) return rs;
+            const cleanParts = rs.streaming.parts.filter(Boolean);
+            const u = ev.usage;
+            const fallbackDurMs = Math.max(0, Date.now() - rs.streaming.startedAt);
+            const fallbackTtftMs =
+              rs.streaming.firstTokenAt !== undefined
+                ? Math.max(0, rs.streaming.firstTokenAt - rs.streaming.startedAt)
+                : undefined;
+            const normalizedUsage = u
+              ? {
+                  ...u,
+                  durationMs: u.durationMs ?? fallbackDurMs,
+                  ttftMs: u.ttftMs ?? fallbackTtftMs,
+                }
+              : undefined;
+            const assistantEntry = buildAssistantEntry(ev, cleanParts, normalizedUsage);
+            const anyActiveTool = Object.values(rs.liveTools).some(
+              (lt) => lt.status === "running" || lt.status === "streamingArgs"
+            );
+            return {
+              ...rs,
+              streaming: null,
+              waitingForModel: !anyActiveTool && ev.stopReason === "toolUse",
+              pendingEntries: [...rs.pendingEntries, assistantEntry],
+            };
+          },
+          (c) => {
+            const rs = s.runStates[originSessionId];
+            if (!rs?.streaming) return c;
+            const cleanParts = rs.streaming.parts.filter(Boolean);
+            const u = ev.usage;
+            const fallbackDurMs = Math.max(0, Date.now() - rs.streaming.startedAt);
+            const fallbackTtftMs =
+              rs.streaming.firstTokenAt !== undefined
+                ? Math.max(0, rs.streaming.firstTokenAt - rs.streaming.startedAt)
+                : undefined;
+            const normalizedUsage = u
+              ? {
+                  ...u,
+                  durationMs: u.durationMs ?? fallbackDurMs,
+                  ttftMs: u.ttftMs ?? fallbackTtftMs,
+                }
+              : undefined;
+            const liveTotal = normalizedUsage
+              ? normalizedUsage.input +
+                normalizedUsage.cacheRead +
+                normalizedUsage.cacheWrite +
+                normalizedUsage.output
+              : 0;
+            const sysTotal = c.contextStats.systemTokens ?? 0;
+            const stats: ContextStats = normalizedUsage
+              ? {
+                  ...c.contextStats,
+                  estimatedTokens: liveTotal,
+                  messagesTokens: Math.max(0, liveTotal - sysTotal),
+                  usageRatio: liveTotal / Math.max(1, c.contextStats.contextWindow),
+                  uncachedInputTokens: (c.contextStats.uncachedInputTokens ?? 0) + normalizedUsage.input,
+                  cacheReadTokens: (c.contextStats.cacheReadTokens ?? 0) + normalizedUsage.cacheRead,
+                  cacheWriteTokens: (c.contextStats.cacheWriteTokens ?? 0) + normalizedUsage.cacheWrite,
+                  outputTokens: (c.contextStats.outputTokens ?? 0) + normalizedUsage.output,
+                }
+              : c.contextStats;
+            const assistantEntry = buildAssistantEntry(ev, cleanParts, normalizedUsage);
+            return {
+              ...c,
+              linearEntries: [...c.linearEntries, assistantEntry],
+              contextStats: stats,
+            };
+          }
+        )
+      );
+      break;
+
+    case "queueUpdated":
+      set((s) =>
+        updateSessionRun(s, originSessionId, (rs) => ({
+          ...rs,
+          steeringQueue: ev.steering,
+          followUpQueue: ev.followUp,
+        }))
+      );
+      break;
+
+    case "retrying":
+      set((s) =>
+        updateSessionRun(s, originSessionId, (rs) => ({
+          ...rs,
+          retryInfo: {
+            attempt: ev.attempt,
+            maxAttempts: ev.maxAttempts,
+            seconds: Math.round(ev.delayMs / 1000),
+          },
+        }))
+      );
+      break;
+
+    case "compactionStart":
+      set((s) => updateSessionRun(s, originSessionId, (rs) => ({ ...rs, isCompacting: true })));
+      break;
+
+    case "compactionEnd":
+      set((s) => updateSessionRun(s, originSessionId, (rs) => ({ ...rs, isCompacting: false })));
+      break;
+
+    case "planModeChanged":
+      set((s) =>
+        updateSessionRun(
+          s,
+          originSessionId,
+          (rs) => (ev.planMode ? rs : { ...rs, pendingPlanReview: null }),
+          (c) => ({ ...c, planMode: ev.planMode })
+        )
+      );
+      break;
+
+    case "planReviewRequested":
+      set((s) =>
+        updateSessionRun(s, originSessionId, (rs) => ({
+          ...rs,
+          pendingPlanReview: {
+            reviewId: ev.reviewId,
+            title: ev.title,
+            plan: ev.plan,
+          },
+        }))
+      );
+      break;
+
+    case "planReviewResolved":
+      set((s) =>
+        updateSessionRun(s, originSessionId, (rs) =>
+          rs.pendingPlanReview?.reviewId === ev.reviewId
+            ? { ...rs, pendingPlanReview: null }
+            : rs
+        )
+      );
+      break;
+
+    case "toolApprovalRequested":
+      set((s) =>
+        updateSessionRun(s, originSessionId, (rs) => ({
+          ...rs,
+          pendingToolApproval: {
+            approvalId: ev.approvalId,
+            toolCallId: ev.toolCallId,
+            toolName: ev.toolName,
+            arguments: ev.arguments,
+          },
+        }))
+      );
+      break;
+
+    case "toolApprovalResolved":
+      set((s) =>
+        updateSessionRun(s, originSessionId, (rs) =>
+          rs.pendingToolApproval?.approvalId === ev.approvalId
+            ? { ...rs, pendingToolApproval: null }
+            : rs
+        )
+      );
+      break;
+
+    case "goalUpdated":
+      set((s) =>
+        updateSessionRun(s, originSessionId, (rs) => rs, (c) => ({
+          ...c,
+          goalState: ev.goal ?? null,
+        }))
+      );
+      break;
+
+    case "runFinished": {
+      const errMsg = ev.status === "error" ? ev.error || "Agent run failed" : null;
+      set((s) =>
+        updateSessionRun(s, originSessionId, () => ({
+          ...createEmptyRunState(),
+          lastRunStatus: ev.status,
+          lastError: errMsg,
+        }))
+      );
+      if (get().current?.sessionId === originSessionId) {
+        api
+          .sessionLoad(originSessionPath)
+          .then((loaded) => {
+            if (get().current?.sessionId === originSessionId && !get().runStates[originSessionId]?.isRunning) {
+              set({
+                current: loaded,
+                sessionModifiedFiles: extractModifiedFiles(loaded.linearEntries),
+              });
+            }
+          })
+          .catch(() => {});
+      }
+      get().loadSessionList(originCwd).catch(() => {});
+      break;
+    }
+  }
+}
+
+function extractModifiedFiles(entries: DisplayEntry[]): string[] {
+  const files = new Set<string>();
+  for (const e of entries) {
+    if (e.kind === "message" && e.message.role === "toolResult") {
+      if (!e.message.isError && (e.message.toolName === "write" || e.message.toolName === "edit")) {
+        const p = e.message.details?.path;
+        if (p) files.add(p);
+      }
+    }
+  }
+  return Array.from(files);
+}

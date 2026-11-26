@@ -1,0 +1,1883 @@
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use chrono::Utc;
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use pragent_lib::agent::runner::{
+    start_agent_run_with_sink, AgentRunOptions, AgentStreamEvent, EventSink,
+};
+use pragent_lib::agent::state::{
+    ActiveRunHandle, AppRuntimeState, PlanReviewDecision, QueuedInput, ToolApprovalDecision,
+};
+use pragent_lib::cli::{parse_cli_args, run_rpc_io};
+use pragent_lib::config::auth::{AuthCredential, AuthStore};
+use pragent_lib::config::models::{
+    save_models_config, ApiProtocol, ModelDefinition, ModelsConfig, ProviderConfig,
+};
+use pragent_lib::config::oauth::{run_oauth_pkce_login, OAuthLoginParams};
+use pragent_lib::config::paths::PiPaths;
+use pragent_lib::config::settings::{save_settings, PiSettings, RetrySettings, ThinkingLevel};
+use pragent_lib::config::write_file_atomic;
+use pragent_lib::error::AppError;
+use pragent_lib::llm::{AgentMessage, StopReason, UserContentPart};
+use pragent_lib::session::goal::{human_goal_action, GoalPhase};
+use pragent_lib::session::manager::SessionManager;
+use pragent_lib::session::schema::SessionPayload;
+use pragent_lib::tools::find::FindTool;
+use pragent_lib::tools::grep::GrepTool;
+use pragent_lib::tools::ls::LsTool;
+use pragent_lib::tools::{AgentTool, ToolContext};
+use pragent_lib::workspace::{ensure_within_workspace, list_workspace_tree, read_file_preview};
+
+enum MockHttpReply {
+    Sse {
+        chunks: Vec<String>,
+        delay_per_chunk_ms: u64,
+    },
+    Error {
+        status: u16,
+        body: String,
+    },
+}
+
+struct MockServer {
+    base_url: String,
+    requests: Arc<tokio::sync::Mutex<Vec<Value>>>,
+}
+
+impl MockServer {
+    async fn start(replies: Vec<MockHttpReply>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let queue = Arc::new(tokio::sync::Mutex::new(VecDeque::from(replies)));
+        let requests = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let req_clone = Arc::clone(&requests);
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let queue_arc = Arc::clone(&queue);
+                let req_arc = Arc::clone(&req_clone);
+                tokio::spawn(async move {
+                    let body = read_http_request_json(&mut socket).await;
+                    if let Some(v) = body {
+                        req_arc.lock().await.push(v);
+                    }
+                    let next_reply = queue_arc.lock().await.pop_front();
+                    match next_reply {
+                        Some(MockHttpReply::Error { status, body }) => {
+                            let hdr = format!(
+                                "HTTP/1.1 {status} Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = socket.write_all(hdr.as_bytes()).await;
+                            let _ = socket.flush().await;
+                        }
+                        Some(MockHttpReply::Sse {
+                            chunks,
+                            delay_per_chunk_ms,
+                        }) => {
+                            let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+                            let _ = socket.write_all(hdr.as_bytes()).await;
+                            let _ = socket.flush().await;
+                            for c in chunks {
+                                if delay_per_chunk_ms > 0 {
+                                    tokio::time::sleep(std::time::Duration::from_millis(
+                                        delay_per_chunk_ms,
+                                    ))
+                                    .await;
+                                }
+                                if socket.write_all(c.as_bytes()).await.is_err() {
+                                    break;
+                                }
+                                let _ = socket.flush().await;
+                            }
+                        }
+                        None => {
+                            let hdr = "HTTP/1.1 500 Internal Error\r\nContent-Length: 16\r\nConnection: close\r\n\r\nNo mock replies!";
+                            let _ = socket.write_all(hdr.as_bytes()).await;
+                        }
+                    }
+                });
+            }
+        });
+
+        Self {
+            base_url: format!("http://127.0.0.1:{port}/v1"),
+            requests,
+        }
+    }
+}
+
+async fn read_http_request_json(socket: &mut tokio::net::TcpStream) -> Option<Value> {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let mut header_end = None;
+    let mut content_length = 0usize;
+
+    loop {
+        let Ok(n) = socket.read(&mut tmp).await else {
+            return None;
+        };
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if header_end.is_none() {
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                header_end = Some(pos + 4);
+                let headers_str = String::from_utf8_lossy(&buf[..pos]);
+                for line in headers_str.lines() {
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            content_length = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(he) = header_end {
+            if buf.len() >= he + content_length {
+                let body_slice = &buf[he..he + content_length];
+                return serde_json::from_slice(body_slice).ok();
+            }
+        }
+    }
+    None
+}
+
+fn new_temp_env(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let base = std::env::temp_dir().join(format!(
+        "pragent_e2e_{tag}_{}",
+        &uuid::Uuid::new_v4().to_string()[..8]
+    ));
+    let agent_dir = base.join("agent");
+    let workspace = base.join("ws");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&workspace).unwrap();
+    (base, agent_dir, workspace)
+}
+
+fn write_mock_provider_config(
+    agent_dir: &Path,
+    provider_id: &str,
+    base_url: &str,
+    api: ApiProtocol,
+    model_id: &str,
+    context_window: u32,
+) {
+    let paths = PiPaths::resolve_with_dir(Some(agent_dir));
+    let mut models_cfg = ModelsConfig::default();
+    models_cfg.providers.insert(
+        provider_id.to_string(),
+        ProviderConfig {
+            name: Some(provider_id.to_string()),
+            base_url: base_url.to_string(),
+            api: Some(api),
+            models: vec![ModelDefinition {
+                id: model_id.to_string(),
+                name: Some(model_id.to_string()),
+                api: Some(api),
+                reasoning: true,
+                reasoning_levels: vec![],
+                input: Some(vec!["text".to_string()]),
+                context_window: Some(context_window),
+                max_tokens: Some(4096),
+                cost: None,
+                headers: None,
+                compat: None,
+                extra: Default::default(),
+            }],
+            ..Default::default()
+        },
+    );
+    save_models_config(&paths.models_path(), &models_cfg).unwrap();
+
+    let mut auth = AuthStore::default();
+    auth.entries.insert(
+        provider_id.to_string(),
+        AuthCredential::ApiKey {
+            key: "test-secret-key".to_string(),
+        },
+    );
+    auth.save(&paths.auth_path()).unwrap();
+}
+
+fn openai_chat_tool_sse(calls: Vec<(&str, &str, Value)>) -> MockHttpReply {
+    let mut chunks = Vec::new();
+    for (idx, (id, name, args)) in calls.into_iter().enumerate() {
+        let delta_start = json!({
+            "choices": [{
+                "index": 0,
+                "delta": {
+                    "tool_calls": [{
+                        "index": idx,
+                        "id": id,
+                        "type": "function",
+                        "function": { "name": name, "arguments": "" }
+                    }]
+                }
+            }]
+        });
+        let delta_args = json!({
+            "choices": [{
+                "index": 0,
+                "delta": {
+                    "tool_calls": [{
+                        "index": idx,
+                        "function": { "arguments": args.to_string() }
+                    }]
+                }
+            }]
+        });
+        chunks.push(format!("data: {delta_start}\n\n"));
+        chunks.push(format!("data: {delta_args}\n\n"));
+    }
+    let finish = json!({
+        "choices": [{ "index": 0, "delta": {}, "finish_reason": "tool_calls" }],
+        "usage": { "prompt_tokens": 120, "completion_tokens": 30, "total_tokens": 150 }
+    });
+    chunks.push(format!("data: {finish}\n\n"));
+    chunks.push("data: [DONE]\n\n".to_string());
+    MockHttpReply::Sse {
+        chunks,
+        delay_per_chunk_ms: 0,
+    }
+}
+
+fn openai_chat_text_sse(text: &str) -> MockHttpReply {
+    let d = json!({ "choices": [{ "index": 0, "delta": { "content": text } }] });
+    let end = json!({
+        "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }],
+        "usage": { "prompt_tokens": 200, "completion_tokens": 15, "total_tokens": 215 }
+    });
+    MockHttpReply::Sse {
+        chunks: vec![
+            format!("data: {d}\n\n"),
+            format!("data: {end}\n\n"),
+            "data: [DONE]\n\n".to_string(),
+        ],
+        delay_per_chunk_ms: 0,
+    }
+}
+
+#[tokio::test]
+async fn e2e_openai_chat_tools_write_edit_grep_find_ls_read_bash() {
+    let (base, agent_dir, ws) = new_temp_env("openai_tools");
+    let server = MockServer::start(vec![
+        openai_chat_tool_sse(vec![
+            ("tc1", "write", json!({ "path": "src/app.rs", "content": "fn main() {\n    println!(\"old\");\n}\n" })),
+            ("tc2", "edit", json!({ "path": "src/app.rs", "oldText": "old", "newText": "new_value" })),
+            ("tc3", "grep", json!({ "pattern": "new_value", "path": "src" })),
+            ("tc4", "find", json!({ "pattern": "*.rs" })),
+            ("tc5", "ls", json!({ "path": "src" })),
+            ("tc6", "read", json!({ "path": "src/app.rs" })),
+            ("tc7", "bash", json!({ "command": "echo e2e-bash-ok" })),
+        ]),
+        openai_chat_text_sse("All 7 Pi built-in tools verified."),
+    ])
+    .await;
+
+    write_mock_provider_config(
+        &agent_dir,
+        "mock-oai",
+        &server.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "gpt-mock",
+        128_000,
+    );
+
+    let mgr =
+        SessionManager::create_in_memory(&ws, "mock-oai", "gpt-mock", ThinkingLevel::Off, None)
+            .unwrap();
+    let sid = mgr.header.id.clone();
+    let state = Arc::new(AppRuntimeState::new());
+    let session_arc = Arc::new(tokio::sync::Mutex::new(mgr));
+    state.sessions.insert(sid.clone(), Arc::clone(&session_arc));
+
+    let handle = ActiveRunHandle::new("r1".to_string());
+    state.active_runs.insert(sid.clone(), handle.clone());
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let msg = AgentMessage::User {
+        content: vec![UserContentPart::Text {
+            text: "Verify all 7 tools".to_string(),
+        }],
+        timestamp: Utc::now().timestamp_millis(),
+    };
+    let opts = AgentRunOptions {
+        agent_dir_override: Some(agent_dir),
+        non_interactive: true,
+        ..Default::default()
+    };
+
+    tokio::spawn(start_agent_run_with_sink(
+        Arc::clone(&state),
+        Arc::clone(&session_arc),
+        sid,
+        "r1".to_string(),
+        msg,
+        handle,
+        opts,
+        EventSink::Channel(tx),
+    ));
+
+    let mut finished_status = String::new();
+    let mut text_buf = String::new();
+    let mut tool_errors = 0usize;
+    while let Some(ev) = rx.recv().await {
+        match ev {
+            AgentStreamEvent::TextDelta { delta, .. } => text_buf.push_str(&delta),
+            AgentStreamEvent::ToolExecEnd { is_error, .. } => {
+                if is_error {
+                    tool_errors += 1;
+                }
+            }
+            AgentStreamEvent::RunFinished { status, .. } => {
+                finished_status = status;
+                break;
+            }
+            _ => {}
+        }
+    }
+
+    assert_eq!(finished_status, "completed");
+    assert_eq!(tool_errors, 0);
+    assert_eq!(text_buf, "All 7 Pi built-in tools verified.");
+    let disk_content = std::fs::read_to_string(ws.join("src/app.rs")).unwrap();
+    assert!(disk_content.contains("new_value"));
+
+    let recorded = server.requests.lock().await;
+    assert_eq!(recorded.len(), 2);
+    // Verify all 7 tool results + bash output reached turn 2 request body
+    let req2_str = recorded[1].to_string();
+    assert!(req2_str.contains("src/app.rs:2: "));
+    assert!(req2_str.contains("app.rs"));
+    assert!(req2_str.contains("e2e-bash-ok"));
+
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
+async fn e2e_anthropic_responses_gemini_protocols() {
+    let (base, agent_dir, ws) = new_temp_env("protocols");
+
+    // 1. Anthropic Messages SSE
+    let anth = MockServer::start(vec![MockHttpReply::Sse {
+        chunks: vec![
+            "event: message_start\ndata: {\"message\":{\"usage\":{\"input_tokens\":50,\"cache_read_input_tokens\":400,\"cache_creation_input_tokens\":25}}}\n\n".to_string(),
+            "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"thinking\"}}\n\n".to_string(),
+            "event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"think\"}}\n\n".to_string(),
+            "event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig_a\"}}\n\n".to_string(),
+            "event: content_block_stop\ndata: {\"index\":0}\n\n".to_string(),
+            "event: content_block_start\ndata: {\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n".to_string(),
+            "event: content_block_delta\ndata: {\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"Anthropic OK\"}}\n\n".to_string(),
+            "event: content_block_stop\ndata: {\"index\":1}\n\n".to_string(),
+            "event: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":12}}\n\n".to_string(),
+            "event: message_stop\ndata: {}\n\n".to_string(),
+        ],
+        delay_per_chunk_ms: 0,
+    }]).await;
+
+    // 2. OpenAI Responses SSE
+    let resp = MockServer::start(vec![MockHttpReply::Sse {
+        chunks: vec![
+            "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"msg_1\",\"type\":\"message\"}}\n\n".to_string(),
+            "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"delta\":\"Responses OK\"}\n\n".to_string(),
+            "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":150,\"output_tokens\":10,\"input_tokens_details\":{\"cached_tokens\":100},\"total_tokens\":160}}}\n\n".to_string(),
+        ],
+        delay_per_chunk_ms: 0,
+    }]).await;
+
+    // 3. Gemini SSE
+    let gem = MockServer::start(vec![MockHttpReply::Sse {
+        chunks: vec![
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"gem-think\",\"thoughtSignature\":\"sig_g\"},{\"text\":\"Gemini OK\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":300,\"candidatesTokenCount\":20,\"cachedContentTokenCount\":250,\"totalTokenCount\":320}}\n\n".to_string(),
+        ],
+        delay_per_chunk_ms: 0,
+    }]).await;
+
+    let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
+    let mut cfg = ModelsConfig::default();
+    for (pid, api, url) in [
+        (
+            "p-anth",
+            ApiProtocol::AnthropicMessages,
+            anth.base_url.clone(),
+        ),
+        (
+            "p-resp",
+            ApiProtocol::OpenaiResponses,
+            resp.base_url.clone(),
+        ),
+        (
+            "p-gem",
+            ApiProtocol::GoogleGenerativeAi,
+            gem.base_url.clone(),
+        ),
+    ] {
+        cfg.providers.insert(
+            pid.to_string(),
+            ProviderConfig {
+                name: Some(pid.to_string()),
+                base_url: url,
+                api: Some(api),
+                models: vec![ModelDefinition {
+                    id: "m1".to_string(),
+                    name: Some("m1".to_string()),
+                    api: Some(api),
+                    reasoning: true,
+                    reasoning_levels: vec![],
+                    input: Some(vec!["text".to_string()]),
+                    context_window: Some(100_000),
+                    max_tokens: Some(4096),
+                    cost: None,
+                    headers: None,
+                    compat: None,
+                    extra: Default::default(),
+                }],
+                ..Default::default()
+            },
+        );
+    }
+    save_models_config(&paths.models_path(), &cfg).unwrap();
+
+    for (pid, expected_text, expected_uncached_in, expected_cache_read) in [
+        ("p-anth", "Anthropic OK", 50u64, 400u64),
+        ("p-resp", "Responses OK", 50u64, 100u64),
+        ("p-gem", "Gemini OK", 50u64, 250u64),
+    ] {
+        let mgr =
+            SessionManager::create_in_memory(&ws, pid, "m1", ThinkingLevel::Low, None).unwrap();
+        let sid = mgr.header.id.clone();
+        let state = Arc::new(AppRuntimeState::new());
+        let session_arc = Arc::new(tokio::sync::Mutex::new(mgr));
+        state.sessions.insert(sid.clone(), Arc::clone(&session_arc));
+        let handle = ActiveRunHandle::new("r".to_string());
+        state.active_runs.insert(sid.clone(), handle.clone());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        tokio::spawn(start_agent_run_with_sink(
+            Arc::clone(&state),
+            Arc::clone(&session_arc),
+            sid,
+            "r".to_string(),
+            AgentMessage::User {
+                content: vec![UserContentPart::Text {
+                    text: "ping".to_string(),
+                }],
+                timestamp: Utc::now().timestamp_millis(),
+            },
+            handle,
+            AgentRunOptions {
+                api_key_override: Some("k".to_string()),
+                agent_dir_override: Some(agent_dir.clone()),
+                non_interactive: true,
+                ..Default::default()
+            },
+            EventSink::Channel(tx),
+        ));
+
+        let mut text = String::new();
+        let mut usage_seen = None;
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                AgentStreamEvent::TextDelta { delta, .. } => text.push_str(&delta),
+                AgentStreamEvent::MessageEnd { usage, .. } => usage_seen = usage,
+                AgentStreamEvent::RunFinished { status, .. } => {
+                    assert_eq!(status, "completed", "provider {pid} failed");
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(text, expected_text);
+        let u = usage_seen.unwrap();
+        assert_eq!(u.input, expected_uncached_in, "uncached mismatch for {pid}");
+        assert_eq!(
+            u.cache_read, expected_cache_read,
+            "cacheRead mismatch for {pid}"
+        );
+    }
+
+    // Verify Anthropic cache_control and OpenAI prompt_cache_key headers/fields were sent
+    let anth_reqs = anth.requests.lock().await;
+    assert!(anth_reqs[0].to_string().contains("cache_control"));
+    let resp_reqs = resp.requests.lock().await;
+    assert!(resp_reqs[0].get("prompt_cache_key").is_some());
+
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
+async fn e2e_steer_and_followup_queues_and_skip_pairing() {
+    let (base, agent_dir, ws) = new_temp_env("steer_followup");
+    let server = MockServer::start(vec![
+        openai_chat_tool_sse(vec![
+            (
+                "tc_keep",
+                "write",
+                json!({ "path": "first.txt", "content": "one" }),
+            ),
+            (
+                "tc_skip",
+                "write",
+                json!({ "path": "second.txt", "content": "two" }),
+            ),
+        ]),
+        openai_chat_text_sse("Steered turn done"),
+        openai_chat_text_sse("FollowUp turn done"),
+    ])
+    .await;
+    write_mock_provider_config(
+        &agent_dir,
+        "oai",
+        &server.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m",
+        128_000,
+    );
+
+    let mgr = SessionManager::create_in_memory(&ws, "oai", "m", ThinkingLevel::Off, None).unwrap();
+    let sid = mgr.header.id.clone();
+    let state = Arc::new(AppRuntimeState::new());
+    let session_arc = Arc::new(tokio::sync::Mutex::new(mgr));
+    state.sessions.insert(sid.clone(), Arc::clone(&session_arc));
+
+    let handle = ActiveRunHandle::new("r1".to_string());
+    state.active_runs.insert(sid.clone(), handle.clone());
+
+    // Queue steering before the run starts. The runner checks this after the first tool
+    // finishes, so the assertion no longer races with a fast in-memory write tool.
+    {
+        let mut g = handle.queues.lock().unwrap();
+        g.steering.push_back(QueuedInput {
+            id: "s1".to_string(),
+            text: "Stop after first file!".to_string(),
+            images: vec![],
+            mode: "steer".to_string(),
+            created_at: Utc::now().timestamp_millis(),
+        });
+        g.follow_up.push_back(QueuedInput {
+            id: "f1".to_string(),
+            text: "Now summarize".to_string(),
+            images: vec![],
+            mode: "followUp".to_string(),
+            created_at: Utc::now().timestamp_millis(),
+        });
+    }
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    tokio::spawn(start_agent_run_with_sink(
+        Arc::clone(&state),
+        Arc::clone(&session_arc),
+        sid,
+        "r1".to_string(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "write both files".to_string(),
+            }],
+            timestamp: Utc::now().timestamp_millis(),
+        },
+        handle.clone(),
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir),
+            ..Default::default()
+        },
+        EventSink::Channel(tx),
+    ));
+
+    let mut texts = Vec::new();
+    while let Some(ev) = rx.recv().await {
+        match ev {
+            AgentStreamEvent::TextDelta { delta, .. } => texts.push(delta),
+            AgentStreamEvent::RunFinished { status, .. } => {
+                assert_eq!(status, "completed");
+                break;
+            }
+            _ => {}
+        }
+    }
+
+    assert!(ws.join("first.txt").is_file());
+    assert!(
+        !ws.join("second.txt").exists(),
+        "second tool call should be skipped on steer"
+    );
+    let combined = texts.join("|");
+    assert!(combined.contains("Steered turn done"));
+    assert!(combined.contains("FollowUp turn done"));
+
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
+async fn e2e_abort_and_overflow_compaction_recovery() {
+    // 1. Mid-stream Abort
+    let (base, agent_dir, ws) = new_temp_env("abort_compact");
+    let abort_srv = MockServer::start(vec![MockHttpReply::Sse {
+        chunks: vec![
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Partial chunk\"}}]}\n\n"
+                .to_string(),
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Never sent\"}}]}\n\n"
+                .to_string(),
+        ],
+        delay_per_chunk_ms: 400,
+    }])
+    .await;
+    write_mock_provider_config(
+        &agent_dir,
+        "oai",
+        &abort_srv.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m",
+        128_000,
+    );
+
+    let mgr = SessionManager::create_in_memory(&ws, "oai", "m", ThinkingLevel::Off, None).unwrap();
+    let sid = mgr.header.id.clone();
+    let state = Arc::new(AppRuntimeState::new());
+    let session_arc = Arc::new(tokio::sync::Mutex::new(mgr));
+    state.sessions.insert(sid.clone(), Arc::clone(&session_arc));
+    let handle = ActiveRunHandle::new("r_abort".to_string());
+    state.active_runs.insert(sid.clone(), handle.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    tokio::spawn(start_agent_run_with_sink(
+        Arc::clone(&state),
+        Arc::clone(&session_arc),
+        sid.clone(),
+        "r_abort".to_string(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "stream slow".to_string(),
+            }],
+            timestamp: Utc::now().timestamp_millis(),
+        },
+        handle.clone(),
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir.clone()),
+            ..Default::default()
+        },
+        EventSink::Channel(tx),
+    ));
+
+    let mut aborted_status = String::new();
+    while let Some(ev) = rx.recv().await {
+        match ev {
+            AgentStreamEvent::TextDelta { .. } => handle.cancel.cancel(),
+            AgentStreamEvent::RunFinished { status, .. } => {
+                aborted_status = status;
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(aborted_status, "aborted");
+    {
+        let mgr_locked = session_arc.lock().await;
+        let has_aborted_msg = mgr_locked.entries.iter().any(|e| {
+            matches!(
+                &e.payload,
+                SessionPayload::Message {
+                    message: AgentMessage::Assistant {
+                        stop_reason: Some(StopReason::Aborted),
+                        ..
+                    }
+                }
+            )
+        });
+        assert!(
+            has_aborted_msg,
+            "Partial aborted assistant message must be persisted"
+        );
+    }
+
+    // 2. Context overflow error recovery via emergency compaction (history + split-turn prefix)
+    let ov_srv = MockServer::start(vec![
+        MockHttpReply::Error {
+            status: 400,
+            body: "{\"error\":{\"message\":\"maximum context length exceeded\"}}".to_string(),
+        },
+        openai_chat_text_sse("Emergency summary of history"),
+        openai_chat_text_sse("Emergency summary of split turn"),
+        openai_chat_text_sse("Recovered after compaction"),
+    ])
+    .await;
+    write_mock_provider_config(
+        &agent_dir,
+        "oai",
+        &ov_srv.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m",
+        128_000,
+    );
+
+    let mut mgr2 =
+        SessionManager::create_in_memory(&ws, "oai", "m", ThinkingLevel::Off, None).unwrap();
+    for i in 0..8 {
+        mgr2.append_payload(SessionPayload::Message {
+            message: AgentMessage::User {
+                content: vec![UserContentPart::Text {
+                    text: format!("Historical user turn {i} {}", "x".repeat(400)),
+                }],
+                timestamp: 100 + i,
+            },
+        })
+        .unwrap();
+        mgr2.append_payload(SessionPayload::Message {
+            message: AgentMessage::Assistant {
+                content: vec![pragent_lib::llm::AssistantContentPart::Text {
+                    text: format!("Historical reply {i} {}", "y".repeat(400)),
+                }],
+                api: ApiProtocol::OpenaiCompletions,
+                provider: "oai".to_string(),
+                model: "m".to_string(),
+                usage: None,
+                stop_reason: Some(StopReason::Stop),
+                error_message: None,
+                timestamp: 200 + i,
+            },
+        })
+        .unwrap();
+    }
+    let sid2 = mgr2.header.id.clone();
+    let s_arc2 = Arc::new(tokio::sync::Mutex::new(mgr2));
+    state.sessions.insert(sid2.clone(), Arc::clone(&s_arc2));
+    let handle2 = ActiveRunHandle::new("r_ov".to_string());
+    state.active_runs.insert(sid2.clone(), handle2.clone());
+    let (tx2, mut rx2) = mpsc::unbounded_channel();
+    tokio::spawn(start_agent_run_with_sink(
+        Arc::clone(&state),
+        Arc::clone(&s_arc2),
+        sid2,
+        "r_ov".to_string(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "continue now".to_string(),
+            }],
+            timestamp: Utc::now().timestamp_millis(),
+        },
+        handle2,
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir),
+            non_interactive: true,
+            ..Default::default()
+        },
+        EventSink::Channel(tx2),
+    ));
+
+    let mut saw_compaction = false;
+    let mut final_text = String::new();
+    while let Some(ev) = rx2.recv().await {
+        match ev {
+            AgentStreamEvent::CompactionEnd { .. } => saw_compaction = true,
+            AgentStreamEvent::TextDelta { delta, .. } => final_text.push_str(&delta),
+            AgentStreamEvent::RunFinished { status, error, .. } => {
+                assert_eq!(status, "completed", "error: {error:?}");
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_compaction);
+    assert_eq!(final_text, "Recovered after compaction");
+
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
+async fn e2e_plan_mode_and_goal_mode_and_rpc_loop() {
+    let (base, agent_dir, ws) = new_temp_env("modes_rpc");
+
+    // Part A: Plan Mode reject then approve -> final text completion
+    let srv = MockServer::start(vec![
+        openai_chat_tool_sse(vec![(
+            "p1",
+            "exit_plan_mode",
+            json!({ "title": "Draft", "plan": "1. Do X" }),
+        )]),
+        openai_chat_tool_sse(vec![(
+            "p2",
+            "exit_plan_mode",
+            json!({ "title": "Final", "plan": "1. Do X\n2. Verify" }),
+        )]),
+        openai_chat_text_sse("Plan approved and executed."),
+    ])
+    .await;
+
+    write_mock_provider_config(
+        &agent_dir,
+        "oai",
+        &srv.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m",
+        128_000,
+    );
+
+    let mut mgr =
+        SessionManager::create_in_memory(&ws, "oai", "m", ThinkingLevel::Off, None).unwrap();
+    mgr.append_payload(SessionPayload::PlanModeChange { plan_mode: true })
+        .unwrap();
+    let sid = mgr.header.id.clone();
+    let state = Arc::new(AppRuntimeState::new());
+    let session_arc = Arc::new(tokio::sync::Mutex::new(mgr));
+    state.sessions.insert(sid.clone(), Arc::clone(&session_arc));
+    let handle = ActiveRunHandle::new("r_plan".to_string());
+    state.active_runs.insert(sid.clone(), handle.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    tokio::spawn(start_agent_run_with_sink(
+        Arc::clone(&state),
+        Arc::clone(&session_arc),
+        sid.clone(),
+        "r_plan".to_string(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "plan and ship".to_string(),
+            }],
+            timestamp: Utc::now().timestamp_millis(),
+        },
+        handle.clone(),
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir.clone()),
+            ..Default::default()
+        },
+        EventSink::Channel(tx),
+    ));
+
+    let mut review_count = 0usize;
+    let mut plan_exited = false;
+    let mut plan_finished_status = String::new();
+    while let Some(ev) = rx.recv().await {
+        match ev {
+            AgentStreamEvent::PlanReviewRequested { .. } => {
+                review_count += 1;
+                let pending = handle.pending_plan_review.lock().unwrap().take().unwrap();
+                if review_count == 1 {
+                    let _ = pending.responder.send(PlanReviewDecision {
+                        approved: false,
+                        feedback: Some("Add step 2".to_string()),
+                    });
+                } else {
+                    let _ = pending.responder.send(PlanReviewDecision {
+                        approved: true,
+                        feedback: None,
+                    });
+                }
+            }
+            AgentStreamEvent::PlanModeChanged { plan_mode } if !plan_mode => {
+                plan_exited = true;
+            }
+            AgentStreamEvent::RunFinished { status, .. } => {
+                plan_finished_status = status;
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(review_count, 2);
+    assert!(plan_exited);
+    assert_eq!(plan_finished_status, "completed");
+
+    // Part B: Goal Mode automatic round continuation & completion
+    let init_goal = human_goal_action(None, "set", Some("Ship feature"), Some(3), 3)
+        .unwrap()
+        .unwrap();
+    let goal_srv = MockServer::start(vec![
+        // Turn 1: stops without complete -> auto-continuation bumps revision 1 -> 2 and injects <goal_continue>
+        openai_chat_text_sse("Working step 1"),
+        // Turn 2: calls update_goal(complete) with expected revision 2
+        openai_chat_tool_sse(vec![
+            (
+                "g1",
+                "update_goal",
+                json!({ "goal_id": init_goal.goal_id, "revision": 2, "action": "complete", "summary": "Verified" }),
+            ),
+        ]),
+        // Turn 3: final summary
+        openai_chat_text_sse("Goal finished cleanly"),
+    ])
+    .await;
+    write_mock_provider_config(
+        &agent_dir,
+        "oai",
+        &goal_srv.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m",
+        128_000,
+    );
+
+    let mut gmgr =
+        SessionManager::create_in_memory(&ws, "oai", "m", ThinkingLevel::Off, None).unwrap();
+    gmgr.append_payload(SessionPayload::GoalUpdate {
+        goal: Some(init_goal.clone()),
+    })
+    .unwrap();
+    let gsid = gmgr.header.id.clone();
+    let gs_arc = Arc::new(tokio::sync::Mutex::new(gmgr));
+    state.sessions.insert(gsid.clone(), Arc::clone(&gs_arc));
+    let ghandle = ActiveRunHandle::new("r_goal".to_string());
+    state.active_runs.insert(gsid.clone(), ghandle.clone());
+    let (gtx, mut grx) = mpsc::unbounded_channel();
+    tokio::spawn(start_agent_run_with_sink(
+        Arc::clone(&state),
+        Arc::clone(&gs_arc),
+        gsid,
+        "r_goal".to_string(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "execute goal".to_string(),
+            }],
+            timestamp: Utc::now().timestamp_millis(),
+        },
+        ghandle,
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir.clone()),
+            non_interactive: true,
+            ..Default::default()
+        },
+        EventSink::Channel(gtx),
+    ));
+
+    let mut saw_round1 = false;
+    let mut saw_complete = false;
+    let mut goal_status = String::new();
+    while let Some(ev) = grx.recv().await {
+        match ev {
+            AgentStreamEvent::GoalUpdated { goal: Some(g) } => {
+                if g.rounds_used == 1 {
+                    saw_round1 = true;
+                }
+                if g.phase == GoalPhase::Complete {
+                    saw_complete = true;
+                }
+            }
+            AgentStreamEvent::RunFinished { status, .. } => {
+                goal_status = status;
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_round1);
+    assert!(saw_complete);
+    assert_eq!(goal_status, "completed");
+    let greqs = goal_srv.requests.lock().await;
+    assert_eq!(greqs.len(), 3);
+    assert!(greqs[1]
+        .to_string()
+        .contains("<goal_continue round=\\\"1\\\""));
+
+    // Part C: Headless RPC mode full protocol roundtrip
+    let rpc_srv = MockServer::start(vec![openai_chat_text_sse("RPC reply OK")]).await;
+    write_mock_provider_config(
+        &agent_dir,
+        "oai",
+        &rpc_srv.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m",
+        128_000,
+    );
+    let rpc_mgr =
+        SessionManager::create_in_memory(&ws, "oai", "m", ThinkingLevel::Off, None).unwrap();
+    let (client_tx, server_rx) = tokio::io::duplex(64 * 1024);
+    let (server_tx, client_rx) = tokio::io::duplex(64 * 1024);
+    let agent_dir_clone = agent_dir.clone();
+    let rpc_task = tokio::spawn(async move {
+        run_rpc_io(
+            server_rx,
+            server_tx,
+            rpc_mgr,
+            AgentRunOptions::default(),
+            Some(agent_dir_clone),
+        )
+        .await
+        .unwrap();
+    });
+
+    let mut writer = client_tx;
+    let mut reader = BufReader::new(client_rx).lines();
+    let html_out = base.join("rpc_export.html");
+
+    for line in [
+        json!({ "id": "1", "type": "get_state" }).to_string(),
+        json!({ "id": "2", "type": "set_session_name", "name": "RPC Enterprise Test" }).to_string(),
+        json!({ "id": "3", "type": "prompt", "message": "hello over rpc" }).to_string(),
+    ] {
+        writer
+            .write_all(format!("{line}\n").as_bytes())
+            .await
+            .unwrap();
+        writer.flush().await.unwrap();
+    }
+
+    let mut saw_state_ok = false;
+    let mut saw_name_ok = false;
+    let mut saw_run_finished = false;
+    while let Ok(Some(resp_line)) = reader.next_line().await {
+        let v: Value = serde_json::from_str(&resp_line).unwrap();
+        if v.get("id").and_then(|x| x.as_str()) == Some("1") {
+            assert_eq!(v["success"], true);
+            saw_state_ok = true;
+        } else if v.get("id").and_then(|x| x.as_str()) == Some("2") {
+            assert_eq!(v["success"], true);
+            saw_name_ok = true;
+        } else if v.get("type").and_then(|x| x.as_str()) == Some("runFinished") {
+            assert_eq!(v["status"], "completed");
+            saw_run_finished = true;
+            break;
+        }
+    }
+    assert!(saw_state_ok && saw_name_ok && saw_run_finished);
+
+    writer
+        .write_all(
+            format!(
+                "{}\n",
+                json!({ "id": "4", "type": "export_html", "outputPath": html_out.to_string_lossy() })
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    writer.flush().await.unwrap();
+    while let Ok(Some(resp_line)) = reader.next_line().await {
+        let v: Value = serde_json::from_str(&resp_line).unwrap();
+        if v.get("id").and_then(|x| x.as_str()) == Some("4") {
+            assert_eq!(v["success"], true);
+            break;
+        }
+    }
+    drop(writer);
+    let _ = rpc_task.await;
+    assert!(html_out.is_file());
+    let html_content = std::fs::read_to_string(&html_out).unwrap();
+    assert!(html_content.contains("RPC reply OK"));
+
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
+async fn enterprise_tools_security_atomic_and_cli_parser() {
+    let (base, _agent_dir, ws) = new_temp_env("infra");
+    std::fs::create_dir_all(ws.join("sub")).unwrap();
+    std::fs::write(ws.join("sub/a.rs"), "alpha\nbeta needle gamma\ndelta\n").unwrap();
+    std::fs::write(ws.join("sub/b.txt"), "unrelated line\n").unwrap();
+    std::fs::write(ws.join(".gitignore"), "ignored_dir/\n").unwrap();
+    std::fs::create_dir_all(ws.join("ignored_dir")).unwrap();
+    std::fs::write(ws.join("ignored_dir/secret.rs"), "needle\n").unwrap();
+
+    let ctx = ToolContext {
+        cwd: ws.clone(),
+        supports_image: false,
+        shell_path_override: None,
+        output_tx: None,
+    };
+
+    // grep respects .gitignore + context lines + glob
+    let grep_out = GrepTool
+        .execute(
+            json!({ "pattern": "needle", "glob": "*.rs", "context": 1 }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(!grep_out.is_error);
+    let gtxt = format!("{:?}", grep_out.content);
+    assert!(gtxt.contains("sub/a.rs:2: beta needle gamma"));
+    assert!(gtxt.contains("sub/a.rs-1- alpha"));
+    assert!(!gtxt.contains("ignored_dir"));
+
+    // find glob match
+    let find_out = FindTool
+        .execute(json!({ "pattern": "*.rs" }), &ctx, CancellationToken::new())
+        .await
+        .unwrap();
+    let ftxt = format!("{:?}", find_out.content);
+    assert!(ftxt.contains("sub/a.rs"));
+    assert!(!ftxt.contains("secret.rs"));
+
+    // ls directory listing
+    let ls_out = LsTool
+        .execute(json!({ "path": "." }), &ctx, CancellationToken::new())
+        .await
+        .unwrap();
+    let ltxt = format!("{:?}", ls_out.content);
+    assert!(ltxt.contains("sub/"));
+
+    // Workspace path traversal protection
+    assert!(matches!(
+        ensure_within_workspace(&ws, &ws.join("../outside.txt")),
+        Err(AppError::InvalidArg(_)) | Err(AppError::NotFound(_))
+    ));
+    let outside = base.join("outside.txt");
+    std::fs::write(&outside, "secret").unwrap();
+    assert!(matches!(
+        read_file_preview(&ws, &outside.to_string_lossy()),
+        Err(AppError::InvalidArg(_))
+    ));
+    assert!(matches!(
+        list_workspace_tree(&ws, Some("../agent"), 1),
+        Err(AppError::InvalidArg(_))
+    ));
+
+    // Concurrent atomic write safety
+    let atomic_target = base.join("concurrent.json");
+    let mut handles = Vec::new();
+    for i in 0..24 {
+        let p = atomic_target.clone();
+        handles.push(tokio::spawn(async move {
+            let payload = serde_json::to_vec(&json!({ "worker": i, "ok": true })).unwrap();
+            write_file_atomic(&p, &payload).unwrap();
+        }));
+    }
+    for h in handles {
+        h.await.unwrap();
+    }
+    let final_bytes = std::fs::read(&atomic_target).unwrap();
+    let parsed_json: Value = serde_json::from_slice(&final_bytes).unwrap();
+    assert_eq!(parsed_json["ok"], true);
+
+    // CLI argument parsing coverage
+    let cli = parse_cli_args(&[
+        "-p".into(),
+        "--mode".into(),
+        "json".into(),
+        "--tools".into(),
+        "read,grep,find,ls".into(),
+        "--model".into(),
+        "openai/gpt-4o:high".into(),
+        "@sub/a.rs".into(),
+        "Explain this file".into(),
+    ])
+    .unwrap();
+    assert!(cli.print);
+    assert_eq!(cli.mode.as_deref(), Some("json"));
+    assert_eq!(
+        cli.tools.as_deref(),
+        Some(&["read".into(), "grep".into(), "find".into(), "ls".into()][..])
+    );
+    assert_eq!(cli.files, vec!["sub/a.rs"]);
+    assert_eq!(cli.messages, vec!["Explain this file"]);
+
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
+async fn e2e_permission_mode_readonly_and_confirm() {
+    let (base, agent_dir, ws) = new_temp_env("perm_gates");
+    std::fs::write(ws.join("existing.txt"), "hello world").unwrap();
+    let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
+
+    // Phase A: readOnly allows `read` and blocks mutating tools (`write`, `bash`)
+    save_settings(
+        &paths.global_settings_path(),
+        &PiSettings {
+            permission_mode: Some("readOnly".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let server_ro = MockServer::start(vec![
+        openai_chat_tool_sse(vec![
+            ("tc_r", "read", json!({ "path": "existing.txt" })),
+            (
+                "tc_w",
+                "write",
+                json!({ "path": "blocked.txt", "content": "nope" }),
+            ),
+            ("tc_b", "bash", json!({ "command": "echo should_not_run" })),
+        ]),
+        openai_chat_text_sse("ReadOnly complete"),
+    ])
+    .await;
+    write_mock_provider_config(
+        &agent_dir,
+        "oai",
+        &server_ro.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m",
+        128_000,
+    );
+
+    let mgr = SessionManager::create_in_memory(&ws, "oai", "m", ThinkingLevel::Off, None).unwrap();
+    let sid = mgr.header.id.clone();
+    let state = Arc::new(AppRuntimeState::new());
+    let session_arc = Arc::new(tokio::sync::Mutex::new(mgr));
+    state.sessions.insert(sid.clone(), Arc::clone(&session_arc));
+    let handle = ActiveRunHandle::new("r_ro".to_string());
+    state.active_runs.insert(sid.clone(), handle.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    tokio::spawn(start_agent_run_with_sink(
+        Arc::clone(&state),
+        Arc::clone(&session_arc),
+        sid,
+        "r_ro".to_string(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "test readonly".to_string(),
+            }],
+            timestamp: Utc::now().timestamp_millis(),
+        },
+        handle,
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir.clone()),
+            ..Default::default()
+        },
+        EventSink::Channel(tx),
+    ));
+
+    let mut ro_errors = Vec::new();
+    while let Some(ev) = rx.recv().await {
+        match ev {
+            AgentStreamEvent::ToolExecEnd {
+                tool_call_id,
+                is_error,
+                result,
+                ..
+            } => {
+                ro_errors.push((tool_call_id, is_error, format!("{:?}", result.content)));
+            }
+            AgentStreamEvent::RunFinished { status, .. } => {
+                assert_eq!(status, "completed");
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        !ws.join("blocked.txt").exists(),
+        "write must be blocked in readOnly"
+    );
+    assert!(ro_errors.iter().any(|(id, err, _)| id == "tc_r" && !err));
+    assert!(ro_errors
+        .iter()
+        .any(|(id, err, txt)| id == "tc_w" && *err && txt.contains("Read-Only")));
+    assert!(ro_errors
+        .iter()
+        .any(|(id, err, txt)| id == "tc_b" && *err && txt.contains("Read-Only")));
+
+    // Phase B: confirm gates mutating tools, honors deny feedback, and remembers allow_for_session
+    save_settings(
+        &paths.global_settings_path(),
+        &PiSettings {
+            permission_mode: Some("confirm".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let server_cf = MockServer::start(vec![
+        openai_chat_tool_sse(vec![
+            (
+                "tc_deny",
+                "write",
+                json!({ "path": "denied.txt", "content": "x" }),
+            ),
+            (
+                "tc_allow_sess",
+                "write",
+                json!({ "path": "b.txt", "content": "ok1" }),
+            ),
+            (
+                "tc_auto_sess",
+                "write",
+                json!({ "path": "c.txt", "content": "ok2" }),
+            ),
+        ]),
+        openai_chat_text_sse("Confirm complete"),
+    ])
+    .await;
+    write_mock_provider_config(
+        &agent_dir,
+        "oai",
+        &server_cf.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m",
+        128_000,
+    );
+
+    let mgr2 = SessionManager::create_in_memory(&ws, "oai", "m", ThinkingLevel::Off, None).unwrap();
+    let sid2 = mgr2.header.id.clone();
+    let state2 = Arc::new(AppRuntimeState::new());
+    let session_arc2 = Arc::new(tokio::sync::Mutex::new(mgr2));
+    state2
+        .sessions
+        .insert(sid2.clone(), Arc::clone(&session_arc2));
+    let handle2 = ActiveRunHandle::new("r_cf".to_string());
+    state2.active_runs.insert(sid2.clone(), handle2.clone());
+    let (tx2, mut rx2) = mpsc::unbounded_channel();
+
+    tokio::spawn(start_agent_run_with_sink(
+        Arc::clone(&state2),
+        Arc::clone(&session_arc2),
+        sid2,
+        "r_cf".to_string(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "test confirm".to_string(),
+            }],
+            timestamp: Utc::now().timestamp_millis(),
+        },
+        handle2.clone(),
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir),
+            non_interactive: false,
+            ..Default::default()
+        },
+        EventSink::Channel(tx2),
+    ));
+
+    let mut approval_prompts = 0usize;
+    let mut deny_msg_seen = false;
+    while let Some(ev) = rx2.recv().await {
+        match ev {
+            AgentStreamEvent::ToolApprovalRequested { tool_call_id, .. } => {
+                approval_prompts += 1;
+                let pending = handle2
+                    .pending_tool_approval
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .unwrap();
+                let decision = if tool_call_id == "tc_deny" {
+                    ToolApprovalDecision {
+                        approved: false,
+                        allow_for_session: false,
+                        feedback: Some("Do not create denied.txt".to_string()),
+                    }
+                } else {
+                    ToolApprovalDecision {
+                        approved: true,
+                        allow_for_session: true,
+                        feedback: None,
+                    }
+                };
+                let _ = pending.responder.send(decision);
+            }
+            AgentStreamEvent::ToolExecEnd {
+                tool_call_id,
+                is_error,
+                result,
+                ..
+            } if tool_call_id == "tc_deny" => {
+                assert!(is_error);
+                deny_msg_seen =
+                    format!("{:?}", result.content).contains("Do not create denied.txt");
+            }
+            AgentStreamEvent::RunFinished { status, .. } => {
+                assert_eq!(status, "completed");
+                break;
+            }
+            _ => {}
+        }
+    }
+
+    assert_eq!(
+        approval_prompts, 2,
+        "3rd write call should bypass prompt via session approval"
+    );
+    assert!(deny_msg_seen);
+    assert!(!ws.join("denied.txt").exists());
+    assert_eq!(std::fs::read_to_string(ws.join("b.txt")).unwrap(), "ok1");
+    assert_eq!(std::fs::read_to_string(ws.join("c.txt")).unwrap(), "ok2");
+
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
+async fn e2e_oauth_pkce_callback_and_auto_refresh() {
+    let (base, agent_dir, ws) = new_temp_env("oauth_pkce");
+    let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
+
+    // Mock OAuth token server handling authorization_code then refresh_token
+    let tok_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tok_port = tok_listener.local_addr().unwrap().port();
+    let captured_token_bodies = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+    let cap_tok_clone = Arc::clone(&captured_token_bodies);
+    tokio::spawn(async move {
+        for idx in 0..2 {
+            let Ok((mut sock, _)) = tok_listener.accept().await else {
+                break;
+            };
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_length = 0usize;
+            while let Ok(n) = sock.read(&mut tmp).await {
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                        let hdrs = String::from_utf8_lossy(&buf[..pos]);
+                        for line in hdrs.lines() {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    content_length = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(he) = header_end {
+                    if buf.len() >= he + content_length {
+                        break;
+                    }
+                }
+            }
+            let req = String::from_utf8_lossy(&buf).to_string();
+            cap_tok_clone.lock().await.push(req);
+            let body = if idx == 0 {
+                json!({
+                    "access_token": "tok_initial_expired",
+                    "refresh_token": "ref_secret_1",
+                    "expires_in": -10
+                })
+                .to_string()
+            } else {
+                json!({
+                    "access_token": "tok_refreshed_v2",
+                    "refresh_token": "ref_secret_2",
+                    "expires_in": 3600
+                })
+                .to_string()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.flush().await;
+        }
+    });
+
+    let params = OAuthLoginParams {
+        provider_id: "oauth-gw".to_string(),
+        auth_url: "https://auth.local/authorize".to_string(),
+        token_url: format!("http://127.0.0.1:{tok_port}/token"),
+        client_id: "pragent-client".to_string(),
+        client_secret: None,
+        scopes: Some("openid offline_access".to_string()),
+    };
+
+    let login_res = run_oauth_pkce_login(&paths.auth_path(), &params, |auth_url| {
+        assert!(auth_url.contains("code_challenge_method=S256"));
+        let parsed = reqwest::Url::parse(auth_url).unwrap();
+        let mut redirect_uri = String::new();
+        let mut state_val = String::new();
+        for (k, v) in parsed.query_pairs() {
+            if k == "redirect_uri" {
+                redirect_uri = v.into_owned();
+            } else if k == "state" {
+                state_val = v.into_owned();
+            }
+        }
+        tokio::spawn(async move {
+            let cb = format!("{redirect_uri}?code=code_pkce_42&state={state_val}");
+            let _ = reqwest::get(&cb).await;
+        });
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(login_res.provider, "oauth-gw");
+    assert!(login_res.has_refresh_token);
+
+    let tok_reqs = captured_token_bodies.lock().await;
+    assert!(tok_reqs[0].contains("grant_type=authorization_code"));
+    assert!(tok_reqs[0].contains("code_verifier="));
+    drop(tok_reqs);
+
+    // Mock header-capturing LLM endpoint to verify expired OAuth auto-refresh triggers Bearer tok_refreshed_v2
+    let llm_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let llm_port = llm_listener.local_addr().unwrap().port();
+    let captured_llm_auth = Arc::new(tokio::sync::Mutex::new(String::new()));
+    let cap_llm_clone = Arc::clone(&captured_llm_auth);
+    tokio::spawn(async move {
+        if let Ok((mut sock, _)) = llm_listener.accept().await {
+            let mut buf = [0u8; 8192];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            *cap_llm_clone.lock().await = String::from_utf8_lossy(&buf[..n]).to_string();
+            let sse_end = json!({ "choices": [{ "index": 0, "delta": { "content": "OAuth Refreshed OK" }, "finish_reason": "stop" }] });
+            let payload = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {sse_end}\n\ndata: [DONE]\n\n"
+            );
+            let _ = sock.write_all(payload.as_bytes()).await;
+            let _ = sock.flush().await;
+        }
+    });
+
+    // Save model config pointing to mock LLM WITHOUT overwriting auth.json
+    let mut models_cfg = ModelsConfig::default();
+    models_cfg.providers.insert(
+        "oauth-gw".to_string(),
+        ProviderConfig {
+            name: Some("OAuth GW".to_string()),
+            base_url: format!("http://127.0.0.1:{llm_port}/v1"),
+            api: Some(ApiProtocol::OpenaiCompletions),
+            models: vec![ModelDefinition {
+                id: "m-oauth".to_string(),
+                name: Some("M OAuth".to_string()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    );
+    save_models_config(&paths.models_path(), &models_cfg).unwrap();
+
+    let mgr =
+        SessionManager::create_in_memory(&ws, "oauth-gw", "m-oauth", ThinkingLevel::Off, None)
+            .unwrap();
+    let sid = mgr.header.id.clone();
+    let state = Arc::new(AppRuntimeState::new());
+    let session_arc = Arc::new(tokio::sync::Mutex::new(mgr));
+    state.sessions.insert(sid.clone(), Arc::clone(&session_arc));
+    let handle = ActiveRunHandle::new("r_oauth".to_string());
+    state.active_runs.insert(sid.clone(), handle.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    tokio::spawn(start_agent_run_with_sink(
+        Arc::clone(&state),
+        Arc::clone(&session_arc),
+        sid,
+        "r_oauth".to_string(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "ping oauth".to_string(),
+            }],
+            timestamp: Utc::now().timestamp_millis(),
+        },
+        handle,
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir.clone()),
+            non_interactive: true,
+            ..Default::default()
+        },
+        EventSink::Channel(tx),
+    ));
+
+    let mut out_text = String::new();
+    while let Some(ev) = rx.recv().await {
+        match ev {
+            AgentStreamEvent::TextDelta { delta, .. } => out_text.push_str(&delta),
+            AgentStreamEvent::RunFinished { status, .. } => {
+                assert_eq!(status, "completed");
+                break;
+            }
+            _ => {}
+        }
+    }
+
+    assert_eq!(out_text, "OAuth Refreshed OK");
+    let raw_auth = captured_llm_auth.lock().await.to_ascii_lowercase();
+    assert!(raw_auth.contains("authorization: bearer tok_refreshed_v2"));
+    let updated_store = AuthStore::load(&paths.auth_path()).unwrap();
+    assert!(matches!(
+        updated_store.entries.get("oauth-gw"),
+        Some(AuthCredential::Oauth {
+            access_token: Some(ref t),
+            refresh_token: Some(ref r),
+            ..
+        }) if t == "tok_refreshed_v2" && r == "ref_secret_2"
+    ));
+
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
+async fn e2e_sse_error_truncated_eof_steering_and_malformed_tool() {
+    let (base, agent_dir, ws) = new_temp_env("sse_steer_malformed");
+    let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
+    save_settings(
+        &paths.global_settings_path(),
+        &PiSettings {
+            retry: Some(RetrySettings {
+                enabled: Some(false),
+                max_retries: Some(0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // 1. HTTP 200 SSE error frame must fail the run rather than report completed
+    let err_srv = MockServer::start(vec![MockHttpReply::Sse {
+        chunks: vec!["data: {\"error\":{\"message\":\"upstream overloaded\"}}\n\n".to_string()],
+        delay_per_chunk_ms: 0,
+    }])
+    .await;
+    write_mock_provider_config(
+        &agent_dir,
+        "p-sse-err",
+        &err_srv.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m1",
+        128_000,
+    );
+    {
+        let mgr =
+            SessionManager::create_in_memory(&ws, "p-sse-err", "m1", ThinkingLevel::Off, None)
+                .unwrap();
+        let sid = mgr.header.id.clone();
+        let state = Arc::new(AppRuntimeState::new());
+        let session_arc = Arc::new(tokio::sync::Mutex::new(mgr));
+        state.sessions.insert(sid.clone(), Arc::clone(&session_arc));
+        let handle = ActiveRunHandle::new("r_err".to_string());
+        state.active_runs.insert(sid.clone(), handle.clone());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        tokio::spawn(start_agent_run_with_sink(
+            Arc::clone(&state),
+            Arc::clone(&session_arc),
+            sid,
+            "r_err".to_string(),
+            AgentMessage::User {
+                content: vec![UserContentPart::Text {
+                    text: "trigger sse error".to_string(),
+                }],
+                timestamp: Utc::now().timestamp_millis(),
+            },
+            handle,
+            AgentRunOptions {
+                agent_dir_override: Some(agent_dir.clone()),
+                non_interactive: true,
+                ..Default::default()
+            },
+            EventSink::Channel(tx),
+        ));
+
+        let mut finished = None;
+        while let Some(ev) = rx.recv().await {
+            if let AgentStreamEvent::RunFinished { status, error, .. } = ev {
+                finished = Some((status, error));
+                break;
+            }
+        }
+        let (status, error) = finished.expect("RunFinished");
+        assert_eq!(status, "error");
+        assert!(error.unwrap_or_default().contains("upstream overloaded"));
+    }
+
+    // 2. Unexpected premature SSE EOF (no finish_reason and no [DONE]) must error
+    let eof_srv = MockServer::start(vec![MockHttpReply::Sse {
+        chunks: vec![
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"half\"}}]}\n\n".to_string(),
+        ],
+        delay_per_chunk_ms: 0,
+    }])
+    .await;
+    write_mock_provider_config(
+        &agent_dir,
+        "p-sse-eof",
+        &eof_srv.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m1",
+        128_000,
+    );
+    {
+        let mgr =
+            SessionManager::create_in_memory(&ws, "p-sse-eof", "m1", ThinkingLevel::Off, None)
+                .unwrap();
+        let sid = mgr.header.id.clone();
+        let state = Arc::new(AppRuntimeState::new());
+        let session_arc = Arc::new(tokio::sync::Mutex::new(mgr));
+        state.sessions.insert(sid.clone(), Arc::clone(&session_arc));
+        let handle = ActiveRunHandle::new("r_eof".to_string());
+        state.active_runs.insert(sid.clone(), handle.clone());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        tokio::spawn(start_agent_run_with_sink(
+            Arc::clone(&state),
+            Arc::clone(&session_arc),
+            sid,
+            "r_eof".to_string(),
+            AgentMessage::User {
+                content: vec![UserContentPart::Text {
+                    text: "trigger truncated eof".to_string(),
+                }],
+                timestamp: Utc::now().timestamp_millis(),
+            },
+            handle,
+            AgentRunOptions {
+                agent_dir_override: Some(agent_dir.clone()),
+                non_interactive: true,
+                ..Default::default()
+            },
+            EventSink::Channel(tx),
+        ));
+
+        let mut finished_status = String::new();
+        while let Some(ev) = rx.recv().await {
+            if let AgentStreamEvent::RunFinished { status, .. } = ev {
+                finished_status = status;
+                break;
+            }
+        }
+        assert_eq!(finished_status, "error");
+    }
+
+    // 3. Malformed tool call JSON args rejected with is_error + 4. Text-only turn drains steering queue
+    let bad_tool_chunk_1 = json!({
+        "choices": [{
+            "index": 0,
+            "delta": {
+                "tool_calls": [{
+                    "index": 0,
+                    "id": "tc_bad",
+                    "type": "function",
+                    "function": { "name": "write", "arguments": "" }
+                }]
+            }
+        }]
+    });
+    let bad_tool_chunk_2 = json!({
+        "choices": [{
+            "index": 0,
+            "delta": {
+                "tool_calls": [{
+                    "index": 0,
+                    "function": { "arguments": "{not_valid_json" }
+                }]
+            }
+        }]
+    });
+    let bad_tool_finish = json!({
+        "choices": [{ "index": 0, "delta": {}, "finish_reason": "tool_calls" }],
+        "usage": { "prompt_tokens": 50, "completion_tokens": 10, "total_tokens": 60 }
+    });
+    let text_turn_part_1 = json!({
+        "choices": [{ "index": 0, "delta": { "content": "First text" } }]
+    });
+    let text_turn_end = json!({
+        "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }],
+        "usage": { "prompt_tokens": 80, "completion_tokens": 12, "total_tokens": 92 }
+    });
+
+    let srv = MockServer::start(vec![
+        MockHttpReply::Sse {
+            chunks: vec![
+                format!("data: {bad_tool_chunk_1}\n\n"),
+                format!("data: {bad_tool_chunk_2}\n\n"),
+                format!("data: {bad_tool_finish}\n\n"),
+                "data: [DONE]\n\n".to_string(),
+            ],
+            delay_per_chunk_ms: 0,
+        },
+        MockHttpReply::Sse {
+            chunks: vec![
+                format!("data: {text_turn_part_1}\n\n"),
+                format!("data: {text_turn_end}\n\n"),
+                "data: [DONE]\n\n".to_string(),
+            ],
+            delay_per_chunk_ms: 35,
+        },
+        openai_chat_text_sse("Steered follow-through"),
+    ])
+    .await;
+
+    write_mock_provider_config(
+        &agent_dir,
+        "p-combo",
+        &srv.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m1",
+        128_000,
+    );
+    {
+        let mgr = SessionManager::create_in_memory(&ws, "p-combo", "m1", ThinkingLevel::Off, None)
+            .unwrap();
+        let sid = mgr.header.id.clone();
+        let state = Arc::new(AppRuntimeState::new());
+        let session_arc = Arc::new(tokio::sync::Mutex::new(mgr));
+        state.sessions.insert(sid.clone(), Arc::clone(&session_arc));
+        let handle = ActiveRunHandle::new("r_combo".to_string());
+        state.active_runs.insert(sid.clone(), handle.clone());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+
+        tokio::spawn(start_agent_run_with_sink(
+            Arc::clone(&state),
+            Arc::clone(&session_arc),
+            sid,
+            "r_combo".to_string(),
+            AgentMessage::User {
+                content: vec![UserContentPart::Text {
+                    text: "bad json then steer on text".to_string(),
+                }],
+                timestamp: Utc::now().timestamp_millis(),
+            },
+            handle.clone(),
+            AgentRunOptions {
+                agent_dir_override: Some(agent_dir),
+                non_interactive: true,
+                ..Default::default()
+            },
+            EventSink::Channel(tx),
+        ));
+
+        let mut malformed_err_seen = false;
+        let mut steer_injected = false;
+        let mut text_buf = String::new();
+        let mut finished_status = String::new();
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                AgentStreamEvent::ToolExecEnd {
+                    tool_call_id,
+                    is_error,
+                    result,
+                    ..
+                } if tool_call_id == "tc_bad" => {
+                    assert!(is_error);
+                    let s = serde_json::to_string(&result).unwrap();
+                    assert!(s.contains("Malformed JSON arguments"));
+                    malformed_err_seen = true;
+                }
+                AgentStreamEvent::TextDelta { delta, .. } => {
+                    text_buf.push_str(&delta);
+                    if !steer_injected && text_buf.contains("First text") {
+                        steer_injected = true;
+                        let mut g = handle.queues.lock().unwrap();
+                        g.steering.push_back(QueuedInput {
+                            id: "steer-on-text".to_string(),
+                            text: "Handle steering now".to_string(),
+                            images: vec![],
+                            mode: "steer".to_string(),
+                            created_at: Utc::now().timestamp_millis(),
+                        });
+                    }
+                }
+                AgentStreamEvent::RunFinished { status, .. } => {
+                    finished_status = status;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            malformed_err_seen,
+            "expected malformed JSON tool error event"
+        );
+        assert!(
+            steer_injected,
+            "expected steer queued during text-only turn"
+        );
+        assert_eq!(finished_status, "completed");
+        assert!(text_buf.contains("First text"));
+        assert!(text_buf.contains("Steered follow-through"));
+        assert_eq!(srv.requests.lock().await.len(), 3);
+    }
+
+    let _ = std::fs::remove_dir_all(base);
+}

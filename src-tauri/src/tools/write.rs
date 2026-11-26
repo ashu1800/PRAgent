@@ -1,0 +1,109 @@
+use async_trait::async_trait;
+use serde_json::json;
+use tokio_util::sync::CancellationToken;
+
+use crate::error::AppResult;
+use crate::llm::{ToolDefinition, ToolResultContentPart};
+use crate::tools::{
+    build_structured_diff, resolve_workspace_write_path, AgentTool, ToolContext,
+    ToolExecutionOutput,
+};
+
+pub struct WriteTool;
+
+#[async_trait]
+impl AgentTool for WriteTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "write".to_string(),
+            description: "Write content to a file. Creates parent directories automatically and overwrites the file if it exists.".to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Path to the file to write (relative or absolute)" },
+                    "content": { "type": "string", "description": "Content to write to the file" }
+                },
+                "required": ["path", "content"]
+            }),
+        }
+    }
+
+    async fn execute(
+        &self,
+        args: serde_json::Value,
+        ctx: &ToolContext,
+        _cancel: CancellationToken,
+    ) -> AppResult<ToolExecutionOutput> {
+        let raw_path = args
+            .get("path")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let Some(content) = args.get("content").and_then(|v| v.as_str()) else {
+            return Ok(ToolExecutionOutput {
+                content: vec![ToolResultContentPart::Text {
+                    text: "Missing required parameter: content".to_string(),
+                }],
+                is_error: true,
+                details: None,
+            });
+        };
+        if raw_path.is_empty() {
+            return Ok(ToolExecutionOutput {
+                content: vec![ToolResultContentPart::Text {
+                    text: "Missing required parameter: path".to_string(),
+                }],
+                is_error: true,
+                details: None,
+            });
+        }
+
+        let resolved = match resolve_workspace_write_path(&ctx.cwd, raw_path) {
+            Ok(p) => p,
+            Err(e) => {
+                return Ok(ToolExecutionOutput {
+                    content: vec![ToolResultContentPart::Text {
+                        text: format!("Access denied: {e}"),
+                    }],
+                    is_error: true,
+                    details: None,
+                });
+            }
+        };
+        if let Some(parent) = resolved.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+
+        const MAX_DIFF_PREV_BYTES: u64 = 2 * 1024 * 1024;
+        let old_content = if resolved.exists() {
+            match tokio::fs::metadata(&resolved).await {
+                Ok(m) if m.len() <= MAX_DIFF_PREV_BYTES => tokio::fs::read_to_string(&resolved)
+                    .await
+                    .unwrap_or_default(),
+                _ => String::new(),
+            }
+        } else {
+            String::new()
+        };
+
+        crate::config::write_file_atomic(&resolved, content.as_bytes())?;
+
+        let (diff, hunks, added, removed, first_changed) =
+            build_structured_diff(&old_content, content);
+
+        Ok(ToolExecutionOutput {
+            content: vec![ToolResultContentPart::Text {
+                text: format!("Successfully wrote {} bytes to {raw_path}", content.len()),
+            }],
+            is_error: false,
+            details: Some(json!({
+                "path": raw_path,
+                "diff": diff,
+                "hunks": hunks,
+                "addedLines": added,
+                "removedLines": removed,
+                "firstChangedLine": first_changed
+            })),
+        })
+    }
+}

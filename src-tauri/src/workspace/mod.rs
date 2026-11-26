@@ -1,0 +1,375 @@
+pub mod git;
+
+use std::collections::HashSet;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use ignore::WalkBuilder;
+use serde::{Deserialize, Serialize};
+
+use crate::error::{AppError, AppResult};
+
+const MAX_IMAGE_PREVIEW_BYTES: u64 = 10 * 1024 * 1024; // 10 MB
+const MAX_TREE_NODES: usize = 5_000;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileTreeNode {
+    pub name: String,
+    pub rel_path: String,
+    pub is_dir: bool,
+    pub size: Option<u64>,
+    pub children: Option<Vec<FileTreeNode>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilePreviewPayload {
+    pub rel_path: String,
+    pub kind: String, // "text" | "image" | "binary"
+    pub content: Option<String>,
+    pub mime_type: Option<String>,
+    pub size: u64,
+    pub truncated: bool,
+}
+
+/// Canonicalizes `target` and verifies it resides strictly inside canonical `cwd`.
+pub fn ensure_within_workspace(cwd: &Path, target: &Path) -> AppResult<PathBuf> {
+    let canon_cwd = std::fs::canonicalize(cwd).map_err(|_| {
+        AppError::NotFound(format!("Workspace directory not found: {}", cwd.display()))
+    })?;
+    let canon_target = std::fs::canonicalize(target)
+        .map_err(|_| AppError::NotFound(format!("Path not found: {}", target.display())))?;
+    if !canon_target.starts_with(&canon_cwd) {
+        return Err(AppError::InvalidArg(format!(
+            "Access denied: path escapes workspace root ({})",
+            target.display()
+        )));
+    }
+    Ok(canon_target)
+}
+
+/// Verifies that a target path intended for creation or modification resides strictly inside
+/// canonical `cwd`, even if leaf directories or the file itself do not exist yet.
+pub fn ensure_write_path_within_workspace(cwd: &Path, target: &Path) -> AppResult<PathBuf> {
+    if target.exists() {
+        return ensure_within_workspace(cwd, target);
+    }
+
+    let canon_cwd = std::fs::canonicalize(cwd).map_err(|_| {
+        AppError::NotFound(format!("Workspace directory not found: {}", cwd.display()))
+    })?;
+
+    let mut existing = target.to_path_buf();
+    let mut tail_parts: Vec<std::ffi::OsString> = Vec::new();
+    while !existing.exists() {
+        let Some(name) = existing.file_name() else {
+            return Err(AppError::InvalidArg(format!(
+                "Access denied: invalid write path ({})",
+                target.display()
+            )));
+        };
+        if name == ".." {
+            return Err(AppError::InvalidArg(format!(
+                "Access denied: parent traversal in non-existent path ({})",
+                target.display()
+            )));
+        }
+        if name != "." {
+            tail_parts.push(name.to_os_string());
+        }
+        let Some(parent) = existing.parent() else {
+            return Err(AppError::InvalidArg(format!(
+                "Access denied: write path escapes workspace root ({})",
+                target.display()
+            )));
+        };
+        existing = parent.to_path_buf();
+    }
+
+    let canon_ancestor = std::fs::canonicalize(&existing).map_err(|_| {
+        AppError::NotFound(format!(
+            "Ancestor directory not found: {}",
+            existing.display()
+        ))
+    })?;
+    if !canon_ancestor.starts_with(&canon_cwd) {
+        return Err(AppError::InvalidArg(format!(
+            "Access denied: write path escapes workspace root ({})",
+            target.display()
+        )));
+    }
+
+    let mut out = canon_ancestor;
+    for part in tail_parts.into_iter().rev() {
+        if part == ".." || part == Component::ParentDir.as_os_str() {
+            return Err(AppError::InvalidArg(
+                "Access denied: parent traversal inside write path".to_string(),
+            ));
+        }
+        out.push(part);
+    }
+    Ok(out)
+}
+
+pub fn list_workspace_tree(
+    cwd: &Path,
+    rel_path: Option<&str>,
+    max_depth: usize,
+) -> AppResult<Vec<FileTreeNode>> {
+    let raw_target = match rel_path {
+        Some(r) if !r.trim().is_empty() => cwd.join(r.trim()),
+        _ => cwd.to_path_buf(),
+    };
+    let target = ensure_within_workspace(cwd, &raw_target)?;
+    if !target.is_dir() {
+        return Err(AppError::NotFound(format!(
+            "Directory not found: {}",
+            target.display()
+        )));
+    }
+    let canon_cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let depth = max_depth.min(4);
+    let allowed = collect_tree_paths(&target, depth);
+    let mut budget = MAX_TREE_NODES;
+    read_dir_recursive(&canon_cwd, &target, depth, &allowed, &mut budget)
+}
+
+fn collect_tree_paths(root: &Path, max_depth: usize) -> HashSet<PathBuf> {
+    let mut allowed = HashSet::new();
+    let walker = WalkBuilder::new(root)
+        .max_depth(Some(max_depth))
+        .hidden(false)
+        .require_git(false)
+        .filter_entry(|entry| {
+            let name = entry.file_name().to_string_lossy();
+            !matches!(
+                name.as_ref(),
+                ".git" | "node_modules" | "target" | "dist" | ".DS_Store" | ".pnpm-store"
+            )
+        })
+        .build();
+    for entry in walker.flatten() {
+        allowed.insert(entry.path().to_path_buf());
+    }
+    allowed
+}
+
+fn read_dir_recursive(
+    root: &Path,
+    dir: &Path,
+    depth_left: usize,
+    allowed: &HashSet<PathBuf>,
+    budget: &mut usize,
+) -> AppResult<Vec<FileTreeNode>> {
+    let mut entries: Vec<FileTreeNode> = Vec::new();
+    if *budget == 0 {
+        return Ok(entries);
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Ok(entries);
+    };
+
+    for entry in rd.flatten() {
+        if *budget == 0 {
+            break;
+        }
+        let path = entry.path();
+        if !allowed.contains(&path) {
+            continue;
+        }
+        *budget = budget.saturating_sub(1);
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            // Keep the tree inside the workspace and avoid infinite symlink loops.
+            continue;
+        }
+        let is_dir = ft.is_dir();
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let size = if is_dir {
+            None
+        } else {
+            std::fs::metadata(&path).ok().map(|m| m.len())
+        };
+        let children = if is_dir && depth_left > 1 {
+            Some(read_dir_recursive(
+                root,
+                &path,
+                depth_left - 1,
+                allowed,
+                budget,
+            )?)
+        } else {
+            None
+        };
+        entries.push(FileTreeNode {
+            name,
+            rel_path: rel,
+            is_dir,
+            size,
+            children,
+        });
+    }
+
+    entries.sort_by(|a, b| match (a.is_dir, b.is_dir) {
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+    });
+
+    Ok(entries)
+}
+
+pub fn search_workspace_files(cwd: &Path, query: &str, limit: usize) -> Vec<String> {
+    let q = query.trim().to_ascii_lowercase();
+    let canon_cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let mut results = Vec::new();
+
+    for entry in WalkBuilder::new(&canon_cwd)
+        .hidden(false)
+        .require_git(false)
+        .filter_entry(|e| {
+            let name = e.file_name().to_string_lossy();
+            !matches!(
+                name.as_ref(),
+                ".git" | "node_modules" | "target" | "dist" | ".pnpm-store"
+            )
+        })
+        .build()
+        .flatten()
+    {
+        let path = entry.path();
+        if entry.path_is_symlink() {
+            let Ok(canon) = std::fs::canonicalize(path) else {
+                continue;
+            };
+            if !canon.starts_with(&canon_cwd) {
+                continue;
+            }
+        }
+        if path.is_file() {
+            let rel = path
+                .strip_prefix(&canon_cwd)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if q.is_empty() || rel.to_ascii_lowercase().contains(&q) {
+                results.push(rel);
+                if results.len() >= limit {
+                    break;
+                }
+            }
+        }
+    }
+
+    results
+}
+
+pub fn read_file_preview(cwd: &Path, rel_path: &str) -> AppResult<FilePreviewPayload> {
+    let clean = rel_path.trim().trim_start_matches(['/', '\\']);
+    let candidate = if Path::new(rel_path.trim()).is_absolute() {
+        Path::new(rel_path.trim()).to_path_buf()
+    } else {
+        cwd.join(clean)
+    };
+    let full = ensure_within_workspace(cwd, &candidate)?;
+    if !full.is_file() {
+        return Err(AppError::NotFound(format!(
+            "File not found: {}",
+            full.display()
+        )));
+    }
+    let meta = std::fs::metadata(&full)?;
+    let size = meta.len();
+
+    if let Some(mime) = detect_image_mime(&full) {
+        if size > MAX_IMAGE_PREVIEW_BYTES {
+            return Ok(FilePreviewPayload {
+                rel_path: rel_path.to_string(),
+                kind: "binary".to_string(),
+                content: None,
+                mime_type: Some(mime.to_string()),
+                size,
+                truncated: true,
+            });
+        }
+        let bytes = std::fs::read(&full)?;
+        return Ok(FilePreviewPayload {
+            rel_path: rel_path.to_string(),
+            kind: "image".to_string(),
+            content: Some(BASE64.encode(&bytes)),
+            mime_type: Some(mime.to_string()),
+            size,
+            truncated: false,
+        });
+    }
+
+    const MAX_PREVIEW_BYTES: usize = 512 * 1024; // 512 KB
+    let f = std::fs::File::open(&full)?;
+    let mut buf = Vec::new();
+    f.take((MAX_PREVIEW_BYTES + 1) as u64)
+        .read_to_end(&mut buf)?;
+    let truncated = buf.len() > MAX_PREVIEW_BYTES;
+    let slice_len = buf.len().min(MAX_PREVIEW_BYTES);
+    let slice = &buf[..slice_len];
+
+    if slice[..slice.len().min(8192)].contains(&0) {
+        return Ok(FilePreviewPayload {
+            rel_path: rel_path.to_string(),
+            kind: "binary".to_string(),
+            content: None,
+            mime_type: None,
+            size,
+            truncated: false,
+        });
+    }
+
+    let text_opt = match std::str::from_utf8(slice) {
+        Ok(s) => Some(s.to_string()),
+        Err(err) if truncated && err.error_len().is_none() => {
+            // Trim partial trailing multi-byte UTF-8 sequence split across the 512 KB boundary
+            let valid_len = err.valid_up_to();
+            Some(String::from_utf8_lossy(&slice[..valid_len]).into_owned())
+        }
+        Err(_) => None,
+    };
+
+    match text_opt {
+        Some(text) => Ok(FilePreviewPayload {
+            rel_path: rel_path.to_string(),
+            kind: "text".to_string(),
+            content: Some(text),
+            mime_type: Some("text/plain".to_string()),
+            size,
+            truncated,
+        }),
+        None => Ok(FilePreviewPayload {
+            rel_path: rel_path.to_string(),
+            kind: "binary".to_string(),
+            content: None,
+            mime_type: None,
+            size,
+            truncated: false,
+        }),
+    }
+}
+
+fn detect_image_mime(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "svg" => Some("image/svg+xml"),
+        _ => None,
+    }
+}

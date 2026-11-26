@@ -1,0 +1,268 @@
+pub mod anthropic;
+pub mod gemini;
+pub mod openai_chat;
+pub mod openai_responses;
+pub mod registry;
+
+use std::collections::HashMap;
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use crate::config::models::{ApiProtocol, ResolvedModel};
+use crate::config::settings::{ThinkingBudgets, ThinkingLevel};
+use crate::error::AppResult;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum StopReason {
+    Stop,
+    Length,
+    ToolUse,
+    Aborted,
+    Error,
+}
+
+/// Normalized token usage for a single LLM response.
+/// Across all providers, `input` always represents *uncached* prompt tokens so
+/// `input + cache_read + cache_write` equals total prompt tokens consistently.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenUsage {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub total_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttft_ms: Option<u64>,
+}
+
+/// Normalizes providers whose prompt token count (`total_prompt`) includes cached tokens
+/// (OpenAI Chat, OpenAI Responses, DeepSeek, Gemini) so `usage.input` stores only uncached tokens.
+pub fn apply_inclusive_prompt_usage(
+    usage: &mut TokenUsage,
+    total_prompt: u64,
+    output: u64,
+    cache_read: u64,
+    total_tokens: Option<u64>,
+) {
+    usage.cache_read = cache_read;
+    usage.input = total_prompt.saturating_sub(cache_read);
+    usage.output = output;
+    usage.total_tokens = total_tokens.unwrap_or(total_prompt + output);
+}
+
+/// Detects provider errors caused by exceeding the model's context window so the runner
+/// can attempt emergency compaction and retry.
+pub fn is_context_overflow_error(message: &str) -> bool {
+    let m = message.to_ascii_lowercase();
+    [
+        "context_length_exceeded",
+        "context length",
+        "maximum context length",
+        "prompt is too long",
+        "exceeds the maximum number of tokens",
+        "too many tokens",
+        "request too large",
+        "context window",
+        "max_tokens limit",
+        "input length and",
+    ]
+    .iter()
+    .any(|pat| m.contains(pat))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageAttachment {
+    pub data: String,
+    pub mime_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum UserContentPart {
+    Text {
+        text: String,
+    },
+    Image {
+        data: String,
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum AssistantContentPart {
+    Text {
+        text: String,
+    },
+    Thinking {
+        thinking: String,
+        #[serde(rename = "thinkingSignature", skip_serializing_if = "Option::is_none")]
+        thinking_signature: Option<String>,
+    },
+    ToolCall {
+        id: String,
+        name: String,
+        arguments: serde_json::Value,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ToolResultContentPart {
+    Text {
+        text: String,
+    },
+    Image {
+        data: String,
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "role", rename_all = "camelCase")]
+pub enum AgentMessage {
+    User {
+        content: Vec<UserContentPart>,
+        timestamp: i64,
+    },
+    Assistant {
+        content: Vec<AssistantContentPart>,
+        api: ApiProtocol,
+        provider: String,
+        model: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        usage: Option<TokenUsage>,
+        #[serde(rename = "stopReason", skip_serializing_if = "Option::is_none")]
+        stop_reason: Option<StopReason>,
+        #[serde(rename = "errorMessage", skip_serializing_if = "Option::is_none")]
+        error_message: Option<String>,
+        timestamp: i64,
+    },
+    ToolResult {
+        #[serde(rename = "toolCallId")]
+        tool_call_id: String,
+        #[serde(rename = "toolName")]
+        tool_name: String,
+        content: Vec<ToolResultContentPart>,
+        #[serde(rename = "isError")]
+        is_error: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        details: Option<serde_json::Value>,
+        timestamp: i64,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolDefinition {
+    pub name: String,
+    pub description: String,
+    pub parameters: serde_json::Value,
+}
+
+#[derive(Debug, Clone)]
+pub struct LlmRequest {
+    pub model: ResolvedModel,
+    pub api_key: Option<String>,
+    pub system_prompt: String,
+    pub messages: Vec<AgentMessage>,
+    pub tools: Vec<ToolDefinition>,
+    pub thinking_level: ThinkingLevel,
+    pub thinking_budgets: ThinkingBudgets,
+    pub max_tokens_override: Option<u32>,
+    pub extra_headers: HashMap<String, String>,
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum LlmStreamEvent {
+    Start,
+    TextDelta {
+        content_index: usize,
+        delta: String,
+    },
+    ThinkingStart {
+        content_index: usize,
+    },
+    ThinkingDelta {
+        content_index: usize,
+        delta: String,
+    },
+    ThinkingSignature {
+        content_index: usize,
+        signature: String,
+    },
+    ToolCallStart {
+        content_index: usize,
+        id: String,
+        name: String,
+    },
+    ToolCallArgsDelta {
+        content_index: usize,
+        partial_json: String,
+    },
+    ToolCallEnd {
+        content_index: usize,
+    },
+    Usage(TokenUsage),
+    Done {
+        stop_reason: StopReason,
+    },
+    Error {
+        message: String,
+        retryable: bool,
+        retry_after_ms: Option<u64>,
+    },
+}
+
+/// Rejects a successful HTTP response that is not an SSE stream (e.g. an HTML proxy page).
+pub fn ensure_sse_content_type(response: &reqwest::Response) -> Result<(), String> {
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if content_type.is_empty()
+        || content_type
+            .to_ascii_lowercase()
+            .contains("text/event-stream")
+    {
+        Ok(())
+    } else {
+        Err(content_type.to_string())
+    }
+}
+
+#[async_trait]
+pub trait LlmProvider: Send + Sync {
+    async fn stream(
+        &self,
+        request: LlmRequest,
+        tx: mpsc::UnboundedSender<LlmStreamEvent>,
+        cancel: CancellationToken,
+    ) -> AppResult<()>;
+}
+
+pub fn is_retryable_status(status: u16) -> bool {
+    matches!(status, 408 | 429 | 500 | 502 | 503 | 504 | 529)
+}
+
+pub fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map(|secs| secs * 1000)
+}

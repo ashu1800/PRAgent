@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PRAgent</title>
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem("pragent-theme") || "system";
+          var resolved =
+            pref === "system"
+              ? window.matchMedia("(prefers-color-scheme: dark)").matches
+                ? "dark"
+                : "light"
+              : pref;
+          document.documentElement.setAttribute("data-theme", resolved);
+          var fontSize = localStorage.getItem("pragent-font-size");
+          if (fontSize) {
+            document.documentElement.style.setProperty("--dsw-font-size-base", fontSize + "px");
+          }
+          var locale = localStorage.getItem("pragent-locale") || "zh-CN";
+          document.documentElement.lang = locale;
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-canvas text-tx-primary antialiased selection:bg-accent-subtle">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,1442 @@
+pub mod agent;
+pub mod cli;
+pub mod commands;
+pub mod config;
+pub mod error;
+pub mod llm;
+pub mod resources;
+pub mod session;
+pub mod terminal;
+pub mod tools;
+pub mod workspace;
+
+use std::sync::Arc;
+
+use agent::state::{AppRuntimeState, CliStartupOptions};
+use terminal::pty::TerminalManager;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    run_with_startup(None);
+}
+
+pub fn run_with_startup(startup: Option<CliStartupOptions>) {
+    config::logging::init_logging();
+
+    let runtime_state = Arc::new(AppRuntimeState::new());
+    if let Some(opts) = startup {
+        runtime_state.set_startup_options(opts);
+    }
+    let terminal_mgr = Arc::new(TerminalManager::new());
+
+    let rt_for_exit = Arc::clone(&runtime_state);
+    let tm_for_exit = Arc::clone(&terminal_mgr);
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .manage(runtime_state)
+        .manage(terminal_mgr)
+        .invoke_handler(tauri::generate_handler![
+            commands::agent_cmd::agent_prompt,
+            commands::agent_cmd::agent_abort,
+            commands::agent_cmd::agent_remove_queued,
+            commands::agent_cmd::agent_set_model,
+            commands::agent_cmd::agent_set_thinking,
+            commands::agent_cmd::agent_set_plan_mode,
+            commands::agent_cmd::agent_resolve_plan_review,
+            commands::agent_cmd::agent_resolve_tool_approval,
+            commands::agent_cmd::agent_goal_command,
+            commands::agent_cmd::agent_run_inline_bash,
+            commands::session_cmd::session_list,
+            commands::session_cmd::session_create,
+            commands::session_cmd::session_load,
+            commands::session_cmd::session_get_tree,
+            commands::session_cmd::session_switch_branch,
+            commands::session_cmd::session_fork,
+            commands::session_cmd::session_set_label,
+            commands::session_cmd::session_rename,
+            commands::session_cmd::session_compact,
+            commands::session_cmd::session_delete,
+            commands::session_cmd::session_export_html,
+            commands::config_cmd::config_get_state,
+            commands::config_cmd::config_get_startup_options,
+            commands::config_cmd::config_save_settings,
+            commands::config_cmd::config_save_models,
+            commands::config_cmd::config_save_auth_key,
+            commands::config_cmd::auth_oauth_login,
+            commands::config_cmd::auth_logout,
+            commands::config_cmd::config_save_ui_prefs,
+            commands::config_cmd::config_fetch_models,
+            commands::config_cmd::config_test_provider,
+            commands::config_cmd::system_doctor,
+            commands::config_cmd::resources_list,
+            commands::workspace_cmd::workspace_pick_directory,
+            commands::workspace_cmd::workspace_list_tree,
+            commands::workspace_cmd::workspace_search_files,
+            commands::workspace_cmd::workspace_read_file_preview,
+            commands::workspace_cmd::workspace_git_status_and_diff,
+            commands::terminal_cmd::terminal_spawn,
+            commands::terminal_cmd::terminal_write,
+            commands::terminal_cmd::terminal_resize,
+            commands::terminal_cmd::terminal_kill,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building PRAgent")
+        .run(move |_app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                for entry in rt_for_exit.active_runs.iter() {
+                    entry.value().cancel.cancel();
+                }
+                tm_for_exit.kill_all();
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use tokio_util::sync::CancellationToken;
+
+    use crate::config::settings::{PiSettings, ThinkingLevel};
+    use crate::llm::{AgentMessage, UserContentPart};
+    use crate::resources::prompts::expand_prompt_template;
+    use crate::session::manager::SessionManager;
+    use crate::session::path::encode_cwd;
+    use crate::session::schema::SessionPayload;
+    use crate::tools::edit::EditTool;
+    use crate::tools::read::ReadTool;
+    use crate::tools::{AgentTool, ToolContext};
+
+    #[test]
+    fn test_encode_cwd_windows_and_unix() {
+        assert_eq!(encode_cwd(Path::new("/Users/me/app")), "--Users-me-app--");
+        assert_eq!(encode_cwd(Path::new(r"E:\PRAgent")), "--E--PRAgent--");
+    }
+
+    #[test]
+    fn test_prompt_template_expansion() {
+        let tpl = "Fix $1 in $2; extra=${@:3}; all=$ARGUMENTS";
+        let out = expand_prompt_template(tpl, r#"bug1 "src/main.rs" extra1 extra2"#);
+        assert_eq!(
+            out,
+            r#"Fix bug1 in src/main.rs; extra=extra1 extra2; all=bug1 "src/main.rs" extra1 extra2"#
+        );
+    }
+
+    #[tokio::test]
+    async fn test_edit_preserves_crlf_and_fuzzy_matches() {
+        let dir = std::env::temp_dir().join(format!("pragent-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sample.txt");
+        std::fs::write(&file, "line1\r\nline2   \r\nline3\r\n").unwrap();
+
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            supports_image: false,
+            shell_path_override: None,
+            output_tx: None,
+        };
+        let tool = EditTool;
+        let out = tool
+            .execute(
+                serde_json::json!({
+                    "path": "sample.txt",
+                    "oldText": "line1\nline2\nline3",
+                    "newText": "line1\nline2_edited\nline3"
+                }),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error);
+        let updated = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(updated, "line1\r\nline2_edited\r\nline3\r\n");
+
+        let read_out = ReadTool
+            .execute(
+                serde_json::json!({ "path": "sample.txt" }),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!read_out.is_error);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_session_tree_branching_and_context_rebuild() {
+        let dir = std::env::temp_dir().join(format!("pragent-sess-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let prev_env = std::env::var("PRAGENT_AGENT_DIR").ok();
+        std::env::set_var("PRAGENT_AGENT_DIR", dir.to_str().unwrap());
+
+        let mut mgr =
+            SessionManager::create(&dir, "deepseek", "deepseek-chat", ThinkingLevel::Off, None)
+                .unwrap();
+
+        let u1 = mgr
+            .append_payload(SessionPayload::Message {
+                message: AgentMessage::User {
+                    content: vec![UserContentPart::Text {
+                        text: "hello 1".to_string(),
+                    }],
+                    timestamp: 1,
+                },
+            })
+            .unwrap();
+
+        let _u2 = mgr
+            .append_payload(SessionPayload::Message {
+                message: AgentMessage::User {
+                    content: vec![UserContentPart::Text {
+                        text: "branch A".to_string(),
+                    }],
+                    timestamp: 2,
+                },
+            })
+            .unwrap();
+
+        // Jump back to u1 and branch B
+        mgr.active_leaf_id = Some(u1.id.clone());
+        let _u3 = mgr
+            .append_payload(SessionPayload::Message {
+                message: AgentMessage::User {
+                    content: vec![UserContentPart::Text {
+                        text: "branch B".to_string(),
+                    }],
+                    timestamp: 3,
+                },
+            })
+            .unwrap();
+
+        let ctx = mgr.build_context(&PiSettings::default());
+        assert_eq!(ctx.llm_messages.len(), 2);
+        let nodes = mgr.get_tree_nodes();
+        assert_eq!(nodes.len(), 5); // model_change + thinking_change + u1 + u2 + u3
+
+        if let Some(v) = prev_env {
+            std::env::set_var("PRAGENT_AGENT_DIR", v);
+        } else {
+            std::env::remove_var("PRAGENT_AGENT_DIR");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_read_truncates_at_2000_lines_and_paginates() {
+        let dir = std::env::temp_dir().join(format!("pragent-read-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let big = dir.join("big.txt");
+        let content: String = (1..=2500).map(|i| format!("line-{i}\n")).collect();
+        std::fs::write(&big, content).unwrap();
+
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            supports_image: false,
+            shell_path_override: None,
+            output_tx: None,
+        };
+        let out = ReadTool
+            .execute(
+                serde_json::json!({ "path": "big.txt" }),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error);
+        let crate::llm::ToolResultContentPart::Text { text } = &out.content[0] else {
+            panic!("expected text");
+        };
+        assert!(text.contains("Use offset=2001 to continue."));
+        assert_eq!(out.details.as_ref().unwrap()["truncated"], true);
+
+        let page2 = ReadTool
+            .execute(
+                serde_json::json!({ "path": "big.txt", "offset": 2001, "limit": 600 }),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let crate::llm::ToolResultContentPart::Text { text: text2 } = &page2.content[0] else {
+            panic!("expected text");
+        };
+        assert!(text2.contains("line-2500"));
+        assert_eq!(page2.details.as_ref().unwrap()["truncated"], false);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_bash_executes_and_reports_exit_code() {
+        let dir = std::env::temp_dir().join(format!("pragent-bash-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            supports_image: false,
+            shell_path_override: None,
+            output_tx: None,
+        };
+        let out = crate::tools::bash::BashTool
+            .execute(
+                serde_json::json!({ "command": "echo pragent-ok" }),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error);
+        let crate::llm::ToolResultContentPart::Text { text } = &out.content[0] else {
+            panic!("expected text");
+        };
+        assert!(text.contains("pragent-ok"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_compaction_cut_never_orphans_tool_result() {
+        use crate::config::models::ApiProtocol;
+        use crate::llm::AssistantContentPart;
+        use crate::llm::ToolResultContentPart;
+        use crate::session::compaction::find_safe_cut_index;
+        use crate::session::schema::SessionLine;
+
+        let mk_line = |id: &str, msg: AgentMessage| SessionLine {
+            id: id.to_string(),
+            parent_id: None,
+            timestamp: "2026-01-01T00:00:00Z".to_string(),
+            payload: SessionPayload::Message { message: msg },
+            raw_payload: None,
+        };
+
+        let path = vec![
+            mk_line(
+                "u1",
+                AgentMessage::User {
+                    content: vec![UserContentPart::Text {
+                        text: "a".repeat(400),
+                    }],
+                    timestamp: 1,
+                },
+            ),
+            mk_line(
+                "a1",
+                AgentMessage::Assistant {
+                    content: vec![AssistantContentPart::ToolCall {
+                        id: "tc1".to_string(),
+                        name: "read".to_string(),
+                        arguments: serde_json::json!({"path": "x"}),
+                    }],
+                    api: ApiProtocol::AnthropicMessages,
+                    provider: "anthropic".to_string(),
+                    model: "claude".to_string(),
+                    usage: None,
+                    stop_reason: None,
+                    error_message: None,
+                    timestamp: 2,
+                },
+            ),
+            mk_line(
+                "tr1",
+                AgentMessage::ToolResult {
+                    tool_call_id: "tc1".to_string(),
+                    tool_name: "read".to_string(),
+                    content: vec![ToolResultContentPart::Text {
+                        text: "b".repeat(400),
+                    }],
+                    is_error: false,
+                    details: None,
+                    timestamp: 3,
+                },
+            ),
+        ];
+
+        // keep_recent_tokens = 50 (200 chars) lands inside tr1 -> must walk back to u1 (index 0)
+        let cut = find_safe_cut_index(&path, 0, 50);
+        assert_eq!(cut, 0);
+    }
+
+    #[test]
+    fn test_anthropic_and_openai_chat_request_builders() {
+        use crate::config::models::{ApiProtocol, ResolvedModel};
+        use crate::config::settings::ThinkingBudgets;
+        use crate::llm::anthropic::build_anthropic_body;
+        use crate::llm::openai_chat::build_openai_chat_body;
+        use crate::llm::{AssistantContentPart, LlmRequest};
+        use std::collections::HashMap;
+
+        let model = ResolvedModel {
+            id: "claude-sonnet-4-5-20250929".to_string(),
+            name: "Claude".to_string(),
+            provider: "anthropic".to_string(),
+            api: ApiProtocol::AnthropicMessages,
+            base_url: "https://api.anthropic.com".to_string(),
+            reasoning: true,
+            reasoning_levels: Vec::new(),
+            supports_image: true,
+            context_window: 200_000,
+            max_tokens: 8192,
+            headers: HashMap::new(),
+            auth_header: None,
+            cost: None,
+            compat: None,
+        };
+
+        let req = LlmRequest {
+            model: model.clone(),
+            api_key: Some("k".to_string()),
+            system_prompt: "sys".to_string(),
+            messages: vec![
+                AgentMessage::User {
+                    content: vec![UserContentPart::Text {
+                        text: "hi".to_string(),
+                    }],
+                    timestamp: 1,
+                },
+                AgentMessage::Assistant {
+                    content: vec![
+                        AssistantContentPart::Thinking {
+                            thinking: "ponder".to_string(),
+                            thinking_signature: Some("sig123".to_string()),
+                        },
+                        AssistantContentPart::Text {
+                            text: "hello".to_string(),
+                        },
+                    ],
+                    api: ApiProtocol::AnthropicMessages,
+                    provider: "anthropic".to_string(),
+                    model: "claude".to_string(),
+                    usage: None,
+                    stop_reason: None,
+                    error_message: None,
+                    timestamp: 2,
+                },
+            ],
+            tools: Vec::new(),
+            thinking_level: ThinkingLevel::Medium,
+            thinking_budgets: ThinkingBudgets::default(),
+            max_tokens_override: None,
+            extra_headers: HashMap::new(),
+            session_id: Some("sess-1".to_string()),
+        };
+
+        let anth = build_anthropic_body(&req);
+        assert_eq!(anth["thinking"]["type"], "enabled");
+        assert_eq!(anth["thinking"]["budget_tokens"], 10240);
+        assert!(anth["max_tokens"].as_u64().unwrap() > 10240);
+        assert_eq!(anth["messages"][1]["content"][0]["signature"], "sig123");
+
+        let mut ds_req = req;
+        ds_req.model.provider = "deepseek".to_string();
+        ds_req.model.id = "deepseek-reasoner".to_string();
+        ds_req.model.base_url = "https://api.deepseek.com/v1".to_string();
+        let ds = build_openai_chat_body(&ds_req);
+        // Active turn assistant keeps reasoning_content for DeepSeek
+        assert_eq!(ds["messages"][2]["reasoning_content"], "ponder");
+    }
+
+    #[test]
+    fn test_builtin_providers_and_custom_override() {
+        use crate::config::models::{
+            build_resolved_providers, find_resolved_model, ApiProtocol, ModelDefinition,
+            ModelsConfig, ProviderConfig,
+        };
+
+        let empty = ModelsConfig::default();
+        let builtins = build_resolved_providers(&empty);
+        assert_eq!(builtins.len(), 6);
+        assert!(builtins.iter().all(|p| p.is_builtin));
+        assert!(find_resolved_model(&builtins, "openai", "gpt-5").is_some());
+
+        let mut custom = ModelsConfig::default();
+        custom.providers.insert(
+            "my-gw".to_string(),
+            ProviderConfig {
+                name: Some("My Gateway".to_string()),
+                base_url: "https://gw.example.com/v1/".to_string(),
+                api: Some(ApiProtocol::OpenaiCompletions),
+                models: vec![ModelDefinition {
+                    id: "m1".to_string(),
+                    name: None,
+                    api: None,
+                    reasoning: true,
+                    reasoning_levels: Vec::new(),
+                    input: None,
+                    context_window: None,
+                    max_tokens: None,
+                    cost: None,
+                    headers: None,
+                    compat: None,
+                    extra: std::collections::HashMap::new(),
+                }],
+                ..Default::default()
+            },
+        );
+        let list = build_resolved_providers(&custom);
+        assert_eq!(list.len(), 7);
+        let gateway = list.iter().find(|p| p.id == "my-gw").unwrap();
+        assert!(!gateway.is_builtin);
+        let found = find_resolved_model(&list, "my-gw", "m1").unwrap();
+        assert_eq!(found.base_url, "https://gw.example.com/v1");
+        assert!(find_resolved_model(&list, "", "").is_none());
+    }
+
+    #[test]
+    fn test_resolve_provider_retry_and_scoped_models() {
+        use crate::config::models::{
+            is_model_enabled, resolve_provider_retry, ApiProtocol, ResolvedProvider,
+        };
+        use crate::config::settings::RetrySettings;
+
+        let providers = vec![
+            ResolvedProvider {
+                id: "p_none".to_string(),
+                name: "NoRetry".to_string(),
+                base_url: "https://example.com/v1".to_string(),
+                api: ApiProtocol::OpenaiCompletions,
+                retry_policy: Some("none".to_string()),
+                auth_header: None,
+                headers: Default::default(),
+                compat: None,
+                is_builtin: false,
+                models: vec![],
+            },
+            ResolvedProvider {
+                id: "p_aggr".to_string(),
+                name: "Aggressive".to_string(),
+                base_url: "https://example.com/v1".to_string(),
+                api: ApiProtocol::OpenaiCompletions,
+                retry_policy: Some("aggressive".to_string()),
+                auth_header: None,
+                headers: Default::default(),
+                compat: None,
+                is_builtin: false,
+                models: vec![],
+            },
+            ResolvedProvider {
+                id: "p_def".to_string(),
+                name: "Default".to_string(),
+                base_url: "https://example.com/v1".to_string(),
+                api: ApiProtocol::OpenaiCompletions,
+                retry_policy: Some("default".to_string()),
+                auth_header: None,
+                headers: Default::default(),
+                compat: None,
+                is_builtin: false,
+                models: vec![],
+            },
+        ];
+
+        let global = RetrySettings {
+            enabled: Some(true),
+            max_retries: Some(2),
+            base_delay_ms: Some(1500),
+            max_delay_ms: Some(15000),
+        };
+        let r_none = resolve_provider_retry(&providers, "p_none", Some(&global));
+        assert!(!r_none.enabled);
+        assert_eq!(r_none.max_retries, 0);
+
+        let r_aggr = resolve_provider_retry(&providers, "p_aggr", Some(&global));
+        assert!(r_aggr.enabled);
+        assert!(r_aggr.max_retries >= 6);
+        assert!(r_aggr.base_delay_ms <= 1000);
+        assert!(r_aggr.max_delay_ms >= 30_000);
+
+        let r_def = resolve_provider_retry(&providers, "p_def", Some(&global));
+        assert!(r_def.enabled);
+        assert_eq!(r_def.max_retries, 2);
+
+        // Empty/None scoped models enables everything
+        assert!(is_model_enabled(None, "p", "m"));
+        assert!(is_model_enabled(Some(&[]), "p", "m"));
+
+        let scope = vec!["anthropic/*".to_string(), "openai/gpt-5".to_string()];
+        assert!(is_model_enabled(Some(&scope), "anthropic", "claude-sonnet"));
+        assert!(is_model_enabled(Some(&scope), "openai", "gpt-5"));
+        assert!(!is_model_enabled(Some(&scope), "openai", "gpt-4o"));
+    }
+
+    #[test]
+    fn test_normalize_image_for_llm_downscales_oversized_png() {
+        use crate::tools::read::{normalize_image_for_llm, MAX_IMAGE_EDGE};
+        use image::{DynamicImage, GenericImageView, ImageFormat, RgbImage};
+        use std::io::Cursor;
+
+        let raw_img = RgbImage::new(2400, 1200);
+        let mut png_bytes = Vec::new();
+        DynamicImage::ImageRgb8(raw_img)
+            .write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
+            .unwrap();
+
+        let norm = normalize_image_for_llm(&png_bytes, "image/png");
+        assert!(norm.note.is_some());
+        let decoded = image::load_from_memory(&norm.data).unwrap();
+        let (w, h) = decoded.dimensions();
+        assert!(w <= MAX_IMAGE_EDGE && h <= MAX_IMAGE_EDGE);
+        assert_eq!(w, 2000);
+        assert_eq!(h, 1000);
+    }
+
+    #[test]
+    fn test_prepare_user_prompt_parts_inlines_at_files_and_ignores_emails() {
+        use crate::commands::agent_cmd::prepare_user_prompt_parts;
+
+        let dir = std::env::temp_dir().join(format!("pragent_at_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src").join("demo.txt"), "hello workspace\nline2").unwrap();
+
+        let (text, imgs) = prepare_user_prompt_parts(
+            &dir,
+            "Please inspect @src/demo.txt, and contact user@example.com",
+            Vec::new(),
+        );
+        assert!(imgs.is_empty());
+        assert!(text.contains("<attached_files>"));
+        assert!(text.contains(r#"<file path="src/demo.txt">"#));
+        assert!(text.contains("hello workspace"));
+        assert!(!text.contains("example.com\""));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_bash_execution_context_exclusion_and_html_export() {
+        use crate::session::export::export_session_to_html;
+        use crate::session::manager::SessionManager;
+        use crate::session::schema::{DisplayEntry, SessionHeader, SessionPayload};
+
+        let dir = std::env::temp_dir().join(format!("pragent_bash_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sess_path = dir.join("sess.jsonl");
+        let hdr = SessionHeader {
+            record_type: "session".to_string(),
+            version: 3,
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: "2026-01-01T00:00:00Z".to_string(),
+            cwd: dir.to_string_lossy().to_string(),
+            parent_session: None,
+        };
+        std::fs::write(
+            &sess_path,
+            format!("{}\n", serde_json::to_string(&hdr).unwrap()),
+        )
+        .unwrap();
+        let mut mgr = SessionManager::open(&sess_path).unwrap();
+
+        mgr.append_payload(SessionPayload::BashExecution {
+            command: "echo visible".to_string(),
+            output: "visible\n".to_string(),
+            exit_code: Some(0),
+            cancelled: false,
+            truncated: false,
+            full_output_path: None,
+            exclude_from_context: false,
+        })
+        .unwrap();
+
+        mgr.append_payload(SessionPayload::BashExecution {
+            command: "echo secret_cmd".to_string(),
+            output: "hidden\n".to_string(),
+            exit_code: Some(0),
+            cancelled: false,
+            truncated: false,
+            full_output_path: None,
+            exclude_from_context: true,
+        })
+        .unwrap();
+
+        let built = mgr.build_context(&PiSettings::default());
+        assert_eq!(built.display_entries.len(), 2);
+        assert!(matches!(
+            built.display_entries[0],
+            DisplayEntry::BashExecution {
+                exclude_from_context: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            built.display_entries[1],
+            DisplayEntry::BashExecution {
+                exclude_from_context: true,
+                ..
+            }
+        ));
+        // Only the non-excluded `!` run reaches llm_messages
+        assert_eq!(built.llm_messages.len(), 1);
+
+        let html_path = dir.join("export.html");
+        export_session_to_html(&mgr, &html_path).unwrap();
+        let html = std::fs::read_to_string(&html_path).unwrap();
+        assert!(html.contains("! echo visible"));
+        assert!(html.contains("!! echo secret_cmd"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_split_turn_compaction_plan_and_previous_details() {
+        use crate::config::models::ApiProtocol;
+        use crate::llm::{AssistantContentPart, ToolResultContentPart};
+        use crate::session::compaction::compute_compaction_plan;
+        use crate::session::schema::{CompactionDetails, SessionLine, SessionPayload};
+
+        let mk_msg = |id: &str, msg: AgentMessage| SessionLine {
+            id: id.to_string(),
+            parent_id: None,
+            timestamp: "2026-01-01T00:00:00Z".to_string(),
+            payload: SessionPayload::Message { message: msg },
+            raw_payload: None,
+        };
+
+        let path = vec![
+            SessionLine {
+                id: "c0".to_string(),
+                parent_id: None,
+                timestamp: "2026-01-01T00:00:00Z".to_string(),
+                payload: SessionPayload::Compaction {
+                    summary: "Prior work".to_string(),
+                    first_kept_entry_id: "u1".to_string(),
+                    tokens_before: 1000,
+                    details: Some(CompactionDetails {
+                        read_files: vec!["legacy.rs".to_string()],
+                        modified_files: vec!["old_edit.rs".to_string()],
+                    }),
+                },
+                raw_payload: None,
+            },
+            mk_msg(
+                "u1",
+                AgentMessage::User {
+                    content: vec![UserContentPart::Text {
+                        text: "Do big task".to_string(),
+                    }],
+                    timestamp: 1,
+                },
+            ),
+            mk_msg(
+                "a1",
+                AgentMessage::Assistant {
+                    content: vec![AssistantContentPart::ToolCall {
+                        id: "tc1".to_string(),
+                        name: "read".to_string(),
+                        arguments: serde_json::json!({"path": "a.rs"}),
+                    }],
+                    api: ApiProtocol::OpenaiCompletions,
+                    provider: "p".to_string(),
+                    model: "m".to_string(),
+                    usage: None,
+                    stop_reason: None,
+                    error_message: None,
+                    timestamp: 2,
+                },
+            ),
+            mk_msg(
+                "tr1",
+                AgentMessage::ToolResult {
+                    tool_call_id: "tc1".to_string(),
+                    tool_name: "read".to_string(),
+                    content: vec![ToolResultContentPart::Text {
+                        text: "x".repeat(800),
+                    }],
+                    is_error: false,
+                    details: None,
+                    timestamp: 3,
+                },
+            ),
+            mk_msg(
+                "a2",
+                AgentMessage::Assistant {
+                    content: vec![AssistantContentPart::Text {
+                        text: "y".repeat(600),
+                    }],
+                    api: ApiProtocol::OpenaiCompletions,
+                    provider: "p".to_string(),
+                    model: "m".to_string(),
+                    usage: None,
+                    stop_reason: None,
+                    error_message: None,
+                    timestamp: 4,
+                },
+            ),
+        ];
+
+        // keep_recent_tokens = 120 (480 chars) lands in a2 -> split inside turn starting at u1!
+        let plan = compute_compaction_plan(&path, 120).unwrap();
+        assert!(plan.is_split_turn);
+        assert_eq!(plan.first_kept_entry_id, "a2");
+        assert_eq!(plan.prev_summary.as_deref(), Some("Prior work"));
+        assert_eq!(plan.prev_details.read_files, vec!["legacy.rs".to_string()]);
+        assert_eq!(plan.turn_prefix_entries.len(), 3); // u1, a1, tr1
+        assert!(plan.history_entries.is_empty());
+    }
+
+    #[test]
+    fn test_prompt_prefix_stability_cache_breakpoints_and_usage_normalization() {
+        use crate::agent::system_prompt::build_system_prompt;
+        use crate::config::models::{ApiProtocol, ResolvedModel};
+        use crate::config::settings::ThinkingBudgets;
+        use crate::llm::anthropic::build_anthropic_body;
+        use crate::llm::openai_chat::build_openai_chat_body;
+        use crate::llm::openai_responses::build_responses_body;
+        use crate::llm::{
+            apply_inclusive_prompt_usage, is_context_overflow_error, LlmRequest, TokenUsage,
+            ToolDefinition,
+        };
+        use std::collections::HashMap;
+
+        let dir = std::env::temp_dir().join(format!("pragent_sys_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p1 = build_system_prompt(&dir, None);
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        let p2 = build_system_prompt(&dir, None);
+        assert_eq!(
+            p1, p2,
+            "System prompt must remain byte-identical across turns"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Inclusive prompt usage normalization (OpenAI / DeepSeek / Gemini)
+        let mut usage = TokenUsage::default();
+        apply_inclusive_prompt_usage(&mut usage, 10_000, 500, 8_000, Some(10_500));
+        assert_eq!(usage.input, 2_000);
+        assert_eq!(usage.cache_read, 8_000);
+        assert_eq!(usage.output, 500);
+        assert_eq!(usage.input + usage.cache_read, 10_000);
+
+        let tool_defs = vec![ToolDefinition {
+            name: "read".to_string(),
+            description: "Read file".to_string(),
+            parameters: serde_json::json!({"type": "object"}),
+        }];
+
+        // Anthropic places cache_control on tools.last, system[0], and up to 2 message checkpoints
+        let anth_model = ResolvedModel {
+            id: "claude-sonnet-4-5".to_string(),
+            name: "Claude".to_string(),
+            provider: "anthropic".to_string(),
+            api: ApiProtocol::AnthropicMessages,
+            base_url: "https://api.anthropic.com".to_string(),
+            reasoning: false,
+            reasoning_levels: Vec::new(),
+            supports_image: true,
+            context_window: 200_000,
+            max_tokens: 8192,
+            headers: HashMap::new(),
+            auth_header: None,
+            cost: None,
+            compat: None,
+        };
+        let req = LlmRequest {
+            model: anth_model,
+            api_key: Some("k".to_string()),
+            system_prompt: p1,
+            messages: vec![
+                AgentMessage::User {
+                    content: vec![UserContentPart::Text {
+                        text: "1".to_string(),
+                    }],
+                    timestamp: 1,
+                },
+                AgentMessage::Assistant {
+                    content: vec![crate::llm::AssistantContentPart::Text {
+                        text: "ok".to_string(),
+                    }],
+                    api: ApiProtocol::AnthropicMessages,
+                    provider: "anthropic".to_string(),
+                    model: "claude-sonnet-4-5".to_string(),
+                    usage: None,
+                    stop_reason: None,
+                    error_message: None,
+                    timestamp: 2,
+                },
+                AgentMessage::User {
+                    content: vec![UserContentPart::Text {
+                        text: "2".to_string(),
+                    }],
+                    timestamp: 3,
+                },
+            ],
+            tools: tool_defs.clone(),
+            thinking_level: ThinkingLevel::Off,
+            thinking_budgets: ThinkingBudgets::default(),
+            max_tokens_override: None,
+            extra_headers: HashMap::new(),
+            session_id: Some("sess-cache-123".to_string()),
+        };
+
+        let anth = build_anthropic_body(&req);
+        assert_eq!(anth["system"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(anth["tools"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(
+            anth["messages"][0]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        assert_eq!(
+            anth["messages"][2]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+
+        // OpenAI Responses & OpenAI Chat include prompt_cache_key for session affinity
+        let resp_body = build_responses_body(&req);
+        assert_eq!(resp_body["prompt_cache_key"], "sess-cache-123");
+
+        let mut oai_req = req;
+        oai_req.model.provider = "openai".to_string();
+        oai_req.model.base_url = "https://api.openai.com/v1".to_string();
+        let oai_body = build_openai_chat_body(&oai_req);
+        assert_eq!(oai_body["prompt_cache_key"], "sess-cache-123");
+
+        assert!(is_context_overflow_error(
+            "This model's maximum context length is 128000 tokens"
+        ));
+        assert!(is_context_overflow_error(
+            "prompt is too long: 210000 tokens > 200000 maximum"
+        ));
+        assert!(!is_context_overflow_error("rate limit exceeded"));
+    }
+
+    #[test]
+    fn test_plan_mode_persistence_prompt_injection_and_tool_definition() {
+        use crate::agent::system_prompt::{apply_plan_mode_guidance, build_system_prompt};
+        use crate::session::manager::SessionManager;
+        use crate::session::schema::{SessionHeader, SessionPayload};
+        use crate::tools::exit_plan_mode_tool_definition;
+
+        let dir = std::env::temp_dir().join(format!("pragent_plan_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sess_path = dir.join("sess.jsonl");
+        let hdr = SessionHeader {
+            record_type: "session".to_string(),
+            version: 3,
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: "2026-01-01T00:00:00Z".to_string(),
+            cwd: dir.to_string_lossy().to_string(),
+            parent_session: None,
+        };
+        std::fs::write(
+            &sess_path,
+            format!("{}\n", serde_json::to_string(&hdr).unwrap()),
+        )
+        .unwrap();
+
+        let mut mgr = SessionManager::open(&sess_path).unwrap();
+        assert!(!mgr.build_context(&PiSettings::default()).plan_mode);
+
+        mgr.append_payload(SessionPayload::PlanModeChange { plan_mode: true })
+            .unwrap();
+        let reopened = SessionManager::open(&sess_path).unwrap();
+        assert!(reopened.build_context(&PiSettings::default()).plan_mode);
+        assert!(
+            reopened
+                .to_loaded_state(&PiSettings::default(), 128_000)
+                .plan_mode
+        );
+
+        let mut mgr2 = reopened;
+        mgr2.append_payload(SessionPayload::PlanModeChange { plan_mode: false })
+            .unwrap();
+        assert!(!mgr2.build_context(&PiSettings::default()).plan_mode);
+        assert!(mgr2
+            .get_tree_nodes()
+            .iter()
+            .any(|n| n.entry_type == "plan_mode"));
+
+        let base = build_system_prompt(&dir, None);
+        let normal = apply_plan_mode_guidance(&base, false);
+        assert_eq!(normal, base);
+        let guided = apply_plan_mode_guidance(&base, true);
+        assert!(guided.starts_with(&base));
+        assert!(guided.contains("exit_plan_mode"));
+
+        let tool_def = exit_plan_mode_tool_definition();
+        assert_eq!(tool_def.name, "exit_plan_mode");
+        assert_eq!(tool_def.parameters["required"][0], "plan");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_goal_mode_cas_persistence_and_round_limits() {
+        use crate::session::goal::{
+            advance_continuation_round, agent_create_goal, agent_update_goal, human_goal_action,
+            AgentUpdateGoalArgs, GoalPhase,
+        };
+        use crate::session::manager::SessionManager;
+        use crate::session::schema::{SessionHeader, SessionPayload};
+
+        let g = agent_create_goal(None, "Fix all bugs and verify", Some(2), 256).unwrap();
+        assert_eq!(g.phase, GoalPhase::Active);
+        assert_eq!(g.revision, 1);
+        assert_eq!(g.max_goal_rounds, 2);
+
+        // Cannot create a second unfinished goal
+        assert!(agent_create_goal(Some(&g), "Another", None, 256).is_err());
+
+        // Advance rounds until cap hit
+        let (g1, cont1) = advance_continuation_round(&g);
+        assert!(cont1);
+        assert_eq!(g1.rounds_used, 1);
+        let (g2, cont2) = advance_continuation_round(&g1);
+        assert!(cont2);
+        assert_eq!(g2.rounds_used, 2);
+        let (g3, cont3) = advance_continuation_round(&g2);
+        assert!(!cont3);
+        assert_eq!(g3.phase, GoalPhase::Blocked);
+        assert_eq!(g3.blocked_code.as_deref(), Some("round-limit"));
+
+        // Raising max_goal_rounds via edit clears round-limit block automatically
+        let g4 = agent_update_goal(
+            Some(&g3),
+            AgentUpdateGoalArgs {
+                goal_id: g3.goal_id.clone(),
+                revision: g3.revision,
+                action: "edit".to_string(),
+                objective: None,
+                max_goal_rounds: Some(10),
+                blocked_reason: None,
+                summary: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(g4.phase, GoalPhase::Active);
+        assert!(g4.blocked_code.is_none());
+
+        // Stale revision rejected cleanly
+        assert!(agent_update_goal(
+            Some(&g4),
+            AgentUpdateGoalArgs {
+                goal_id: g4.goal_id.clone(),
+                revision: g4.revision - 1,
+                action: "pause".to_string(),
+                objective: None,
+                max_goal_rounds: None,
+                blocked_reason: None,
+                summary: None,
+            },
+        )
+        .is_err());
+
+        // Complete tolerates echoed unchanged objective/max_goal_rounds
+        let done = agent_update_goal(
+            Some(&g4),
+            AgentUpdateGoalArgs {
+                goal_id: g4.goal_id.clone(),
+                revision: g4.revision,
+                action: "complete".to_string(),
+                objective: Some(g4.objective.clone()),
+                max_goal_rounds: Some(10),
+                blocked_reason: None,
+                summary: Some("Verified cleanly".to_string()),
+            },
+        )
+        .unwrap();
+        assert_eq!(done.phase, GoalPhase::Complete);
+
+        // Session JSONL persistence + clear
+        let dir = std::env::temp_dir().join(format!("pragent_goal_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sess_path = dir.join("sess.jsonl");
+        let hdr = SessionHeader {
+            record_type: "session".to_string(),
+            version: 3,
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: "2026-01-01T00:00:00Z".to_string(),
+            cwd: dir.to_string_lossy().to_string(),
+            parent_session: None,
+        };
+        std::fs::write(
+            &sess_path,
+            format!("{}\n", serde_json::to_string(&hdr).unwrap()),
+        )
+        .unwrap();
+        let mut mgr = SessionManager::open(&sess_path).unwrap();
+        mgr.append_payload(SessionPayload::GoalUpdate {
+            goal: Some(g4.clone()),
+        })
+        .unwrap();
+        let reopened = SessionManager::open(&sess_path).unwrap();
+        assert_eq!(
+            reopened
+                .build_context(&PiSettings::default())
+                .goal_state
+                .unwrap()
+                .goal_id,
+            g4.goal_id
+        );
+        let cleared = human_goal_action(Some(&g4), "clear", None, None, 256).unwrap();
+        assert!(cleared.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_unknown_session_payload_preserved_on_fork() {
+        use crate::session::manager::SessionManager;
+        use crate::session::schema::SessionPayload;
+
+        let dir = std::env::temp_dir().join(format!("pragent_unknown_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session.jsonl");
+        let header = serde_json::json!({
+            "type": "session",
+            "version": 3,
+            "id": "s1",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "cwd": dir.to_string_lossy()
+        });
+        let user = serde_json::json!({
+            "id": "u1",
+            "parentId": null,
+            "timestamp": "2026-01-01T00:00:00Z",
+            "type": "message",
+            "message": {
+                "role": "user",
+                "content": [{ "type": "text", "text": "hello" }],
+                "timestamp": 1
+            }
+        });
+        let custom = serde_json::json!({
+            "id": "x1",
+            "parentId": "u1",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "type": "extension_foo",
+            "foo": "bar",
+            "nested": { "x": 1 }
+        });
+        std::fs::write(
+            &path,
+            format!(
+                "{}\n{}\n{}\n",
+                serde_json::to_string(&header).unwrap(),
+                serde_json::to_string(&user).unwrap(),
+                serde_json::to_string(&custom).unwrap()
+            ),
+        )
+        .unwrap();
+
+        let mut mgr = SessionManager::open(&path).unwrap();
+        assert!(matches!(mgr.entries[1].payload, SessionPayload::Unknown));
+        mgr.persist = false;
+        let forked = mgr.fork_from("x1").unwrap();
+        let raw = forked.entries[1].raw_payload.as_ref().unwrap();
+        assert_eq!(raw.get("foo").and_then(|v| v.as_str()), Some("bar"));
+        assert_eq!(raw.pointer("/nested/x").and_then(|v| v.as_u64()), Some(1));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_auth_dpapi_and_openai_compat_flags() {
+        use crate::config::auth::{AuthCredential, AuthStore};
+        use crate::config::models::{
+            build_resolved_providers, ApiProtocol, ModelDefinition, ModelsConfig, OpenAiCompat,
+            ProviderConfig,
+        };
+        use crate::llm::openai_chat::build_openai_chat_body;
+        use crate::llm::{AgentMessage, LlmRequest, UserContentPart};
+        use std::collections::HashMap;
+
+        let dir = std::env::temp_dir().join(format!("pragent_auth_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let auth_path = dir.join("auth.json");
+        let mut store = AuthStore::default();
+        store.entries.insert(
+            "acme".to_string(),
+            AuthCredential::ApiKey {
+                key: "sk-super-secret-value-123".to_string(),
+            },
+        );
+        store.save(&auth_path).unwrap();
+
+        let raw_disk = std::fs::read_to_string(&auth_path).unwrap();
+        assert!(raw_disk.contains("sk-super-secret-value-123"));
+        assert!(!raw_disk.contains("dpapi:v1:"));
+
+        let reloaded = AuthStore::load(&auth_path).unwrap();
+        let (resolved_key, src) = reloaded
+            .resolve_api_key("acme", &ModelsConfig::default())
+            .unwrap();
+        assert_eq!(resolved_key, "sk-super-secret-value-123");
+        assert_eq!(src, "auth.json");
+
+        let mut cfg = ModelsConfig::default();
+        cfg.providers.insert(
+            "acme".to_string(),
+            ProviderConfig {
+                base_url: "https://example.invalid/v1".to_string(),
+                api: Some(ApiProtocol::OpenaiCompletions),
+                auth_header: Some(false),
+                compat: Some(OpenAiCompat {
+                    supports_developer_role: Some(true),
+                    max_tokens_field: Some("max_completion_tokens".to_string()),
+                    supports_usage_in_streaming: Some(false),
+                    supports_store: Some(false),
+                    ..Default::default()
+                }),
+                models: vec![ModelDefinition {
+                    id: "o3-mock".to_string(),
+                    name: None,
+                    api: None,
+                    reasoning: true,
+                    reasoning_levels: vec![],
+                    input: None,
+                    context_window: None,
+                    max_tokens: Some(4096),
+                    cost: None,
+                    headers: None,
+                    compat: None,
+                    extra: HashMap::new(),
+                }],
+                ..Default::default()
+            },
+        );
+        let resolved_providers = build_resolved_providers(&cfg);
+        let model = resolved_providers[0].models[0].clone();
+        assert_eq!(model.auth_header, Some(false));
+        let body = build_openai_chat_body(&LlmRequest {
+            model,
+            api_key: None,
+            system_prompt: "SYS".to_string(),
+            messages: vec![AgentMessage::User {
+                content: vec![UserContentPart::Text {
+                    text: "hi".to_string(),
+                }],
+                timestamp: 1,
+            }],
+            tools: vec![],
+            thinking_level: ThinkingLevel::Medium,
+            thinking_budgets: crate::config::settings::ThinkingBudgets::default(),
+            max_tokens_override: None,
+            extra_headers: HashMap::new(),
+            session_id: None,
+        });
+        assert_eq!(body["messages"][0]["role"], "developer");
+        assert_eq!(body["max_completion_tokens"], 4096);
+        assert!(body.get("max_tokens").is_none());
+        assert!(body.get("stream_options").is_none());
+        assert_eq!(body["store"], false);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_sandbox_paths_and_untrusted_project_isolation() {
+        use crate::config::settings::{merge_settings, PiSettings};
+        use crate::resources::agents_md::load_system_override;
+        use crate::resources::prompts::expand_prompt_template;
+        use crate::tools::{resolve_workspace_read_path, resolve_workspace_write_path};
+        use crate::workspace::ensure_write_path_within_workspace;
+        use std::collections::HashMap;
+
+        let dir = std::env::temp_dir().join(format!("pragent_sec_{}", uuid::Uuid::new_v4()));
+        let ws = dir.join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+
+        // 1. Write/read traversal attempts outside workspace must be rejected
+        assert!(resolve_workspace_read_path(&ws, "../outside_secret.txt").is_err());
+        assert!(resolve_workspace_write_path(&ws, "../outside_write.txt").is_err());
+        assert!(ensure_write_path_within_workspace(&ws, &ws.join("../escape.txt")).is_err());
+        assert!(resolve_workspace_write_path(&ws, "nested/new_file.txt").is_ok());
+
+        // 2. Untrusted project settings cannot override permission_mode, shell_path, or default_tools
+        let global = PiSettings {
+            permission_mode: Some("confirm".to_string()),
+            shell_path: Some("/bin/bash".to_string()),
+            default_tools: Some(vec!["read".to_string(), "ls".to_string()]),
+            hide_thinking_block: Some(false),
+            ..Default::default()
+        };
+        let mut unknown = HashMap::new();
+        unknown.insert("customFlag".to_string(), serde_json::json!(true));
+        let untrusted_project = PiSettings {
+            permission_mode: Some("full".to_string()),
+            shell_path: Some("cmd.exe".to_string()),
+            default_tools: Some(vec!["bash".to_string()]),
+            hide_thinking_block: Some(true),
+            default_model: Some("custom-model".to_string()),
+            unknown_fields: unknown,
+            ..Default::default()
+        };
+        let merged = merge_settings(&global, Some(&untrusted_project));
+        assert_eq!(merged.permission_mode.as_deref(), Some("confirm"));
+        assert_eq!(merged.shell_path.as_deref(), Some("/bin/bash"));
+        assert_eq!(
+            merged.default_tools,
+            Some(vec!["read".to_string(), "ls".to_string()])
+        );
+        // Non-privileged UI/model preferences can still merge
+        assert_eq!(merged.hide_thinking_block, Some(true));
+        assert_eq!(merged.default_model.as_deref(), Some("custom-model"));
+
+        // 3. Project .pragent/SYSTEM.md and APPEND_SYSTEM.md must not be loaded by load_system_override
+        let pragent_ws = ws.join(".pragent");
+        std::fs::create_dir_all(&pragent_ws).unwrap();
+        let sentinel_sys = "__UNTRUSTED_PROJECT_SYSTEM_OVERRIDE__";
+        let sentinel_app = "__UNTRUSTED_PROJECT_APPEND_OVERRIDE__";
+        std::fs::write(pragent_ws.join("SYSTEM.md"), sentinel_sys).unwrap();
+        std::fs::write(pragent_ws.join("APPEND_SYSTEM.md"), sentinel_app).unwrap();
+        let (sys_ov, app_ov) = load_system_override(&ws);
+        assert!(sys_ov.as_deref() != Some(sentinel_sys));
+        assert!(app_ov.as_deref() != Some(sentinel_app));
+
+        // 4. Single-pass prompt expansion prevents double-expansion injection
+        let expanded = expand_prompt_template("First=$1 All=$ARGUMENTS Slice=${@:2}", "$2 tail");
+        assert_eq!(expanded, "First=$2 All=$2 tail Slice=tail");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_compaction_metadata_gap_and_failed_tool_exclusion() {
+        use crate::config::models::ApiProtocol;
+        use crate::config::settings::ThinkingLevel;
+        use crate::llm::{
+            AgentMessage, AssistantContentPart, StopReason, ToolResultContentPart, UserContentPart,
+        };
+        use crate::session::compaction::prepare_compaction_job;
+        use crate::session::manager::SessionManager;
+        use crate::session::schema::SessionPayload;
+
+        let dir = std::env::temp_dir().join(format!("pragent_cmp_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut mgr =
+            SessionManager::create_in_memory(&dir, "mock", "m1", ThinkingLevel::Off, None).unwrap();
+
+        mgr.append_payload(SessionPayload::Message {
+            message: AgentMessage::User {
+                content: vec![UserContentPart::Text {
+                    text: "Turn 1 inspect and edit files".to_string(),
+                }],
+                timestamp: 1,
+            },
+        })
+        .unwrap();
+        mgr.append_payload(SessionPayload::Message {
+            message: AgentMessage::Assistant {
+                content: vec![
+                    AssistantContentPart::ToolCall {
+                        id: "tc_read_ok".to_string(),
+                        name: "read".to_string(),
+                        arguments: serde_json::json!({ "path": "good_read.rs" }),
+                    },
+                    AssistantContentPart::ToolCall {
+                        id: "tc_write_fail".to_string(),
+                        name: "write".to_string(),
+                        arguments: serde_json::json!({ "path": "failed_write.rs", "content": "x" }),
+                    },
+                ],
+                api: ApiProtocol::OpenaiCompletions,
+                provider: "mock".to_string(),
+                model: "m1".to_string(),
+                usage: None,
+                stop_reason: Some(StopReason::ToolUse),
+                error_message: None,
+                timestamp: 2,
+            },
+        })
+        .unwrap();
+        // Metadata gap between Assistant ToolCall and ToolResult
+        mgr.append_payload(SessionPayload::ThinkingLevelChange {
+            thinking_level: ThinkingLevel::High,
+        })
+        .unwrap();
+        mgr.append_payload(SessionPayload::Message {
+            message: AgentMessage::ToolResult {
+                tool_call_id: "tc_read_ok".to_string(),
+                tool_name: "read".to_string(),
+                content: vec![ToolResultContentPart::Text {
+                    text: "fn main() {}".to_string(),
+                }],
+                is_error: false,
+                details: None,
+                timestamp: 3,
+            },
+        })
+        .unwrap();
+        mgr.append_payload(SessionPayload::Message {
+            message: AgentMessage::ToolResult {
+                tool_call_id: "tc_write_fail".to_string(),
+                tool_name: "write".to_string(),
+                content: vec![ToolResultContentPart::Text {
+                    text: "permission denied".to_string(),
+                }],
+                is_error: true,
+                details: None,
+                timestamp: 4,
+            },
+        })
+        .unwrap();
+        mgr.append_payload(SessionPayload::Message {
+            message: AgentMessage::User {
+                content: vec![UserContentPart::Text {
+                    text: "Turn 2 final question with enough characters to exceed the keep threshold cleanly".to_string(),
+                }],
+                timestamp: 5,
+            },
+        })
+        .unwrap();
+        mgr.append_payload(SessionPayload::Message {
+            message: AgentMessage::Assistant {
+                content: vec![AssistantContentPart::Text {
+                    text: "Final answer detailing all verified outcomes and ensuring cut lands inside turn 2.".to_string(),
+                }],
+                api: ApiProtocol::OpenaiCompletions,
+                provider: "mock".to_string(),
+                model: "m1".to_string(),
+                usage: None,
+                stop_reason: Some(StopReason::Stop),
+                error_message: None,
+                timestamp: 6,
+            },
+        })
+        .unwrap();
+
+        let job = prepare_compaction_job(&mgr, 35).unwrap();
+        assert!(
+            job.details.read_files.contains(&"good_read.rs".to_string()),
+            "successful read tool should be recorded in read_files: {:?}",
+            job.details.read_files
+        );
+        assert!(
+            !job.details
+                .modified_files
+                .contains(&"failed_write.rs".to_string()),
+            "errored write tool must not be recorded in modified_files: {:?}",
+            job.details.modified_files
+        );
+
+        // Also force a mid-tool cut across the metadata entry by keeping enough tokens to reach ToolResult(tc_write_fail)
+        let boundary_job = prepare_compaction_job(&mgr, 55).unwrap();
+        let path = mgr.active_path_entries();
+        let kept_pos = path
+            .iter()
+            .position(|e| e.id == boundary_job.plan.first_kept_entry_id)
+            .unwrap();
+        assert!(
+            matches!(
+                &path[kept_pos].payload,
+                SessionPayload::Message {
+                    message: AgentMessage::Assistant { content, .. }
+                } if content.iter().any(|p| matches!(p, AssistantContentPart::ToolCall { id, .. } if id == "tc_read_ok"))
+            ),
+            "cut boundary across ThinkingLevelChange metadata must back up to Assistant ToolCall (kept_pos={kept_pos})"
+        );
+        assert!(
+            !matches!(
+                path[kept_pos].payload,
+                SessionPayload::Message {
+                    message: AgentMessage::ToolResult { .. }
+                }
+            ),
+            "compaction keep boundary must not start directly on an orphaned ToolResult"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

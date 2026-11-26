@@ -1,0 +1,357 @@
+import React, { useEffect, useRef, useState } from "react";
+import {
+  ChevronRight,
+  ChevronDown,
+  FileText,
+  FilePlus2,
+  FileDiff,
+  Terminal,
+  Check,
+  XCircle,
+  Loader2,
+  Compass,
+  Target,
+  Search,
+  FolderSearch,
+  FolderOpen,
+} from "lucide-react";
+import type { ToolResultContentPart, ToolResultDetails } from "@/types/ipc";
+import { DiffView } from "./DiffView";
+import { useAppStore } from "@/stores/useAppStore";
+import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
+import { useI18n } from "@/lib/i18n";
+
+export interface ToolCardProps {
+  toolCallId: string;
+  toolName: string;
+  argumentsObj: Record<string, unknown>;
+  status: "streamingArgs" | "running" | "done" | "error";
+  startedAt?: number;
+  durationMs?: number;
+  liveOutput?: string;
+  resultContent?: ToolResultContentPart[];
+  details?: ToolResultDetails;
+}
+
+function formatToolElapsed(ms: number): string {
+  const sec = Math.max(0, ms / 1000);
+  if (sec < 60) return `${sec.toFixed(1)}s`;
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}m${String(s).padStart(2, "0")}s`;
+}
+
+export const ToolCard: React.FC<ToolCardProps> = ({
+  toolName,
+  argumentsObj,
+  status,
+  startedAt,
+  durationMs,
+  liveOutput,
+  resultContent,
+  details,
+}) => {
+  const [expanded, setExpanded] = useState(status === "running" && toolName === "bash");
+  const fallbackStartRef = useRef<number>(startedAt ?? Date.now());
+  if (startedAt !== undefined && fallbackStartRef.current !== startedAt) {
+    fallbackStartRef.current = startedAt;
+  }
+
+  const isRunning = status === "running" || status === "streamingArgs";
+  const isError = status === "error";
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!isRunning) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 250);
+    return () => window.clearInterval(timer);
+  }, [isRunning]);
+
+  const runningElapsedMs = isRunning
+    ? Math.max(0, nowMs - (startedAt ?? fallbackStartRef.current))
+    : undefined;
+
+  const openFilePreview = useWorkspaceStore((s) => s.openFilePreview);
+  const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
+  const { t } = useI18n();
+
+  const pathArg = typeof argumentsObj?.path === "string" ? argumentsObj.path : undefined;
+  const cmdArg = typeof argumentsObj?.command === "string" ? argumentsObj.command : undefined;
+  const planTitleArg =
+    typeof argumentsObj?.title === "string" ? argumentsObj.title : undefined;
+
+  const Icon =
+    toolName === "read"
+      ? FileText
+      : toolName === "write"
+        ? FilePlus2
+        : toolName === "edit"
+          ? FileDiff
+          : toolName === "grep"
+            ? Search
+            : toolName === "find"
+              ? FolderSearch
+              : toolName === "ls"
+                ? FolderOpen
+                : toolName === "exit_plan_mode"
+                  ? Compass
+                  : toolName === "get_goal" || toolName === "create_goal" || toolName === "update_goal"
+                    ? Target
+                    : Terminal;
+
+  const titleLabel =
+    toolName === "read"
+      ? t("tool.read")
+      : toolName === "write"
+        ? t("tool.write")
+        : toolName === "edit"
+          ? t("tool.edit")
+          : toolName === "grep"
+            ? t("tool.grep")
+            : toolName === "find"
+              ? t("tool.find")
+              : toolName === "ls"
+                ? t("tool.ls")
+                : toolName === "exit_plan_mode"
+                  ? t("tool.plan")
+                  : toolName === "get_goal" || toolName === "create_goal" || toolName === "update_goal"
+                    ? t("tool.goal")
+                    : t("tool.bash");
+
+  const summaryText = (() => {
+    if (toolName === "bash") return cmdArg || "...";
+    if (toolName === "grep") {
+      const pat = typeof argumentsObj?.pattern === "string" ? argumentsObj.pattern : "";
+      return pathArg ? `${pat} (${pathArg})` : pat || "...";
+    }
+    if (toolName === "find") {
+      const pat = typeof argumentsObj?.pattern === "string" ? argumentsObj.pattern : "";
+      return pathArg ? `${pat} @ ${pathArg}` : pat || "...";
+    }
+    if (toolName === "ls") {
+      return pathArg || ".";
+    }
+    if (toolName === "exit_plan_mode") return planTitleArg || t("plan.reviewDefaultTitle");
+    if (toolName === "create_goal") {
+      return typeof argumentsObj?.objective === "string" ? argumentsObj.objective : "create";
+    }
+    if (toolName === "update_goal") {
+      const act = typeof argumentsObj?.action === "string" ? argumentsObj.action : "update";
+      return `${act}`;
+    }
+    if (toolName === "get_goal") return "inspect";
+    if (pathArg) {
+      if (toolName === "read" && details?.shownLines) {
+        return `${pathArg} (L${details.shownLines})`;
+      }
+      return pathArg;
+    }
+    return JSON.stringify(argumentsObj);
+  })();
+
+  const resultText =
+    liveOutput ||
+    (resultContent || [])
+      .filter((p): p is { type: "text"; text: string } => p.type === "text")
+      .map((p) => p.text)
+      .join("\n");
+
+  const handleOpenInWorkbench = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!pathArg) return;
+    openFilePreview(pathArg);
+    setActiveWorkbenchTab("files");
+  };
+
+  return (
+    <div className="flex flex-col">
+      {/* DSH ToolRow: 24px single-line borderless disclosure row */}
+      <div
+        role="button"
+        tabIndex={0}
+        aria-expanded={expanded}
+        onClick={() => setExpanded((v) => !v)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            setExpanded((v) => !v);
+          }
+        }}
+        className={`group/row flex items-center min-h-[24px] py-0.5 px-1 -mx-1 rounded-lg cursor-pointer select-none transition-colors hover:bg-hover ${
+          expanded ? "text-tx-primary" : "text-tx-tertiary hover:text-tx-secondary"
+        }`}
+      >
+        {/* 16px leading status/tool glyph */}
+        <span className="flex h-4 w-4 shrink-0 items-center justify-center mr-1.5">
+          {isRunning ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+          ) : isError ? (
+            <XCircle className="w-3.5 h-3.5 text-danger" />
+          ) : (
+            <Icon className="w-3.5 h-3.5 text-tx-tertiary group-hover/row:text-tx-secondary" />
+          )}
+        </span>
+
+        {/* Title (13px) */}
+        <span
+          className={`text-[13px] leading-[24px] shrink-0 ${
+            isRunning ? "text-tx-primary animate-pulse" : ""
+          }`}
+        >
+          {titleLabel}
+        </span>
+
+        {/* 2x2px DSH dot separator */}
+        <span className="w-[2px] h-[2px] rounded-[1px] bg-tx-muted mx-2 shrink-0" />
+
+        {/* Summary / dotted-underline file link */}
+        <div className="flex-1 min-w-0 flex items-center gap-1.5">
+          {pathArg ? (
+            <button
+              type="button"
+              onClick={handleOpenInWorkbench}
+              className="truncate text-left text-[13px] leading-[24px] underline decoration-dotted underline-offset-[3px] decoration-current hover:text-tx-primary cursor-pointer max-w-full"
+              title={pathArg}
+            >
+              {summaryText}
+            </button>
+          ) : (
+            <span
+              className={`truncate font-mono text-[12px] leading-[24px] ${
+                isError ? "text-danger" : ""
+              }`}
+              title={summaryText}
+            >
+              {summaryText}
+            </span>
+          )}
+
+          {/* Diff +/- mono stat (colored on row hover or expand) */}
+          {(details?.addedLines !== undefined || details?.removedLines !== undefined) && (
+            <span className="ml-1 font-mono text-[11px] shrink-0 translate-y-[0.5px]">
+              {Boolean(details.addedLines) && (
+                <span
+                  className={
+                    expanded
+                      ? "text-success"
+                      : "text-tx-tertiary group-hover/row:text-success transition-colors"
+                  }
+                >
+                  +{details.addedLines}
+                </span>
+              )}
+              {Boolean(details.addedLines) && Boolean(details.removedLines) && (
+                <span className="mx-0.5" />
+              )}
+              {Boolean(details.removedLines) && (
+                <span
+                  className={
+                    expanded
+                      ? "text-danger"
+                      : "text-tx-tertiary group-hover/row:text-danger transition-colors"
+                  }
+                >
+                  -{details.removedLines}
+                </span>
+              )}
+            </span>
+          )}
+        </div>
+
+        {/* Exit code capsule, status badge & duration */}
+        <div className="flex items-center gap-1.5 ml-2 shrink-0">
+          {status === "streamingArgs" ? (
+            <span className="inline-flex items-center rounded-full bg-accent-subtle px-1.5 py-0 text-[10px] leading-4 font-medium text-accent">
+              {t("tool.status.preparing")}
+            </span>
+          ) : status === "running" ? (
+            <span className="inline-flex items-center rounded-full bg-accent-subtle px-1.5 py-0 text-[10px] leading-4 font-medium text-accent tabular-nums">
+              {t("tool.status.running")}
+              {runningElapsedMs !== undefined ? ` ${formatToolElapsed(runningElapsedMs)}` : ""}
+            </span>
+          ) : null}
+
+          {details?.exitCode !== undefined && details.exitCode !== null ? (
+            <span
+              className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0 font-mono text-[10px] leading-4 ${
+                details.exitCode === 0
+                  ? "bg-success-bg text-success"
+                  : "bg-danger-bg text-danger"
+              }`}
+            >
+              {details.exitCode === 0 && <Check className="w-2.5 h-2.5" />}
+              exit {details.exitCode}
+            </span>
+          ) : status === "done" ? (
+            <span className="inline-flex items-center gap-0.5 rounded-full bg-success-bg px-1.5 py-0 text-[10px] leading-4 text-success">
+              <Check className="w-2.5 h-2.5" />
+              {t("tool.status.done")}
+            </span>
+          ) : isError ? (
+            <span className="inline-flex items-center rounded-full bg-danger-bg px-1.5 py-0 text-[10px] leading-4 text-danger">
+              {t("tool.status.error")}
+            </span>
+          ) : null}
+
+          {durationMs !== undefined && (
+            <span className="text-[11px] text-tx-muted tabular-nums">
+              {durationMs}ms
+            </span>
+          )}
+
+          <span className="text-tx-muted opacity-50 group-hover/row:opacity-100 transition-opacity">
+            {expanded ? (
+              <ChevronDown className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5" />
+            )}
+          </span>
+        </div>
+      </div>
+
+      {/* DSH Expanded Card (16px radius, 0.5px border, --dsw-bg-code) */}
+      {expanded && (
+        <div className="my-1 ml-1 overflow-hidden rounded-2xl border-[0.5px] border-bd-strong bg-code">
+          {(toolName === "edit" || toolName === "write") &&
+          details?.hunks &&
+          details.hunks.length > 0 ? (
+            <DiffView hunks={details.hunks} />
+          ) : (
+            <div className="divide-y-[0.5px] divide-bd-strong text-[12px] font-mono">
+              {cmdArg && (
+                <div className="grid grid-cols-[max-content_1fr] gap-x-3.5 px-4 py-2.5 max-h-[120px] overflow-y-auto">
+                  <span className="text-tx-muted select-none">IN</span>
+                  <span className="text-tx-primary whitespace-pre-wrap break-all">
+                    {cmdArg}
+                  </span>
+                </div>
+              )}
+              {toolName === "exit_plan_mode" && typeof argumentsObj?.plan === "string" && (
+                <div className="grid grid-cols-[max-content_1fr] gap-x-3.5 px-4 py-2.5 max-h-[260px] overflow-y-auto">
+                  <span className="text-tx-muted select-none">PLAN</span>
+                  <pre className="text-tx-primary whitespace-pre-wrap break-words leading-relaxed">
+                    {argumentsObj.plan}
+                  </pre>
+                </div>
+              )}
+              <div className="grid grid-cols-[max-content_1fr] gap-x-3.5 px-4 py-2.5 max-h-[220px] overflow-y-auto">
+                <span className="text-tx-muted select-none">OUT</span>
+                <div className="min-w-0">
+                  <pre className="text-tx-primary whitespace-pre-wrap break-words leading-relaxed">
+                    {resultText || (isRunning ? t("tool.running") : t("tool.noOutput"))}
+                  </pre>
+                  {details?.fullOutputPath && (
+                    <div className="mt-2 pt-1.5 border-t-[0.5px] border-bd-subtle text-[11px] text-tx-muted">
+                      {t("tool.fullLog")}: {details.fullOutputPath}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
