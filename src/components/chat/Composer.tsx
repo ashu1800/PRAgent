@@ -828,19 +828,12 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const cyclePermissionMode = async () => {
     const nextPerm = nextPermissionPolicy(permissionMode);
-    const nextLabel =
-      nextPerm === "readOnly"
-        ? t("perm.readOnly")
-        : nextPerm === "confirm"
-        ? t("perm.confirm")
-        : t("perm.full");
     try {
       await saveSettings(
         { ...(bundle?.globalSettings || {}), permissionMode: nextPerm },
         "global",
         cwd || undefined
       );
-      flashNotice(t("perm.switchedNotice", { mode: nextLabel }));
     } catch (err) {
       flashNotice(String(err), true);
     }
