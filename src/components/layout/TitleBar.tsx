@@ -34,6 +34,8 @@ export const TitleBar: React.FC = () => {
   const pushRecentCwd = useAppStore((s) => s.pushRecentCwd);
   const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
   const activeWorkbenchTab = useAppStore((s) => s.activeWorkbenchTab);
+  const workbenchOpen = useAppStore((s) => s.workbenchOpen);
+  const setWorkbenchOpen = useAppStore((s) => s.setWorkbenchOpen);
   const { locale, setLocale, t } = useI18n();
   const createNewSession = useSessionStore((s) => s.createNewSession);
   const cwd = useWorkspaceStore((s) => s.cwd);
@@ -235,12 +237,18 @@ export const TitleBar: React.FC = () => {
           { id: "terminal" as const, label: t("wb.tab.terminal"), Icon: Terminal },
           { id: "context" as const, label: t("wb.tab.context"), Icon: Cpu },
         ].map(({ id, label, Icon }) => {
-          const active = activeWorkbenchTab === id;
+          const active = workbenchOpen && activeWorkbenchTab === id;
           return (
             <button
               key={id}
               type="button"
-              onClick={() => setActiveWorkbenchTab(id)}
+              onClick={() => {
+                if (active) {
+                  setWorkbenchOpen(false);
+                } else {
+                  setActiveWorkbenchTab(id);
+                }
+              }}
               className={`${iconButton} ${
                 active ? "bg-hover text-accent" : ""
               }`}
