@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useMemo, useRef, useState } from "react";
+import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   FolderOpen,
@@ -146,6 +146,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const { t } = useI18n();
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const scrollRafRef = useRef<number | null>(null);
   const wsMenuRef = useRef<HTMLDivElement>(null);
   const [autoStick, setAutoStick] = useState(true);
@@ -309,12 +310,37 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     });
   };
 
-  useEffect(() => {
-    if (!isHeroPhase && autoStick && scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-      if (latestUserTurnId) setActiveTurnId(latestUserTurnId);
-    }
-  }, [isHeroPhase, current?.linearEntries.length, liveInlineBash, isCompacting, autoStick, latestUserTurnId]);
+  useLayoutEffect(() => {
+    if (isHeroPhase || !autoStick || !scrollRef.current) return;
+    const el = scrollRef.current;
+    const stickToBottom = () => {
+      if (scrollRef.current === el) el.scrollTop = el.scrollHeight;
+    };
+
+    stickToBottom();
+    if (latestUserTurnId) setActiveTurnId(latestUserTurnId);
+    const raf1 = requestAnimationFrame(stickToBottom);
+    const raf2 = requestAnimationFrame(() => requestAnimationFrame(stickToBottom));
+    const observer =
+      contentRef.current && typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(stickToBottom)
+        : null;
+    if (contentRef.current && observer) observer.observe(contentRef.current);
+
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+      observer?.disconnect();
+    };
+  }, [
+    isHeroPhase,
+    autoStick,
+    current?.sessionId,
+    current?.linearEntries.length,
+    liveInlineBash,
+    isCompacting,
+    latestUserTurnId,
+  ]);
 
   const scrollToBottom = () => {
     if (scrollRef.current) {
@@ -447,7 +473,10 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
           />
         )}
 
-        <div className="mx-auto w-full max-w-[740px] pt-4 pb-6 flex-1">
+        <div
+          ref={contentRef}
+          className="mx-auto w-full max-w-[740px] pt-4 pb-6 flex-1"
+        >
           {current?.loadWarnings && current.loadWarnings.length > 0 && (
             <div className="mb-3 rounded-xl border-[0.5px] border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300">
               <div className="font-medium">
