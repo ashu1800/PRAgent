@@ -93,7 +93,7 @@ PRAgent/
         │   ├── mod.rs
         │   ├── paths.rs                # ~/.pi/agent/ 与 .pi/ 解析（支持 PI_CODING_AGENT_DIR）
         │   ├── settings.rs             # settings.json 读写与合并（全局 + 项目）
-        │   ├── models.rs               # models.json 与内置默认模型注册表
+        │   ├── models.rs               # models.json 自定义 Provider 注册表（不内置供应商）
         │   └── auth.rs                 # auth.json 读写（0600 权限处理） + Env 回退
         ├── resources/
         │   ├── mod.rs

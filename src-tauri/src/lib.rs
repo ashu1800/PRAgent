@@ -442,17 +442,14 @@ mod tests {
     }
 
     #[test]
-    fn test_builtin_providers_and_custom_override() {
+    fn test_custom_providers_only() {
         use crate::config::models::{
             build_resolved_providers, find_resolved_model, ApiProtocol, ModelDefinition,
             ModelsConfig, ProviderConfig,
         };
 
         let empty = ModelsConfig::default();
-        let builtins = build_resolved_providers(&empty);
-        assert_eq!(builtins.len(), 6);
-        assert!(builtins.iter().all(|p| p.is_builtin));
-        assert!(find_resolved_model(&builtins, "openai", "gpt-5").is_some());
+        assert!(build_resolved_providers(&empty).is_empty());
 
         let mut custom = ModelsConfig::default();
         custom.providers.insert(
@@ -479,7 +476,7 @@ mod tests {
             },
         );
         let list = build_resolved_providers(&custom);
-        assert_eq!(list.len(), 7);
+        assert_eq!(list.len(), 1);
         let gateway = list.iter().find(|p| p.id == "my-gw").unwrap();
         assert!(!gateway.is_builtin);
         let found = find_resolved_model(&list, "my-gw", "m1").unwrap();

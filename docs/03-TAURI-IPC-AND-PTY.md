@@ -82,7 +82,7 @@ export interface SessionLoadedState {
 ### 2.3 配置、模型、认证与静态资源 (`commands/config_cmd.rs`)
 | Command 名 | 参数 | 返回值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `config_get_state` | `cwd?: string` | `Promise<ConfigBundle>` | 返回合并后的 `PiSettings`、`ModelsConfig`（含内置 + 自定义）、脱敏后的 `AuthStatus`（仅告知已配置哪家及掩码前缀 `sk-***1234`，或编辑弹窗按需读取）、`UiPreferences` |
+| `config_get_state` | `cwd?: string` | `Promise<ConfigBundle>` | 返回合并后的 `PiSettings`、`ModelsConfig`（仅用户自定义 Provider）、脱敏后的 `AuthStatus`（仅告知已配置哪家及掩码前缀 `sk-***1234`，或编辑弹窗按需读取）、`UiPreferences` |
 | `config_save_settings` | `settings: PiSettings`, `scope: "global" \| "project"`, `cwd?: string` | `Promise<void>` | 保留 `unknown_fields` 写回 `settings.json` |
 | `config_save_models` | `models: ModelsConfig` | `Promise<void>` | 写回 `~/.pi/agent/models.json` |
 | `config_save_auth_key` | `provider: string`, `apiKey: string \| null` | `Promise<void>` | 新增/更新/删除 `auth.json` 中的 `api_key`（保留其他 provider 与 oauth 字段） |

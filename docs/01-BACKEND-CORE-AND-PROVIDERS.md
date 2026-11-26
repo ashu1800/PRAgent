@@ -64,7 +64,7 @@ pub struct ThinkingBudgets {
 > **UI 自身私有设置**（如 DSH 主题 `light/dark/system`、字体缩放 `12..17px`、左侧栏折叠、右侧栏宽度、常用工作区历史）建议存放在 `<agent_dir>/dsh-ui.json` 或 Tauri `app_data_dir/ui_state.json`，避免污染 Pi 原生 `settings.json` 校验。
 
 ### 2.2 `models.json` (`config/models.rs`)
-支持配置自定义 Provider、中转代理、本地 Ollama/vLLM 以及覆盖内置模型参数：
+支持配置自定义 Provider、中转代理、本地 Ollama/vLLM 以及自定义模型参数：
 
 ```rust
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -108,13 +108,7 @@ pub struct ModelDefinition {
 }
 ```
 
-**内置默认模型注册表**：在 Rust 内置一份默认 Provider/Model 预设（可通过 `models.json` 合并覆盖）：
-- `anthropic` (`https://api.anthropic.com`, `anthropic-messages`)：Claude 4 / 3.7 / 3.5 Sonnet 等
-- `openai` (`https://api.openai.com/v1`, `openai-responses` / `openai-completions`)：GPT-5 / o3 / o4-mini / GPT-4.1 等
-- `google` (`https://generativelanguage.googleapis.com/v1beta`, `google-generative-ai`)：Gemini 2.5 Pro / Flash 等
-- `deepseek` (`https://api.deepseek.com/v1`, `openai-completions`)：DeepSeek Chat / Reasoner
-- `openrouter` (`https://openrouter.ai/api/v1`, `openai-completions`)
-- `ollama` (`http://localhost:11434/v1`, `openai-completions`，免 Key 可运行)
+**模型注册表**：PRAgent **不内置 Provider**，`config_get_state` 只返回 `models.json` 中用户实际配置的 Provider。全新安装需先在设置页添加自定义 Provider（例如 Anthropic、OpenAI、DeepSeek、Ollama 等），不会自动生成供应商或模型。
 
 ### 2.3 `auth.json` 与密钥解析优先级 (`config/auth.rs`)
 ```rust

@@ -494,43 +494,11 @@ pub fn builtin_providers() -> Vec<(String, ProviderConfig)> {
 }
 
 pub fn build_resolved_providers(custom: &ModelsConfig) -> Vec<ResolvedProvider> {
-    let mut merged: Vec<(String, ProviderConfig, bool)> = builtin_providers()
-        .into_iter()
-        .map(|(id, cfg)| (id, cfg, true))
+    let merged: Vec<(String, ProviderConfig, bool)> = custom
+        .providers
+        .iter()
+        .map(|(provider_id, cfg)| (provider_id.clone(), cfg.clone(), false))
         .collect();
-
-    for (provider_id, cfg) in &custom.providers {
-        if let Some((_, base, _)) = merged.iter_mut().find(|(id, _, _)| id == provider_id) {
-            if !cfg.base_url.trim().is_empty() {
-                base.base_url = cfg.base_url.clone();
-            }
-            if cfg.name.is_some() {
-                base.name = cfg.name.clone();
-            }
-            if cfg.api.is_some() {
-                base.api = cfg.api;
-            }
-            if cfg.api_key.is_some() {
-                base.api_key = cfg.api_key.clone();
-            }
-            if cfg.retry_policy.is_some() {
-                base.retry_policy = cfg.retry_policy.clone();
-            }
-            base.headers.extend(cfg.headers.clone());
-            if cfg.auth_header.is_some() {
-                base.auth_header = cfg.auth_header;
-            }
-            if cfg.compat.is_some() {
-                base.compat = cfg.compat.clone();
-            }
-            if !cfg.models.is_empty() {
-                base.models = cfg.models.clone();
-            }
-            base.extra.extend(cfg.extra.clone());
-        } else {
-            merged.push((provider_id.clone(), cfg.clone(), false));
-        }
-    }
 
     let mut list: Vec<ResolvedProvider> = merged
         .into_iter()

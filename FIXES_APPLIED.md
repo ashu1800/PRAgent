@@ -19,7 +19,7 @@
 | P0-1 | 已修复 | `PiPaths` 配置默认改为 `~/.pi/agent` 与 `<cwd>/.pi`；会话库单独使用 `~/.pragent/sessions`；支持 `PI_CODING_AGENT_DIR`，保留 `PRAGENT_AGENT_DIR` 和旧目录回退；前端文案同步 |
 | P1-1 | 已修复 | `auth.json` 恢复 Pi 兼容明文写入；旧 `dpapi:v1:` 仍可读取，下次保存迁移为明文 |
 | P1-2 | 已修复 | OAuth 登录改用 `AuthStore::load(auth_path)?`，解析失败不再用空 store 覆盖全部凭据 |
-| P1-3 | 已修复 | 新增 Anthropic/OpenAI/Google/DeepSeek/OpenRouter/Ollama 六个内置 Provider 与默认模型；`models.json` 可覆盖 |
+| P1-3 | 已修复（按用户要求调整） | 不内置任何 Provider；只加载 `models.json` 中的自定义 Provider/模型，空配置时列表为空 |
 | P1-4 | 已修复 | 修复 `gemini.rs` clippy；steer E2E 改为启动前注入队列，消除竞态；全仓 `cargo fmt`；CI 门禁已实测通过 |
 | P1-5 | 已修复 | bash 实时流 2MB 上限；默认 300s 超时；前端 live output 2MB 截断 |
 | P1-6 | 已修复 | 原子替换保留原 Unix mode 与 Windows 只读属性 |
