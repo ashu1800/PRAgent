@@ -33,6 +33,7 @@ import {
 } from "@/lib/agentHelpers";
 import { safeCopyText } from "@/lib/clipboard";
 import { useI18n } from "@/lib/i18n";
+import { ThinkingLevelSlider } from "./ThinkingLevelSlider";
 import type { ThinkingLevel } from "@/types/ipc";
 
 const THINKING_OPTIONS: { value: ThinkingLevel; label: string }[] = [
@@ -43,24 +44,6 @@ const THINKING_OPTIONS: { value: ThinkingLevel; label: string }[] = [
   { value: "high", label: "High" },
   { value: "xhigh", label: "Max" },
 ];
-
-function formatThinkingBadge(level: ThinkingLevel): string {
-  switch (level) {
-    case "off":
-      return "";
-    case "minimal":
-      return "Min";
-    case "low":
-      return "Low";
-    case "medium":
-      return "Medium";
-    case "high":
-      return "High";
-    case "xhigh":
-    case "max":
-      return "Max";
-  }
-}
 
 interface AutocompleteItem {
   id: string;
@@ -865,10 +848,6 @@ export const Composer: React.FC<ComposerProps> = ({
         (opt.value === "xhigh" && allowed.has("max"))
     );
   }, [displayModelObj?.reasoningLevels]);
-  const thinkingBadge = Boolean(displayModelObj?.reasoning)
-    ? formatThinkingBadge(effectiveThinkingLevel)
-    : "";
-
   return (
     <div className="relative w-full">
       {/* Slash / File Autocomplete Popover */}
@@ -1096,9 +1075,6 @@ export const Composer: React.FC<ComposerProps> = ({
                   >
                     {displayModelObj ? displayModelObj.name : t("composer.noModel")}
                   </span>
-                  {thinkingBadge && (
-                    <span className="text-tx-tertiary font-normal">{thinkingBadge}</span>
-                  )}
                   <ChevronDown className="w-3.5 h-3.5 text-tx-tertiary ml-0.5 shrink-0" />
                 </button>
 
@@ -1109,51 +1085,6 @@ export const Composer: React.FC<ComposerProps> = ({
                       onClick={() => setModelPopoverOpen(false)}
                     />
                     <div className="absolute bottom-full right-0 mb-2 w-80 rounded-2xl bg-elevated dsw-shadow-popover p-2.5 z-40 text-xs">
-                      {/* Thinking Level Segmented Strip inside Model Popover */}
-                      <div className="mb-2.5 pb-2.5 border-b-[0.5px] border-bd-subtle">
-                        <div className="flex items-center justify-between mb-1.5 px-1">
-                          <span className="text-[11px] font-medium text-tx-secondary">
-                            {t("composer.thinkingTitle")}
-                          </span>
-                          <span className="text-[10px] text-tx-muted">
-                            {displayModelObj?.reasoning === false
-                              ? t("composer.thinkingUnsupported")
-                              : effectiveThinkingLevel}
-                          </span>
-                        </div>
-                        <div className="grid grid-flow-col auto-cols-fr gap-1 rounded-xl bg-sidebar p-1">
-                          {visibleThinkingOptions.map((opt) => {
-                            const active =
-                              effectiveThinkingLevel === opt.value ||
-                              (opt.value === "xhigh" && effectiveThinkingLevel === "max");
-                            return (
-                              <button
-                                key={opt.value}
-                                type="button"
-                                disabled={!displayModelObj?.reasoning}
-                                onClick={async () => {
-                                  try {
-                                    if (!current && cwd) {
-                                      await createNewSession(cwd, displayModelObj?.provider, displayModelObj?.id);
-                                    }
-                                    await setThinkingLevel(opt.value);
-                                  } catch (err) {
-                                    flashNotice(String(err), true);
-                                  }
-                                }}
-                                className={`rounded-lg py-1 text-[11px] font-medium transition-colors disabled:opacity-40 cursor-pointer ${
-                                  active
-                                    ? "bg-elevated text-accent shadow-xs"
-                                    : "text-tx-tertiary hover:text-tx-primary"
-                                }`}
-                              >
-                                {opt.label}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-
                       {/* Searchable Model List */}
                       {isScoped && (
                         <div className="mb-1 px-1 text-[10px] text-accent">
@@ -1234,6 +1165,23 @@ export const Composer: React.FC<ComposerProps> = ({
                   </>
                 )}
               </div>
+            )}
+
+            {displayModelObj?.reasoning && (
+              <ThinkingLevelSlider
+                value={effectiveThinkingLevel}
+                options={visibleThinkingOptions}
+                onChange={async (level) => {
+                  try {
+                    if (!current && cwd) {
+                      await createNewSession(cwd, displayModelObj.provider, displayModelObj.id);
+                    }
+                    await setThinkingLevel(level);
+                  } catch (err) {
+                    flashNotice(String(err), true);
+                  }
+                }}
+              />
             )}
 
             {/* Steer vs Follow-up selector when streaming + Single DSH 32x32 Circular Primary Action */}
