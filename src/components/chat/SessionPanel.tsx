@@ -166,9 +166,6 @@ export const SessionPanel: React.FC = () => {
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
                 <span className="text-[12px] font-semibold text-tx-primary">PRAgent</span>
-                <span className="rounded bg-hover px-1 py-0.5 font-mono text-[8px] font-semibold tracking-wide text-tx-tertiary">
-                  PI-CORE
-                </span>
               </div>
               <div className="mt-0.5 truncate text-[10px] text-tx-muted" title={cwd}>
                 {cwd || t("session.panel.noWorkspace")}
