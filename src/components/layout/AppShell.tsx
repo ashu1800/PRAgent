@@ -220,7 +220,7 @@ export const AppShell: React.FC = () => {
               </button>
 
               {!isHeroPhase && current && (
-                <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex items-center gap-2.5 min-w-0 md:hidden">
                   <button
                     type="button"
                     onClick={handleRename}

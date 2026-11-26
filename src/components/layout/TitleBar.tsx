@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 import {
   PanelLeft,
   Minus,
@@ -19,6 +20,11 @@ import {
   GitCompare,
   Cpu,
   Activity,
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  Pencil,
+  Trash2,
 } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -42,6 +48,8 @@ export const TitleBar: React.FC = () => {
   const { locale, setLocale, t } = useI18n();
   const createNewSession = useSessionStore((s) => s.createNewSession);
   const currentSession = useSessionStore((s) => s.current);
+  const renameSession = useSessionStore((s) => s.renameSession);
+  const deleteSession = useSessionStore((s) => s.deleteSession);
   const hasActiveConversation = Boolean(
     currentSession?.linearEntries.some(
       (entry) => entry.kind === "message" && entry.message.role === "user"
@@ -52,6 +60,8 @@ export const TitleBar: React.FC = () => {
 
   const [maximized, setMaximized] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [titleMenuOpen, setTitleMenuOpen] = useState(false);
+  const [openInOpen, setOpenInOpen] = useState(false);
 
   useEffect(() => {
     const win = getCurrentWindow();
@@ -95,6 +105,49 @@ export const TitleBar: React.FC = () => {
       : theme === "dark"
       ? t("settings.theme.dark")
       : t("settings.theme.system");
+
+  const closeTitleMenu = () => {
+    setTitleMenuOpen(false);
+    setOpenInOpen(false);
+  };
+
+  const handleRenameSession = async () => {
+    if (!currentSession) return;
+    closeTitleMenu();
+    const next = window.prompt(t("header.renamePrompt"), currentSession.name || "");
+    if (!next?.trim()) return;
+    try {
+      await renameSession(next.trim());
+    } catch (err) {
+      console.error("Failed to rename session:", err);
+    }
+  };
+
+  const handleDeleteSession = async () => {
+    if (!currentSession) return;
+    closeTitleMenu();
+    if (!window.confirm(t("session.menu.deleteConfirm"))) return;
+    try {
+      await deleteSession(currentSession.sessionPath);
+    } catch (err) {
+      console.error("Failed to delete session:", err);
+    }
+  };
+
+  const handleOpenSessionPath = async (target: "explorer" | "vscode") => {
+    const sessionPath = currentSession?.cwd || cwd;
+    closeTitleMenu();
+    if (!sessionPath) return;
+    try {
+      if (target === "explorer") {
+        await openPath(sessionPath);
+      } else {
+        await openUrl(`vscode://file/${encodeURI(sessionPath.replace(/\\/g, "/"))}`);
+      }
+    } catch (err) {
+      console.error(`Failed to open session in ${target}:`, err);
+    }
+  };
 
   const iconButton =
     "flex h-8 w-8 items-center justify-center rounded-lg text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary";
@@ -232,6 +285,91 @@ export const TitleBar: React.FC = () => {
           )}
         </div>
       </div>
+
+      {currentSession && (
+        <div className="relative ml-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => {
+              setTitleMenuOpen((open) => !open);
+              setOpenInOpen(false);
+            }}
+            className="flex min-w-0 max-w-[300px] items-center gap-1 rounded-lg px-2 py-1 text-[13px] font-medium text-tx-primary transition-colors hover:bg-hover"
+            aria-haspopup="menu"
+            aria-expanded={titleMenuOpen}
+            title={currentSession.name || t("header.untitledSession")}
+          >
+            <span className="truncate">{currentSession.name || t("header.untitledSession")}</span>
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-tx-tertiary" />
+          </button>
+
+          {titleMenuOpen && (
+            <>
+              <div className="fixed inset-0 z-40" onClick={closeTitleMenu} />
+              <div
+                role="menu"
+                className="absolute left-0 top-full z-50 mt-1 w-[210px] rounded-xl border-[0.5px] border-bd-strong bg-elevated p-1.5 text-xs text-tx-primary dsw-shadow-popover"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-haspopup="menu"
+                  aria-expanded={openInOpen}
+                  onClick={() => setOpenInOpen((open) => !open)}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+                >
+                  <span className="flex items-center gap-2">
+                    <FolderOpen className="h-3.5 w-3.5 text-tx-tertiary" />
+                    <span>{t("session.menu.openIn")}</span>
+                  </span>
+                  <ChevronRight className="h-3.5 w-3.5 text-tx-tertiary" />
+                </button>
+                {openInOpen && (
+                  <div className="ml-3 space-y-0.5 border-l-[0.5px] border-bd-subtle pl-2">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => handleOpenSessionPath("explorer")}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5 text-tx-tertiary" />
+                      <span>{t("session.menu.explorer")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => handleOpenSessionPath("vscode")}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5 text-tx-tertiary" />
+                      <span>{t("session.menu.vsCode")}</span>
+                    </button>
+                  </div>
+                )}
+                <div className="my-1 border-t-[0.5px] border-bd-subtle" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={handleRenameSession}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+                >
+                  <Pencil className="h-3.5 w-3.5 text-tx-tertiary" />
+                  <span>{t("sidebar.renameSession")}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={handleDeleteSession}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-danger hover:bg-danger-bg"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>{t("sidebar.deleteSession")}</span>
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
 
       <div
         data-tauri-drag-region
