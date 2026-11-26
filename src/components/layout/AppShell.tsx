@@ -1,5 +1,5 @@
 import React, { useEffect } from "react";
-import { PanelLeft, PanelRight, GitBranch, MoreHorizontal } from "lucide-react";
+import { PanelLeft, PanelRight, GitBranch, MoreHorizontal, ListTree } from "lucide-react";
 import { DEFAULT_HOTKEYS, type HotkeyAction, useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -9,6 +9,7 @@ import { TitleBar } from "./TitleBar";
 import { LeftSidebar } from "./LeftSidebar";
 import { RightWorkbench } from "./RightWorkbench";
 import { ChatView } from "@/components/chat/ChatView";
+import { SessionPanel } from "@/components/chat/SessionPanel";
 
 function matchesHotkey(e: KeyboardEvent, combo: string): boolean {
   if (!combo) return false;
@@ -35,6 +36,8 @@ export const AppShell: React.FC = () => {
   const setMobileDrawerOpen = useAppStore((s) => s.setMobileDrawerOpen);
   const workbenchOpen = useAppStore((s) => s.workbenchOpen);
   const setWorkbenchOpen = useAppStore((s) => s.setWorkbenchOpen);
+  const sessionPanelOpen = useAppStore((s) => s.sessionPanelOpen);
+  const setSessionPanelOpen = useAppStore((s) => s.setSessionPanelOpen);
   const setTreeModalOpen = useAppStore((s) => s.setTreeModalOpen);
   const openSettings = useAppStore((s) => s.openSettings);
 
@@ -245,6 +248,25 @@ export const AppShell: React.FC = () => {
                 </button>
               )}
 
+              {current && (
+                <button
+                  type="button"
+                  onClick={() => setSessionPanelOpen(!sessionPanelOpen)}
+                  className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
+                    sessionPanelOpen
+                      ? "bg-hover text-accent"
+                      : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
+                  }`}
+                  title={
+                    sessionPanelOpen
+                      ? t("header.sessionPanelHide")
+                      : t("header.sessionPanelShow")
+                  }
+                >
+                  <ListTree className="w-[15px] h-[15px]" />
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => openSettings("models")}
@@ -270,6 +292,9 @@ export const AppShell: React.FC = () => {
           </header>
 
           <ChatView isHeroPhase={isHeroPhase} />
+          {current && sessionPanelOpen && (
+            <SessionPanel onClose={() => setSessionPanelOpen(false)} />
+          )}
         </div>
 
         {/* Right Multi-tab Workbench kept mounted to preserve live PTY terminals */}

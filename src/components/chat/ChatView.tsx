@@ -22,7 +22,6 @@ import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ToolCallGroup } from "@/components/tools/ToolCallGroup";
 import { Composer } from "./Composer";
 import { QueueBanner } from "./QueueBanner";
-import { StatsPills } from "./StatsPills";
 import { TurnNavigator } from "./TurnNavigator";
 import { PlanReviewCard } from "./PlanReviewCard";
 import { ToolApprovalCard } from "./ToolApprovalCard";
@@ -520,14 +519,13 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
           )}
         </div>
 
-        {/* Sticky Docked Composer + DSH StatsPills Footer */}
+        {/* Sticky Docked Composer */}
         <div className="sticky bottom-0 z-10 mt-auto dsw-composer-mask pt-7 pb-2.5">
           <div className="mx-auto w-full max-w-[772px]">
             <GoalBanner />
             <QueueBanner />
             <StreamingThinkingStatus hideThinking={hideThinking} />
             <Composer />
-            <StatsPills />
           </div>
         </div>
       </div>

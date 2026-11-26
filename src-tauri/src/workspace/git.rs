@@ -32,7 +32,25 @@ pub struct GitFileDiff {
 #[serde(rename_all = "camelCase")]
 pub struct GitWorkspaceDiff {
     pub is_git_repo: bool,
+    pub branch: Option<String>,
     pub files: Vec<GitFileDiff>,
+}
+
+fn current_branch(repo_root: &Path) -> Option<String> {
+    let mut cmd = Command::new("git");
+    cmd.args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .current_dir(repo_root);
+    apply_no_window(&mut cmd);
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let branch = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if branch.is_empty() || branch == "HEAD" {
+        None
+    } else {
+        Some(branch)
+    }
 }
 
 pub fn git_status_and_diff(cwd: &Path) -> GitWorkspaceDiff {
@@ -44,6 +62,7 @@ pub fn git_status_and_diff(cwd: &Path) -> GitWorkspaceDiff {
     let Ok(top_out) = inside_cmd.output() else {
         return GitWorkspaceDiff {
             is_git_repo: false,
+            branch: None,
             files: Vec::new(),
         };
     };
@@ -51,6 +70,7 @@ pub fn git_status_and_diff(cwd: &Path) -> GitWorkspaceDiff {
     if !top_out.status.success() {
         return GitWorkspaceDiff {
             is_git_repo: false,
+            branch: None,
             files: Vec::new(),
         };
     }
@@ -61,6 +81,7 @@ pub fn git_status_and_diff(cwd: &Path) -> GitWorkspaceDiff {
     } else {
         PathBuf::from(top_str)
     };
+    let branch = current_branch(&repo_root);
     let canon_root = std::fs::canonicalize(&repo_root).unwrap_or_else(|_| repo_root.clone());
     let canon_cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
 
@@ -72,6 +93,7 @@ pub fn git_status_and_diff(cwd: &Path) -> GitWorkspaceDiff {
     let Ok(out) = status_cmd.output() else {
         return GitWorkspaceDiff {
             is_git_repo: true,
+            branch,
             files: Vec::new(),
         };
     };
@@ -136,6 +158,7 @@ pub fn git_status_and_diff(cwd: &Path) -> GitWorkspaceDiff {
 
     GitWorkspaceDiff {
         is_git_repo: true,
+        branch,
         files,
     }
 }

@@ -479,6 +479,7 @@ export interface GitFileDiff {
 
 export interface GitWorkspaceDiff {
   isGitRepo: boolean;
+  branch?: string;
   files: GitFileDiff[];
 }
 

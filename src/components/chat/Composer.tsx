@@ -34,6 +34,7 @@ import {
 import { safeCopyText } from "@/lib/clipboard";
 import { useI18n } from "@/lib/i18n";
 import { ThinkingLevelSlider } from "./ThinkingLevelSlider";
+import { ContextMeter } from "./ContextMeter";
 import type { ImageAttachment, ThinkingLevel } from "@/types/ipc";
 
 const THINKING_OPTIONS: { value: ThinkingLevel; label: string }[] = [
@@ -1086,8 +1087,9 @@ export const Composer: React.FC<ComposerProps> = ({
             )}
           </div>
 
-          {/* Trailing: Model + Thinking selector + 32x32 circular Send/Stop */}
+          {/* Trailing: Context meter + Model + Thinking selector + 32x32 circular Send/Stop */}
           <div className="flex items-center gap-1.5">
+            {current && <ContextMeter stats={current.contextStats} />}
             {(current || cwd) && (
               <div className="relative">
                 <button
