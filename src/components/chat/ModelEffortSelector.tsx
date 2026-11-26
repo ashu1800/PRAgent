@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Check, ChevronDown, ChevronRight, Settings } from "lucide-react";
+import { Check, ChevronDown, ChevronRight } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import type { ResolvedModel, ThinkingLevel } from "@/types/ipc";
 
@@ -17,7 +17,6 @@ interface ModelEffortSelectorProps {
   thinkingOptions: ThinkingOption[];
   onSelectModel: (model: ResolvedModel) => Promise<void>;
   onSelectThinking: (level: ThinkingLevel) => Promise<void>;
-  onConfigure: () => void;
   onError: (message: string) => void;
 }
 
@@ -30,7 +29,6 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   thinkingOptions,
   onSelectModel,
   onSelectThinking,
-  onConfigure,
   onError,
 }) => {
   const { t } = useI18n();
@@ -95,14 +93,14 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
           <div className="fixed inset-0 z-30" onClick={close} />
           <div
             role="menu"
-            className="absolute bottom-full right-0 z-40 mb-2 w-[300px] overflow-visible rounded-2xl border-[0.5px] border-bd-strong bg-elevated p-2 text-xs dsw-shadow-popover"
+            className="absolute bottom-full right-0 z-40 mb-2 w-[260px] overflow-visible rounded-2xl border-[0.5px] border-bd-strong bg-elevated p-1.5 text-xs dsw-shadow-popover"
           >
             {models.length === 0 ? (
               <div className="px-2.5 py-8 text-center text-[11px] text-tx-muted">
                 {t("composer.noModelsHint")}
               </div>
             ) : (
-              <div className="max-h-[300px] space-y-0.5 overflow-y-auto">
+              <div className="max-h-[220px] space-y-0.5 overflow-y-auto">
                 {models.map((model) => {
                   const selectedModel =
                     selected?.provider === model.provider && selected.id === model.id;
@@ -120,13 +118,13 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                           onError(String(err));
                         }
                       }}
-                      className={`flex w-full items-start gap-2 rounded-xl px-2.5 py-2 text-left transition-colors ${
+                      className={`flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${
                         selectedModel ? "bg-hover" : "hover:bg-hover"
                       }`}
                     >
                       <div className="min-w-0 flex-1">
                         <div
-                          className={`truncate text-[13px] ${
+                          className={`truncate text-[12.5px] ${
                             selectedModel
                               ? "font-semibold text-tx-primary"
                               : "font-medium text-tx-primary"
@@ -134,14 +132,14 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                         >
                           {model.name}
                         </div>
-                        <div className="mt-0.5 truncate text-[10px] text-tx-muted">
+                        <div className="mt-0.5 truncate text-[9.5px] text-tx-muted">
                           {hasMultipleProviders && <span>{model.provider} · </span>}
                           {t("composer.contextLength", {
                             size: `${Math.round(model.contextWindow / 1000)}k`,
                           })}
                         </div>
                       </div>
-                      {selectedModel && <Check className="mt-1 h-3.5 w-3.5 shrink-0 text-accent" />}
+                      {selectedModel && <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />}
                     </button>
                   );
                 })}
@@ -160,7 +158,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                 <button
                   type="button"
                   onClick={() => setEffortOpen((value) => !value)}
-                  className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-[12px] text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
                   aria-haspopup="menu"
                   aria-expanded={effortOpen}
                 >
@@ -212,18 +210,6 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                 )}
               </>
             )}
-
-            <button
-              type="button"
-              onClick={() => {
-                close();
-                onConfigure();
-              }}
-              className="mt-1.5 flex w-full items-center justify-center gap-1.5 border-t-[0.5px] border-bd-subtle px-3 py-2 text-[11px] text-accent transition-colors hover:bg-accent-subtle/40"
-            >
-              <Settings className="h-3 w-3" />
-              <span>{t("composer.configureModels")}</span>
-            </button>
           </div>
         </>
       )}

@@ -1092,7 +1092,6 @@ export const Composer: React.FC<ComposerProps> = ({
                   }
                   await setThinkingLevel(level);
                 }}
-                onConfigure={() => openSettings("models")}
                 onError={(message) => flashNotice(message, true)}
               />
             )}
