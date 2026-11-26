@@ -140,6 +140,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const setCwd = useWorkspaceStore((s) => s.setCwd);
   const pushRecentCwd = useAppStore((s) => s.pushRecentCwd);
   const recentCwds = useAppStore((s) => s.recentCwds);
+  const sessionStatusOpen = useAppStore((s) => s.sessionStatusOpen);
   const hideThinking = useConfigStore(
     (s) => s.bundle?.effectiveSettings.hideThinkingBlock ?? false
   );
@@ -461,7 +462,9 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       <div
         ref={scrollRef}
         onScroll={handleScroll}
-        className="relative flex-1 overflow-y-auto px-4 flex flex-col"
+        className={`relative flex-1 overflow-y-auto flex flex-col ${
+          sessionStatusOpen ? "pl-4 pr-[316px]" : "px-4"
+        }`}
         style={{ scrollbarGutter: "stable" }}
       >
         {/* Left-edge DSH TurnNavigator rail */}
@@ -585,7 +588,9 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         <button
           type="button"
           onClick={scrollToBottom}
-          className="absolute bottom-36 right-6 z-20 flex h-8 w-8 items-center justify-center rounded-full bg-elevated dsw-shadow-popover text-tx-primary hover:bg-hover-solid transition-colors"
+          className={`absolute bottom-36 z-20 flex h-8 w-8 items-center justify-center rounded-full bg-elevated dsw-shadow-popover text-tx-primary hover:bg-hover-solid transition-colors ${
+            sessionStatusOpen ? "right-[316px]" : "right-6"
+          }`}
           title={t("chat.scrollToBottom")}
         >
           <ArrowDown className="w-4 h-4 text-accent" />

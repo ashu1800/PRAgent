@@ -193,7 +193,7 @@ export const SessionPanel: React.FC = () => {
   );
 
   return (
-    <aside className="flex h-full w-[300px] shrink-0 flex-col bg-transparent px-2.5 pb-3 pt-2.5 select-none">
+    <aside className="absolute right-2 top-0 z-30 flex h-full w-[300px] shrink-0 flex-col bg-transparent px-2.5 pb-3 pt-2.5 select-none">
       <div className="min-h-0 flex-1 space-y-2 overflow-y-auto text-xs">
         <div className="rounded-xl border-[0.5px] border-bd-strong bg-elevated p-3 shadow-sm">
           <div className="mb-2 flex items-center justify-between">
