@@ -248,6 +248,7 @@ DSH 风格工具卡片要求**紧凑、信息密度高、默认可折叠但关�
 - **Providers & Models**：
   - 左侧 Provider 列表（仅显示用户在 `models.json` 中自定义的 Provider；PRAgent 不内置任何供应商）；
   - 右侧配置卡片：API Key 输入框（写入 `auth.json`，显示环境变数状态如 `Detected from $OPENAI_API_KEY`）、Base URL 覆盖、API 协议选择（`openai-completions` / `openai-responses` / `anthropic-messages` / `google-generative-ai`）、自定义模型增删改（`id`, `contextWindow`, `maxTokens`, `reasoning` 开关）——直接持久化至 `~/.pi/agent/models.json`。
+- **MCP Servers**：服务器列表与连接状态、工具数量/名称、重连与删除；支持新增/编辑 stdio 或 Streamable HTTP 服务器，配置持久化至 `~/.pi/agent/mcp.json`（详见 `docs/05-MCP-SERVERS.md`）。
 
 ---
 

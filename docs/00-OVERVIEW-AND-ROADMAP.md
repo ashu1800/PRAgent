@@ -16,7 +16,7 @@
    - `openai-completions`（兼容 OpenAI、DeepSeek、OpenRouter、Ollama、vLLM 等）
    - `openai-responses`（含 Reasoning summary / item）
    - `google-generative-ai`（Gemini 流式 + Thinking + Function Calling）
-4. **Pi 数据与会话体系**：`~/.pi/agent/` 与 `.pi/` 配置加载、`settings.json` / `models.json` / `auth.json`、JSONL v3 树状会话（`/tree`、`/fork`、`label`）、上下文 Compaction 与 Branch Summary、`AGENTS.md` / `SYSTEM.md`、Skills（`/skill:name` 渐进式披露）、Prompt Templates（`/name` 参数替换）。
+4. **Pi 数据与会话体系**：`~/.pi/agent/` 与 `.pi/` 配置加载、`settings.json` / `models.json` / `auth.json`、JSONL v3 树状会话（`/tree`、`/fork`、`label`）、上下文 Compaction 与 Branch Summary、`AGENTS.md` / `SYSTEM.md`、Skills（`/skill:name` 渐进式披露）、Prompt Templates（`/name` 参数替换）、MCP 服务器工具（stdio / Streamable HTTP，配置见 `docs/05-MCP-SERVERS.md`）。
 5. **DSH 100% 视觉复刻前端**：三栏响应式工作台（可折叠 56px 左侧栏、主对话流、可拖拽右侧工作台面板）、`--dsw-*` 映射 Tailwind 语义主题（Light / Dark / System + DeepSeek Blue `#4176E6` Accent）、原子级 Tool Cards（含内联 Diff 与实时命令输出）、右侧文件树/代码预览/Diff 对比/Token 统计、嵌入式多 Tab `xterm.js` 终端、Session Tree 可视化分支选择器、Models & Settings 管理页。
 
 ### 1.2 明确排除（Out of Scope）

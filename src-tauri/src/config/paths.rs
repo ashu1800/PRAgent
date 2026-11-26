@@ -89,6 +89,10 @@ impl PiPaths {
         self.agent_dir.join("auth.json")
     }
 
+    pub fn mcp_path(&self) -> PathBuf {
+        self.agent_dir.join("mcp.json")
+    }
+
     pub fn sessions_dir(&self) -> PathBuf {
         self.sessions_dir.clone()
     }

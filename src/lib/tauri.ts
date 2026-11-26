@@ -8,6 +8,8 @@ import type {
   GitWorkspaceDiff,
   GoalState,
   ImageAttachment,
+  McpServerConfig,
+  McpState,
   ModelDefinition,
   ModelsConfig,
   ApiProtocol,
@@ -271,6 +273,27 @@ export const api = {
 
   resourcesList(cwd: string): Promise<ResourcesBundle> {
     return invoke("resources_list", { cwd });
+  },
+
+  // MCP
+  mcpGetState(): Promise<McpState> {
+    return invoke("mcp_get_state");
+  },
+
+  mcpSaveServer(id: string, server: McpServerConfig): Promise<McpState> {
+    return invoke("mcp_save_server", { id, server });
+  },
+
+  mcpDeleteServer(id: string): Promise<McpState> {
+    return invoke("mcp_delete_server", { id });
+  },
+
+  mcpRestartAll(): Promise<McpState> {
+    return invoke("mcp_restart_all");
+  },
+
+  mcpRestartServer(id: string): Promise<McpState> {
+    return invoke("mcp_restart_server", { id });
   },
 
   // Workspace

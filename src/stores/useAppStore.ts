@@ -3,7 +3,7 @@ import { api } from "@/lib/tauri";
 import type { AppLocale, UiPreferences } from "@/types/ipc";
 
 export type WorkbenchTab = "files" | "changes" | "terminal" | "context";
-export type SettingsSection = "general" | "agent" | "models" | "hotkeys";
+export type SettingsSection = "general" | "agent" | "models" | "hotkeys" | "mcp";
 
 export const DEFAULT_HOTKEYS = {
   togglePlanMode: "Shift+Tab",

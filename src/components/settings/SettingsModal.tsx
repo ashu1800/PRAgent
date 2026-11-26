@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from "react";
-import { X, Sliders, Cpu, Key, Keyboard, RotateCcw } from "lucide-react";
+import { X, Sliders, Cpu, Key, Keyboard, RotateCcw, Plug } from "lucide-react";
 import { DEFAULT_HOTKEYS, type HotkeyAction, useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { ModelsSettings } from "./ModelsSettings";
+import { McpSettings } from "./McpSettings";
 import type { PiSettings } from "@/types/ipc";
 
 function formatComboFromKeyEvent(e: React.KeyboardEvent): string | null {
@@ -171,6 +172,18 @@ export const SettingsModal: React.FC = () => {
             >
               <Keyboard className="w-4 h-4" />
               <span>{t("settings.nav.hotkeys")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openSettings("mcp")}
+              className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left ${
+                section === "mcp"
+                  ? "bg-active text-accent font-medium"
+                  : "text-tx-secondary hover:bg-hover"
+              }`}
+            >
+              <Plug className="w-4 h-4" />
+              <span>{t("settings.nav.mcp")}</span>
             </button>
           </nav>
 
@@ -635,6 +648,7 @@ export const SettingsModal: React.FC = () => {
             )}
 
             {section === "models" && <ModelsSettings />}
+            {section === "mcp" && <McpSettings />}
           </div>
         </div>
       </div>

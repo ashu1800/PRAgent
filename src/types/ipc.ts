@@ -108,6 +108,40 @@ export interface ModelsConfig {
   providers: Record<string, ProviderConfig>;
 }
 
+export interface McpServerConfig {
+  transport?: "stdio" | "http" | "streamable-http" | "streamable_http";
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  cwd?: string;
+  url?: string;
+  headers?: Record<string, string>;
+  disabled?: boolean;
+}
+
+export interface McpToolStatus {
+  name: string;
+  description: string;
+  readOnly: boolean;
+}
+
+export interface McpServerStatus {
+  id: string;
+  transport: string;
+  status: "running" | "stopped" | "error" | "disabled" | string;
+  error?: string;
+  command?: string;
+  url?: string;
+  disabled: boolean;
+  tools: McpToolStatus[];
+}
+
+export interface McpState {
+  configPath: string;
+  config: { mcpServers: Record<string, McpServerConfig> };
+  servers: McpServerStatus[];
+}
+
 export interface ResolvedModel {
   id: string;
   name: string;

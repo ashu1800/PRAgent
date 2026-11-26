@@ -4,6 +4,7 @@ pub mod commands;
 pub mod config;
 pub mod error;
 pub mod llm;
+pub mod mcp;
 pub mod resources;
 pub mod session;
 pub mod terminal;
@@ -72,6 +73,11 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::config_cmd::config_test_provider,
             commands::config_cmd::system_doctor,
             commands::config_cmd::resources_list,
+            commands::mcp_cmd::mcp_get_state,
+            commands::mcp_cmd::mcp_save_server,
+            commands::mcp_cmd::mcp_delete_server,
+            commands::mcp_cmd::mcp_restart_all,
+            commands::mcp_cmd::mcp_restart_server,
             commands::workspace_cmd::workspace_pick_directory,
             commands::workspace_cmd::workspace_list_tree,
             commands::workspace_cmd::workspace_search_files,

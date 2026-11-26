@@ -125,15 +125,18 @@ pub struct AppRuntimeState {
     pub active_runs: DashMap<String, ActiveRunHandle>,
     pub branch_switches: DashMap<String, ()>,
     pub startup_options: Mutex<Option<CliStartupOptions>>,
+    pub mcp: Arc<crate::mcp::McpManager>,
 }
 
 impl AppRuntimeState {
     pub fn new() -> Self {
+        let paths = crate::config::paths::PiPaths::resolve();
         Self {
             sessions: DashMap::new(),
             active_runs: DashMap::new(),
             branch_switches: DashMap::new(),
             startup_options: Mutex::new(None),
+            mcp: Arc::new(crate::mcp::McpManager::new(paths.mcp_path())),
         }
     }
 

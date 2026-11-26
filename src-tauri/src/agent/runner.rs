@@ -231,7 +231,7 @@ impl EventSink {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct AgentRunOptions {
     pub tools_override: Option<Vec<String>>,
     pub custom_system_prompt: Option<String>,
@@ -239,6 +239,7 @@ pub struct AgentRunOptions {
     pub api_key_override: Option<String>,
     pub non_interactive: bool,
     pub agent_dir_override: Option<PathBuf>,
+    pub mcp_manager: Option<Arc<crate::mcp::McpManager>>,
 }
 
 pub async fn start_agent_run(
@@ -250,6 +251,10 @@ pub async fn start_agent_run(
     handle: ActiveRunHandle,
     channel: Channel<AgentStreamEvent>,
 ) {
+    let options = AgentRunOptions {
+        mcp_manager: Some(Arc::clone(&state.mcp)),
+        ..Default::default()
+    };
     start_agent_run_with_sink(
         state,
         session_arc,
@@ -257,7 +262,7 @@ pub async fn start_agent_run(
         run_id,
         initial_user_msg,
         handle,
-        AgentRunOptions::default(),
+        options,
         EventSink::Tauri(channel),
     )
     .await;
@@ -316,6 +321,40 @@ pub async fn start_agent_run_with_sink(
                 error: Some(e.to_string()),
             });
         }
+    }
+}
+
+async fn execute_mcp_tool(
+    options: &AgentRunOptions,
+    tool_name: &str,
+    args: serde_json::Value,
+    cancel: CancellationToken,
+) -> ToolExecutionOutput {
+    let Some(manager) = options.mcp_manager.as_ref() else {
+        return ToolExecutionOutput {
+            content: vec![ToolResultContentPart::Text {
+                text: format!("MCP tool `{tool_name}` is unavailable in this run"),
+            }],
+            is_error: true,
+            details: None,
+        };
+    };
+    match manager.execute_tool(tool_name, args, cancel).await {
+        Some(Ok(output)) => output,
+        Some(Err(error)) => ToolExecutionOutput {
+            content: vec![ToolResultContentPart::Text {
+                text: format!("MCP tool `{tool_name}` failed: {error}"),
+            }],
+            is_error: true,
+            details: None,
+        },
+        None => ToolExecutionOutput {
+            content: vec![ToolResultContentPart::Text {
+                text: format!("Unknown MCP tool: {tool_name}"),
+            }],
+            is_error: true,
+            details: None,
+        },
     }
 }
 
@@ -439,6 +478,11 @@ async fn run_loop(
         let allow_special_tools = effective_tool_selection
             .as_ref()
             .is_none_or(|s| !s.is_empty());
+        if allow_special_tools {
+            if let Some(mcp_manager) = options.mcp_manager.as_ref() {
+                turn_tools.extend(mcp_manager.tool_definitions().await);
+            }
+        }
         if context_build.plan_mode && allow_special_tools {
             turn_tools.push(exit_plan_mode_tool_definition());
         }
@@ -891,7 +935,11 @@ async fn run_loop(
                 .unwrap_or("full")
                 .trim()
                 .to_ascii_lowercase();
-            let is_mutating_tool = matches!(tc_name.as_str(), "write" | "edit" | "bash");
+            let is_mcp_tool = tc_name.starts_with("mcp__");
+            // MCP annotations are untrusted hints from the server; treat every MCP
+            // tool as mutating for local permission policy.
+            let is_mutating_tool =
+                matches!(tc_name.as_str(), "write" | "edit" | "bash") || is_mcp_tool;
 
             let malformed_json_err = tc_args
                 .get("__pragent_json_error")
@@ -932,7 +980,15 @@ async fn run_loop(
                 .await
                 {
                     Ok(None) => {
-                        if let Some(tool) =
+                        if is_mcp_tool {
+                            Ok(execute_mcp_tool(
+                                options,
+                                tc_name,
+                                tc_args.clone(),
+                                handle.cancel.clone(),
+                            )
+                            .await)
+                        } else if let Some(tool) =
                             tools_impl.iter().find(|t| t.definition().name == *tc_name)
                         {
                             tool.execute(tc_args.clone(), &ctx, handle.cancel.clone())
@@ -950,6 +1006,11 @@ async fn run_loop(
                     Ok(Some(denied_out)) => Ok(denied_out),
                     Err(e) => Err(e),
                 }
+            } else if is_mcp_tool {
+                Ok(
+                    execute_mcp_tool(options, tc_name, tc_args.clone(), handle.cancel.clone())
+                        .await,
+                )
             } else if tc_name == "exit_plan_mode" {
                 handle_exit_plan_mode_tool(
                     tc_args,

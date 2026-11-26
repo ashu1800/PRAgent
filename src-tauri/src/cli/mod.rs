@@ -633,6 +633,9 @@ fn open_or_create_cli_session(
         api_key_override: args.api_key.clone(),
         non_interactive: !matches!(args.effective_mode(), CliMode::Rpc | CliMode::Gui),
         agent_dir_override: agent_dir.map(Path::to_path_buf),
+        mcp_manager: Some(Arc::new(crate::mcp::McpManager::new(
+            PiPaths::resolve_with_dir(agent_dir).mcp_path(),
+        ))),
     };
 
     Ok((mgr, run_opts))
