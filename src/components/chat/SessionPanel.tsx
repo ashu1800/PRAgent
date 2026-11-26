@@ -1,13 +1,11 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
-  Activity,
   CheckCircle2,
   ChevronDown,
   FolderKanban,
   GitBranch,
   GitCompare,
   Loader2,
-  X,
 } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -43,7 +41,6 @@ export const SessionPanel: React.FC = () => {
   const cwd = useWorkspaceStore((s) => s.cwd);
   const gitDiff = useWorkspaceStore((s) => s.gitDiff);
   const sessionStatusOpen = useAppStore((s) => s.sessionStatusOpen);
-  const setSessionStatusOpen = useAppStore((s) => s.setSessionStatusOpen);
   const { locale, t } = useI18n();
 
   const metrics = useMemo(() => {
@@ -184,24 +181,8 @@ export const SessionPanel: React.FC = () => {
   );
 
   return (
-    <aside className="flex h-full w-[300px] shrink-0 flex-col bg-sidebar px-2 pb-2 select-none">
-      <div className="flex h-[46px] shrink-0 items-center justify-between px-2 pt-1">
-        <div className="flex items-center gap-2 text-[14px] font-semibold text-tx-primary">
-          <Activity className="h-4 w-4 text-accent" />
-          {t("session.panel.title")}
-        </div>
-        <button
-          type="button"
-          onClick={() => setSessionStatusOpen(false)}
-          className="rounded-md p-1 text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-primary"
-          title={t("session.panel.close")}
-          aria-label={t("session.panel.close")}
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
-      </div>
-
-      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-0.5 pb-3 pt-2 text-xs">
+    <aside className="flex h-full w-[300px] shrink-0 flex-col bg-canvas px-2.5 pb-3 pt-2.5 select-none">
+      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto text-xs">
         <div className="rounded-xl border-[0.5px] border-bd-strong bg-elevated p-3 shadow-sm">
           <div className="mb-2 flex items-center justify-between">
             <span className="text-[11px] font-medium text-tx-secondary">
