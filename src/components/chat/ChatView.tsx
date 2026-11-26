@@ -462,8 +462,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
             autoStick={autoStick}
           />
 
-          <LiveSessionStatusBar />
-
           {liveInlineBash && (
             <div className="my-4 rounded-2xl border-[0.5px] border-bd-strong bg-surface overflow-hidden">
               <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b-[0.5px] border-bd-subtle bg-sidebar/60">
@@ -526,6 +524,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
             <GoalBanner />
             <QueueBanner />
             <StreamingThinkingStatus hideThinking={hideThinking} />
+            <LiveSessionStatusBar />
             <Composer />
           </div>
         </div>

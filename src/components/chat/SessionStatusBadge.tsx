@@ -215,7 +215,7 @@ export const LiveSessionStatusBar: React.FC = () => {
   }
 
   return (
-    <div className="my-2 inline-flex items-center gap-2 rounded-full border-[0.5px] border-bd-subtle bg-surface px-3 py-1 text-[12px] text-tx-secondary tabular-nums">
+    <div className="mb-1 ml-1 inline-flex items-center gap-2 rounded-full border-[0.5px] border-bd-subtle bg-surface px-3 py-1 text-[12px] text-tx-secondary tabular-nums">
       <Loader2 className="w-3.5 h-3.5 animate-spin text-accent shrink-0" />
       <span className="font-medium text-tx-primary">{status.label}</span>
       {status.elapsedMs !== undefined && (
