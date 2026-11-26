@@ -1,3 +1,4 @@
+use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
@@ -18,32 +19,23 @@ impl PiPaths {
                 sessions_dir: dir.join("sessions"),
             };
         }
-        // Native Pi environment variable first, then the legacy PRAgent override.
-        for env_key in ["PI_CODING_AGENT_DIR", "PRAGENT_AGENT_DIR"] {
-            if let Ok(custom) = std::env::var(env_key) {
-                let trimmed = custom.trim();
-                if !trimmed.is_empty() {
-                    let expanded = expand_tilde(trimmed);
-                    return Self {
-                        agent_dir: expanded.clone(),
-                        sessions_dir: expanded.join("sessions"),
-                    };
-                }
+        if let Ok(custom) = std::env::var("PRAGENT_AGENT_DIR") {
+            let trimmed = custom.trim();
+            if !trimmed.is_empty() {
+                let expanded = expand_tilde(trimmed);
+                return Self {
+                    agent_dir: expanded.clone(),
+                    sessions_dir: expanded.join("sessions"),
+                };
             }
         }
+
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-        let native = home.join(".pi").join("agent");
-        let legacy = home.join(".pragent");
-        // Preserve data from older PRAgent builds only when no native Pi dir exists.
-        let agent_dir = if native.exists() || !legacy.exists() {
-            native
-        } else {
-            legacy
-        };
-        // PRAgent sessions must not be mixed with Pi's shared session history.
+        let app_dir = home.join(".pragent");
+        migrate_legacy_config(&home.join(".pi").join("agent"), &app_dir);
         Self {
-            sessions_dir: home.join(".pragent").join("sessions"),
-            agent_dir,
+            sessions_dir: app_dir.join("sessions"),
+            agent_dir: app_dir,
         }
     }
 
@@ -136,4 +128,58 @@ pub fn expand_tilde(raw: &str) -> PathBuf {
         }
     }
     PathBuf::from(raw)
+}
+
+fn migrate_legacy_config(native_dir: &Path, app_dir: &Path) {
+    if !native_dir.is_dir() || native_dir == app_dir {
+        return;
+    }
+    let marker = app_dir.join(".migrated-from-pi");
+    if marker.exists() {
+        return;
+    }
+
+    let _ = fs::create_dir_all(app_dir);
+    for name in [
+        "settings.json",
+        "models.json",
+        "auth.json",
+        "mcp.json",
+        "ui-prefs.json",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "SYSTEM.md",
+        "APPEND_SYSTEM.md",
+    ] {
+        let source = native_dir.join(name);
+        let target = app_dir.join(name);
+        if source.is_file() && !target.exists() {
+            let _ = fs::copy(&source, &target);
+        }
+    }
+    for dir in ["skills", "prompts"] {
+        copy_dir_if_missing(&native_dir.join(dir), &app_dir.join(dir));
+    }
+    let _ = fs::write(marker, "migrated from ~/.pi/agent\n");
+}
+
+fn copy_dir_if_missing(source: &Path, target: &Path) {
+    if !source.is_dir() || target.exists() {
+        return;
+    }
+    if fs::create_dir_all(target).is_err() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(source) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let source_path = entry.path();
+        let target_path = target.join(entry.file_name());
+        if source_path.is_dir() {
+            copy_dir_if_missing(&source_path, &target_path);
+        } else if !target_path.exists() {
+            let _ = fs::copy(&source_path, &target_path);
+        }
+    }
 }

@@ -100,12 +100,12 @@ export const SettingsModal: React.FC = () => {
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-dialog-title"
-        className="flex h-[78vh] w-full max-w-4xl flex-col rounded-[20px] bg-elevated dsw-shadow-popover overflow-hidden"
+        className="flex h-[82vh] w-full max-w-5xl flex-col rounded-[20px] bg-elevated dsw-shadow-popover overflow-hidden"
       >
         {/* Header */}
-        <div className="flex items-center justify-between border-b-[0.5px] border-bd-divider px-5 py-3.5">
+        <div className="flex items-center justify-between border-b-[0.5px] border-bd-divider px-6 py-4">
           <div>
-            <h2 id="settings-dialog-title" className="text-sm font-semibold text-tx-primary">{t("settings.title")}</h2>
+            <h2 id="settings-dialog-title" className="text-[15px] font-semibold text-tx-primary">{t("settings.title")}</h2>
             {bundle && (
               <p className="text-[11px] text-tx-muted font-mono">
                 {t("settings.agentDir", { dir: bundle.agentDir })}
@@ -125,11 +125,11 @@ export const SettingsModal: React.FC = () => {
         {/* Body */}
         <div className="flex flex-1 min-h-0">
           {/* Left Navigation */}
-          <nav className="w-44 shrink-0 border-r border-bd-subtle bg-sidebar p-2 space-y-1 text-xs">
+          <nav className="w-52 shrink-0 border-r border-bd-subtle bg-sidebar p-2.5 space-y-0.5 text-sm">
             <button
               type="button"
               onClick={() => openSettings("general")}
-              className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left ${
+              className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left ${
                 section === "general"
                   ? "bg-active text-accent font-medium"
                   : "text-tx-secondary hover:bg-hover"
@@ -141,7 +141,7 @@ export const SettingsModal: React.FC = () => {
             <button
               type="button"
               onClick={() => openSettings("agent")}
-              className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left ${
+              className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left ${
                 section === "agent"
                   ? "bg-active text-accent font-medium"
                   : "text-tx-secondary hover:bg-hover"
@@ -153,7 +153,7 @@ export const SettingsModal: React.FC = () => {
             <button
               type="button"
               onClick={() => openSettings("models")}
-              className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left ${
+              className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left ${
                 section === "models"
                   ? "bg-active text-accent font-medium"
                   : "text-tx-secondary hover:bg-hover"
@@ -165,7 +165,7 @@ export const SettingsModal: React.FC = () => {
             <button
               type="button"
               onClick={() => openSettings("hotkeys")}
-              className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left ${
+              className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left ${
                 section === "hotkeys"
                   ? "bg-active text-accent font-medium"
                   : "text-tx-secondary hover:bg-hover"
@@ -177,7 +177,7 @@ export const SettingsModal: React.FC = () => {
             <button
               type="button"
               onClick={() => openSettings("mcp")}
-              className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left ${
+              className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left ${
                 section === "mcp"
                   ? "bg-active text-accent font-medium"
                   : "text-tx-secondary hover:bg-hover"
@@ -189,7 +189,7 @@ export const SettingsModal: React.FC = () => {
             <button
               type="button"
               onClick={() => openSettings("archived")}
-              className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left ${
+              className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left ${
                 section === "archived"
                   ? "bg-active text-accent font-medium"
                   : "text-tx-secondary hover:bg-hover"
@@ -201,7 +201,7 @@ export const SettingsModal: React.FC = () => {
           </nav>
 
           {/* Right Content */}
-          <div className="flex-1 min-h-0 p-5 overflow-y-auto text-xs">
+          <div className="flex-1 min-h-0 p-6 overflow-y-auto text-[13px]">
             {saveError && (
               <div className="mb-4 flex items-center justify-between gap-2 rounded-xl bg-danger-bg px-3 py-2 text-xs text-danger">
                 <span className="break-words">{saveError}</span>
@@ -215,7 +215,10 @@ export const SettingsModal: React.FC = () => {
               </div>
             )}
             {section === "general" && (
-              <div className="space-y-5 max-w-lg">
+              <div className="space-y-5 max-w-2xl">
+                <h3 className="text-[15px] font-semibold text-tx-primary">
+                  {t("settings.nav.general")}
+                </h3>
                 <div>
                   <label className="block font-medium text-tx-primary mb-2">
                     {t("settings.language")}
@@ -316,11 +319,14 @@ export const SettingsModal: React.FC = () => {
             )}
 
             {section === "agent" && (
-              <div className="space-y-4 max-w-lg">
-                <label className="flex items-center justify-between rounded-xl border border-bd-subtle bg-surface p-3 cursor-pointer">
+              <div className="space-y-5 max-w-2xl">
+                <h3 className="text-[15px] font-semibold text-tx-primary">
+                  {t("settings.nav.agent")}
+                </h3>
+                <label className="flex items-center justify-between rounded-xl border border-bd-subtle bg-surface p-4 cursor-pointer">
                   <div>
                     <div className="font-medium text-tx-primary">{t("settings.autoCompact")}</div>
-                    <div className="text-[11px] text-tx-muted">
+                    <div className="mt-0.5 text-[11px] text-tx-muted">
                       {t("settings.autoCompactDesc")}
                     </div>
                   </div>
@@ -339,9 +345,10 @@ export const SettingsModal: React.FC = () => {
                   />
                 </label>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="rounded-xl border border-bd-subtle bg-surface p-4 space-y-4">
+                <div className="grid grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-[11px] text-tx-muted mb-1">
+                    <label className="block text-[11px] text-tx-muted mb-1.5">
                       {t("settings.reserveTokens")}
                     </label>
                     <input
@@ -360,11 +367,11 @@ export const SettingsModal: React.FC = () => {
                           },
                         });
                       }}
-                      className="w-full rounded-lg border border-bd-subtle bg-surface px-2.5 py-1.5 font-mono"
+                      className="w-full rounded-lg border border-bd-subtle bg-canvas px-3 py-2 font-mono text-tx-primary outline-none focus:border-accent"
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] text-tx-muted mb-1">
+                    <label className="block text-[11px] text-tx-muted mb-1.5">
                       {t("settings.keepRecent")}
                     </label>
                     <input
@@ -383,13 +390,13 @@ export const SettingsModal: React.FC = () => {
                           },
                         });
                       }}
-                      className="w-full rounded-lg border border-bd-subtle bg-surface px-2.5 py-1.5 font-mono"
+                      className="w-full rounded-lg border border-bd-subtle bg-canvas px-3 py-2 font-mono text-tx-primary outline-none focus:border-accent"
                     />
                   </div>
                 </div>
 
                 <div>
-                  <label className="block text-[11px] text-tx-muted mb-1">
+                  <label className="block text-[11px] text-tx-muted mb-1.5">
                     {t("settings.maxGoalRounds")}
                   </label>
                   <input
@@ -406,12 +413,12 @@ export const SettingsModal: React.FC = () => {
                       setMaxGoalRoundsDraft(String(val));
                       void updateGlobal({ defaultMaxGoalRounds: val });
                     }}
-                    className="w-full rounded-lg border border-bd-subtle bg-surface px-2.5 py-1.5 font-mono"
+                    className="w-full rounded-lg border border-bd-subtle bg-canvas px-3 py-2 font-mono text-tx-primary outline-none focus:border-accent"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-[11px] text-tx-muted mb-1">
+                  <label className="block text-[11px] text-tx-muted mb-1.5">
                     {t("settings.shellPath")}
                   </label>
                   <input
@@ -424,12 +431,13 @@ export const SettingsModal: React.FC = () => {
                         shellPath: shellPathDraft.trim() || undefined,
                       })
                     }
-                    className="w-full rounded-lg border border-bd-subtle bg-surface px-2.5 py-1.5 font-mono"
+                    className="w-full rounded-lg border border-bd-subtle bg-canvas px-3 py-2 font-mono text-tx-primary outline-none focus:border-accent"
                   />
+                </div>
                 </div>
 
                 {/* Scoped Models (enabledModels) */}
-                <div className="rounded-xl border border-bd-subtle bg-surface p-3.5 space-y-2.5">
+                <div className="rounded-xl border border-bd-subtle bg-surface p-4 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <div>
                       <div className="font-medium text-tx-primary">{t("settings.scopedModels")}</div>
@@ -600,7 +608,7 @@ export const SettingsModal: React.FC = () => {
             )}
 
             {section === "hotkeys" && (
-              <div className="space-y-4 max-w-lg text-xs">
+              <div className="space-y-4 max-w-2xl text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <div className="text-sm font-medium text-tx-primary">{t("hotkeys.title")}</div>
