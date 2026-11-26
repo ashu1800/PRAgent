@@ -99,7 +99,6 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const [queueMode, setQueueMode] = useState<"steer" | "followUp">("steer");
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
-  const [modelFilter, setModelFilter] = useState("");
   const [acItems, setAcItems] = useState<AutocompleteItem[]>([]);
   const [acIndex, setAcIndex] = useState(0);
   const [acTrigger, setAcTrigger] = useState<"slash" | "at" | null>(null);
@@ -187,6 +186,10 @@ export const Composer: React.FC<ComposerProps> = ({
       ) || null
     );
   }, [allConfiguredModels, current]);
+  const hasMultipleProviders = useMemo(
+    () => new Set(allModels.map((model) => model.provider)).size > 1,
+    [allModels]
+  );
 
   // If the session has no valid configured model yet, bind automatically once models exist.
   useEffect(() => {
@@ -1084,69 +1087,95 @@ export const Composer: React.FC<ComposerProps> = ({
                       className="fixed inset-0 z-30"
                       onClick={() => setModelPopoverOpen(false)}
                     />
-                    <div className="absolute bottom-full right-0 mb-2 w-80 rounded-2xl bg-elevated dsw-shadow-popover p-2.5 z-40 text-xs">
-                      {/* Searchable Model List */}
+                    <div className="absolute bottom-full right-0 mb-2 w-[21rem] overflow-hidden rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover z-40 text-xs">
+                      <div className="flex items-center justify-between px-3.5 pt-3 pb-2">
+                        <span className="text-[12px] font-semibold text-tx-primary">
+                          {t("composer.chooseModel")}
+                        </span>
+                        <span className="rounded-full bg-surface px-1.5 py-0.5 text-[10px] text-tx-muted">
+                          {allModels.length}
+                        </span>
+                      </div>
                       {isScoped && (
-                        <div className="mb-1 px-1 text-[10px] text-accent">
+                        <div className="px-3.5 pb-2 -mt-1 text-[10px] text-accent">
                           {t("composer.scopedBadge")}
                         </div>
                       )}
-                      <input
-                        type="text"
-                        value={modelFilter}
-                        onChange={(e) => setModelFilter(e.target.value)}
-                        placeholder={t("composer.searchModels")}
-                        autoFocus
-                        className="w-full rounded-xl border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 text-xs mb-1.5 focus:outline-none focus:border-bd-focus"
-                      />
-                      <div className="max-h-52 overflow-y-auto space-y-0.5">
+                      <div className="max-h-[280px] space-y-1 overflow-y-auto px-2 pb-1.5">
                         {allModels.length === 0 ? (
-                          <div className="px-2.5 py-4 text-center text-[11px] text-tx-muted">
+                          <div className="px-2.5 py-8 text-center text-[11px] text-tx-muted">
                             {t("composer.noModelsHint")}
                           </div>
                         ) : (
-                          allModels
-                            .filter((m) =>
-                              `${m.provider}/${m.id} ${m.name}`
-                                .toLowerCase()
-                                .includes(modelFilter.toLowerCase())
-                            )
-                            .map((m) => {
-                              const selected =
-                                displayModelObj?.provider === m.provider &&
-                                displayModelObj?.id === m.id;
-                              return (
-                                <button
-                                  key={`${m.provider}/${m.id}`}
-                                  type="button"
-                                  onClick={async () => {
-                                    try {
-                                      if (!current && cwd) {
-                                        await createNewSession(cwd, m.provider, m.id);
-                                      } else {
-                                        await setModel(m.provider, m.id);
-                                      }
-                                      setModelPopoverOpen(false);
-                                    } catch (err) {
-                                      flashNotice(String(err), true);
+                          allModels.map((m) => {
+                            const selected =
+                              displayModelObj?.provider === m.provider &&
+                              displayModelObj?.id === m.id;
+                            return (
+                              <button
+                                key={`${m.provider}/${m.id}`}
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    if (!current && cwd) {
+                                      await createNewSession(cwd, m.provider, m.id);
+                                    } else {
+                                      await setModel(m.provider, m.id);
                                     }
-                                  }}
-                                  className={`flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left transition-colors cursor-pointer ${
+                                    setModelPopoverOpen(false);
+                                  } catch (err) {
+                                    flashNotice(String(err), true);
+                                  }
+                                }}
+                                className={`group flex w-full items-center gap-2 rounded-xl border-[0.5px] px-2.5 py-2 text-left transition-colors cursor-pointer ${
+                                  selected
+                                    ? "border-accent/35 bg-accent-subtle"
+                                    : "border-transparent hover:border-bd-subtle hover:bg-hover"
+                                }`}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5">
+                                    <span
+                                      className={`truncate text-[12.5px] ${
+                                        selected
+                                          ? "font-semibold text-accent-ink"
+                                          : "font-medium text-tx-primary"
+                                      }`}
+                                    >
+                                      {m.name}
+                                    </span>
+                                    {m.reasoning && (
+                                      <span className="shrink-0 rounded-full border-[0.5px] border-bd-subtle bg-surface px-1.5 py-px text-[9px] text-tx-muted">
+                                        {t("composer.reasoningModel")}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-tx-muted">
+                                    {hasMultipleProviders && (
+                                      <>
+                                        <span className="truncate">{m.provider}</span>
+                                        <span>·</span>
+                                      </>
+                                    )}
+                                    <span>
+                                      {t("composer.contextLength", {
+                                        size: `${Math.round(m.contextWindow / 1000)}k`,
+                                      })}
+                                    </span>
+                                  </div>
+                                </div>
+                                <span
+                                  className={`grid h-5 w-5 shrink-0 place-items-center rounded-full ${
                                     selected
-                                      ? "bg-active text-tx-primary font-medium"
-                                      : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
+                                      ? "bg-accent text-brand-fg"
+                                      : "text-transparent group-hover:border-[0.5px] group-hover:border-bd-strong group-hover:text-tx-tertiary"
                                   }`}
                                 >
-                                  <div className="min-w-0 pr-2">
-                                    <div className="truncate">{m.name}</div>
-                                    <div className="text-[10px] text-tx-muted truncate">
-                                      {m.provider} · {Math.round(m.contextWindow / 1000)}k
-                                    </div>
-                                  </div>
-                                  {selected && <Check className="w-3.5 h-3.5 text-accent shrink-0" />}
-                                </button>
-                              );
-                            })
+                                  <Check className="w-3 h-3" />
+                                </span>
+                              </button>
+                            );
+                          })
                         )}
                       </div>
 
@@ -1156,7 +1185,7 @@ export const Composer: React.FC<ComposerProps> = ({
                           setModelPopoverOpen(false);
                           openSettings("models");
                         }}
-                        className="mt-2 flex w-full items-center justify-center gap-1.5 border-t-[0.5px] border-bd-subtle pt-2 text-[11px] text-accent hover:underline cursor-pointer"
+                        className="mt-1 flex w-full items-center justify-center gap-1.5 border-t-[0.5px] border-bd-subtle px-3.5 py-2.5 text-[11px] text-accent hover:bg-accent-subtle/40 transition-colors cursor-pointer"
                       >
                         <Settings className="w-3 h-3" />
                         <span>{t("composer.configureModels")}</span>
