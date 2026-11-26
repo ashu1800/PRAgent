@@ -1,10 +1,8 @@
 import React, { useEffect } from "react";
-import { PanelLeft } from "lucide-react";
 import { DEFAULT_HOTKEYS, type HotkeyAction, useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
-import { useI18n } from "@/lib/i18n";
 import { TitleBar } from "./TitleBar";
 import { LeftSidebar } from "./LeftSidebar";
 import { RightWorkbench } from "./RightWorkbench";
@@ -41,9 +39,7 @@ export const AppShell: React.FC = () => {
 
   const current = useSessionStore((s) => s.current);
   const streaming = useSessionStore((s) => s.streaming);
-  const renameSession = useSessionStore((s) => s.renameSession);
   const hotkeys = useAppStore((s) => s.hotkeys);
-  const { t } = useI18n();
 
   useEffect(() => {
     const resolved: Record<HotkeyAction, string> = {
@@ -165,14 +161,6 @@ export const AppShell: React.FC = () => {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [hotkeys, setWorkbenchOpen, setTreeModalOpen, openSettings]);
 
-  const handleRename = async () => {
-    if (!current) return;
-    const next = window.prompt(t("header.renamePrompt"), current.name || "");
-    if (next && next.trim()) {
-      await renameSession(next.trim());
-    }
-  };
-
   const isHeroPhase =
     !current || (current.linearEntries.length === 0 && !streaming);
 
@@ -203,37 +191,6 @@ export const AppShell: React.FC = () => {
 
         {/* Center Canvas with signature DSH 16px Top-Left Rounded Corner */}
         <div className="relative flex flex-1 min-w-0 flex-col bg-canvas md:rounded-tl-[16px] md:rounded-tr-[16px] overflow-hidden shadow-[inset_0_0_0_0.5px_var(--dsw-border-subtle)]">
-          {/* DSH Conversation Header (46px) */}
-          <header
-            className={`flex h-[46px] shrink-0 items-center justify-between px-5 gap-3 ${
-              isHeroPhase ? "" : "border-b-[0.5px] border-bd-subtle"
-            }`}
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <button
-                type="button"
-                onClick={() => setMobileDrawerOpen(true)}
-                className="md:hidden p-1.5 rounded-lg text-tx-secondary hover:bg-hover"
-                title={t("header.openSidebar")}
-              >
-                <PanelLeft className="w-4 h-4" />
-              </button>
-
-              {!isHeroPhase && current && (
-                <div className="flex items-center gap-2.5 min-w-0 md:hidden">
-                  <button
-                    type="button"
-                    onClick={handleRename}
-                    className="truncate text-[14px] font-medium text-tx-primary hover:text-accent transition-colors text-left"
-                    title={t("header.clickToRename")}
-                  >
-                    {current.name || t("header.untitledSession")}
-                  </button>
-                </div>
-              )}
-            </div>
-          </header>
-
           <div className="flex min-h-0 min-w-0 flex-1">
             <ChatView isHeroPhase={isHeroPhase} />
             <SessionPanel />
