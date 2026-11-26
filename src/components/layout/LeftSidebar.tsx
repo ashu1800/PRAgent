@@ -379,7 +379,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
   return (
     <aside className="flex h-full w-[256px] flex-col bg-sidebar px-2.5 pb-2 select-none">
-      {/* DSH Brand Row: Whale + PRAgent + [PI-CORE] badge */}
+      {/* Brand Row: Whale + PRAgent */}
       <div className="flex h-[46px] shrink-0 items-center px-2 pt-1">
         <button
           type="button"
@@ -397,9 +397,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           </svg>
           <span className="text-[18px] font-semibold tracking-tight leading-none">
             PRAgent
-          </span>
-          <span className="ml-0.5 rounded-[4px] border-[0.5px] border-bd-divider bg-surface px-1.5 py-[2px] font-mono text-[9px] font-semibold tracking-wider text-tx-primary leading-none">
-            PI-CORE
           </span>
         </button>
       </div>
