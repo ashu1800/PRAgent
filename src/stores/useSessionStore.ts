@@ -1128,11 +1128,12 @@ function handleStreamEvent(
       break;
 
     case "toolExecEnd": {
-      if (
-        !ev.isError &&
-        (ev.toolName === "write" || ev.toolName === "edit") &&
-        ev.result.details?.path
-      ) {
+      const fileChangingTool =
+        ev.toolName === "bash" ||
+        (!ev.isError &&
+          (ev.toolName === "write" || ev.toolName === "edit") &&
+          Boolean(ev.result.details?.path));
+      if (fileChangingTool) {
         const activeWs = useWorkspaceStore.getState().cwd;
         if (normalizeWorkspacePathKey(originCwd) === normalizeWorkspacePathKey(activeWs)) {
           onToolFileChanged?.();
@@ -1388,6 +1389,13 @@ function handleStreamEvent(
             }
           })
           .catch(() => {});
+      }
+      {
+        const ws = useWorkspaceStore.getState();
+        if (normalizeWorkspacePathKey(originCwd) === normalizeWorkspacePathKey(ws.cwd)) {
+          ws.refreshTree().catch(() => {});
+          ws.refreshGitDiff().catch(() => {});
+        }
       }
       get().loadSessionList(originCwd).catch(() => {});
       break;
