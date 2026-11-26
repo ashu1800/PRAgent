@@ -13,6 +13,8 @@ import {
   Moon,
   Monitor,
   Languages,
+  MoreHorizontal,
+  Terminal,
 } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -27,13 +29,14 @@ export const TitleBar: React.FC = () => {
   const setTheme = useAppStore((s) => s.setTheme);
   const openSettings = useAppStore((s) => s.openSettings);
   const pushRecentCwd = useAppStore((s) => s.pushRecentCwd);
+  const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
   const { locale, setLocale, t } = useI18n();
   const createNewSession = useSessionStore((s) => s.createNewSession);
   const cwd = useWorkspaceStore((s) => s.cwd);
   const setCwd = useWorkspaceStore((s) => s.setCwd);
 
   const [maximized, setMaximized] = useState(false);
-  const [menuOpen, setMenuOpen] = useState<"app" | "view" | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   useEffect(() => {
     const win = getCurrentWindow();
@@ -49,7 +52,7 @@ export const TitleBar: React.FC = () => {
   const appWin = getCurrentWindow();
 
   const handleOpenFolder = async () => {
-    setMenuOpen(null);
+    setMenuOpen(false);
     const picked = await api.workspacePickDirectory();
     if (!picked) return;
     pushRecentCwd(picked);
@@ -58,7 +61,7 @@ export const TitleBar: React.FC = () => {
   };
 
   const handleNewSession = async () => {
-    setMenuOpen(null);
+    setMenuOpen(false);
     if (!cwd) {
       await handleOpenFolder();
     } else {
@@ -78,171 +81,182 @@ export const TitleBar: React.FC = () => {
       ? t("settings.theme.dark")
       : t("settings.theme.system");
 
+  const iconButton =
+    "flex h-8 w-8 items-center justify-center rounded-lg text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary";
+
   return (
-    <div className="relative flex h-[36px] shrink-0 items-center justify-between bg-sidebar px-2.5 select-none z-40">
-      {/* Left: Sidebar Toggle + App / View Menus */}
+    <div className="relative flex h-11 shrink-0 items-center justify-between bg-sidebar pl-2 pr-0 select-none z-40">
       <div className="flex items-center gap-1">
         <button
           type="button"
           onClick={toggleSidebar}
-          className="flex h-7 w-7 items-center justify-center rounded-md text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors"
+          className={`${iconButton} ${sidebarCollapsed ? "" : "bg-hover text-tx-primary"}`}
           title={sidebarCollapsed ? t("win.expandSidebar") : t("win.collapseSidebar")}
         >
-          <PanelLeft className="w-[15px] h-[15px]" />
+          <PanelLeft className="h-[15px] w-[15px]" />
         </button>
 
-        {sidebarCollapsed && (
-          <button
-            type="button"
-            onClick={handleNewSession}
-            className="flex h-7 w-7 items-center justify-center rounded-md text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors"
-            title={t("menu.newSession")}
-          >
-            <SquarePen className="w-[15px] h-[15px]" />
-          </button>
-        )}
+        <div className="mx-1 h-4 w-[0.5px] bg-bd-subtle" />
 
-        <div className="relative flex items-center gap-0.5 ml-1 text-[12px] text-tx-secondary">
+        <button
+          type="button"
+          onClick={() => setActiveWorkbenchTab("terminal")}
+          className={iconButton}
+          title={t("wb.tab.terminal")}
+        >
+          <Terminal className="h-[15px] w-[15px]" />
+        </button>
+
+        <button
+          type="button"
+          onClick={handleNewSession}
+          className={iconButton}
+          title={t("menu.newSession")}
+        >
+          <SquarePen className="h-[15px] w-[15px]" />
+        </button>
+
+        <button
+          type="button"
+          onClick={handleOpenFolder}
+          className={iconButton}
+          title={t("menu.openWorkspace")}
+        >
+          <FolderOpen className="h-[15px] w-[15px]" />
+        </button>
+
+        <div className="relative">
           <button
             type="button"
-            onClick={() => setMenuOpen(menuOpen === "app" ? null : "app")}
-            className={`px-2 py-1 rounded-md transition-colors ${
-              menuOpen === "app" ? "bg-hover text-tx-primary" : "hover:bg-hover hover:text-tx-primary"
-            }`}
+            onClick={() => setMenuOpen((open) => !open)}
+            className={`${iconButton} ${menuOpen ? "bg-hover text-tx-primary" : ""}`}
+            title={t("menu.app")}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
           >
-            {t("menu.app")}
-          </button>
-          <button
-            type="button"
-            onClick={() => setMenuOpen(menuOpen === "view" ? null : "view")}
-            className={`px-2 py-1 rounded-md transition-colors ${
-              menuOpen === "view" ? "bg-hover text-tx-primary" : "hover:bg-hover hover:text-tx-primary"
-            }`}
-          >
-            {t("menu.view")}
+            <MoreHorizontal className="h-[16px] w-[16px]" />
           </button>
 
           {menuOpen && (
             <>
-              <div
-                className="fixed inset-0 z-40"
-                onClick={() => setMenuOpen(null)}
-              />
-              <div className="absolute left-0 top-full mt-1 w-52 rounded-xl bg-elevated dsw-shadow-popover p-1.5 z-50 text-xs text-tx-primary">
-                {menuOpen === "app" ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={handleNewSession}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-hover text-left"
-                    >
-                      <SquarePen className="w-3.5 h-3.5 text-tx-tertiary" />
-                      <span>{t("menu.newSession")}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleOpenFolder}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-hover text-left"
-                    >
-                      <FolderOpen className="w-3.5 h-3.5 text-tx-tertiary" />
-                      <span>{t("menu.openWorkspace")}</span>
-                    </button>
-                    <div className="my-1 border-t-[0.5px] border-bd-subtle" />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMenuOpen(null);
-                        openSettings("models");
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-hover text-left"
-                    >
-                      <Settings className="w-3.5 h-3.5 text-tx-tertiary" />
-                      <span>{t("menu.modelsAndKeys")}</span>
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMenuOpen(null);
-                        cycleTheme();
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-hover text-left"
-                    >
-                      {theme === "light" ? (
-                        <Sun className="w-3.5 h-3.5 text-tx-tertiary" />
-                      ) : theme === "dark" ? (
-                        <Moon className="w-3.5 h-3.5 text-tx-tertiary" />
-                      ) : (
-                        <Monitor className="w-3.5 h-3.5 text-tx-tertiary" />
-                      )}
-                      <span>{t("menu.switchTheme")} ({themeLabel})</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMenuOpen(null);
-                        setLocale(locale === "zh-CN" ? "en" : "zh-CN");
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-hover text-left"
-                    >
-                      <Languages className="w-3.5 h-3.5 text-tx-tertiary" />
-                      <span>{t("menu.switchLang")}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMenuOpen(null);
-                        useAppStore
-                          .getState()
-                          .setWorkbenchOpen(!useAppStore.getState().workbenchOpen);
-                      }}
-                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-hover text-left"
-                    >
-                      <span>{t("menu.toggleWorkbench")}</span>
-                      <span className="text-[10px] text-tx-muted font-mono">Ctrl+B</span>
-                    </button>
-                  </>
-                )}
+              <div className="fixed inset-0 z-40" onClick={() => setMenuOpen(false)} />
+              <div className="absolute left-0 top-full z-50 mt-1 w-56 rounded-xl bg-elevated p-1.5 text-xs text-tx-primary dsw-shadow-popover">
+                <button
+                  type="button"
+                  onClick={handleNewSession}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+                >
+                  <SquarePen className="h-3.5 w-3.5 text-tx-tertiary" />
+                  <span>{t("menu.newSession")}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenFolder}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+                >
+                  <FolderOpen className="h-3.5 w-3.5 text-tx-tertiary" />
+                  <span>{t("menu.openWorkspace")}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    openSettings("models");
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+                >
+                  <Settings className="h-3.5 w-3.5 text-tx-tertiary" />
+                  <span>{t("menu.modelsAndKeys")}</span>
+                </button>
+                <div className="my-1 border-t-[0.5px] border-bd-subtle" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    cycleTheme();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+                >
+                  {theme === "light" ? (
+                    <Sun className="h-3.5 w-3.5 text-tx-tertiary" />
+                  ) : theme === "dark" ? (
+                    <Moon className="h-3.5 w-3.5 text-tx-tertiary" />
+                  ) : (
+                    <Monitor className="h-3.5 w-3.5 text-tx-tertiary" />
+                  )}
+                  <span>{t("menu.switchTheme")} ({themeLabel})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setLocale(locale === "zh-CN" ? "en" : "zh-CN");
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+                >
+                  <Languages className="h-3.5 w-3.5 text-tx-tertiary" />
+                  <span>{t("menu.switchLang")}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    useAppStore
+                      .getState()
+                      .setWorkbenchOpen(!useAppStore.getState().workbenchOpen);
+                  }}
+                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+                >
+                  <span>{t("menu.toggleWorkbench")}</span>
+                  <span className="font-mono text-[10px] text-tx-muted">Ctrl+B</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    openSettings("general");
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+                >
+                  <Settings className="h-3.5 w-3.5 text-tx-tertiary" />
+                  <span>{t("sidebar.settings")}</span>
+                </button>
               </div>
             </>
           )}
         </div>
       </div>
 
-      {/* Center Drag Region */}
       <div
         data-tauri-drag-region
         onDoubleClick={() => appWin.toggleMaximize().catch(() => {})}
-        className="flex-1 h-full cursor-default"
+        className="h-full flex-1 cursor-default"
       />
 
-      {/* Right: Windows Caption Controls */}
-      <div className="flex items-center -mr-2.5 h-full">
+      <div className="-mr-2.5 flex h-full items-center">
         <button
           type="button"
           onClick={() => appWin.minimize().catch(() => {})}
-          className="flex h-full w-11 items-center justify-center text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors"
+          className="flex h-full w-11 items-center justify-center text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
           title={t("win.minimize")}
         >
-          <Minus className="w-3.5 h-3.5" />
+          <Minus className="h-3.5 w-3.5" />
         </button>
         <button
           type="button"
           onClick={() => appWin.toggleMaximize().catch(() => {})}
-          className="flex h-full w-11 items-center justify-center text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors"
+          className="flex h-full w-11 items-center justify-center text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
           title={maximized ? t("win.restore") : t("win.maximize")}
         >
-          {maximized ? <Copy className="w-3 h-3" /> : <Square className="w-3 h-3" />}
+          {maximized ? <Copy className="h-3 w-3" /> : <Square className="h-3 w-3" />}
         </button>
         <button
           type="button"
           onClick={() => appWin.close().catch(() => {})}
-          className="flex h-full w-11 items-center justify-center text-tx-secondary hover:bg-[#e81123] hover:text-white transition-colors"
+          className="flex h-full w-11 items-center justify-center text-tx-secondary transition-colors hover:bg-[#e81123] hover:text-white"
           title={t("win.close")}
         >
-          <X className="w-4 h-4" />
+          <X className="h-4 w-4" />
         </button>
       </div>
     </div>

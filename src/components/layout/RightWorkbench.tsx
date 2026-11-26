@@ -72,7 +72,7 @@ export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
     <aside
       style={{ width: workbenchWidth }}
       aria-hidden={!visible}
-      className={`relative h-full shrink-0 flex-col border-l-[0.5px] border-bd-divider bg-canvas max-md:fixed max-md:right-0 max-md:top-[36px] max-md:bottom-0 max-md:z-40 max-md:shadow-2xl ${
+      className={`relative h-full shrink-0 flex-col border-l-[0.5px] border-bd-divider bg-canvas max-md:fixed max-md:right-0 max-md:top-[44px] max-md:bottom-0 max-md:z-40 max-md:shadow-2xl ${
         visible ? "flex" : "hidden"
       }`}
     >
@@ -85,8 +85,8 @@ export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
         <div className="mx-auto h-full w-[2px] bg-transparent group-hover:bg-accent/50 transition-colors" />
       </div>
 
-      {/* DSH 38px Tab Strip with 2px DeepSeek Blue active bottom underline */}
-      <div className="flex h-[38px] shrink-0 items-stretch gap-5 border-b-[0.5px] border-bd-divider px-4 bg-sidebar/50">
+      {/* Compact tab strip with blue active underline */}
+      <div className="flex h-[42px] shrink-0 items-stretch gap-4 border-b-[0.5px] border-bd-divider bg-canvas px-3">
         {TABS.map((tab) => {
           const Icon = tab.icon;
           const active = activeWorkbenchTab === tab.id;
@@ -95,13 +95,13 @@ export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
               key={tab.id}
               type="button"
               onClick={() => setActiveWorkbenchTab(tab.id)}
-              className={`relative flex items-center gap-1.5 text-[13px] font-medium transition-colors cursor-pointer ${
+              className={`relative flex items-center gap-1.5 text-[12.5px] font-medium transition-colors cursor-pointer ${
                 active
-                  ? "text-accent after:content-[''] after:absolute after:bottom-0 after:left-0 after:right-0 after:h-[2px] after:rounded-full after:bg-accent"
+                  ? "text-accent after:absolute after:bottom-0 after:left-0 after:right-0 after:h-[2px] after:rounded-full after:bg-accent after:content-['']"
                   : "text-tx-tertiary hover:text-tx-primary"
               }`}
             >
-              <Icon className="w-3.5 h-3.5" />
+              <Icon className="h-3.5 w-3.5" />
               <span>{t(tab.labelKey)}</span>
             </button>
           );
