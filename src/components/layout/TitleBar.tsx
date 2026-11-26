@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 import {
@@ -62,6 +62,16 @@ export const TitleBar: React.FC = () => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [titleMenuOpen, setTitleMenuOpen] = useState(false);
   const [openInOpen, setOpenInOpen] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [renameValue, setRenameValue] = useState("");
+  const renameInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!renaming) return;
+    const input = renameInputRef.current;
+    input?.focus();
+    input?.select();
+  }, [renaming]);
 
   useEffect(() => {
     const win = getCurrentWindow();
@@ -114,13 +124,25 @@ export const TitleBar: React.FC = () => {
   const handleRenameSession = async () => {
     if (!currentSession) return;
     closeTitleMenu();
-    const next = window.prompt(t("header.renamePrompt"), currentSession.name || "");
-    if (!next?.trim()) return;
+    setRenameValue(currentSession.name || "");
+    setRenaming(true);
+  };
+
+  const commitRename = async () => {
+    if (!renaming) return;
+    const next = renameValue.trim();
+    setRenaming(false);
+    if (!next || next === (currentSession?.name || "")) return;
     try {
-      await renameSession(next.trim());
+      await renameSession(next);
     } catch (err) {
       console.error("Failed to rename session:", err);
     }
+  };
+
+  const cancelRename = () => {
+    setRenameValue("");
+    setRenaming(false);
   };
 
   const handleDeleteSession = async () => {
@@ -291,20 +313,42 @@ export const TitleBar: React.FC = () => {
           className="relative min-w-0"
           style={{ marginLeft: sidebarCollapsed ? 8 : 112 }}
         >
-          <button
-            type="button"
-            onClick={() => {
-              setTitleMenuOpen((open) => !open);
-              setOpenInOpen(false);
-            }}
-            className="flex min-w-0 max-w-[300px] items-center gap-1 rounded-lg px-2 py-1 text-[13px] font-medium text-tx-primary transition-colors hover:bg-hover"
-            aria-haspopup="menu"
-            aria-expanded={titleMenuOpen}
-            title={currentSession.name || t("header.untitledSession")}
-          >
-            <span className="truncate">{currentSession.name || t("header.untitledSession")}</span>
-            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-tx-tertiary" />
-          </button>
+          {renaming ? (
+            <input
+              ref={renameInputRef}
+              value={renameValue}
+              onChange={(event) => setRenameValue(event.target.value)}
+              onBlur={() => {
+                void commitRename();
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void commitRename();
+                } else if (event.key === "Escape") {
+                  event.preventDefault();
+                  cancelRename();
+                }
+              }}
+              className="w-[240px] max-w-[300px] rounded-lg border border-bd-focus bg-surface px-2 py-1 text-[13px] font-medium text-tx-primary outline-none"
+              aria-label={t("sidebar.renameSession")}
+            />
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setTitleMenuOpen((open) => !open);
+                setOpenInOpen(false);
+              }}
+              className="flex min-w-0 max-w-[300px] items-center gap-1 rounded-lg px-2 py-1 text-[13px] font-medium text-tx-primary transition-colors hover:bg-hover"
+              aria-haspopup="menu"
+              aria-expanded={titleMenuOpen}
+              title={currentSession.name || t("header.untitledSession")}
+            >
+              <span className="truncate">{currentSession.name || t("header.untitledSession")}</span>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-tx-tertiary" />
+            </button>
+          )}
 
           {titleMenuOpen && (
             <>
