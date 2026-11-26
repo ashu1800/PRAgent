@@ -34,6 +34,10 @@ pub struct UiPreferences {
     pub pinned_session_ids: Vec<String>,
     #[serde(default)]
     pub archived_session_ids: Vec<String>,
+    #[serde(default)]
+    pub workspace_aliases: HashMap<String, String>,
+    #[serde(default)]
+    pub hidden_workspaces: Vec<String>,
 }
 
 impl Default for UiPreferences {
@@ -52,6 +56,8 @@ impl Default for UiPreferences {
             hotkeys: HashMap::new(),
             pinned_session_ids: Vec::new(),
             archived_session_ids: Vec::new(),
+            workspace_aliases: HashMap::new(),
+            hidden_workspaces: Vec::new(),
         }
     }
 }

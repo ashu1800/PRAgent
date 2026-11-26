@@ -40,6 +40,8 @@ interface AppStoreState {
   hotkeys: Record<string, string>;
   pinnedSessionIds: string[];
   archivedSessionIds: string[];
+  workspaceAliases: Record<string, string>;
+  hiddenWorkspaces: string[];
 
   hydrateFromPrefs: (prefs: UiPreferences) => void;
   setLocale: (locale: AppLocale) => void;
@@ -62,6 +64,8 @@ interface AppStoreState {
   archiveSession: (sessionId: string) => void;
   unarchiveSession: (sessionId: string) => void;
   removeArchivedSession: (sessionId: string) => void;
+  renameWorkspace: (wsKey: string, label: string) => void;
+  removeWorkspace: (wsKey: string) => void;
   persistPrefs: () => void;
 }
 
@@ -136,6 +140,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   hotkeys: {},
   pinnedSessionIds: [],
   archivedSessionIds: [],
+  workspaceAliases: {},
+  hiddenWorkspaces: [],
 
   hydrateFromPrefs(prefs) {
     const resolved = applyDomTheme(prefs.theme, prefs.fontSize);
@@ -157,6 +163,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       hotkeys: prefs.hotkeys || {},
       pinnedSessionIds: prefs.pinnedSessionIds || [],
       archivedSessionIds: prefs.archivedSessionIds || [],
+      workspaceAliases: prefs.workspaceAliases || {},
+      hiddenWorkspaces: prefs.hiddenWorkspaces || [],
     });
   },
 
@@ -231,7 +239,13 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     const key = normalizeCwdCompareKey(cwd);
     set((s) => {
       const next = [cwd, ...s.recentCwds.filter((c) => normalizeCwdCompareKey(c) !== key)].slice(0, 8);
-      return { lastCwd: cwd, recentCwds: next };
+      return {
+        lastCwd: cwd,
+        recentCwds: next,
+        hiddenWorkspaces: s.hiddenWorkspaces.filter(
+          (ws) => normalizeCwdCompareKey(ws) !== key
+        ),
+      };
     });
     get().persistPrefs();
   },
@@ -281,6 +295,28 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     get().persistPrefs();
   },
 
+  renameWorkspace(wsKey, label) {
+    set((s) => {
+      const next = { ...s.workspaceAliases };
+      if (label.trim()) {
+        next[wsKey] = label.trim();
+      } else {
+        delete next[wsKey];
+      }
+      return { workspaceAliases: next };
+    });
+    get().persistPrefs();
+  },
+
+  removeWorkspace(wsKey) {
+    set((s) => ({
+      hiddenWorkspaces: s.hiddenWorkspaces.includes(wsKey)
+        ? s.hiddenWorkspaces
+        : [...s.hiddenWorkspaces, wsKey],
+    }));
+    get().persistPrefs();
+  },
+
   persistPrefs() {
     const s = get();
     api
@@ -298,6 +334,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         hotkeys: s.hotkeys,
         pinnedSessionIds: s.pinnedSessionIds,
         archivedSessionIds: s.archivedSessionIds,
+        workspaceAliases: s.workspaceAliases,
+        hiddenWorkspaces: s.hiddenWorkspaces,
       })
       .catch(() => {});
   },

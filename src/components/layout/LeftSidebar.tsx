@@ -20,6 +20,7 @@ import {
   Pencil,
   ExternalLink,
   Archive,
+  Trash2,
 } from "lucide-react";
 import { openPath } from "@tauri-apps/plugin-opener";
 import { useAppStore } from "@/stores/useAppStore";
@@ -102,8 +103,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const renameSession = useSessionStore((s) => s.renameSession);
   const pinnedSessionIds = useAppStore((s) => s.pinnedSessionIds);
   const archivedSessionIds = useAppStore((s) => s.archivedSessionIds);
+  const workspaceAliases = useAppStore((s) => s.workspaceAliases);
+  const hiddenWorkspaces = useAppStore((s) => s.hiddenWorkspaces);
   const pinSession = useAppStore((s) => s.pinSession);
   const archiveSession = useAppStore((s) => s.archiveSession);
+  const renameWorkspace = useAppStore((s) => s.renameWorkspace);
+  const removeWorkspace = useAppStore((s) => s.removeWorkspace);
 
   const cwd = useWorkspaceStore((s) => s.cwd);
   const setCwd = useWorkspaceStore((s) => s.setCwd);
@@ -117,6 +122,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<Record<string, boolean>>({});
   const [allExpanded, setAllExpanded] = useState(true);
   const [menuSessionPath, setMenuSessionPath] = useState<string | null>(null);
+  const [menuWorkspaceKey, setMenuWorkspaceKey] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -131,6 +137,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   // Aggregate workspaces from recentCwds + active cwd + all sessions (case/slash-normalized on Windows)
   const workspaceGroups = useMemo(() => {
     const map = new Map<string, { displayPath: string; items: SessionSummary[] }>();
+    const hiddenKeys = new Set(hiddenWorkspaces.map((path) => normWs(path)));
     const ensureWs = (rawPath: string) => {
       const k = normWs(rawPath);
       if (!map.has(k)) {
@@ -139,10 +146,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       return map.get(k)!;
     };
 
-    if (cwd) ensureWs(cwd);
+    if (cwd && !hiddenKeys.has(normWs(cwd))) ensureWs(cwd);
     for (const rc of recentCwds) {
       if (!rc) continue;
       const recentKey = normWs(rc);
+      if (hiddenKeys.has(recentKey)) continue;
       const hasSession = sessions.some((s) => normWs(s.cwd || "") === recentKey);
       if (recentKey === normWs(cwd) || hasSession) {
         ensureWs(rc);
@@ -152,6 +160,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     const archived = new Set(archivedSessionIds);
     for (const s of sessions) {
       if (archived.has(s.sessionId)) continue;
+      const wsKey = normWs(s.cwd || "");
+      if (hiddenKeys.has(wsKey)) continue;
       // Empty sessions stay hidden once the user leaves them, but the active
       // blank session remains visible while its draft is being composed.
       if (!s.hasUserMessage && s.sessionId !== current?.sessionId) continue;
@@ -183,7 +193,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
     const activeKey = normWs(cwd);
     let entries = Array.from(map.entries()).map(([key, { displayPath, items }]) => {
-      const label = displayPath.split(/[\\/]/).filter(Boolean).pop() || displayPath;
+      const label =
+        workspaceAliases[key] ||
+        displayPath.split(/[\\/]/).filter(Boolean).pop() ||
+        displayPath;
       const latest = items.reduce((max, item) => (item.updatedAt > max ? item.updatedAt : max), "");
       return { wsPath: displayPath, wsKey: key, label, sessions: items, latest };
     });
@@ -202,7 +215,18 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     });
 
     return entries;
-  }, [sessions, cwd, recentCwds, searchQuery, t, pinnedSessionIds, archivedSessionIds]);
+  }, [
+    sessions,
+    cwd,
+    recentCwds,
+    searchQuery,
+    t,
+    pinnedSessionIds,
+    archivedSessionIds,
+    workspaceAliases,
+    hiddenWorkspaces,
+    current?.sessionId,
+  ]);
 
   // Collapse in desktop mode is handled smoothly by TitleBar & zero-width or compact mode:
   // In DSH Windows screenshot, sidebar collapses cleanly via TitleBar toggle
@@ -251,6 +275,35 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       onCloseDrawer?.();
     } catch (err) {
       console.error("Failed to open session:", err);
+    }
+  };
+
+  const handleRenameWorkspace = (group: { wsKey: string; label: string }) => {
+    setMenuWorkspaceKey(null);
+    const next = window.prompt(
+      t("sidebar.renameWorkspacePrompt"),
+      workspaceAliases[group.wsKey] || group.label
+    );
+    if (next === null) return;
+    renameWorkspace(group.wsKey, next.trim());
+  };
+
+  const handleRevealWorkspace = async (wsPath: string) => {
+    setMenuWorkspaceKey(null);
+    try {
+      await openPath(wsPath);
+    } catch (err) {
+      console.error("Failed to reveal workspace:", err);
+    }
+  };
+
+  const handleRemoveWorkspace = async (group: { wsKey: string; wsPath: string; label: string }) => {
+    setMenuWorkspaceKey(null);
+    if (!window.confirm(t("sidebar.deleteWorkspaceConfirm", { name: group.label }))) return;
+    removeWorkspace(group.wsKey);
+    if (cwd && normWs(cwd) === group.wsKey) {
+      useSessionStore.setState({ current: null, composerDraft: "", composerImages: [] });
+      await setCwd("");
     }
   };
 
@@ -467,7 +520,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       toggleWorkspace(group.wsKey);
                     }
                   }}
-                  className="group flex items-center justify-between rounded-xl px-2 py-1.5 text-[13px] cursor-pointer hover:bg-hover transition-colors"
+                  className="group relative flex items-center justify-between rounded-xl px-2 py-1.5 text-[13px] cursor-pointer hover:bg-hover transition-colors"
                   title={group.wsPath}
                 >
                   <div className="flex items-center gap-2 min-w-0">
@@ -489,17 +542,74 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     </span>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleNewSession(group.wsPath);
-                    }}
-                    className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-hover-solid text-tx-tertiary hover:text-tx-primary transition-opacity"
-                    title={t("sidebar.newInWorkspace")}
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setMenuWorkspaceKey((open) =>
+                          open === group.wsKey ? null : group.wsKey
+                        );
+                      }}
+                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-hover-solid text-tx-tertiary hover:text-tx-primary transition-opacity"
+                      title={t("sidebar.workspaceMore")}
+                    >
+                      <MoreHorizontal className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleNewSession(group.wsPath);
+                      }}
+                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-hover-solid text-tx-tertiary hover:text-tx-primary transition-opacity"
+                      title={t("sidebar.newInWorkspace")}
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {menuWorkspaceKey === group.wsKey && (
+                    <>
+                      <div
+                        className="fixed inset-0 z-20"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setMenuWorkspaceKey(null);
+                        }}
+                      />
+                      <div
+                        className="absolute right-0 top-full z-30 mt-1 w-44 rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover p-1.5 text-[12px]"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleRenameWorkspace(group)}
+                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          <span>{t("sidebar.renameWorkspace")}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRevealWorkspace(group.wsPath)}
+                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>{t("sidebar.revealWorkspace")}</span>
+                        </button>
+                        <div className="my-1 h-[0.5px] bg-bd-subtle" />
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveWorkspace(group)}
+                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-danger transition-colors hover:bg-danger-bg"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{t("sidebar.deleteWorkspace")}</span>
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 {/* Nested Sessions under Workspace */}

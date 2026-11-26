@@ -191,6 +191,8 @@ export interface UiPreferences {
   hotkeys?: Record<string, string>;
   pinnedSessionIds?: string[];
   archivedSessionIds?: string[];
+  workspaceAliases?: Record<string, string>;
+  hiddenWorkspaces?: string[];
 }
 
 export interface ConfigBundle {
