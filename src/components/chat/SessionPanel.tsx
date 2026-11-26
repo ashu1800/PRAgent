@@ -6,7 +6,9 @@ import {
   GitBranch,
   GitCompare,
   Loader2,
+  X,
 } from "lucide-react";
+import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
@@ -39,6 +41,8 @@ export const SessionPanel: React.FC = () => {
   const liveInlineBash = useSessionStore((s) => s.liveInlineBash);
   const cwd = useWorkspaceStore((s) => s.cwd);
   const gitDiff = useWorkspaceStore((s) => s.gitDiff);
+  const sessionStatusOpen = useAppStore((s) => s.sessionStatusOpen);
+  const setSessionStatusOpen = useAppStore((s) => s.setSessionStatusOpen);
   const { locale, t } = useI18n();
 
   const metrics = useMemo(() => {
@@ -102,7 +106,7 @@ export const SessionPanel: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [backgroundTasks.length]);
 
-  if (!current) return null;
+  if (!current || !sessionStatusOpen) return null;
 
   const contextPct = Math.min(100, Math.round(current.contextStats.usageRatio * 100));
   const breakdown = getContextBreakdown(current.contextStats);
@@ -148,7 +152,7 @@ export const SessionPanel: React.FC = () => {
     count: number | undefined,
     children: React.ReactNode
   ) => (
-    <section className="rounded-xl border-[0.5px] border-bd-subtle bg-surface/40 p-3">
+    <section className="rounded-xl border-[0.5px] border-bd-strong bg-elevated p-3 shadow-sm">
       <div className="mb-2 flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-tx-secondary">
           {icon}
@@ -165,16 +169,25 @@ export const SessionPanel: React.FC = () => {
   );
 
   return (
-    <aside className="hidden h-full w-[256px] shrink-0 flex-col bg-sidebar px-2.5 pb-2 select-none md:flex">
-      <div className="flex h-[46px] shrink-0 items-center px-2 pt-1">
-        <div className="flex items-center gap-2 text-[14px] font-semibold text-tx-primary">
-          <Activity className="h-4 w-4 text-accent" />
+    <aside className="fixed right-3 top-[52px] z-50 flex w-[300px] max-w-[calc(100vw-24px)] flex-col select-none">
+      <div className="mb-2 flex h-8 items-center justify-between rounded-xl border-[0.5px] border-bd-strong bg-elevated px-3 shadow-sm">
+        <div className="flex items-center gap-2 text-[13px] font-semibold text-tx-primary">
+          <Activity className="h-3.5 w-3.5 text-accent" />
           {t("session.panel.title")}
         </div>
+        <button
+          type="button"
+          onClick={() => setSessionStatusOpen(false)}
+          className="rounded-md p-1 text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-primary"
+          title={t("session.panel.close")}
+          aria-label={t("session.panel.close")}
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
       </div>
 
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-0.5 pb-3 pt-2 text-xs">
-        <div className="rounded-xl border-[0.5px] border-bd-subtle bg-surface/60 p-3">
+      <div className="min-h-0 max-h-[calc(100vh-96px)] space-y-2 overflow-y-auto pb-3 text-xs">
+        <div className="rounded-xl border-[0.5px] border-bd-strong bg-elevated p-3 shadow-sm">
           <div className="flex items-start gap-2.5">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
               <FolderKanban className="h-4 w-4" />
@@ -201,7 +214,7 @@ export const SessionPanel: React.FC = () => {
           </div>
         </div>
 
-        <section className="rounded-xl border-[0.5px] border-bd-subtle bg-surface/60 p-3">
+        <section className="rounded-xl border-[0.5px] border-bd-strong bg-elevated p-3 shadow-sm">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
               <span className="text-[11px] font-medium text-tx-secondary">
@@ -250,7 +263,7 @@ export const SessionPanel: React.FC = () => {
           </div>
         </section>
 
-        <div className="grid grid-cols-3 overflow-hidden rounded-xl border-[0.5px] border-bd-subtle bg-surface/60">
+        <div className="grid grid-cols-3 overflow-hidden rounded-xl border-[0.5px] border-bd-strong bg-elevated shadow-sm">
           {[
             [t("session.panel.turns"), String(metrics.turns)],
             [t("session.panel.steps"), String(metrics.steps)],

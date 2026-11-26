@@ -30,6 +30,7 @@ interface AppStoreState {
   workbenchOpen: boolean;
   workbenchWidth: number;
   activeWorkbenchTab: WorkbenchTab;
+  sessionStatusOpen: boolean;
   groupToolCalls: boolean;
   settingsOpen: boolean;
   settingsSection: SettingsSection;
@@ -52,6 +53,7 @@ interface AppStoreState {
   setWorkbenchOpen: (open: boolean) => void;
   setWorkbenchWidth: (width: number) => void;
   setActiveWorkbenchTab: (tab: WorkbenchTab) => void;
+  setSessionStatusOpen: (open: boolean) => void;
   setGroupToolCalls: (enabled: boolean) => void;
   openSettings: (section?: SettingsSection) => void;
   closeSettings: () => void;
@@ -131,6 +133,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   workbenchOpen: false,
   workbenchWidth: 420,
   activeWorkbenchTab: "files",
+  sessionStatusOpen: false,
   groupToolCalls: true,
   settingsOpen: false,
   settingsSection: "general",
@@ -209,6 +212,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   setActiveWorkbenchTab(tab) {
     set({ activeWorkbenchTab: tab, workbenchOpen: true });
     get().persistPrefs();
+  },
+
+  setSessionStatusOpen(open) {
+    set({ sessionStatusOpen: open });
   },
 
   setGroupToolCalls(enabled) {

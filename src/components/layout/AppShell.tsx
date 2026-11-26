@@ -181,7 +181,7 @@ export const AppShell: React.FC = () => {
       {/* DSH Windows Frameless Custom Titlebar (44px) */}
       <TitleBar />
 
-      {/* Main 3-Column Body */}
+      {/* Main Body */}
       <div className="relative flex flex-1 min-h-0 overflow-hidden">
         {/* Desktop Left Sidebar (borderless flush into rounded center canvas) */}
         <div className="hidden md:flex shrink-0">
@@ -239,11 +239,11 @@ export const AppShell: React.FC = () => {
           </div>
         </div>
 
-        {current && <SessionPanel />}
-
         {/* Right Multi-tab Workbench kept mounted to preserve live PTY terminals */}
         <RightWorkbench visible={workbenchOpen} />
       </div>
+
+      {current && <SessionPanel />}
     </div>
   );
 };

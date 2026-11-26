@@ -18,6 +18,7 @@ import {
   Files,
   GitCompare,
   Cpu,
+  Activity,
 } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -36,8 +37,11 @@ export const TitleBar: React.FC = () => {
   const activeWorkbenchTab = useAppStore((s) => s.activeWorkbenchTab);
   const workbenchOpen = useAppStore((s) => s.workbenchOpen);
   const setWorkbenchOpen = useAppStore((s) => s.setWorkbenchOpen);
+  const sessionStatusOpen = useAppStore((s) => s.sessionStatusOpen);
+  const setSessionStatusOpen = useAppStore((s) => s.setSessionStatusOpen);
   const { locale, setLocale, t } = useI18n();
   const createNewSession = useSessionStore((s) => s.createNewSession);
+  const currentSession = useSessionStore((s) => s.current);
   const cwd = useWorkspaceStore((s) => s.cwd);
   const setCwd = useWorkspaceStore((s) => s.setCwd);
 
@@ -260,6 +264,20 @@ export const TitleBar: React.FC = () => {
             </button>
           );
         })}
+        {currentSession && (
+          <button
+            type="button"
+            onClick={() => setSessionStatusOpen(!sessionStatusOpen)}
+            className={`${iconButton} ${
+              sessionStatusOpen ? "bg-hover text-accent" : ""
+            }`}
+            title={t("session.panel.title")}
+            aria-label={t("session.panel.title")}
+            aria-pressed={sessionStatusOpen}
+          >
+            <Activity className="h-[15px] w-[15px]" />
+          </button>
+        )}
       </div>
 
       <div className="mx-1 h-4 w-[0.5px] bg-bd-subtle" />
