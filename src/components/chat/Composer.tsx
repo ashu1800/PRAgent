@@ -1028,7 +1028,7 @@ export const Composer: React.FC<ComposerProps> = ({
               title={permissionTip}
               className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
                 permissionMode === "full"
-                  ? "bg-selector text-tx-muted border-[0.5px] border-bd-subtle"
+                  ? "bg-danger-bg text-danger border-[0.5px] border-danger/35"
                   : permissionMode === "readOnly"
                     ? "bg-accent-subtle text-accent border-[0.5px] border-accent/35"
                     : "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-[0.5px] border-amber-500/35"
