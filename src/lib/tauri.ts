@@ -209,6 +209,30 @@ export const api = {
     return invoke("session_export_html", { sessionId, outPath });
   },
 
+  // Subagents
+  subagentListTree(sessionId: string): Promise<import("@/types/ipc").SubagentTreeSnapshot> {
+    return invoke("subagent_list_tree", { sessionId });
+  },
+
+  subagentGetTranscript(
+    sessionId: string,
+    rootSessionId?: string
+  ): Promise<SessionLoadedState> {
+    return invoke("subagent_get_transcript", { sessionId, rootSessionId });
+  },
+
+  subagentInterrupt(rootSessionId: string, targetId: string): Promise<boolean> {
+    return invoke("subagent_interrupt", { rootSessionId, targetId });
+  },
+
+  subagentSendMessage(
+    rootSessionId: string,
+    targetId: string,
+    message: string
+  ): Promise<string> {
+    return invoke("subagent_send_message", { rootSessionId, targetId, message });
+  },
+
   // Config & Resources
   configGetState(cwd?: string): Promise<ConfigBundle> {
     return invoke("config_get_state", { cwd });
@@ -311,6 +335,10 @@ export const api = {
 
   workspaceSearchFiles(cwd: string, query: string, limit = 50): Promise<string[]> {
     return invoke("workspace_search_files", { cwd, query, limit });
+  },
+
+  workspaceOpenDir(path: string): Promise<void> {
+    return invoke("workspace_open_dir", { path });
   },
 
   workspaceReadFilePreview(cwd: string, path: string): Promise<FilePreviewPayload> {

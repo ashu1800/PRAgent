@@ -3,6 +3,7 @@ import { AlertTriangle, RotateCcw, X } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { SettingsModal } from "@/components/settings/SettingsModal";
 import { SessionTreeModal } from "@/components/tree/SessionTreeModal";
+import { SubagentInspectorModal } from "@/components/chat/SubagentInspectorModal";
 import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -179,6 +180,7 @@ export const App: React.FC = () => {
       <AppShell />
       <SettingsModal />
       <SessionTreeModal />
+      <SubagentInspectorModal />
     </>
   );
 };

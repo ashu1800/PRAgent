@@ -19,10 +19,12 @@ export const DEFAULT_HOTKEYS = {
 } as const;
 
 export type HotkeyAction = keyof typeof DEFAULT_HOTKEYS;
+export type Palette = "claude" | "dsh";
 
 interface AppStoreState {
   locale: AppLocale;
   theme: "system" | "light" | "dark";
+  palette: Palette;
   resolvedTheme: "light" | "dark";
   fontSize: number;
   sidebarCollapsed: boolean;
@@ -47,6 +49,7 @@ interface AppStoreState {
   hydrateFromPrefs: (prefs: UiPreferences) => void;
   setLocale: (locale: AppLocale) => void;
   setTheme: (theme: "system" | "light" | "dark") => void;
+  setPalette: (palette: Palette) => void;
   setFontSize: (size: number) => void;
   toggleSidebar: () => void;
   setMobileDrawerOpen: (open: boolean) => void;
@@ -85,6 +88,15 @@ function applyDomTheme(pref: "system" | "light" | "dark", fontSize: number): "li
   localStorage.setItem("pragent-theme", pref);
   localStorage.setItem("pragent-font-size", String(fontSize));
   return resolved;
+}
+
+function applyDomPalette(palette: Palette): void {
+  document.documentElement.setAttribute("data-palette", palette);
+  localStorage.setItem("pragent-palette", palette);
+}
+
+function normalizePalette(raw: unknown): Palette {
+  return raw === "dsh" ? "dsh" : "claude";
 }
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -136,6 +148,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   return {
   locale: initialLocale(),
   theme: initialTheme(),
+  palette: normalizePalette(localStorage.getItem("pragent-palette")),
   resolvedTheme: resolveThemeValue(initialTheme()),
   fontSize: initialFontSize(),
   sidebarCollapsed: false,
@@ -158,12 +171,15 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
   hydrateFromPrefs(prefs) {
     const resolved = applyDomTheme(prefs.theme, prefs.fontSize);
+    const palette = normalizePalette(prefs.palette);
+    applyDomPalette(palette);
     const locale: AppLocale = prefs.locale === "en" ? "en" : "zh-CN";
     localStorage.setItem("pragent-locale", locale);
     document.documentElement.lang = locale;
     set({
       locale,
       theme: prefs.theme,
+      palette,
       resolvedTheme: resolved,
       fontSize: prefs.fontSize,
       sidebarCollapsed: prefs.sidebarCollapsed,
@@ -191,6 +207,12 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   setTheme(theme) {
     const resolved = applyDomTheme(theme, get().fontSize);
     set({ theme, resolvedTheme: resolved });
+    get().persistPrefs();
+  },
+
+  setPalette(palette) {
+    applyDomPalette(palette);
+    set({ palette });
     get().persistPrefs();
   },
 
@@ -340,6 +362,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       .configSaveUiPrefs({
         locale: s.locale,
         theme: s.theme,
+        palette: s.palette,
         fontSize: s.fontSize,
         sidebarCollapsed: s.sidebarCollapsed,
         workbenchOpen: s.workbenchOpen,

@@ -18,10 +18,78 @@ import {
   normalizePermissionPolicy,
   normalizeWorkspacePathKey,
 } from "../src/lib/agentHelpers.ts";
-import { groupEntriesIntoTurns } from "../src/lib/chatTurns.ts";
+import { groupEntriesIntoTurns, windowTurnGroups } from "../src/lib/chatTurns.ts";
+import { planProcessSegments } from "../src/lib/processSegments.ts";
 import { getContextBreakdown } from "../src/lib/contextStats.ts";
+import { advanceSmoothCursor, computeReasoningStep } from "../src/lib/streamSmoothing.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+describe("processSegments", () => {
+  const msg = (id: string, role: string, content: unknown[]) =>
+    ({
+      kind: "message",
+      id,
+      timestamp: new Date().toISOString(),
+      message:
+        role === "toolResult"
+          ? { role, toolCallId: "x", toolName: "read", content: [], isError: false, timestamp: 1 }
+          : { role, content, timestamp: 1 },
+    }) as any;
+  const text = (t: string) => ({ type: "text", text: t });
+  const think = (t: string) => ({ type: "thinking", thinking: t });
+  const call = (id: string) => ({ type: "toolCall", id, name: "read", arguments: {} });
+  const entries = [
+    msg("u1", "user", [text("task")]),
+    msg("a1", "assistant", [text("intro"), think("t1"), call("c1")]),
+    msg("r1", "toolResult", []),
+    msg("a2", "assistant", [think("t2"), call("c2")]),
+    msg("a3", "assistant", [think("t3"), text("mid"), think(" "), call("c3")]),
+    msg("a4", "assistant", [text("end")]),
+  ];
+
+  it("merges all thinking and tool calls between two texts across messages", () => {
+    const { byEntry: plan, absorbed } = planProcessSegments(entries, true);
+    assert.deepEqual([...absorbed], ["a2"]);
+    const seg = plan.get("a1")?.get(1);
+    assert.ok(seg);
+    assert.deepEqual(
+      seg.refs.map((r) => `${r.entryId}:${r.partIdx}`),
+      ["a1:1", "a1:2", "a2:0", "a2:1", "a3:0"]
+    );
+    assert.equal(plan.get("a2")?.get(0), null);
+    assert.equal(plan.get("a3")?.get(0), null);
+    // A lone call (blank thinking ignored) keeps its native rendering.
+    assert.equal(plan.get("a3")?.has(3), false);
+  });
+
+  it("skips hidden thinking when merging", () => {
+    const { byEntry: plan, absorbed } = planProcessSegments(entries, false);
+    assert.deepEqual([...absorbed], ["a2"]);
+    assert.deepEqual(
+      plan.get("a1")?.get(2)?.refs.map((r) => r.entryId),
+      ["a1", "a2"]
+    );
+    assert.equal(plan.get("a1")?.has(1), false);
+    assert.equal(plan.has("a3"), false);
+  });
+});
+
+describe("windowTurnGroups", () => {
+  const g = (id: string, n: number) => ({ id, entries: Array.from({ length: n }, () => ({}) as never) });
+  it("keeps whole newest turns and reports the hidden entry count", () => {
+    const groups = [g("a", 5), g("b", 4), g("c", 3)];
+    const r = windowTurnGroups(groups, 6);
+    assert.deepEqual(r.visible.map((x) => x.id), ["b", "c"]);
+    assert.equal(r.hiddenEntryCount, 5);
+  });
+  it("returns everything (same array) when under the cap", () => {
+    const groups = [g("a", 2), g("b", 2)];
+    const r = windowTurnGroups(groups, 300);
+    assert.equal(r.visible, groups);
+    assert.equal(r.hiddenEntryCount, 0);
+  });
+});
 
 describe("chatTurns", () => {
   it("groups each user prompt and its following entries into one task", () => {
@@ -55,6 +123,53 @@ describe("chatTurns", () => {
     ]);
     assert.deepEqual(groups.map((group) => group.id), ["u1", "u2"]);
     assert.deepEqual(groups.map((group) => group.entries.length), [2, 2]);
+  });
+
+  it("keeps subagent settlement and agent relay messages inside the active turn", () => {
+    const user = (id: string, text: string, source?: unknown) =>
+      ({
+        kind: "message",
+        id,
+        timestamp: new Date().toISOString(),
+        message: { role: "user", content: [{ type: "text", text }], timestamp: 1 },
+        ...(source ? { source } : {}),
+      }) as any;
+    const assistant = (id: string) =>
+      ({
+        kind: "message",
+        id,
+        timestamp: new Date().toISOString(),
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "ok" }],
+          api: "openai-completions",
+          provider: "test",
+          model: "test",
+          timestamp: 2,
+        },
+      }) as any;
+
+    const groups = groupEntriesIntoTurns([
+      user("u1", "delegate work"),
+      assistant("a1"),
+      user("sub1", "Background subagent worker finished", {
+        kind: "subagentSettled",
+        senderSessionId: "c1",
+        senderName: "worker",
+        stopReason: "completed",
+        summary: "Background subagent worker finished.",
+      }),
+      user("msg1", "Agent worker sent a message: hi", {
+        kind: "agentMessage",
+        senderSessionId: "c1",
+        senderName: "worker",
+      }),
+      assistant("a2"),
+      user("u2", "next human question"),
+      assistant("a3"),
+    ]);
+    assert.deepEqual(groups.map((g) => g.id), ["u1", "u2"]);
+    assert.deepEqual(groups.map((g) => g.entries.length), [5, 2]);
   });
 });
 
@@ -243,5 +358,59 @@ describe("contract checks", () => {
       const fnPattern = new RegExp(`commands::[a-zA-Z0-9_]+::${cmd}\\b`);
       assert.match(libRs, fnPattern, `IPC command "${cmd}" is not registered in lib.rs`);
     }
+  });
+});
+
+describe("streamSmoothing", () => {
+  it("paces burst backlogs smoothly without overshooting or stalling on high refresh frames", () => {
+    const target = "a".repeat(200);
+    const step1 = advanceSmoothCursor(0, target, 16, 0);
+    assert.ok(step1.nextLen > 0 && step1.nextLen < target.length);
+
+    // Small 1-char tail at 120Hz (8ms) accumulates fractional carry and advances cleanly.
+    const smallTail = advanceSmoothCursor(199, target, 8, 0);
+    assert.ok(smallTail.nextLen === 200 || smallTail.nextCarry > 0);
+  });
+
+  it("never splits UTF-16 surrogate pairs mid-character", () => {
+    // 4-byte emoji occupies indices 2 and 3 (high + low surrogate).
+    const target = "hi😀there";
+    const step = advanceSmoothCursor(0, target, 4, 0.7);
+    assert.notEqual(step.nextLen, 3);
+  });
+
+  it("computes uncapped window height and GPU capped translateY steps", () => {
+    const growing = computeReasoningStep({
+      textHeightPx: 142.3,
+      currentOffsetPx: 0,
+      capPx: 280,
+      sinceLastStepMs: null,
+    });
+    assert.deepEqual(growing, {
+      windowHeightPx: 143,
+      capped: false,
+      targetOffsetPx: 0,
+      transitionMs: 110,
+    });
+
+    const slowWrap = computeReasoningStep({
+      textHeightPx: 320,
+      currentOffsetPx: 20,
+      capPx: 280,
+      sinceLastStepMs: 400,
+    });
+    assert.equal(slowWrap.capped, true);
+    assert.equal(slowWrap.windowHeightPx, 280);
+    assert.equal(slowWrap.targetOffsetPx, 40);
+    assert.equal(slowWrap.transitionMs, 360);
+
+    const largeBurst = computeReasoningStep({
+      textHeightPx: 500,
+      currentOffsetPx: 20,
+      capPx: 280,
+      sinceLastStepMs: 400,
+    });
+    assert.equal(largeBurst.targetOffsetPx, 220);
+    assert.ok(largeBurst.transitionMs <= 160);
   });
 });

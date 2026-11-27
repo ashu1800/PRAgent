@@ -14,10 +14,19 @@ import {
   Search,
   FolderSearch,
   FolderOpen,
+  Bot,
+  GitFork,
+  Cpu,
+  Users,
+  Send,
+  Clock,
+  OctagonX,
+  ExternalLink,
 } from "lucide-react";
 import type { ToolResultContentPart, ToolResultDetails } from "@/types/ipc";
 import { DiffView } from "./DiffView";
 import { useAppStore } from "@/stores/useAppStore";
+import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
 
@@ -74,12 +83,21 @@ export const ToolCard: React.FC<ToolCardProps> = ({
 
   const openFilePreview = useWorkspaceStore((s) => s.openFilePreview);
   const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
+  const currentSessionId = useSessionStore((s) => s.current?.sessionId);
+  const subagentTree = useSessionStore((s) =>
+    currentSessionId ? s.subagentTrees[currentSessionId] : undefined
+  );
+  const openSubagentInspector = useSessionStore((s) => s.openSubagentInspector);
   const { t } = useI18n();
 
   const pathArg = typeof argumentsObj?.path === "string" ? argumentsObj.path : undefined;
   const cmdArg = typeof argumentsObj?.command === "string" ? argumentsObj.command : undefined;
   const planTitleArg =
     typeof argumentsObj?.title === "string" ? argumentsObj.title : undefined;
+  const childId = typeof details?.childId === "string" ? details.childId : undefined;
+  const childLiveInfo = childId
+    ? subagentTree?.subagents.find((s) => s.childId === childId)
+    : undefined;
 
   const Icon =
     toolName === "read"
@@ -98,7 +116,21 @@ export const ToolCard: React.FC<ToolCardProps> = ({
                   ? Compass
                   : toolName === "get_goal" || toolName === "create_goal" || toolName === "update_goal"
                     ? Target
-                    : Terminal;
+                    : toolName === "subagent"
+                      ? Bot
+                      : toolName === "subagent_fork"
+                        ? GitFork
+                        : toolName === "list_subagent_models"
+                          ? Cpu
+                          : toolName === "list_agents"
+                            ? Users
+                            : toolName === "send_message"
+                              ? Send
+                              : toolName === "wait_agent"
+                                ? Clock
+                                : toolName === "interrupt_agent"
+                                  ? OctagonX
+                                  : Terminal;
 
   const titleLabel =
     toolName === "read"
@@ -117,7 +149,21 @@ export const ToolCard: React.FC<ToolCardProps> = ({
                   ? t("tool.plan")
                   : toolName === "get_goal" || toolName === "create_goal" || toolName === "update_goal"
                     ? t("tool.goal")
-                    : t("tool.bash");
+                    : toolName === "subagent"
+                      ? t("tool.subagent.spawn")
+                      : toolName === "subagent_fork"
+                        ? t("tool.subagent.fork")
+                        : toolName === "list_subagent_models"
+                          ? t("tool.subagent.listModels")
+                          : toolName === "list_agents"
+                            ? t("tool.subagent.listAgents")
+                            : toolName === "send_message"
+                              ? t("tool.subagent.sendMessage")
+                              : toolName === "wait_agent"
+                                ? t("tool.subagent.waitAgent")
+                                : toolName === "interrupt_agent"
+                                  ? t("tool.subagent.interrupt")
+                                  : t("tool.bash");
 
   const summaryText = (() => {
     if (toolName === "bash") return cmdArg || "...";
@@ -141,6 +187,37 @@ export const ToolCard: React.FC<ToolCardProps> = ({
       return `${act}`;
     }
     if (toolName === "get_goal") return "inspect";
+    if (toolName === "subagent" || toolName === "subagent_fork") {
+      const namePart =
+        typeof details?.name === "string"
+          ? details.name
+          : typeof argumentsObj?.name === "string"
+            ? argumentsObj.name
+            : "";
+      const descPart =
+        typeof argumentsObj?.description === "string" ? argumentsObj.description : "";
+      if (namePart && descPart) return `${namePart} — ${descPart}`;
+      return descPart || namePart || "...";
+    }
+    if (toolName === "send_message" || toolName === "interrupt_agent") {
+      const agent = typeof argumentsObj?.agent === "string" ? argumentsObj.agent : "";
+      return agent || "...";
+    }
+    if (toolName === "wait_agent") {
+      const ms = typeof argumentsObj?.timeout_ms === "number" ? argumentsObj.timeout_ms : 60000;
+      return `${Math.round(ms / 1000)}s`;
+    }
+    if (toolName === "list_subagent_models") {
+      const p = typeof argumentsObj?.provider === "string" ? argumentsObj.provider : "";
+      const m = typeof argumentsObj?.model === "string" ? argumentsObj.model : "";
+      return p && m ? `${p}/${m}` : p || "*";
+    }
+    if (toolName === "list_agents") {
+      if (typeof details?.running === "number" && typeof details?.limit === "number") {
+        return `${details.running}/${details.limit}`;
+      }
+      return "tree";
+    }
     if (pathArg) {
       if (toolName === "read" && details?.shownLines) {
         return `${pathArg} (L${details.shownLines})`;
@@ -173,6 +250,9 @@ export const ToolCard: React.FC<ToolCardProps> = ({
         aria-expanded={expanded}
         onClick={() => setExpanded((v) => !v)}
         onKeyDown={(e) => {
+          // Ignore keys bubbling from the nested file-link button: preventDefault here
+          // would cancel that button's native activation.
+          if (e.target !== e.currentTarget) return;
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
             setExpanded((v) => !v);
@@ -261,6 +341,45 @@ export const ToolCard: React.FC<ToolCardProps> = ({
 
         {/* Exit code capsule, status badge & duration */}
         <div className="flex items-center gap-1.5 ml-2 shrink-0">
+          {childId && childLiveInfo && (
+            <span
+              className={`inline-flex items-center rounded-full px-1.5 py-0 text-[10px] leading-4 font-medium ${
+                childLiveInfo.status === "running"
+                  ? "bg-accent-subtle text-accent"
+                  : childLiveInfo.status === "completed"
+                    ? "bg-success-bg text-success"
+                    : childLiveInfo.status === "error"
+                      ? "bg-danger-bg text-danger"
+                      : "bg-elevated text-tx-muted"
+              }`}
+            >
+              {childLiveInfo.status === "running"
+                ? t("subagent.status.running")
+                : childLiveInfo.status === "completed"
+                  ? t("subagent.status.completed")
+                  : childLiveInfo.status === "error"
+                    ? t("subagent.status.error")
+                    : childLiveInfo.status === "aborted"
+                      ? t("subagent.status.aborted")
+                      : t("subagent.status.inactive")}
+            </span>
+          )}
+          {childId && currentSessionId && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                openSubagentInspector(
+                  childLiveInfo?.rootSessionId ?? currentSessionId,
+                  childId
+                );
+              }}
+              className="inline-flex items-center gap-1 rounded-full border border-bd-subtle bg-surface px-1.5 py-0 text-[10px] leading-4 font-medium text-tx-secondary hover:border-accent/40 hover:text-accent transition-colors cursor-pointer"
+            >
+              <ExternalLink className="w-2.5 h-2.5" />
+              <span>{t("tool.subagent.inspect")}</span>
+            </button>
+          )}
           {status === "streamingArgs" ? (
             <span className="inline-flex items-center rounded-full bg-accent-subtle px-1.5 py-0 text-[10px] leading-4 font-medium text-accent">
               {t("tool.status.preparing")}

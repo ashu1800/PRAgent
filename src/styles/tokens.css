@@ -1,5 +1,6 @@
 :root,
 [data-theme="light"] {
+  color-scheme: light;
   --dsw-brand-primary: #0f1115;
   --dsw-brand-primary-fg: #ffffff;
   --dsw-accent: rgb(65, 118, 230);
@@ -49,11 +50,13 @@
 
   --dsw-font-size-base: 14px;
   --dsw-font-sans: "Anthropic Sans Web Text", "Noto Sans SC", "Source Han Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
-  --dsw-font-serif: "Anthropic Serif Web Text", Georgia, "Times New Roman", "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", serif;
+  /* CJK falls back per glyph: prefer real serif CJK faces, then YaHei over SimSun (thin/bitmap at 14-16px on Windows). */
+  --dsw-font-serif: "Anthropic Serif Web Text", Georgia, "Noto Serif SC", "Source Han Serif SC", "Songti SC", "Microsoft YaHei", serif;
   --dsw-font-mono: "Anthropic Mono Variable", "Source Han Sans SC", ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", Consolas, "Liberation Mono", Menlo, Courier, monospace;
 }
 
 [data-theme="dark"] {
+  color-scheme: dark;
   --dsw-brand-primary: rgb(244, 245, 247);
   --dsw-brand-primary-fg: rgb(20, 21, 24);
   --dsw-accent: rgb(92, 143, 255);
@@ -100,4 +103,104 @@
   --dsw-diff-add-text: rgb(78, 209, 126);
   --dsw-diff-del-bg: rgb(242 90 90 / 12%);
   --dsw-diff-del-text: rgb(242, 90, 90);
+}
+
+/*
+ * Claude palette (default; `data-palette="dsh"` opts back into the blocks above).
+ * Overrides colour tokens only; fonts and sizes are shared by both palettes.
+ */
+[data-theme="light"]:not([data-palette="dsh"]) {
+  --dsw-brand-primary: #141413;
+  --dsw-brand-primary-fg: #faf9f5;
+  --dsw-accent: #c96442;
+  --dsw-accent-hover: #b4573a;
+  --dsw-accent-subtle: rgba(201, 100, 66, 0.12);
+  --dsw-accent-tint: #f6ece6;
+  --dsw-accent-border: rgba(201, 100, 66, 0.3);
+  --dsw-accent-ink: #7a3520;
+
+  --dsw-bg-canvas: #faf9f5;
+  --dsw-bg-sidebar: #f5f4ed;
+  --dsw-bg-surface: #f5f4ed;
+  --dsw-bg-elevated: #ffffff;
+  --dsw-bg-composer: #ffffff;
+  --dsw-bg-selector: #f0eee6;
+  --dsw-bg-user-bubble: #f0eee6;
+  --dsw-bg-hover: rgba(31, 30, 29, 0.05);
+  --dsw-bg-hover-solid: #efede5;
+  --dsw-bg-active: rgba(31, 30, 29, 0.08);
+  --dsw-bg-code: #f5f4ed;
+
+  --dsw-text-primary: #141413;
+  --dsw-text-secondary: #3d3d3a;
+  --dsw-text-tertiary: #73726c;
+  --dsw-text-muted: #9c9a92;
+
+  --dsw-border-subtle: rgba(31, 30, 29, 0.08);
+  --dsw-border-strong: rgba(31, 30, 29, 0.15);
+  --dsw-border-divider: rgba(31, 30, 29, 0.12);
+  --dsw-border-focus: #c96442;
+  --dsw-shadow-composer: 0 4px 20px rgba(20, 20, 19, 0.04), 0 0 0 0.5px rgba(31, 30, 29, 0.15);
+  --dsw-shadow-popover: 0 12px 32px rgba(20, 20, 19, 0.08), 0 0 0 0.5px rgba(31, 30, 29, 0.15);
+
+  --dsw-state-done: #7c5cbf;
+  --dsw-success: #2f7d4f;
+  --dsw-success-bg: #e8f2e9;
+  --dsw-warning: #a8670f;
+  --dsw-warning-bg: #f8efdc;
+  --dsw-danger: #b53333;
+  --dsw-danger-bg: #f9e8e6;
+
+  --dsw-diff-add-bg: #e6f0e1;
+  --dsw-diff-add-text: #2f7d4f;
+  --dsw-diff-del-bg: #f6e3df;
+  --dsw-diff-del-text: #b53333;
+}
+
+[data-theme="dark"]:not([data-palette="dsh"]) {
+  --dsw-brand-primary: #faf9f5;
+  --dsw-brand-primary-fg: #1f1e1d;
+  --dsw-accent: #d97757;
+  --dsw-accent-hover: #e3896b;
+  --dsw-accent-subtle: rgba(217, 119, 87, 0.16);
+  --dsw-accent-tint: #3a2d27;
+  --dsw-accent-border: rgba(217, 119, 87, 0.32);
+  --dsw-accent-ink: #f3d3c6;
+
+  --dsw-bg-canvas: #262624;
+  --dsw-bg-sidebar: #1f1e1d;
+  --dsw-bg-surface: #30302e;
+  --dsw-bg-elevated: #30302e;
+  --dsw-bg-composer: #30302e;
+  --dsw-bg-selector: #3a3a37;
+  --dsw-bg-user-bubble: #141413;
+  --dsw-bg-hover: rgba(250, 249, 245, 0.05);
+  --dsw-bg-hover-solid: #353532;
+  --dsw-bg-active: rgba(250, 249, 245, 0.08);
+  --dsw-bg-code: #1f1e1d;
+
+  --dsw-text-primary: #faf9f5;
+  --dsw-text-secondary: #c2c0b6;
+  --dsw-text-tertiary: #9c9a92;
+  --dsw-text-muted: #6f6d66;
+
+  --dsw-border-subtle: rgba(222, 220, 209, 0.08);
+  --dsw-border-strong: rgba(222, 220, 209, 0.15);
+  --dsw-border-divider: rgba(222, 220, 209, 0.12);
+  --dsw-border-focus: #d97757;
+  --dsw-shadow-composer: 0 6px 24px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(222, 220, 209, 0.15);
+  --dsw-shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.5), 0 0 0 0.5px rgba(222, 220, 209, 0.15);
+
+  --dsw-state-done: #b39ddb;
+  --dsw-success: #7cc08f;
+  --dsw-success-bg: rgba(124, 192, 143, 0.12);
+  --dsw-warning: #e0a458;
+  --dsw-warning-bg: rgba(224, 164, 88, 0.12);
+  --dsw-danger: #e07a6e;
+  --dsw-danger-bg: rgba(224, 122, 110, 0.12);
+
+  --dsw-diff-add-bg: rgba(124, 192, 143, 0.12);
+  --dsw-diff-add-text: #7cc08f;
+  --dsw-diff-del-bg: rgba(224, 122, 110, 0.12);
+  --dsw-diff-del-text: #e07a6e;
 }

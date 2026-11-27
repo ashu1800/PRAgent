@@ -40,7 +40,15 @@ function useDerivedSessionStatus(): DerivedSessionStatus {
   const isCompacting = useSessionStore((s) => s.isCompacting);
   const retryInfo = useSessionStore((s) => s.retryInfo);
   const lastError = useSessionStore((s) => s.lastError);
-  const streaming = useSessionStore((s) => s.streaming);
+  const streamStartedAt = useSessionStore((s) => s.streaming?.startedAt ?? null);
+  const streamLastPartType = useSessionStore((s) => {
+    const parts = s.streaming?.parts;
+    if (!parts || parts.length === 0) return null;
+    for (let i = parts.length - 1; i >= 0; i -= 1) {
+      if (parts[i]) return parts[i].type;
+    }
+    return null;
+  });
   const liveTools = useSessionStore((s) => s.liveTools);
   const liveInlineBash = useSessionStore((s) => s.liveInlineBash);
   const pendingPlanReview = useSessionStore((s) => s.pendingPlanReview);
@@ -124,15 +132,14 @@ function useDerivedSessionStatus(): DerivedSessionStatus {
       };
     }
 
-    if (streaming && streaming.parts.length > 0 && !waitingForModel) {
-      const lastPart = [...streaming.parts].reverse().find(Boolean);
-      if (lastPart?.type === "thinking") {
+    if (streamStartedAt !== null && streamLastPartType && !waitingForModel) {
+      if (streamLastPartType === "thinking") {
         return {
           kind: "thinking",
           label: t("session.status.thinking"),
           active: true,
           tone: "accent",
-          elapsedMs: Math.max(0, nowMs - streaming.startedAt),
+          elapsedMs: Math.max(0, nowMs - streamStartedAt),
         };
       }
       return {
@@ -140,7 +147,7 @@ function useDerivedSessionStatus(): DerivedSessionStatus {
         label: t("session.status.responding"),
         active: true,
         tone: "accent",
-        elapsedMs: Math.max(0, nowMs - streaming.startedAt),
+        elapsedMs: Math.max(0, nowMs - streamStartedAt),
       };
     }
 
@@ -191,7 +198,9 @@ export const LiveSessionStatusBar: React.FC = () => {
   const retryInfo = useSessionStore((s) => s.retryInfo);
   const pendingPlanReview = useSessionStore((s) => s.pendingPlanReview);
   const pendingToolApproval = useSessionStore((s) => s.pendingToolApproval);
-  const streaming = useSessionStore((s) => s.streaming);
+  const hasVisibleStreamContent = useSessionStore((s) =>
+    Boolean(s.streaming?.parts.some((p) => p && (p.type === "text" || p.type === "thinking")))
+  );
   const liveInlineBash = useSessionStore((s) => s.liveInlineBash);
   const status = useDerivedSessionStatus();
 
@@ -207,9 +216,6 @@ export const LiveSessionStatusBar: React.FC = () => {
   }
 
   // When assistant text or thinking is visibly streaming above, keep the status bar tucked away.
-  const hasVisibleStreamContent = Boolean(
-    streaming && streaming.parts.some((p) => p && (p.type === "text" || p.type === "thinking"))
-  );
   if (hasVisibleStreamContent && status.kind !== "runningTool") {
     return null;
   }

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Archive, ArchiveRestore, Trash2 } from "lucide-react";
+import { ArchiveRestore, Trash2 } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
@@ -36,11 +36,10 @@ export const ArchivedSessionsSettings: React.FC = () => {
   return (
     <div className="space-y-4 max-w-2xl">
       <div>
-        <h3 className="flex items-center gap-2 text-sm font-semibold text-tx-primary">
-          <Archive className="w-4 h-4 text-accent" />
+        <h3 className="text-[15px] font-semibold text-tx-primary">
           {t("settings.archived.title")}
         </h3>
-        <p className="mt-1 text-[11px] text-tx-muted">{t("settings.archived.desc")}</p>
+        <p className="mt-0.5 text-[11px] text-tx-muted">{t("settings.archived.desc")}</p>
       </div>
 
       {archived.length === 0 ? (

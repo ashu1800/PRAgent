@@ -1,0 +1,183 @@
+import React, { useState } from "react";
+import {
+  AlertCircle,
+  Atom,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Loader2,
+} from "lucide-react";
+import { useI18n } from "@/lib/i18n";
+import { useSessionStore, type LiveToolExec } from "@/stores/useSessionStore";
+import type { ProcessSegment } from "@/lib/processSegments";
+import { ToolCard, type ToolCardProps } from "@/components/tools/ToolCard";
+import { describeRunningCall, summarizeCompletedCalls } from "@/components/tools/ToolCallGroup";
+import { ThinkingBlock } from "./ThinkingBlock";
+import type { PairedToolResult } from "./MessageBubble";
+
+const EMPTY_LIVE_TOOLS: Record<string, LiveToolExec> = {};
+
+type ToolCallPart = { id: string; name: string; arguments: Record<string, unknown> };
+
+/** Shared status derivation for a persisted tool call (used by bubbles and merged rows). */
+export function toolCardPropsFor(
+  part: ToolCallPart,
+  paired: PairedToolResult | undefined,
+  live: LiveToolExec | undefined,
+  activeRunInThisSession: boolean,
+  canStillBeRunning: boolean,
+  interruptedText: string
+): ToolCardProps {
+  const status: ToolCardProps["status"] = paired
+    ? paired.isError
+      ? "error"
+      : "done"
+    : activeRunInThisSession && live
+      ? live.status
+      : canStillBeRunning
+        ? "running"
+        : "error";
+  const fallbackResult =
+    !paired && status === "error"
+      ? live?.resultContent ?? [{ type: "text" as const, text: live?.output || interruptedText }]
+      : undefined;
+  return {
+    toolCallId: part.id,
+    toolName: part.name,
+    argumentsObj: part.arguments,
+    status,
+    startedAt: live?.startedAt,
+    durationMs: paired?.details?.durationMs ?? live?.durationMs,
+    liveOutput: !paired && status !== "done" && status !== "error" ? live?.output : undefined,
+    resultContent: paired?.content ?? fallbackResult,
+    details: paired?.details ?? live?.details,
+  };
+}
+
+interface ProcessSegmentRowProps {
+  segment: ProcessSegment;
+  toolResultMap: Record<string, PairedToolResult>;
+  latestAssistantId?: string;
+  /** Run state of the owning session when it is not the main one (subagent inspector). */
+  runActiveOverride?: boolean;
+}
+
+/** One collapsible row for all thinking and tool calls between two pieces of text. */
+export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = ({
+  segment,
+  toolResultMap,
+  latestAssistantId,
+  runActiveOverride,
+}) => {
+  const [open, setOpen] = useState(false);
+  const { locale, t } = useI18n();
+  const hasUnpaired = segment.refs.some(
+    (r) => r.part.type === "toolCall" && !toolResultMap[r.part.id]
+  );
+  const liveTools = useSessionStore((s) =>
+    runActiveOverride === undefined &&
+    hasUnpaired &&
+    s.isRunning &&
+    s.runningSessionId === s.current?.sessionId
+      ? s.liveTools
+      : EMPTY_LIVE_TOOLS
+  );
+  const mainRunActive = useSessionStore(
+    (s) => s.isRunning && s.runningSessionId === s.current?.sessionId
+  );
+  const activeRun = runActiveOverride ?? mainRunActive;
+
+  const calls: ToolCardProps[] = [];
+  let thinkingChars = 0;
+  const items = segment.refs.map((ref) => {
+    if (ref.part.type === "thinking") {
+      thinkingChars += ref.part.thinking.length;
+      return { key: `${ref.entryId}-${ref.partIdx}`, thinking: ref.part.thinking };
+    }
+    const call = toolCardPropsFor(
+      ref.part,
+      toolResultMap[ref.part.id],
+      liveTools[ref.part.id],
+      activeRun,
+      activeRun && ref.entryId === latestAssistantId,
+      t("tool.interrupted")
+    );
+    calls.push(call);
+    return { key: ref.part.id, call };
+  });
+
+  const runningCall = calls.find((c) => c.status === "running" || c.status === "streamingArgs");
+  const errorCount = calls.filter((c) => c.status === "error").length;
+  const completedCount = calls.filter((c) => c.status === "done" || c.status === "error").length;
+  const totalDurationMs = calls.reduce((acc, c) => acc + (c.durationMs ?? 0), 0);
+  const summary = runningCall
+    ? describeRunningCall(runningCall, t)
+    : calls.length > 0
+      ? summarizeCompletedCalls(calls, t, locale)
+      : t("thinking.done", { count: thinkingChars });
+
+  return (
+    <div className="my-0.5 flex flex-col">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="group flex items-center gap-1.5 py-0.5 px-1 -mx-1 rounded-lg text-[13px] leading-[24px] text-tx-tertiary hover:bg-hover hover:text-tx-secondary transition-colors self-start max-w-full cursor-pointer"
+      >
+        {runningCall ? (
+          <Loader2 className="w-3.5 h-3.5 animate-spin text-accent shrink-0" />
+        ) : errorCount > 0 ? (
+          <AlertCircle className="w-3.5 h-3.5 text-danger shrink-0" />
+        ) : calls.length === 0 ? (
+          <Atom className="w-3.5 h-3.5 text-accent/80 shrink-0" />
+        ) : (
+          <CheckCircle2 className="w-3.5 h-3.5 text-success shrink-0" />
+        )}
+        <span
+          className={`truncate ${
+            runningCall ? "text-tx-primary" : "text-tx-tertiary group-hover:text-tx-secondary"
+          }`}
+        >
+          {summary}
+        </span>
+        {calls.length > 0 &&
+          (runningCall ? (
+            <span className="inline-flex items-center rounded-full bg-accent-subtle px-1.5 py-0 text-[10px] leading-4 font-medium text-accent shrink-0 tabular-nums">
+              {runningCall.status === "streamingArgs"
+                ? t("tool.status.preparing")
+                : t("tool.status.running")}{" "}
+              · {t("tool.groupProgress", { done: completedCount, total: calls.length })}
+            </span>
+          ) : errorCount > 0 ? (
+            <span className="text-[11px] text-danger shrink-0">
+              {t("tool.failedCount", { count: errorCount })}
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 shrink-0 tabular-nums">
+              <span className="inline-flex items-center rounded-full bg-success-bg px-1.5 py-0 text-[10px] leading-4 text-success">
+                {t("tool.status.done")} · {calls.length}
+              </span>
+              {totalDurationMs > 0 && (
+                <span className="text-[11px] text-tx-muted">{totalDurationMs}ms</span>
+              )}
+            </span>
+          ))}
+        <span className="text-tx-muted opacity-50 group-hover:opacity-100 transition-opacity shrink-0">
+          {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+        </span>
+      </button>
+
+      {open && (
+        <div className="mt-1 mb-1 ml-[10px] pl-3 border-l-[0.5px] border-bd-strong flex flex-col gap-0.5">
+          {items.map((item) =>
+            item.call ? (
+              <ToolCard key={item.key} {...item.call} />
+            ) : (
+              <ThinkingBlock key={item.key} thinking={item.thinking ?? ""} />
+            )
+          )}
+        </div>
+      )}
+    </div>
+  );
+};

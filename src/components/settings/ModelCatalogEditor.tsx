@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
+import { Checkbox, ToggleSwitch } from "@/components/ui/FormControls";
 import type {
   ApiProtocol,
   ModelDefinition,
@@ -421,36 +422,32 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                         {t("models.inputTypesLabel")}
                       </div>
                       <div className="flex items-center gap-4 text-[12px] text-tx-primary">
-                        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-                          <input
-                            type="checkbox"
+                        <label className="group inline-flex items-center gap-2 cursor-pointer select-none">
+                          <Checkbox
                             checked={hasText}
-                            onChange={(e) => {
-                              const next = e.target.checked
+                            onChange={(isChecked) => {
+                              const next = isChecked
                                 ? Array.from(new Set(["text", ...inputTypes]))
                                 : inputTypes.filter((x) => x !== "text");
                               updateModelAt(idx, {
                                 input: next.length > 0 ? next : ["text"],
                               });
                             }}
-                            className="rounded border-bd-strong accent-[var(--dsw-accent)]"
                           />
                           <span>{t("models.inputText")}</span>
                         </label>
 
-                        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-                          <input
-                            type="checkbox"
+                        <label className="group inline-flex items-center gap-2 cursor-pointer select-none">
+                          <Checkbox
                             checked={hasImage}
-                            onChange={(e) => {
-                              const next = e.target.checked
+                            onChange={(isChecked) => {
+                              const next = isChecked
                                 ? Array.from(new Set([...inputTypes, "image"]))
                                 : inputTypes.filter((x) => x !== "image");
                               updateModelAt(idx, {
                                 input: next.length > 0 ? next : ["text"],
                               });
                             }}
-                            className="rounded border-bd-strong accent-[var(--dsw-accent)]"
                           />
                           <span>{t("models.inputImage")}</span>
                         </label>
@@ -503,18 +500,15 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
 
                     {/* Reasoning Toggle & Level Mappings */}
                     <div className="space-y-2 pt-1">
-                      <div className="flex items-center justify-between">
+                      <label className="group flex items-center justify-between cursor-pointer">
                         <div className="inline-flex items-center gap-1.5 text-[11px] text-tx-secondary">
                           <span>{t("models.reasoningLevels")}</span>
                           <HelpCircle className="w-3.5 h-3.5 text-tx-muted" />
                         </div>
 
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={m.reasoning}
-                          onClick={() => {
-                            const nextVal = !m.reasoning;
+                        <ToggleSwitch
+                          checked={m.reasoning}
+                          onChange={(nextVal) => {
                             updateModelAt(idx, {
                               reasoning: nextVal,
                               reasoningLevels:
@@ -527,17 +521,8 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                                   : levels,
                             });
                           }}
-                          className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                            m.reasoning ? "bg-tx-primary" : "bg-bd-strong"
-                          }`}
-                        >
-                          <span
-                            className={`inline-block h-3.5 w-3.5 transform rounded-full bg-canvas transition-transform ${
-                              m.reasoning ? "translate-x-[18px]" : "translate-x-[3px]"
-                            }`}
-                          />
-                        </button>
-                      </div>
+                        />
+                      </label>
 
                       {m.reasoning && (
                         <div className="space-y-1.5 pt-1">

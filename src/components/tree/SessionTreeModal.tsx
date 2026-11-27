@@ -5,6 +5,7 @@ import { useSessionStore } from "@/stores/useSessionStore";
 import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
 import { useFocusTrap } from "@/lib/useFocusTrap";
+import { Checkbox } from "@/components/ui/FormControls";
 import type { SessionTreeNode } from "@/types/ipc";
 
 interface PositionedNode {
@@ -231,12 +232,10 @@ export const SessionTreeModal: React.FC = () => {
           </div>
         )}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-bd-subtle bg-surface px-4 py-3 text-xs">
-          <label className="flex items-center gap-2 text-tx-secondary cursor-pointer">
-            <input
-              type="checkbox"
+          <label className="group flex items-center gap-2 text-tx-secondary cursor-pointer select-none">
+            <Checkbox
               checked={summarizeAbandoned}
-              onChange={(e) => setSummarizeAbandoned(e.target.checked)}
-              className="rounded border-bd-strong"
+              onChange={(checked) => setSummarizeAbandoned(checked)}
             />
             <span>{t("tree.summarizeAbandoned")}</span>
           </label>

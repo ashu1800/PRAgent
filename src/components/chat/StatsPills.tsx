@@ -435,19 +435,19 @@ export const StatsPills: React.FC = () => {
                 {sysPromptTok > 0 && (
                   <div
                     style={{ width: `${sysPct}%`, minWidth: "3px" }}
-                    className="h-full rounded-full bg-zinc-400"
+                    className="h-full rounded-full bg-tx-muted"
                   />
                 )}
                 {toolsTok > 0 && (
                   <div
                     style={{ width: `${toolsPct}%`, minWidth: "3px" }}
-                    className="h-full rounded-full bg-violet-400"
+                    className="h-full rounded-full bg-accent/45"
                   />
                 )}
                 {msgTok > 0 && (
                   <div
                     style={{ width: `${msgPct}%`, minWidth: "3px" }}
-                    className="h-full rounded-full bg-blue-500"
+                    className="h-full rounded-full bg-accent"
                   />
                 )}
               </div>
@@ -456,7 +456,7 @@ export const StatsPills: React.FC = () => {
               <div className="space-y-1.5 text-[12px]">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-tx-secondary">
-                    <span className="h-2.5 w-2.5 rounded-[3px] bg-zinc-400 shrink-0" />
+                    <span className="h-2.5 w-2.5 rounded-[3px] bg-tx-muted shrink-0" />
                     <span>{t("stats.ctxSystemPrompt")}</span>
                   </div>
                   <span className="font-medium text-tx-primary tabular-nums">
@@ -466,7 +466,7 @@ export const StatsPills: React.FC = () => {
 
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-tx-secondary">
-                    <span className="h-2.5 w-2.5 rounded-[3px] bg-violet-400 shrink-0" />
+                    <span className="h-2.5 w-2.5 rounded-[3px] bg-accent/45 shrink-0" />
                     <span>{t("stats.ctxToolsDef")}</span>
                   </div>
                   <span className="font-medium text-tx-primary tabular-nums">
@@ -476,7 +476,7 @@ export const StatsPills: React.FC = () => {
 
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-tx-secondary">
-                    <span className="h-2.5 w-2.5 rounded-[3px] bg-blue-500 shrink-0" />
+                    <span className="h-2.5 w-2.5 rounded-[3px] bg-accent shrink-0" />
                     <span>{t("stats.ctxConversation")}</span>
                   </div>
                   <span className="font-medium text-tx-primary tabular-nums">

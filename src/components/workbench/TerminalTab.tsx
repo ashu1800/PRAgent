@@ -8,7 +8,7 @@ import "@xterm/xterm/css/xterm.css";
 
 import { useTerminalStore } from "@/stores/useTerminalStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
-import { useAppStore } from "@/stores/useAppStore";
+import { useAppStore, type Palette } from "@/stores/useAppStore";
 import { useI18n } from "@/lib/i18n";
 import { api } from "@/lib/tauri";
 
@@ -21,6 +21,7 @@ interface TerminalTabProps {
 export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
   const cwd = useWorkspaceStore((s) => s.cwd);
   const resolvedTheme = useAppStore((s) => s.resolvedTheme);
+  const palette = useAppStore((s) => s.palette);
   const { t } = useI18n();
   const tabs = useTerminalStore((s) => s.tabs);
   const activeTabId = useTerminalStore((s) => s.activeTabId);
@@ -149,6 +150,7 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
             terminalId={tab.id}
             active={visible && tab.id === activeTabId}
             theme={resolvedTheme}
+            palette={palette}
           />
         ))}
       </div>
@@ -160,7 +162,8 @@ const XtermPane: React.FC<{
   terminalId: string;
   active: boolean;
   theme: "light" | "dark";
-}> = ({ terminalId, active, theme }) => {
+  palette: Palette;
+}> = ({ terminalId, active, theme, palette }) => {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -173,7 +176,7 @@ const XtermPane: React.FC<{
       fontFamily: "var(--dsw-font-mono)",
       fontSize: 12,
       cursorBlink: true,
-      theme: getXtermTheme(theme),
+      theme: getXtermTheme(theme, palette),
     });
     const fitAddon = new FitAddon();
     term.loadAddon(fitAddon);
@@ -237,9 +240,9 @@ const XtermPane: React.FC<{
 
   useEffect(() => {
     if (termRef.current) {
-      termRef.current.options.theme = getXtermTheme(theme);
+      termRef.current.options.theme = getXtermTheme(theme, palette);
     }
-  }, [theme]);
+  }, [theme, palette]);
 
   useEffect(() => {
     if (!active || !fitRef.current || !termRef.current) return;
@@ -265,7 +268,23 @@ const XtermPane: React.FC<{
   );
 };
 
-function getXtermTheme(mode: "light" | "dark") {
+// xterm needs concrete colors (no CSS vars); keep in sync with tokens.css.
+function getXtermTheme(mode: "light" | "dark", palette: Palette) {
+  if (palette === "claude") {
+    return mode === "dark"
+      ? {
+          background: "#1f1e1d",
+          foreground: "#faf9f5",
+          cursor: "#d97757",
+          selectionBackground: "rgba(217, 119, 87, 0.3)",
+        }
+      : {
+          background: "#faf9f5",
+          foreground: "#141413",
+          cursor: "#c96442",
+          selectionBackground: "rgba(201, 100, 66, 0.2)",
+        };
+  }
   if (mode === "dark") {
     return {
       background: "#111214",

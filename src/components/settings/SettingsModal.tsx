@@ -1,14 +1,42 @@
 import React, { useEffect, useState } from "react";
 import { X, Sliders, Cpu, Key, Keyboard, RotateCcw, Plug, Archive } from "lucide-react";
-import { DEFAULT_HOTKEYS, type HotkeyAction, useAppStore } from "@/stores/useAppStore";
+import { DEFAULT_HOTKEYS, type HotkeyAction, type SettingsSection, useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
 import { useFocusTrap } from "@/lib/useFocusTrap";
+import { Checkbox, ToggleSwitch } from "@/components/ui/FormControls";
 import { ModelsSettings } from "./ModelsSettings";
 import { McpSettings } from "./McpSettings";
 import { ArchivedSessionsSettings } from "./ArchivedSessionsSettings";
 import type { PiSettings } from "@/types/ipc";
+
+const BUILTIN_TOOL_NAMES = ["read", "edit", "write", "bash", "grep", "find", "ls"] as const;
+
+// Swatches are fixed previews of each palette (light canvas, dark canvas, accent), not live tokens.
+const PALETTE_OPTIONS = [
+  { id: "claude", labelKey: "settings.palette.claude", swatch: ["#faf9f5", "#262624", "#c96442"] },
+  { id: "dsh", labelKey: "settings.palette.dsh", swatch: ["#ffffff", "#19191b", "rgb(65, 118, 230)"] },
+] as const;
+
+const SETTINGS_NAV_ITEMS: ReadonlyArray<{
+  id: SettingsSection;
+  labelKey:
+    | "settings.nav.general"
+    | "settings.nav.agent"
+    | "settings.nav.models"
+    | "settings.nav.hotkeys"
+    | "settings.nav.mcp"
+    | "settings.nav.archived";
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: "general", labelKey: "settings.nav.general", icon: Sliders },
+  { id: "agent", labelKey: "settings.nav.agent", icon: Cpu },
+  { id: "models", labelKey: "settings.nav.models", icon: Key },
+  { id: "hotkeys", labelKey: "settings.nav.hotkeys", icon: Keyboard },
+  { id: "mcp", labelKey: "settings.nav.mcp", icon: Plug },
+  { id: "archived", labelKey: "settings.nav.archived", icon: Archive },
+];
 
 function formatComboFromKeyEvent(e: React.KeyboardEvent): string | null {
   const key = e.key;
@@ -29,6 +57,8 @@ export const SettingsModal: React.FC = () => {
   const closeSettings = useAppStore((s) => s.closeSettings);
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
+  const palette = useAppStore((s) => s.palette);
+  const setPalette = useAppStore((s) => s.setPalette);
   const fontSize = useAppStore((s) => s.fontSize);
   const setFontSize = useAppStore((s) => s.setFontSize);
   const groupToolCalls = useAppStore((s) => s.groupToolCalls);
@@ -57,18 +87,28 @@ export const SettingsModal: React.FC = () => {
   const [maxGoalRoundsDraft, setMaxGoalRoundsDraft] = useState(
     String(globalSettings.defaultMaxGoalRounds ?? 256)
   );
+  const [subagentMaxDepthDraft, setSubagentMaxDepthDraft] = useState(
+    String(globalSettings.subagent?.maxDepth ?? 1)
+  );
+  const [subagentMaxActiveDraft, setSubagentMaxActiveDraft] = useState(
+    String(globalSettings.subagent?.maxActiveSubagents ?? 8)
+  );
   const [shellPathDraft, setShellPathDraft] = useState(globalSettings.shellPath || "");
 
   useEffect(() => {
     setReserveTokensDraft(String(globalSettings.compaction?.reserveTokens ?? 16384));
     setKeepRecentDraft(String(globalSettings.compaction?.keepRecentTokens ?? 20000));
     setMaxGoalRoundsDraft(String(globalSettings.defaultMaxGoalRounds ?? 256));
+    setSubagentMaxDepthDraft(String(globalSettings.subagent?.maxDepth ?? 1));
+    setSubagentMaxActiveDraft(String(globalSettings.subagent?.maxActiveSubagents ?? 8));
     setShellPathDraft(globalSettings.shellPath || "");
   }, [
     open,
     globalSettings.compaction?.reserveTokens,
     globalSettings.compaction?.keepRecentTokens,
     globalSettings.defaultMaxGoalRounds,
+    globalSettings.subagent?.maxDepth,
+    globalSettings.subagent?.maxActiveSubagents,
     globalSettings.shellPath,
   ]);
 
@@ -81,11 +121,17 @@ export const SettingsModal: React.FC = () => {
 
   if (!open) return null;
 
-  const updateGlobal = async (patch: Partial<PiSettings>) => {
+  const updateGlobal = async (
+    patch: Partial<PiSettings> | ((latest: typeof globalSettings) => Partial<PiSettings>)
+  ) => {
     setSaving(true);
     setSaveError(null);
     try {
-      await saveSettings({ ...globalSettings, ...patch }, "global", cwd || undefined);
+      // Merge into the latest saved settings, not this render's snapshot:
+      // back-to-back blur saves would otherwise revert each other.
+      const latest = useConfigStore.getState().bundle?.globalSettings || {};
+      const resolved = typeof patch === "function" ? patch(latest) : patch;
+      await saveSettings({ ...latest, ...resolved }, "global", cwd || undefined);
     } catch (err) {
       setSaveError(String(err));
     } finally {
@@ -126,78 +172,21 @@ export const SettingsModal: React.FC = () => {
         <div className="flex flex-1 min-h-0">
           {/* Left Navigation */}
           <nav className="w-52 shrink-0 border-r border-bd-subtle bg-sidebar p-2.5 space-y-0.5 text-sm">
-            <button
-              type="button"
-              onClick={() => openSettings("general")}
-              className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left ${
-                section === "general"
-                  ? "bg-active text-accent font-medium"
-                  : "text-tx-secondary hover:bg-hover"
-              }`}
-            >
-              <Sliders className="w-4 h-4" />
-              <span>{t("settings.nav.general")}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openSettings("agent")}
-              className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left ${
-                section === "agent"
-                  ? "bg-active text-accent font-medium"
-                  : "text-tx-secondary hover:bg-hover"
-              }`}
-            >
-              <Cpu className="w-4 h-4" />
-              <span>{t("settings.nav.agent")}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openSettings("models")}
-              className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left ${
-                section === "models"
-                  ? "bg-active text-accent font-medium"
-                  : "text-tx-secondary hover:bg-hover"
-              }`}
-            >
-              <Key className="w-4 h-4" />
-              <span>{t("settings.nav.models")}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openSettings("hotkeys")}
-              className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left ${
-                section === "hotkeys"
-                  ? "bg-active text-accent font-medium"
-                  : "text-tx-secondary hover:bg-hover"
-              }`}
-            >
-              <Keyboard className="w-4 h-4" />
-              <span>{t("settings.nav.hotkeys")}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openSettings("mcp")}
-              className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left ${
-                section === "mcp"
-                  ? "bg-active text-accent font-medium"
-                  : "text-tx-secondary hover:bg-hover"
-              }`}
-            >
-              <Plug className="w-4 h-4" />
-              <span>{t("settings.nav.mcp")}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openSettings("archived")}
-              className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left ${
-                section === "archived"
-                  ? "bg-active text-accent font-medium"
-                  : "text-tx-secondary hover:bg-hover"
-              }`}
-            >
-              <Archive className="w-4 h-4" />
-              <span>{t("settings.nav.archived")}</span>
-            </button>
+            {SETTINGS_NAV_ITEMS.map(({ id, labelKey, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => openSettings(id)}
+                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left transition-colors cursor-pointer ${
+                  section === id
+                    ? "bg-active text-accent font-medium"
+                    : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span>{t(labelKey)}</span>
+              </button>
+            ))}
           </nav>
 
           {/* Right Content */}
@@ -273,6 +262,37 @@ export const SettingsModal: React.FC = () => {
                 </div>
 
                 <div>
+                  <div className="block font-medium text-tx-primary mb-2">
+                    {t("settings.palette")}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {PALETTE_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={palette === opt.id}
+                        onClick={() => setPalette(opt.id)}
+                        className={`flex items-center justify-center gap-2.5 rounded-lg border py-2 font-medium cursor-pointer ${
+                          palette === opt.id
+                            ? "border-accent bg-active text-accent"
+                            : "border-bd-subtle bg-surface text-tx-secondary hover:bg-hover"
+                        }`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="flex shrink-0 overflow-hidden rounded-md border border-bd-strong"
+                        >
+                          {opt.swatch.map((c) => (
+                            <span key={c} className="h-4 w-3" style={{ backgroundColor: c }} />
+                          ))}
+                        </span>
+                        {t(opt.labelKey)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
                   <div className="flex items-center justify-between mb-2">
                     <label className="font-medium text-tx-primary">{t("settings.fontSize")}</label>
                     <span className="font-mono text-tx-muted">{fontSize}px</span>
@@ -287,32 +307,30 @@ export const SettingsModal: React.FC = () => {
                   />
                 </div>
 
-                <label className="flex items-center justify-between rounded-xl border border-bd-subtle bg-surface p-3 cursor-pointer">
+                <label className="group flex items-center justify-between gap-4 rounded-xl border border-bd-subtle bg-surface p-4 cursor-pointer transition-colors hover:border-bd-strong">
                   <div>
                     <div className="font-medium text-tx-primary">{t("settings.hideThinking")}</div>
-                    <div className="text-[11px] text-tx-muted">
+                    <div className="mt-0.5 text-[11px] text-tx-muted">
                       {t("settings.hideThinkingDesc")}
                     </div>
                   </div>
-                  <input
-                    type="checkbox"
+                  <ToggleSwitch
                     disabled={saving}
                     checked={Boolean(globalSettings.hideThinkingBlock)}
-                    onChange={(e) => updateGlobal({ hideThinkingBlock: e.target.checked })}
+                    onChange={(checked) => updateGlobal({ hideThinkingBlock: checked })}
                   />
                 </label>
 
-                <label className="flex items-center justify-between rounded-xl border border-bd-subtle bg-surface p-3 cursor-pointer">
+                <label className="group flex items-center justify-between gap-4 rounded-xl border border-bd-subtle bg-surface p-4 cursor-pointer transition-colors hover:border-bd-strong">
                   <div>
                     <div className="font-medium text-tx-primary">{t("settings.groupToolCalls")}</div>
-                    <div className="text-[11px] text-tx-muted">
+                    <div className="mt-0.5 text-[11px] text-tx-muted">
                       {t("settings.groupToolCallsDesc")}
                     </div>
                   </div>
-                  <input
-                    type="checkbox"
+                  <ToggleSwitch
                     checked={groupToolCalls}
-                    onChange={(e) => setGroupToolCalls(e.target.checked)}
+                    onChange={(checked) => setGroupToolCalls(checked)}
                   />
                 </label>
               </div>
@@ -323,22 +341,21 @@ export const SettingsModal: React.FC = () => {
                 <h3 className="text-[15px] font-semibold text-tx-primary">
                   {t("settings.nav.agent")}
                 </h3>
-                <label className="flex items-center justify-between rounded-xl border border-bd-subtle bg-surface p-4 cursor-pointer">
+                <label className="group flex items-center justify-between gap-4 rounded-xl border border-bd-subtle bg-surface p-4 cursor-pointer transition-colors hover:border-bd-strong">
                   <div>
                     <div className="font-medium text-tx-primary">{t("settings.autoCompact")}</div>
                     <div className="mt-0.5 text-[11px] text-tx-muted">
                       {t("settings.autoCompactDesc")}
                     </div>
                   </div>
-                  <input
-                    type="checkbox"
+                  <ToggleSwitch
                     disabled={saving}
                     checked={globalSettings.compaction?.enabled ?? true}
-                    onChange={(e) =>
+                    onChange={(checked) =>
                       updateGlobal({
                         compaction: {
                           ...globalSettings.compaction,
-                          enabled: e.target.checked,
+                          enabled: checked,
                         },
                       })
                     }
@@ -360,12 +377,13 @@ export const SettingsModal: React.FC = () => {
                         const parsed = Number.parseInt(reserveTokensDraft.trim(), 10);
                         const val = Number.isFinite(parsed) && parsed >= 0 ? parsed : 16384;
                         setReserveTokensDraft(String(val));
-                        void updateGlobal({
+                        if (val === (globalSettings.compaction?.reserveTokens ?? 16384)) return;
+                        void updateGlobal((latest) => ({
                           compaction: {
-                            ...globalSettings.compaction,
+                            ...latest.compaction,
                             reserveTokens: val,
                           },
-                        });
+                        }));
                       }}
                       className="w-full rounded-lg border border-bd-subtle bg-canvas px-3 py-2 font-mono text-tx-primary outline-none focus:border-accent"
                     />
@@ -383,12 +401,13 @@ export const SettingsModal: React.FC = () => {
                         const parsed = Number.parseInt(keepRecentDraft.trim(), 10);
                         const val = Number.isFinite(parsed) && parsed >= 0 ? parsed : 20000;
                         setKeepRecentDraft(String(val));
-                        void updateGlobal({
+                        if (val === (globalSettings.compaction?.keepRecentTokens ?? 20000)) return;
+                        void updateGlobal((latest) => ({
                           compaction: {
-                            ...globalSettings.compaction,
+                            ...latest.compaction,
                             keepRecentTokens: val,
                           },
-                        });
+                        }));
                       }}
                       className="w-full rounded-lg border border-bd-subtle bg-canvas px-3 py-2 font-mono text-tx-primary outline-none focus:border-accent"
                     />
@@ -411,6 +430,7 @@ export const SettingsModal: React.FC = () => {
                         ? Math.max(1, Math.min(2000, parsed))
                         : 256;
                       setMaxGoalRoundsDraft(String(val));
+                      if (val === (globalSettings.defaultMaxGoalRounds ?? 256)) return;
                       void updateGlobal({ defaultMaxGoalRounds: val });
                     }}
                     className="w-full rounded-lg border border-bd-subtle bg-canvas px-3 py-2 font-mono text-tx-primary outline-none focus:border-accent"
@@ -426,11 +446,11 @@ export const SettingsModal: React.FC = () => {
                     value={shellPathDraft}
                     onChange={(e) => setShellPathDraft(e.target.value)}
                     placeholder={t("settings.shellPlaceholder")}
-                    onBlur={() =>
-                      void updateGlobal({
-                        shellPath: shellPathDraft.trim() || undefined,
-                      })
-                    }
+                    onBlur={() => {
+                      const next = shellPathDraft.trim() || undefined;
+                      if (next === (globalSettings.shellPath || undefined)) return;
+                      void updateGlobal({ shellPath: next });
+                    }}
                     className="w-full rounded-lg border border-bd-subtle bg-canvas px-3 py-2 font-mono text-tx-primary outline-none focus:border-accent"
                   />
                 </div>
@@ -468,14 +488,18 @@ export const SettingsModal: React.FC = () => {
                       );
                     }
                     return (
-                      <div className="max-h-52 overflow-y-auto space-y-1 pr-1">
+                      <div className="max-h-52 overflow-y-auto space-y-1.5 pr-1">
                         {allModels.map((m) => {
                           const key = `${m.provider}/${m.id}`;
                           const checked = enabledSet.has(key);
                           return (
                             <label
                               key={key}
-                              className="flex items-center justify-between rounded-lg px-2 py-1.5 text-xs hover:bg-hover cursor-pointer"
+                              className={`group flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-xs transition-colors cursor-pointer ${
+                                checked
+                                  ? "border-accent/40 bg-accent-subtle/40"
+                                  : "border-bd-subtle/50 bg-canvas/35 hover:bg-hover"
+                              }`}
                             >
                               <div className="min-w-0 pr-2">
                                 <span className="font-medium text-tx-primary">{m.name}</span>
@@ -483,12 +507,11 @@ export const SettingsModal: React.FC = () => {
                                   {key}
                                 </span>
                               </div>
-                              <input
-                                type="checkbox"
+                              <Checkbox
                                 disabled={saving}
                                 checked={checked}
-                                onChange={(e) => {
-                                  const next = e.target.checked
+                                onChange={(isChecked) => {
+                                  const next = isChecked
                                     ? Array.from(new Set([...enabledSet, key]))
                                     : Array.from(enabledSet).filter((x) => x !== key);
                                   updateGlobal({
@@ -505,7 +528,7 @@ export const SettingsModal: React.FC = () => {
                 </div>
 
                 {/* Built-in Tools (defaultTools) */}
-                <div className="rounded-xl border border-bd-subtle bg-surface p-3.5 space-y-2.5">
+                <div className="rounded-xl border border-bd-subtle bg-surface p-4 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <div>
                       <div className="font-medium text-tx-primary">{t("settings.defaultTools")}</div>
@@ -524,50 +547,42 @@ export const SettingsModal: React.FC = () => {
                       </button>
                     )}
                   </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {(["read", "edit", "write", "bash", "grep", "find", "ls"] as const).map(
-                      (toolName) => {
-                        const activeList =
-                          globalSettings.defaultTools ?? [
-                            "read",
-                            "edit",
-                            "write",
-                            "bash",
-                            "grep",
-                            "find",
-                            "ls",
-                          ];
-                        const checked = activeList.includes(toolName);
-                        return (
-                          <label
-                            key={toolName}
-                            className="flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs border border-bd-subtle/60 hover:bg-hover cursor-pointer"
-                          >
-                            <span className="font-mono text-tx-primary">{toolName}</span>
-                            <input
-                              type="checkbox"
-                              disabled={saving}
-                              checked={checked}
-                              onChange={(e) => {
-                                const all = ["read", "edit", "write", "bash", "grep", "find", "ls"];
-                                const base = globalSettings.defaultTools ?? all;
-                                const next = e.target.checked
-                                  ? Array.from(new Set([...base, toolName]))
-                                  : base.filter((x) => x !== toolName);
-                                updateGlobal({
-                                  defaultTools: next.length === all.length ? undefined : next,
-                                });
-                              }}
-                            />
-                          </label>
-                        );
-                      }
-                    )}
+                  <div className="grid grid-cols-2 gap-2">
+                    {BUILTIN_TOOL_NAMES.map((toolName) => {
+                      const activeList = globalSettings.defaultTools ?? [...BUILTIN_TOOL_NAMES];
+                      const checked = activeList.includes(toolName);
+                      return (
+                        <label
+                          key={toolName}
+                          className={`group flex items-center justify-between rounded-lg px-3 py-2 text-xs border transition-colors cursor-pointer ${
+                            checked
+                              ? "border-accent/40 bg-accent-subtle/35"
+                              : "border-bd-subtle/70 bg-canvas/35 hover:bg-hover"
+                          }`}
+                        >
+                          <span className="font-mono text-tx-primary">{toolName}</span>
+                          <Checkbox
+                            disabled={saving}
+                            checked={checked}
+                            onChange={(isChecked) => {
+                              const base = globalSettings.defaultTools ?? [...BUILTIN_TOOL_NAMES];
+                              const next = isChecked
+                                ? Array.from(new Set([...base, toolName]))
+                                : base.filter((x) => x !== toolName);
+                              updateGlobal({
+                                defaultTools:
+                                  next.length === BUILTIN_TOOL_NAMES.length ? undefined : next,
+                              });
+                            }}
+                          />
+                        </label>
+                      );
+                    })}
                   </div>
                 </div>
 
                 {/* Execution Permission Policy */}
-                <div className="rounded-xl border border-bd-subtle bg-surface p-3.5 space-y-2.5">
+                <div className="rounded-xl border border-bd-subtle bg-surface p-4 space-y-3">
                   <div>
                     <div className="font-medium text-tx-primary">
                       {t("settings.permissionPolicy")}
@@ -604,6 +619,112 @@ export const SettingsModal: React.FC = () => {
                     })}
                   </div>
                 </div>
+
+                <div className="rounded-xl border border-bd-subtle bg-elevated p-4 space-y-3">
+                  <div>
+                    <div className="text-tx-primary font-medium">
+                      {t("settings.subagent")}
+                    </div>
+                    <div className="text-[11px] text-tx-muted mt-0.5">
+                      {t("settings.subagentDesc")}
+                    </div>
+                  </div>
+
+                  <label className="flex items-center justify-between gap-3 cursor-pointer">
+                    <span className="text-tx-primary">
+                      {t("settings.subagentEnabled")}
+                    </span>
+                    <ToggleSwitch
+                      checked={globalSettings.subagent?.enabled ?? true}
+                      disabled={saving}
+                      onChange={(checked) =>
+                        void updateGlobal({
+                          subagent: {
+                            ...(globalSettings.subagent ?? {}),
+                            enabled: checked,
+                          },
+                        })
+                      }
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-3 cursor-pointer">
+                    <span className="text-tx-primary">
+                      {t("settings.subagentModelSelection")}
+                    </span>
+                    <ToggleSwitch
+                      checked={globalSettings.subagent?.modelSelection ?? true}
+                      disabled={saving}
+                      onChange={(checked) =>
+                        void updateGlobal({
+                          subagent: {
+                            ...(globalSettings.subagent ?? {}),
+                            modelSelection: checked,
+                          },
+                        })
+                      }
+                    />
+                  </label>
+
+                  <div className="grid grid-cols-2 gap-3 pt-1">
+                    <label className="block">
+                      <span className="block text-[11px] text-tx-muted mb-1">
+                        {t("settings.subagentMaxDepth")}
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={4}
+                        value={subagentMaxDepthDraft}
+                        disabled={saving}
+                        onChange={(e) => setSubagentMaxDepthDraft(e.target.value)}
+                        onBlur={() => {
+                          const parsed = Number.parseInt(subagentMaxDepthDraft.trim(), 10);
+                          const val = Number.isFinite(parsed)
+                            ? Math.max(0, Math.min(4, parsed))
+                            : 1;
+                          setSubagentMaxDepthDraft(String(val));
+                          if (val === (globalSettings.subagent?.maxDepth ?? 1)) return;
+                          void updateGlobal({
+                            subagent: {
+                              ...(globalSettings.subagent ?? {}),
+                              maxDepth: val,
+                            },
+                          });
+                        }}
+                        className="w-full rounded-lg border border-bd-subtle bg-canvas px-3 py-1.5 font-mono text-tx-primary outline-none focus:border-accent"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="block text-[11px] text-tx-muted mb-1">
+                        {t("settings.subagentMaxActive")}
+                      </span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={32}
+                        value={subagentMaxActiveDraft}
+                        disabled={saving}
+                        onChange={(e) => setSubagentMaxActiveDraft(e.target.value)}
+                        onBlur={() => {
+                          const parsed = Number.parseInt(subagentMaxActiveDraft.trim(), 10);
+                          const val = Number.isFinite(parsed)
+                            ? Math.max(1, Math.min(32, parsed))
+                            : 8;
+                          setSubagentMaxActiveDraft(String(val));
+                          if (val === (globalSettings.subagent?.maxActiveSubagents ?? 8)) return;
+                          void updateGlobal({
+                            subagent: {
+                              ...(globalSettings.subagent ?? {}),
+                              maxActiveSubagents: val,
+                            },
+                          });
+                        }}
+                        className="w-full rounded-lg border border-bd-subtle bg-canvas px-3 py-1.5 font-mono text-tx-primary outline-none focus:border-accent"
+                      />
+                    </label>
+                  </div>
+                </div>
               </div>
             )}
 
@@ -611,8 +732,8 @@ export const SettingsModal: React.FC = () => {
               <div className="space-y-4 max-w-2xl text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <div>
-                    <div className="text-sm font-medium text-tx-primary">{t("hotkeys.title")}</div>
-                    <div className="text-[11px] text-tx-muted">{t("hotkeys.desc")}</div>
+                    <h3 className="text-[15px] font-semibold text-tx-primary">{t("hotkeys.title")}</h3>
+                    <div className="mt-0.5 text-[11px] text-tx-muted">{t("hotkeys.desc")}</div>
                   </div>
                   <button
                     type="button"

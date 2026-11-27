@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
+import { Checkbox } from "@/components/ui/FormControls";
 import type { McpServerConfig, McpServerStatus, McpState } from "@/types/ipc";
 
 type Transport = "stdio" | "http";
@@ -44,12 +45,6 @@ function linesToText(lines: string[] | undefined): string {
   return (lines ?? []).join("\n");
 }
 
-function pairsToText(pairs: Record<string, string> | undefined): string {
-  return Object.entries(pairs ?? {})
-    .map(([key, value]) => `${key}=${value}`)
-    .join("\n");
-}
-
 function textToLines(text: string): string[] {
   return text
     .split(/\r?\n/)
@@ -67,6 +62,32 @@ function textToPairs(text: string): Record<string, string> {
   return pairs;
 }
 
+// Env values and headers often carry API keys: never echo them back into the
+// form. An untouched masked value is restored from the saved config on save.
+const SECRET_MASK = "********";
+
+function maskedPairsToText(pairs: Record<string, string> | undefined): string {
+  return Object.entries(pairs ?? {})
+    .map(([key, value]) => `${key}=${value ? SECRET_MASK : ""}`)
+    .join("\n");
+}
+
+function unmaskPairs(
+  pairs: Record<string, string>,
+  saved: Record<string, string> | undefined
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(pairs)) {
+    if (value !== SECRET_MASK) out[key] = value;
+    else if (saved?.[key] !== undefined) out[key] = saved[key];
+  }
+  return out;
+}
+
+function firstInvalidPairLine(text: string): string | null {
+  return textToLines(text).find((line) => line.indexOf("=") <= 0) ?? null;
+}
+
 function draftFromServer(id: string, config: McpServerConfig): Draft {
   const transport: Transport =
     config.transport === "http" ||
@@ -80,10 +101,10 @@ function draftFromServer(id: string, config: McpServerConfig): Draft {
     transport,
     command: config.command ?? "",
     argsText: linesToText(config.args),
-    envText: pairsToText(config.env),
+    envText: maskedPairsToText(config.env),
     cwd: config.cwd ?? "",
     url: config.url ?? "",
-    headersText: pairsToText(config.headers),
+    headersText: maskedPairsToText(config.headers),
     disabled: Boolean(config.disabled),
   };
 }
@@ -93,15 +114,15 @@ function statusMeta(status: McpServerStatus) {
     case "running":
       return {
         icon: CheckCircle2,
-        className: "text-emerald-500",
-        dot: "bg-emerald-500",
+        className: "text-success",
+        dot: "bg-success",
       };
     case "error":
       return { icon: AlertCircle, className: "text-danger", dot: "bg-danger" };
     case "disabled":
       return { icon: CircleSlash, className: "text-tx-muted", dot: "bg-tx-muted" };
     default:
-      return { icon: CircleSlash, className: "text-amber-500", dot: "bg-amber-500" };
+      return { icon: CircleSlash, className: "text-warning", dot: "bg-warning" };
   }
 }
 
@@ -136,7 +157,7 @@ export const McpSettings: React.FC = () => {
     if (!draft) return;
     const id = draft.id.trim();
     if (!id) {
-      setError(t("mcp.id"));
+      setError(t("mcp.fieldRequired", { field: t("mcp.id") }));
       return;
     }
     const existing = state?.config.mcpServers[id];
@@ -144,6 +165,23 @@ export const McpSettings: React.FC = () => {
       setError(t("mcp.idExists", { id }));
       return;
     }
+    if (draft.transport === "stdio" && !draft.command.trim()) {
+      setError(t("mcp.fieldRequired", { field: t("mcp.command") }));
+      return;
+    }
+    if (draft.transport === "http" && !/^https?:\/\//i.test(draft.url.trim())) {
+      setError(t("mcp.invalidUrl"));
+      return;
+    }
+    const badLine = firstInvalidPairLine(
+      draft.transport === "stdio" ? draft.envText : draft.headersText
+    );
+    if (badLine) {
+      setError(t("mcp.invalidPair", { line: badLine }));
+      return;
+    }
+    // Secrets come from the entry being edited (its id may have been renamed).
+    const saved = editingId ? state?.config.mcpServers[editingId] : undefined;
     const server: McpServerConfig = {
       ...(existing ?? {}),
       transport: draft.transport,
@@ -152,13 +190,13 @@ export const McpSettings: React.FC = () => {
     if (draft.transport === "stdio") {
       server.command = draft.command.trim();
       server.args = textToLines(draft.argsText);
-      server.env = textToPairs(draft.envText);
+      server.env = unmaskPairs(textToPairs(draft.envText), saved?.env);
       if (draft.cwd.trim()) server.cwd = draft.cwd.trim();
       delete server.url;
       delete server.headers;
     } else {
       server.url = draft.url.trim();
-      server.headers = textToPairs(draft.headersText);
+      server.headers = unmaskPairs(textToPairs(draft.headersText), saved?.headers);
       delete server.command;
       delete server.args;
       delete server.env;
@@ -219,8 +257,8 @@ export const McpSettings: React.FC = () => {
       <div>
         <div className="flex items-center justify-between gap-3">
           <div>
-            <h3 className="text-sm font-semibold text-tx-primary">{t("mcp.title")}</h3>
-            <p className="mt-1 text-[11px] text-tx-muted">{t("mcp.description")}</p>
+            <h3 className="text-[15px] font-semibold text-tx-primary">{t("mcp.title")}</h3>
+            <p className="mt-0.5 text-[11px] text-tx-muted">{t("mcp.description")}</p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <button
@@ -373,13 +411,12 @@ export const McpSettings: React.FC = () => {
             </>
           )}
 
-          <label className="flex items-center gap-2 text-[11px] text-tx-secondary">
-            <input
-              type="checkbox"
+          <label className="group flex items-center gap-2 text-[11px] text-tx-secondary cursor-pointer select-none">
+            <Checkbox
               checked={draft.disabled}
-              onChange={(event) => setDraft({ ...draft, disabled: event.target.checked })}
+              onChange={(disabled) => setDraft({ ...draft, disabled })}
             />
-            {t("mcp.disabled")}
+            <span>{t("mcp.disabled")}</span>
           </label>
 
           <div className="flex justify-end gap-2 border-t border-bd-subtle pt-3">

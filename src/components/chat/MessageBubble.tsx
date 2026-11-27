@@ -12,12 +12,15 @@ import {
   Terminal,
   Paperclip,
   RotateCcw,
+  Bot,
 } from "lucide-react";
 import type { DisplayEntry, ToolResultContentPart, ToolResultDetails } from "@/types/ipc";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { ToolCallGroup } from "@/components/tools/ToolCallGroup";
 import type { ToolCardProps } from "@/components/tools/ToolCard";
+import type { EntryProcessPlan } from "@/lib/processSegments";
+import { ProcessSegmentRow, toolCardPropsFor } from "./ProcessSegmentRow";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore, type LiveToolExec } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
@@ -42,7 +45,83 @@ interface MessageBubbleProps {
   usageOutput?: number;
   compactProcess?: boolean;
   showRetry?: boolean;
+  /** Cross-message merge plan for this entry's thinking/tool-call parts. */
+  processPlan?: EntryProcessPlan;
+  latestAssistantId?: string;
+  /** Hide actions that act on the main session (label/fork/jump); copy stays. */
+  readOnly?: boolean;
+  /** Run state of the session this entry belongs to (e.g. a subagent); disables main-session live tools. */
+  runActiveOverride?: boolean;
 }
+
+interface SubagentNoticeBubbleProps {
+  title: string;
+  body: string;
+  canInspect?: boolean;
+  childId?: string;
+  sessionId?: string;
+}
+
+const SubagentNoticeBubble: React.FC<SubagentNoticeBubbleProps> = ({
+  title,
+  body,
+  canInspect = false,
+  childId,
+  sessionId,
+}) => {
+  const [expanded, setExpanded] = useState(false);
+  const openSubagentInspector = useSessionStore((s) => s.openSubagentInspector);
+  const { t } = useI18n();
+
+  return (
+    <div className="my-2 rounded-xl border border-bd-subtle bg-elevated/70 px-3 py-2 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          className="flex items-center gap-1.5 min-w-0 text-left text-tx-secondary hover:text-tx-primary transition-colors cursor-pointer"
+        >
+          {expanded ? (
+            <ChevronDown className="w-3.5 h-3.5 shrink-0 text-tx-muted" />
+          ) : (
+            <ChevronRight className="w-3.5 h-3.5 shrink-0 text-tx-muted" />
+          )}
+          <Bot className="w-3.5 h-3.5 shrink-0 text-accent" />
+          <span className="font-medium truncate">{title}</span>
+        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {canInspect && childId && sessionId && (
+            <button
+              type="button"
+              onClick={() =>
+                // The notice may render in a non-root session; inspector APIs need the root.
+                openSubagentInspector(
+                  useSessionStore.getState().subagentTrees[sessionId]?.rootSessionId ?? sessionId,
+                  childId
+                )
+              }
+              className="rounded-md border border-bd-subtle bg-surface px-2 py-0.5 text-[10px] font-medium text-tx-secondary hover:border-accent/40 hover:text-accent transition-colors cursor-pointer"
+            >
+              {t("tool.subagent.inspect")}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            className="text-[10px] text-tx-muted hover:text-tx-secondary cursor-pointer"
+          >
+            {expanded ? t("subagent.notice.collapse") : t("subagent.notice.expand")}
+          </button>
+        </div>
+      </div>
+      {expanded && (
+        <pre className="mt-2 border-t border-bd-subtle pt-2 text-[11px] font-mono text-tx-secondary whitespace-pre-wrap break-words max-h-[240px] overflow-y-auto">
+          {body}
+        </pre>
+      )}
+    </div>
+  );
+};
 
 export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   entry,
@@ -54,6 +133,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   usageOutput,
   compactProcess = false,
   showRetry = false,
+  processPlan,
+  latestAssistantId,
+  readOnly = false,
+  runActiveOverride,
 }) => {
   const hideThinking = useConfigStore(
     (s) => s.bundle?.effectiveSettings.hideThinkingBlock ?? false
@@ -66,11 +149,15 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
     entry.message.role === "assistant" &&
     entry.message.content.some((p) => p.type === "toolCall" && !toolResultMap[p.id]);
   const liveTools = useSessionStore((s) =>
-    hasUnpairedToolCall && s.isRunning && s.runningSessionId === s.current?.sessionId
+    runActiveOverride === undefined &&
+    hasUnpairedToolCall &&
+    s.isRunning &&
+    s.runningSessionId === s.current?.sessionId
       ? s.liveTools
       : EMPTY_LIVE_TOOLS
   );
-  const activeRunInThisSession = isRunning && runningSessionId === currentSessionId;
+  const activeRunInThisSession =
+    runActiveOverride ?? (isRunning && runningSessionId === currentSessionId);
   const forkFrom = useSessionStore((s) => s.forkFrom);
   const switchBranch = useSessionStore((s) => s.switchBranch);
   const setLabel = useSessionStore((s) => s.setLabel);
@@ -283,7 +370,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
           </button>
         )
       ) : (
-        !isPending && (
+        !isPending && !readOnly && (
           <>
             <button
               type="button"
@@ -317,8 +404,29 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
     </div>
   );
 
-  // DSH User Bubble (--dsw-specific-bubble: #EDF3FE light / #283142 dark, 18px radius)
+  // User bubble: color comes from --dsw-bg-user-bubble (per palette in tokens.css).
   if (message.role === "user") {
+    if (entry.source) {
+      const title =
+        entry.source.kind === "agentMessage"
+          ? t("subagent.notice.agentMessageTitle", { name: entry.source.senderName })
+          : t("subagent.notice.settledTitle", {
+              name: entry.source.senderName,
+              status: entry.source.stopReason,
+            });
+      const canInspect = entry.source.kind === "subagentSettled";
+      const childId =
+        entry.source.kind === "subagentSettled" ? entry.source.senderSessionId : undefined;
+      return (
+        <SubagentNoticeBubble
+          title={title}
+          body={plainText}
+          canInspect={canInspect}
+          childId={childId}
+          sessionId={currentSessionId}
+        />
+      );
+    }
     const goalCont = parseGoalContinuation(plainText);
     if (goalCont) {
       return (
@@ -343,7 +451,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
             {label}
           </span>
         )}
-        <div className="max-w-[82%] rounded-[18px] bg-user-bubble px-4 py-2.5 text-[14px] leading-[22px] text-tx-primary">
+        <div className="max-w-[80%] rounded-2xl bg-user-bubble px-4 py-2.5 text-[14px] leading-[22px] text-tx-primary">
           {message.content.map((part, idx) => {
             if (part.type !== "text") {
               return (
@@ -402,45 +510,44 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
     const nodes: React.ReactNode[] = [];
     let toolBuf: ToolCardProps[] = [];
 
-    const flush = (suffix: string) => {
+    // Key by the first call id: the old index-based suffix changed whenever a
+    // later text part arrived, remounting the group and losing expand state.
+    const flush = (_suffix?: string) => {
       if (toolBuf.length === 0) return;
-      nodes.push(<ToolCallGroup key={`grp-${entry.id}-${suffix}`} calls={toolBuf} />);
+      nodes.push(<ToolCallGroup key={`grp-${toolBuf[0].toolCallId}`} calls={toolBuf} />);
       toolBuf = [];
     };
 
     message.content.forEach((part, idx) => {
+      const planned = compactProcess ? undefined : processPlan?.get(idx);
+      if (planned !== undefined) {
+        // Part belongs to a merged segment: render the row at its first part only.
+        flush(String(idx));
+        if (planned) {
+          nodes.push(
+            <ProcessSegmentRow
+              key={planned.key}
+              segment={planned}
+              toolResultMap={toolResultMap}
+              latestAssistantId={latestAssistantId}
+              runActiveOverride={runActiveOverride}
+            />
+          );
+        }
+        return;
+      }
       if (part.type === "toolCall") {
         if (compactProcess) return;
-        const paired = toolResultMap[part.id];
-        const live = liveTools[part.id];
-        const canStillBeRunning = activeRunInThisSession && isLatestAssistant;
-        const status: ToolCardProps["status"] = paired
-          ? paired.isError
-            ? "error"
-            : "done"
-          : activeRunInThisSession && live
-            ? live.status
-            : canStillBeRunning
-              ? "running"
-              : "error";
-        const fallbackResult =
-          !paired && status === "error"
-            ? live?.resultContent ?? [
-                { type: "text" as const, text: live?.output || t("tool.interrupted") },
-              ]
-            : undefined;
-        toolBuf.push({
-          toolCallId: part.id,
-          toolName: part.name,
-          argumentsObj: part.arguments,
-          status,
-          startedAt: live?.startedAt,
-          durationMs: paired?.details?.durationMs ?? live?.durationMs,
-          liveOutput:
-            !paired && status !== "done" && status !== "error" ? live?.output : undefined,
-          resultContent: paired?.content ?? fallbackResult,
-          details: paired?.details ?? live?.details,
-        });
+        toolBuf.push(
+          toolCardPropsFor(
+            part,
+            toolResultMap[part.id],
+            liveTools[part.id],
+            activeRunInThisSession,
+            activeRunInThisSession && isLatestAssistant,
+            t("tool.interrupted")
+          )
+        );
       } else {
         flush(String(idx));
         if (part.type === "thinking") {

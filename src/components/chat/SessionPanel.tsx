@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   CheckCircle2,
+  Bot,
   ChevronDown,
+  ExternalLink,
   FolderKanban,
   GitBranch,
   GitCompare,
   Loader2,
+  OctagonX,
 } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -38,6 +41,11 @@ export const SessionPanel: React.FC = () => {
   const current = useSessionStore((s) => s.current);
   const liveTools = useSessionStore((s) => s.liveTools);
   const liveInlineBash = useSessionStore((s) => s.liveInlineBash);
+  const subagentTree = useSessionStore((s) =>
+    s.current?.sessionId ? s.subagentTrees[s.current.sessionId] : undefined
+  );
+  const openSubagentInspector = useSessionStore((s) => s.openSubagentInspector);
+  const interruptSubagent = useSessionStore((s) => s.interruptSubagent);
   const cwd = useWorkspaceStore((s) => s.cwd);
   const gitDiff = useWorkspaceStore((s) => s.gitDiff);
   const sessionStatusOpen = useAppStore((s) => s.sessionStatusOpen);
@@ -102,13 +110,16 @@ export const SessionPanel: React.FC = () => {
     return tasks;
   }, [liveTools, liveInlineBash]);
 
+  const runningSubagents =
+    subagentTree?.subagents.filter((s) => s.status === "running").length ?? 0;
+  const tickActive = backgroundTasks.length > 0 || runningSubagents > 0;
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
-    if (backgroundTasks.length === 0) return;
+    if (!tickActive) return;
     setNowMs(Date.now());
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [backgroundTasks.length]);
+  }, [tickActive]);
 
   useEffect(() => {
     if (!hasActiveConversation && sessionStatusOpen) {
@@ -141,7 +152,7 @@ export const SessionPanel: React.FC = () => {
     {
       key: "messages",
       label: t("stats.ctxConversation"),
-      color: "bg-blue-500",
+      color: "bg-accent",
       tokens: breakdown.messagesTokens,
       pct: breakdown.messagesPct,
     },
@@ -381,6 +392,130 @@ export const SessionPanel: React.FC = () => {
               })}
             </div>
           )
+        )}
+
+        {subagentTree && subagentTree.subagents.length > 0 && (
+          <section className="rounded-xl border-[0.5px] border-bd-strong bg-elevated p-3 shadow-sm">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-tx-secondary">
+                <Bot className="h-3.5 w-3.5 shrink-0 text-accent" />
+                <span className="truncate">{t("subagent.panel.title")}</span>
+              </div>
+              <span className="shrink-0 rounded-full bg-accent-subtle px-2 py-0.5 text-[10px] font-mono font-medium text-accent tabular-nums">
+                {t("subagent.panel.capacity", {
+                  running: subagentTree.running,
+                  limit: subagentTree.limit,
+                })}
+              </span>
+            </div>
+            <div className="space-y-1.5">
+              {subagentTree.subagents.map((sub) => {
+                const isChildRunning = sub.status === "running";
+                const statusBadgeClass =
+                  sub.status === "running"
+                    ? "bg-accent-subtle text-accent"
+                    : sub.status === "completed"
+                      ? "bg-success-bg text-success"
+                      : sub.status === "error"
+                        ? "bg-danger-bg text-danger"
+                        : "bg-elevated text-tx-muted border border-bd-subtle";
+                const statusLabel =
+                  sub.status === "running"
+                    ? t("subagent.status.running")
+                    : sub.status === "completed"
+                      ? t("subagent.status.completed")
+                      : sub.status === "error"
+                        ? t("subagent.status.error")
+                        : sub.status === "aborted"
+                          ? t("subagent.status.aborted")
+                          : t("subagent.status.inactive");
+                // Current epoch only: resume resets startedAt. Unknown end (history) => no label.
+                const epochStart = sub.startedAt || sub.createdAt;
+                const elapsedLabel = isChildRunning
+                  ? formatElapsedDuration(Math.max(0, nowMs - epochStart), locale)
+                  : sub.finishedAt !== undefined
+                    ? formatElapsedDuration(Math.max(0, sub.finishedAt - epochStart), locale)
+                    : "";
+                return (
+                  <div
+                    key={sub.childId}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => openSubagentInspector(sub.rootSessionId, sub.childId)}
+                    onKeyDown={(e) => {
+                      // Keys from the nested interrupt button must reach that button.
+                      if (e.target !== e.currentTarget) return;
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        openSubagentInspector(sub.rootSessionId, sub.childId);
+                      }
+                    }}
+                    className="group rounded-lg border-[0.5px] border-bd-subtle bg-surface/70 px-2.5 py-2 hover:border-accent/40 hover:bg-hover/60 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2">
+                      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                        {isChildRunning ? (
+                          <Loader2 className="h-3 w-3 shrink-0 animate-spin text-accent" />
+                        ) : (
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                              sub.status === "completed"
+                                ? "bg-success"
+                                : sub.status === "error"
+                                  ? "bg-danger"
+                                  : "bg-tx-muted"
+                            }`}
+                          />
+                        )}
+                        <span className="truncate font-mono text-[11px] font-semibold text-tx-primary">
+                          {sub.name}
+                        </span>
+                        <span className="shrink-0 rounded border border-bd-subtle bg-canvas px-1 py-0 text-[9px] text-tx-muted">
+                          {sub.mode === "fork"
+                            ? t("subagent.mode.fork")
+                            : t("subagent.mode.spawn")}
+                        </span>
+                      </div>
+                      {elapsedLabel && (
+                        <span
+                          className={`shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums ${
+                            isChildRunning ? "bg-accent/10 text-accent" : "bg-canvas text-tx-muted"
+                          }`}
+                        >
+                          {elapsedLabel}
+                        </span>
+                      )}
+                      {isChildRunning && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void interruptSubagent(sub.rootSessionId, sub.childId);
+                            }}
+                            title={t("subagent.panel.interrupt")}
+                            aria-label={t("subagent.panel.interrupt")}
+                            className="-my-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-danger hover:bg-danger-bg transition-colors cursor-pointer"
+                          >
+                            <OctagonX className="h-[18px] w-[18px]" />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                    <div className="mt-1 flex items-center gap-2">
+                      <span className="min-w-0 flex-1 truncate text-[10px] text-tx-tertiary" title={sub.label}>
+                        {sub.label}
+                      </span>
+                      <span className={`shrink-0 rounded-full px-1.5 py-0 text-[9px] leading-4 font-medium ${statusBadgeClass}`}>
+                        {statusLabel}
+                      </span>
+                      <ExternalLink className="h-2.5 w-2.5 shrink-0 text-tx-muted opacity-0 group-hover:opacity-100 transition-opacity" />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
         )}
       </div>
     </aside>

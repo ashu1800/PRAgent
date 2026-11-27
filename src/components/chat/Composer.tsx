@@ -34,6 +34,11 @@ import { ModelEffortSelector, type ThinkingOption } from "./ModelEffortSelector"
 import { ContextMeter } from "./ContextMeter";
 import type { ImageAttachment, ThinkingLevel } from "@/types/ipc";
 
+// Formats every supported provider accepts; base64 stays in memory, so cap size and count.
+const ACCEPTED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_IMAGES = 10;
+
 const THINKING_OPTIONS: ThinkingOption[] = [
   { value: "off", label: "Off" },
   { value: "minimal", label: "Min" },
@@ -110,6 +115,9 @@ export const Composer: React.FC<ComposerProps> = ({
   const suppressSlashAcRef = useRef(false);
   const acItemRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const sentHistoryRef = useRef<string[]>([]);
+  // Guards handleSubmit: several branches await (createNewSession, setPlanMode)
+  // before the draft is cleared, so a fast second Enter would resend it.
+  const submittingRef = useRef(false);
   const historyIdxRef = useRef<number>(-1);
   const draftBeforeHistoryRef = useRef<string>("");
   const noticeTimerRef = useRef<number | null>(null);
@@ -313,17 +321,31 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const handleFilesToImages = async (files: FileList | File[]) => {
     const arr = Array.from(files);
+    // Remember which session the images belong to: reads are async and the
+    // user may switch sessions before they finish.
+    const sid = useSessionStore.getState().current?.sessionId;
     for (const f of arr) {
       if (!f.type.startsWith("image/")) continue;
+      if (!ACCEPTED_IMAGE_TYPES.has(f.type)) {
+        flashNotice(t("composer.imageUnsupported", { name: f.name }), true);
+        continue;
+      }
+      if (f.size > MAX_IMAGE_BYTES) {
+        flashNotice(t("composer.imageTooLarge", { name: f.name, mb: MAX_IMAGE_BYTES / 1024 / 1024 }), true);
+        continue;
+      }
       const reader = new FileReader();
       reader.onload = () => {
+        if (useSessionStore.getState().current?.sessionId !== sid) return;
         const res = String(reader.result || "");
         const comma = res.indexOf(",");
         if (comma >= 0) {
           const prev = useSessionStore.getState().composerImages;
+          if (prev.length >= MAX_IMAGES) return;
           setImages([...prev, { data: res.slice(comma + 1), mimeType: f.type, name: f.name }]);
         }
       };
+      reader.onerror = () => flashNotice(String(reader.error ?? f.name), true);
       reader.readAsDataURL(f);
     }
   };
@@ -346,6 +368,8 @@ export const Composer: React.FC<ComposerProps> = ({
     }
     const raw = text.trim();
     if (!raw && images.length === 0) return;
+    if (submittingRef.current) return;
+    submittingRef.current = true;
 
     const savedDraft = text;
     const savedImages = [...images];
@@ -587,7 +611,7 @@ export const Composer: React.FC<ComposerProps> = ({
       const activeSession = current || (await createNewSession(cwd));
       if (!activeSession) return;
 
-      if (raw.startsWith("/goal ")) {
+      if (raw.startsWith("/goal ") && raw !== "/goal edit") {
         const obj = raw.slice("/goal ".length).trim();
         if (obj) {
           clearDraftNow();
@@ -695,6 +719,8 @@ export const Composer: React.FC<ComposerProps> = ({
         }
       }
       flashNotice(String(err), true);
+    } finally {
+      submittingRef.current = false;
     }
   };
 
@@ -877,11 +903,11 @@ export const Composer: React.FC<ComposerProps> = ({
       {/* DSH InputBar Card: rounded-[24px], balanced inner padding & neutral dark surface */}
       <div
         onClick={isWorkspaceTrigger ? onPickWorkspace : undefined}
-        className={`relative flex flex-col gap-3 rounded-[24px] bg-composer pt-3 pb-2.5 px-3 transition-all ${
+        className={`relative flex flex-col gap-3 rounded-[20px] bg-composer pt-3 pb-2.5 px-3 transition-all ${
           isWorkspaceTrigger
             ? "cursor-pointer border border-dashed border-bd-divider hover:border-accent"
             : planMode
-              ? "dsw-shadow-composer ring-1 ring-amber-500/45"
+              ? "dsw-shadow-composer ring-1 ring-warning/45"
               : "dsw-shadow-composer"
         }`}
       >
@@ -951,6 +977,7 @@ export const Composer: React.FC<ComposerProps> = ({
         {/* Draft Input Surface */}
         <textarea
           ref={textareaRef}
+          data-composer-input
           rows={1}
           disabled={isWorkspaceTrigger}
           value={text}
@@ -981,7 +1008,7 @@ export const Composer: React.FC<ComposerProps> = ({
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*"
+              accept="image/png,image/jpeg,image/webp,image/gif"
               multiple
               className="hidden"
               onChange={(e) => {
@@ -993,7 +1020,7 @@ export const Composer: React.FC<ComposerProps> = ({
               type="button"
               disabled={isWorkspaceTrigger}
               onClick={() => fileInputRef.current?.click()}
-              className="grid place-items-center h-8 w-8 rounded-full bg-selector text-tx-primary hover:bg-hover-solid transition-colors disabled:opacity-40 cursor-pointer"
+              className="grid place-items-center h-8 w-8 rounded-lg border-[0.5px] border-bd-strong text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors disabled:opacity-40 cursor-pointer"
               title={t("composer.attachImage")}
             >
               <Plus className="w-4 h-4" />
@@ -1008,7 +1035,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   ? "bg-danger-bg text-danger border-[0.5px] border-danger/35"
                   : permissionMode === "readOnly"
                     ? "bg-accent-subtle text-accent border-[0.5px] border-accent/35"
-                    : "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-[0.5px] border-amber-500/35"
+                    : "bg-warning-bg text-warning border-[0.5px] border-warning/35"
               }`}
             >
               {permissionMode === "readOnly" ? (
@@ -1032,7 +1059,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   }
                 }}
                 title={t("plan.toggleTip")}
-                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors disabled:opacity-40 cursor-pointer bg-amber-500/15 text-amber-600 dark:text-amber-400 border-[0.5px] border-amber-500/35"
+                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors disabled:opacity-40 cursor-pointer bg-warning-bg text-warning border-[0.5px] border-warning/35"
               >
                 <Compass className="w-3.5 h-3.5" />
                 <span>{t("plan.badgeOn")}</span>
@@ -1129,7 +1156,7 @@ export const Composer: React.FC<ComposerProps> = ({
               <button
                 type="button"
                 onClick={abortRun}
-                className="grid place-items-center h-8 w-8 rounded-full bg-accent text-white hover:bg-accent-hover transition-colors cursor-pointer"
+                className="grid place-items-center h-8 w-8 rounded-lg bg-accent text-white hover:bg-accent-hover transition-colors cursor-pointer"
                 title={t("composer.stop")}
               >
                 <span className="h-2.5 w-2.5 rounded-[2px] bg-white block" />
@@ -1139,7 +1166,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 type="button"
                 disabled={!cwd || !hasDraft}
                 onClick={() => handleSubmit()}
-                className="grid place-items-center h-8 w-8 rounded-full bg-accent text-white hover:bg-accent-hover transition-colors disabled:opacity-40 cursor-pointer disabled:cursor-default"
+                className="grid place-items-center h-8 w-8 rounded-lg bg-accent text-white hover:bg-accent-hover transition-colors disabled:opacity-40 cursor-pointer disabled:cursor-default"
                 title={
                   isRunning
                     ? queueMode === "followUp"

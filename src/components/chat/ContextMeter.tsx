@@ -23,7 +23,7 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({ stats, className = "
     {
       key: "messages",
       label: t("stats.ctxConversation"),
-      color: "bg-blue-500",
+      color: "bg-accent",
       tokens: breakdown.messagesTokens,
       pct: breakdown.messagesPct,
     },

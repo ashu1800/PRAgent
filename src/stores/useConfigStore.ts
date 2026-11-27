@@ -20,6 +20,7 @@ interface ConfigStoreState {
 }
 
 let refreshSeq = 0;
+let resourcesSeq = 0;
 
 export const useConfigStore = create<ConfigStoreState>((set, get) => ({
   bundle: null,
@@ -44,9 +45,10 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => ({
   },
 
   async refreshResources(cwd) {
+    const seq = ++resourcesSeq;
     try {
       const resources = await api.resourcesList(cwd);
-      set({ resources });
+      if (seq === resourcesSeq) set({ resources });
     } catch {
       // Ignore if directory invalid
     }

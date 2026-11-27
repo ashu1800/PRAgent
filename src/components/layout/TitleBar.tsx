@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { openPath, openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   PanelLeft,
   Minus,
@@ -162,7 +162,7 @@ export const TitleBar: React.FC = () => {
     if (!sessionPath) return;
     try {
       if (target === "explorer") {
-        await openPath(sessionPath);
+        await api.workspaceOpenDir(sessionPath);
       } else {
         await openUrl(`vscode://file/${encodeURI(sessionPath.replace(/\\/g, "/"))}`);
       }
@@ -221,7 +221,7 @@ export const TitleBar: React.FC = () => {
           {menuOpen && (
             <>
               <div className="fixed inset-0 z-40" onClick={() => setMenuOpen(false)} />
-              <div className="absolute left-0 top-full z-50 mt-1 w-56 rounded-xl bg-elevated p-1.5 text-xs text-tx-primary dsw-shadow-popover">
+              <div className="absolute left-0 top-full z-50 mt-1 w-56 rounded-xl border-[0.5px] border-bd-strong bg-elevated p-1.5 text-xs text-tx-primary dsw-shadow-popover">
                 <button
                   type="button"
                   onClick={handleNewSession}
@@ -472,7 +472,7 @@ export const TitleBar: React.FC = () => {
 
       <div className="mx-1 h-4 w-[0.5px] bg-bd-subtle" />
 
-      <div className="-mr-2.5 flex h-full items-center">
+      <div className="flex h-full shrink-0 items-center">
         <button
           type="button"
           onClick={() => appWin.minimize().catch(() => {})}

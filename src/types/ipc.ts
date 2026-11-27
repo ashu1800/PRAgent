@@ -38,6 +38,54 @@ export interface RetrySettings {
   maxDelayMs?: number;
 }
 
+export interface SubagentSettings {
+  enabled?: boolean;
+  maxDepth?: number;
+  maxActiveSubagents?: number;
+  modelSelection?: boolean;
+}
+
+export type MessageSource =
+  | {
+      kind: "agentMessage";
+      senderSessionId: string;
+      senderName: string;
+    }
+  | {
+      kind: "subagentSettled";
+      senderSessionId: string;
+      senderName: string;
+      stopReason: string;
+      summary: string;
+    };
+
+export interface SubagentInfo {
+  childId: string;
+  parentSessionId: string;
+  rootSessionId: string;
+  name: string;
+  label: string;
+  mode: "spawn" | "fork" | string;
+  provider: string;
+  modelId: string;
+  status: "running" | "completed" | "error" | "aborted" | "inactive" | string;
+  stopReason?: string;
+  delegationDepth: number;
+  createdAt: number;
+  /** Start of the current epoch (reset on resume); 0 from older backends. */
+  startedAt?: number;
+  /** End of the last epoch; absent while running or when unknown. */
+  finishedAt?: number;
+  sessionPath: string;
+}
+
+export interface SubagentTreeSnapshot {
+  rootSessionId: string;
+  running: number;
+  limit: number;
+  subagents: SubagentInfo[];
+}
+
 export interface PiSettings {
   $schema?: string;
   defaultProvider?: string;
@@ -52,6 +100,7 @@ export interface PiSettings {
   shellPath?: string;
   compaction?: CompactionSettings;
   retry?: RetrySettings;
+  subagent?: SubagentSettings;
   defaultMaxGoalRounds?: number;
   [key: string]: unknown;
 }
@@ -180,6 +229,7 @@ export type AppLocale = "zh-CN" | "en";
 export interface UiPreferences {
   locale: AppLocale;
   theme: "system" | "light" | "dark";
+  palette?: "claude" | "dsh";
   fontSize: number;
   sidebarCollapsed: boolean;
   workbenchOpen: boolean;
@@ -289,6 +339,17 @@ export interface ToolResultDetails {
   totalLines?: number;
   shownLines?: string;
   durationMs?: number;
+  childId?: string;
+  name?: string;
+  description?: string;
+  mode?: string;
+  target?: string;
+  messageId?: string;
+  running?: number;
+  limit?: number;
+  agents?: Array<{ name: string; status: string; description?: string }>;
+  timedOut?: boolean;
+  timeoutMs?: number;
 }
 
 export type UserContentPart =
@@ -334,6 +395,7 @@ export type DisplayEntry =
       timestamp: string;
       label?: string;
       message: AgentMessage;
+      source?: MessageSource;
     }
   | {
       kind: "bashExecution";
@@ -522,6 +584,14 @@ export type AgentStreamEvent =
   | { type: "toolApprovalRequested"; approvalId: string; toolCallId: string; toolName: string; arguments: Record<string, unknown> }
   | { type: "toolApprovalResolved"; approvalId: string; approved: boolean }
   | { type: "goalUpdated"; goal?: GoalState | null }
+  | {
+      type: "subagentUpdated";
+      rootSessionId: string;
+      running: number;
+      limit: number;
+      subagents: SubagentInfo[];
+    }
+  | { type: "subagentInboxAppended"; sessionId: string; entry: DisplayEntry }
   | { type: "runFinished"; sessionId: string; runId: string; status: "completed" | "aborted" | "error"; error?: string };
 
 export type TerminalEvent =

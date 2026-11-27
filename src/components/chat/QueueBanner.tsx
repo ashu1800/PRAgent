@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { CornerDownRight, FastForward, X } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
@@ -9,15 +9,26 @@ export const QueueBanner: React.FC = () => {
   const removeQueued = useSessionStore((s) => s.removeQueued);
   const setComposerDraft = useSessionStore((s) => s.setComposerDraft);
   const { t } = useI18n();
+  const [pending, setPending] = useState(false);
 
   if (steeringQueue.length === 0 && followUpQueue.length === 0) {
     return null;
   }
 
   const handleRemove = async (mode: "steer" | "followUp", id: string) => {
-    const removed = await removeQueued(mode, id);
-    if (removed?.text) {
-      setComposerDraft(removed.text);
+    if (pending) return;
+    setPending(true);
+    try {
+      const removed = await removeQueued(mode, id);
+      if (removed?.text) {
+        // Restore into the composer without clobbering what is being typed.
+        const draft = useSessionStore.getState().composerDraft;
+        setComposerDraft(draft.trim() ? `${draft}\n${removed.text}` : removed.text);
+      }
+    } catch (err) {
+      console.error("Failed to remove queued message:", err);
+    } finally {
+      setPending(false);
     }
   };
 

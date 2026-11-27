@@ -38,7 +38,7 @@ export const AppShell: React.FC = () => {
   const openSettings = useAppStore((s) => s.openSettings);
 
   const current = useSessionStore((s) => s.current);
-  const streaming = useSessionStore((s) => s.streaming);
+  const hasStreaming = useSessionStore((s) => Boolean(s.streaming));
   const hotkeys = useAppStore((s) => s.hotkeys);
 
   useEffect(() => {
@@ -57,6 +57,8 @@ export const AppShell: React.FC = () => {
       const inEditable = Boolean(
         targetEl?.closest("input, textarea, select, [contenteditable='true']")
       );
+      // The terminal owns every key (vim, Ctrl+B in tmux, ...): never act on it.
+      if (inTerminal) return;
       if (inEditable && !e.ctrlKey && !e.metaKey && !e.altKey && e.key !== "Escape") {
         return;
       }
@@ -152,7 +154,19 @@ export const AppShell: React.FC = () => {
       ) {
         e.preventDefault();
         sessState.compactNow();
-      } else if (matchesHotkey(e, resolved.abortRun) && sessState.isRunning) {
+      } else if (
+        // Esc inside a secondary input (title rename, inline editors) means
+        // "cancel that edit", not "abort the agent run". The main composer
+        // keeps Esc-to-abort.
+        !(
+          inEditable &&
+          e.key === "Escape" &&
+          !targetEl?.closest("[data-composer-input]")
+        ) &&
+        !e.defaultPrevented &&
+        matchesHotkey(e, resolved.abortRun) &&
+        sessState.isRunning
+      ) {
         e.preventDefault();
         sessState.abortRun();
       }
@@ -162,7 +176,7 @@ export const AppShell: React.FC = () => {
   }, [hotkeys, setWorkbenchOpen, setTreeModalOpen, openSettings]);
 
   const isHeroPhase =
-    !current || (current.linearEntries.length === 0 && !streaming);
+    !current || (current.linearEntries.length === 0 && !hasStreaming);
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-sidebar text-tx-primary">

@@ -12,6 +12,7 @@ import type {
   QueuedInput,
   SessionLoadedState,
   SessionSummary,
+  SubagentTreeSnapshot,
   ThinkingLevel,
   TokenUsage,
   ToolResultContentPart,
@@ -281,9 +282,17 @@ interface SessionStoreState {
   removeQueued: (queueType: "steer" | "followUp", itemId: string) => Promise<QueuedInput | null>;
   compactNow: (customInstructions?: string) => Promise<void>;
   clearError: () => void;
+  subagentTrees: Record<string, SubagentTreeSnapshot>;
+  subagentInspectorTarget: { rootSessionId: string; childId: string } | null;
+  openSubagentInspector: (rootSessionId: string, childId: string) => void;
+  closeSubagentInspector: () => void;
+  refreshSubagentTree: (sessionId: string) => Promise<SubagentTreeSnapshot | null>;
+  interruptSubagent: (rootSessionId: string, childId: string) => Promise<boolean>;
+  sendSubagentMessage: (rootSessionId: string, childId: string, message: string) => Promise<string>;
 }
 
 let openSessionSeq = 0;
+let sessionListSeq = 0;
 
 function updateSessionRun(
   s: SessionStoreState,
@@ -341,6 +350,47 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   pendingPlanReview: null,
   pendingToolApproval: null,
   sessionModifiedFiles: [],
+  subagentTrees: {},
+  subagentInspectorTarget: null,
+
+  openSubagentInspector(rootSessionId, childId) {
+    set({ subagentInspectorTarget: { rootSessionId, childId } });
+  },
+
+  closeSubagentInspector() {
+    set({ subagentInspectorTarget: null });
+  },
+
+  async refreshSubagentTree(sessionId) {
+    const epoch = bumpSubagentTreeEpoch(sessionId);
+    try {
+      const snap = await api.subagentListTree(sessionId);
+      // A newer refresh or `subagentUpdated` event landed meanwhile: this snapshot is stale.
+      if (subagentTreeEpoch.get(sessionId) !== epoch) return snap;
+      set((s) => ({
+        subagentTrees: {
+          ...s.subagentTrees,
+          [sessionId]: snap,
+          [snap.rootSessionId]: snap,
+        },
+      }));
+      return snap;
+    } catch {
+      return null;
+    }
+  },
+
+  async interruptSubagent(rootSessionId, childId) {
+    const interrupted = await api.subagentInterrupt(rootSessionId, childId);
+    void get().refreshSubagentTree(rootSessionId);
+    return interrupted;
+  },
+
+  async sendSubagentMessage(rootSessionId, childId, message) {
+    const id = await api.subagentSendMessage(rootSessionId, childId, message);
+    void get().refreshSubagentTree(rootSessionId);
+    return id;
+  },
 
   setComposerDraft(text) {
     const key = get().current?.sessionId ?? HERO_DRAFT_KEY;
@@ -365,9 +415,10 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   },
 
   async loadSessionList(_cwd) {
+    const seq = ++sessionListSeq;
     try {
       const sessions = await api.sessionList(undefined, 200);
-      set({ sessions });
+      if (seq === sessionListSeq) set({ sessions });
     } catch {
       // Non-fatal
     }
@@ -466,33 +517,54 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         ...projectRunState(sid, existingRs),
       };
     });
+    void get().refreshSubagentTree(sid);
     return loaded;
   },
 
   async deleteSession(sessionPath) {
-    const cur = get().current;
+    // Resolve the id before the await; the session list is reloaded afterwards.
+    const before = get();
+    const sid =
+      before.sessions.find((s) => s.sessionPath === sessionPath)?.sessionId ??
+      (before.current?.sessionPath === sessionPath ? before.current.sessionId : undefined);
     await api.sessionDelete(sessionPath);
-    if (cur?.sessionPath === sessionPath) {
-      const hero = get().draftsBySession[HERO_DRAFT_KEY];
-      set((s) => {
-        const nextRuns = { ...s.runStates };
-        const nextActive = { ...s.activeRunSessionIds };
-        const nextDrafts = { ...s.draftsBySession };
-        delete nextRuns[cur.sessionId];
-        delete nextActive[cur.sessionId];
-        delete nextDrafts[cur.sessionId];
-        return {
-          current: null,
-          runStates: nextRuns,
-          activeRunSessionIds: nextActive,
-          draftsBySession: nextDrafts,
-          composerDraft: hero?.text ?? "",
-          composerImages: hero?.images ?? [],
-          sessionModifiedFiles: [],
-          ...projectRunState(null, undefined),
-        };
-      });
+    // Read current only after the await: the user may have opened another
+    // session meanwhile, and that view must not be cleared.
+    const cur = get().current;
+    const isCurrent = cur?.sessionPath === sessionPath;
+    if (sid) {
+      pendingDeltaBuckets.delete(sid);
+      subagentTreeEpoch.delete(sid);
     }
+    const hero = get().draftsBySession[HERO_DRAFT_KEY];
+    set((s) => {
+      // Clean per-session state whether or not it was the open session.
+      const nextRuns = { ...s.runStates };
+      const nextActive = { ...s.activeRunSessionIds };
+      const nextDrafts = { ...s.draftsBySession };
+      const nextTrees = { ...s.subagentTrees };
+      if (sid) {
+        delete nextRuns[sid];
+        delete nextActive[sid];
+        delete nextDrafts[sid];
+        delete nextTrees[sid];
+      }
+      return {
+        runStates: nextRuns,
+        activeRunSessionIds: nextActive,
+        draftsBySession: nextDrafts,
+        subagentTrees: nextTrees,
+        ...(isCurrent
+          ? {
+              current: null,
+              composerDraft: hero?.text ?? "",
+              composerImages: hero?.images ?? [],
+              sessionModifiedFiles: [],
+              ...projectRunState(null, undefined),
+            }
+          : {}),
+      };
+    });
     await get().loadSessionList(get().current?.cwd);
   },
 
@@ -626,11 +698,14 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   async switchBranch(targetEntryId, summarizeAbandoned) {
     const cur = get().current;
     if (!cur) return;
+    const reqSeq = ++openSessionSeq;
     const loaded = await api.sessionSwitchBranch(
       cur.sessionId,
       targetEntryId,
       summarizeAbandoned
     );
+    // Summarizing can take seconds; drop the result if the user moved on.
+    if (reqSeq !== openSessionSeq) return;
     set((s) => ({
       current: loaded,
       sessionModifiedFiles: extractModifiedFiles(loaded.linearEntries),
@@ -641,12 +716,15 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   async forkFrom(entryId) {
     const cur = get().current;
     if (!cur) return;
+    const reqSeq = ++openSessionSeq;
     const loaded = await api.sessionFork(cur.sessionId, entryId);
-    set((s) => ({
-      current: loaded,
-      sessionModifiedFiles: extractModifiedFiles(loaded.linearEntries),
-      ...projectRunState(loaded.sessionId, s.runStates[loaded.sessionId]),
-    }));
+    if (reqSeq === openSessionSeq) {
+      set((s) => ({
+        current: loaded,
+        sessionModifiedFiles: extractModifiedFiles(loaded.linearEntries),
+        ...projectRunState(loaded.sessionId, s.runStates[loaded.sessionId]),
+      }));
+    }
     await get().loadSessionList(loaded.cwd);
   },
 
@@ -917,15 +995,136 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   },
 }));
 
+type StoreSetter = (
+  partial: Partial<SessionStoreState> | ((s: SessionStoreState) => Partial<SessionStoreState>)
+) => void;
+
+interface PendingDeltaBucket {
+  set: StoreSetter;
+  text: Map<number, string>;
+  thinking: Map<number, string>;
+  toolArgs: Map<number, string>;
+  firstTokenAt: number;
+}
+
+const pendingDeltaBuckets = new Map<string, PendingDeltaBucket>();
+let pendingDeltaRaf: number | null = null;
+
+function flushSessionDeltas(sessionId?: string) {
+  const keys = sessionId ? [sessionId] : Array.from(pendingDeltaBuckets.keys());
+  for (const sid of keys) {
+    const bucket = pendingDeltaBuckets.get(sid);
+    if (!bucket) continue;
+    pendingDeltaBuckets.delete(sid);
+    if (
+      bucket.text.size === 0 &&
+      bucket.thinking.size === 0 &&
+      bucket.toolArgs.size === 0
+    ) {
+      continue;
+    }
+    bucket.set((s) =>
+      updateSessionRun(s, sid, (rs) => {
+        if (!rs.streaming) return rs;
+        const parts = [...rs.streaming.parts];
+        for (const [idx, delta] of bucket.text) {
+          const existing = parts[idx];
+          if (existing && existing.type === "text") {
+            parts[idx] = { type: "text", text: existing.text + delta };
+          } else {
+            parts[idx] = { type: "text", text: delta };
+          }
+        }
+        for (const [idx, delta] of bucket.thinking) {
+          const existing = parts[idx];
+          if (existing && existing.type === "thinking") {
+            parts[idx] = { ...existing, thinking: existing.thinking + delta };
+          } else {
+            parts[idx] = { type: "thinking", thinking: delta };
+          }
+        }
+        let toolArgsBuffers = rs.streaming.toolArgsBuffers;
+        if (bucket.toolArgs.size > 0) {
+          toolArgsBuffers = { ...toolArgsBuffers };
+          for (const [idx, chunk] of bucket.toolArgs) {
+            toolArgsBuffers[idx] = (toolArgsBuffers[idx] || "") + chunk;
+          }
+        }
+        return {
+          ...rs,
+          waitingForModel: false,
+          streaming: {
+            ...rs.streaming,
+            parts,
+            firstTokenAt: rs.streaming.firstTokenAt ?? bucket.firstTokenAt,
+            toolArgsBuffers,
+          },
+        };
+      })
+    );
+  }
+}
+
+function enqueueStreamDelta(
+  sessionId: string,
+  set: StoreSetter,
+  kind: "text" | "thinking" | "toolArgs",
+  contentIndex: number,
+  chunk: string
+) {
+  let bucket = pendingDeltaBuckets.get(sessionId);
+  if (!bucket) {
+    bucket = {
+      set,
+      text: new Map(),
+      thinking: new Map(),
+      toolArgs: new Map(),
+      firstTokenAt: Date.now(),
+    };
+    pendingDeltaBuckets.set(sessionId, bucket);
+  } else {
+    bucket.set = set;
+  }
+  const targetMap = bucket[kind];
+  targetMap.set(contentIndex, (targetMap.get(contentIndex) || "") + chunk);
+
+  if (typeof requestAnimationFrame !== "function") {
+    flushSessionDeltas(sessionId);
+    return;
+  }
+  if (pendingDeltaRaf === null) {
+    pendingDeltaRaf = requestAnimationFrame(() => {
+      pendingDeltaRaf = null;
+      flushSessionDeltas();
+    });
+  }
+}
+
 function handleStreamEvent(
   ev: AgentStreamEvent,
   originSessionId: string,
   originSessionPath: string,
   originCwd: string,
   get: () => SessionStoreState,
-  set: (partial: Partial<SessionStoreState> | ((s: SessionStoreState) => Partial<SessionStoreState>)) => void,
+  set: StoreSetter,
   onToolFileChanged?: () => void
 ) {
+  if (ev.type === "textDelta") {
+    enqueueStreamDelta(originSessionId, set, "text", ev.contentIndex, ev.delta);
+    return;
+  }
+  if (ev.type === "thinkingDelta") {
+    enqueueStreamDelta(originSessionId, set, "thinking", ev.contentIndex, ev.delta);
+    return;
+  }
+  if (ev.type === "toolCallArgsDelta") {
+    enqueueStreamDelta(originSessionId, set, "toolArgs", ev.contentIndex, ev.partialJson);
+    return;
+  }
+
+  // Synchronously flush buffered deltas before any structural/boundary event to preserve strict ordering.
+  flushSessionDeltas(originSessionId);
+
   switch (ev.type) {
     case "runStarted":
       set((s) =>
@@ -969,30 +1168,6 @@ function handleStreamEvent(
       );
       break;
 
-    case "textDelta":
-      set((s) =>
-        updateSessionRun(s, originSessionId, (rs) => {
-          if (!rs.streaming) return rs;
-          const parts = [...rs.streaming.parts];
-          const existing = parts[ev.contentIndex];
-          if (existing && existing.type === "text") {
-            parts[ev.contentIndex] = { type: "text", text: existing.text + ev.delta };
-          } else {
-            parts[ev.contentIndex] = { type: "text", text: ev.delta };
-          }
-          return {
-            ...rs,
-            waitingForModel: false,
-            streaming: {
-              ...rs.streaming,
-              parts,
-              firstTokenAt: rs.streaming.firstTokenAt ?? Date.now(),
-            },
-          };
-        })
-      );
-      break;
-
     case "thinkingStart":
       set((s) =>
         updateSessionRun(s, originSessionId, (rs) => {
@@ -1011,33 +1186,6 @@ function handleStreamEvent(
                 ...rs.streaming.thinkingStartedAt,
                 [ev.contentIndex]: Date.now(),
               },
-            },
-          };
-        })
-      );
-      break;
-
-    case "thinkingDelta":
-      set((s) =>
-        updateSessionRun(s, originSessionId, (rs) => {
-          if (!rs.streaming) return rs;
-          const parts = [...rs.streaming.parts];
-          const existing = parts[ev.contentIndex];
-          if (existing && existing.type === "thinking") {
-            parts[ev.contentIndex] = {
-              ...existing,
-              thinking: existing.thinking + ev.delta,
-            };
-          } else {
-            parts[ev.contentIndex] = { type: "thinking", thinking: ev.delta };
-          }
-          return {
-            ...rs,
-            waitingForModel: false,
-            streaming: {
-              ...rs.streaming,
-              parts,
-              firstTokenAt: rs.streaming.firstTokenAt ?? Date.now(),
             },
           };
         })
@@ -1073,25 +1221,6 @@ function handleStreamEvent(
                 status: "streamingArgs",
                 output: "",
                 startedAt: Date.now(),
-              },
-            },
-          };
-        })
-      );
-      break;
-
-    case "toolCallArgsDelta":
-      set((s) =>
-        updateSessionRun(s, originSessionId, (rs) => {
-          if (!rs.streaming) return rs;
-          const prev = rs.streaming.toolArgsBuffers[ev.contentIndex] || "";
-          return {
-            ...rs,
-            streaming: {
-              ...rs.streaming,
-              toolArgsBuffers: {
-                ...rs.streaming.toolArgsBuffers,
-                [ev.contentIndex]: prev + ev.partialJson,
               },
             },
           };
@@ -1403,6 +1532,52 @@ function handleStreamEvent(
       );
       break;
 
+    case "subagentUpdated":
+      bumpSubagentTreeEpoch(originSessionId);
+      bumpSubagentTreeEpoch(ev.rootSessionId);
+      set((s) => ({
+        subagentTrees: {
+          ...s.subagentTrees,
+          [originSessionId]: {
+            rootSessionId: ev.rootSessionId,
+            running: ev.running,
+            limit: ev.limit,
+            subagents: ev.subagents,
+          },
+          [ev.rootSessionId]: {
+            rootSessionId: ev.rootSessionId,
+            running: ev.running,
+            limit: ev.limit,
+            subagents: ev.subagents,
+          },
+        },
+      }));
+      break;
+
+    case "subagentInboxAppended":
+      set((s) =>
+        updateSessionRun(
+          s,
+          originSessionId,
+          (rs) => ({
+            ...rs,
+            pendingEntries: rs.pendingEntries.some((e) => e.id === ev.entry.id)
+              ? rs.pendingEntries
+              : [...rs.pendingEntries, ev.entry],
+          }),
+          (c) => {
+            if (c.linearEntries.some((e) => e.id === ev.entry.id)) {
+              return c;
+            }
+            return {
+              ...c,
+              linearEntries: [...c.linearEntries, ev.entry],
+            };
+          }
+        )
+      );
+      break;
+
     case "runFinished": {
       const errMsg = ev.status === "error" ? ev.error || "Agent run failed" : null;
       set((s) =>
@@ -1433,9 +1608,19 @@ function handleStreamEvent(
         }
       }
       get().loadSessionList(originCwd).catch(() => {});
+      get().refreshSubagentTree(originSessionId).catch(() => {});
       break;
     }
   }
+}
+
+// Per-session write version for `subagentTrees`; lets an in-flight refresh detect that a
+// newer snapshot (later refresh or push event) was written while it was waiting.
+const subagentTreeEpoch = new Map<string, number>();
+function bumpSubagentTreeEpoch(sessionId: string): number {
+  const next = (subagentTreeEpoch.get(sessionId) ?? 0) + 1;
+  subagentTreeEpoch.set(sessionId, next);
+  return next;
 }
 
 function extractModifiedFiles(entries: DisplayEntry[]): string[] {

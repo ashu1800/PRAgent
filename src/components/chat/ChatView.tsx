@@ -14,7 +14,8 @@ import { useConfigStore } from "@/stores/useConfigStore";
 import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
 import { isGoalContinuePrompt } from "@/lib/agentHelpers";
-import { groupEntriesIntoTurns } from "@/lib/chatTurns";
+import { groupEntriesIntoTurns, isUserTurnBoundary, windowTurnGroups } from "@/lib/chatTurns";
+import { useShallow } from "zustand/react/shallow";
 import type { PairedToolResult } from "./MessageBubble";
 import { TaskTurn, type TurnUsage } from "./TaskTurn";
 import { ThinkingBlock } from "./ThinkingBlock";
@@ -39,35 +40,31 @@ interface ChatViewProps {
   isHeroPhase: boolean;
 }
 
-interface StreamingTurnSectionProps {
-  scrollRef: React.RefObject<HTMLDivElement | null>;
-  autoStick: boolean;
-}
-
-const StreamingTurnSection: React.FC<StreamingTurnSectionProps> = memo(
-  ({ scrollRef, autoStick }) => {
-    const streaming = useSessionStore((s) => s.streaming);
+const StreamingTurnSection: React.FC = memo(
+  () => {
+    const nonThinkingParts = useSessionStore(
+      useShallow((s) =>
+        (s.streaming?.parts ?? []).filter(
+          (p): p is { type: "text"; text: string } | { type: "toolCall"; id: string; name: string; arguments: Record<string, unknown> } =>
+            Boolean(p && p.type !== "thinking")
+        )
+      )
+    );
     const liveTools = useSessionStore((s) => s.liveTools);
 
-    useEffect(() => {
-      if (autoStick && scrollRef.current) {
-        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-      }
-    }, [streaming, liveTools, autoStick, scrollRef]);
-
-    if (!streaming) return null;
+    // Sticking to the bottom is handled once, by ChatView's ResizeObserver.
+    if (nonThinkingParts.length === 0) return null;
 
     const out: React.ReactNode[] = [];
     let toolBuf: ToolCardProps[] = [];
 
-    const flushTools = (keySuffix: string) => {
+    const flushTools = (_keySuffix?: string) => {
       if (toolBuf.length === 0) return;
-      out.push(<ToolCallGroup key={`st-grp-${keySuffix}`} calls={toolBuf} />);
+      out.push(<ToolCallGroup key={`st-grp-${toolBuf[0].toolCallId}`} calls={toolBuf} />);
       toolBuf = [];
     };
 
-    streaming.parts.forEach((part, idx) => {
-      if (!part) return;
+    nonThinkingParts.forEach((part, idx) => {
       if (part.type === "toolCall") {
         const lt = liveTools[part.id];
         toolBuf.push({
@@ -83,9 +80,7 @@ const StreamingTurnSection: React.FC<StreamingTurnSectionProps> = memo(
         });
       } else {
         flushTools(String(idx));
-        if (part.type === "text") {
-          out.push(<MarkdownRenderer key={`st-tx-${idx}`} content={part.text} streaming />);
-        }
+        out.push(<MarkdownRenderer key={`st-tx-${idx}`} content={part.text} streaming />);
       }
     });
     flushTools("end");
@@ -102,21 +97,24 @@ interface StreamingThinkingStatusProps {
 
 const StreamingThinkingStatus: React.FC<StreamingThinkingStatusProps> = memo(
   ({ hideThinking }) => {
-    const streaming = useSessionStore((s) => s.streaming);
-    if (!streaming || hideThinking) return null;
+    const activeThinking = useSessionStore((s) => {
+      if (hideThinking) return "";
+      const parts = s.streaming?.parts;
+      if (!parts) return "";
+      for (let i = parts.length - 1; i >= 0; i -= 1) {
+        const p = parts[i];
+        if (p?.type === "thinking" && p.thinking.trim()) {
+          return p.thinking;
+        }
+      }
+      return "";
+    });
 
-    const thinkingPart = [...streaming.parts]
-      .reverse()
-      .find(
-        (part): part is { type: "thinking"; thinking: string } =>
-          part?.type === "thinking" && Boolean(part.thinking.trim())
-      );
-
-    if (!thinkingPart) return null;
+    if (hideThinking || !activeThinking) return null;
 
     return (
       <div className="px-1 pb-1">
-        <ThinkingBlock thinking={thinkingPart.thinking} isStreaming />
+        <ThinkingBlock thinking={activeThinking} isStreaming />
       </div>
     );
   }
@@ -154,12 +152,18 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const [wsMenuOpen, setWsMenuOpen] = useState(false);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
   const [showAllEntries, setShowAllEntries] = useState(false);
+  // Set by a deliberate scroll-up; cleared only once the user is back at the bottom.
+  const userScrolledUpRef = useRef(false);
+  // Turn to scroll to once the "show earlier" expansion has rendered.
+  const pendingJumpRef = useRef<string | null>(null);
 
   useEffect(() => {
     setAutoStick(true);
     setActiveTurnId(null);
     setWsMenuOpen(false);
     setShowAllEntries(false);
+    userScrolledUpRef.current = false;
+    pendingJumpRef.current = null;
   }, [current?.sessionId, isHeroPhase]);
 
   useEffect(() => {
@@ -193,7 +197,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       }
     }
     return map;
-  }, [current]);
+  }, [current?.linearEntries]);
 
   const { entries, lastAssistantIdx, turnUsageByEntryId } = useMemo(() => {
     const list = current?.linearEntries || [];
@@ -267,19 +271,27 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const latestUserTurnId = useMemo(() => {
     for (let i = entries.length - 1; i >= 0; i -= 1) {
       const entry = entries[i];
-      if (entry.kind !== "message" || entry.message.role !== "user") continue;
-      const text = entry.message.content
-        .filter((part): part is { type: "text"; text: string } => part.type === "text")
-        .map((part) => part.text)
-        .join("\n")
-        .trim();
-      if (isGoalContinuePrompt(text)) continue;
+      if (!isUserTurnBoundary(entry)) continue;
       return entry.id;
     }
     return null;
   }, [entries]);
-  const visibleEntries = showAllEntries ? entries : entries.slice(-MAX_RENDERED_ENTRIES);
-  const visibleTurnGroups = groupEntriesIntoTurns(visibleEntries);
+  // Window by whole turns (never cut a turn in half, keep turn keys stable) and
+  // memoize so scroll-driven re-renders don't regroup every entry.
+  // ponytail: a single turn larger than the cap still renders whole; split it if that shows up.
+  const allTurnGroups = useMemo(() => groupEntriesIntoTurns(entries), [entries]);
+  const { visible: visibleTurnGroups, hiddenEntryCount } = useMemo(
+    () =>
+      showAllEntries
+        ? { visible: allTurnGroups, hiddenEntryCount: 0 }
+        : windowTurnGroups(allTurnGroups, MAX_RENDERED_ENTRIES),
+    [allTurnGroups, showAllEntries]
+  );
+
+  const releaseAutoStick = () => {
+    userScrolledUpRef.current = true;
+    setAutoStick(false);
+  };
 
   const handleScroll = () => {
     if (scrollRafRef.current !== null) return;
@@ -288,7 +300,11 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       const el = scrollRef.current;
       if (!el) return;
       const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-      setAutoStick(distance < 64);
+      // After a deliberate scroll-up, re-stick only when truly back at the
+      // bottom; the 64px slack would otherwise undo small wheel moves.
+      const stick = userScrolledUpRef.current ? distance < 4 : distance < 64;
+      if (stick) userScrolledUpRef.current = false;
+      setAutoStick(stick);
 
       // At the bottom, the latest turn is what the user is looking at even
       // though its top may be far below the viewport's top threshold.
@@ -349,6 +365,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         top: scrollRef.current.scrollHeight,
         behavior: "smooth",
       });
+      userScrolledUpRef.current = false;
       setAutoStick(true);
     }
   };
@@ -357,11 +374,29 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     const target = scrollRef.current?.querySelector<HTMLElement>(
       `[data-turn-id="${entryId}"]`
     );
+    releaseAutoStick();
     if (target) {
       target.scrollIntoView({ behavior: "smooth", block: "start" });
       setActiveTurnId(entryId);
+    } else if (!showAllEntries) {
+      // Target is outside the rendered window: expand, then jump after render.
+      pendingJumpRef.current = entryId;
+      setShowAllEntries(true);
     }
   };
+
+  useLayoutEffect(() => {
+    const entryId = pendingJumpRef.current;
+    if (!entryId) return;
+    pendingJumpRef.current = null;
+    const target = scrollRef.current?.querySelector<HTMLElement>(
+      `[data-turn-id="${entryId}"]`
+    );
+    if (target) {
+      target.scrollIntoView({ block: "start" });
+      setActiveTurnId(entryId);
+    }
+  }, [visibleTurnGroups]);
 
   const handleOpenFolder = async (folder?: string) => {
     try {
@@ -382,7 +417,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       <div className="flex flex-1 min-h-0 flex-col items-center justify-center px-6 pb-10">
         <div className="w-full max-w-[752px] flex flex-col gap-3">
           {/* Headline */}
-          <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-3 text-[26px] leading-[32px] font-medium text-tx-primary mb-2">
+          <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-3 font-serif text-[30px] leading-[38px] font-normal tracking-tight text-tx-primary mb-2">
             <svg
               width="34"
               height="25"
@@ -462,6 +497,12 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       <div
         ref={scrollRef}
         onScroll={handleScroll}
+        onWheel={(e) => {
+          const el = e.currentTarget;
+          // Only a real scroll-up counts; on short (non-scrollable) chats a wheel
+          // tick must not drop auto-stick and flash the "jump to bottom" button.
+          if (e.deltaY < 0 && el.scrollHeight > el.clientHeight) releaseAutoStick();
+        }}
         className={`relative flex-1 overflow-y-auto flex flex-col ${
           sessionStatusOpen ? "pl-4 pr-[316px]" : "px-4"
         }`}
@@ -481,21 +522,21 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
           className="mx-auto w-full max-w-[740px] pt-4 pb-6 flex-1"
         >
           {current?.loadWarnings && current.loadWarnings.length > 0 && (
-            <div className="mb-3 rounded-xl border-[0.5px] border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300">
+            <div className="mb-3 rounded-xl border-[0.5px] border-warning/35 bg-warning-bg px-3 py-2 text-[11px] text-warning">
               <div className="font-medium">
                 {t("chat.loadWarning", { count: current.loadWarnings.length })}
               </div>
               <div className="mt-0.5 break-all text-tx-muted">{current.loadWarnings[0]}</div>
             </div>
           )}
-          {entries.length > MAX_RENDERED_ENTRIES && !showAllEntries && (
+          {hiddenEntryCount > 0 && (
             <div className="mb-3 flex justify-center">
               <button
                 type="button"
                 onClick={() => setShowAllEntries(true)}
                 className="rounded-full border-[0.5px] border-bd-strong bg-surface px-3 py-1 text-[11px] text-tx-muted hover:text-tx-primary"
               >
-                {t("chat.showEarlier", { count: entries.length - MAX_RENDERED_ENTRIES })}
+                {t("chat.showEarlier", { count: hiddenEntryCount })}
               </button>
             </div>
           )}
@@ -511,10 +552,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
             />
           ))}
 
-          <StreamingTurnSection
-            scrollRef={scrollRef}
-            autoStick={autoStick}
-          />
+          <StreamingTurnSection />
 
           {liveInlineBash && (
             <div className="my-4 rounded-2xl border-[0.5px] border-bd-strong bg-surface overflow-hidden">

@@ -93,7 +93,11 @@ export const GoalBanner: React.FC = () => {
     }
   };
 
+  const resumingRef = useRef(false);
   const handleResume = async () => {
+    // A double click would otherwise send two continue prompts.
+    if (resumingRef.current) return;
+    resumingRef.current = true;
     setActionError(null);
     try {
       const updated = await safeGoalAction("resume");
@@ -114,6 +118,8 @@ export const GoalBanner: React.FC = () => {
       }
     } catch (err) {
       setActionError(String(err));
+    } finally {
+      resumingRef.current = false;
     }
   };
 

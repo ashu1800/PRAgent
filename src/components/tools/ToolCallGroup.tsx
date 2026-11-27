@@ -16,7 +16,7 @@ interface ToolCallGroupProps {
 
 type TranslateFn = (key: I18nKey, vars?: Record<string, string | number>) => string;
 
-function summarizeCompletedCalls(
+export function summarizeCompletedCalls(
   calls: ToolCardProps[],
   t: TranslateFn,
   locale: string
@@ -63,7 +63,7 @@ function summarizeCompletedCalls(
   return actions.join(locale === "zh-CN" ? "，" : ", ");
 }
 
-function describeRunningCall(c: ToolCardProps, t: TranslateFn): string {
+export function describeRunningCall(c: ToolCardProps, t: TranslateFn): string {
   const arg =
     c.toolName === "bash"
       ? typeof c.argumentsObj?.command === "string"

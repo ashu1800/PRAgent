@@ -1,6 +1,7 @@
 import React, { memo, useMemo, useState } from "react";
 import { useI18n } from "@/lib/i18n";
-import { extractUserPromptText, isGoalContinuePrompt } from "@/lib/agentHelpers";
+import { extractUserPromptText } from "@/lib/agentHelpers";
+import { isUserTurnBoundary } from "@/lib/chatTurns";
 import type { DisplayEntry } from "@/types/ipc";
 
 interface TurnNavigatorProps {
@@ -20,13 +21,8 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(({
   const userTurns = useMemo(() => {
     const out: Array<{ id: string; index: number; preview: string }> = [];
     for (const e of entries) {
-      if (e.kind !== "message" || e.message.role !== "user") continue;
-      const rawJoined = e.message.content
-        .filter((p): p is { type: "text"; text: string } => p.type === "text")
-        .map((p) => p.text)
-        .join("\n")
-        .trim();
-      if (isGoalContinuePrompt(rawJoined)) continue;
+      // Same boundary rule as turn grouping, so every dot maps to a rendered turn.
+      if (!isUserTurnBoundary(e) || e.kind !== "message") continue;
       const clean = extractUserPromptText(e.message.content);
       out.push({
         id: e.id,

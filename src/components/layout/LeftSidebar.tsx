@@ -20,7 +20,6 @@ import {
   Archive,
   Trash2,
 } from "lucide-react";
-import { openPath } from "@tauri-apps/plugin-opener";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
@@ -293,7 +292,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const handleRevealWorkspace = async (wsPath: string) => {
     setMenuWorkspaceKey(null);
     try {
-      await openPath(wsPath);
+      await api.workspaceOpenDir(wsPath);
     } catch (err) {
       console.error("Failed to reveal workspace:", err);
     }
@@ -354,7 +353,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     setMenuSessionPath(null);
     if (!s.cwd) return;
     try {
-      await openPath(s.cwd);
+      await api.workspaceOpenDir(s.cwd);
     } catch (err) {
       console.error("Failed to open session directory:", err);
     }
@@ -395,20 +394,22 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           >
             <path d={WHALE_PATH} fill="currentColor" />
           </svg>
-          <span className="text-[18px] font-semibold tracking-tight leading-none">
+          <span className="font-serif text-[19px] font-medium tracking-tight leading-none">
             PRAgent
           </span>
         </button>
       </div>
 
       {/* Primary "+ 新会话" Pill Button */}
-      <div className="mt-1 mb-2.5 px-0.5 shrink-0">
+      <div className="mt-1 mb-2 shrink-0">
         <button
           type="button"
           onClick={() => handleNewSession()}
-          className="flex w-full h-[38px] items-center justify-center gap-2 rounded-full bg-surface hover:bg-hover-solid border-[0.5px] border-bd-strong text-[13px] font-medium text-tx-primary transition-colors cursor-pointer"
+          className="group flex w-full h-9 items-center gap-2.5 rounded-lg px-2 text-[13px] font-medium text-tx-primary transition-colors hover:bg-hover cursor-pointer"
         >
-          <Plus className="w-4 h-4 text-tx-secondary" />
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent text-white transition-transform group-hover:scale-105">
+            <Plus className="w-3.5 h-3.5" strokeWidth={2.5} />
+          </span>
           <span>{t("sidebar.newSession")}</span>
         </button>
       </div>
@@ -500,12 +501,14 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   tabIndex={0}
                   onClick={() => toggleWorkspace(group.wsKey)}
                   onKeyDown={(e) => {
+                    // Nested action/menu buttons must keep their own Enter/Space.
+                    if (e.target !== e.currentTarget) return;
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
                       toggleWorkspace(group.wsKey);
                     }
                   }}
-                  className="group relative flex items-center justify-between rounded-xl px-2 py-1.5 text-[13px] cursor-pointer hover:bg-hover transition-colors"
+                  className="group relative flex items-center justify-between rounded-lg px-2 py-1.5 text-[13px] cursor-pointer hover:bg-hover transition-colors"
                   title={group.wsPath}
                 >
                   <div className="flex items-center gap-2 min-w-0">
@@ -610,12 +613,13 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                           tabIndex={0}
                           onClick={() => handleOpenSession(s.sessionPath)}
                           onKeyDown={(e) => {
+                            if (e.target !== e.currentTarget) return;
                             if (e.key === "Enter" || e.key === " ") {
                               e.preventDefault();
                               handleOpenSession(s.sessionPath);
                             }
                           }}
-                          className={`group relative flex items-center gap-2 rounded-xl px-2.5 py-[6px] text-[13px] cursor-pointer transition-colors ${
+                          className={`group relative flex items-center gap-2 rounded-lg px-2.5 py-[6px] text-[13px] cursor-pointer transition-colors ${
                             isActiveSess
                               ? "bg-active text-tx-primary font-medium"
                               : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
@@ -719,7 +723,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           className="flex flex-1 items-center gap-2 rounded-xl px-2 py-1.5 text-[12px] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors min-w-0"
           title={t("sidebar.settings")}
         >
-          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent text-white text-[11px] font-semibold">
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-brand text-brand-fg text-[11px] font-semibold">
             π
           </span>
           <span className="truncate">{t("sidebar.localEngine")}</span>

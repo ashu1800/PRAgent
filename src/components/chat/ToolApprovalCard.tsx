@@ -37,11 +37,11 @@ export const ToolApprovalCard: React.FC = () => {
   };
 
   return (
-    <div className="my-4 rounded-2xl border border-amber-500/45 bg-elevated dsw-shadow-popover overflow-hidden">
+    <div className="my-4 rounded-2xl border border-warning/45 bg-elevated dsw-shadow-popover overflow-hidden">
       {/* Header */}
-      <div className="flex items-center justify-between gap-2 border-b-[0.5px] border-bd-subtle bg-amber-500/10 px-4 py-2.5">
+      <div className="flex items-center justify-between gap-2 border-b-[0.5px] border-bd-subtle bg-warning/10 px-4 py-2.5">
         <div className="flex items-center gap-2 min-w-0">
-          <ShieldAlert className="w-4 h-4 text-amber-500 shrink-0" />
+          <ShieldAlert className="w-4 h-4 text-warning shrink-0" />
           <span className="text-xs font-semibold text-tx-primary truncate">
             {t("approval.title")}
           </span>
@@ -49,7 +49,7 @@ export const ToolApprovalCard: React.FC = () => {
             {approval.toolName}
           </span>
         </div>
-        <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400 shrink-0">
+        <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[10px] font-medium text-warning shrink-0">
           {t("approval.badge")}
         </span>
       </div>

@@ -15,6 +15,10 @@
                 : "light"
               : pref;
           document.documentElement.setAttribute("data-theme", resolved);
+          document.documentElement.setAttribute(
+            "data-palette",
+            localStorage.getItem("pragent-palette") === "dsh" ? "dsh" : "claude"
+          );
           var fontSize = localStorage.getItem("pragent-font-size");
           if (fontSize) {
             document.documentElement.style.setProperty("--dsw-font-size-base", fontSize + "px");

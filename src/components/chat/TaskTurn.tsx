@@ -1,6 +1,9 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { memo, useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, ChevronDown, ChevronRight } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { EMPTY_PROCESS_PLAN, planProcessSegments } from "@/lib/processSegments";
+import { useAppStore } from "@/stores/useAppStore";
+import { useConfigStore } from "@/stores/useConfigStore";
 import { MessageBubble, type PairedToolResult } from "./MessageBubble";
 import type { DisplayEntry } from "@/types/ipc";
 
@@ -36,8 +39,10 @@ function formatDuration(ms: number): string {
   return `${hours}h ${minutes % 60}m`;
 }
 
+// Subagent notifications (entry.source) are user-role but belong to the
+// process flow in time order, not to the turn header.
 function isUserEntry(entry: DisplayEntry): boolean {
-  return entry.kind === "message" && entry.message.role === "user";
+  return entry.kind === "message" && entry.message.role === "user" && !entry.source;
 }
 
 function isAssistantEntry(entry: DisplayEntry): entry is Extract<DisplayEntry, { kind: "message" }> {
@@ -71,7 +76,7 @@ function pickFinalAnswer(entries: DisplayEntry[]): DisplayEntry | null {
   );
 }
 
-export const TaskTurn: React.FC<TaskTurnProps> = ({
+const TaskTurnInner: React.FC<TaskTurnProps> = ({
   entries,
   toolResultMap,
   usageByEntryId,
@@ -93,8 +98,21 @@ export const TaskTurn: React.FC<TaskTurnProps> = ({
     wasCompleted.current = completed;
   }, [completed]);
 
+  const groupToolCalls = useAppStore((s) => s.groupToolCalls);
+  const hideThinking = useConfigStore(
+    (s) => s.bundle?.effectiveSettings.hideThinkingBlock ?? false
+  );
+
   const userEntries = entries.filter(isUserEntry);
   const finalEntry = completed ? pickFinalAnswer(entries) : null;
+
+  // Merge thinking/tool calls between two texts across the entries actually shown.
+  const processPlan = useMemo(() => {
+    if (!groupToolCalls || (completed && !open)) return EMPTY_PROCESS_PLAN;
+    const finalId = completed ? pickFinalAnswer(entries)?.id : undefined;
+    const shown = entries.filter((e) => !completed || (!isUserEntry(e) && e.id !== finalId));
+    return planProcessSegments(shown, !hideThinking);
+  }, [entries, completed, open, groupToolCalls, hideThinking]);
   const processEntries = completed
     ? entries.filter(
         (entry) => !isUserEntry(entry) && (!finalEntry || entry.id !== finalEntry.id)
@@ -109,7 +127,9 @@ export const TaskTurn: React.FC<TaskTurnProps> = ({
       : 0;
   const duration = durationMs > 0 ? formatDuration(durationMs) : "";
 
-  const renderEntry = (entry: DisplayEntry, compactProcess = false) => (
+  const renderEntry = (entry: DisplayEntry, compactProcess = false) =>
+    // Fully merged into an earlier row; keep it if it carries the turn's usage footer.
+    !compactProcess && processPlan.absorbed.has(entry.id) && !usageByEntryId[entry.id] ? null : (
     <div
       key={entry.id}
       style={{
@@ -127,6 +147,8 @@ export const TaskTurn: React.FC<TaskTurnProps> = ({
         usageOutput={usageByEntryId[entry.id]?.output}
         compactProcess={compactProcess}
         showRetry={showRetry && isUserEntry(entry)}
+        processPlan={compactProcess ? undefined : processPlan.byEntry.get(entry.id)}
+        latestAssistantId={latestAssistantId}
       />
     </div>
   );
@@ -171,3 +193,6 @@ export const TaskTurn: React.FC<TaskTurnProps> = ({
     </div>
   );
 };
+
+// Memoized so ChatView re-renders (scroll highlight, streaming) skip unchanged turns.
+export const TaskTurn = memo(TaskTurnInner);

@@ -1,6 +1,9 @@
 @import "tailwindcss";
 @import "./tokens.css";
 
+/* `dark:` follows the in-app theme, not the OS media query (Tailwind v4 default). */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
 @theme {
   --color-canvas: var(--dsw-bg-canvas);
   --color-sidebar: var(--dsw-bg-sidebar);
@@ -70,6 +73,16 @@ body,
 .prose-dsh kbd,
 .prose-dsh samp {
   font-family: var(--dsw-font-mono);
+}
+
+/* Keyboard-only focus ring; mouse clicks stay ring-free. */
+:where(button, [role="button"], a, [tabindex]):focus-visible {
+  outline: 2px solid var(--dsw-border-focus);
+  outline-offset: 1px;
+}
+
+::selection {
+  background: var(--dsw-accent-subtle);
 }
 
 .dsw-shadow-composer {
@@ -173,3 +186,55 @@ body,
 ::-webkit-scrollbar-thumb:hover {
   background-color: var(--dsw-text-muted);
 }
+
+/* Smooth reasoning stream viewport (modeled on Nwflower/dsh-claude-style) */
+.dsh-reason-window {
+  position: relative;
+  overflow: hidden;
+  transition: height 180ms cubic-bezier(0.22, 0.61, 0.36, 1);
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 12px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 12px), transparent);
+}
+
+.dsh-reason-window[data-capped="true"] {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    #000 28px,
+    #000 calc(100% - 20px),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    #000 28px,
+    #000 calc(100% - 20px),
+    transparent
+  );
+}
+
+.dsh-reason-text {
+  will-change: transform;
+  transition: transform var(--dsh-reason-step-ms, 280ms) cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dsh-reason-window,
+  .dsh-reason-text {
+    transition: none;
+  }
+  .dsh-reason-window {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+}
+
+/* 8-step CSS Custom Highlight arrival fade for streaming reasoning characters */
+::highlight(pragent-reveal-0) { color: color-mix(in srgb, var(--dsw-text-secondary) 12%, transparent); }
+::highlight(pragent-reveal-1) { color: color-mix(in srgb, var(--dsw-text-secondary) 28%, transparent); }
+::highlight(pragent-reveal-2) { color: color-mix(in srgb, var(--dsw-text-secondary) 44%, transparent); }
+::highlight(pragent-reveal-3) { color: color-mix(in srgb, var(--dsw-text-secondary) 59%, transparent); }
+::highlight(pragent-reveal-4) { color: color-mix(in srgb, var(--dsw-text-secondary) 73%, transparent); }
+::highlight(pragent-reveal-5) { color: color-mix(in srgb, var(--dsw-text-secondary) 84%, transparent); }
+::highlight(pragent-reveal-6) { color: color-mix(in srgb, var(--dsw-text-secondary) 93%, transparent); }
+::highlight(pragent-reveal-7) { color: color-mix(in srgb, var(--dsw-text-secondary) 98%, transparent); }
