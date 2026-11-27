@@ -1624,6 +1624,7 @@ impl SubagentRuntime {
             self.collect_durable_catalog(
                 root_session_id,
                 root_session_id,
+                &[],
                 "",
                 1,
                 &cwd,
@@ -1648,6 +1649,7 @@ impl SubagentRuntime {
         &self,
         root_id: &str,
         parent_id: &str,
+        parent_ancestors: &[String],
         parent_path: &str,
         depth: u32,
         cwd: &Path,
@@ -1703,10 +1705,8 @@ impl SubagentRuntime {
                     finished_at: settlement.as_ref().map(|s| s.finished_at),
                     session_path: child_path_str.clone(),
                 };
-                let mut ancestors = Vec::new();
-                if parent_id != root_id {
-                    ancestors.push(root_id.to_string());
-                }
+                // Full chain root → … → parent, so depth ≥ 3 keeps its middle ancestors.
+                let mut ancestors = parent_ancestors.to_vec();
                 ancestors.push(parent_id.to_string());
                 self.settled_children.insert(
                     rec.child_id.clone(),
@@ -1722,9 +1722,12 @@ impl SubagentRuntime {
             if let Some(ref child_mgr) = child_mgr {
                 let sub_recs = child_mgr.own_subagent_catalog();
                 if !sub_recs.is_empty() {
+                    let mut child_ancestors = parent_ancestors.to_vec();
+                    child_ancestors.push(parent_id.to_string());
                     self.collect_durable_catalog(
                         root_id,
                         &rec.child_id,
+                        &child_ancestors,
                         &full_name,
                         depth + 1,
                         cwd,

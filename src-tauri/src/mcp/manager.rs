@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 use tokio_util::sync::CancellationToken;
@@ -16,11 +16,19 @@ use super::config::{
 };
 
 const MCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// A failed server is retried by `ensure_all` once this long has passed, so one
+/// timeout or a session-expired 404 does not leave it in the error state forever.
+const MCP_ERROR_RETRY_AFTER: Duration = Duration::from_secs(30);
+
+struct McpServerError {
+    message: String,
+    at: Instant,
+}
 
 pub struct McpManager {
     config_path: PathBuf,
     servers: DashMap<String, Arc<McpServerConnection>>,
-    errors: DashMap<String, String>,
+    errors: DashMap<String, McpServerError>,
     starting: DashMap<String, ()>,
 }
 
@@ -36,6 +44,16 @@ impl McpManager {
 
     pub fn config_path(&self) -> &Path {
         &self.config_path
+    }
+
+    fn record_error(&self, id: String, message: String) {
+        self.errors.insert(
+            id,
+            McpServerError {
+                message,
+                at: Instant::now(),
+            },
+        );
     }
 
     pub async fn snapshot(&self) -> AppResult<McpState> {
@@ -61,7 +79,7 @@ impl McpManager {
                     })
                     .collect();
                 ("running".to_string(), None, tools)
-            } else if let Some(error) = self.errors.get(id).map(|entry| entry.value().clone()) {
+            } else if let Some(error) = self.errors.get(id).map(|entry| entry.message.clone()) {
                 ("error".to_string(), Some(error), Vec::new())
             } else {
                 ("stopped".to_string(), None, Vec::new())
@@ -95,10 +113,11 @@ impl McpManager {
                 self.servers.remove(id);
                 continue;
             }
-            if self.servers.contains_key(id)
-                || self.errors.contains_key(id)
-                || self.starting.contains_key(id)
-            {
+            let failed_recently = self
+                .errors
+                .get(id)
+                .is_some_and(|e| e.at.elapsed() < MCP_ERROR_RETRY_AFTER);
+            if self.servers.contains_key(id) || failed_recently || self.starting.contains_key(id) {
                 continue;
             }
             self.starting.insert(id.clone(), ());
@@ -125,9 +144,7 @@ impl McpManager {
                     self.errors.remove(&id);
                     self.servers.insert(id, Arc::new(connection));
                 }
-                Err(error) => {
-                    self.errors.insert(id, error);
-                }
+                Err(error) => self.record_error(id, error),
             }
         }
         let stale: Vec<String> = self
@@ -191,7 +208,7 @@ impl McpManager {
                     // mean the transport is dead; keep the connection for the next call.
                     if !error.starts_with("MCP error ") && error != "MCP tool call cancelled" {
                         self.servers.remove(&server_id);
-                        self.errors.insert(server_id, error.clone());
+                        self.record_error(server_id, error.clone());
                     }
                 }
                 return Some(result);

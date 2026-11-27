@@ -2114,14 +2114,20 @@ pub(crate) async fn persist_subagent_inbox_items(
         return;
     }
     let mut mgr = session_arc.lock().await;
+    let total = items.len();
+    let mut failed = 0usize;
+    // Keep going after a failure: one bad write must not take the remaining items with it.
     for item in items {
         if let Err(err) = mgr.append_payload(SessionPayload::SubagentMessage {
             message: item.message,
             source: item.source,
         }) {
+            failed += 1;
             tracing::warn!("Failed to persist undelivered subagent message: {err}");
-            break;
         }
+    }
+    if failed > 0 {
+        tracing::error!("{failed} of {total} undelivered subagent messages could not be persisted");
     }
 }
 
