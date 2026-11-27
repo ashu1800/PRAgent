@@ -146,6 +146,9 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  // The sticky footer sits inside the scroller, so its growth (streaming thinking, queue
+  // banner, multi-line drafts) also pushes the bottom down and must re-pin like content does.
+  const footerRef = useRef<HTMLDivElement>(null);
   const scrollRafRef = useRef<number | null>(null);
   const wsMenuRef = useRef<HTMLDivElement>(null);
   const [autoStick, setAutoStick] = useState(true);
@@ -338,11 +341,11 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     if (latestUserTurnId) setActiveTurnId(latestUserTurnId);
     const raf1 = requestAnimationFrame(stickToBottom);
     const raf2 = requestAnimationFrame(() => requestAnimationFrame(stickToBottom));
-    const observer =
-      contentRef.current && typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(stickToBottom)
-        : null;
-    if (contentRef.current && observer) observer.observe(contentRef.current);
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(stickToBottom) : null;
+    if (observer) {
+      if (contentRef.current) observer.observe(contentRef.current);
+      if (footerRef.current) observer.observe(footerRef.current);
+    }
 
     return () => {
       cancelAnimationFrame(raf1);
@@ -611,7 +614,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         </div>
 
         {/* Sticky Docked Composer */}
-        <div className="sticky bottom-0 z-10 mt-auto dsw-composer-mask pt-7 pb-2.5">
+        <div ref={footerRef} className="sticky bottom-0 z-10 mt-auto dsw-composer-mask pt-7 pb-2.5">
           <div className="mx-auto w-full max-w-[772px]">
             <GoalBanner />
             <QueueBanner />

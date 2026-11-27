@@ -1,0 +1,19 @@
+{
+  "_comment": "Geometry measured from the Claude Desktop Code-tab reference shots (1347x932, sidebar dragged to 219px). Boxes are [left, top, right, bottom]. Probe colours are docs/06 §1.4 token values.",
+  "viewport": [1347, 932],
+  "regions": {
+    "titlebar": [0, 0, 1347, 36],
+    "sidebar": [0, 36, 219, 932],
+    "chat": [219, 36, 1040, 830],
+    "composer": [254, 840, 1022, 890],
+    "details": [1040, 36, 1347, 932]
+  },
+  "probes": [
+    { "name": "sidebar-bg", "xy": [100, 300], "dark": "#111111", "light": "#fcfcfc" },
+    { "name": "sidebar-selected", "xy": [150, 716], "dark": "#232323", "light": "#f0efec" },
+    { "name": "canvas-bg", "xy": [600, 800], "dark": "#151515", "light": "#fcfcfc" },
+    { "name": "composer-bg", "xy": [600, 865], "dark": "#202020", "light": "#ffffff" },
+    { "name": "details-bg", "xy": [1040, 300], "dark": "#151515", "light": "#fcfcfc" }
+  ],
+  "thresholds": { "channel": 2, "deltaE": 1.5, "ssim": 0.95 }
+}

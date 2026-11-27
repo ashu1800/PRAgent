@@ -9,9 +9,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:mock": "vite --mode mock --port 1430 --strictPort",
     "build": "tsc && vite build",
     "lint": "tsc --noEmit",
     "test": "node --experimental-strip-types --test tests/frontend.test.ts",
+    "test:visual": "playwright test",
     "preview": "vite preview",
     "tauri": "tauri"
   },
@@ -35,6 +37,7 @@
     "zustand": "^5.0.3"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
     "@tailwindcss/vite": "^4.0.0",
     "@tauri-apps/cli": "^2.5.0",
     "@types/react": "^19.0.0",

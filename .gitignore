@@ -7,3 +7,9 @@ src-tauri/gen
 src-tauri/WixTools
 .DS_Store
 Thumbs.db
+
+# Visual regression: generated shots and third-party reference screenshots stay local
+tests/visual/__out__/
+tests/visual/reference/
+test-results/
+playwright-report/
