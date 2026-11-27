@@ -636,6 +636,7 @@ fn open_or_create_cli_session(
         mcp_manager: Some(Arc::new(crate::mcp::McpManager::new(
             PiPaths::resolve_with_dir(agent_dir).mcp_path(),
         ))),
+        ..Default::default()
     };
 
     Ok((mgr, run_opts))

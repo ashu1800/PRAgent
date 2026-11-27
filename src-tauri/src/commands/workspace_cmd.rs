@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use tauri_plugin_dialog::DialogExt;
 
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::workspace::git::{git_status_and_diff, GitWorkspaceDiff};
 use crate::workspace::{
     list_workspace_tree, read_file_preview, search_workspace_files, FilePreviewPayload,
@@ -39,6 +39,20 @@ pub async fn workspace_search_files(
         &query,
         limit.unwrap_or(50),
     ))
+}
+
+/// Open a directory in the OS file manager. Directories only, so the frontend
+/// cannot use this to launch arbitrary files with their default program.
+#[tauri::command]
+pub async fn workspace_open_dir(app: tauri::AppHandle, path: String) -> AppResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let dir = PathBuf::from(&path);
+    if !dir.is_dir() {
+        return Err(AppError::InvalidArg(format!("Not a directory: {path}")));
+    }
+    app.opener()
+        .open_path(dir.to_string_lossy(), None::<&str>)
+        .map_err(|e| AppError::InvalidArg(format!("Failed to open {path}: {e}")))
 }
 
 #[tauri::command]

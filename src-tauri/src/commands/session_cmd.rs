@@ -41,7 +41,7 @@ fn resolve_context_window(provider: &str, model_id: &str) -> u32 {
         .unwrap_or(128_000)
 }
 
-fn build_normalized_loaded_state(
+pub(crate) fn build_normalized_loaded_state(
     mgr: &mut SessionManager,
     settings: &PiSettings,
 ) -> SessionLoadedState {

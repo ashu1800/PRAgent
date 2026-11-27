@@ -84,6 +84,7 @@ pub async fn agent_prompt(
                     guard.follow_up.iter().cloned().collect::<Vec<_>>(),
                 )
             };
+            active.bump_inbox_signal();
             let ev = AgentStreamEvent::QueueUpdated {
                 steering,
                 follow_up,

@@ -16,8 +16,11 @@ impl ProviderRegistry {
         let client = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(30))
             .read_timeout(std::time::Duration::from_secs(600))
+            // Never follow redirects: provider auth headers (x-api-key, x-goog-api-key,
+            // custom headers) would otherwise be replayed to the redirect target.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .expect("failed to build LLM HTTP client");
         Self { client }
     }
 

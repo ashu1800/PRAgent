@@ -74,6 +74,33 @@ pub struct RetrySettings {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
+pub struct SubagentSettings {
+    pub enabled: Option<bool>,
+    pub max_depth: Option<u32>,
+    pub max_active_subagents: Option<u32>,
+    pub model_selection: Option<bool>,
+}
+
+impl SubagentSettings {
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
+
+    pub fn effective_max_depth(&self) -> u32 {
+        self.max_depth.unwrap_or(1)
+    }
+
+    pub fn effective_max_active(&self) -> usize {
+        self.max_active_subagents.unwrap_or(8).clamp(1, 32) as usize
+    }
+
+    pub fn allows_model_selection(&self) -> bool {
+        self.model_selection.unwrap_or(true)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct PiSettings {
     #[serde(rename = "$schema", skip_serializing_if = "Option::is_none")]
     pub schema: Option<String>,
@@ -99,6 +126,8 @@ pub struct PiSettings {
     pub compaction: Option<CompactionSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry: Option<RetrySettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<SubagentSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_max_goal_rounds: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -161,8 +190,8 @@ pub fn merge_settings(global: &PiSettings, project: Option<&PiSettings>) -> PiSe
         merged.enabled_models = proj.enabled_models.clone();
     }
     // Security invariant: untrusted project `.pragent/settings.json` must NOT override
-    // `default_tools`, `permission_mode`, or `shell_path`. Those policies remain governed by
-    // global user settings and explicit CLI/runtime flags.
+    // `default_tools`, `permission_mode`, `shell_path`, or `subagent` delegation limits.
+    // Those policies remain governed by global user settings and explicit CLI/runtime flags.
     if proj.default_max_goal_rounds.is_some() {
         merged.default_max_goal_rounds = proj.default_max_goal_rounds;
     }

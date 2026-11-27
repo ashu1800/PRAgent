@@ -62,7 +62,16 @@ fn write_file_atomic_internal(path: &Path, bytes: &[u8], _private_mode: bool) ->
         // handled by the parent directory (see report P1-6).
         if let Some(perms) = existing_permissions {
             #[cfg(unix)]
-            std::fs::set_permissions(&tmp_path, perms)?;
+            {
+                use std::os::unix::fs::PermissionsExt;
+                // Private files never inherit wider bits from a previously loose file.
+                let mode = if _private_mode {
+                    perms.mode() & 0o600
+                } else {
+                    perms.mode()
+                };
+                std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(mode))?;
+            }
             #[cfg(windows)]
             {
                 let mut tmp_perms = std::fs::metadata(&tmp_path)?.permissions();

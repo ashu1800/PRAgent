@@ -221,7 +221,8 @@ impl AgentTool for BashTool {
                     {
                         let mut guard = buf.lock().unwrap_or_else(|e| e.into_inner());
                         guard.extend_from_slice(slice);
-                        if guard.len() > MAX_IN_MEMORY_BYTES {
+                        // Trim only past 2x cap: amortized O(1) per byte instead of a 10MB memmove per read.
+                        if guard.len() > 2 * MAX_IN_MEMORY_BYTES {
                             let excess = guard.len() - MAX_IN_MEMORY_BYTES;
                             guard.drain(..excess);
                         }
@@ -252,7 +253,8 @@ impl AgentTool for BashTool {
                     {
                         let mut guard = buf.lock().unwrap_or_else(|e| e.into_inner());
                         guard.extend_from_slice(slice);
-                        if guard.len() > MAX_IN_MEMORY_BYTES {
+                        // Trim only past 2x cap: amortized O(1) per byte instead of a 10MB memmove per read.
+                        if guard.len() > 2 * MAX_IN_MEMORY_BYTES {
                             let excess = guard.len() - MAX_IN_MEMORY_BYTES;
                             guard.drain(..excess);
                         }
@@ -299,7 +301,10 @@ impl AgentTool for BashTool {
         }
         drop(full_log_file);
 
-        let raw_bytes = buffer.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let raw_bytes = {
+            let guard = buffer.lock().unwrap_or_else(|e| e.into_inner());
+            guard[guard.len().saturating_sub(MAX_IN_MEMORY_BYTES)..].to_vec()
+        };
         let full_text = String::from_utf8_lossy(&raw_bytes).replace("\r\n", "\n");
         let total_bytes = total_output_bytes.load(Ordering::Relaxed);
         let (mut output_text, truncated, full_path) =

@@ -138,6 +138,8 @@ impl SessionManager {
             timestamp: Utc::now().to_rfc3339(),
             cwd: cwd.to_string_lossy().to_string(),
             parent_session,
+            origin: None,
+            delegation_depth: None,
         };
 
         if persist {
@@ -272,9 +274,24 @@ impl SessionManager {
         }
         let mut file = OpenOptions::new()
             .create(true)
+            .read(true)
             .append(true)
             .open(&self.file_path)?;
-        writeln!(file, "{}", serde_json::to_string(entry)?)?;
+        let mut line = serde_json::to_string(entry)?;
+        line.push('\n');
+        // A crash can leave a torn last line without '\n'. Start on a fresh line so the
+        // fragment stays one isolated malformed line instead of swallowing this entry.
+        if file.metadata()?.len() > 0 {
+            use std::io::{Read, Seek, SeekFrom};
+            let mut last = [0u8; 1];
+            file.seek(SeekFrom::End(-1))?;
+            file.read_exact(&mut last)?;
+            if last[0] != b'\n' {
+                line.insert(0, '\n');
+            }
+        }
+        // Single write so a line is never split across multiple syscalls.
+        file.write_all(line.as_bytes())?;
         Ok(())
     }
 
@@ -377,12 +394,20 @@ impl SessionManager {
         for entry in &path {
             let label = labels.get(&entry.id).cloned();
             match &entry.payload {
-                SessionPayload::Message { message } => {
+                SessionPayload::Message { message }
+                | SessionPayload::SubagentMessage { message, .. } => {
+                    let source = match &entry.payload {
+                        SessionPayload::SubagentMessage { source, .. } => {
+                            Some(Box::new(source.clone()))
+                        }
+                        _ => None,
+                    };
                     display_entries.push(DisplayEntry::Message {
                         id: entry.id.clone(),
                         timestamp: entry.timestamp.clone(),
                         label,
                         message: message.clone(),
+                        source,
                     });
                 }
                 SessionPayload::Compaction {
@@ -580,7 +605,8 @@ impl SessionManager {
             .iter()
             .filter_map(|e| {
                 let (entry_type, preview) = match &e.payload {
-                    SessionPayload::Message { message } => match message {
+                    SessionPayload::Message { message }
+                    | SessionPayload::SubagentMessage { message, .. } => match message {
                         AgentMessage::User { content, .. } => {
                             let txt = content
                                 .iter()
@@ -655,6 +681,12 @@ impl SessionManager {
                         let prefix = if *exclude_from_context { "!!" } else { "!" };
                         ("bash", truncate_preview(&format!("{prefix} {command}"), 90))
                     }
+                    SessionPayload::SubagentCatalog {
+                        name, label, mode, ..
+                    } => (
+                        "subagent_catalog",
+                        truncate_preview(&format!("Subagent {name} ({mode}): {label}"), 90),
+                    ),
                     _ => return None,
                 };
 
@@ -690,6 +722,8 @@ impl SessionManager {
             timestamp: Utc::now().to_rfc3339(),
             cwd: self.header.cwd.clone(),
             parent_session: Some(self.file_path.to_string_lossy().to_string()),
+            origin: None,
+            delegation_depth: None,
         };
 
         if !self.persist {
@@ -731,6 +765,262 @@ impl SessionManager {
 
         Self::open(&new_path)
     }
+
+    /// Creates a durable or in-memory subagent child session, optionally seeded with
+    /// completed-turn entries from a parent session.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_subagent_child(
+        cwd: &Path,
+        persist: bool,
+        session_dir: Option<&Path>,
+        parent_session_id: &str,
+        delegation_depth: u32,
+        provider: &str,
+        model_id: &str,
+        thinking: ThinkingLevel,
+        seed_entries: &[SessionLine],
+        descriptor: SessionPayload,
+    ) -> AppResult<Self> {
+        let child_id = uuid::Uuid::new_v4().to_string();
+        let file_path = if !persist {
+            PathBuf::new()
+        } else if let Some(dir) = session_dir {
+            let ts = Utc::now().format("%Y-%m-%dT%H-%M-%S-%3fZ");
+            dir.join(format!("{ts}_{child_id}.jsonl"))
+        } else {
+            new_session_file_path(cwd, &child_id)
+        };
+
+        let header = SessionHeader {
+            record_type: "session".to_string(),
+            version: 3,
+            id: child_id,
+            timestamp: Utc::now().to_rfc3339(),
+            cwd: cwd.to_string_lossy().to_string(),
+            parent_session: Some(parent_session_id.to_string()),
+            origin: Some("subagent".to_string()),
+            delegation_depth: Some(delegation_depth),
+        };
+
+        let mut entries = Vec::with_capacity(seed_entries.len());
+        let mut index_by_id = HashMap::new();
+        let mut active_leaf_id = None;
+        for e in seed_entries {
+            let idx = entries.len();
+            index_by_id.insert(e.id.clone(), idx);
+            active_leaf_id = Some(e.id.clone());
+            entries.push(e.clone());
+        }
+
+        if persist {
+            if let Some(parent) = file_path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut file = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&file_path)?;
+            writeln!(file, "{}", serde_json::to_string(&header)?)?;
+            for e in &entries {
+                if let Some(raw) = &e.raw_payload {
+                    writeln!(file, "{}", serde_json::to_string(raw)?)?;
+                } else {
+                    writeln!(file, "{}", serde_json::to_string(e)?)?;
+                }
+            }
+        }
+
+        let mut mgr = Self {
+            header,
+            file_path,
+            persist,
+            entries,
+            index_by_id,
+            active_leaf_id,
+            load_warnings: Vec::new(),
+        };
+
+        mgr.append_payload(descriptor)?;
+        if !provider.trim().is_empty() && !model_id.trim().is_empty() {
+            mgr.append_payload(SessionPayload::ModelChange {
+                provider: provider.to_string(),
+                model_id: model_id.to_string(),
+            })?;
+        }
+        mgr.append_payload(SessionPayload::ThinkingLevelChange {
+            thinking_level: thinking,
+        })?;
+        Ok(mgr)
+    }
+
+    /// Returns the balanced completed-turn prefix of this session's active path,
+    /// excluding any currently in-flight tool-calling turn or trailing user prompt.
+    /// Mirrors DeepSeek Harness `completedTurnPrefix`.
+    pub fn completed_turn_prefix(&self) -> Vec<SessionLine> {
+        let path = self.active_path_entries();
+        if path.is_empty() {
+            return Vec::new();
+        }
+        let mut last_balanced_end: Option<usize> = None;
+        let mut pending_tool_calls: HashSet<String> = HashSet::new();
+
+        for (idx, line) in path.iter().enumerate() {
+            match &line.payload {
+                SessionPayload::Message { message }
+                | SessionPayload::SubagentMessage { message, .. } => match message {
+                    AgentMessage::Assistant { content, .. } => {
+                        pending_tool_calls.clear();
+                        for part in content {
+                            if let AssistantContentPart::ToolCall { id, .. } = part {
+                                pending_tool_calls.insert(id.clone());
+                            }
+                        }
+                        if pending_tool_calls.is_empty() {
+                            last_balanced_end = Some(idx);
+                        }
+                    }
+                    AgentMessage::ToolResult { tool_call_id, .. } => {
+                        pending_tool_calls.remove(tool_call_id);
+                        if pending_tool_calls.is_empty() {
+                            last_balanced_end = Some(idx);
+                        }
+                    }
+                    AgentMessage::User { .. } => {
+                        // A trailing user prompt without a completed assistant turn starts an in-flight turn.
+                        pending_tool_calls.clear();
+                    }
+                },
+                SessionPayload::Compaction { .. } | SessionPayload::BranchSummary { .. }
+                    if pending_tool_calls.is_empty() =>
+                {
+                    last_balanced_end = Some(idx);
+                }
+                _ => {}
+            }
+        }
+
+        let Some(end_idx) = last_balanced_end else {
+            return Vec::new();
+        };
+        path[..=end_idx].iter().map(|e| (*e).clone()).collect()
+    }
+
+    /// Extracts all subagent catalog entries recorded on this session's active branch,
+    /// excluding entries inherited before `inherited_entry_count` (for forked sessions).
+    pub fn own_subagent_catalog(&self) -> Vec<SubagentCatalogRecord> {
+        let inherited = self.inherited_entry_count();
+        let mut records = Vec::new();
+        for (idx, line) in self.entries.iter().enumerate() {
+            if idx < inherited {
+                continue;
+            }
+            if let SessionPayload::SubagentCatalog {
+                child_id,
+                name,
+                label,
+                mode,
+                provider,
+                model_id,
+                created_at,
+            } = &line.payload
+            {
+                records.push(SubagentCatalogRecord {
+                    child_id: child_id.clone(),
+                    name: name.clone(),
+                    label: label.clone(),
+                    mode: mode.clone(),
+                    provider: provider.clone(),
+                    model_id: model_id.clone(),
+                    created_at: *created_at,
+                });
+            }
+        }
+        records
+    }
+
+    /// Reads this child session's own subagent descriptor (ignoring any inherited entries).
+    pub fn own_subagent_descriptor(&self) -> Option<SubagentDescriptorRecord> {
+        self.entries
+            .iter()
+            .rev()
+            .find_map(|line| match &line.payload {
+                SessionPayload::SubagentDescriptor {
+                    mode,
+                    label,
+                    agent_provider,
+                    agent_model,
+                    thinking_level,
+                    inherited_entry_count,
+                    permission_mode,
+                } => Some(SubagentDescriptorRecord {
+                    mode: mode.clone(),
+                    label: label.clone(),
+                    agent_provider: agent_provider.clone(),
+                    agent_model: agent_model.clone(),
+                    thinking_level: *thinking_level,
+                    inherited_entry_count: *inherited_entry_count,
+                    permission_mode: permission_mode.clone(),
+                }),
+                _ => None,
+            })
+    }
+
+    /// Latest settlement this session recorded itself (entries inherited by a fork are ignored).
+    pub fn own_subagent_settlement(&self) -> Option<SubagentSettlementRecord> {
+        let inherited = self.inherited_entry_count();
+        self.entries
+            .iter()
+            .skip(inherited)
+            .rev()
+            .find_map(|line| match &line.payload {
+                SessionPayload::SubagentSettled {
+                    status,
+                    started_at,
+                    finished_at,
+                } => Some(SubagentSettlementRecord {
+                    status: status.clone(),
+                    started_at: *started_at,
+                    finished_at: *finished_at,
+                }),
+                _ => None,
+            })
+    }
+
+    pub fn inherited_entry_count(&self) -> usize {
+        self.own_subagent_descriptor()
+            .map(|d| d.inherited_entry_count)
+            .unwrap_or(0)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SubagentCatalogRecord {
+    pub child_id: String,
+    pub name: String,
+    pub label: String,
+    pub mode: String,
+    pub provider: String,
+    pub model_id: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentSettlementRecord {
+    pub status: String,
+    pub started_at: i64,
+    pub finished_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct SubagentDescriptorRecord {
+    pub mode: String,
+    pub label: String,
+    pub agent_provider: String,
+    pub agent_model: String,
+    pub thinking_level: ThinkingLevel,
+    pub inherited_entry_count: usize,
+    pub permission_mode: Option<String>,
 }
 
 pub fn bash_execution_to_user_message(
@@ -809,7 +1099,9 @@ fn repair_unpaired_tool_calls(messages: Vec<AgentMessage>) -> Vec<AgentMessage> 
 
 fn push_entry_to_llm(out: &mut Vec<AgentMessage>, entry: &SessionLine) {
     match &entry.payload {
-        SessionPayload::Message { message } => out.push(message.clone()),
+        SessionPayload::Message { message } | SessionPayload::SubagentMessage { message, .. } => {
+            out.push(message.clone())
+        }
         SessionPayload::BranchSummary {
             summary, details, ..
         } => {

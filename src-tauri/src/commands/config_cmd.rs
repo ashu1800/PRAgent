@@ -99,6 +99,7 @@ async fn probe_models_endpoint(
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
         .build()?;
     let started = Instant::now();
 

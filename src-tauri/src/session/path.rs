@@ -19,6 +19,10 @@ pub struct SessionSummary {
     pub updated_at: String,
     pub entry_count: usize,
     pub has_user_message: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session: Option<String>,
 }
 
 pub fn encode_cwd(cwd: &Path) -> String {
@@ -49,18 +53,25 @@ pub fn list_sessions(cwd_filter: Option<&Path>, limit: usize) -> AppResult<Vec<S
         Some(cwd) => session_dir_for_cwd(cwd),
         None => paths.sessions_dir(),
     };
+    list_sessions_in_root(&root, cwd_filter.is_some(), limit)
+}
 
+pub fn list_sessions_in_root(
+    root: &Path,
+    single_dir: bool,
+    limit: usize,
+) -> AppResult<Vec<SessionSummary>> {
     if !root.exists() {
         return Ok(Vec::new());
     }
 
     let mut jsonl_files = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&root) {
+    if let Ok(entries) = std::fs::read_dir(root) {
         for entry in entries.flatten() {
             let p = entry.path();
             if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("jsonl") {
                 jsonl_files.push(p);
-            } else if cwd_filter.is_none() && p.is_dir() {
+            } else if !single_dir && p.is_dir() {
                 if let Ok(sub_entries) = std::fs::read_dir(&p) {
                     for sub in sub_entries.flatten() {
                         let sp = sub.path();
@@ -77,6 +88,9 @@ pub fn list_sessions(cwd_filter: Option<&Path>, limit: usize) -> AppResult<Vec<S
     let mut summaries = Vec::new();
     for p in jsonl_files {
         if let Ok(Some(summary)) = read_session_summary(&p) {
+            if summary.origin.as_deref() == Some("subagent") {
+                continue;
+            }
             summaries.push(summary);
         }
     }
@@ -156,5 +170,7 @@ fn read_session_summary(path: &Path) -> AppResult<Option<SessionSummary>> {
         updated_at,
         entry_count,
         has_user_message,
+        origin: header.origin,
+        parent_session: header.parent_session,
     }))
 }

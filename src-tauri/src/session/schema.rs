@@ -15,6 +15,28 @@ pub struct SessionHeader {
     pub cwd: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>, // e.g. Some("subagent")
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegation_depth: Option<u32>,
+}
+
+/// Durable attribution for model-authored agent messages and runtime settlement notices.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum MessageSource {
+    #[serde(rename_all = "camelCase")]
+    AgentMessage {
+        sender_session_id: String,
+        sender_name: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    SubagentSettled {
+        sender_session_id: String,
+        sender_name: String,
+        stop_reason: String,
+        summary: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -46,6 +68,40 @@ pub struct SessionLine {
 pub enum SessionPayload {
     Message {
         message: AgentMessage,
+    },
+    SubagentMessage {
+        message: AgentMessage,
+        source: MessageSource,
+    },
+    SubagentCatalog {
+        #[serde(rename = "childId")]
+        child_id: String,
+        name: String,
+        label: String,
+        mode: String, // "spawn" | "fork"
+        provider: String,
+        #[serde(rename = "modelId")]
+        model_id: String,
+        #[serde(rename = "createdAt")]
+        created_at: i64,
+    },
+    SubagentDescriptor {
+        mode: String, // "spawn" | "fork"
+        label: String,
+        #[serde(rename = "agentProvider")]
+        agent_provider: String,
+        #[serde(rename = "agentModel")]
+        agent_model: String,
+        #[serde(rename = "thinkingLevel")]
+        thinking_level: ThinkingLevel,
+        #[serde(rename = "inheritedEntryCount")]
+        inherited_entry_count: usize,
+        #[serde(
+            rename = "permissionMode",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        permission_mode: Option<String>,
     },
     ThinkingLevelChange {
         #[serde(rename = "thinkingLevel")]
@@ -99,6 +155,15 @@ pub enum SessionPayload {
         #[serde(rename = "excludeFromContext", default)]
         exclude_from_context: bool,
     },
+    /// Written to a subagent's own session when an epoch settles, so history can show
+    /// the real status and duration after a restart. Ignored by context building.
+    SubagentSettled {
+        status: String, // "completed" | "error" | "aborted"
+        #[serde(rename = "startedAt")]
+        started_at: i64,
+        #[serde(rename = "finishedAt")]
+        finished_at: i64,
+    },
     /// Preserves unknown custom/extension JSONL entries without breaking the parentId chain
     #[serde(other)]
     Unknown,
@@ -113,6 +178,8 @@ pub enum DisplayEntry {
         #[serde(skip_serializing_if = "Option::is_none")]
         label: Option<String>,
         message: AgentMessage,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<Box<MessageSource>>,
     },
     BashExecution {
         id: String,

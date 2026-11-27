@@ -255,6 +255,28 @@ pub trait LlmProvider: Send + Sync {
     ) -> AppResult<()>;
 }
 
+/// Bounds and redacts provider/MCP HTTP error bodies before they reach session JSONL
+/// and the UI: proxy error pages can be megabytes, and some gateways echo credentials.
+pub fn sanitize_error_body(body: &str) -> String {
+    const MAX_CHARS: usize = 2000;
+    static REDACT_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+|\b(?:sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,})",
+        )
+        .expect("valid redaction regex")
+    });
+    // Redact before truncating so a cut can never leave a partial REDACT_RE unmatched.
+    let redacted = REDACT_RE.replace_all(body, |c: &regex::Captures| match c.get(1) {
+        Some(prefix) => format!("{}[REDACTED]", prefix.as_str()),
+        None => "[REDACTED]".to_string(),
+    });
+    let mut out: String = redacted.chars().take(MAX_CHARS).collect();
+    if redacted.chars().nth(MAX_CHARS).is_some() {
+        out.push_str("… [truncated]");
+    }
+    out
+}
+
 pub fn is_retryable_status(status: u16) -> bool {
     matches!(status, 408 | 429 | 500 | 502 | 503 | 504 | 529)
 }
@@ -265,4 +287,20 @@ pub fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Option<u64>
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.trim().parse::<u64>().ok())
         .map(|secs| secs * 1000)
+}
+
+#[cfg(test)]
+mod sanitize_tests {
+    use super::sanitize_error_body;
+
+    #[test]
+    fn redacts_credentials_and_truncates() {
+        let key = format!("{}{}", "sk-", "a1b2c3d4e5f6g7h8");
+        let auth = format!("{} {}", "Bearer", "xyz.123-abc");
+        let out = sanitize_error_body(&format!("bad key {key}; header {auth}"));
+        assert!(!out.contains(&key) && !out.contains("xyz.123-abc"), "{out}");
+        assert!(out.contains("[REDACTED]"));
+        let cut = sanitize_error_body(&"x".repeat(5000));
+        assert!(cut.chars().count() < 2100 && cut.ends_with("[truncated]"));
+    }
 }

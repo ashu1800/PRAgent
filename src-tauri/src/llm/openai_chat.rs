@@ -71,7 +71,8 @@ impl LlmProvider for OpenAiChatProvider {
         let status = response.status().as_u16();
         if !response.status().is_success() {
             let retry_after = parse_retry_after_ms(response.headers());
-            let err_text = response.text().await.unwrap_or_default();
+            let err_text =
+                crate::llm::sanitize_error_body(&response.text().await.unwrap_or_default());
             let _ = tx.send(LlmStreamEvent::Error {
                 message: format!("OpenAI-Compat HTTP {status}: {err_text}"),
                 retryable: is_retryable_status(status),
@@ -102,6 +103,7 @@ impl LlmProvider for OpenAiChatProvider {
         let mut tool_idx_map: HashMap<usize, usize> = HashMap::new();
         let mut tool_key_map: HashMap<String, usize> = HashMap::new();
         let mut fallback_tool_pos: usize = 1000;
+        let mut last_tool_pos: Option<usize> = None;
         let mut saw_tool_calls = false;
         let mut saw_terminal_frame = false;
 
@@ -259,25 +261,14 @@ impl LlmProvider for OpenAiChatProvider {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string();
-                    let tc_pos = match tc.get("index").and_then(|v| v.as_u64()) {
-                        Some(index) => index as usize,
-                        None => {
-                            // Some OpenAI-compatible gateways omit `index`. Keep one stable
-                            // position per tool id/name so parallel calls do not collapse.
-                            let key = if !id.is_empty() {
-                                id.clone()
-                            } else if !name.is_empty() {
-                                format!("name:{name}")
-                            } else {
-                                format!("anon:{fallback_tool_pos}")
-                            };
-                            *tool_key_map.entry(key).or_insert_with(|| {
-                                let pos = fallback_tool_pos;
-                                fallback_tool_pos += 1;
-                                pos
-                            })
-                        }
-                    };
+                    let tc_pos = resolve_tool_pos(
+                        tc.get("index").and_then(|v| v.as_u64()),
+                        &id,
+                        &name,
+                        &mut last_tool_pos,
+                        &mut tool_key_map,
+                        &mut fallback_tool_pos,
+                    );
                     let content_idx = match tool_idx_map.get(&tc_pos) {
                         Some(&idx) => idx,
                         None => {
@@ -315,7 +306,10 @@ impl LlmProvider for OpenAiChatProvider {
             });
             return Ok(());
         }
-        for (_, content_idx) in tool_idx_map {
+        // Emit ends in content order (HashMap iteration order is arbitrary).
+        let mut tool_ends: Vec<usize> = tool_idx_map.into_values().collect();
+        tool_ends.sort_unstable();
+        for content_idx in tool_ends {
             let _ = tx.send(LlmStreamEvent::ToolCallEnd {
                 content_index: content_idx,
             });
@@ -326,6 +320,39 @@ impl LlmProvider for OpenAiChatProvider {
         let _ = tx.send(LlmStreamEvent::Done { stop_reason });
         Ok(())
     }
+}
+
+/// Stable tool-call slot for a streamed `tool_calls` delta. Some OpenAI-compatible
+/// gateways omit `index`; they usually also omit id/name on argument continuations,
+/// which must append to the most recent call instead of opening a new one.
+fn resolve_tool_pos(
+    index: Option<u64>,
+    id: &str,
+    name: &str,
+    last_pos: &mut Option<usize>,
+    key_map: &mut HashMap<String, usize>,
+    next_fallback: &mut usize,
+) -> usize {
+    let pos = if let Some(i) = index {
+        i as usize
+    } else if let (true, Some(p)) = (id.is_empty() && name.is_empty(), *last_pos) {
+        p
+    } else {
+        let key = if !id.is_empty() {
+            id.to_string()
+        } else if !name.is_empty() {
+            format!("name:{name}")
+        } else {
+            format!("anon:{next_fallback}")
+        };
+        *key_map.entry(key).or_insert_with(|| {
+            let p = *next_fallback;
+            *next_fallback += 1;
+            p
+        })
+    };
+    *last_pos = Some(pos);
+    pos
 }
 
 pub fn build_openai_chat_body(req: &LlmRequest) -> Value {
@@ -544,4 +571,28 @@ pub fn build_openai_chat_body(req: &LlmRequest) -> Value {
     }
 
     body
+}
+
+#[cfg(test)]
+mod tool_pos_tests {
+    use super::resolve_tool_pos;
+    use std::collections::HashMap;
+
+    #[test]
+    fn continuation_without_index_or_id_appends_to_last_call() {
+        let (mut last, mut keys, mut next) = (None, HashMap::new(), 1000);
+        let first = resolve_tool_pos(None, "call_1", "read", &mut last, &mut keys, &mut next);
+        let cont = resolve_tool_pos(None, "", "", &mut last, &mut keys, &mut next);
+        assert_eq!(first, cont, "bare continuation must join the previous call");
+        let second = resolve_tool_pos(None, "call_2", "write", &mut last, &mut keys, &mut next);
+        assert_ne!(first, second);
+        assert_eq!(
+            resolve_tool_pos(None, "", "", &mut last, &mut keys, &mut next),
+            second
+        );
+        assert_eq!(
+            resolve_tool_pos(Some(3), "", "", &mut last, &mut keys, &mut next),
+            3
+        );
+    }
 }

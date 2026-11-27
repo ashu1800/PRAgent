@@ -181,6 +181,7 @@ where
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
         .build()?;
 
     let mut form: Vec<(&str, String)> = vec![
@@ -284,6 +285,7 @@ pub async fn refresh_oauth_if_expired(auth_path: &Path, provider_id: &str) -> Op
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .ok()?;
     let mut form: Vec<(&str, String)> = vec![
@@ -296,8 +298,20 @@ pub async fn refresh_oauth_if_expired(auth_path: &Path, provider_id: &str) -> Op
         }
     }
 
-    let resp = client.post(&tok_url).form(&form).send().await.ok()?;
+    // token_url comes from disk: re-validate it like at login time.
+    let tok_endpoint = match validate_oauth_endpoint_url(&tok_url, "token_url") {
+        Ok(url) => url,
+        Err(err) => {
+            tracing::warn!("Refusing OAuth refresh for {provider_id}: {err}");
+            return access_token;
+        }
+    };
+    let resp = client.post(tok_endpoint).form(&form).send().await.ok()?;
     if !resp.status().is_success() {
+        tracing::warn!(
+            "OAuth refresh for {provider_id} failed with HTTP {}",
+            resp.status()
+        );
         return access_token;
     }
     let json: Value = resp.json().await.ok()?;
@@ -328,6 +342,9 @@ pub async fn refresh_oauth_if_expired(auth_path: &Path, provider_id: &str) -> Op
             extra,
         },
     );
-    let _ = store.save(auth_path);
+    if let Err(err) = store.save(auth_path) {
+        // The server may have rotated the refresh token; losing it forces a re-login.
+        tracing::error!("Failed to persist refreshed OAuth tokens for {provider_id}: {err}");
+    }
     Some(new_access)
 }

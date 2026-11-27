@@ -135,6 +135,9 @@ pub fn compute_compaction_plan(
         active_entries[cut_idx].payload,
         SessionPayload::Message {
             message: AgentMessage::User { .. }
+        } | SessionPayload::SubagentMessage {
+            message: AgentMessage::User { .. },
+            ..
         } | SessionPayload::BashExecution { .. }
     );
 
@@ -145,6 +148,9 @@ pub fn compute_compaction_plan(
                 e.payload,
                 SessionPayload::Message {
                     message: AgentMessage::User { .. }
+                } | SessionPayload::SubagentMessage {
+                    message: AgentMessage::User { .. },
+                    ..
                 }
             )
         }) {
@@ -395,7 +401,9 @@ async fn call_summarizer(
 
 fn estimate_entry_chars(entry: &SessionLine) -> usize {
     match &entry.payload {
-        SessionPayload::Message { message } => estimate_msg_chars(message),
+        SessionPayload::Message { message } | SessionPayload::SubagentMessage { message, .. } => {
+            estimate_msg_chars(message)
+        }
         SessionPayload::BashExecution {
             command,
             output,
@@ -413,7 +421,9 @@ fn estimate_entry_chars(entry: &SessionLine) -> usize {
 fn has_unpaired_leading_tool_result(slice: &[SessionLine]) -> bool {
     let mut seen_calls = std::collections::HashSet::new();
     for entry in slice {
-        if let SessionPayload::Message { message } = &entry.payload {
+        if let SessionPayload::Message { message }
+        | SessionPayload::SubagentMessage { message, .. } = &entry.payload
+        {
             match message {
                 AgentMessage::Assistant { content, .. } => {
                     for p in content {
@@ -526,7 +536,8 @@ fn serialize_segment_for_summary(entries: &[SessionLine]) -> (String, Compaction
                 out.push_str(&format!("[Previous Summary]\n{summary}\n\n"));
                 total_chars += summary.len();
             }
-            SessionPayload::Message { message } => {
+            SessionPayload::Message { message }
+            | SessionPayload::SubagentMessage { message, .. } => {
                 total_chars += estimate_msg_chars(message);
                 match message {
                     AgentMessage::User { content, .. } => {

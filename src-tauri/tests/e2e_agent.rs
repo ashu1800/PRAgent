@@ -35,6 +35,13 @@ use pragent_lib::tools::ls::LsTool;
 use pragent_lib::tools::{AgentTool, ToolContext};
 use pragent_lib::workspace::{ensure_within_workspace, list_workspace_tree, read_file_preview};
 
+/// Receives the next agent event, failing fast instead of hanging CI when a run stalls.
+async fn recv_ev<T>(rx: &mut mpsc::UnboundedReceiver<T>) -> Option<T> {
+    tokio::time::timeout(std::time::Duration::from_secs(120), rx.recv())
+        .await
+        .expect("timed out after 120s waiting for agent event (run stalled?)")
+}
+
 enum MockHttpReply {
     Sse {
         chunks: Vec<String>,
@@ -334,7 +341,7 @@ async fn e2e_openai_chat_tools_write_edit_grep_find_ls_read_bash() {
     let mut finished_status = String::new();
     let mut text_buf = String::new();
     let mut tool_errors = 0usize;
-    while let Some(ev) = rx.recv().await {
+    while let Some(ev) = recv_ev(&mut rx).await {
         match ev {
             AgentStreamEvent::TextDelta { delta, .. } => text_buf.push_str(&delta),
             AgentStreamEvent::ToolExecEnd { is_error, .. } => {
@@ -488,7 +495,7 @@ async fn e2e_anthropic_responses_gemini_protocols() {
 
         let mut text = String::new();
         let mut usage_seen = None;
-        while let Some(ev) = rx.recv().await {
+        while let Some(ev) = recv_ev(&mut rx).await {
             match ev {
                 AgentStreamEvent::TextDelta { delta, .. } => text.push_str(&delta),
                 AgentStreamEvent::MessageEnd { usage, .. } => usage_seen = usage,
@@ -596,7 +603,7 @@ async fn e2e_steer_and_followup_queues_and_skip_pairing() {
     ));
 
     let mut texts = Vec::new();
-    while let Some(ev) = rx.recv().await {
+    while let Some(ev) = recv_ev(&mut rx).await {
         match ev {
             AgentStreamEvent::TextDelta { delta, .. } => texts.push(delta),
             AgentStreamEvent::RunFinished { status, .. } => {
@@ -670,7 +677,7 @@ async fn e2e_abort_and_overflow_compaction_recovery() {
     ));
 
     let mut aborted_status = String::new();
-    while let Some(ev) = rx.recv().await {
+    while let Some(ev) = recv_ev(&mut rx).await {
         match ev {
             AgentStreamEvent::TextDelta { .. } => handle.cancel.cancel(),
             AgentStreamEvent::RunFinished { status, .. } => {
@@ -855,7 +862,7 @@ async fn e2e_plan_mode_and_goal_mode_and_rpc_loop() {
     let mut review_count = 0usize;
     let mut plan_exited = false;
     let mut plan_finished_status = String::new();
-    while let Some(ev) = rx.recv().await {
+    while let Some(ev) = recv_ev(&mut rx).await {
         match ev {
             AgentStreamEvent::PlanReviewRequested { .. } => {
                 review_count += 1;
@@ -1238,7 +1245,7 @@ async fn e2e_permission_mode_readonly_and_confirm() {
     ));
 
     let mut ro_errors = Vec::new();
-    while let Some(ev) = rx.recv().await {
+    while let Some(ev) = recv_ev(&mut rx).await {
         match ev {
             AgentStreamEvent::ToolExecEnd {
                 tool_call_id,
@@ -1509,9 +1516,36 @@ async fn e2e_oauth_pkce_callback_and_auto_refresh() {
     let cap_llm_clone = Arc::clone(&captured_llm_auth);
     tokio::spawn(async move {
         if let Ok((mut sock, _)) = llm_listener.accept().await {
-            let mut buf = [0u8; 8192];
-            let n = sock.read(&mut buf).await.unwrap_or(0);
-            *cap_llm_clone.lock().await = String::from_utf8_lossy(&buf[..n]).to_string();
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let mut header_end: Option<usize> = None;
+            let mut content_length: usize = 0;
+            loop {
+                let n = sock.read(&mut tmp).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                        let hdrs = String::from_utf8_lossy(&buf[..pos]);
+                        for line in hdrs.lines() {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    content_length = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(he) = header_end {
+                    if buf.len() >= he + content_length {
+                        break;
+                    }
+                }
+            }
+            *cap_llm_clone.lock().await = String::from_utf8_lossy(&buf).to_string();
             let sse_end = json!({ "choices": [{ "index": 0, "delta": { "content": "OAuth Refreshed OK" }, "finish_reason": "stop" }] });
             let payload = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {sse_end}\n\ndata: [DONE]\n\n"
@@ -1571,7 +1605,7 @@ async fn e2e_oauth_pkce_callback_and_auto_refresh() {
     ));
 
     let mut out_text = String::new();
-    while let Some(ev) = rx.recv().await {
+    while let Some(ev) = recv_ev(&mut rx).await {
         match ev {
             AgentStreamEvent::TextDelta { delta, .. } => out_text.push_str(&delta),
             AgentStreamEvent::RunFinished { status, .. } => {
@@ -1661,7 +1695,7 @@ async fn e2e_sse_error_truncated_eof_steering_and_malformed_tool() {
         ));
 
         let mut finished = None;
-        while let Some(ev) = rx.recv().await {
+        while let Some(ev) = recv_ev(&mut rx).await {
             if let AgentStreamEvent::RunFinished { status, error, .. } = ev {
                 finished = Some((status, error));
                 break;
@@ -1720,7 +1754,7 @@ async fn e2e_sse_error_truncated_eof_steering_and_malformed_tool() {
         ));
 
         let mut finished_status = String::new();
-        while let Some(ev) = rx.recv().await {
+        while let Some(ev) = recv_ev(&mut rx).await {
             if let AgentStreamEvent::RunFinished { status, .. } = ev {
                 finished_status = status;
                 break;
@@ -1831,7 +1865,7 @@ async fn e2e_sse_error_truncated_eof_steering_and_malformed_tool() {
         let mut steer_injected = false;
         let mut text_buf = String::new();
         let mut finished_status = String::new();
-        while let Some(ev) = rx.recv().await {
+        while let Some(ev) = recv_ev(&mut rx).await {
             match ev {
                 AgentStreamEvent::ToolExecEnd {
                     tool_call_id,
@@ -1879,5 +1913,570 @@ async fn e2e_sse_error_truncated_eof_steering_and_malformed_tool() {
         assert_eq!(srv.requests.lock().await.len(), 3);
     }
 
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[derive(Clone)]
+struct RoutedMockServer {
+    base_url: String,
+    requests: Arc<tokio::sync::Mutex<Vec<Value>>>,
+}
+
+impl RoutedMockServer {
+    async fn start<F>(handler: F) -> Self
+    where
+        F: Fn(&Value, usize) -> MockHttpReply + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let requests = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let reqs_ref = Arc::clone(&requests);
+        let handler = Arc::new(handler);
+
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let reqs_ref = Arc::clone(&reqs_ref);
+                let handler = Arc::clone(&handler);
+                tokio::spawn(async move {
+                    let body_json = read_http_request_json(&mut socket)
+                        .await
+                        .unwrap_or_else(|| json!({}));
+                    let seq = {
+                        let mut g = reqs_ref.lock().await;
+                        let idx = g.len();
+                        g.push(body_json.clone());
+                        idx
+                    };
+                    match handler(&body_json, seq) {
+                        MockHttpReply::Error { status, body } => {
+                            let hdr = format!(
+                                "HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                            let _ = socket.write_all(hdr.as_bytes()).await;
+                            let _ = socket.flush().await;
+                        }
+                        MockHttpReply::Sse {
+                            chunks,
+                            delay_per_chunk_ms,
+                        } => {
+                            let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+                            let _ = socket.write_all(hdr.as_bytes()).await;
+                            let _ = socket.flush().await;
+                            for c in chunks {
+                                if delay_per_chunk_ms > 0 {
+                                    tokio::time::sleep(std::time::Duration::from_millis(
+                                        delay_per_chunk_ms,
+                                    ))
+                                    .await;
+                                }
+                                if socket.write_all(c.as_bytes()).await.is_err() {
+                                    break;
+                                }
+                                let _ = socket.flush().await;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        Self {
+            base_url: format!("http://127.0.0.1:{port}/v1"),
+            requests,
+        }
+    }
+}
+
+fn count_subagent_notices(req_json: &Value, needle: &str) -> usize {
+    req_json["messages"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter(|m| m.to_string().contains(needle))
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+#[tokio::test]
+async fn e2e_subagent_parallel_spawn_settlement_wait_and_cold_resume() {
+    use pragent_lib::config::settings::SubagentSettings;
+
+    let (base, agent_dir, ws) = new_temp_env("subagent_parallel");
+    let srv_lead = RoutedMockServer::start(|req, _| {
+        let s = req.to_string();
+        if !s.contains("started subagent alpha") {
+            return openai_chat_tool_sse(vec![
+                (
+                    "tc_lm",
+                    "list_subagent_models",
+                    json!({ "provider": "p-w1" }),
+                ),
+                (
+                    "tc_alpha",
+                    "subagent",
+                    json!({
+                        "name": "alpha",
+                        "description": "Analyze A",
+                        "prompt": "Compute part A",
+                        "provider": "p-w1",
+                        "model": "m-w1"
+                    }),
+                ),
+                (
+                    "tc_beta",
+                    "subagent",
+                    json!({
+                        "name": "beta",
+                        "description": "Analyze B",
+                        "prompt": "Compute part B",
+                        "provider": "p-w2",
+                        "model": "m-w2"
+                    }),
+                ),
+            ]);
+        }
+        let settled_alpha = count_subagent_notices(req, "Background subagent alpha");
+        let settled_beta = count_subagent_notices(req, "Background subagent beta");
+        if settled_alpha == 0 || settled_beta == 0 {
+            return openai_chat_tool_sse(vec![(
+                "tc_wait",
+                "wait_agent",
+                json!({ "timeout_ms": 10000 }),
+            )]);
+        }
+        if !s.contains("sent message ") {
+            return openai_chat_tool_sse(vec![
+                ("tc_la", "list_agents", json!({})),
+                (
+                    "tc_msg",
+                    "send_message",
+                    json!({ "agent": "alpha", "message": "Verify edge case X" }),
+                ),
+            ]);
+        }
+        if !s.contains("Alpha epoch 2 verified") {
+            // End turn with text to verify lead waits cleanly for resumed alpha to settle!
+            return openai_chat_text_sse("Waiting on cold-resumed alpha...");
+        }
+        openai_chat_text_sse("Aggregated alpha + beta + resumed alpha!")
+    })
+    .await;
+
+    let srv_w1 = RoutedMockServer::start(|req, _| {
+        let s = req.to_string();
+        if s.contains("Verify edge case X") {
+            openai_chat_text_sse("Alpha epoch 2 verified")
+        } else {
+            openai_chat_text_sse("Alpha epoch 1 result")
+        }
+    })
+    .await;
+
+    let srv_w2 = RoutedMockServer::start(|_req, _| {
+        let d =
+            json!({ "choices": [{ "index": 0, "delta": { "content": "Beta delayed result" } }] });
+        let end = json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }] });
+        MockHttpReply::Sse {
+            chunks: vec![
+                format!("data: {d}\n\n"),
+                format!("data: {end}\n\n"),
+                "data: [DONE]\n\n".to_string(),
+            ],
+            delay_per_chunk_ms: 40,
+        }
+    })
+    .await;
+
+    let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
+    std::fs::create_dir_all(paths.sessions_dir()).unwrap();
+    let mut cfg = ModelsConfig::default();
+    for (pid, url, mid) in [
+        ("p-lead", &srv_lead.base_url, "m-lead"),
+        ("p-w1", &srv_w1.base_url, "m-w1"),
+        ("p-w2", &srv_w2.base_url, "m-w2"),
+    ] {
+        cfg.providers.insert(
+            pid.to_string(),
+            ProviderConfig {
+                name: Some(pid.to_string()),
+                base_url: url.clone(),
+                api: Some(ApiProtocol::OpenaiCompletions),
+                api_key: Some("test-key".to_string()),
+                models: vec![ModelDefinition {
+                    id: mid.to_string(),
+                    name: Some(mid.to_string()),
+                    context_window: Some(128_000),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+    }
+    save_models_config(&paths.models_path(), &cfg).unwrap();
+    save_settings(
+        &paths.global_settings_path(),
+        &PiSettings {
+            subagent: Some(SubagentSettings {
+                enabled: Some(true),
+                max_depth: Some(1),
+                max_active_subagents: Some(4),
+                model_selection: Some(true),
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let sess_dir = paths.sessions_dir();
+    let mgr = SessionManager::create_with_options(
+        &ws,
+        Some(&sess_dir),
+        true,
+        "p-lead",
+        "m-lead",
+        ThinkingLevel::Off,
+        None,
+    )
+    .unwrap();
+    let sid = mgr.header.id.clone();
+    let state = Arc::new(AppRuntimeState::new());
+    let session_arc = Arc::new(tokio::sync::Mutex::new(mgr));
+    state.sessions.insert(sid.clone(), Arc::clone(&session_arc));
+    let handle = ActiveRunHandle::new("r_sub_par".to_string());
+    state.active_runs.insert(sid.clone(), handle.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    tokio::spawn(start_agent_run_with_sink(
+        Arc::clone(&state),
+        Arc::clone(&session_arc),
+        sid.clone(),
+        "r_sub_par".to_string(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "Run parallel subagents".to_string(),
+            }],
+            timestamp: Utc::now().timestamp_millis(),
+        },
+        handle,
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir),
+            non_interactive: true,
+            ..Default::default()
+        },
+        EventSink::Channel(tx),
+    ));
+
+    let mut text_out = String::new();
+    let mut subagent_events = 0usize;
+    let mut inbox_events = 0usize;
+    let mut finished_status = String::new();
+    while let Some(ev) = recv_ev(&mut rx).await {
+        match ev {
+            AgentStreamEvent::TextDelta { delta, .. } => text_out.push_str(&delta),
+            AgentStreamEvent::SubagentUpdated { .. } => subagent_events += 1,
+            AgentStreamEvent::SubagentInboxAppended { .. } => inbox_events += 1,
+            AgentStreamEvent::RunFinished { status, .. } => {
+                finished_status = status;
+                break;
+            }
+            _ => {}
+        }
+    }
+
+    assert_eq!(finished_status, "completed");
+    assert!(text_out.contains("Aggregated alpha + beta + resumed alpha!"));
+    assert!(subagent_events >= 2);
+    assert!(inbox_events >= 2);
+    assert_eq!(
+        srv_w1.requests.lock().await.len(),
+        2,
+        "expected epoch 1 + cold resume epoch 2 on alpha"
+    );
+    assert_eq!(srv_w2.requests.lock().await.len(), 1);
+
+    let snap = state
+        .subagents
+        .snapshot_for_session(&state, &sid)
+        .await
+        .unwrap();
+    assert_eq!(snap.subagents.len(), 2);
+    assert_eq!(snap.running, 0);
+    for info in &snap.subagents {
+        assert!(
+            std::path::Path::new(&info.session_path).exists(),
+            "persisted child session file must exist: {}",
+            info.session_path
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
+async fn e2e_subagent_fork_prefix_isolation_depth_cap_and_permissions() {
+    use pragent_lib::config::settings::SubagentSettings;
+
+    let (base, agent_dir, ws) = new_temp_env("subagent_fork_caps");
+    std::fs::write(ws.join("data.txt"), "parent-secret-fact").unwrap();
+
+    let combined = RoutedMockServer::start(|req, _| {
+        let s = req.to_string();
+        if s.contains("<subagent_delegation_context>") {
+            if !s.contains("DEPTH_EXCEEDED") {
+                assert!(
+                    s.contains("parent-secret-fact"),
+                    "forked subagent must inherit completed turn 1 context"
+                );
+                assert!(
+                    !s.contains("\"id\":\"tc_fork\""),
+                    "forked subagent must exclude parent's unfinished in-flight turn"
+                );
+                return openai_chat_tool_sse(vec![
+                    (
+                        "tc_nested",
+                        "subagent",
+                        json!({ "description": "too deep", "prompt": "hi" }),
+                    ),
+                    (
+                        "tc_write_ro",
+                        "write",
+                        json!({ "path": "x.txt", "content": "nope" }),
+                    ),
+                ]);
+            }
+            assert!(
+                s.contains("Blocked by Read-Only permission policy"),
+                "plan-mode parent must pin child permission scope to readOnly"
+            );
+            return openai_chat_text_sse("Child respected depth cap and readOnly scope");
+        }
+        if !s.contains("parent-secret-fact") {
+            return openai_chat_tool_sse(vec![("tc_read", "read", json!({ "path": "data.txt" }))]);
+        }
+        if !s.contains("started subagent forkie") {
+            return openai_chat_tool_sse(vec![(
+                "tc_fork",
+                "subagent_fork",
+                json!({
+                    "name": "forkie",
+                    "description": "Inspect parent context safely",
+                    "prompt": "Try nested spawn and write"
+                }),
+            )]);
+        }
+        if count_subagent_notices(req, "Background subagent forkie") == 0 {
+            return openai_chat_text_sse("Waiting for forkie...");
+        }
+        openai_chat_text_sse("Fork verification completed")
+    })
+    .await;
+
+    let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
+    std::fs::create_dir_all(paths.sessions_dir()).unwrap();
+    write_mock_provider_config(
+        &agent_dir,
+        "p-lead",
+        &combined.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m-lead",
+        128_000,
+    );
+    save_settings(
+        &paths.global_settings_path(),
+        &PiSettings {
+            subagent: Some(SubagentSettings {
+                enabled: Some(true),
+                max_depth: Some(1),
+                max_active_subagents: Some(4),
+                model_selection: Some(true),
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let mut mgr =
+        SessionManager::create_in_memory(&ws, "p-lead", "m-lead", ThinkingLevel::Off, None)
+            .unwrap();
+    mgr.append_payload(
+        pragent_lib::session::schema::SessionPayload::PlanModeChange { plan_mode: true },
+    )
+    .unwrap();
+    let sid = mgr.header.id.clone();
+    let state = Arc::new(AppRuntimeState::new());
+    let session_arc = Arc::new(tokio::sync::Mutex::new(mgr));
+    state.sessions.insert(sid.clone(), Arc::clone(&session_arc));
+    let handle = ActiveRunHandle::new("r_fork".to_string());
+    state.active_runs.insert(sid.clone(), handle.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    tokio::spawn(start_agent_run_with_sink(
+        Arc::clone(&state),
+        Arc::clone(&session_arc),
+        sid.clone(),
+        "r_fork".to_string(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "Read then fork".to_string(),
+            }],
+            timestamp: Utc::now().timestamp_millis(),
+        },
+        handle,
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir),
+            non_interactive: true,
+            ..Default::default()
+        },
+        EventSink::Channel(tx),
+    ));
+
+    let mut out = String::new();
+    let mut finished = String::new();
+    while let Some(ev) = recv_ev(&mut rx).await {
+        match ev {
+            AgentStreamEvent::TextDelta { delta, .. } => out.push_str(&delta),
+            AgentStreamEvent::RunFinished { status, .. } => {
+                finished = status;
+                break;
+            }
+            _ => {}
+        }
+    }
+
+    assert_eq!(finished, "completed");
+    assert!(out.contains("Fork verification completed"));
+    assert!(!ws.join("x.txt").exists());
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
+async fn e2e_subagent_abort_tree_drain_capacity_and_interrupt_auth() {
+    use pragent_lib::config::settings::SubagentSettings;
+
+    let (base, agent_dir, ws) = new_temp_env("subagent_abort_cap");
+    let srv = RoutedMockServer::start(|req, _| {
+        let s = req.to_string();
+        if s.contains("<subagent_delegation_context>") {
+            let d =
+                json!({ "choices": [{ "index": 0, "delta": { "content": "working slowly" } }] });
+            let end = json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }] });
+            return MockHttpReply::Sse {
+                chunks: vec![
+                    format!("data: {d}\n\n"),
+                    format!("data: {end}\n\n"),
+                    "data: [DONE]\n\n".to_string(),
+                ],
+                delay_per_chunk_ms: 400,
+            };
+        }
+        if !s.contains("ACTIVATION_LIMIT_REACHED") {
+            return openai_chat_tool_sse(vec![
+                (
+                    "tc_c1",
+                    "subagent",
+                    json!({ "name": "slow-1", "description": "Slow 1", "prompt": "Wait" }),
+                ),
+                (
+                    "tc_c2",
+                    "subagent",
+                    json!({ "name": "slow-2", "description": "Slow 2", "prompt": "Overflow" }),
+                ),
+            ]);
+        }
+        openai_chat_text_sse("Waiting for slow-1 while capacity limit enforced")
+    })
+    .await;
+
+    write_mock_provider_config(
+        &agent_dir,
+        "p-cap",
+        &srv.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m1",
+        128_000,
+    );
+    let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
+    save_settings(
+        &paths.global_settings_path(),
+        &PiSettings {
+            subagent: Some(SubagentSettings {
+                enabled: Some(true),
+                max_depth: Some(1),
+                max_active_subagents: Some(1),
+                model_selection: Some(true),
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let mgr =
+        SessionManager::create_in_memory(&ws, "p-cap", "m1", ThinkingLevel::Off, None).unwrap();
+    let sid = mgr.header.id.clone();
+    let state = Arc::new(AppRuntimeState::new());
+    let session_arc = Arc::new(tokio::sync::Mutex::new(mgr));
+    state.sessions.insert(sid.clone(), Arc::clone(&session_arc));
+    let handle = ActiveRunHandle::new("r_cap".to_string());
+    state.active_runs.insert(sid.clone(), handle.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    tokio::spawn(start_agent_run_with_sink(
+        Arc::clone(&state),
+        Arc::clone(&session_arc),
+        sid.clone(),
+        "r_cap".to_string(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "Spawn over capacity then abort".to_string(),
+            }],
+            timestamp: Utc::now().timestamp_millis(),
+        },
+        handle.clone(),
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir),
+            non_interactive: true,
+            ..Default::default()
+        },
+        EventSink::Channel(tx),
+    ));
+
+    let mut limit_err_seen = false;
+    let mut finished_status = String::new();
+    while let Some(ev) = recv_ev(&mut rx).await {
+        match ev {
+            AgentStreamEvent::ToolExecEnd {
+                tool_call_id,
+                is_error,
+                result,
+                ..
+            } if tool_call_id == "tc_c2" => {
+                assert!(is_error);
+                assert!(serde_json::to_string(&result)
+                    .unwrap()
+                    .contains("ACTIVATION_LIMIT_REACHED"));
+                limit_err_seen = true;
+            }
+            AgentStreamEvent::TextDelta { delta, .. } if delta.contains("Waiting for slow-1") => {
+                handle.cancel.cancel();
+            }
+            AgentStreamEvent::RunFinished { status, .. } => {
+                finished_status = status;
+                break;
+            }
+            _ => {}
+        }
+    }
+
+    assert!(
+        limit_err_seen,
+        "second concurrent subagent must hit maxActiveSubagents=1"
+    );
+    assert_eq!(finished_status, "aborted");
+    assert!(
+        !state.subagents.has_active_children(&sid),
+        "root abort must drain all live child subagents before RunFinished"
+    );
     let _ = std::fs::remove_dir_all(base);
 }

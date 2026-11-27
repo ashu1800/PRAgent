@@ -9,11 +9,12 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::state::{
-    ActiveRunHandle, AppRuntimeState, PendingPlanReview, PendingToolApproval, PlanReviewDecision,
-    QueuedInput, ToolApprovalDecision,
+    ActiveRunHandle, AppRuntimeState, PendingPlanReview, PendingSubagentInput, PendingToolApproval,
+    PlanReviewDecision, QueuedInput, ToolApprovalDecision,
 };
 use crate::agent::system_prompt::{
-    apply_turn_mode_guidance, build_system_prompt_with_options, SystemPromptOptions,
+    apply_subagent_turn_guidance, apply_turn_mode_guidance, build_system_prompt_with_options,
+    SubagentTurnGuidance, SystemPromptOptions,
 };
 use crate::config::auth::AuthStore;
 use crate::config::models::{
@@ -37,10 +38,13 @@ use crate::session::goal::{
     GoalPhase, GoalState, DEFAULT_MAX_GOAL_ROUNDS,
 };
 use crate::session::manager::SessionManager;
-use crate::session::schema::SessionPayload;
+use crate::session::schema::{DisplayEntry, MessageSource, SessionPayload};
+use crate::subagent::executor::execute_subagent_tool;
+use crate::subagent::names::ROOT_AGENT_NAME;
+use crate::subagent::RootSessionSpec;
 use crate::tools::{
-    exit_plan_mode_tool_definition, tool_definitions_for_selection, tools_for_selection,
-    ToolContext, ToolExecutionOutput,
+    exit_plan_mode_tool_definition, is_subagent_tool_name, tool_definitions_for_run,
+    tools_for_selection, ToolContext, ToolExecutionOutput,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -195,6 +199,18 @@ pub enum AgentStreamEvent {
     GoalUpdated {
         goal: Option<GoalState>,
     },
+    SubagentUpdated {
+        #[serde(rename = "rootSessionId")]
+        root_session_id: String,
+        running: usize,
+        limit: usize,
+        subagents: Vec<crate::subagent::SubagentInfo>,
+    },
+    SubagentInboxAppended {
+        #[serde(rename = "sessionId")]
+        session_id: String,
+        entry: Box<DisplayEntry>,
+    },
     RunFinished {
         #[serde(rename = "sessionId")]
         session_id: String,
@@ -231,7 +247,16 @@ impl EventSink {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
+pub struct SubagentRunMeta {
+    pub root_session_id: String,
+    pub parent_session_id: String,
+    pub parent_name: String,
+    pub self_name: String,
+    pub delegation_depth: u32,
+}
+
+#[derive(Clone)]
 pub struct AgentRunOptions {
     pub tools_override: Option<Vec<String>>,
     pub custom_system_prompt: Option<String>,
@@ -240,6 +265,28 @@ pub struct AgentRunOptions {
     pub non_interactive: bool,
     pub agent_dir_override: Option<PathBuf>,
     pub mcp_manager: Option<Arc<crate::mcp::McpManager>>,
+    pub permission_mode_override: Option<String>,
+    pub include_goal_tools: bool,
+    pub subagent_meta: Option<SubagentRunMeta>,
+    pub initial_message_source: Option<MessageSource>,
+}
+
+impl Default for AgentRunOptions {
+    fn default() -> Self {
+        Self {
+            tools_override: None,
+            custom_system_prompt: None,
+            append_system_prompt: None,
+            api_key_override: None,
+            non_interactive: false,
+            agent_dir_override: None,
+            mcp_manager: None,
+            permission_mode_override: None,
+            include_goal_tools: true,
+            subagent_meta: None,
+            initial_message_source: None,
+        }
+    }
 }
 
 pub async fn start_agent_run(
@@ -285,8 +332,62 @@ pub async fn start_agent_run_with_sink(
         run_id: run_id.clone(),
     });
 
-    let result = run_loop(&session_arc, initial_user_msg, &handle, &options, &sink).await;
-    flush_queued_inputs(&session_arc, &handle).await;
+    let is_root = options.subagent_meta.is_none();
+    if is_root {
+        let (session_path, provider, model_id) = {
+            let mgr = session_arc.lock().await;
+            let cwd = PathBuf::from(&mgr.header.cwd);
+            let paths = PiPaths::resolve_with_dir(options.agent_dir_override.as_deref());
+            let global = load_settings(&paths.global_settings_path()).unwrap_or_default();
+            let proj_path = paths.project_settings_path(&cwd);
+            let proj = if proj_path.exists() {
+                load_settings(&proj_path).ok()
+            } else {
+                None
+            };
+            let settings = merge_settings(&global, proj.as_ref());
+            let built = mgr.build_context(&settings);
+            (
+                mgr.file_path.to_string_lossy().to_string(),
+                built.active_provider,
+                built.active_model_id,
+            )
+        };
+        state.subagents.register_root(RootSessionSpec {
+            session_id: session_id.clone(),
+            session_arc: Arc::clone(&session_arc),
+            handle: handle.clone(),
+            provider,
+            model_id,
+            session_path,
+            agent_dir_override: options.agent_dir_override.clone(),
+            scope: crate::subagent::manager::RunScope::of(&options),
+        });
+    }
+
+    let result = run_loop(
+        &state,
+        &session_arc,
+        &session_id,
+        initial_user_msg,
+        &handle,
+        &options,
+        &sink,
+    )
+    .await;
+
+    if is_root {
+        state.subagents.drain_descendants_of(&session_id).await;
+        // Drop idle settled-child sessions from memory; transcripts and cold resume
+        // reopen them from disk. Unpersisted or currently locked sessions are kept.
+        for child_id in state.subagents.unregister_root(&session_id) {
+            state.sessions.remove_if(&child_id, |_, arc| {
+                arc.try_lock().map(|mgr| mgr.persist).unwrap_or(false)
+            });
+        }
+    }
+
+    flush_queued_inputs(&session_arc, &handle, is_root).await;
 
     state
         .active_runs
@@ -358,8 +459,11 @@ async fn execute_mcp_tool(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_loop(
+    state: &Arc<AppRuntimeState>,
     session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
+    session_id: &str,
     initial_user_msg: AgentMessage,
     handle: &ActiveRunHandle,
     options: &AgentRunOptions,
@@ -367,9 +471,28 @@ async fn run_loop(
 ) -> AppResult<bool> {
     {
         let mut mgr = session_arc.lock().await;
-        mgr.append_payload(SessionPayload::Message {
-            message: initial_user_msg,
-        })?;
+        if let Some(source) = options.initial_message_source.clone() {
+            let saved = mgr.append_payload(SessionPayload::SubagentMessage {
+                message: initial_user_msg.clone(),
+                source: source.clone(),
+            })?;
+            if options.subagent_meta.is_none() {
+                channel.send(AgentStreamEvent::SubagentInboxAppended {
+                    session_id: session_id.to_string(),
+                    entry: Box::new(DisplayEntry::Message {
+                        id: saved.id,
+                        timestamp: saved.timestamp,
+                        label: None,
+                        message: initial_user_msg,
+                        source: Some(Box::new(source)),
+                    }),
+                });
+            }
+        } else {
+            mgr.append_payload(SessionPayload::Message {
+                message: initial_user_msg,
+            })?;
+        }
     }
 
     let registry = ProviderRegistry::new();
@@ -430,7 +553,11 @@ async fn run_loop(
             } else {
                 None
             }
-            .or_else(|| resolved_providers.iter().find_map(|p| p.models.first().cloned()))
+            .or_else(|| {
+                resolved_providers
+                    .iter()
+                    .find_map(|p| p.models.first().cloned())
+            })
             .ok_or_else(|| {
                 if resolved_providers.is_empty() {
                     AppError::Config(
@@ -472,11 +599,20 @@ async fn run_loop(
             .clone()
             .or_else(|| settings.default_tools.clone());
         let tools_impl = tools_for_selection(effective_tool_selection.as_deref());
-        let mut turn_tools =
-            tool_definitions_for_selection(effective_tool_selection.as_deref(), true);
         let allow_special_tools = effective_tool_selection
             .as_ref()
             .is_none_or(|s| !s.is_empty());
+        let sub_cfg = settings.subagent.clone().unwrap_or_default();
+        let subagent_enabled = sub_cfg.is_enabled();
+        let include_goal_tools = options.include_goal_tools && allow_special_tools;
+        let include_subagent_tools = subagent_enabled && allow_special_tools;
+        let mut turn_tools = tool_definitions_for_run(
+            effective_tool_selection.as_deref(),
+            include_goal_tools,
+            include_subagent_tools,
+            sub_cfg.allows_model_selection(),
+            options.subagent_meta.is_some(),
+        );
         if allow_special_tools {
             if let Some(mcp_manager) = options.mcp_manager.as_ref() {
                 turn_tools.extend(mcp_manager.tool_definitions().await);
@@ -510,6 +646,34 @@ async fn run_loop(
             &cached_system_prompt,
             context_build.plan_mode,
             context_build.goal_state.as_ref(),
+        );
+        let current_depth = options
+            .subagent_meta
+            .as_ref()
+            .map_or(0, |m| m.delegation_depth);
+        let max_depth = sub_cfg.effective_max_depth();
+        let (self_name, parent_name) = match &options.subagent_meta {
+            Some(meta) => (meta.self_name.as_str(), Some(meta.parent_name.as_str())),
+            None => (ROOT_AGENT_NAME, None),
+        };
+        let system_prompt = apply_subagent_turn_guidance(
+            &system_prompt,
+            &SubagentTurnGuidance {
+                delegation_enabled: include_subagent_tools,
+                delegation_tools: if include_subagent_tools {
+                    &["subagent", "subagent_fork"]
+                } else {
+                    &[]
+                },
+                concurrency_limit: sub_cfg.effective_max_active(),
+                is_child: options.subagent_meta.is_some(),
+                self_name,
+                parent_name,
+                can_send: include_subagent_tools,
+                can_list: include_subagent_tools,
+                current_depth,
+                max_depth,
+            },
         );
 
         // 2. Check Auto-Compaction before LLM call
@@ -850,6 +1014,89 @@ async fn run_loop(
                 continue;
             }
 
+            let is_root = options.subagent_meta.is_none();
+            if drain_subagent_inbox(session_arc, &session_id, handle, channel, is_root).await? > 0 {
+                continue;
+            }
+
+            if stop_reason == StopReason::Aborted || handle.cancel.is_cancelled() {
+                return Ok(true);
+            }
+
+            // Wait for active descendant subagents to send a message or settle before finishing.
+            let mut woke_with_input = false;
+            while state.subagents.has_active_children(&session_id) {
+                if handle.cancel.is_cancelled() {
+                    return Ok(true);
+                }
+                let notified = handle.inbox_notify.notified();
+                tokio::pin!(notified);
+                if handle.has_pending_subagent_or_steer()
+                    || !state.subagents.has_active_children(&session_id)
+                {
+                    if drain_subagent_inbox(session_arc, &session_id, handle, channel, is_root)
+                        .await?
+                        > 0
+                    {
+                        woke_with_input = true;
+                        break;
+                    }
+                    let steer = drain_steering_messages(handle, channel);
+                    if !steer.is_empty() {
+                        let mut mgr = session_arc.lock().await;
+                        for u_msg in steer {
+                            mgr.append_payload(SessionPayload::Message { message: u_msg })?;
+                        }
+                        woke_with_input = true;
+                        break;
+                    }
+                    if let Some(follow) = pop_follow_up_message(handle, channel) {
+                        let mut mgr = session_arc.lock().await;
+                        mgr.append_payload(SessionPayload::Message { message: follow })?;
+                        woke_with_input = true;
+                        break;
+                    }
+                    if !state.subagents.has_active_children(&session_id) {
+                        break;
+                    }
+                }
+                tokio::select! {
+                    _ = handle.cancel.cancelled() => {
+                        return Ok(true);
+                    }
+                    _ = &mut notified => {
+                        if drain_subagent_inbox(session_arc, &session_id, handle, channel, is_root)
+                            .await?
+                            > 0
+                        {
+                            woke_with_input = true;
+                            break;
+                        }
+                        let steer = drain_steering_messages(handle, channel);
+                        if !steer.is_empty() {
+                            let mut mgr = session_arc.lock().await;
+                            for u_msg in steer {
+                                mgr.append_payload(SessionPayload::Message { message: u_msg })?;
+                            }
+                            woke_with_input = true;
+                            break;
+                        }
+                        if let Some(follow) = pop_follow_up_message(handle, channel) {
+                            let mut mgr = session_arc.lock().await;
+                            mgr.append_payload(SessionPayload::Message { message: follow })?;
+                            woke_with_input = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if woke_with_input {
+                continue;
+            }
+            if drain_subagent_inbox(session_arc, &session_id, handle, channel, is_root).await? > 0 {
+                continue;
+            }
+
             // Check Follow-up queue
             let next_follow = pop_follow_up_message(handle, channel);
             if let Some(user_msg) = next_follow {
@@ -859,7 +1106,10 @@ async fn run_loop(
             }
 
             // DeepSeek Harness Goal Mode automatic round continuation
-            if stop_reason != StopReason::Aborted && !context_build.plan_mode {
+            if options.include_goal_tools
+                && stop_reason != StopReason::Aborted
+                && !context_build.plan_mode
+            {
                 let mut mgr = session_arc.lock().await;
                 let fresh_goal = mgr.build_context(&settings).goal_state;
                 if let Some(goal) = fresh_goal.filter(|g| g.phase == GoalPhase::Active) {
@@ -928,9 +1178,10 @@ async fn run_loop(
                 output_tx: Some(out_tx),
             };
 
-            let perm_mode = settings
-                .permission_mode
+            let perm_mode = options
+                .permission_mode_override
                 .as_deref()
+                .or(settings.permission_mode.as_deref())
                 .unwrap_or("full")
                 .trim()
                 .to_ascii_lowercase();
@@ -939,6 +1190,10 @@ async fn run_loop(
             // tool as mutating for local permission policy.
             let is_mutating_tool =
                 matches!(tc_name.as_str(), "write" | "edit" | "bash") || is_mcp_tool;
+
+            if tc_name != "send_message" {
+                state.subagents.mark_child_messaged_other(&session_id);
+            }
 
             let malformed_json_err = tc_args
                 .get("__pragent_json_error")
@@ -1021,6 +1276,30 @@ async fn run_loop(
                 .await
             } else if matches!(tc_name.as_str(), "get_goal" | "create_goal" | "update_goal") {
                 handle_goal_tool(tc_name, tc_args, session_arc, &settings, channel).await
+            } else if is_subagent_tool_name(tc_name) {
+                if !include_subagent_tools {
+                    Ok(ToolExecutionOutput {
+                        content: vec![ToolResultContentPart::Text {
+                            text: format!(
+                                "Tool `{tc_name}` is disabled by settings or tool selection"
+                            ),
+                        }],
+                        is_error: true,
+                        details: None,
+                    })
+                } else {
+                    Ok(
+                        execute_subagent_tool(
+                            state,
+                            &session_id,
+                            options,
+                            handle,
+                            tc_name,
+                            tc_args,
+                        )
+                        .await,
+                    )
+                }
             } else if let Some(tool) = tools_impl.iter().find(|t| t.definition().name == *tc_name) {
                 tool.execute(tc_args.clone(), &ctx, handle.cancel.clone())
                     .await
@@ -1127,6 +1406,18 @@ async fn run_loop(
         }
 
         if steered {
+            continue;
+        }
+        if drain_subagent_inbox(
+            session_arc,
+            &session_id,
+            handle,
+            channel,
+            options.subagent_meta.is_none(),
+        )
+        .await?
+            > 0
+        {
             continue;
         }
     }
@@ -1788,6 +2079,7 @@ fn parse_tool_args_or_marker(json_buf: &str) -> serde_json::Value {
 async fn flush_queued_inputs(
     session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
     handle: &ActiveRunHandle,
+    include_subagent_inbox: bool,
 ) {
     let items: Vec<QueuedInput> = {
         let mut guard = handle.queues.lock().unwrap_or_else(|e| e.into_inner());
@@ -1795,15 +2087,39 @@ async fn flush_queued_inputs(
         items.extend(guard.follow_up.drain(..));
         items
     };
+    if !items.is_empty() {
+        let mut mgr = session_arc.lock().await;
+        for item in items {
+            if let Err(err) = mgr.append_payload(SessionPayload::Message {
+                message: queued_to_user_message(item),
+            }) {
+                tracing::warn!("Failed to persist queued user input after run end: {err}");
+                break;
+            }
+        }
+    }
+    // Subagent children drain their own leftovers in `run_child_epoch` (they may run
+    // another epoch), so only roots persist late inbox items here.
+    if include_subagent_inbox {
+        persist_subagent_inbox_items(session_arc, handle.drain_subagent_inbox()).await;
+    }
+}
+
+/// Persists undelivered subagent inbox items so a run ending never silently drops them.
+pub(crate) async fn persist_subagent_inbox_items(
+    session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
+    items: Vec<PendingSubagentInput>,
+) {
     if items.is_empty() {
         return;
     }
     let mut mgr = session_arc.lock().await;
     for item in items {
-        if let Err(err) = mgr.append_payload(SessionPayload::Message {
-            message: queued_to_user_message(item),
+        if let Err(err) = mgr.append_payload(SessionPayload::SubagentMessage {
+            message: item.message,
+            source: item.source,
         }) {
-            tracing::warn!("Failed to persist queued user input after run end: {err}");
+            tracing::warn!("Failed to persist undelivered subagent message: {err}");
             break;
         }
     }
@@ -1821,6 +2137,40 @@ fn queued_to_user_message(q: QueuedInput) -> AgentMessage {
         content: parts,
         timestamp: q.created_at,
     }
+}
+
+async fn drain_subagent_inbox(
+    session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
+    session_id: &str,
+    handle: &ActiveRunHandle,
+    channel: &EventSink,
+    emit_inbox_event: bool,
+) -> AppResult<usize> {
+    let items: Vec<PendingSubagentInput> = handle.drain_subagent_inbox();
+    if items.is_empty() {
+        return Ok(0);
+    }
+    let count = items.len();
+    let mut mgr = session_arc.lock().await;
+    for item in items {
+        let saved = mgr.append_payload(SessionPayload::SubagentMessage {
+            message: item.message.clone(),
+            source: item.source.clone(),
+        })?;
+        if emit_inbox_event {
+            channel.send(AgentStreamEvent::SubagentInboxAppended {
+                session_id: session_id.to_string(),
+                entry: Box::new(DisplayEntry::Message {
+                    id: saved.id,
+                    timestamp: saved.timestamp,
+                    label: None,
+                    message: item.message,
+                    source: Some(Box::new(item.source)),
+                }),
+            });
+        }
+    }
+    Ok(count)
 }
 
 fn drain_steering_messages(handle: &ActiveRunHandle, channel: &EventSink) -> Vec<AgentMessage> {

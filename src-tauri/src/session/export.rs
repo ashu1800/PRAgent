@@ -33,8 +33,15 @@ pub fn export_session_to_html_with_settings(
                 timestamp,
                 label,
                 message,
+                source,
                 ..
-            } => render_message_html(&mut body, timestamp, label.as_deref(), message),
+            } => render_message_html(
+                &mut body,
+                timestamp,
+                label.as_deref(),
+                message,
+                source.as_deref(),
+            ),
             DisplayEntry::BashExecution {
                 timestamp,
                 command,
@@ -234,10 +241,26 @@ fn render_message_html(
     timestamp: &str,
     label: Option<&str>,
     message: &AgentMessage,
+    source: Option<&crate::session::schema::MessageSource>,
 ) {
     let label_badge = label
         .map(|l| format!(r#"<span class="badge">{}</span>"#, escape_html(l)))
         .unwrap_or_default();
+    let source_badge = match source {
+        Some(crate::session::schema::MessageSource::AgentMessage { sender_name, .. }) => {
+            format!(
+                r#"<span class="badge">AGENT: {}</span>"#,
+                escape_html(sender_name)
+            )
+        }
+        Some(crate::session::schema::MessageSource::SubagentSettled { sender_name, .. }) => {
+            format!(
+                r#"<span class="badge">SUBAGENT: {}</span>"#,
+                escape_html(sender_name)
+            )
+        }
+        None => String::new(),
+    };
     match message {
         AgentMessage::User { content, .. } => {
             let mut txt = String::new();
@@ -261,7 +284,7 @@ fn render_message_html(
             let _ = writeln!(
                 body,
                 r#"<section class="entry user">
-  <div class="meta"><span class="role">USER{label_badge}{img_note}</span><span class="time">{ts}</span></div>
+  <div class="meta"><span class="role">USER{source_badge}{label_badge}{img_note}</span><span class="time">{ts}</span></div>
   <pre class="md">{text}</pre>
 </section>"#,
                 ts = escape_html(timestamp),

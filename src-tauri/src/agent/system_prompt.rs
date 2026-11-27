@@ -135,6 +135,81 @@ While Plan Mode is active:
 
 /// Appends Plan Mode and/or active Goal Mode guidance at the tail of the system prompt,
 /// keeping the base prompt + project context + skills prefix stable for KV cache reuse.
+#[derive(Debug, Clone, Default)]
+pub struct SubagentTurnGuidance<'a> {
+    pub delegation_enabled: bool,
+    pub delegation_tools: &'a [&'a str],
+    pub concurrency_limit: usize,
+    pub is_child: bool,
+    pub self_name: &'a str,
+    pub parent_name: Option<&'a str>,
+    pub can_send: bool,
+    pub can_list: bool,
+    pub current_depth: u32,
+    pub max_depth: u32,
+}
+
+/// Appends per-turn subagent identity, delegation, permission-scope, and depth-limit sections.
+pub fn apply_subagent_turn_guidance(
+    base_prompt: &str,
+    guidance: &SubagentTurnGuidance<'_>,
+) -> String {
+    if !guidance.is_child
+        && !guidance.delegation_enabled
+        && !guidance.can_send
+        && !guidance.can_list
+    {
+        return base_prompt.to_string();
+    }
+
+    let mut prompt = base_prompt.to_string();
+
+    if guidance.is_child {
+        prompt.push_str("\n\n<subagent_delegation_context>\n");
+        prompt.push_str(crate::subagent::messages::SUBAGENT_DELEGATION_CONTEXT);
+        prompt.push_str("\n</subagent_delegation_context>");
+    }
+
+    if guidance.delegation_enabled && !guidance.delegation_tools.is_empty() {
+        prompt.push_str("\n\n");
+        prompt.push_str(
+            &crate::subagent::messages::build_delegation_guidance_section(
+                guidance.delegation_tools,
+                guidance.concurrency_limit,
+            ),
+        );
+    }
+
+    let identity = crate::subagent::messages::build_identity_context(
+        guidance.self_name,
+        guidance.parent_name,
+        guidance.can_send,
+        guidance.can_list,
+    );
+    if !identity.is_empty() {
+        prompt.push_str("\n\n<subagent_identity>\n");
+        prompt.push_str(&identity);
+        prompt.push_str("\n</subagent_identity>");
+    }
+
+    if guidance.delegation_enabled && guidance.current_depth >= guidance.max_depth {
+        let tool_name = guidance
+            .delegation_tools
+            .first()
+            .copied()
+            .unwrap_or("subagent");
+        prompt.push_str("\n\n<subagent_depth_limit>\n");
+        prompt.push_str(&crate::subagent::messages::build_depth_limit_notice(
+            tool_name,
+            guidance.current_depth,
+            guidance.max_depth,
+        ));
+        prompt.push_str("\n</subagent_depth_limit>");
+    }
+
+    prompt
+}
+
 pub fn apply_turn_mode_guidance(
     base_prompt: &str,
     plan_mode: bool,

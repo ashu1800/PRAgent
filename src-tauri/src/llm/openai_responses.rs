@@ -66,7 +66,8 @@ impl LlmProvider for OpenAiResponsesProvider {
         let status = response.status().as_u16();
         if !response.status().is_success() {
             let retry_after = parse_retry_after_ms(response.headers());
-            let err_text = response.text().await.unwrap_or_default();
+            let err_text =
+                crate::llm::sanitize_error_body(&response.text().await.unwrap_or_default());
             let _ = tx.send(LlmStreamEvent::Error {
                 message: format!("OpenAI Responses HTTP {status}: {err_text}"),
                 retryable: is_retryable_status(status),

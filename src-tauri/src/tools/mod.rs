@@ -105,6 +105,16 @@ pub fn tool_definitions_for_selection(
     selection: Option<&[String]>,
     include_goal_tools: bool,
 ) -> Vec<ToolDefinition> {
+    tool_definitions_for_run(selection, include_goal_tools, false, false, false)
+}
+
+pub fn tool_definitions_for_run(
+    selection: Option<&[String]>,
+    include_goal_tools: bool,
+    include_subagent_tools: bool,
+    include_subagent_model_selection: bool,
+    subagent_inherits_context: bool,
+) -> Vec<ToolDefinition> {
     let mut defs: Vec<ToolDefinition> = tools_for_selection(selection)
         .into_iter()
         .map(|t| t.definition())
@@ -113,7 +123,193 @@ pub fn tool_definitions_for_selection(
     if include_goal_tools && !no_tools_requested {
         defs.extend(goal_tool_definitions());
     }
+    if include_subagent_tools && !no_tools_requested {
+        defs.extend(subagent_tool_definitions(
+            include_subagent_model_selection,
+            subagent_inherits_context,
+        ));
+    }
     defs
+}
+
+/// Subagent delegation and control tools modeled after DeepSeek Harness
+/// `@deepseek-ai/dsh-tool-subagent` and `@deepseek-ai/dsh-tool-subagent-control`.
+pub fn subagent_tool_definitions(
+    model_selection: bool,
+    _fork_allows_model_selection: bool,
+) -> Vec<ToolDefinition> {
+    let mut spawn_props = serde_json::Map::new();
+    spawn_props.insert(
+        "description".to_string(),
+        serde_json::json!({
+            "type": "string",
+            "description": "A short (3-5 word) description of the delegated task, for display. Use the language of the user's current request."
+        }),
+    );
+    spawn_props.insert(
+        "name".to_string(),
+        serde_json::json!({
+            "type": "string",
+            "description": "Optional short name for the subagent, unique among the subagents you create: lower-case letters, digits, and hyphens, starting with a letter, at most 32 characters; lead is reserved for the root agent. Omitted names default to agent-1, agent-2, and so on."
+        }),
+    );
+    spawn_props.insert(
+        "prompt".to_string(),
+        serde_json::json!({
+            "type": "string",
+            "description": "The complete, self-contained task for the subagent. It does not share this conversation's context, so include everything it needs."
+        }),
+    );
+    if model_selection {
+        spawn_props.insert(
+            "provider".to_string(),
+            serde_json::json!({
+                "type": "string",
+                "description": "LLM provider id for the subagent; requires `model`. Set only when the task needs a different model; omit `provider`, `model`, and `reasoning_effort` to run the subagent on your current model and reasoning effort. Use a provider id listed by `list_subagent_models`."
+            }),
+        );
+        spawn_props.insert(
+            "model".to_string(),
+            serde_json::json!({
+                "type": "string",
+                "description": "Model id within that provider; requires `provider`."
+            }),
+        );
+        spawn_props.insert(
+            "reasoning_effort".to_string(),
+            serde_json::json!({
+                "type": "string",
+                "description": "Reasoning effort id (e.g. off, minimal, low, medium, high, xhigh); requires `provider` and `model`. Omit to use that model's default effort."
+            }),
+        );
+    }
+
+    let mut defs = vec![
+        ToolDefinition {
+            name: "subagent".to_string(),
+            description: "Delegate a self-contained task to a subagent (a separate agent that works in its own context) to offload focused, independent work — research, a scoped implementation, an analysis — so it does not consume this conversation's context. The subagent returns its result, not its intermediate steps. This tool starts an independently managed subagent and immediately returns its name. If you are still online when it finishes, the runtime automatically delivers its completion notice. Use `send_message` to steer it while running or continue its conversation after it finishes.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": spawn_props,
+                "required": ["description", "prompt"]
+            }),
+        },
+        ToolDefinition {
+            name: "subagent_fork".to_string(),
+            description: "Delegate a task to a subagent that inherits this conversation: a child agent seeded with all completed turns so far (it does not see the current in-flight turn). Use this when the subtask builds on this conversation's context — a follow-up analysis, a review, a continuation — without consuming this conversation's context for the work itself. You receive its result, not its intermediate steps. This tool starts an independently managed subagent and immediately returns its name. Use `send_message` to steer it while running or continue its conversation after it finishes.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "description": {
+                        "type": "string",
+                        "description": "A short (3-5 word) description of the delegated task, for display. Use the language of the user's current request."
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "Optional short name for the subagent, unique among the subagents you create: lower-case letters, digits, and hyphens, starting with a letter, at most 32 characters; lead is reserved for the root agent. Omitted names default to agent-1, agent-2, and so on."
+                    },
+                    "prompt": {
+                        "type": "string",
+                        "description": "The task for the subagent. It already sees this conversation's completed turns, so build on them freely and state only what is new."
+                    }
+                },
+                "required": ["description", "prompt"]
+            }),
+        },
+    ];
+
+    if model_selection {
+        defs.push(ToolDefinition {
+            name: "list_subagent_models".to_string(),
+            description: "Inspect the routes available for explicit subagent model selection. No arguments: authorized providers. `provider`: that provider's authorized models. `provider` + `model`: that model and its reasoning efforts.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "provider": {
+                        "type": "string",
+                        "description": "Provider id from the no-argument listing."
+                    },
+                    "model": {
+                        "type": "string",
+                        "description": "Exact model id; requires provider."
+                    }
+                }
+            }),
+        });
+    }
+
+    defs.extend([
+        ToolDefinition {
+            name: "list_agents".to_string(),
+            description: "List your entire subagent tree: the root agent and all reachable continuable descendants, including yourself. Shared capacity reports running/limit; do not spawn more agents when capacity is limited. Rows carry names, descriptions, and status. While you remain active, you will be notified when a direct child finishes; there is no need to keep checking its status. Use send_message to continue the conversation.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {}
+            }),
+        },
+        ToolDefinition {
+            name: "send_message".to_string(),
+            description: "Send a message to an agent in your subagent tree. A working agent receives it at its next step; an idle agent starts a new turn with it. Returns delivery confirmation.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "agent": {
+                        "type": "string",
+                        "description": "The name of another agent in your subagent tree (e.g. `lead`, `reviewer`, `reviewer/checker`), as shown by list_agents."
+                    },
+                    "message": {
+                        "type": "string",
+                        "description": "The message to deliver to the agent."
+                    }
+                },
+                "required": ["agent", "message"]
+            }),
+        },
+        ToolDefinition {
+            name: "wait_agent".to_string(),
+            description: "Wait for input at your next step, including agent messages, completion notifications, and user steering. Returns immediately if new input is pending. `timedOut: false` means new input is pending.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "timeout_ms": {
+                        "type": "integer",
+                        "minimum": 10000,
+                        "maximum": 3600000,
+                        "description": "Wait duration in milliseconds, from 10000 through 3600000. Defaults to 30000."
+                    }
+                }
+            }),
+        },
+        ToolDefinition {
+            name: "interrupt_agent".to_string(),
+            description: "Ask a subagent to stop its current work. This call returns without waiting for it to stop. You can continue a local subagent's conversation later with send_message. Subagents it started will keep running.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "agent": {
+                        "type": "string",
+                        "description": "The name of an agent created under you: your direct child or a deeper descendant."
+                    }
+                },
+                "required": ["agent"]
+            }),
+        },
+    ]);
+
+    defs
+}
+
+pub fn is_subagent_tool_name(name: &str) -> bool {
+    matches!(
+        name,
+        "subagent"
+            | "subagent_fork"
+            | "list_subagent_models"
+            | "list_agents"
+            | "send_message"
+            | "wait_agent"
+            | "interrupt_agent"
+    )
 }
 
 /// Persistent long-running goal tools modeled after DeepSeek Harness `@deepseek-ai/dsh-tool-goal`.

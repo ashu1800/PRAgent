@@ -18,6 +18,16 @@ fn apply_no_window(cmd: &mut Command) {
 #[cfg(not(windows))]
 fn apply_no_window(_cmd: &mut Command) {}
 
+/// Git invocation hardened against repo-local config that runs commands on read-only
+/// operations (`core.fsmonitor` executes during `status`). Opening an untrusted
+/// directory must never execute code just by refreshing the Changes panel.
+fn git_command(dir: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.args(["-c", "core.fsmonitor=false"]).current_dir(dir);
+    apply_no_window(&mut cmd);
+    cmd
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitFileDiff {
@@ -37,10 +47,8 @@ pub struct GitWorkspaceDiff {
 }
 
 fn current_branch(repo_root: &Path) -> Option<String> {
-    let mut cmd = Command::new("git");
-    cmd.args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .current_dir(repo_root);
-    apply_no_window(&mut cmd);
+    let mut cmd = git_command(repo_root);
+    cmd.args(["rev-parse", "--abbrev-ref", "HEAD"]);
     let output = cmd.output().ok()?;
     if !output.status.success() {
         return None;
@@ -54,11 +62,8 @@ fn current_branch(repo_root: &Path) -> Option<String> {
 }
 
 pub fn git_status_and_diff(cwd: &Path) -> GitWorkspaceDiff {
-    let mut inside_cmd = Command::new("git");
-    inside_cmd
-        .args(["rev-parse", "--show-toplevel"])
-        .current_dir(cwd);
-    apply_no_window(&mut inside_cmd);
+    let mut inside_cmd = git_command(cwd);
+    inside_cmd.args(["rev-parse", "--show-toplevel"]);
     let Ok(top_out) = inside_cmd.output() else {
         return GitWorkspaceDiff {
             is_git_repo: false,
@@ -85,11 +90,8 @@ pub fn git_status_and_diff(cwd: &Path) -> GitWorkspaceDiff {
     let canon_root = std::fs::canonicalize(&repo_root).unwrap_or_else(|_| repo_root.clone());
     let canon_cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
 
-    let mut status_cmd = Command::new("git");
-    status_cmd
-        .args(["-c", "core.quotePath=false", "status", "--porcelain"])
-        .current_dir(&repo_root);
-    apply_no_window(&mut status_cmd);
+    let mut status_cmd = git_command(&repo_root);
+    status_cmd.args(["-c", "core.quotePath=false", "status", "--porcelain"]);
     let Ok(out) = status_cmd.output() else {
         return GitWorkspaceDiff {
             is_git_repo: true,
@@ -267,11 +269,9 @@ fn compute_file_diff(
     let old_text = if code == "??" {
         String::new()
     } else {
-        let mut show_cmd = Command::new("git");
-        show_cmd
-            .args(["show", &format!("HEAD:{rel_path}")])
-            .current_dir(repo_root);
-        apply_no_window(&mut show_cmd);
+        // `cat-file blob` returns raw object bytes: no textconv/filter drivers run.
+        let mut show_cmd = git_command(repo_root);
+        show_cmd.args(["cat-file", "blob", &format!("HEAD:{rel_path}")]);
         let raw_old = show_cmd
             .output()
             .ok()

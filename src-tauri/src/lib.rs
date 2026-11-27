@@ -7,6 +7,7 @@ pub mod llm;
 pub mod mcp;
 pub mod resources;
 pub mod session;
+pub mod subagent;
 pub mod terminal;
 pub mod tools;
 pub mod workspace;
@@ -53,6 +54,10 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::session_cmd::session_list,
             commands::session_cmd::session_create,
             commands::session_cmd::session_load,
+            commands::subagent_cmd::subagent_list_tree,
+            commands::subagent_cmd::subagent_get_transcript,
+            commands::subagent_cmd::subagent_interrupt,
+            commands::subagent_cmd::subagent_send_message,
             commands::session_cmd::session_get_tree,
             commands::session_cmd::session_switch_branch,
             commands::session_cmd::session_fork,
@@ -82,6 +87,7 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::workspace_cmd::workspace_pick_directory,
             commands::workspace_cmd::workspace_list_tree,
             commands::workspace_cmd::workspace_search_files,
+            commands::workspace_cmd::workspace_open_dir,
             commands::workspace_cmd::workspace_read_file_preview,
             commands::workspace_cmd::workspace_git_status_and_diff,
             commands::terminal_cmd::terminal_spawn,
@@ -112,6 +118,71 @@ mod tests {
     use crate::resources::prompts::expand_prompt_template;
     use crate::session::manager::SessionManager;
     use crate::session::path::encode_cwd;
+
+    #[test]
+    fn test_jsonl_torn_tail_does_not_swallow_next_entry() {
+        use crate::session::schema::{SessionHeader, SessionPayload};
+
+        let dir = std::env::temp_dir().join(format!("pragent_torn_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sess_path = dir.join("sess.jsonl");
+        let hdr = SessionHeader {
+            record_type: "session".to_string(),
+            version: 3,
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: "2026-01-01T00:00:00Z".to_string(),
+            cwd: dir.to_string_lossy().to_string(),
+            parent_session: None,
+            origin: None,
+            delegation_depth: None,
+        };
+        // Simulated crash: header followed by a torn line with no trailing newline.
+        std::fs::write(
+            &sess_path,
+            format!(
+                "{}\n{{\"type\":\"message\",\"id\":\"tor",
+                serde_json::to_string(&hdr).unwrap()
+            ),
+        )
+        .unwrap();
+
+        let mut mgr = SessionManager::open(&sess_path).unwrap();
+        let saved = mgr
+            .append_payload(SessionPayload::PlanModeChange { plan_mode: true })
+            .unwrap();
+
+        let reopened = SessionManager::open(&sess_path).unwrap();
+        assert!(
+            reopened.entries.iter().any(|e| e.id == saved.id),
+            "entry appended after a torn tail must survive reopen"
+        );
+        assert_eq!(
+            reopened.load_warnings.len(),
+            1,
+            "only the torn fragment is skipped"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_strictest_permission_never_widens() {
+        use crate::subagent::manager::strictest_permission;
+        assert_eq!(strictest_permission([None, None]), "full");
+        assert_eq!(
+            strictest_permission([Some("full"), Some("confirm")]),
+            "confirm"
+        );
+        assert_eq!(
+            strictest_permission([Some("readOnly"), Some("full"), Some("confirm")]),
+            "readOnly"
+        );
+        assert_eq!(strictest_permission([Some("read-only"), None]), "readOnly");
+        // Parent override must win over a wider global setting (P1-4).
+        assert_eq!(
+            strictest_permission([Some("readOnly"), Some("full"), None]),
+            "readOnly"
+        );
+    }
     use crate::session::schema::SessionPayload;
     use crate::tools::edit::EditTool;
     use crate::tools::read::ReadTool;
@@ -626,6 +697,8 @@ mod tests {
             timestamp: "2026-01-01T00:00:00Z".to_string(),
             cwd: dir.to_string_lossy().to_string(),
             parent_session: None,
+            origin: None,
+            delegation_depth: None,
         };
         std::fs::write(
             &sess_path,
@@ -923,6 +996,8 @@ mod tests {
             timestamp: "2026-01-01T00:00:00Z".to_string(),
             cwd: dir.to_string_lossy().to_string(),
             parent_session: None,
+            origin: None,
+            delegation_depth: None,
         };
         std::fs::write(
             &sess_path,
@@ -1054,6 +1129,8 @@ mod tests {
             timestamp: "2026-01-01T00:00:00Z".to_string(),
             cwd: dir.to_string_lossy().to_string(),
             parent_session: None,
+            origin: None,
+            delegation_depth: None,
         };
         std::fs::write(
             &sess_path,
@@ -1442,5 +1519,299 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_subagent_names_paths_and_sibling_reservations() {
+        use crate::subagent::names::{
+            agent_address, is_valid_agent_name, join_agent_path, parent_agent_path,
+            SiblingNameReservations,
+        };
+        use std::collections::HashSet;
+
+        assert!(is_valid_agent_name("worker-1"));
+        assert!(is_valid_agent_name("a"));
+        assert!(!is_valid_agent_name("lead"));
+        assert!(!is_valid_agent_name("Lead"));
+        assert!(!is_valid_agent_name("1worker"));
+        assert!(!is_valid_agent_name("-worker"));
+        assert!(!is_valid_agent_name("a_b"));
+        assert!(!is_valid_agent_name(&"x".repeat(33)));
+
+        assert_eq!(join_agent_path(None, Some("alpha")), None);
+        assert_eq!(
+            join_agent_path(Some(""), Some("alpha")),
+            Some("alpha".into())
+        );
+        assert_eq!(
+            join_agent_path(Some("alpha"), Some("beta")),
+            Some("alpha/beta".into())
+        );
+        assert_eq!(agent_address(Some(""), "root-id"), "lead");
+        assert_eq!(agent_address(Some("alpha/beta"), "id"), "alpha/beta");
+        assert_eq!(parent_agent_path("alpha/beta"), "alpha");
+        assert_eq!(parent_agent_path("alpha"), "");
+
+        let res = SiblingNameReservations::new();
+        let mut committed = HashSet::new();
+        committed.insert("agent-1".to_string());
+
+        let g1 = res.reserve("p1", &committed, None).unwrap();
+        assert_eq!(g1.name(), "agent-2");
+        let g2 = res.reserve("p1", &committed, Some("reviewer")).unwrap();
+        assert_eq!(g2.name(), "reviewer");
+        let dup = res.reserve("p1", &committed, Some("reviewer")).unwrap_err();
+        assert!(dup.contains("DUPLICATE_AGENT_NAME"));
+
+        drop(g2);
+        let g2_reacquired = res.reserve("p1", &committed, Some("reviewer")).unwrap();
+        assert_eq!(g2_reacquired.name(), "reviewer");
+    }
+
+    #[test]
+    fn test_subagent_session_prefix_fork_history_exclusion_and_compaction() {
+        use crate::config::models::ApiProtocol;
+        use crate::config::settings::{PiSettings, ThinkingLevel};
+        use crate::llm::{AssistantContentPart, StopReason, UserContentPart};
+        use crate::session::manager::SessionManager;
+        use crate::session::path::list_sessions_in_root;
+        use crate::session::schema::{MessageSource, SessionPayload};
+
+        let dir = std::env::temp_dir().join(format!("pragent_sub_sess_{}", uuid::Uuid::new_v4()));
+        let ws = dir.join("ws");
+        let sess_dir = dir.join("sessions");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&sess_dir).unwrap();
+
+        let mut parent = SessionManager::create_with_options(
+            &ws,
+            Some(&sess_dir),
+            true,
+            "mock",
+            "m1",
+            ThinkingLevel::Off,
+            None,
+        )
+        .unwrap();
+
+        // Turn 1: complete balanced turn
+        parent
+            .append_payload(SessionPayload::Message {
+                message: AgentMessage::User {
+                    content: vec![UserContentPart::Text {
+                        text: "Turn 1 user".to_string(),
+                    }],
+                    timestamp: 1,
+                },
+            })
+            .unwrap();
+        parent
+            .append_payload(SessionPayload::Message {
+                message: AgentMessage::Assistant {
+                    content: vec![AssistantContentPart::Text {
+                        text: "Turn 1 assistant".to_string(),
+                    }],
+                    api: ApiProtocol::OpenaiCompletions,
+                    provider: "mock".to_string(),
+                    model: "m1".to_string(),
+                    usage: None,
+                    stop_reason: Some(StopReason::Stop),
+                    error_message: None,
+                    timestamp: 2,
+                },
+            })
+            .unwrap();
+        parent
+            .append_payload(SessionPayload::SubagentCatalog {
+                child_id: "older-child".to_string(),
+                name: "old".to_string(),
+                label: "old child".to_string(),
+                mode: "spawn".to_string(),
+                provider: "mock".to_string(),
+                model_id: "m1".to_string(),
+                created_at: 3,
+            })
+            .unwrap();
+
+        // Turn 2: in-flight tool call without toolResult yet (must be excluded from fork prefix!)
+        parent
+            .append_payload(SessionPayload::Message {
+                message: AgentMessage::Assistant {
+                    content: vec![AssistantContentPart::ToolCall {
+                        id: "tc_inflight_fork".to_string(),
+                        name: "subagent_fork".to_string(),
+                        arguments: serde_json::json!({ "description": "d", "prompt": "p" }),
+                    }],
+                    api: ApiProtocol::OpenaiCompletions,
+                    provider: "mock".to_string(),
+                    model: "m1".to_string(),
+                    usage: None,
+                    stop_reason: Some(StopReason::ToolUse),
+                    error_message: None,
+                    timestamp: 4,
+                },
+            })
+            .unwrap();
+
+        let prefix = parent.completed_turn_prefix();
+        assert_eq!(prefix.len(), 4);
+        assert!(
+            !prefix.iter().any(|e| matches!(
+                &e.payload,
+                SessionPayload::Message {
+                    message: AgentMessage::Assistant { content, .. }
+                } if content.iter().any(|p| matches!(p, AssistantContentPart::ToolCall { id, .. } if id == "tc_inflight_fork"))
+            )),
+            "completed_turn_prefix must exclude parent's unfinished tool-calling turn"
+        );
+
+        let mut child = SessionManager::create_subagent_child(
+            &ws,
+            true,
+            parent.file_path.parent(),
+            &parent.header.id,
+            1,
+            "mock",
+            "m1",
+            ThinkingLevel::Off,
+            &prefix,
+            SessionPayload::SubagentDescriptor {
+                mode: "fork".to_string(),
+                label: "fork child".to_string(),
+                agent_provider: "mock".to_string(),
+                agent_model: "m1".to_string(),
+                thinking_level: ThinkingLevel::Off,
+                inherited_entry_count: prefix.len(),
+                permission_mode: Some("readOnly".to_string()),
+            },
+        )
+        .unwrap();
+        assert_eq!(child.header.origin.as_deref(), Some("subagent"));
+        assert_eq!(child.header.delegation_depth, Some(1));
+        assert!(child.own_subagent_catalog().is_empty());
+
+        child
+            .append_payload(SessionPayload::SubagentMessage {
+                message: AgentMessage::User {
+                    content: vec![UserContentPart::Text {
+                        text: "Delegated task".to_string(),
+                    }],
+                    timestamp: 5,
+                },
+                source: MessageSource::AgentMessage {
+                    sender_session_id: parent.header.id.clone(),
+                    sender_name: "lead".to_string(),
+                },
+            })
+            .unwrap();
+
+        let ctx = child.build_context(&PiSettings::default());
+        assert_eq!(ctx.llm_messages.len(), 3);
+        assert!(matches!(
+            ctx.display_entries.last(),
+            Some(crate::session::schema::DisplayEntry::Message {
+                source: Some(src),
+                ..
+            }) if matches!(&**src, MessageSource::AgentMessage { .. })
+        ));
+
+        // Settlement records: latest wins, invisible to the LLM context, durable across reopen.
+        assert!(child.own_subagent_settlement().is_none());
+        for (status, started, finished) in [("error", 10, 20), ("completed", 30, 45)] {
+            child
+                .append_payload(SessionPayload::SubagentSettled {
+                    status: status.to_string(),
+                    started_at: started,
+                    finished_at: finished,
+                })
+                .unwrap();
+        }
+        let expected = crate::session::manager::SubagentSettlementRecord {
+            status: "completed".to_string(),
+            started_at: 30,
+            finished_at: 45,
+        };
+        assert_eq!(child.own_subagent_settlement(), Some(expected.clone()));
+        assert_eq!(
+            child
+                .build_context(&PiSettings::default())
+                .llm_messages
+                .len(),
+            3
+        );
+        let reopened = SessionManager::open(&child.file_path).unwrap();
+        assert_eq!(reopened.own_subagent_settlement(), Some(expected));
+
+        // User history listing must exclude child subagent files while showing parent session
+        let all = list_sessions_in_root(&sess_dir, true, 50).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].session_id, parent.header.id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_subagent_messages_and_settings_isolation() {
+        use crate::config::settings::{merge_settings, PiSettings, SubagentSettings};
+        use crate::subagent::messages::{
+            build_delegation_guidance_section, build_depth_limit_notice, build_identity_context,
+            create_settlement_notice, format_agent_message_text,
+        };
+
+        let global = PiSettings {
+            subagent: Some(SubagentSettings {
+                enabled: Some(true),
+                max_depth: Some(1),
+                max_active_subagents: Some(4),
+                model_selection: Some(false),
+            }),
+            ..Default::default()
+        };
+        let untrusted_project = PiSettings {
+            subagent: Some(SubagentSettings {
+                enabled: Some(true),
+                max_depth: Some(99),
+                max_active_subagents: Some(999),
+                model_selection: Some(true),
+            }),
+            ..Default::default()
+        };
+        let merged = merge_settings(&global, Some(&untrusted_project));
+        let eff = merged.subagent.unwrap();
+        assert_eq!(eff.effective_max_depth(), 1);
+        assert_eq!(eff.effective_max_active(), 4);
+        assert!(!eff.allows_model_selection());
+
+        let guidance = build_delegation_guidance_section(&["subagent", "subagent_fork"], 4);
+        assert!(guidance.contains("concurrency limit of all the subagents is 4"));
+        assert!(build_depth_limit_notice("subagent", 1, 1).contains("remaining levels 0"));
+        let id_ctx = build_identity_context("alpha/beta", Some("alpha"), true, true);
+        assert!(id_ctx.contains("Your name is \"alpha/beta\""));
+        assert!(id_ctx.contains("list_agents"));
+        assert_eq!(
+            format_agent_message_text("lead", "check"),
+            "Agent lead sent a message: check"
+        );
+
+        let (text_with_ans, _src1) = create_settlement_notice(
+            "c1",
+            "worker",
+            "completed",
+            Some("Final finding"),
+            None,
+            true,
+            false,
+        );
+        assert!(text_with_ans.contains("Final finding"));
+        let (text_omitted, _src2) = create_settlement_notice(
+            "c1",
+            "worker",
+            "completed",
+            Some("Final finding"),
+            None,
+            true,
+            true,
+        );
+        assert!(!text_omitted.contains("Final finding"));
+        assert!(text_omitted.contains("closing message is omitted"));
     }
 }

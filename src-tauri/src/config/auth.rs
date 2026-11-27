@@ -92,8 +92,14 @@ fn unprotect_secret_from_disk(stored: &str) -> String {
     if let Some(plain) = dpapi::unprotect(stored) {
         return plain;
     }
-    tracing::warn!("Failed to decrypt DPAPI credential entry; secret cleared in memory.");
-    String::new()
+    // Keep the ciphertext so the next save writes it back unchanged; clearing it here
+    // made any later save permanently destroy the credential. Resolution skips it.
+    tracing::warn!("Failed to decrypt DPAPI credential entry; keeping it unchanged (unusable on this machine).");
+    stored.to_string()
+}
+
+fn is_usable_secret(value: &str) -> bool {
+    !value.trim().is_empty() && !value.starts_with(DPAPI_PREFIX)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -197,13 +203,13 @@ impl AuthStore {
         // 1. auth.json
         if let Some(cred) = self.entries.get(provider) {
             match cred {
-                AuthCredential::ApiKey { key } if !key.trim().is_empty() => {
+                AuthCredential::ApiKey { key } if is_usable_secret(key) => {
                     return Some((key.clone(), "auth.json"));
                 }
                 AuthCredential::Oauth {
                     access_token: Some(tok),
                     ..
-                } if !tok.trim().is_empty() => {
+                } if is_usable_secret(tok) => {
                     return Some((tok.clone(), "auth.json"));
                 }
                 _ => {}

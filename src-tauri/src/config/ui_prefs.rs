@@ -18,8 +18,9 @@ fn default_true() -> bool {
 pub struct UiPreferences {
     #[serde(default = "default_locale")]
     pub locale: String, // "zh-CN" | "en"
-    pub theme: String, // "system" | "light" | "dark"
-    pub font_size: u8, // 12..17
+    pub theme: String,   // "system" | "light" | "dark"
+    pub palette: String, // "claude" | "dsh"; missing in old files -> Default ("claude")
+    pub font_size: u8,   // 12..17
     pub sidebar_collapsed: bool,
     pub workbench_open: bool,
     pub workbench_width: u32,
@@ -45,6 +46,7 @@ impl Default for UiPreferences {
         Self {
             locale: default_locale(),
             theme: "system".to_string(),
+            palette: "claude".to_string(),
             font_size: 14,
             sidebar_collapsed: false,
             workbench_open: false,

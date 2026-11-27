@@ -277,6 +277,24 @@ fn convert_content(item: &Value) -> Option<ToolResultContentPart> {
     }
 }
 
+#[cfg(windows)]
+impl Drop for StdioClient {
+    fn drop(&mut self) {
+        // `kill_on_drop` only kills the direct child; with `cmd /C` wrappers (npx, node
+        // scripts) the real server is a grandchild. Terminate the whole tree.
+        if let Some(pid) = self._child.get_mut().id() {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let _ = std::process::Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &pid.to_string()])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+        }
+    }
+}
+
 impl StdioClient {
     fn spawn(config: &McpServerConfig, dirty: Arc<AtomicBool>) -> Result<Self, String> {
         let command = config
@@ -422,6 +440,7 @@ impl HttpClient {
         Ok(Self {
             client: reqwest::Client::builder()
                 .timeout(Duration::from_secs(120))
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .map_err(|error| format!("Failed to create MCP HTTP client: {error}"))?,
             url: url.to_string(),
@@ -443,7 +462,7 @@ impl HttpClient {
         let response = self.send(payload).await?;
         if !response.status().is_success() {
             let status = response.status();
-            let body = response.text().await.unwrap_or_default();
+            let body = crate::llm::sanitize_error_body(&response.text().await.unwrap_or_default());
             return Err(format!("MCP HTTP {status}: {body}"));
         }
         if let Some(session_id) = response
