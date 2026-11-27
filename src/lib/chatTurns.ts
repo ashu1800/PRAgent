@@ -1,9 +1,46 @@
-import { isGoalContinuePrompt } from "./agentHelpers.ts";
+import { isGoalContinuePrompt, normalizeWorkspacePathKey } from "./agentHelpers.ts";
 import type { DisplayEntry } from "@/types/ipc";
 
 export interface TurnGroup {
   id: string;
   entries: DisplayEntry[];
+}
+
+export interface TurnDiffSummary {
+  fileCount: number;
+  addedLines: number;
+  removedLines: number;
+}
+
+/** Aggregate per-turn file changes and +/- line counts from successful edit/write tool results. */
+export function summarizeTurnDiff(entries: DisplayEntry[]): TurnDiffSummary | null {
+  const files = new Set<string>();
+  let addedLines = 0;
+  let removedLines = 0;
+
+  for (const entry of entries) {
+    if (entry.kind !== "message" || entry.message.role !== "toolResult") continue;
+    if (entry.message.isError) continue;
+    if (entry.message.toolName !== "edit" && entry.message.toolName !== "write") continue;
+
+    const details = entry.message.details;
+    const rawPath = details?.path;
+    if (typeof rawPath === "string" && rawPath.trim()) {
+      files.add(normalizeWorkspacePathKey(rawPath.trim()));
+    }
+    if (typeof details?.addedLines === "number" && Number.isFinite(details.addedLines)) {
+      addedLines += Math.max(0, details.addedLines);
+    }
+    if (typeof details?.removedLines === "number" && Number.isFinite(details.removedLines)) {
+      removedLines += Math.max(0, details.removedLines);
+    }
+  }
+
+  if (files.size === 0 && addedLines === 0 && removedLines === 0) {
+    return null;
+  }
+
+  return { fileCount: files.size, addedLines, removedLines };
 }
 
 export function isUserTurnBoundary(entry: DisplayEntry): boolean {

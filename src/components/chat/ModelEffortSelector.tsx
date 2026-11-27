@@ -59,6 +59,58 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
         (option.value === "xhigh" && thinkingLevel === "max")
     ) ?? thinkingOptions[0];
 
+  useEffect(() => {
+    const onGlobalKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      const targetEl = event.target as HTMLElement | null;
+      if (targetEl?.closest(".xterm")) return;
+
+      const mod = event.ctrlKey || event.metaKey;
+      const keyLower = event.key.toLowerCase();
+
+      if (mod && event.shiftKey && !event.altKey && keyLower === "i") {
+        event.preventDefault();
+        setOpen((prev) => {
+          const next = !prev;
+          setEffortOpen(false);
+          return next;
+        });
+        return;
+      }
+
+      if (mod && event.shiftKey && !event.altKey && keyLower === "e") {
+        if (!selected?.reasoning || thinkingOptions.length <= 1) return;
+        event.preventDefault();
+        setOpen(true);
+        setEffortOpen((prev) => (open ? !prev : true));
+        return;
+      }
+
+      if (!open || event.ctrlKey || event.metaKey || event.altKey) return;
+
+      if (/^[1-9]$/.test(event.key)) {
+        const idx = Number(event.key) - 1;
+        if (effortOpen) {
+          const opt = thinkingOptions[idx];
+          if (!opt) return;
+          event.preventDefault();
+          void onSelectThinking(opt.value)
+            .then(() => close())
+            .catch((err) => onError(String(err)));
+        } else {
+          const model = models[idx];
+          if (!model) return;
+          event.preventDefault();
+          void onSelectModel(model)
+            .then(() => close())
+            .catch((err) => onError(String(err)));
+        }
+      }
+    };
+    window.addEventListener("keydown", onGlobalKeyDown);
+    return () => window.removeEventListener("keydown", onGlobalKeyDown);
+  }, [open, effortOpen, models, thinkingOptions, selected?.reasoning, onSelectModel, onSelectThinking, onError]);
+
   return (
     <div className="relative">
       <button
@@ -71,21 +123,22 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
             setEffortOpen(false);
           }
         }}
-        className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[13px] leading-5 transition-colors hover:bg-hover cursor-pointer"
+        className="inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] px-1.5 py-0.5 text-[12px] leading-5 transition-colors hover:bg-hover cursor-pointer"
+        title="Ctrl+Shift+I / Ctrl+Shift+E"
         aria-haspopup="menu"
         aria-expanded={open}
       >
         <span
-          className={`max-w-[190px] truncate font-medium ${
-            selected ? "text-tx-primary" : "text-tx-tertiary"
+          className={`max-w-[190px] truncate ${
+            selected ? "text-tx-secondary hover:text-tx-primary" : "text-tx-tertiary"
           }`}
         >
           {selected ? selected.name : t("composer.noModel")}
         </span>
         {selected?.reasoning && activeThinking && (
-          <span className="text-[13px] text-tx-tertiary">{activeThinking.label}</span>
+          <span className="text-[12px] text-tx-tertiary">· {activeThinking.label}</span>
         )}
-        <ChevronDown className="ml-0.5 h-3.5 w-3.5 shrink-0 text-tx-tertiary" />
+        <ChevronDown className="ml-0.5 h-3 w-3 shrink-0 text-tx-tertiary" />
       </button>
 
       {open && (
@@ -101,7 +154,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
               </div>
             ) : (
               <div className="max-h-[220px] space-y-0.5 overflow-y-auto">
-                {models.map((model) => {
+                {models.map((model, idx) => {
                   const selectedModel =
                     selected?.provider === model.provider && selected.id === model.id;
                   return (
@@ -122,6 +175,11 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                         selectedModel ? "bg-hover" : "hover:bg-hover"
                       }`}
                     >
+                      {idx < 9 && (
+                        <span className="mt-0.5 w-3 shrink-0 font-mono text-[10px] text-tx-muted">
+                          {idx + 1}
+                        </span>
+                      )}
                       <div className="min-w-0 flex-1">
                         <div
                           className={`truncate text-[12.5px] ${
@@ -178,7 +236,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                       {t("composer.effortDescription")}
                     </p>
                     <div className="space-y-0.5">
-                      {thinkingOptions.map((option) => {
+                      {thinkingOptions.map((option, idx) => {
                         const selectedThinking = option.value === thinkingLevel;
                         return (
                           <button
@@ -196,8 +254,15 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                             }}
                             className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[12px] text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
                           >
-                            <span className={selectedThinking ? "font-medium text-tx-primary" : ""}>
-                              {option.label}
+                            <span className="flex items-center gap-2">
+                              {idx < 9 && (
+                                <span className="w-3 font-mono text-[10px] text-tx-muted">
+                                  {idx + 1}
+                                </span>
+                              )}
+                              <span className={selectedThinking ? "font-medium text-tx-primary" : ""}>
+                                {option.label}
+                              </span>
                             </span>
                             {selectedThinking && (
                               <Check className="h-3.5 w-3.5 shrink-0 text-accent" />

@@ -84,26 +84,32 @@ export function describeRunningCall(c: ToolCardProps, t: TranslateFn): string {
             : typeof c.argumentsObj?.path === "string"
               ? c.argumentsObj.path
               : "";
-  const verb =
-    c.toolName === "bash"
-      ? t("tool.running.bash")
-      : c.toolName === "read"
-        ? t("tool.running.read")
-        : c.toolName === "edit"
-          ? t("tool.running.edit")
-          : c.toolName === "grep"
-            ? t("tool.running.grep")
-            : c.toolName === "find"
-              ? t("tool.running.find")
-              : c.toolName === "ls"
-                ? t("tool.running.ls")
-                : c.toolName === "exit_plan_mode"
-                  ? t("tool.running.plan")
-                  : c.toolName === "get_goal" ||
-                      c.toolName === "create_goal" ||
-                      c.toolName === "update_goal"
-                    ? t("tool.running.goal")
-                    : t("tool.running.write");
+  const verb = (() => {
+    switch (c.toolName) {
+      case "bash":
+        return t("tool.running.bash");
+      case "read":
+        return t("tool.running.read");
+      case "edit":
+        return t("tool.running.edit");
+      case "write":
+        return t("tool.running.write");
+      case "grep":
+        return t("tool.running.grep");
+      case "find":
+        return t("tool.running.find");
+      case "ls":
+        return t("tool.running.ls");
+      case "exit_plan_mode":
+        return t("tool.running.plan");
+      case "get_goal":
+      case "create_goal":
+      case "update_goal":
+        return t("tool.running.goal");
+      default:
+        return t("tool.running.other", { name: c.toolName });
+    }
+  })();
   return arg ? `${verb} · ${arg}` : verb;
 }
 

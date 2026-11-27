@@ -32,7 +32,7 @@ interface DerivedSessionStatus {
   elapsedMs?: number;
 }
 
-function useDerivedSessionStatus(): DerivedSessionStatus {
+function useDerivedSessionStatus(timerEnabled: boolean): DerivedSessionStatus {
   const isRunning = useSessionStore((s) => s.isRunning);
   const runStartedAt = useSessionStore((s) => s.runStartedAt);
   const waitingForModel = useSessionStore((s) => s.waitingForModel);
@@ -49,13 +49,20 @@ function useDerivedSessionStatus(): DerivedSessionStatus {
     }
     return null;
   });
-  const liveTools = useSessionStore((s) => s.liveTools);
-  const liveInlineBash = useSessionStore((s) => s.liveInlineBash);
-  const pendingPlanReview = useSessionStore((s) => s.pendingPlanReview);
-  const pendingToolApproval = useSessionStore((s) => s.pendingToolApproval);
+  const activeToolKey = useSessionStore((s) => {
+    for (const lt of Object.values(s.liveTools)) {
+      if (lt.status === "running" || lt.status === "streamingArgs") {
+        return `${lt.toolCallId}:${lt.toolName}:${lt.startedAt ?? ""}`;
+      }
+    }
+    return "";
+  });
+  const liveInlineBash = useSessionStore((s) => Boolean(s.liveInlineBash));
+  const pendingPlanReview = useSessionStore((s) => Boolean(s.pendingPlanReview));
+  const pendingToolApproval = useSessionStore((s) => Boolean(s.pendingToolApproval));
   const { t } = useI18n();
 
-  const shouldTick = isRunning || isCompacting || Boolean(liveInlineBash);
+  const shouldTick = timerEnabled && (isRunning || isCompacting || liveInlineBash);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -115,17 +122,15 @@ function useDerivedSessionStatus(): DerivedSessionStatus {
   }
 
   if (isRunning) {
-    const activeTool = Object.values(liveTools).find(
-      (lt) => lt.status === "running" || lt.status === "streamingArgs"
-    );
-    if (activeTool) {
-      const toolElapsed =
-        activeTool.startedAt !== undefined
-          ? Math.max(0, nowMs - activeTool.startedAt)
-          : elapsedFromRun;
+    if (activeToolKey) {
+      const [, activeToolName, rawStartedAt] = activeToolKey.split(":");
+      const parsedStarted = rawStartedAt ? Number(rawStartedAt) : NaN;
+      const toolElapsed = Number.isFinite(parsedStarted)
+        ? Math.max(0, nowMs - parsedStarted)
+        : elapsedFromRun;
       return {
         kind: "runningTool",
-        label: t("session.status.runningTool", { tool: activeTool.toolName }),
+        label: t("session.status.runningTool", { tool: activeToolName }),
         active: true,
         tone: "accent",
         elapsedMs: toolElapsed,
@@ -195,28 +200,34 @@ function useDerivedSessionStatus(): DerivedSessionStatus {
 export const LiveSessionStatusBar: React.FC = () => {
   const isRunning = useSessionStore((s) => s.isRunning);
   const isCompacting = useSessionStore((s) => s.isCompacting);
-  const retryInfo = useSessionStore((s) => s.retryInfo);
-  const pendingPlanReview = useSessionStore((s) => s.pendingPlanReview);
-  const pendingToolApproval = useSessionStore((s) => s.pendingToolApproval);
+  const retryInfo = useSessionStore((s) => Boolean(s.retryInfo));
+  const pendingPlanReview = useSessionStore((s) => Boolean(s.pendingPlanReview));
+  const pendingToolApproval = useSessionStore((s) => Boolean(s.pendingToolApproval));
   const hasVisibleStreamContent = useSessionStore((s) =>
-    Boolean(s.streaming?.parts.some((p) => p && (p.type === "text" || p.type === "thinking")))
+    Boolean(
+      s.streaming?.parts.some(
+        (p) => p && (p.type === "text" || p.type === "thinking" || p.type === "toolCall")
+      )
+    )
   );
-  const liveInlineBash = useSessionStore((s) => s.liveInlineBash);
-  const status = useDerivedSessionStatus();
+  const hasRunningTool = useSessionStore((s) =>
+    Object.values(s.liveTools).some(
+      (lt) => lt.status === "running" || lt.status === "streamingArgs"
+    )
+  );
+  const liveInlineBash = useSessionStore((s) => Boolean(s.liveInlineBash));
+  const barVisible =
+    isRunning &&
+    !isCompacting &&
+    !retryInfo &&
+    !pendingPlanReview &&
+    !pendingToolApproval &&
+    !liveInlineBash &&
+    !hasVisibleStreamContent &&
+    !hasRunningTool;
+  const status = useDerivedSessionStatus(barVisible);
 
-  if (
-    !isRunning ||
-    isCompacting ||
-    retryInfo ||
-    pendingPlanReview ||
-    pendingToolApproval ||
-    liveInlineBash
-  ) {
-    return null;
-  }
-
-  // When assistant text or thinking is visibly streaming above, keep the status bar tucked away.
-  if (hasVisibleStreamContent && status.kind !== "runningTool") {
+  if (!barVisible) {
     return null;
   }
 

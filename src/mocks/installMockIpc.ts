@@ -2,7 +2,7 @@
 // Every command in src/lib/tauri.ts resolves here; unknown commands warn and resolve null so the
 // UI stays up instead of white-screening.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import type { AgentStreamEvent, TerminalEvent } from "@/types/ipc";
+import type { AgentStreamEvent, SessionLoadedState, TerminalEvent } from "@/types/ipc";
 import {
   FILE_TREE,
   GIT_DIFF,
@@ -23,6 +23,7 @@ interface MockProbe {
   theme: string;
   calls: string[];
   activeRuns: number;
+  turnRenders?: Record<string, number>;
 }
 
 declare global {
@@ -147,12 +148,36 @@ export function installMockIpc() {
         // Sessions
         case "session_list":
           return scenario === "empty" ? [] : buildSessionList(scenario);
-        case "session_load":
+        case "session_load": {
+          const targetPath = String(p.sessionPath ?? "");
+          if (!targetPath || targetPath === session.sessionPath) return session;
+          const summary = buildSessionList(scenario).find((item) => item.sessionPath === targetPath);
+          if (!summary) return session;
+          return {
+            ...session,
+            sessionId: summary.sessionId,
+            sessionPath: summary.sessionPath,
+            cwd: summary.cwd,
+            name: summary.name,
+          };
+        }
         case "session_switch_branch":
         case "session_fork":
           return session;
-        case "session_create":
-          return buildSession("empty");
+        case "session_create": {
+          const base = buildSession("empty");
+          return {
+            ...base,
+            activeProvider:
+              typeof p.provider === "string" && p.provider ? p.provider : base.activeProvider,
+            activeModelId:
+              typeof p.modelId === "string" && p.modelId ? p.modelId : base.activeModelId,
+            thinkingLevel:
+              typeof p.thinkingLevel === "string" && p.thinkingLevel
+                ? (p.thinkingLevel as SessionLoadedState["thinkingLevel"])
+                : base.thinkingLevel,
+          };
+        }
         case "session_get_tree":
           return session.linearEntries.map((e, i, all) => ({
             id: e.id,
@@ -217,6 +242,34 @@ export function installMockIpc() {
         }
         case "terminal_resize":
         case "terminal_kill":
+          return null;
+
+        // Updater
+        case "app_check_update": {
+          const mockAvailable = new URLSearchParams(window.location.search).get("update") === "available";
+          return {
+            currentVersion: "0.1.0",
+            available: mockAvailable,
+            version: mockAvailable ? "0.2.0" : undefined,
+            date: mockAvailable ? "2026-11-27T10:00:00Z" : undefined,
+            notes: mockAvailable ? "- Added GitHub Releases auto-updater\n- Improved KV cache stability" : undefined,
+            releaseUrl: "https://github.com/ashu1800/PRAgent/releases",
+          };
+        }
+        case "app_download_and_install_update": {
+          const out = channelSender(p.channel as ChannelRef);
+          return (async () => {
+            out.send({ event: "started", contentLength: 1000 });
+            await sleep(80);
+            out.send({ event: "progress", chunkLength: 500, downloaded: 500, total: 1000 });
+            await sleep(80);
+            out.send({ event: "progress", chunkLength: 500, downloaded: 1000, total: 1000 });
+            out.send({ event: "finished" });
+            out.end();
+            return null;
+          })();
+        }
+        case "app_relaunch":
           return null;
 
         // Plugins

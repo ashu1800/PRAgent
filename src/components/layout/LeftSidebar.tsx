@@ -1,15 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Plus,
-  FolderOpen,
-  Folder,
   FolderPlus,
   Settings,
+  SlidersHorizontal,
   Sun,
   Moon,
   Monitor,
   Search,
   ChevronsUpDown,
+  ChevronRight,
+  ChevronDown,
   Loader2,
   X,
   MoreHorizontal,
@@ -26,6 +27,8 @@ import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { api } from "@/lib/tauri";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import { useI18n, type I18nKey } from "@/lib/i18n";
+import { appAlert, appConfirm, appPrompt } from "@/components/ui/AppDialog";
+import { BrandLogo } from "@/components/ui/BrandLogo";
 import type { SessionSummary } from "@/types/ipc";
 
 interface LeftSidebarProps {
@@ -55,9 +58,6 @@ const SidebarSessionStatus: React.FC<{ sessionId: string }> = React.memo(({ sess
 
 SidebarSessionStatus.displayName = "SidebarSessionStatus";
 
-const WHALE_PATH =
-  "M22.212 1.242C21.978 1.132 21.855 1.351 21.703 1.454C21.652 1.488 21.606 1.533 21.56 1.575C21.17 1.926 20.731 2.14 20.183 2.052C19.366 1.894 18.636 2.043 17.971 2.571C17.873 1.801 17.436 1.303 16.745 0.957C16.38 0.787 16.011 0.622 15.754 0.289C15.576 0.053 15.526 -0.206 15.434 -0.462C15.377 -0.617 15.319 -0.775 15.128 -0.801C14.922 -0.831 14.843 -0.668 14.765 -0.533C14.458 0.023 14.348 0.633 14.37 1.25C14.42 2.636 15.026 3.732 16.196 4.534C16.326 4.628 16.359 4.718 16.317 4.846C16.238 5.109 16.148 5.366 16.069 5.63C16.02 5.8 15.943 5.837 15.759 5.761C15.123 5.498 14.568 5.11 14.074 4.642C13.234 3.857 12.47 2.989 11.526 2.314C11.304 2.156 11.083 2.01 10.854 1.871C9.886 0.965 10.949 0.187 11.196 0.092C11.454 -0.007 11.278 -0.327 10.437 -0.308C9.596 -0.29 8.831 0.006 7.857 0.398C7.714 0.457 7.564 0.501 7.41 0.538C6.517 0.384 5.591 0.363 4.627 0.489C2.812 0.724 1.374 1.61 0.332 3.097C-0.919 4.883 -1.186 6.893 -0.779 8.977C-0.352 11.174 0.805 12.979 2.559 14.375C4.376 15.822 6.454 16.51 8.806 16.33C10.235 16.221 11.824 16.002 13.594 14.45C14.051 14.668 14.528 14.749 15.318 14.802C15.927 14.848 16.51 14.751 16.961 14.649C17.667 14.486 17.606 13.83 17.348 13.715C15.252 12.782 15.716 13.168 15.295 12.856C16.329 11.588 17.903 9.338 18.374 6.292C18.42 5.951 18.484 5.474 18.477 5.202C18.473 5.034 18.511 4.97 18.698 4.948C19.214 4.883 19.713 4.74 20.17 4.499C21.525 3.765 22.078 2.52 22.309 1.076C22.345 0.854 22.337 1.384 22.212 1.242Z";
-
 function formatRelativeTime(
   iso: string,
   t: (key: I18nKey, vars?: Record<string, string | number>) => string
@@ -81,6 +81,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   onCloseDrawer,
 }) => {
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
+  const sidebarWidth = useAppStore((s) => s.sidebarWidth);
+  const setSidebarWidth = useAppStore((s) => s.setSidebarWidth);
+  const persistPrefs = useAppStore((s) => s.persistPrefs);
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
   const openSettings = useAppStore((s) => s.openSettings);
@@ -93,6 +96,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
   const sessions = useSessionStore((s) => s.sessions);
   const current = useSessionStore((s) => s.current);
+  const unreadCounts = useSessionStore((s) => s.unreadCounts);
   const loadSessionList = useSessionStore((s) => s.loadSessionList);
   const createNewSession = useSessionStore((s) => s.createNewSession);
   const openSession = useSessionStore((s) => s.openSession);
@@ -119,12 +123,47 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const [allExpanded, setAllExpanded] = useState(true);
   const [menuSessionPath, setMenuSessionPath] = useState<string | null>(null);
   const [menuWorkspaceKey, setMenuWorkspaceKey] = useState<string | null>(null);
-  const [pendingWorkspaceDelete, setPendingWorkspaceDelete] = useState<{
-    wsKey: string;
-    wsPath: string;
-    label: string;
-  } | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const draggingRef = useRef(false);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    };
+  }, []);
+
+  const onResizeMouseDown = (e: React.MouseEvent) => {
+    e.preventDefault();
+    dragCleanupRef.current?.();
+    draggingRef.current = true;
+    const startX = e.clientX;
+    const startWidth = sidebarWidth;
+
+    const onMove = (me: MouseEvent) => {
+      if (!draggingRef.current) return;
+      setSidebarWidth(startWidth + (me.clientX - startX));
+    };
+
+    const cleanup = () => {
+      draggingRef.current = false;
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      if (dragCleanupRef.current === cleanup) {
+        dragCleanupRef.current = null;
+      }
+    };
+
+    const onUp = () => {
+      cleanup();
+      persistPrefs();
+    };
+
+    dragCleanupRef.current = cleanup;
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
 
   useEffect(() => {
     if (sessionSearchTrigger > 0) {
@@ -279,12 +318,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     }
   };
 
-  const handleRenameWorkspace = (group: { wsKey: string; label: string }) => {
+  const handleRenameWorkspace = async (group: { wsKey: string; label: string }) => {
     setMenuWorkspaceKey(null);
-    const next = window.prompt(
-      t("sidebar.renameWorkspacePrompt"),
-      workspaceAliases[group.wsKey] || group.label
-    );
+    const next = await appPrompt({
+      title: t("sidebar.renameWorkspacePrompt"),
+      defaultValue: workspaceAliases[group.wsKey] || group.label,
+    });
     if (next === null) return;
     renameWorkspace(group.wsKey, next.trim());
   };
@@ -298,32 +337,34 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     }
   };
 
-  const handleRemoveWorkspace = (group: { wsKey: string; wsPath: string; label: string }) => {
+  const handleRemoveWorkspace = async (group: { wsKey: string; wsPath: string; label: string }) => {
     setMenuWorkspaceKey(null);
-    setPendingWorkspaceDelete(group);
-  };
-
-  const confirmRemoveWorkspace = async () => {
-    const target = pendingWorkspaceDelete;
-    if (!target) return;
-    setPendingWorkspaceDelete(null);
-    removeWorkspace(target.wsKey);
-    if (cwd && normWs(cwd) === target.wsKey) {
+    const ok = await appConfirm({
+      title: t("sidebar.deleteWorkspace"),
+      message: t("sidebar.deleteWorkspaceConfirm", { name: group.label }),
+      destructive: true,
+    });
+    if (!ok) return;
+    removeWorkspace(group.wsKey);
+    if (cwd && normWs(cwd) === group.wsKey) {
       useSessionStore.setState({ current: null, composerDraft: "", composerImages: [] });
       await setCwd("");
     }
   };
 
-  const toggleWorkspace = (wsKey: string) => {
+  const toggleWorkspace = (wsKey: string, currentlyCollapsed: boolean) => {
     setCollapsedWorkspaces((prev) => ({
       ...prev,
-      [wsKey]: !(prev[wsKey] ?? false),
+      [wsKey]: !currentlyCollapsed,
     }));
   };
 
   const handleRenameFromMenu = async (s: SessionSummary) => {
     setMenuSessionPath(null);
-    const next = window.prompt(t("header.renamePrompt"), s.name || "");
+    const next = await appPrompt({
+      title: t("header.renamePrompt"),
+      defaultValue: s.name || "",
+    });
     if (!next || !next.trim()) return;
     try {
       if (current?.sessionId === s.sessionId) {
@@ -340,7 +381,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const handleArchiveFromMenu = (s: SessionSummary) => {
     setMenuSessionPath(null);
     if (useSessionStore.getState().runStates[s.sessionId]?.isRunning) {
-      window.alert(t("sidebar.archiveRunning"));
+      void appAlert({
+        title: t("sidebar.archiveSession"),
+        message: t("sidebar.archiveRunning"),
+      });
       return;
     }
     archiveSession(s.sessionId);
@@ -377,78 +421,54 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const ThemeIcon = theme === "light" ? Sun : theme === "dark" ? Moon : Monitor;
 
   return (
-    <aside className="flex h-full w-[256px] flex-col bg-sidebar px-2.5 pb-2 select-none">
-      {/* Brand Row: Whale + PRAgent */}
-      <div className="flex h-[46px] shrink-0 items-center px-2 pt-1">
+    <aside
+      style={{ width: forceExpanded ? 288 : "var(--ui-sidebar-w)" }}
+      className="relative flex h-full shrink-0 flex-col bg-sidebar px-2.5 pb-2 select-none"
+    >
+      {!forceExpanded && (
+        <div
+          onMouseDown={onResizeMouseDown}
+          className="absolute -right-1 top-0 bottom-0 w-2 cursor-col-resize z-20 group"
+          title={t("sidebar.resizeTip")}
+        >
+          <div className="mx-auto h-full w-[2px] bg-transparent group-hover:bg-accent/50 transition-colors" />
+        </div>
+      )}
+      {/* Top Action Rows (New / Workspace / Settings) */}
+      <div className="pt-1 pb-1.5 space-y-[2px] shrink-0">
         <button
           type="button"
           onClick={() => handleNewSession()}
-          className="flex items-center gap-2 text-tx-primary hover:opacity-85 transition-opacity"
+          className="flex w-full h-[28px] items-center gap-2 rounded-[var(--ui-radius-pill)] px-2 text-[13px] font-medium text-tx-primary transition-colors hover:bg-hover cursor-pointer"
         >
-          <svg
-            width="24"
-            height="18"
-            viewBox="-1 -1 24 19"
-            fill="none"
-            className="shrink-0 text-accent"
-          >
-            <path d={WHALE_PATH} fill="currentColor" />
-          </svg>
-          <span className="font-serif text-[19px] font-medium tracking-tight leading-none">
-            PRAgent
+          <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border border-bd-strong text-tx-secondary">
+            <Plus className="w-3 h-3" strokeWidth={1.75} />
           </span>
+          <span className="truncate">{t("sidebar.newSession")}</span>
         </button>
-      </div>
-
-      {/* Primary "+ 新会话" Pill Button */}
-      <div className="mt-1 mb-2 shrink-0">
         <button
           type="button"
-          onClick={() => handleNewSession()}
-          className="group flex w-full h-9 items-center gap-2.5 rounded-lg px-2 text-[13px] font-medium text-tx-primary transition-colors hover:bg-hover cursor-pointer"
+          onClick={handleAddWorkspace}
+          className="flex w-full h-[28px] items-center gap-2 rounded-[var(--ui-radius-pill)] px-2 text-[13px] text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer"
         >
-          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent text-white transition-transform group-hover:scale-105">
-            <Plus className="w-3.5 h-3.5" strokeWidth={2.5} />
-          </span>
-          <span>{t("sidebar.newSession")}</span>
+          <FolderPlus className="w-4 h-4 shrink-0 text-tx-tertiary" strokeWidth={1.5} />
+          <span className="truncate">{t("sidebar.addWorkspace")}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => openSettings("agent")}
+          className="flex w-full h-[28px] items-center gap-2 rounded-[var(--ui-radius-pill)] px-2 text-[13px] text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer"
+        >
+          <SlidersHorizontal className="w-4 h-4 shrink-0 text-tx-tertiary" strokeWidth={1.5} />
+          <span className="truncate">{t("sidebar.settings")}</span>
         </button>
       </div>
 
-      {/* Workspace Section Header: "工作区" + Search / CollapseAll / AddWorkspace */}
-      <div className="flex h-8 shrink-0 items-center justify-between px-2 text-tx-tertiary">
-        {!searchOpen ? (
-          <>
-            <span className="text-[12px] font-medium">{t("sidebar.workspaces")}</span>
-            <div className="flex items-center gap-0.5">
-              <button
-                type="button"
-                onClick={() => setSearchOpen(true)}
-                className="flex h-7 w-7 items-center justify-center rounded-lg hover:bg-hover hover:text-tx-primary transition-colors"
-                title={t("sidebar.searchTooltip")}
-              >
-                <Search className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={toggleAllWorkspaces}
-                className="flex h-7 w-7 items-center justify-center rounded-lg hover:bg-hover hover:text-tx-primary transition-colors"
-                title={allExpanded ? t("sidebar.collapseAll") : t("sidebar.expandAll")}
-              >
-                <ChevronsUpDown className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={handleAddWorkspace}
-                className="flex h-7 w-7 items-center justify-center rounded-lg hover:bg-hover hover:text-tx-primary transition-colors"
-                title={t("sidebar.addWorkspace")}
-              >
-                <FolderPlus className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </>
-        ) : (
-          <div className="flex w-full items-center gap-1.5 rounded-lg border-[0.5px] border-bd-divider bg-canvas px-2 h-7">
-            <Search className="w-3.5 h-3.5 text-tx-muted shrink-0" />
+      {/* Inline Search Filter (toggled from footer search icon or shortcut) */}
+      {searchOpen && (
+        <div className="mb-1.5 shrink-0 px-0.5">
+          <div className="flex w-full items-center gap-1.5 rounded-[var(--ui-radius-pill)] border-[0.5px] border-bd-divider bg-canvas px-2 h-7">
+            <Search className="w-3.5 h-3.5 text-tx-muted shrink-0" strokeWidth={1.5} />
             <input
               ref={searchInputRef}
               type="text"
@@ -473,54 +493,47 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               }}
               className="text-tx-muted hover:text-tx-primary"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-3.5 h-3.5" strokeWidth={1.5} />
             </button>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
-      {/* Workspace Accordion Tree + Nested Sessions */}
-      <div className="flex-1 overflow-y-auto py-1 space-y-0.5">
+      {/* Project Groups + Session Rows */}
+      <div className="flex-1 overflow-y-auto pb-2">
         {workspaceGroups.length === 0 ? (
           <div className="px-3 py-6 text-center text-xs text-tx-muted">
             {t("sidebar.noWorkspaces")}
           </div>
         ) : (
           workspaceGroups.map((group) => {
-            const isActiveWs = Boolean(cwd) && group.wsKey === normWs(cwd);
+            const activeWsRaw = current?.cwd || cwd;
+            const isActiveWs = Boolean(activeWsRaw) && group.wsKey === normWs(activeWsRaw);
             const hasSearch = searchQuery.trim().length > 0;
             const isCollapsed = hasSearch
               ? false
               : collapsedWorkspaces[group.wsKey] ??
                 (workspaceGroups.length > 1 && !isActiveWs);
             return (
-              <div key={group.wsKey} className="space-y-0.5">
-                {/* Workspace Folder Row */}
+              <div key={group.wsKey} className="mt-3 first:mt-1">
+                {/* Project Group Row */}
                 <div
                   role="button"
                   tabIndex={0}
-                  onClick={() => toggleWorkspace(group.wsKey)}
+                  aria-expanded={!isCollapsed}
+                  onClick={() => toggleWorkspace(group.wsKey, isCollapsed)}
                   onKeyDown={(e) => {
                     // Nested action/menu buttons must keep their own Enter/Space.
                     if (e.target !== e.currentTarget) return;
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
-                      toggleWorkspace(group.wsKey);
+                      toggleWorkspace(group.wsKey, isCollapsed);
                     }
                   }}
-                  className="group relative flex items-center justify-between rounded-lg px-2 py-1.5 text-[13px] cursor-pointer hover:bg-hover transition-colors"
+                  className="group relative flex h-[26px] items-center justify-between rounded-[var(--ui-radius-pill)] px-2 text-[12px] cursor-pointer hover:bg-hover transition-colors"
                   title={group.wsPath}
                 >
-                  <div className="flex items-center gap-2 min-w-0">
-                    {!isCollapsed ? (
-                      <FolderOpen
-                        className={`w-4 h-4 shrink-0 ${
-                          isActiveWs ? "text-accent" : "text-tx-tertiary"
-                        }`}
-                      />
-                    ) : (
-                      <Folder className="w-4 h-4 shrink-0 text-tx-tertiary" />
-                    )}
+                  <div className="flex items-center gap-1 min-w-0">
                     <span
                       className={`truncate font-medium ${
                         isActiveWs ? "text-tx-primary" : "text-tx-secondary"
@@ -528,6 +541,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     >
                       {group.label}
                     </span>
+                    {!isCollapsed ? (
+                      <ChevronDown className="w-3 h-3 shrink-0 text-tx-tertiary" strokeWidth={1.5} />
+                    ) : (
+                      <ChevronRight className="w-3 h-3 shrink-0 text-tx-tertiary" strokeWidth={1.5} />
+                    )}
                   </div>
 
                   <div className="flex items-center gap-0.5">
@@ -542,7 +560,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-hover-solid text-tx-tertiary hover:text-tx-primary transition-opacity"
                       title={t("sidebar.workspaceMore")}
                     >
-                      <MoreHorizontal className="w-3.5 h-3.5" />
+                      <MoreHorizontal className="w-3.5 h-3.5" strokeWidth={1.5} />
                     </button>
                     <button
                       type="button"
@@ -550,10 +568,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                         e.stopPropagation();
                         handleNewSession(group.wsPath);
                       }}
-                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-hover-solid text-tx-tertiary hover:text-tx-primary transition-opacity"
+                      className="p-0.5 rounded hover:bg-hover-solid text-tx-tertiary hover:text-tx-primary transition-colors"
                       title={t("sidebar.newInWorkspace")}
                     >
-                      <Plus className="w-3.5 h-3.5" />
+                      <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
                     </button>
                   </div>
 
@@ -602,15 +620,22 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
                 {/* Nested Sessions under Workspace */}
                 {!isCollapsed && group.sessions.length > 0 && (
-                  <div className="space-y-0.5 pl-3">
+                  <div className="mt-[2px] space-y-[2px]">
                     {group.sessions.map((s) => {
-                      const isActiveSess = current?.sessionPath === s.sessionPath;
+                      const isActiveSess = Boolean(
+                        current &&
+                          (s.sessionId === current.sessionId ||
+                            normWs(s.sessionPath) === normWs(current.sessionPath))
+                      );
                       const isPinned = pinnedSessionIds.includes(s.sessionId);
+                      const unread = unreadCounts[s.sessionId] ?? 0;
+                      const relTime = formatRelativeTime(s.updatedAt, t);
                       return (
                         <div
                           key={s.sessionPath}
                           role="button"
                           tabIndex={0}
+                          aria-current={isActiveSess ? "page" : undefined}
                           onClick={() => handleOpenSession(s.sessionPath)}
                           onKeyDown={(e) => {
                             if (e.target !== e.currentTarget) return;
@@ -619,21 +644,37 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                               handleOpenSession(s.sessionPath);
                             }
                           }}
-                          className={`group relative flex items-center gap-2 rounded-lg px-2.5 py-[6px] text-[13px] cursor-pointer transition-colors ${
+                          className={`group relative flex h-[28px] items-center gap-1.5 rounded-[var(--ui-radius-pill)] pl-3.5 pr-2 text-[13px] cursor-pointer transition-colors ${
                             isActiveSess
-                              ? "bg-active text-tx-primary font-medium"
+                              ? "bg-active text-tx-primary font-medium ring-1 ring-inset ring-bd-strong"
                               : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
                           }`}
-                          title={s.name || s.previewText}
+                          title={relTime ? `${s.name || s.previewText} · ${relTime}` : (s.name || s.previewText)}
                         >
-                          {isPinned && <Pin className="w-3 h-3 shrink-0 text-accent" />}
+                          {isActiveSess && (
+                            <span
+                              aria-hidden="true"
+                              className="absolute left-1 top-1/2 h-3.5 w-[3px] -translate-y-1/2 rounded-full bg-accent"
+                            />
+                          )}
+                          {isPinned && <Pin className="w-3 h-3 shrink-0 text-accent" strokeWidth={1.5} />}
                           <SidebarSessionStatus sessionId={s.sessionId} />
-                          <span className="truncate flex-1">
+                          <span className="truncate min-w-0 flex-1">
                             {s.name || s.previewText}
                           </span>
-                          <span className="text-[11px] text-tx-muted shrink-0 group-hover:hidden">
-                            {formatRelativeTime(s.updatedAt, t)}
-                          </span>
+                          {unread > 0 ? (
+                            <span className="shrink-0 rounded-[4px] bg-selector px-1.5 py-[1px] text-[11px] leading-[14px] font-medium text-tx-secondary tabular-nums group-hover:hidden">
+                              {unread}
+                            </span>
+                          ) : relTime ? (
+                            <span
+                              className={`shrink-0 text-[11px] tabular-nums group-hover:hidden ${
+                                isActiveSess ? "text-tx-secondary" : "text-tx-muted"
+                              }`}
+                            >
+                              {relTime}
+                            </span>
+                          ) : null}
                           <button
                             type="button"
                             onClick={(e) => {
@@ -645,7 +686,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                             className="hidden group-hover:inline-flex p-0.5 rounded hover:bg-hover-solid text-tx-tertiary hover:text-tx-primary shrink-0"
                             title={t("sidebar.moreActions")}
                           >
-                            <MoreHorizontal className="w-3.5 h-3.5" />
+                            <MoreHorizontal className="w-3.5 h-3.5" strokeWidth={1.5} />
                           </button>
 
                           {menuSessionPath === s.sessionPath && (
@@ -715,25 +756,32 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         )}
       </div>
 
-      {/* Bottom Profile & Settings Footer */}
-      <div className="pt-2 px-1 flex items-center justify-between gap-1 shrink-0">
+      {/* Bottom User Row & Quick Tools */}
+      <div className="pt-2 px-0.5 flex items-center justify-between gap-1 shrink-0">
         <button
           type="button"
           onClick={() => openSettings("general")}
-          className="flex flex-1 items-center gap-2 rounded-xl px-2 py-1.5 text-[12px] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors min-w-0"
+          className="flex flex-1 items-center gap-2 rounded-[var(--ui-radius-pill)] px-1.5 py-1 text-[12px] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors min-w-0"
           title={t("sidebar.settings")}
         >
-          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-brand text-brand-fg text-[11px] font-semibold">
-            π
-          </span>
+          <BrandLogo variant="badge" size={24} className="rounded-[6px]" />
           <span className="truncate">{t("sidebar.localEngine")}</span>
+          <ChevronDown className="w-3 h-3 shrink-0 text-tx-tertiary" strokeWidth={1.5} />
         </button>
 
         <div className="flex items-center gap-0.5 shrink-0">
           <button
             type="button"
+            onClick={toggleAllWorkspaces}
+            className="flex h-7 w-7 items-center justify-center rounded-[var(--ui-radius-pill)] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors"
+            title={allExpanded ? t("sidebar.collapseAll") : t("sidebar.expandAll")}
+          >
+            <ChevronsUpDown className="w-3.5 h-3.5" strokeWidth={1.5} />
+          </button>
+          <button
+            type="button"
             onClick={cycleTheme}
-            className="p-1.5 rounded-lg text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors"
+            className="flex h-7 w-7 items-center justify-center rounded-[var(--ui-radius-pill)] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors"
             title={`${t("settings.theme")}: ${
               theme === "light"
                 ? t("settings.theme.light")
@@ -742,65 +790,40 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 : t("settings.theme.system")
             }`}
           >
-            <ThemeIcon className="w-4 h-4" />
+            <ThemeIcon className="w-3.5 h-3.5" strokeWidth={1.5} />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSearchOpen((open) => {
+                const next = !open;
+                if (next) {
+                  requestAnimationFrame(() => searchInputRef.current?.focus());
+                } else {
+                  setSearchQuery("");
+                }
+                return next;
+              });
+            }}
+            className={`flex h-7 w-7 items-center justify-center rounded-[var(--ui-radius-pill)] transition-colors ${
+              searchOpen
+                ? "bg-hover text-tx-primary"
+                : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
+            }`}
+            title={t("sidebar.searchTooltip")}
+          >
+            <Search className="w-3.5 h-3.5" strokeWidth={1.5} />
           </button>
           <button
             type="button"
             onClick={() => openSettings("general")}
-            className="p-1.5 rounded-lg text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors"
+            className="flex h-7 w-7 items-center justify-center rounded-[var(--ui-radius-pill)] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors"
             title={t("sidebar.settings")}
           >
-            <Settings className="w-4 h-4" />
+            <Settings className="w-3.5 h-3.5" strokeWidth={1.5} />
           </button>
         </div>
       </div>
-
-      {pendingWorkspaceDelete && (
-        <div
-          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/20 p-4"
-          onClick={() => setPendingWorkspaceDelete(null)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="delete-workspace-title"
-            className="w-full max-w-[440px] overflow-hidden rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b-[0.5px] border-bd-subtle px-4 py-3">
-              <h3 id="delete-workspace-title" className="text-[13px] font-semibold text-tx-primary">
-                {t("sidebar.deleteWorkspace")}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setPendingWorkspaceDelete(null)}
-                className="rounded-lg p-1 text-tx-tertiary hover:bg-hover hover:text-tx-primary"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            <div className="px-4 py-5 text-[13px] leading-relaxed text-tx-secondary">
-              {t("sidebar.deleteWorkspaceConfirm", { name: pendingWorkspaceDelete.label })}
-            </div>
-            <div className="flex justify-end gap-2 border-t-[0.5px] border-bd-subtle px-4 py-3">
-              <button
-                type="button"
-                onClick={() => setPendingWorkspaceDelete(null)}
-                className="rounded-lg border-[0.5px] border-bd-strong px-3 py-1.5 text-[12px] text-tx-secondary hover:bg-hover"
-              >
-                {t("common.cancel")}
-              </button>
-              <button
-                type="button"
-                onClick={confirmRemoveWorkspace}
-                className="rounded-lg bg-danger px-3 py-1.5 text-[12px] font-medium text-white hover:opacity-90"
-              >
-                {t("common.confirm")}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </aside>
   );
 };

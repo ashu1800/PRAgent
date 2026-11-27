@@ -31,7 +31,17 @@ function formatPopoverTokens(n: number): string {
 export const StatsPills: React.FC = () => {
   const current = useSessionStore((s) => s.current);
   const streamingActive = useSessionStore((s) => Boolean(s.streaming));
-  const liveTools = useSessionStore((s) => s.liveTools);
+  // Ignore high-frequency `liveTools[id].output` string growth; only recompute when tool
+  // status or duration settles.
+  const liveToolTimingKey = useSessionStore((s) => {
+    let key = "";
+    for (const [id, lt] of Object.entries(s.liveTools)) {
+      if (typeof lt.durationMs === "number") {
+        key += `${id}:${lt.durationMs};`;
+      }
+    }
+    return key;
+  });
   const bundle = useConfigStore((s) => s.bundle);
   const { locale, t } = useI18n();
   const [openPopover, setOpenPopover] = useState<"session" | "tokens" | "context" | null>(null);
@@ -168,9 +178,9 @@ export const StatsPills: React.FC = () => {
 
   const metrics = useMemo(() => {
     if (!current || !historical) return null;
-    // Read the latest streaming object inside the 300ms timer instead of subscribing to
-    // every token; this keeps the metrics pill from re-rendering on each text delta.
-    const streaming = streamingActive ? useSessionStore.getState().streaming : null;
+    // Read the latest streaming/liveTools objects inside the 300ms timer instead of
+    // subscribing to every token or bash output chunk.
+    const { streaming, liveTools } = useSessionStore.getState();
 
     let modelDurationMs = historical.modelDurationMs;
     let toolDurationMs = historical.toolDurationMs;
@@ -184,7 +194,7 @@ export const StatsPills: React.FC = () => {
 
     // Live streaming speed & timing estimate if generating
     let liveTps: number | null = null;
-    if (streaming) {
+    if (streamingActive && streaming) {
       modelDurationMs += Math.max(0, nowMs - streaming.startedAt);
       if (streaming.firstTokenAt !== undefined) {
         ttftSamples.push(Math.max(0, streaming.firstTokenAt - streaming.startedAt));
@@ -239,7 +249,7 @@ export const StatsPills: React.FC = () => {
       totalCostUsd: historical.totalCostUsd,
       hasCost: historical.hasCost,
     };
-  }, [current, historical, streamingActive, liveTools, nowMs]);
+  }, [current, historical, streamingActive, liveToolTimingKey, nowMs]);
 
   if (!metrics) return null;
 

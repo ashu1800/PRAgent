@@ -16,7 +16,7 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({ stats, className = "
   const circumference = 2 * Math.PI * radius;
   const dashOffset = circumference * (1 - pct / 100);
   const color =
-    pct > 85 ? "var(--dsw-danger)" : pct > 65 ? "var(--dsw-warning)" : "var(--dsw-success)";
+    pct > 85 ? "var(--ui-danger)" : pct > 65 ? "var(--ui-warning)" : "var(--ui-accent)";
   const breakdown = getContextBreakdown(stats);
 
   const rows = [

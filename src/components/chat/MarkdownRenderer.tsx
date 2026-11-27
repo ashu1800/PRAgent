@@ -7,6 +7,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { Check, Copy } from "lucide-react";
 import { highlightCodeHtml } from "@/lib/shiki";
 import { safeCopyText } from "@/lib/clipboard";
+import { splitStreamingMarkdownBlocks } from "@/lib/markdownBlocks";
 import { useAppStore } from "@/stores/useAppStore";
 import { useI18n } from "@/lib/i18n";
 
@@ -34,9 +35,16 @@ interface MarkdownRendererProps {
 function useThrottledText(value: string, delayMs: number): string {
   const [text, setText] = useState(value);
   const lastUpdatedRef = useRef<number>(0);
+  const latestValueRef = useRef(value);
+  const timerRef = useRef<number | null>(null);
+  latestValueRef.current = value;
 
   useEffect(() => {
     if (delayMs <= 0) {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
       lastUpdatedRef.current = 0;
       setText(value);
       return;
@@ -44,16 +52,31 @@ function useThrottledText(value: string, delayMs: number): string {
     const now = typeof performance !== "undefined" ? performance.now() : Date.now();
     const elapsed = now - lastUpdatedRef.current;
     if (elapsed >= delayMs) {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
       lastUpdatedRef.current = now;
       setText(value);
       return;
     }
-    const timer = window.setTimeout(() => {
-      lastUpdatedRef.current = typeof performance !== "undefined" ? performance.now() : Date.now();
-      setText(value);
-    }, delayMs - elapsed);
-    return () => window.clearTimeout(timer);
+    if (timerRef.current === null) {
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        lastUpdatedRef.current = typeof performance !== "undefined" ? performance.now() : Date.now();
+        setText(latestValueRef.current);
+      }, delayMs - elapsed);
+    }
   }, [value, delayMs]);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
 
   return delayMs <= 0 ? value : text;
 }
@@ -64,10 +87,10 @@ const REMARK_PLUGINS = [remarkGfm, remarkMath];
 const REHYPE_PLUGINS = [rehypeKatex];
 const MARKDOWN_COMPONENTS: Components = {
           h1: ({ children }) => (
-            <h1 className="text-lg font-semibold text-warning mt-3 mb-1">{children}</h1>
+            <h1 className="text-lg font-semibold text-tx-primary mt-3 mb-1">{children}</h1>
           ),
           h2: ({ children }) => (
-            <h2 className="text-base font-semibold text-warning mt-3 mb-1">{children}</h2>
+            <h2 className="text-base font-semibold text-tx-primary mt-3 mb-1">{children}</h2>
           ),
           h3: ({ children }) => (
             <h3 className="text-sm font-semibold text-tx-primary mt-2 mb-1">{children}</h3>
@@ -77,10 +100,10 @@ const MARKDOWN_COMPONENTS: Components = {
           ),
           p: ({ children }) => <p className="leading-relaxed">{children}</p>,
           ul: ({ children }) => (
-            <ul className="list-disc pl-5 space-y-1 marker:text-warning">{children}</ul>
+            <ul className="list-disc pl-5 space-y-1 marker:text-tx-tertiary">{children}</ul>
           ),
           ol: ({ children }) => (
-            <ol className="list-decimal pl-5 space-y-1 marker:text-warning">{children}</ol>
+            <ol className="list-decimal pl-5 space-y-1 marker:text-tx-tertiary">{children}</ol>
           ),
           li: ({ children }) => <li className="leading-relaxed">{children}</li>,
           a: ({ href, children }) =>
@@ -92,7 +115,7 @@ const MARKDOWN_COMPONENTS: Components = {
                   openUrl(href).catch(() => {});
                 }}
                 rel="noreferrer"
-                className="text-state-done hover:underline cursor-pointer"
+                className="text-accent-ink hover:underline cursor-pointer"
               >
                 {children}
               </a>
@@ -100,7 +123,7 @@ const MARKDOWN_COMPONENTS: Components = {
               <span className="text-tx-secondary">{children}</span>
             ),
           blockquote: ({ children }) => (
-            <blockquote className="rounded-r-lg border-l-2 border-warning bg-warning-bg/50 py-1.5 pl-3 pr-2 text-tx-secondary italic">
+            <blockquote className="rounded-r-lg border-l-2 border-bd-strong bg-surface/60 py-1.5 pl-3 pr-2 text-tx-secondary italic">
               {children}
             </blockquote>
           ),
@@ -118,7 +141,7 @@ const MARKDOWN_COMPONENTS: Components = {
             </div>
           ),
           th: ({ children }) => (
-            <th className="border border-bd-subtle bg-warning-bg/40 px-2.5 py-1.5 text-left font-medium text-warning">
+            <th className="border border-bd-subtle bg-surface px-2.5 py-1.5 text-left font-semibold text-tx-primary">
               {children}
             </th>
           ),
@@ -139,7 +162,7 @@ const MARKDOWN_COMPONENTS: Components = {
           code({ children, node: _node, ...props }) {
             return (
               <code
-                className="rounded bg-code px-1.5 py-0.5 font-mono text-[0.88em] text-warning border border-warning/30"
+                className="rounded-[var(--ui-radius-pill)] bg-code px-1.5 py-0.5 font-mono text-[0.88em] text-tx-primary border border-bd-subtle"
                 {...props}
               >
                 {children}
@@ -148,27 +171,54 @@ const MARKDOWN_COMPONENTS: Components = {
           },
 };
 
+const SettledMarkdownChunk: React.FC<{ content: string }> = memo(({ content }) => (
+  <StreamingContext.Provider value={false}>
+    <ReactMarkdown
+      remarkPlugins={REMARK_PLUGINS}
+      rehypePlugins={REHYPE_PLUGINS}
+      components={MARKDOWN_COMPONENTS}
+    >
+      {content}
+    </ReactMarkdown>
+  </StreamingContext.Provider>
+));
+SettledMarkdownChunk.displayName = "SettledMarkdownChunk";
+
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ content, streaming = false }) => {
   const pacedContent = useSmoothStreamText(content, streaming);
   const renderedContent = useThrottledText(pacedContent, streaming ? 45 : 0);
-  // Smooth pacing re-renders every animation frame; only re-parse Markdown when
-  // the throttled text actually changes.
-  const tree = useMemo(
-    () => (
-      <ReactMarkdown
-        remarkPlugins={REMARK_PLUGINS}
-        rehypePlugins={REHYPE_PLUGINS}
-        components={MARKDOWN_COMPONENTS}
-      >
-        {renderedContent}
-      </ReactMarkdown>
-    ),
-    [renderedContent]
+
+  const { settled, tail } = useMemo(
+    () =>
+      streaming
+        ? splitStreamingMarkdownBlocks(renderedContent)
+        : { settled: [] as string[], tail: renderedContent },
+    [renderedContent, streaming]
   );
+
+  // Smooth pacing re-renders every animation frame; only re-parse Markdown for the
+  // mutable tail when streaming, leaving completed prefix blocks memoized.
+  const tailTree = useMemo(
+    () =>
+      tail ? (
+        <ReactMarkdown
+          remarkPlugins={REMARK_PLUGINS}
+          rehypePlugins={REHYPE_PLUGINS}
+          components={MARKDOWN_COMPONENTS}
+        >
+          {tail}
+        </ReactMarkdown>
+      ) : null,
+    [tail]
+  );
+
   return (
     <StreamingContext.Provider value={streaming}>
       <div className="prose-dsh text-tx-primary leading-relaxed break-words space-y-2.5 text-[14px]">
-        {tree}
+        {settled.map((chunk, idx) => (
+          <SettledMarkdownChunk key={idx} content={chunk} />
+        ))}
+        {tailTree}
       </div>
     </StreamingContext.Provider>
   );

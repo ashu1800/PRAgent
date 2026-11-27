@@ -3,20 +3,24 @@ import { expect, test, type Page } from "@playwright/test";
 // Behaviour regressions from docs/06 §5.3, run against the browser IPC mock.
 // They guard fixes from the 2026-11-27 review so the view-layer rewrite can't silently undo them.
 
-type Probe = { calls: string[]; activeRuns: number };
+type Probe = { calls: string[]; activeRuns: number; turnRenders?: Record<string, number> };
 
 const probe = (page: Page) => page.evaluate(() => window.__PRAGENT_MOCK__ as unknown as Probe);
 const callCount = async (page: Page, cmd: string) => (await probe(page)).calls.filter((c) => c === cmd).length;
 
 /** Distance in px between the chat scroller's viewport bottom and its content bottom. */
-const distanceFromBottom = (page: Page) =>
+const scrollMetrics = (page: Page) =>
   page.evaluate(() => {
     const turn = document.querySelector("[data-turn-id]");
     let el = turn?.parentElement ?? null;
     while (el && getComputedStyle(el).overflowY !== "auto") el = el.parentElement;
     if (!el) throw new Error("chat scroll container not found");
-    return el.scrollHeight - el.scrollTop - el.clientHeight;
+    return {
+      scrollTop: el.scrollTop,
+      distanceFromBottom: el.scrollHeight - el.scrollTop - el.clientHeight,
+    };
   });
+const distanceFromBottom = async (page: Page) => (await scrollMetrics(page)).distanceFromBottom;
 
 const composer = (page: Page) => page.locator("textarea").first();
 
@@ -56,12 +60,15 @@ test("scrolling up mid-stream is respected, and reaching the bottom re-pins", as
   await scroller.hover();
   await page.mouse.wheel(0, -1500);
   await page.waitForTimeout(1500);
-  const releasedAt = await distanceFromBottom(page);
-  expect(releasedAt).toBeGreaterThan(200);
+  const before = await scrollMetrics(page);
+  expect(before.distanceFromBottom).toBeGreaterThan(200);
 
   await page.waitForTimeout(1500);
-  // Streaming content kept arriving; the view must not have been yanked back down.
-  expect(await distanceFromBottom(page)).toBeGreaterThanOrEqual(releasedAt);
+  // Streaming content kept arriving; scrollTop must not jump toward the bottom
+  // (allow minor scrollHeight shrink when the thinking preview collapses on messageEnd).
+  const after = await scrollMetrics(page);
+  expect(after.scrollTop).toBeLessThanOrEqual(before.scrollTop + 4);
+  expect(after.distanceFromBottom).toBeGreaterThan(before.distanceFromBottom - 64);
 
   await page.mouse.wheel(0, 100_000);
   await expect.poll(() => distanceFromBottom(page)).toBeLessThan(4);
@@ -91,18 +98,420 @@ test("one Enter burst submits exactly once", async ({ page }) => {
 
 test("terminal survives switching workbench tabs", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
-  await page.getByRole("button", { name: "终端" }).click();
+  await page.getByRole("button", { name: "终端" }).first().click();
   const term = page.locator(".xterm").first();
   await expect(term).toBeVisible();
   await expect(term).toContainText("mock");
   await term.evaluate((el) => el.setAttribute("data-regression-marker", "1"));
 
-  await page.getByRole("button", { name: "变更" }).click();
+  await page.getByRole("button", { name: "变更", exact: true }).first().click();
   await expect(term).toBeHidden();
-  await page.getByRole("button", { name: "终端" }).click();
+  await page.getByRole("button", { name: "终端" }).first().click();
 
   await expect(page.locator('.xterm[data-regression-marker="1"]')).toBeVisible();
   await expect(term).toContainText("mock");
   expect(await callCount(page, "terminal_spawn")).toBe(1);
   expect(await callCount(page, "terminal_kill")).toBe(0);
+});
+
+test("Ctrl+B toggles sidebar outside terminal, and Alt+Arrows navigate session history", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  const sidebar = page.locator("aside.bg-sidebar").first();
+  await expect(sidebar).toBeVisible();
+
+  await page.keyboard.press("Control+b");
+  await expect(sidebar).toHaveCount(0);
+
+  await page.keyboard.press("Control+b");
+  await expect(sidebar).toBeVisible();
+
+  // Focus inside xterm: Ctrl+B and Ctrl+Shift+M must be owned by the terminal.
+  await page.getByRole("button", { name: "终端" }).click();
+  const termInput = page.locator(".xterm-helper-textarea").first();
+  await termInput.focus();
+  await page.keyboard.press("Control+b");
+  await expect(sidebar).toBeVisible();
+  await page.keyboard.press("Control+Shift+M");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+
+  // Click another session in the sidebar, verify Alt+Arrow inside textarea does not navigate away,
+  // then verify Alt+Arrow outside textarea navigates back and forward.
+  await expect(sidebar.locator('[aria-current="page"]')).toContainText("修复 formatDuration");
+  await page.getByText("重构侧边栏分组").click();
+  await expect(page.locator("button", { hasText: "重构侧边栏分组" }).first()).toBeVisible();
+  await expect(sidebar.locator('[aria-current="page"]')).toContainText("重构侧边栏分组");
+
+  await composer(page).focus();
+  await page.keyboard.press("Alt+ArrowLeft");
+  await expect(page.locator("button", { hasText: "重构侧边栏分组" }).first()).toBeVisible();
+
+  await composer(page).blur();
+  await page.keyboard.press("Alt+ArrowLeft");
+  await expect(page.locator("button", { hasText: "修复 formatDuration" }).first()).toBeVisible();
+  await expect(sidebar.locator('[aria-current="page"]')).toContainText("修复 formatDuration");
+
+  await page.keyboard.press("Alt+ArrowRight");
+  await expect(page.locator("button", { hasText: "重构侧边栏分组" }).first()).toBeVisible();
+  await expect(sidebar.locator('[aria-current="page"]')).toContainText("重构侧边栏分组");
+});
+
+test("sidebar width is draggable and clamped between 216px and 420px", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  const sidebar = page.locator("aside").first();
+  const box = await sidebar.boundingBox();
+  expect(box).not.toBeNull();
+  expect(Math.round(box!.width)).toBe(288);
+
+  const handle = sidebar.locator('[title*="宽度"], [title*="resize"]').first();
+  const hBox = await handle.boundingBox();
+  expect(hBox).not.toBeNull();
+
+  const startX = hBox!.x + hBox!.width / 2;
+  const startY = hBox!.y + hBox!.height / 2;
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(100, startY);
+  await page.mouse.up();
+
+  const minBox = await sidebar.boundingBox();
+  expect(Math.round(minBox!.width)).toBe(216);
+});
+
+test("background session completion shows unread badge in sidebar and clears on open", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark&speed=slow");
+  await composer(page).fill("后台运行一条消息");
+  await composer(page).press("Enter");
+  await expect.poll(async () => (await probe(page)).activeRuns).toBe(1);
+
+  const sidebar = page.locator("aside.bg-sidebar");
+  await sidebar.getByText("重构侧边栏分组").click();
+  await waitForRunsToFinish(page);
+
+  const originRow = sidebar.locator('[role="button"]', { hasText: "修复 formatDuration" }).first();
+  await expect(originRow.getByText("1", { exact: true })).toBeVisible();
+
+  await originRow.click();
+  await expect(originRow.getByText("1", { exact: true })).toHaveCount(0);
+});
+
+test("Ctrl+Shift+M/I/E open menus and number keys select options", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+
+  await page.keyboard.press("Control+Shift+M");
+  const permMenu = page.getByRole("menu").last();
+  await expect(permMenu).toBeVisible();
+  await page.keyboard.press("1");
+  await expect(permMenu).toBeHidden();
+  expect(await callCount(page, "config_save_settings")).toBe(1);
+
+  await page.keyboard.press("Control+Shift+I");
+  const modelMenu = page.getByRole("menu").last();
+  await expect(modelMenu).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(modelMenu).toBeHidden();
+
+  await page.keyboard.press("Control+Shift+E");
+  const effortMenu = page.getByRole("menu").last();
+  await expect(effortMenu).toBeVisible();
+  await page.keyboard.press("4");
+  await expect(effortMenu).toBeHidden();
+  await expect(page.getByRole("button", { name: /Mock Sonnet/i })).toContainText("Medium");
+});
+
+test("turn jump expands window and scrolls to out-of-window turns", async ({ page }) => {
+  await open(page, "scenario=long&theme=dark");
+  await expect(page.locator('[data-turn-id="lu0"]')).toHaveCount(0);
+
+  await page.getByRole("button", { name: "跳转到第 1 轮" }).click();
+  await expect(page.locator('[data-turn-id="lu0"]').first()).toBeVisible();
+});
+
+test("turn jump from bottom reaches an already-rendered earlier turn and stays there", async ({ page }) => {
+  await open(page, "scenario=long&theme=dark");
+  await expect.poll(() => distanceFromBottom(page)).toBeLessThan(4);
+
+  // lu100 is inside the rendered 300-entry window (turns 85..159), offscreen above.
+  const target = page.locator('[data-turn-id="lu100"]').first();
+  await expect(target).toBeAttached();
+
+  await page.getByRole("button", { name: "跳转到第 101 轮" }).click();
+  await expect(target).toBeInViewport();
+  await page.waitForTimeout(600);
+  await expect(target).toBeInViewport();
+  expect(await distanceFromBottom(page)).toBeGreaterThan(200);
+});
+
+test("historical turns do not re-render while a reply streams", async ({ page }) => {
+  await open(page, "scenario=long&theme=dark&speed=slow");
+  const before = (await probe(page)).turnRenders?.["lu120"] ?? 0;
+  expect(before).toBeGreaterThan(0);
+
+  await composer(page).fill("流式期间不要重渲染历史轮次");
+  await composer(page).press("Enter");
+  await expect.poll(async () => (await probe(page)).activeRuns).toBe(1);
+
+  await page.waitForTimeout(1500);
+  const during = (await probe(page)).turnRenders?.["lu120"];
+  expect(during).toBe(before);
+  await waitForRunsToFinish(page);
+});
+
+test("switching theme synchronizes xterm palette", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  await page.getByRole("button", { name: "终端" }).click();
+  const viewport = page.locator(".xterm-viewport").first();
+  await expect(viewport).toBeVisible();
+  await expect
+    .poll(() => viewport.evaluate((el) => getComputedStyle(el).backgroundColor))
+    .toBe("rgb(21, 21, 21)");
+
+  const themeBtn = page.locator("aside.bg-sidebar button[title*='主题']").first();
+  for (let i = 0; i < 3; i++) {
+    const cur = await page.locator("html").getAttribute("data-theme");
+    if (cur === "light") break;
+    await themeBtn.click();
+  }
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await expect
+    .poll(() => viewport.evaluate((el) => getComputedStyle(el).backgroundColor))
+    .toBe("rgb(252, 252, 252)");
+});
+
+test("P6 pane shortcuts Ctrl+Shift+D, Ctrl+`, Ctrl+\\, and Ctrl+O work across panes", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+
+  await page.keyboard.press("Control+Shift+D");
+  await expect(page.getByText("Git 变更 (1)")).toBeVisible();
+
+  await page.keyboard.press("Control+Backquote");
+  const term = page.locator(".xterm").first();
+  await expect(term).toBeVisible();
+
+  await page.locator(".xterm-helper-textarea").first().focus();
+  await page.keyboard.press("Control+Backquote");
+  await expect(term).toBeHidden();
+
+  await page.keyboard.press("Control+Shift+D");
+  await expect(page.getByText("Git 变更 (1)")).toBeVisible();
+  await page.keyboard.press("Control+Backslash");
+  await expect(page.getByText("Git 变更 (1)")).toBeHidden();
+
+  const toggleBtn = page.locator("[data-turn-id] button[aria-expanded]").first();
+  await expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+  await page.keyboard.press("Control+o");
+  await expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Control+o");
+  await expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+});
+
+test("Ctrl+/ opens shortcut cheatsheet and links to hotkey settings", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  await page.keyboard.press("Control+Slash");
+  const dialog = page.getByRole("dialog", { name: /快捷键总表|Keyboard Shortcuts/i });
+  await expect(dialog).toBeVisible();
+
+  await dialog.getByRole("button", { name: /自定义快捷键|Customize Shortcuts/i }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("dialog", { name: /设置|Settings/i })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: /设置|Settings/i })).toBeHidden();
+});
+
+test("font preferences toggle local Anthropic stack and custom fonts live", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  const initialSans = await page.evaluate(() =>
+    getComputedStyle(document.documentElement).getPropertyValue("--ui-font-sans")
+  );
+  expect(initialSans).toContain("Anthropic Sans Web Text");
+
+  await page.keyboard.press("Control+Comma");
+  const settings = page.getByRole("dialog", { name: /设置|Settings/i });
+  await expect(settings).toBeVisible();
+
+  await settings.getByText(/优先使用本机已安装的 Anthropic 字体|Prefer locally installed Anthropic fonts/i).click();
+  const toggledSans = await page.evaluate(() =>
+    getComputedStyle(document.documentElement).getPropertyValue("--ui-font-sans")
+  );
+  expect(toggledSans).not.toContain("Anthropic Sans Web Text");
+  expect(toggledSans).toContain("Noto Sans SC");
+
+  await settings.getByPlaceholder(/JetBrains Mono/i).fill("Fira Code");
+  const customMono = await page.evaluate(() =>
+    getComputedStyle(document.documentElement).getPropertyValue("--ui-font-mono")
+  );
+  expect(customMono.startsWith("Fira Code")).toBe(true);
+});
+
+test("settings modal supports nav search filtering, theme buttons, and reduced motion", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  await page.keyboard.press("Control+Comma");
+  const settings = page.getByRole("dialog", { name: /设置|Settings/i });
+  await expect(settings).toBeVisible();
+
+  // Theme segmented control updates aria-pressed & document theme
+  const lightBtn = settings.getByRole("button", { name: /^浅色$|^Light$/i });
+  await lightBtn.click();
+  await expect(lightBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+
+  // Motion toggle sets data-motion="reduced" on root html element
+  await settings.getByRole("button", { name: /^减弱$|^Reduced$/i }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-motion", "reduced");
+  await settings.getByRole("button", { name: /^系统$|^System$/i }).click();
+  await expect(page.locator("html")).not.toHaveAttribute("data-motion", "reduced");
+
+  // Left sidebar search filters nav items and Enter switches to top match
+  const searchInput = settings.getByPlaceholder(/搜索设置|Search/i);
+  await searchInput.fill("hotkeys");
+  await expect(settings.getByRole("button", { name: /快捷键|Hotkeys/i })).toBeVisible();
+  await expect(settings.getByRole("button", { name: /通用|General/i })).toBeHidden();
+  await searchInput.press("Enter");
+  await expect(settings.getByRole("heading", { name: /快捷键|Hotkeys/i })).toBeVisible();
+});
+
+test("completed turn shows always-visible file diff summary and opens Changes pane on click", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+
+  const diffBtn = page.getByRole("button", { name: /1 个文件已变更|1 file changed/i });
+  await expect(diffBtn).toBeVisible();
+  await expect(diffBtn).toContainText("+4");
+  await expect(diffBtn).toContainText("-2");
+
+  await diffBtn.click();
+  await expect(page.getByText(/Git 变更 \(\d+\)|Git Changes \(\d+\)/i)).toBeVisible();
+  await expect(page.getByText("src/lib/format.ts").first()).toBeVisible();
+});
+
+test("Shift+Tab toggles plan mode while composer textarea is focused", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  const ta = composer(page);
+  await ta.focus();
+  await expect(ta).toHaveAttribute("placeholder", /输入内容|Type a message/i);
+
+  await page.keyboard.press("Shift+Tab");
+  await expect(ta).toHaveAttribute("placeholder", /计划模式|Plan mode/i);
+  await expect(ta).toBeFocused();
+
+  await page.keyboard.press("Shift+Tab");
+  await expect(ta).toHaveAttribute("placeholder", /输入内容|Type a message/i);
+});
+
+test("double-clicking terminal tab opens inline rename input without native prompt", async ({ page }) => {
+  let nativeDialogFired = false;
+  page.on("dialog", async (dialog) => {
+    nativeDialogFired = true;
+    await dialog.dismiss();
+  });
+
+  await open(page, "scenario=session&theme=dark");
+  await page.getByRole("button", { name: "终端" }).first().click();
+  const termTab = page.getByRole("tab").first();
+  await expect(termTab).toBeVisible();
+  await termTab.dblclick();
+
+  const renameInput = page.getByRole("textbox", { name: /重命名终端标签|Rename terminal tab/i });
+  await expect(renameInput).toBeVisible();
+  await expect(renameInput).toBeFocused();
+  await renameInput.fill("Build Shell");
+  await renameInput.press("Enter");
+
+  await expect(renameInput).toBeHidden();
+  await expect(page.getByText("Build Shell")).toBeVisible();
+  expect(nativeDialogFired).toBe(false);
+});
+
+test("in-app prompt and confirm dialogs replace native window.prompt/confirm", async ({ page }) => {
+  let nativeDialogFired = false;
+  page.on("dialog", async (dialog) => {
+    nativeDialogFired = true;
+    await dialog.dismiss();
+  });
+
+  await open(page, "scenario=session&theme=dark");
+  await composer(page).fill("/name");
+  await composer(page).press("Escape");
+  await composer(page).press("Enter");
+
+  const promptDialog = page.getByRole("dialog", { name: /重命名会话|Rename session/i });
+  await expect(promptDialog).toBeVisible();
+  const promptInput = promptDialog.getByRole("textbox");
+  await expect(promptInput).toBeFocused();
+  await promptInput.fill("自定义名称会话");
+  await promptInput.press("Enter");
+
+  await expect(promptDialog).toBeHidden();
+  await expect(page.locator("button", { hasText: "自定义名称会话" }).first()).toBeVisible();
+
+  await page.locator("button", { hasText: "自定义名称会话" }).first().click();
+  await page.getByRole("menuitem", { name: /删除会话|Delete/i }).click();
+  const confirmDialog = page.getByRole("alertdialog", { name: /删除会话|Delete session/i });
+  await expect(confirmDialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(confirmDialog).toBeHidden();
+  expect(nativeDialogFired).toBe(false);
+});
+
+test("clicking a collapsed non-active workspace expands it on the first click", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  const sidebar = page.locator("aside.bg-sidebar").first();
+  const otherWsBtn = sidebar.locator('[role="button"]', { hasText: "another-repo" }).first();
+  await expect(otherWsBtn).toHaveAttribute("aria-expanded", "false");
+
+  await otherWsBtn.click();
+  await expect(otherWsBtn).toHaveAttribute("aria-expanded", "true");
+  await expect(sidebar.getByText("排查终端乱码")).toBeVisible();
+
+  await otherWsBtn.click();
+  await expect(otherWsBtn).toHaveAttribute("aria-expanded", "false");
+});
+
+test("tool rows display live action verbs without redundant status bar above composer", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark&speed=slow");
+  await composer(page).fill("检查一下工具状态文案");
+  await composer(page).press("Enter");
+
+  await expect(page.getByText(/正在读取|Reading/i).first()).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText(/执行工具:|Running tool:/i)).toHaveCount(0);
+  await waitForRunsToFinish(page);
+});
+
+test("new session inherits previous session model and thinking level", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  const modelBtn = page.getByRole("button", { name: /Mock Sonnet/i }).first();
+  await expect(modelBtn).toContainText("Medium");
+
+  await page.keyboard.press("Control+Shift+E");
+  const effortMenu = page.getByRole("menu").last();
+  await effortMenu.getByRole("menuitemradio", { name: /Max/i }).click();
+  await expect(modelBtn).toContainText("Max");
+
+  await page.getByRole("button", { name: /^新会话$|^New session$/i }).first().click();
+  await expect(page.getByRole("button", { name: /Mock Sonnet/i }).first()).toContainText("Max");
+});
+
+test("SessionPanel git changes card renders compact filename with trailing line counts", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  const panel = page.locator("aside:visible").last();
+  await expect(panel.getByText(/Git 变更|Git changes/i)).toBeVisible();
+  const rowBtn = panel.locator("button", { hasText: "format.ts" }).first();
+  await expect(rowBtn).toBeVisible();
+  await expect(rowBtn).not.toContainText("src/lib/format.ts");
+  await expect(rowBtn).toContainText("+4");
+  await expect(rowBtn).toContainText("-2");
+});
+
+test("GitHub updater checks, downloads, and prompts relaunch", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark&update=available");
+  const updatePill = page.getByRole("button", { name: /新版本 v0\.2\.0|Update v0\.2\.0/i });
+  await expect(updatePill).toBeVisible({ timeout: 10_000 });
+  await updatePill.click();
+
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText(/发现新版本 v0\.2\.0|Update available: v0\.2\.0/i)).toBeVisible();
+  await expect(dialog.getByText(/Added GitHub Releases auto-updater/i)).toBeVisible();
+
+  await dialog.getByRole("button", { name: /下载并安装|Download & Install/i }).click();
+  await expect(dialog.getByRole("button", { name: /立即重启|Restart Now/i })).toBeVisible();
+  await expect(page.getByRole("button", { name: /重启以更新|Restart to Update/i })).toBeVisible();
 });

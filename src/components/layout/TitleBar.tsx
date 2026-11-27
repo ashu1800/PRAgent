@@ -3,6 +3,9 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   PanelLeft,
+  ArrowLeft,
+  ArrowRight,
+  Menu,
   Minus,
   Square,
   Copy,
@@ -14,10 +17,11 @@ import {
   Moon,
   Monitor,
   Languages,
-  MoreHorizontal,
   Terminal,
   Files,
   GitCompare,
+  Compass,
+  ListTodo,
   Cpu,
   Activity,
   ChevronDown,
@@ -25,11 +29,16 @@ import {
   ExternalLink,
   Pencil,
   Trash2,
+  Download,
+  RefreshCw,
 } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
+import { useUpdateStore } from "@/stores/useUpdateStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { api } from "@/lib/tauri";
+import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
+import { appConfirm } from "@/components/ui/AppDialog";
 import { useI18n } from "@/lib/i18n";
 
 export const TitleBar: React.FC = () => {
@@ -45,8 +54,12 @@ export const TitleBar: React.FC = () => {
   const setWorkbenchOpen = useAppStore((s) => s.setWorkbenchOpen);
   const sessionStatusOpen = useAppStore((s) => s.sessionStatusOpen);
   const setSessionStatusOpen = useAppStore((s) => s.setSessionStatusOpen);
+  const sessionHistoryLen = useAppStore((s) => s.sessionHistory.length);
+  const sessionHistoryIndex = useAppStore((s) => s.sessionHistoryIndex);
+  const navigateSessionHistory = useAppStore((s) => s.navigateSessionHistory);
   const { locale, setLocale, t } = useI18n();
   const createNewSession = useSessionStore((s) => s.createNewSession);
+  const openSession = useSessionStore((s) => s.openSession);
   const currentSession = useSessionStore((s) => s.current);
   const renameSession = useSessionStore((s) => s.renameSession);
   const deleteSession = useSessionStore((s) => s.deleteSession);
@@ -57,6 +70,11 @@ export const TitleBar: React.FC = () => {
   );
   const cwd = useWorkspaceStore((s) => s.cwd);
   const setCwd = useWorkspaceStore((s) => s.setCwd);
+  const updateStatus = useUpdateStore((s) => s.status);
+  const availableUpdate = useUpdateStore((s) => s.availableUpdate);
+  const updateProgressPct = useUpdateStore((s) => s.progressPct);
+  const dismissedVersion = useUpdateStore((s) => s.dismissedVersion);
+  const relaunchApp = useUpdateStore((s) => s.relaunchApp);
 
   const [maximized, setMaximized] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -148,7 +166,12 @@ export const TitleBar: React.FC = () => {
   const handleDeleteSession = async () => {
     if (!currentSession) return;
     closeTitleMenu();
-    if (!window.confirm(t("session.menu.deleteConfirm"))) return;
+    const ok = await appConfirm({
+      title: t("sidebar.deleteSession"),
+      message: t("session.menu.deleteConfirm"),
+      destructive: true,
+    });
+    if (!ok) return;
     try {
       await deleteSession(currentSession.sessionPath);
     } catch (err) {
@@ -171,41 +194,34 @@ export const TitleBar: React.FC = () => {
     }
   };
 
+  const canGoBack = sessionHistoryIndex > 0;
+  const canGoForward = sessionHistoryIndex >= 0 && sessionHistoryIndex < sessionHistoryLen - 1;
+
+  const handleHistoryNavigate = async (delta: -1 | 1) => {
+    const targetPath = navigateSessionHistory(delta);
+    if (!targetPath) return;
+    try {
+      const loaded = await openSession(targetPath);
+      if (loaded?.cwd && normalizeWorkspacePathKey(loaded.cwd) !== normalizeWorkspacePathKey(cwd)) {
+        pushRecentCwd(loaded.cwd);
+        await setCwd(loaded.cwd);
+      }
+    } catch (err) {
+      console.error("Failed to navigate session history:", err);
+    }
+  };
+
   const iconButton =
-    "flex h-8 w-8 items-center justify-center rounded-lg text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary";
+    "flex h-7 w-7 items-center justify-center rounded-[var(--ui-radius-pill)] text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary disabled:opacity-35 disabled:pointer-events-none";
 
   return (
-    <div className="relative flex h-11 shrink-0 items-center justify-between bg-sidebar pl-2 pr-0 select-none z-40">
-      <div className="flex items-center gap-1">
-        <button
-          type="button"
-          onClick={toggleSidebar}
-          className={`${iconButton} ${sidebarCollapsed ? "" : "bg-hover text-tx-primary"}`}
-          title={sidebarCollapsed ? t("win.expandSidebar") : t("win.collapseSidebar")}
-        >
-          <PanelLeft className="h-[15px] w-[15px]" />
-        </button>
-
-        <div className="mx-1 h-4 w-[0.5px] bg-bd-subtle" />
-
-        <button
-          type="button"
-          onClick={handleNewSession}
-          className={iconButton}
-          title={t("menu.newSession")}
-        >
-          <SquarePen className="h-[15px] w-[15px]" />
-        </button>
-
-        <button
-          type="button"
-          onClick={handleOpenFolder}
-          className={iconButton}
-          title={t("menu.openWorkspace")}
-        >
-          <FolderOpen className="h-[15px] w-[15px]" />
-        </button>
-
+    <div className="relative flex h-[var(--ui-titlebar-h)] shrink-0 items-center bg-canvas select-none z-40">
+      {/* Left segment matches sidebar width & surface */}
+      <div
+        className={`flex h-full shrink-0 items-center gap-0.5 pl-3 pr-2 ${
+          sidebarCollapsed ? "bg-canvas" : "bg-sidebar md:w-[var(--ui-sidebar-w)]"
+        }`}
+      >
         <div className="relative">
           <button
             type="button"
@@ -215,7 +231,7 @@ export const TitleBar: React.FC = () => {
             aria-haspopup="menu"
             aria-expanded={menuOpen}
           >
-            <MoreHorizontal className="h-[16px] w-[16px]" />
+            <Menu className="h-[15px] w-[15px]" strokeWidth={1.5} />
           </button>
 
           {menuOpen && (
@@ -289,7 +305,18 @@ export const TitleBar: React.FC = () => {
                   className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
                 >
                   <span>{t("menu.toggleWorkbench")}</span>
-                  <span className="font-mono text-[10px] text-tx-muted">Ctrl+B</span>
+                  <span className="font-mono text-[10px] text-tx-muted">Ctrl+\</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    useAppStore.getState().setShortcutsOpen(true);
+                  }}
+                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+                >
+                  <span>{t("cheatsheet.title")}</span>
+                  <span className="font-mono text-[10px] text-tx-muted">Ctrl+/</span>
                 </button>
                 <button
                   type="button"
@@ -306,13 +333,64 @@ export const TitleBar: React.FC = () => {
             </>
           )}
         </div>
+
+        <button
+          type="button"
+          onClick={toggleSidebar}
+          className={`${iconButton} ${sidebarCollapsed ? "" : "text-tx-primary"}`}
+          title={sidebarCollapsed ? t("win.expandSidebar") : t("win.collapseSidebar")}
+          aria-keyshortcuts="Control+b"
+        >
+          <PanelLeft className="h-[15px] w-[15px]" strokeWidth={1.5} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void handleHistoryNavigate(-1)}
+          disabled={!canGoBack}
+          className={iconButton}
+          title={t("win.back")}
+          aria-label={t("win.back")}
+        >
+          <ArrowLeft className="h-[15px] w-[15px]" strokeWidth={1.5} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void handleHistoryNavigate(1)}
+          disabled={!canGoForward}
+          className={iconButton}
+          title={t("win.forward")}
+          aria-label={t("win.forward")}
+        >
+          <ArrowRight className="h-[15px] w-[15px]" strokeWidth={1.5} />
+        </button>
+
+        <div className="ml-auto flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={handleNewSession}
+            className={iconButton}
+            title={t("menu.newSession")}
+          >
+            <SquarePen className="h-[15px] w-[15px]" strokeWidth={1.5} />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleOpenFolder}
+            className={iconButton}
+            title={t("menu.openWorkspace")}
+          >
+            <FolderOpen className="h-[15px] w-[15px]" strokeWidth={1.5} />
+          </button>
+        </div>
       </div>
 
+      {/* Right segment matches main canvas surface */}
+      <div className="flex h-full min-w-0 flex-1 items-center justify-between bg-canvas pl-3 pr-0">
       {currentSession && (
-        <div
-          className="relative min-w-0"
-          style={{ marginLeft: sidebarCollapsed ? 8 : 112 }}
-        >
+        <div className="relative min-w-0">
           {renaming ? (
             <input
               ref={renameInputRef}
@@ -355,8 +433,17 @@ export const TitleBar: React.FC = () => {
               <div className="fixed inset-0 z-40" onClick={closeTitleMenu} />
               <div
                 role="menu"
-                className="absolute left-0 top-full z-50 mt-1 w-[210px] rounded-xl border-[0.5px] border-bd-strong bg-elevated p-1.5 text-xs text-tx-primary dsw-shadow-popover"
+                className="absolute left-0 top-full z-50 mt-1 w-[220px] rounded-xl border-[0.5px] border-bd-strong bg-elevated p-1.5 text-xs text-tx-primary dsw-shadow-popover"
               >
+                <div className="flex items-center justify-between gap-2 px-2.5 py-1 text-[11px] text-tx-muted">
+                  <span className="truncate">
+                    {(currentSession.cwd || cwd).split(/[\\/]/).filter(Boolean).pop() || currentSession.cwd || cwd}
+                  </span>
+                  <span className="shrink-0 font-mono text-[10px]">
+                    {currentSession.sessionId.slice(0, 8)}
+                  </span>
+                </div>
+                <div className="my-1 border-t-[0.5px] border-bd-subtle" />
                 <button
                   type="button"
                   role="menuitem"
@@ -424,11 +511,65 @@ export const TitleBar: React.FC = () => {
         className="h-full flex-1 cursor-default"
       />
 
+      {(updateStatus === "installed" ||
+        updateStatus === "downloading" ||
+        (updateStatus === "available" &&
+          availableUpdate &&
+          dismissedVersion !== availableUpdate.version)) && (
+        <button
+          type="button"
+          onClick={() => {
+            if (updateStatus === "installed") {
+              void relaunchApp();
+            } else {
+              openSettings("general");
+            }
+          }}
+          className={`mr-1.5 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
+            updateStatus === "installed"
+              ? "bg-success-bg text-success hover:opacity-90"
+              : "bg-accent-subtle text-accent hover:bg-accent/20"
+          }`}
+          title={
+            updateStatus === "installed"
+              ? t("settings.updates.installed")
+              : availableUpdate
+                ? t("settings.updates.available", { version: availableUpdate.version })
+                : t("settings.updates.checkNow")
+          }
+        >
+          {updateStatus === "installed" ? (
+            <>
+              <RefreshCw className="h-3 w-3" />
+              <span>{t("titlebar.updateRelaunch")}</span>
+            </>
+          ) : updateStatus === "downloading" ? (
+            <>
+              <Download className="h-3 w-3 animate-pulse" />
+              <span className="tabular-nums">
+                {t("titlebar.updateDownloading", { pct: updateProgressPct })}
+              </span>
+            </>
+          ) : (
+            <>
+              <Download className="h-3 w-3" />
+              <span>
+                {t("titlebar.updateAvailable", {
+                  version: availableUpdate?.version ?? "",
+                })}
+              </span>
+            </>
+          )}
+        </button>
+      )}
+
       <div className="flex items-center gap-0.5">
         {[
           { id: "files" as const, label: t("wb.tab.files"), Icon: Files },
           { id: "changes" as const, label: t("wb.tab.changes"), Icon: GitCompare },
           { id: "terminal" as const, label: t("wb.tab.terminal"), Icon: Terminal },
+          { id: "plan" as const, label: t("wb.tab.plan"), Icon: Compass },
+          { id: "tasks" as const, label: t("wb.tab.tasks"), Icon: ListTodo },
           { id: "context" as const, label: t("wb.tab.context"), Icon: Cpu },
         ].map(({ id, label, Icon }) => {
           const active = workbenchOpen && activeWorkbenchTab === id;
@@ -497,6 +638,7 @@ export const TitleBar: React.FC = () => {
         >
           <X className="h-4 w-4" />
         </button>
+      </div>
       </div>
     </div>
   );

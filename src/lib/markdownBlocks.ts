@@ -1,0 +1,89 @@
+export interface StreamingMarkdownSplit {
+  settled: string[];
+  tail: string;
+}
+
+const MIN_SPLIT_CHARS = 1500;
+const TARGET_CHUNK_CHARS = 1200;
+const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})([^`]*)$/;
+const MATH_FENCE_RE = /^\s*\$\$\s*$/;
+const REF_DEF_RE = /^ {0,3}\[[^\]]+\]:/m;
+const TABLE_OR_QUOTE_OR_LIST_RE = /^\s*(?:\||>|(?:[-*+]|\d+[.)])\s)/;
+const SETEXT_OR_INDENT_RE = /^(?:\s*(?:=+|-+)\s*$|(?:\t|  )\S)/;
+
+/**
+ * Splits a long streaming Markdown document at safe top-level block boundaries so previously
+ * completed sections can be memoized without reparsing the entire prefix on every delta.
+ */
+export function splitStreamingMarkdownBlocks(markdown: string): StreamingMarkdownSplit {
+  if (markdown.length < MIN_SPLIT_CHARS || REF_DEF_RE.test(markdown)) {
+    return { settled: [], tail: markdown };
+  }
+
+  const lines = markdown.split("\n");
+  const settled: string[] = [];
+
+  let offset = 0;
+  let lastCut = 0;
+  let fenceChar: "`" | "~" | null = null;
+  let fenceLen = 0;
+  let inMath = false;
+  let lastNonBlankLine = "";
+  let pendingBlankCut: number | null = null;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const lineEnd = offset + line.length + (i < lines.length - 1 ? 1 : 0);
+
+    if (pendingBlankCut !== null) {
+      if (line.trim() === "") {
+        pendingBlankCut = lineEnd;
+        offset = lineEnd;
+        continue;
+      }
+      const prevUnsafe = TABLE_OR_QUOTE_OR_LIST_RE.test(lastNonBlankLine);
+      const nextUnsafe =
+        TABLE_OR_QUOTE_OR_LIST_RE.test(line) || SETEXT_OR_INDENT_RE.test(line);
+      if (!prevUnsafe && !nextUnsafe && pendingBlankCut - lastCut >= TARGET_CHUNK_CHARS) {
+        settled.push(markdown.slice(lastCut, pendingBlankCut));
+        lastCut = pendingBlankCut;
+      }
+      pendingBlankCut = null;
+    }
+
+    if (fenceChar) {
+      const trimmed = line.trim();
+      if (
+        trimmed.startsWith(fenceChar.repeat(fenceLen)) &&
+        new RegExp(`^\\${fenceChar}{${fenceLen},}\\s*$`).test(trimmed)
+      ) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+    } else if (inMath) {
+      if (MATH_FENCE_RE.test(line)) {
+        inMath = false;
+      }
+    } else {
+      const fenceMatch = FENCE_OPEN_RE.exec(line);
+      if (fenceMatch && !(fenceMatch[1].startsWith("`") && fenceMatch[2].includes("`"))) {
+        fenceChar = fenceMatch[1][0] as "`" | "~";
+        fenceLen = fenceMatch[1].length;
+      } else if (MATH_FENCE_RE.test(line)) {
+        inMath = true;
+      } else if (line.trim() === "" && lastNonBlankLine !== "") {
+        pendingBlankCut = lineEnd;
+      }
+    }
+
+    if (line.trim() !== "") {
+      lastNonBlankLine = line;
+    }
+    offset = lineEnd;
+  }
+
+  return {
+    settled,
+    tail: markdown.slice(lastCut),
+  };
+}

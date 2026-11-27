@@ -20,10 +20,14 @@ import { ThinkingBlock } from "./ThinkingBlock";
 import { ToolCallGroup } from "@/components/tools/ToolCallGroup";
 import type { ToolCardProps } from "@/components/tools/ToolCard";
 import type { EntryProcessPlan } from "@/lib/processSegments";
+import type { TurnDiffSummary } from "@/lib/chatTurns";
 import { ProcessSegmentRow, toolCardPropsFor } from "./ProcessSegmentRow";
+import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore, type LiveToolExec } from "@/stores/useSessionStore";
+import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
+import { appPrompt } from "@/components/ui/AppDialog";
 import { safeCopyText } from "@/lib/clipboard";
 import { stripAttachedFilesXml } from "@/lib/agentHelpers";
 
@@ -52,6 +56,8 @@ interface MessageBubbleProps {
   readOnly?: boolean;
   /** Run state of the session this entry belongs to (e.g. a subagent); disables main-session live tools. */
   runActiveOverride?: boolean;
+  /** File edit/write summary for a completed turn, rendered always-visible in the turn footer. */
+  turnDiffSummary?: TurnDiffSummary;
 }
 
 interface SubagentNoticeBubbleProps {
@@ -137,6 +143,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   latestAssistantId,
   readOnly = false,
   runActiveOverride,
+  turnDiffSummary,
 }) => {
   const hideThinking = useConfigStore(
     (s) => s.bundle?.effectiveSettings.hideThinkingBlock ?? false
@@ -315,7 +322,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
 
   const handleLabel = async () => {
     if (isPending) return;
-    const next = window.prompt(t("msg.labelPrompt"), label || "");
+    const next = await appPrompt({
+      title: t("msg.labelPrompt"),
+      defaultValue: label || "",
+    });
     if (next === null) return;
     try {
       await setLabel(entry.id, next.trim() || null);
@@ -404,7 +414,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
     </div>
   );
 
-  // User bubble: color comes from --dsw-bg-user-bubble (per palette in tokens.css).
+  // User bubble: color comes from --dsw-bg-user-bubble (tokens.css).
   if (message.role === "user") {
     if (entry.source) {
       const title =
@@ -451,7 +461,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
             {label}
           </span>
         )}
-        <div className="max-w-[80%] rounded-2xl bg-user-bubble px-4 py-2.5 text-[14px] leading-[22px] text-tx-primary">
+        <div className="max-w-[85%] rounded-[var(--ui-radius-composer)] bg-user-bubble px-4 py-2.5 text-[14px] leading-[22px] text-tx-primary">
           {message.content.map((part, idx) => {
             if (part.type !== "text") {
               return (
@@ -584,23 +594,61 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
         <div className="text-[11px] text-warning mt-0.5">{t("msg.aborted")}</div>
       )}
 
-      {hasTaskUsage ? (
-        <div className="mt-0.5 flex items-center justify-between gap-2 min-h-[28px]">
+      {(hasTaskUsage || turnDiffSummary) ? (
+        <div className="mt-0.5 flex flex-wrap items-center justify-between gap-2 min-h-[28px]">
           {ActionBar}
-          <div className="flex items-center gap-1.5 text-[11px] text-tx-muted tabular-nums opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
-            <span>{usageModel || message.model}</span>
-            <span>·</span>
-            <span>
-              {usageInput.toLocaleString()} {t("msg.in")}
-            </span>
-            {(usageCacheRead ?? 0) > 0 && (
-              <span>
-                · {(usageCacheRead ?? 0).toLocaleString()} {t("msg.cached")}
-              </span>
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2.5">
+            {hasTaskUsage && (
+              <div className="flex items-center gap-1.5 text-[11px] text-tx-muted tabular-nums opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
+                <span>{usageModel || message.model}</span>
+                <span>·</span>
+                <span>
+                  {usageInput!.toLocaleString()} {t("msg.in")}
+                </span>
+                {(usageCacheRead ?? 0) > 0 && (
+                  <span>
+                    · {(usageCacheRead ?? 0).toLocaleString()} {t("msg.cached")}
+                  </span>
+                )}
+                <span>
+                  · {usageOutput!.toLocaleString()} {t("msg.out")}
+                </span>
+              </div>
             )}
-            <span>
-              · {usageOutput.toLocaleString()} {t("msg.out")}
-            </span>
+            {turnDiffSummary && (
+              <button
+                type="button"
+                disabled={readOnly}
+                onClick={() => {
+                  if (readOnly) return;
+                  useAppStore.getState().setActiveWorkbenchTab("changes");
+                  void useWorkspaceStore.getState().refreshGitDiff();
+                }}
+                title={readOnly ? undefined : t("turn.viewChanges")}
+                className={`inline-flex items-center gap-1.5 rounded-lg border-[0.5px] border-bd-subtle bg-surface/85 px-2.5 py-1 text-[12px] leading-none transition-colors ${
+                  readOnly
+                    ? "cursor-default"
+                    : "hover:bg-hover-solid hover:border-bd-strong cursor-pointer"
+                }`}
+              >
+                <span className="text-tx-secondary">
+                  {turnDiffSummary.fileCount === 1
+                    ? t("turn.fileChangedOne")
+                    : t("turn.filesChanged", { count: turnDiffSummary.fileCount })}
+                </span>
+                <span className="inline-flex items-center gap-1 font-mono text-[11.5px] font-medium tabular-nums">
+                  {(turnDiffSummary.addedLines > 0 || turnDiffSummary.removedLines === 0) && (
+                    <span className="text-success">+{turnDiffSummary.addedLines}</span>
+                  )}
+                  {turnDiffSummary.removedLines > 0 && (
+                    <span className="text-danger">-{turnDiffSummary.removedLines}</span>
+                  )}
+                </span>
+                {!readOnly && (
+                  <ChevronRight className="h-3.5 w-3.5 text-tx-muted" strokeWidth={1.75} />
+                )}
+              </button>
+            )}
           </div>
         </div>
       ) : !isPending ? (

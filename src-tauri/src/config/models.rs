@@ -49,6 +49,10 @@ pub struct OpenAiCompat {
     pub max_tokens_field: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requires_tool_result_name: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_ttl: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_retention: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -164,7 +168,15 @@ impl ResolvedModel {
             }
         }
         let fallback = match level {
-            ThinkingLevel::Minimal | ThinkingLevel::Low => "low",
+            ThinkingLevel::Minimal => {
+                let lower = self.id.to_ascii_lowercase();
+                if lower.starts_with("gpt-5") {
+                    "minimal"
+                } else {
+                    "low"
+                }
+            }
+            ThinkingLevel::Low => "low",
             ThinkingLevel::Medium => "medium",
             ThinkingLevel::High | ThinkingLevel::Xhigh | ThinkingLevel::Max => "high",
             ThinkingLevel::Off => return None,

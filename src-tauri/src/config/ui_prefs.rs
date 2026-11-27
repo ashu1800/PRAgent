@@ -13,18 +13,37 @@ fn default_true() -> bool {
     true
 }
 
+fn default_sidebar_width() -> u32 {
+    288
+}
+
+fn default_motion_mode() -> String {
+    "system".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UiPreferences {
     #[serde(default = "default_locale")]
     pub locale: String, // "zh-CN" | "en"
-    pub theme: String,   // "system" | "light" | "dark"
-    pub palette: String, // "claude" | "dsh"; missing in old files -> Default ("claude")
-    pub font_size: u8,   // 12..17
+    pub theme: String, // "system" | "light" | "dark"
+    pub font_size: u8, // 12..17
     pub sidebar_collapsed: bool,
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: u32,
     pub workbench_open: bool,
     pub workbench_width: u32,
     pub active_workbench_tab: String, // "files" | "changes" | "terminal" | "context"
+    #[serde(default = "default_true")]
+    pub session_status_open: bool,
+    #[serde(default = "default_true")]
+    pub prefer_local_anthropic_fonts: bool,
+    #[serde(default)]
+    pub font_family_sans: String,
+    #[serde(default)]
+    pub font_family_mono: String,
+    #[serde(default = "default_motion_mode")]
+    pub motion_mode: String, // "system" | "reduced"
     #[serde(default = "default_true")]
     pub group_tool_calls: bool,
     pub last_cwd: Option<String>,
@@ -39,6 +58,14 @@ pub struct UiPreferences {
     pub workspace_aliases: HashMap<String, String>,
     #[serde(default)]
     pub hidden_workspaces: Vec<String>,
+    #[serde(default)]
+    pub last_provider: Option<String>,
+    #[serde(default)]
+    pub last_model_id: Option<String>,
+    #[serde(default)]
+    pub last_thinking_level: Option<String>,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
 }
 
 impl Default for UiPreferences {
@@ -46,12 +73,17 @@ impl Default for UiPreferences {
         Self {
             locale: default_locale(),
             theme: "system".to_string(),
-            palette: "claude".to_string(),
             font_size: 14,
             sidebar_collapsed: false,
+            sidebar_width: default_sidebar_width(),
             workbench_open: false,
             workbench_width: 420,
             active_workbench_tab: "files".to_string(),
+            session_status_open: true,
+            prefer_local_anthropic_fonts: true,
+            font_family_sans: String::new(),
+            font_family_mono: String::new(),
+            motion_mode: default_motion_mode(),
             group_tool_calls: true,
             last_cwd: None,
             recent_cwds: Vec::new(),
@@ -60,6 +92,10 @@ impl Default for UiPreferences {
             archived_session_ids: Vec::new(),
             workspace_aliases: HashMap::new(),
             hidden_workspaces: Vec::new(),
+            last_provider: None,
+            last_model_id: None,
+            last_thinking_level: None,
+            auto_check_updates: true,
         }
     }
 }

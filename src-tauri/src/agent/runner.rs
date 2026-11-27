@@ -13,7 +13,7 @@ use crate::agent::state::{
     PlanReviewDecision, QueuedInput, ToolApprovalDecision,
 };
 use crate::agent::system_prompt::{
-    apply_subagent_turn_guidance, apply_turn_mode_guidance, build_system_prompt_with_options,
+    apply_subagent_turn_guidance, build_system_prompt_with_options, build_transient_mode_reminder,
     SubagentTurnGuidance, SystemPromptOptions,
 };
 use crate::config::auth::AuthStore;
@@ -598,7 +598,7 @@ async fn run_loop(
             .tools_override
             .clone()
             .or_else(|| settings.default_tools.clone());
-        let tools_impl = tools_for_selection(effective_tool_selection.as_deref());
+        let tools_impl = Arc::new(tools_for_selection(effective_tool_selection.as_deref()));
         let allow_special_tools = effective_tool_selection
             .as_ref()
             .is_none_or(|s| !s.is_empty());
@@ -617,9 +617,11 @@ async fn run_loop(
             if let Some(mcp_manager) = options.mcp_manager.as_ref() {
                 turn_tools.extend(mcp_manager.tool_definitions().await);
             }
-        }
-        if context_build.plan_mode && allow_special_tools {
-            turn_tools.push(exit_plan_mode_tool_definition());
+            // Keep `exit_plan_mode` statically registered on root runs so toggling Plan Mode
+            // never invalidates the leading `tools` KV cache prefix.
+            if options.subagent_meta.is_none() {
+                turn_tools.push(exit_plan_mode_tool_definition());
+            }
         }
 
         // Keep base system prompt bytes stable across turns unless cwd, shell override, tool selection, or CLI prompt overrides changed
@@ -642,11 +644,7 @@ async fn run_loop(
             );
             cached_system_key = Some(sys_key);
         }
-        let system_prompt = apply_turn_mode_guidance(
-            &cached_system_prompt,
-            context_build.plan_mode,
-            context_build.goal_state.as_ref(),
-        );
+        let system_prompt = &cached_system_prompt;
         let current_depth = options
             .subagent_meta
             .as_ref()
@@ -657,7 +655,7 @@ async fn run_loop(
             None => (ROOT_AGENT_NAME, None),
         };
         let system_prompt = apply_subagent_turn_guidance(
-            &system_prompt,
+            system_prompt,
             &SubagentTurnGuidance {
                 delegation_enabled: include_subagent_tools,
                 delegation_tools: if include_subagent_tools {
@@ -759,11 +757,19 @@ async fn run_loop(
                 return Ok(true);
             }
 
+            let mut req_messages = context_build.llm_messages.clone();
+            if let Some(reminder) = build_transient_mode_reminder(
+                context_build.plan_mode,
+                context_build.goal_state.as_ref(),
+            ) {
+                append_transient_user_reminder(&mut req_messages, reminder);
+            }
+
             let req = LlmRequest {
                 model: model.clone(),
                 api_key: api_key.clone(),
                 system_prompt: system_prompt.clone(),
-                messages: context_build.llm_messages.clone(),
+                messages: req_messages,
                 tools: turn_tools.clone(),
                 thinking_level: context_build.thinking_level,
                 thinking_budgets: settings.thinking_budgets.clone().unwrap_or_default(),
@@ -1146,12 +1152,119 @@ async fn run_loop(
         }
 
         let mut steered = false;
-        for (tc_idx, (tc_id, tc_name, tc_args)) in tool_calls.iter().enumerate() {
+        let mut tc_idx = 0usize;
+        while tc_idx < tool_calls.len() {
             if handle.cancel.is_cancelled() {
                 persist_aborted_tool_results(session_arc, channel, &tool_calls[tc_idx..]).await;
                 return Ok(true);
             }
 
+            let batch_len = if is_parallel_readonly_tool(&tool_calls[tc_idx].1) {
+                tool_calls[tc_idx..]
+                    .iter()
+                    .take_while(|(_, name, _)| is_parallel_readonly_tool(name))
+                    .count()
+            } else {
+                1
+            };
+
+            if batch_len > 1 {
+                state.subagents.mark_child_messaged_other(&session_id);
+                let mut tasks = Vec::with_capacity(batch_len);
+                for (tc_id, tc_name, tc_args) in &tool_calls[tc_idx..tc_idx + batch_len] {
+                    channel.send(AgentStreamEvent::ToolExecStart {
+                        tool_call_id: tc_id.clone(),
+                        tool_name: tc_name.clone(),
+                    });
+                    let started = Instant::now();
+                    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<(String, String)>();
+                    let chan_clone = channel.clone();
+                    let tc_id_clone = tc_id.clone();
+                    let fwd_handle = tokio::spawn(async move {
+                        while let Some((stream, chunk)) = out_rx.recv().await {
+                            chan_clone.send(AgentStreamEvent::ToolExecOutputDelta {
+                                tool_call_id: tc_id_clone.clone(),
+                                stream,
+                                chunk,
+                            });
+                        }
+                    });
+                    let ctx = ToolContext {
+                        cwd: cwd.clone(),
+                        supports_image: model.supports_image,
+                        shell_path_override: settings.shell_path.clone(),
+                        output_tx: Some(out_tx),
+                    };
+                    let tc_id = tc_id.clone();
+                    let tc_name = tc_name.clone();
+                    let tc_args = tc_args.clone();
+                    let tools_ref = Arc::clone(&tools_impl);
+                    let cancel_tok = handle.cancel.clone();
+                    tasks.push(tokio::spawn(async move {
+                        let exec_res = run_builtin_tool_from_list(
+                            &tools_ref, &tc_name, tc_args, &ctx, cancel_tok,
+                        )
+                        .await;
+                        drop(ctx);
+                        let _ = fwd_handle.await;
+                        (
+                            tc_id,
+                            tc_name,
+                            started.elapsed().as_millis() as u64,
+                            exec_res,
+                        )
+                    }));
+                }
+
+                let results = futures::future::join_all(tasks).await;
+                for (offset, join_res) in results.into_iter().enumerate() {
+                    let (tc_id, tc_name, duration_ms, exec_res) = match join_res {
+                        Ok(tuple) => tuple,
+                        Err(e) => {
+                            let (orig_id, orig_name, _) = &tool_calls[tc_idx + offset];
+                            (
+                                orig_id.clone(),
+                                orig_name.clone(),
+                                0,
+                                Err(AppError::Tool(format!("Tool task panicked: {e}"))),
+                            )
+                        }
+                    };
+                    if let Err(AppError::Aborted) = &exec_res {
+                        persist_aborted_tool_results(
+                            session_arc,
+                            channel,
+                            &tool_calls[tc_idx + offset..],
+                        )
+                        .await;
+                        return Ok(true);
+                    }
+                    let tool_out = match exec_res {
+                        Ok(o) => o,
+                        Err(e) => error_tool_output(format!("Tool execution failed: {e}")),
+                    };
+                    persist_and_emit_tool_result(
+                        session_arc,
+                        channel,
+                        &tc_id,
+                        &tc_name,
+                        duration_ms,
+                        tool_out,
+                    )
+                    .await?;
+                }
+
+                tc_idx += batch_len;
+                if check_and_apply_steering(session_arc, handle, channel, &tool_calls[tc_idx..])
+                    .await?
+                {
+                    steered = true;
+                    break;
+                }
+                continue;
+            }
+
+            let (tc_id, tc_name, tc_args) = &tool_calls[tc_idx];
             channel.send(AgentStreamEvent::ToolExecStart {
                 tool_call_id: tc_id.clone(),
                 tool_name: tc_name.clone(),
@@ -1201,27 +1314,15 @@ async fn run_loop(
                 .map(|s| s.to_string());
 
             let exec_res = if let Some(parse_err) = malformed_json_err {
-                Ok(ToolExecutionOutput {
-                    content: vec![ToolResultContentPart::Text {
-                        text: format!(
-                            "Malformed JSON arguments for tool `{tc_name}`: {parse_err}. Re-emit valid JSON matching the tool parameters schema."
-                        ),
-                    }],
-                    is_error: true,
-                    details: None,
-                })
+                Ok(error_tool_output(format!(
+                    "Malformed JSON arguments for tool `{tc_name}`: {parse_err}. Re-emit valid JSON matching the tool parameters schema."
+                )))
             } else if is_mutating_tool
                 && matches!(perm_mode.as_str(), "readonly" | "read_only" | "read-only")
             {
-                Ok(ToolExecutionOutput {
-                    content: vec![ToolResultContentPart::Text {
-                        text: format!(
-                            "Blocked by Read-Only permission policy: `{tc_name}` is disabled in Read-Only mode."
-                        ),
-                    }],
-                    is_error: true,
-                    details: None,
-                })
+                Ok(error_tool_output(format!(
+                    "Blocked by Read-Only permission policy: `{tc_name}` is disabled in Read-Only mode."
+                )))
             } else if is_mutating_tool && perm_mode == "confirm" {
                 match check_tool_approval(
                     tc_id,
@@ -1242,19 +1343,15 @@ async fn run_loop(
                                 handle.cancel.clone(),
                             )
                             .await)
-                        } else if let Some(tool) =
-                            tools_impl.iter().find(|t| t.definition().name == *tc_name)
-                        {
-                            tool.execute(tc_args.clone(), &ctx, handle.cancel.clone())
-                                .await
                         } else {
-                            Ok(ToolExecutionOutput {
-                                content: vec![ToolResultContentPart::Text {
-                                    text: format!("Unknown tool: {tc_name}"),
-                                }],
-                                is_error: true,
-                                details: None,
-                            })
+                            run_builtin_tool_from_list(
+                                &tools_impl,
+                                tc_name,
+                                tc_args.clone(),
+                                &ctx,
+                                handle.cancel.clone(),
+                            )
+                            .await
                         }
                     }
                     Ok(Some(denied_out)) => Ok(denied_out),
@@ -1266,27 +1363,28 @@ async fn run_loop(
                         .await,
                 )
             } else if tc_name == "exit_plan_mode" {
-                handle_exit_plan_mode_tool(
-                    tc_args,
-                    session_arc,
-                    handle,
-                    channel,
-                    options.non_interactive,
-                )
-                .await
+                if !context_build.plan_mode {
+                    Ok(error_tool_output(
+                        "Plan Mode is not active. Do not call `exit_plan_mode` when Plan Mode is inactive."
+                            .to_string(),
+                    ))
+                } else {
+                    handle_exit_plan_mode_tool(
+                        tc_args,
+                        session_arc,
+                        handle,
+                        channel,
+                        options.non_interactive,
+                    )
+                    .await
+                }
             } else if matches!(tc_name.as_str(), "get_goal" | "create_goal" | "update_goal") {
                 handle_goal_tool(tc_name, tc_args, session_arc, &settings, channel).await
             } else if is_subagent_tool_name(tc_name) {
                 if !include_subagent_tools {
-                    Ok(ToolExecutionOutput {
-                        content: vec![ToolResultContentPart::Text {
-                            text: format!(
-                                "Tool `{tc_name}` is disabled by settings or tool selection"
-                            ),
-                        }],
-                        is_error: true,
-                        details: None,
-                    })
+                    Ok(error_tool_output(format!(
+                        "Tool `{tc_name}` is disabled by settings or tool selection"
+                    )))
                 } else {
                     Ok(
                         execute_subagent_tool(
@@ -1300,17 +1398,15 @@ async fn run_loop(
                         .await,
                     )
                 }
-            } else if let Some(tool) = tools_impl.iter().find(|t| t.definition().name == *tc_name) {
-                tool.execute(tc_args.clone(), &ctx, handle.cancel.clone())
-                    .await
             } else {
-                Ok(ToolExecutionOutput {
-                    content: vec![ToolResultContentPart::Text {
-                        text: format!("Unknown tool: {tc_name}"),
-                    }],
-                    is_error: true,
-                    details: None,
-                })
+                run_builtin_tool_from_list(
+                    &tools_impl,
+                    tc_name,
+                    tc_args.clone(),
+                    &ctx,
+                    handle.cancel.clone(),
+                )
+                .await
             };
 
             drop(ctx);
@@ -1323,83 +1419,22 @@ async fn run_loop(
                     persist_aborted_tool_results(session_arc, channel, &tool_calls[tc_idx..]).await;
                     return Ok(true);
                 }
-                Err(e) => crate::tools::ToolExecutionOutput {
-                    content: vec![ToolResultContentPart::Text {
-                        text: format!("Tool execution failed: {e}"),
-                    }],
-                    is_error: true,
-                    details: None,
-                },
+                Err(e) => error_tool_output(format!("Tool execution failed: {e}")),
             };
 
-            let persisted_details = match tool_out.details.clone() {
-                Some(serde_json::Value::Object(mut map)) => {
-                    map.insert("durationMs".to_string(), serde_json::json!(duration_ms));
-                    Some(serde_json::Value::Object(map))
-                }
-                _ => Some(serde_json::json!({ "durationMs": duration_ms })),
-            };
-
-            channel.send(AgentStreamEvent::ToolExecEnd {
-                tool_call_id: tc_id.clone(),
-                tool_name: tc_name.clone(),
-                is_error: tool_out.is_error,
+            persist_and_emit_tool_result(
+                session_arc,
+                channel,
+                tc_id,
+                tc_name,
                 duration_ms,
-                result: ToolExecResultPayload {
-                    content: tool_out.content.clone(),
-                    details: tool_out.details.clone(),
-                },
-            });
+                tool_out,
+            )
+            .await?;
 
+            tc_idx += 1;
+            if check_and_apply_steering(session_arc, handle, channel, &tool_calls[tc_idx..]).await?
             {
-                let mut mgr = session_arc.lock().await;
-                mgr.append_payload(SessionPayload::Message {
-                    message: AgentMessage::ToolResult {
-                        tool_call_id: tc_id.clone(),
-                        tool_name: tc_name.clone(),
-                        content: tool_out.content,
-                        is_error: tool_out.is_error,
-                        details: persisted_details,
-                        timestamp: chrono::Utc::now().timestamp_millis(),
-                    },
-                })?;
-            }
-
-            // Check Steering queue mid-turn
-            let steering_msgs = drain_steering_messages(handle, channel);
-            if !steering_msgs.is_empty() {
-                let mut mgr = session_arc.lock().await;
-                // Fill remaining unexecuted tool calls with Skipped ToolResult to preserve valid tool pairing
-                for (rem_id, rem_name, _) in &tool_calls[tc_idx + 1..] {
-                    let skipped_text = "Skipped due to queued user message.";
-                    channel.send(AgentStreamEvent::ToolExecEnd {
-                        tool_call_id: rem_id.clone(),
-                        tool_name: rem_name.clone(),
-                        is_error: true,
-                        duration_ms: 0,
-                        result: ToolExecResultPayload {
-                            content: vec![ToolResultContentPart::Text {
-                                text: skipped_text.to_string(),
-                            }],
-                            details: None,
-                        },
-                    });
-                    mgr.append_payload(SessionPayload::Message {
-                        message: AgentMessage::ToolResult {
-                            tool_call_id: rem_id.clone(),
-                            tool_name: rem_name.clone(),
-                            content: vec![ToolResultContentPart::Text {
-                                text: skipped_text.to_string(),
-                            }],
-                            is_error: true,
-                            details: None,
-                            timestamp: chrono::Utc::now().timestamp_millis(),
-                        },
-                    })?;
-                }
-                for u_msg in steering_msgs {
-                    mgr.append_payload(SessionPayload::Message { message: u_msg })?;
-                }
                 steered = true;
                 break;
             }
@@ -1560,6 +1595,133 @@ async fn persist_aborted_tool_results(
             },
         });
     }
+}
+
+fn append_transient_user_reminder(messages: &mut Vec<AgentMessage>, reminder: String) {
+    if let Some(AgentMessage::User { content, .. }) = messages.last_mut() {
+        content.push(UserContentPart::Text { text: reminder });
+    } else {
+        messages.push(AgentMessage::User {
+            content: vec![UserContentPart::Text { text: reminder }],
+            timestamp: 0,
+        });
+    }
+}
+
+fn is_parallel_readonly_tool(name: &str) -> bool {
+    matches!(name, "read" | "grep" | "find" | "ls")
+}
+
+fn error_tool_output(text: String) -> ToolExecutionOutput {
+    ToolExecutionOutput {
+        content: vec![ToolResultContentPart::Text { text }],
+        is_error: true,
+        details: None,
+    }
+}
+
+async fn run_builtin_tool_from_list(
+    tools_impl: &[Box<dyn crate::tools::AgentTool>],
+    tc_name: &str,
+    tc_args: serde_json::Value,
+    ctx: &ToolContext,
+    cancel: CancellationToken,
+) -> AppResult<ToolExecutionOutput> {
+    if let Some(parse_err) = tc_args.get("__pragent_json_error").and_then(|v| v.as_str()) {
+        return Ok(error_tool_output(format!(
+            "Malformed JSON arguments for tool `{tc_name}`: {parse_err}. Re-emit valid JSON matching the tool parameters schema."
+        )));
+    }
+    if let Some(tool) = tools_impl.iter().find(|t| t.definition().name == tc_name) {
+        tool.execute(tc_args, ctx, cancel).await
+    } else {
+        Ok(error_tool_output(format!("Unknown tool: {tc_name}")))
+    }
+}
+
+async fn persist_and_emit_tool_result(
+    session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
+    channel: &EventSink,
+    tc_id: &str,
+    tc_name: &str,
+    duration_ms: u64,
+    tool_out: ToolExecutionOutput,
+) -> AppResult<()> {
+    let persisted_details = match tool_out.details.clone() {
+        Some(serde_json::Value::Object(mut map)) => {
+            map.insert("durationMs".to_string(), serde_json::json!(duration_ms));
+            Some(serde_json::Value::Object(map))
+        }
+        _ => Some(serde_json::json!({ "durationMs": duration_ms })),
+    };
+
+    channel.send(AgentStreamEvent::ToolExecEnd {
+        tool_call_id: tc_id.to_string(),
+        tool_name: tc_name.to_string(),
+        is_error: tool_out.is_error,
+        duration_ms,
+        result: ToolExecResultPayload {
+            content: tool_out.content.clone(),
+            details: tool_out.details.clone(),
+        },
+    });
+
+    let mut mgr = session_arc.lock().await;
+    mgr.append_payload(SessionPayload::Message {
+        message: AgentMessage::ToolResult {
+            tool_call_id: tc_id.to_string(),
+            tool_name: tc_name.to_string(),
+            content: tool_out.content,
+            is_error: tool_out.is_error,
+            details: persisted_details,
+            timestamp: chrono::Utc::now().timestamp_millis(),
+        },
+    })?;
+    Ok(())
+}
+
+async fn check_and_apply_steering(
+    session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
+    handle: &ActiveRunHandle,
+    channel: &EventSink,
+    remaining_calls: &[(String, String, serde_json::Value)],
+) -> AppResult<bool> {
+    let steering_msgs = drain_steering_messages(handle, channel);
+    if steering_msgs.is_empty() {
+        return Ok(false);
+    }
+    let mut mgr = session_arc.lock().await;
+    for (rem_id, rem_name, _) in remaining_calls {
+        let skipped_text = "Skipped due to queued user message.";
+        channel.send(AgentStreamEvent::ToolExecEnd {
+            tool_call_id: rem_id.clone(),
+            tool_name: rem_name.clone(),
+            is_error: true,
+            duration_ms: 0,
+            result: ToolExecResultPayload {
+                content: vec![ToolResultContentPart::Text {
+                    text: skipped_text.to_string(),
+                }],
+                details: None,
+            },
+        });
+        mgr.append_payload(SessionPayload::Message {
+            message: AgentMessage::ToolResult {
+                tool_call_id: rem_id.clone(),
+                tool_name: rem_name.clone(),
+                content: vec![ToolResultContentPart::Text {
+                    text: skipped_text.to_string(),
+                }],
+                is_error: true,
+                details: None,
+                timestamp: chrono::Utc::now().timestamp_millis(),
+            },
+        })?;
+    }
+    for u_msg in steering_msgs {
+        mgr.append_payload(SessionPayload::Message { message: u_msg })?;
+    }
+    Ok(true)
 }
 
 /// Pauses tool execution for user approval when the agent calls `exit_plan_mode`.

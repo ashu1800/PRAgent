@@ -139,7 +139,8 @@ export const api = {
     modelId?: string,
     planMode?: boolean,
     goalObjective?: string,
-    maxGoalRounds?: number
+    maxGoalRounds?: number,
+    thinkingLevel?: ThinkingLevel
   ): Promise<SessionLoadedState> {
     return invoke("session_create", {
       cwd,
@@ -148,6 +149,7 @@ export const api = {
       planMode,
       goalObjective,
       maxGoalRounds,
+      thinkingLevel,
     });
   },
 
@@ -371,5 +373,22 @@ export const api = {
 
   terminalKill(terminalId: string): Promise<void> {
     return invoke("terminal_kill", { terminalId });
+  },
+
+  // Updater
+  appCheckUpdate(): Promise<import("@/types/ipc").UpdateCheckResult> {
+    return invoke("app_check_update");
+  },
+
+  appDownloadAndInstallUpdate(
+    onEvent: (ev: import("@/types/ipc").UpdateDownloadEvent) => void
+  ): Promise<void> {
+    const channel = new Channel<import("@/types/ipc").UpdateDownloadEvent>();
+    channel.onmessage = onEvent;
+    return invoke("app_download_and_install_update", { channel });
+  },
+
+  appRelaunch(): Promise<void> {
+    return invoke("app_relaunch");
   },
 };

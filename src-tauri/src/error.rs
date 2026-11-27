@@ -41,6 +41,9 @@ pub enum AppError {
 
     #[error("Invalid argument: {0}")]
     InvalidArg(String),
+
+    #[error("Updater error: {0}")]
+    Updater(String),
 }
 
 impl Serialize for AppError {

@@ -1,16 +1,23 @@
 import { create } from "zustand";
 import { api } from "@/lib/tauri";
-import type { AppLocale, UiPreferences } from "@/types/ipc";
+import type { AppLocale, ThinkingLevel, UiPreferences } from "@/types/ipc";
 
-export type WorkbenchTab = "files" | "changes" | "terminal" | "context";
+export type WorkbenchTab = "files" | "changes" | "terminal" | "plan" | "tasks" | "context";
 export type SettingsSection = "general" | "agent" | "models" | "hotkeys" | "mcp" | "archived";
+
+export const SIDEBAR_WIDTH_DEFAULT = 288;
+export const SIDEBAR_WIDTH_MIN = 216;
+export const SIDEBAR_WIDTH_MAX = 420;
 
 export const DEFAULT_HOTKEYS = {
   togglePlanMode: "Shift+Tab",
   cycleModelForward: "Mod+P",
   cycleModelBackward: "Mod+Shift+P",
-  toggleWorkbench: "Mod+B",
-  toggleSidebar: "Mod+\\",
+  toggleWorkbench: "Mod+\\",
+  toggleDiffPane: "Mod+Shift+D",
+  toggleTerminalPane: "Mod+`",
+  toggleTranscriptView: "Mod+O",
+  toggleSidebar: "Mod+B",
   newSession: "Mod+N",
   openTree: "Mod+Shift+T",
   openSettings: "Mod+,",
@@ -19,25 +26,33 @@ export const DEFAULT_HOTKEYS = {
 } as const;
 
 export type HotkeyAction = keyof typeof DEFAULT_HOTKEYS;
-export type Palette = "claude" | "dsh";
 
 interface AppStoreState {
   locale: AppLocale;
   theme: "system" | "light" | "dark";
-  palette: Palette;
   resolvedTheme: "light" | "dark";
   fontSize: number;
+  preferLocalAnthropicFonts: boolean;
+  fontFamilySans: string;
+  fontFamilyMono: string;
+  motionMode: "system" | "reduced";
   sidebarCollapsed: boolean;
+  sidebarWidth: number;
   mobileDrawerOpen: boolean;
   workbenchOpen: boolean;
   workbenchWidth: number;
   activeWorkbenchTab: WorkbenchTab;
   sessionStatusOpen: boolean;
+  transcriptExpanded: boolean;
   groupToolCalls: boolean;
   settingsOpen: boolean;
   settingsSection: SettingsSection;
+  shortcutsOpen: boolean;
   treeModalOpen: boolean;
   sessionSearchTrigger: number;
+  sessionHistory: string[];
+  sessionHistoryIndex: number;
+  pendingHistoryPath: string | null;
   lastCwd?: string;
   recentCwds: string[];
   hotkeys: Record<string, string>;
@@ -45,23 +60,36 @@ interface AppStoreState {
   archivedSessionIds: string[];
   workspaceAliases: Record<string, string>;
   hiddenWorkspaces: string[];
+  lastProvider?: string;
+  lastModelId?: string;
+  lastThinkingLevel?: ThinkingLevel;
+  autoCheckUpdates: boolean;
 
   hydrateFromPrefs: (prefs: UiPreferences) => void;
   setLocale: (locale: AppLocale) => void;
   setTheme: (theme: "system" | "light" | "dark") => void;
-  setPalette: (palette: Palette) => void;
   setFontSize: (size: number) => void;
+  setPreferLocalAnthropicFonts: (enabled: boolean) => void;
+  setFontFamilySans: (family: string) => void;
+  setFontFamilyMono: (family: string) => void;
+  setMotionMode: (mode: "system" | "reduced") => void;
   toggleSidebar: () => void;
+  setSidebarWidth: (width: number) => void;
   setMobileDrawerOpen: (open: boolean) => void;
   setWorkbenchOpen: (open: boolean) => void;
   setWorkbenchWidth: (width: number) => void;
   setActiveWorkbenchTab: (tab: WorkbenchTab) => void;
   setSessionStatusOpen: (open: boolean) => void;
+  toggleTranscriptExpanded: () => void;
   setGroupToolCalls: (enabled: boolean) => void;
   openSettings: (section?: SettingsSection) => void;
   closeSettings: () => void;
+  setShortcutsOpen: (open: boolean) => void;
+  toggleShortcuts: () => void;
   setTreeModalOpen: (open: boolean) => void;
   triggerSessionSearch: () => void;
+  recordSessionVisit: (sessionPath: string) => void;
+  navigateSessionHistory: (delta: -1 | 1) => string | null;
   pushRecentCwd: (cwd: string) => void;
   setHotkey: (action: HotkeyAction, combo: string) => void;
   resetHotkeys: () => void;
@@ -71,7 +99,85 @@ interface AppStoreState {
   removeArchivedSession: (sessionId: string) => void;
   renameWorkspace: (wsKey: string, label: string) => void;
   removeWorkspace: (wsKey: string) => void;
+  setLastModelChoice: (provider?: string, modelId?: string, thinkingLevel?: ThinkingLevel) => void;
+  setAutoCheckUpdates: (enabled: boolean) => void;
   persistPrefs: () => void;
+}
+
+const BASE_FONT_SANS =
+  '"Noto Sans SC", "Source Han Sans SC", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif';
+const BASE_FONT_SERIF =
+  'Georgia, "Times New Roman", "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", serif';
+const BASE_FONT_MONO =
+  '"Source Han Sans SC", ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", "Cascadia Mono", Consolas, Menlo, "Microsoft YaHei", monospace';
+
+export function buildFontStack(
+  custom: string,
+  localFont: string | null,
+  fallback: string
+): string {
+  const parts: string[] = [];
+  const trimmed = custom.trim().replace(/[;{}]/g, "");
+  if (trimmed) parts.push(trimmed);
+  if (localFont) parts.push(`"${localFont}"`);
+  parts.push(fallback);
+  return parts.join(", ");
+}
+
+function applyDomFonts(
+  preferLocal: boolean,
+  customSans: string,
+  customMono: string
+): void {
+  if (typeof document !== "undefined") {
+    const root = document.documentElement.style;
+    root.setProperty(
+      "--ui-font-sans",
+      buildFontStack(customSans, preferLocal ? "Anthropic Sans Web Text" : null, BASE_FONT_SANS)
+    );
+    root.setProperty(
+      "--ui-font-serif",
+      buildFontStack("", preferLocal ? "Anthropic Serif Web Text" : null, BASE_FONT_SERIF)
+    );
+    root.setProperty(
+      "--ui-font-mono",
+      buildFontStack(customMono, preferLocal ? "Anthropic Mono Variable" : null, BASE_FONT_MONO)
+    );
+  }
+  if (typeof localStorage !== "undefined") {
+    localStorage.setItem("pragent-prefer-local-fonts", preferLocal ? "1" : "0");
+    localStorage.setItem("pragent-font-sans", customSans);
+    localStorage.setItem("pragent-font-mono", customMono);
+  }
+}
+
+function initialPreferLocalFonts(): boolean {
+  if (typeof localStorage === "undefined") return true;
+  return localStorage.getItem("pragent-prefer-local-fonts") !== "0";
+}
+
+function initialFontSans(): string {
+  return typeof localStorage !== "undefined" ? localStorage.getItem("pragent-font-sans") || "" : "";
+}
+
+function initialFontMono(): string {
+  return typeof localStorage !== "undefined" ? localStorage.getItem("pragent-font-mono") || "" : "";
+}
+
+function applyDomMotion(mode: "system" | "reduced"): "system" | "reduced" {
+  const normalized: "system" | "reduced" = mode === "reduced" ? "reduced" : "system";
+  if (typeof document !== "undefined") {
+    document.documentElement.setAttribute("data-motion", normalized);
+  }
+  if (typeof localStorage !== "undefined") {
+    localStorage.setItem("pragent-motion", normalized);
+  }
+  return normalized;
+}
+
+function initialMotionMode(): "system" | "reduced" {
+  const saved = typeof localStorage !== "undefined" ? localStorage.getItem("pragent-motion") : null;
+  return applyDomMotion(saved === "reduced" ? "reduced" : "system");
 }
 
 function resolveThemeValue(pref: "system" | "light" | "dark"): "light" | "dark" {
@@ -90,15 +196,6 @@ function applyDomTheme(pref: "system" | "light" | "dark", fontSize: number): "li
   return resolved;
 }
 
-function applyDomPalette(palette: Palette): void {
-  document.documentElement.setAttribute("data-palette", palette);
-  localStorage.setItem("pragent-palette", palette);
-}
-
-function normalizePalette(raw: unknown): Palette {
-  return raw === "dsh" ? "dsh" : "claude";
-}
-
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let systemThemeListenerBound = false;
 
@@ -107,6 +204,28 @@ function normalizeCwdCompareKey(raw: string): string {
   return trimmed.includes("\\") || /^[A-Za-z]:/.test(trimmed)
     ? trimmed.replace(/\//g, "\\").toLowerCase()
     : trimmed.replace(/\\/g, "/");
+}
+
+function clampSidebarWidth(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return SIDEBAR_WIDTH_DEFAULT;
+  return Math.max(SIDEBAR_WIDTH_MIN, Math.min(SIDEBAR_WIDTH_MAX, Math.round(n)));
+}
+
+function applyDomSidebarWidth(width: unknown): number {
+  const clamped = clampSidebarWidth(width);
+  if (typeof document !== "undefined") {
+    document.documentElement.style.setProperty("--ui-sidebar-w", `${clamped}px`);
+  }
+  if (typeof localStorage !== "undefined") {
+    localStorage.setItem("pragent-sidebar-width", String(clamped));
+  }
+  return clamped;
+}
+
+function initialSidebarWidth(): number {
+  const saved = typeof localStorage !== "undefined" ? localStorage.getItem("pragent-sidebar-width") : null;
+  return applyDomSidebarWidth(saved);
 }
 
 function initialLocale(): AppLocale {
@@ -148,44 +267,75 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   return {
   locale: initialLocale(),
   theme: initialTheme(),
-  palette: normalizePalette(localStorage.getItem("pragent-palette")),
   resolvedTheme: resolveThemeValue(initialTheme()),
   fontSize: initialFontSize(),
+  preferLocalAnthropicFonts: (() => {
+    const pref = initialPreferLocalFonts();
+    applyDomFonts(pref, initialFontSans(), initialFontMono());
+    return pref;
+  })(),
+  fontFamilySans: initialFontSans(),
+  fontFamilyMono: initialFontMono(),
+  motionMode: initialMotionMode(),
   sidebarCollapsed: false,
+  sidebarWidth: initialSidebarWidth(),
   mobileDrawerOpen: false,
   workbenchOpen: false,
   workbenchWidth: 420,
   activeWorkbenchTab: "files",
-  sessionStatusOpen: false,
+  sessionStatusOpen: true,
+  transcriptExpanded: false,
   groupToolCalls: true,
   settingsOpen: false,
   settingsSection: "general",
+  shortcutsOpen: false,
   treeModalOpen: false,
   sessionSearchTrigger: 0,
+  sessionHistory: [],
+  sessionHistoryIndex: -1,
+  pendingHistoryPath: null,
   recentCwds: [],
   hotkeys: {},
   pinnedSessionIds: [],
   archivedSessionIds: [],
   workspaceAliases: {},
   hiddenWorkspaces: [],
+  lastProvider: undefined,
+  lastModelId: undefined,
+  lastThinkingLevel: undefined,
+  autoCheckUpdates: true,
 
   hydrateFromPrefs(prefs) {
     const resolved = applyDomTheme(prefs.theme, prefs.fontSize);
-    const palette = normalizePalette(prefs.palette);
-    applyDomPalette(palette);
+    const sidebarWidth = applyDomSidebarWidth(prefs.sidebarWidth);
+    const preferLocalAnthropicFonts = prefs.preferLocalAnthropicFonts ?? true;
+    const fontFamilySans = prefs.fontFamilySans ?? "";
+    const fontFamilyMono = prefs.fontFamilyMono ?? "";
+    applyDomFonts(preferLocalAnthropicFonts, fontFamilySans, fontFamilyMono);
+    const motionMode = applyDomMotion(prefs.motionMode === "reduced" ? "reduced" : "system");
     const locale: AppLocale = prefs.locale === "en" ? "en" : "zh-CN";
     localStorage.setItem("pragent-locale", locale);
     document.documentElement.lang = locale;
+    const validThinking = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh"]);
+    const lastThinkingLevel =
+      prefs.lastThinkingLevel && validThinking.has(prefs.lastThinkingLevel)
+        ? prefs.lastThinkingLevel
+        : undefined;
     set({
       locale,
       theme: prefs.theme,
-      palette,
       resolvedTheme: resolved,
       fontSize: prefs.fontSize,
+      preferLocalAnthropicFonts,
+      fontFamilySans,
+      fontFamilyMono,
+      motionMode,
       sidebarCollapsed: prefs.sidebarCollapsed,
+      sidebarWidth,
       workbenchOpen: prefs.workbenchOpen,
       workbenchWidth: Math.max(320, Math.min(900, prefs.workbenchWidth || 420)),
       activeWorkbenchTab: prefs.activeWorkbenchTab || "files",
+      sessionStatusOpen: prefs.sessionStatusOpen ?? true,
       groupToolCalls: prefs.groupToolCalls ?? true,
       lastCwd: prefs.lastCwd,
       recentCwds: prefs.recentCwds || [],
@@ -194,6 +344,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       archivedSessionIds: prefs.archivedSessionIds || [],
       workspaceAliases: prefs.workspaceAliases || {},
       hiddenWorkspaces: prefs.hiddenWorkspaces || [],
+      lastProvider: prefs.lastProvider || undefined,
+      lastModelId: prefs.lastModelId || undefined,
+      lastThinkingLevel,
+      autoCheckUpdates: prefs.autoCheckUpdates ?? true,
     });
   },
 
@@ -210,12 +364,6 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     get().persistPrefs();
   },
 
-  setPalette(palette) {
-    applyDomPalette(palette);
-    set({ palette });
-    get().persistPrefs();
-  },
-
   setFontSize(fontSize) {
     const clamped = Math.max(12, Math.min(17, fontSize));
     applyDomTheme(get().theme, clamped);
@@ -223,9 +371,41 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     schedulePersistPrefs();
   },
 
+  setPreferLocalAnthropicFonts(enabled) {
+    const s = get();
+    applyDomFonts(enabled, s.fontFamilySans, s.fontFamilyMono);
+    set({ preferLocalAnthropicFonts: enabled });
+    get().persistPrefs();
+  },
+
+  setFontFamilySans(family) {
+    const s = get();
+    applyDomFonts(s.preferLocalAnthropicFonts, family, s.fontFamilyMono);
+    set({ fontFamilySans: family });
+    schedulePersistPrefs();
+  },
+
+  setFontFamilyMono(family) {
+    const s = get();
+    applyDomFonts(s.preferLocalAnthropicFonts, s.fontFamilySans, family);
+    set({ fontFamilyMono: family });
+    schedulePersistPrefs();
+  },
+
+  setMotionMode(mode) {
+    const motionMode = applyDomMotion(mode);
+    set({ motionMode });
+    get().persistPrefs();
+  },
+
   toggleSidebar() {
     set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed }));
     get().persistPrefs();
+  },
+
+  setSidebarWidth(width) {
+    const sidebarWidth = applyDomSidebarWidth(width);
+    set({ sidebarWidth });
   },
 
   setMobileDrawerOpen(open) {
@@ -248,6 +428,11 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
   setSessionStatusOpen(open) {
     set({ sessionStatusOpen: open });
+    get().persistPrefs();
+  },
+
+  toggleTranscriptExpanded() {
+    set((s) => ({ transcriptExpanded: !s.transcriptExpanded }));
   },
 
   setGroupToolCalls(enabled) {
@@ -263,6 +448,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     set({ settingsOpen: false });
   },
 
+  setShortcutsOpen(open) {
+    set({ shortcutsOpen: open });
+  },
+
+  toggleShortcuts() {
+    set((s) => ({ shortcutsOpen: !s.shortcutsOpen }));
+  },
+
   setTreeModalOpen(open) {
     set({ treeModalOpen: open });
   },
@@ -272,6 +465,36 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       sidebarCollapsed: false,
       sessionSearchTrigger: s.sessionSearchTrigger + 1,
     }));
+  },
+
+  recordSessionVisit(sessionPath) {
+    if (!sessionPath) return;
+    const s = get();
+    if (s.pendingHistoryPath === sessionPath) {
+      set({ pendingHistoryPath: null });
+      return;
+    }
+    if (s.sessionHistory[s.sessionHistoryIndex] === sessionPath) {
+      return;
+    }
+    const next = [...s.sessionHistory.slice(0, s.sessionHistoryIndex + 1), sessionPath].slice(-50);
+    set({
+      sessionHistory: next,
+      sessionHistoryIndex: next.length - 1,
+      pendingHistoryPath: null,
+    });
+  },
+
+  navigateSessionHistory(delta) {
+    const s = get();
+    const nextIdx = s.sessionHistoryIndex + delta;
+    if (nextIdx < 0 || nextIdx >= s.sessionHistory.length) return null;
+    const target = s.sessionHistory[nextIdx];
+    set({
+      sessionHistoryIndex: nextIdx,
+      pendingHistoryPath: target,
+    });
+    return target;
   },
 
   pushRecentCwd(cwd) {
@@ -356,18 +579,48 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     get().persistPrefs();
   },
 
+  setLastModelChoice(provider, modelId, thinkingLevel) {
+    const s = get();
+    const nextProvider = provider?.trim() || s.lastProvider;
+    const nextModelId = modelId?.trim() || s.lastModelId;
+    const nextThinking = thinkingLevel ?? s.lastThinkingLevel;
+    if (
+      nextProvider === s.lastProvider &&
+      nextModelId === s.lastModelId &&
+      nextThinking === s.lastThinkingLevel
+    ) {
+      return;
+    }
+    set({
+      lastProvider: nextProvider,
+      lastModelId: nextModelId,
+      lastThinkingLevel: nextThinking,
+    });
+    get().persistPrefs();
+  },
+
+  setAutoCheckUpdates(enabled) {
+    set({ autoCheckUpdates: enabled });
+    get().persistPrefs();
+  },
+
   persistPrefs() {
     const s = get();
     api
       .configSaveUiPrefs({
         locale: s.locale,
         theme: s.theme,
-        palette: s.palette,
         fontSize: s.fontSize,
+        preferLocalAnthropicFonts: s.preferLocalAnthropicFonts,
+        fontFamilySans: s.fontFamilySans,
+        fontFamilyMono: s.fontFamilyMono,
+        motionMode: s.motionMode,
         sidebarCollapsed: s.sidebarCollapsed,
+        sidebarWidth: s.sidebarWidth,
         workbenchOpen: s.workbenchOpen,
         workbenchWidth: s.workbenchWidth,
         activeWorkbenchTab: s.activeWorkbenchTab,
+        sessionStatusOpen: s.sessionStatusOpen,
         groupToolCalls: s.groupToolCalls,
         lastCwd: s.lastCwd,
         recentCwds: s.recentCwds,
@@ -376,6 +629,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         archivedSessionIds: s.archivedSessionIds,
         workspaceAliases: s.workspaceAliases,
         hiddenWorkspaces: s.hiddenWorkspaces,
+        lastProvider: s.lastProvider,
+        lastModelId: s.lastModelId,
+        lastThinkingLevel: s.lastThinkingLevel,
+        autoCheckUpdates: s.autoCheckUpdates,
       })
       .catch(() => {});
   },

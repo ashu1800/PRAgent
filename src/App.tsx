@@ -2,11 +2,14 @@ import React, { useEffect, useState } from "react";
 import { AlertTriangle, RotateCcw, X } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { SettingsModal } from "@/components/settings/SettingsModal";
+import { ShortcutCheatsheetModal } from "@/components/settings/ShortcutCheatsheetModal";
 import { SessionTreeModal } from "@/components/tree/SessionTreeModal";
 import { SubagentInspectorModal } from "@/components/chat/SubagentInspectorModal";
+import { AppDialogHost } from "@/components/ui/AppDialog";
 import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
+import { useUpdateStore } from "@/stores/useUpdateStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
@@ -35,6 +38,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     let cancelled = false;
+    let updateTimer: number | undefined;
     setBootstrapError(null);
     (async () => {
       try {
@@ -47,6 +51,13 @@ export const App: React.FC = () => {
         if (cancelled) return;
 
         hydrateFromPrefs(initialBundle.uiPrefs);
+        if (useAppStore.getState().autoCheckUpdates) {
+          updateTimer = window.setTimeout(() => {
+            if (!cancelled) {
+              void useUpdateStore.getState().checkForUpdates(true);
+            }
+          }, 2000);
+        }
         const sessions = useSessionStore.getState().sessions;
         const targetCwd = startupOpts?.cwd || initialBundle.uiPrefs.lastCwd;
 
@@ -150,6 +161,9 @@ export const App: React.FC = () => {
     })();
     return () => {
       cancelled = true;
+      if (updateTimer !== undefined) {
+        window.clearTimeout(updateTimer);
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [retryTick]);
@@ -179,8 +193,10 @@ export const App: React.FC = () => {
       )}
       <AppShell />
       <SettingsModal />
+      <ShortcutCheatsheetModal />
       <SessionTreeModal />
       <SubagentInspectorModal />
+      <AppDialogHost />
     </>
   );
 };

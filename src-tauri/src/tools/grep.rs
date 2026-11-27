@@ -26,17 +26,18 @@ impl AgentTool for GrepTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "grep".to_string(),
-            description: "Search file contents for a regex or literal pattern. Respects .gitignore and returns matching lines with file paths and line numbers.".to_string(),
+            description: "Search file contents for a regex or literal pattern. Respects .gitignore and returns matching lines (mode='content'), file paths (mode='files'), or per-file counts (mode='count').".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "pattern": { "type": "string", "description": "Search pattern (regex by default, or literal if literal=true)" },
                     "path": { "type": "string", "description": "Directory or file to search (defaults to workspace root)" },
                     "glob": { "type": "string", "description": "Filter files by glob pattern, e.g. '*.ts' or 'src/**/*.rs'" },
+                    "mode": { "type": "string", "enum": ["content", "files", "count"], "description": "Output mode: 'content' (matching lines, default), 'files' (matching file paths only), or 'count' (match count per file)" },
                     "ignoreCase": { "type": "boolean", "description": "Case-insensitive search (default: false)" },
                     "literal": { "type": "boolean", "description": "Treat pattern as literal string instead of regex (default: false)" },
-                    "context": { "type": "integer", "minimum": 0, "maximum": 20, "description": "Number of context lines before and after each match (default: 0)" },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 2000, "description": "Maximum number of matching lines to return (default: 100)" }
+                    "context": { "type": "integer", "minimum": 0, "maximum": 20, "description": "Number of context lines before and after each match (default: 0; applies to mode='content')" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 2000, "description": "Maximum number of matching lines or files to return (default: 100)" }
                 },
                 "required": ["pattern"]
             }),
@@ -58,6 +59,21 @@ impl AgentTool for GrepTool {
 
         let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
         let glob_raw = args.get("glob").and_then(|v| v.as_str()).map(str::trim);
+        let mode = match args
+            .get("mode")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("content")
+        {
+            "content" | "" => GrepMode::Content,
+            "files" | "files_with_matches" => GrepMode::Files,
+            "count" => GrepMode::Count,
+            other => {
+                return Ok(err_output(&format!(
+                    "Invalid 'mode': '{other}'. Expected 'content', 'files', or 'count'."
+                )))
+            }
+        };
         let ignore_case = args
             .get("ignoreCase")
             .or_else(|| args.get("ignore_case"))
@@ -67,11 +83,14 @@ impl AgentTool for GrepTool {
             .get("literal")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let context_lines = args
-            .get("context")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0)
-            .min(20) as usize;
+        let context_lines = if mode == GrepMode::Content {
+            args.get("context")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+                .min(20) as usize
+        } else {
+            0
+        };
         let match_limit = args
             .get("limit")
             .and_then(|v| v.as_u64())
@@ -116,6 +135,7 @@ impl AgentTool for GrepTool {
                 &target,
                 &regex,
                 glob_filter.as_ref(),
+                mode,
                 context_lines,
                 match_limit,
                 &cancel_clone,
@@ -178,6 +198,13 @@ impl AgentTool for GrepTool {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GrepMode {
+    Content,
+    Files,
+    Count,
+}
+
 struct GrepOutcome {
     lines: Vec<String>,
     match_count: usize,
@@ -206,11 +233,13 @@ fn compile_glob_filter(raw: &str) -> Result<GlobSet, String> {
         .map_err(|e| format!("Failed to compile glob filter: {e}"))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_grep_blocking(
     cwd: &Path,
     target: &Path,
     regex: &Regex,
     glob_filter: Option<&GlobSet>,
+    mode: GrepMode,
     context_lines: usize,
     match_limit: usize,
     cancel: &CancellationToken,
@@ -269,6 +298,7 @@ fn run_grep_blocking(
     let mut match_limit_reached = false;
     let mut byte_truncated = false;
     let mut lines_truncated = false;
+    let mut line_buf = Vec::<u8>::with_capacity(1024);
 
     const MAX_GREP_FILE_BYTES: u64 = 10 * 1024 * 1024;
     for file_path in files {
@@ -287,7 +317,109 @@ fn run_grep_blocking(
         let Ok(file) = File::open(&file_path) else {
             continue;
         };
-        let reader = BufReader::new(file);
+        let mut reader = BufReader::new(file);
+        let rel = display_rel_path(cwd, target, &file_path);
+
+        // Fast streaming path: no whole-file Vec<String> allocation when context == 0 or mode != Content.
+        if mode != GrepMode::Content || context_lines == 0 {
+            let mut line_no = 0usize;
+            let mut file_matches = 0usize;
+            let mut stop_now = false;
+            loop {
+                line_buf.clear();
+                let Ok(n) = reader.read_until(b'\n', &mut line_buf) else {
+                    break;
+                };
+                if n == 0 {
+                    break;
+                }
+                if line_buf.ends_with(b"\n") {
+                    line_buf.pop();
+                }
+                if line_buf.ends_with(b"\r") {
+                    line_buf.pop();
+                }
+                line_no += 1;
+                let s = String::from_utf8_lossy(&line_buf);
+                if !regex.is_match(&s) {
+                    continue;
+                }
+
+                file_matches += 1;
+                match mode {
+                    GrepMode::Files => {
+                        if file_count >= match_limit {
+                            match_limit_reached = true;
+                            stop_now = true;
+                            break;
+                        }
+                        file_count += 1;
+                        match_count += 1;
+                        if total_bytes + rel.len() + 1 > MAX_TOOL_BYTES
+                            || out_lines.len() >= MAX_TOOL_LINES
+                        {
+                            byte_truncated = true;
+                            stop_now = true;
+                            break;
+                        }
+                        total_bytes += rel.len() + 1;
+                        out_lines.push(rel.clone());
+                        break;
+                    }
+                    GrepMode::Count => {
+                        match_count += 1;
+                    }
+                    GrepMode::Content => {
+                        if match_count >= match_limit {
+                            match_limit_reached = true;
+                            stop_now = true;
+                            break;
+                        }
+                        match_count += 1;
+                        if file_matches == 1 {
+                            file_count += 1;
+                        }
+                        let (rendered_line, was_long) = format_line_snippet(&s);
+                        if was_long {
+                            lines_truncated = true;
+                        }
+                        let formatted = format!("{rel}:{line_no}: {rendered_line}");
+                        if total_bytes + formatted.len() + 1 > MAX_TOOL_BYTES
+                            || out_lines.len() >= MAX_TOOL_LINES
+                        {
+                            byte_truncated = true;
+                            stop_now = true;
+                            break;
+                        }
+                        total_bytes += formatted.len() + 1;
+                        out_lines.push(formatted);
+                    }
+                }
+            }
+            if mode == GrepMode::Count && file_matches > 0 && !stop_now {
+                if file_count >= match_limit {
+                    match_limit_reached = true;
+                    stop_now = true;
+                } else {
+                    file_count += 1;
+                    let formatted = format!("{rel}: {file_matches}");
+                    if total_bytes + formatted.len() + 1 > MAX_TOOL_BYTES
+                        || out_lines.len() >= MAX_TOOL_LINES
+                    {
+                        byte_truncated = true;
+                        stop_now = true;
+                    } else {
+                        total_bytes += formatted.len() + 1;
+                        out_lines.push(formatted);
+                    }
+                }
+            }
+            if stop_now {
+                break;
+            }
+            continue;
+        }
+
         let mut all_lines = Vec::new();
         for line_res in reader.split(b'\n') {
             let Ok(raw_bytes) = line_res else {
@@ -311,7 +443,6 @@ fn run_grep_blocking(
         }
 
         file_count += 1;
-        let rel = display_rel_path(cwd, target, &file_path);
 
         // Emit lines cleanly with optional context while tracking line ranges to avoid duplicate context lines
         let mut emitted = vec![false; all_lines.len()];

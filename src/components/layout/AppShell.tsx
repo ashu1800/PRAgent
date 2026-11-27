@@ -8,6 +8,7 @@ import { LeftSidebar } from "./LeftSidebar";
 import { RightWorkbench } from "./RightWorkbench";
 import { ChatView } from "@/components/chat/ChatView";
 import { SessionPanel } from "@/components/chat/SessionPanel";
+import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 
 function matchesHotkey(e: KeyboardEvent, combo: string): boolean {
   if (!combo) return false;
@@ -26,6 +27,8 @@ function matchesHotkey(e: KeyboardEvent, combo: string): boolean {
 
   const actual = e.key.toLowerCase();
   if (keyTarget === "escape") return actual === "escape";
+  if (keyTarget === "tab") return actual === "tab" || e.code === "Tab";
+  if (keyTarget === "`" && e.code === "Backquote") return true;
   return actual === keyTarget;
 }
 
@@ -40,6 +43,13 @@ export const AppShell: React.FC = () => {
   const current = useSessionStore((s) => s.current);
   const hasStreaming = useSessionStore((s) => Boolean(s.streaming));
   const hotkeys = useAppStore((s) => s.hotkeys);
+  const recordSessionVisit = useAppStore((s) => s.recordSessionVisit);
+
+  useEffect(() => {
+    if (current?.sessionPath) {
+      recordSessionVisit(current.sessionPath);
+    }
+  }, [current?.sessionPath, recordSessionVisit]);
 
   useEffect(() => {
     const resolved: Record<HotkeyAction, string> = {
@@ -53,17 +63,49 @@ export const AppShell: React.FC = () => {
       const cfgBundle = useConfigStore.getState().bundle;
       const cwd = useWorkspaceStore.getState().cwd;
       const targetEl = e.target as HTMLElement | null;
-      const inTerminal = Boolean(targetEl?.closest(".xterm"));
+      const inTerminal = Boolean(
+        appState.workbenchOpen &&
+          appState.activeWorkbenchTab === "terminal" &&
+          targetEl?.closest(".xterm")
+      );
       const inEditable = Boolean(
         targetEl?.closest("input, textarea, select, [contenteditable='true']")
       );
-      // The terminal owns every key (vim, Ctrl+B in tmux, ...): never act on it.
+      // Terminal toggle (Ctrl+`) still closes the terminal even while xterm has focus.
+      if (matchesHotkey(e, resolved.toggleTerminalPane)) {
+        e.preventDefault();
+        if (appState.workbenchOpen && appState.activeWorkbenchTab === "terminal") {
+          setWorkbenchOpen(false);
+        } else {
+          appState.setActiveWorkbenchTab("terminal");
+        }
+        return;
+      }
+      // The terminal owns every other key (vim, Ctrl+B in tmux, Ctrl+\ SIGQUIT, ...): never act on it.
       if (inTerminal) return;
-      if (inEditable && !e.ctrlKey && !e.metaKey && !e.altKey && e.key !== "Escape") {
+      const inComposerInput = Boolean(targetEl?.closest("[data-composer-input]"));
+      const isNonPrintablePlanHotkey =
+        inComposerInput &&
+        !appState.settingsOpen &&
+        !appState.treeModalOpen &&
+        (e.key.length > 1 || e.ctrlKey || e.metaKey || e.altKey) &&
+        matchesHotkey(e, resolved.togglePlanMode);
+      if (
+        inEditable &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        e.key !== "Escape" &&
+        !isNonPrintablePlanHotkey
+      ) {
         return;
       }
 
       if (e.key === "Escape") {
+        if (appState.shortcutsOpen) {
+          appState.setShortcutsOpen(false);
+          return;
+        }
         if (appState.settingsOpen) {
           appState.closeSettings();
           return;
@@ -72,6 +114,12 @@ export const AppShell: React.FC = () => {
           appState.setTreeModalOpen(false);
           return;
         }
+      }
+
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key === "/") {
+        e.preventDefault();
+        appState.toggleShortcuts();
+        return;
       }
 
       const cycleModel = async (delta: 1 | -1) => {
@@ -109,9 +157,48 @@ export const AppShell: React.FC = () => {
         }
       };
 
+      if (
+        !inEditable &&
+        !appState.settingsOpen &&
+        !appState.treeModalOpen &&
+        e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.shiftKey &&
+        (e.key === "ArrowLeft" || e.key === "ArrowRight")
+      ) {
+        const targetPath = appState.navigateSessionHistory(e.key === "ArrowLeft" ? -1 : 1);
+        if (targetPath) {
+          e.preventDefault();
+          void sessState.openSession(targetPath).then((loaded) => {
+            if (loaded?.cwd && normalizeWorkspacePathKey(loaded.cwd) !== normalizeWorkspacePathKey(cwd)) {
+              appState.pushRecentCwd(loaded.cwd);
+              void useWorkspaceStore.getState().setCwd(loaded.cwd);
+            }
+          });
+        }
+        return;
+      }
+
       if (matchesHotkey(e, resolved.toggleWorkbench)) {
         e.preventDefault();
-        setWorkbenchOpen(!appState.workbenchOpen);
+        if (appState.workbenchOpen) {
+          setWorkbenchOpen(false);
+        } else if (appState.sessionStatusOpen) {
+          appState.setSessionStatusOpen(false);
+        } else {
+          setWorkbenchOpen(true);
+        }
+      } else if (matchesHotkey(e, resolved.toggleDiffPane)) {
+        e.preventDefault();
+        if (appState.workbenchOpen && appState.activeWorkbenchTab === "changes") {
+          setWorkbenchOpen(false);
+        } else {
+          appState.setActiveWorkbenchTab("changes");
+        }
+      } else if (matchesHotkey(e, resolved.toggleTranscriptView)) {
+        e.preventDefault();
+        appState.toggleTranscriptExpanded();
       } else if (
         !appState.settingsOpen &&
         !appState.treeModalOpen &&
@@ -180,12 +267,12 @@ export const AppShell: React.FC = () => {
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-sidebar text-tx-primary">
-      {/* DSH Windows Frameless Custom Titlebar (44px) */}
+      {/* Frameless Custom Titlebar (36px) */}
       <TitleBar />
 
       {/* Main Body */}
       <div className="relative flex flex-1 min-h-0 overflow-hidden">
-        {/* Desktop Left Sidebar (borderless flush into rounded center canvas) */}
+        {/* Desktop Left Sidebar */}
         <div className="hidden md:flex shrink-0">
           <LeftSidebar />
         </div>
@@ -203,8 +290,8 @@ export const AppShell: React.FC = () => {
           </div>
         )}
 
-        {/* Center Canvas with signature DSH 16px Top-Left Rounded Corner */}
-        <div className="relative flex flex-1 min-w-0 flex-col bg-canvas md:rounded-tl-[16px] md:rounded-tr-[16px] overflow-hidden shadow-[inset_0_0_0_0.5px_var(--dsw-border-subtle)]">
+        {/* Center Canvas (borderless against sidebar; background contrast only) */}
+        <div className="relative flex flex-1 min-w-0 flex-col bg-canvas overflow-hidden">
           <div className="flex min-h-0 min-w-0 flex-1">
             <ChatView isHeroPhase={isHeroPhase} />
             <SessionPanel />

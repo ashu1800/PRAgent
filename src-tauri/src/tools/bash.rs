@@ -21,6 +21,10 @@ const MAX_IN_MEMORY_BYTES: usize = 10 * 1024 * 1024; // 10MB cap
 const MAX_STREAM_BYTES: usize = 2 * 1024 * 1024; // live UI stream cap
 const DEFAULT_TIMEOUT_SECS: u64 = 300;
 
+pub fn bash_logs_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join("pragent-bash-logs")
+}
+
 pub struct BashTool;
 
 #[derive(Debug, Clone)]
@@ -184,8 +188,9 @@ impl AgentTool for BashTool {
         let buffer = Arc::new(Mutex::new(Vec::<u8>::new()));
         let stream_budget = Arc::new(AtomicUsize::new(0));
         let total_output_bytes = Arc::new(AtomicUsize::new(0));
-        let full_log_path =
-            std::env::temp_dir().join(format!("pi-bash-{}.log", uuid::Uuid::new_v4()));
+        let log_dir = bash_logs_dir();
+        let _ = std::fs::create_dir_all(&log_dir);
+        let full_log_path = log_dir.join(format!("pi-bash-{}.log", uuid::Uuid::new_v4()));
         let full_log_file = Arc::new(Mutex::new({
             use std::io::Write;
             let mut opts = std::fs::OpenOptions::new();
@@ -345,22 +350,24 @@ impl AgentTool for BashTool {
 
 fn cleanup_old_bash_logs() {
     const TTL: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
-    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
-        return;
-    };
     let now = std::time::SystemTime::now();
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if !name.starts_with("pi-bash-") || !name.ends_with(".log") {
-            continue;
-        }
-        let Ok(meta) = entry.metadata() else { continue };
-        let Ok(modified) = meta.modified() else {
+    for dir in [bash_logs_dir(), std::env::temp_dir()] {
+        let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
         };
-        if now.duration_since(modified).unwrap_or_default() > TTL {
-            let _ = std::fs::remove_file(entry.path());
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !name.starts_with("pi-bash-") || !name.ends_with(".log") {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            let Ok(modified) = meta.modified() else {
+                continue;
+            };
+            if now.duration_since(modified).unwrap_or_default() > TTL {
+                let _ = std::fs::remove_file(entry.path());
+            }
         }
     }
 }

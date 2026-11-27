@@ -86,15 +86,23 @@ impl AgentTool for WriteTool {
             String::new()
         };
 
+        let existed_non_empty = !old_content.is_empty();
         crate::config::write_file_atomic(&resolved, content.as_bytes())?;
 
         let (diff, hunks, added, removed, first_changed) =
             build_structured_diff(&old_content, content);
 
+        let message = if existed_non_empty {
+            format!(
+                "Successfully wrote {} bytes to {raw_path} (+{added} -{removed}, overwrote existing file; prefer `edit` for targeted edits).",
+                content.len()
+            )
+        } else {
+            format!("Successfully wrote {} bytes to {raw_path}", content.len())
+        };
+
         Ok(ToolExecutionOutput {
-            content: vec![ToolResultContentPart::Text {
-                text: format!("Successfully wrote {} bytes to {raw_path}", content.len()),
-            }],
+            content: vec![ToolResultContentPart::Text { text: message }],
             is_error: false,
             details: Some(json!({
                 "path": raw_path,
@@ -102,7 +110,8 @@ impl AgentTool for WriteTool {
                 "hunks": hunks,
                 "addedLines": added,
                 "removedLines": removed,
-                "firstChangedLine": first_changed
+                "firstChangedLine": first_changed,
+                "overwroteExisting": existed_non_empty
             })),
         })
     }

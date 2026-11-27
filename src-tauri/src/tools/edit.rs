@@ -18,13 +18,14 @@ impl AgentTool for EditTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "edit".to_string(),
-            description: "Edit a file by replacing exact text. oldText must match uniquely (including whitespace). Prefer this over write for modifying existing files.".to_string(),
+            description: "Edit a file by replacing exact text (do not include line-number prefixes from `read`). oldText must match uniquely unless replaceAll=true. Prefer this over write for modifying existing files.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Path to the file to edit (relative or absolute)" },
-                    "oldText": { "type": "string", "description": "Exact text to find and replace (must match uniquely)" },
-                    "newText": { "type": "string", "description": "New text to replace the matched text with" }
+                    "oldText": { "type": "string", "description": "Exact text to find and replace (without line-number prefixes)" },
+                    "newText": { "type": "string", "description": "New text to replace the matched text with" },
+                    "replaceAll": { "type": "boolean", "description": "Replace all occurrences of oldText in the file instead of requiring a unique match (default: false)" }
                 },
                 "required": ["path", "oldText", "newText"]
             }),
@@ -51,6 +52,14 @@ impl AgentTool for EditTool {
         if raw_path.is_empty() {
             return Ok(err_output("Missing required parameter: path"));
         }
+        if old_text.is_empty() {
+            return Ok(err_output("Parameter 'oldText' must not be empty."));
+        }
+        let replace_all = args
+            .get("replaceAll")
+            .or_else(|| args.get("replace_all"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
 
         let resolved = match resolve_workspace_write_path(&ctx.cwd, raw_path) {
             Ok(p) => p,
@@ -82,40 +91,49 @@ impl AgentTool for EditTool {
         let old_lf = old_text.replace("\r\n", "\n");
         let new_lf = new_text.replace("\r\n", "\n");
 
-        // 1. Exact match in LF-normalized content
+        // 1. Exact non-overlapping matches in LF-normalized content
         let exact_matches: Vec<(usize, usize)> = content_lf
             .match_indices(&old_lf)
             .map(|(start, m)| (start, start + m.len()))
             .collect();
 
-        let (match_start, match_end) = if exact_matches.len() == 1 {
-            exact_matches[0]
-        } else if exact_matches.len() > 1 {
-            return Ok(err_output(&format!(
-                "Found {} occurrences of the text in {raw_path}. The text must be unique. Please provide more surrounding context.",
-                exact_matches.len()
-            )));
+        let matches: Vec<(usize, usize)> = if !exact_matches.is_empty() {
+            if exact_matches.len() > 1 && !replace_all {
+                let line_list = format_match_line_numbers(&content_lf, &exact_matches);
+                return Ok(err_output(&format!(
+                    "Found {} occurrences of the text in {raw_path} (at {line_list}). Provide more surrounding context or set replaceAll=true.",
+                    exact_matches.len()
+                )));
+            }
+            exact_matches
         } else {
             // 2. Fuzzy line-end-trimmed fallback
             let fuzzy = find_fuzzy_line_matches(&content_lf, &old_lf);
             if fuzzy.is_empty() {
-                return Ok(err_output(&format!(
-                    "Could not find the exact text in {raw_path}. The oldText must match exactly including whitespace and newlines."
+                return Ok(err_output(&build_not_found_diagnostic(
+                    raw_path,
+                    &content_lf,
+                    &old_lf,
                 )));
             }
-            if fuzzy.len() > 1 {
+            if fuzzy.len() > 1 && !replace_all {
+                let line_list = format_match_line_numbers(&content_lf, &fuzzy);
                 return Ok(err_output(&format!(
-                    "Found {} fuzzy occurrences of the text in {raw_path}. Please provide more surrounding context.",
+                    "Found {} fuzzy occurrences of the text in {raw_path} (at {line_list}). Provide more surrounding context or set replaceAll=true.",
                     fuzzy.len()
                 )));
             }
-            fuzzy[0]
+            fuzzy
         };
 
-        let mut updated_lf = String::with_capacity(content_lf.len() + new_lf.len());
-        updated_lf.push_str(&content_lf[..match_start]);
-        updated_lf.push_str(&new_lf);
-        updated_lf.push_str(&content_lf[match_end..]);
+        let mut updated_lf = String::with_capacity(content_lf.len() + new_lf.len() * matches.len());
+        let mut cursor_lf = 0usize;
+        for &(m_start, m_end) in &matches {
+            updated_lf.push_str(&content_lf[cursor_lf..m_start]);
+            updated_lf.push_str(&new_lf);
+            cursor_lf = m_end;
+        }
+        updated_lf.push_str(&content_lf[cursor_lf..]);
 
         if updated_lf == content_lf {
             return Ok(err_output(&format!(
@@ -126,37 +144,50 @@ impl AgentTool for EditTool {
         let (diff, hunks, added, removed, first_changed) =
             build_structured_diff(&content_lf, &updated_lf);
 
-        // Preserve original byte line endings outside the replaced slice so mixed-ending files aren't clobbered.
-        let raw_start = lf_to_raw[match_start];
-        let raw_end = lf_to_raw[match_end];
-        let matched_raw = &without_bom[raw_start..raw_end];
-        let use_crlf_for_insert = if matched_raw.contains("\r\n") {
-            true
-        } else if matched_raw.contains('\n') {
-            false
-        } else {
-            is_crlf
-        };
-        let inserted_raw = if use_crlf_for_insert {
-            new_lf.replace('\n', "\r\n")
-        } else {
-            new_lf
-        };
-
-        let mut final_text = String::with_capacity(without_bom.len() + inserted_raw.len() + 3);
+        // Preserve original byte line endings outside the replaced slice(s) so mixed-ending files aren't clobbered.
+        let mut final_text =
+            String::with_capacity(without_bom.len() + new_lf.len() * matches.len() + 16);
         if has_bom {
             final_text.push('\u{FEFF}');
         }
-        final_text.push_str(&without_bom[..raw_start]);
-        final_text.push_str(&inserted_raw);
-        final_text.push_str(&without_bom[raw_end..]);
+        let mut cursor_raw = 0usize;
+        for &(m_start, m_end) in &matches {
+            let raw_start = lf_to_raw[m_start];
+            let raw_end = lf_to_raw[m_end];
+            final_text.push_str(&without_bom[cursor_raw..raw_start]);
+            let matched_raw = &without_bom[raw_start..raw_end];
+            let use_crlf_for_insert = if matched_raw.contains("\r\n") {
+                true
+            } else if matched_raw.contains('\n') {
+                false
+            } else {
+                is_crlf
+            };
+            if use_crlf_for_insert {
+                final_text.push_str(&new_lf.replace('\n', "\r\n"));
+            } else {
+                final_text.push_str(&new_lf);
+            }
+            cursor_raw = raw_end;
+        }
+        final_text.push_str(&without_bom[cursor_raw..]);
 
         crate::config::write_file_atomic(&resolved, final_text.as_bytes())?;
 
+        let line_hint = first_changed
+            .map(|l| format!(", starting around line {l}"))
+            .unwrap_or_default();
+        let summary_msg = if matches.len() > 1 {
+            format!(
+                "Successfully replaced {} occurrences in {raw_path} (+{added} -{removed}{line_hint}).",
+                matches.len()
+            )
+        } else {
+            format!("Successfully replaced text in {raw_path} (+{added} -{removed}{line_hint}).")
+        };
+
         Ok(ToolExecutionOutput {
-            content: vec![ToolResultContentPart::Text {
-                text: format!("Successfully replaced text in {raw_path} (+{added} -{removed})."),
-            }],
+            content: vec![ToolResultContentPart::Text { text: summary_msg }],
             is_error: false,
             details: Some(json!({
                 "path": raw_path,
@@ -164,7 +195,8 @@ impl AgentTool for EditTool {
                 "hunks": hunks,
                 "addedLines": added,
                 "removedLines": removed,
-                "firstChangedLine": first_changed
+                "firstChangedLine": first_changed,
+                "replacements": matches.len()
             })),
         })
     }
@@ -237,6 +269,74 @@ fn find_fuzzy_line_matches(content: &str, needle: &str) -> Vec<(usize, usize)> {
         }
     }
     matches
+}
+
+fn format_match_line_numbers(content_lf: &str, matches: &[(usize, usize)]) -> String {
+    let mut parts: Vec<String> = matches
+        .iter()
+        .take(8)
+        .map(|&(start, _)| {
+            let line = content_lf[..start].bytes().filter(|&b| b == b'\n').count() + 1;
+            format!("line {line}")
+        })
+        .collect();
+    if matches.len() > 8 {
+        parts.push(format!("... (+{} more)", matches.len() - 8));
+    }
+    parts.join(", ")
+}
+
+fn looks_like_read_line_prefix(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    let mut digits = 0usize;
+    for b in trimmed.bytes() {
+        if b.is_ascii_digit() {
+            digits += 1;
+        } else {
+            return digits > 0 && b == b'|';
+        }
+    }
+    false
+}
+
+fn build_not_found_diagnostic(raw_path: &str, content_lf: &str, old_lf: &str) -> String {
+    let non_empty: Vec<&str> = old_lf.lines().filter(|l| !l.trim().is_empty()).collect();
+    if !non_empty.is_empty()
+        && non_empty
+            .iter()
+            .take(3)
+            .all(|l| looks_like_read_line_prefix(l))
+    {
+        return format!(
+            "Could not find the exact text in {raw_path}. It looks like `oldText` includes `<line>| ` prefixes from `read`; remove those line-number prefixes and pass the raw file text."
+        );
+    }
+
+    let anchor = non_empty
+        .iter()
+        .copied()
+        .max_by_key(|l| l.trim().len())
+        .map(str::trim)
+        .unwrap_or("");
+    if anchor.len() >= 4 {
+        let lines: Vec<&str> = content_lf.split('\n').collect();
+        if let Some(hit_idx) = lines.iter().position(|l| l.trim().contains(anchor)) {
+            let start = hit_idx.saturating_sub(2);
+            let end = (hit_idx + 4).min(lines.len().saturating_sub(1));
+            let snippet = (start..=end)
+                .map(|idx| format!("{}| {}", idx + 1, lines[idx]))
+                .collect::<Vec<_>>()
+                .join("\n");
+            return format!(
+                "Could not find the exact text in {raw_path} (whitespace/newlines must match). Closest match around line {}:\n```text\n{snippet}\n```",
+                hit_idx + 1
+            );
+        }
+    }
+
+    format!(
+        "Could not find the exact text in {raw_path}. The oldText must match exactly including whitespace and newlines."
+    )
 }
 
 fn err_output(msg: &str) -> ToolExecutionOutput {

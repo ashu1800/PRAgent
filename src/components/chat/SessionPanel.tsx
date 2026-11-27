@@ -3,18 +3,24 @@ import {
   CheckCircle2,
   Bot,
   ChevronDown,
+  ChevronRight,
   ExternalLink,
-  FolderKanban,
+  FileText,
   GitBranch,
-  GitCompare,
   Loader2,
   OctagonX,
 } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
+import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
-import { formatElapsedDuration, formatCacheHitRate } from "@/lib/agentHelpers";
+import {
+  compactDiffFileLabels,
+  formatCacheHitRate,
+  formatElapsedDuration,
+  toRelativeDisplayPath,
+} from "@/lib/agentHelpers";
 import { formatContextTokens, getContextBreakdown } from "@/lib/contextStats";
 import type { DisplayEntry } from "@/types/ipc";
 
@@ -37,25 +43,41 @@ function isGoalContinueEntry(entry: DisplayEntry): boolean {
     .some((part) => part.text.includes("<goal_continue"));
 }
 
+const CARD_CLASS =
+  "rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] px-3 py-2.5";
+
 export const SessionPanel: React.FC = () => {
-  const current = useSessionStore((s) => s.current);
-  const liveTools = useSessionStore((s) => s.liveTools);
-  const liveInlineBash = useSessionStore((s) => s.liveInlineBash);
-  const subagentTree = useSessionStore((s) =>
-    s.current?.sessionId ? s.subagentTrees[s.current.sessionId] : undefined
-  );
-  const openSubagentInspector = useSessionStore((s) => s.openSubagentInspector);
-  const interruptSubagent = useSessionStore((s) => s.interruptSubagent);
-  const cwd = useWorkspaceStore((s) => s.cwd);
-  const gitDiff = useWorkspaceStore((s) => s.gitDiff);
   const sessionStatusOpen = useAppStore((s) => s.sessionStatusOpen);
-  const setSessionStatusOpen = useAppStore((s) => s.setSessionStatusOpen);
-  const hasActiveConversation = Boolean(
-    current?.linearEntries.some(
-      (entry) => entry.kind === "message" && entry.message.role === "user"
+  const hasSession = useSessionStore((s) => Boolean(s.current));
+  const hasActiveConversation = useSessionStore((s) =>
+    Boolean(
+      s.current?.linearEntries.some(
+        (entry) => entry.kind === "message" && entry.message.role === "user"
+      )
     )
   );
+  if (!sessionStatusOpen || !hasSession || !hasActiveConversation) return null;
+  return <SessionPanelBody />;
+};
+
+const SessionPanelBody: React.FC = () => {
+  const current = useSessionStore((s) => s.current)!;
+  const liveTools = useSessionStore((s) => s.liveTools);
+  const liveInlineBash = useSessionStore((s) => s.liveInlineBash);
+  const sessionModifiedFiles = useSessionStore((s) => s.sessionModifiedFiles);
+  const subagentTree = useSessionStore((s) => s.subagentTrees[current.sessionId]);
+  const openSubagentInspector = useSessionStore((s) => s.openSubagentInspector);
+  const interruptSubagent = useSessionStore((s) => s.interruptSubagent);
+  const resources = useConfigStore((s) => s.resources);
+  const cwd = useWorkspaceStore((s) => s.cwd);
+  const gitDiff = useWorkspaceStore((s) => s.gitDiff);
+  const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
   const { locale, t } = useI18n();
+
+  const [envOpen, setEnvOpen] = useState(false);
+  const [contextOpen, setContextOpen] = useState(true);
+  const [outputsOpen, setOutputsOpen] = useState(true);
+  const [tasksOpen, setTasksOpen] = useState(true);
 
   const metrics = useMemo(() => {
     let turns = 0;
@@ -121,15 +143,7 @@ export const SessionPanel: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [tickActive]);
 
-  useEffect(() => {
-    if (!hasActiveConversation && sessionStatusOpen) {
-      setSessionStatusOpen(false);
-    }
-  }, [hasActiveConversation, sessionStatusOpen, setSessionStatusOpen]);
-
-  if (!current || !sessionStatusOpen || !hasActiveConversation) return null;
-
-  const contextStats = current?.contextStats;
+  const contextStats = current.contextStats;
   const contextPct = contextStats
     ? Math.min(100, Math.round(contextStats.usageRatio * 100))
     : 0;
@@ -148,345 +162,398 @@ export const SessionPanel: React.FC = () => {
   const workspaceName = cwd
     ? cwd.split(/[\\/]/).filter(Boolean).pop() || cwd
     : t("session.panel.noWorkspace");
+
   const contextRows = [
     {
       key: "messages",
       label: t("stats.ctxConversation"),
-      color: "bg-accent",
+      colorVar: "var(--ui-data-blue)",
       tokens: breakdown.messagesTokens,
       pct: breakdown.messagesPct,
-    },
-    {
-      key: "tools",
-      label: t("stats.ctxToolsDef"),
-      color: "bg-warning",
-      tokens: breakdown.toolsTokens,
-      pct: breakdown.toolsPct,
+      used: true,
     },
     {
       key: "system",
       label: t("stats.ctxSystemPrompt"),
-      color: "bg-success",
+      colorVar: "var(--ui-data-orange)",
       tokens: breakdown.systemPromptTokens,
       pct: breakdown.systemPromptPct,
+      used: true,
+    },
+    {
+      key: "tools",
+      label: t("stats.ctxToolsDef"),
+      colorVar: "var(--ui-data-green)",
+      tokens: breakdown.toolsTokens,
+      pct: breakdown.toolsPct,
+      used: true,
     },
     {
       key: "free",
       label: t("stats.ctxFreeSpace"),
-      color: "bg-hover-solid",
+      colorVar: "var(--ui-data-gray)",
       tokens: breakdown.freeTokens,
       pct: breakdown.freePct,
+      used: false,
     },
   ];
+
+  const isGitRepo = Boolean(gitDiff?.isGitRepo);
   const gitFiles = gitDiff?.files ?? [];
   const branch = gitDiff?.branch;
+  const sessionDiffStats = useMemo(() => {
+    const map = new Map<string, { added: number; removed: number }>();
+    for (const entry of current?.linearEntries ?? []) {
+      if (entry.kind !== "message" || entry.message.role !== "toolResult") continue;
+      const { toolName, isError, details } = entry.message;
+      if (isError || (toolName !== "edit" && toolName !== "write")) continue;
+      const rawPath = typeof details?.path === "string" ? details.path : "";
+      if (!rawPath) continue;
+      const key = toRelativeDisplayPath(rawPath, cwd).toLowerCase();
+      const added = typeof details?.addedLines === "number" ? Math.max(0, details.addedLines) : 0;
+      const removed = typeof details?.removedLines === "number" ? Math.max(0, details.removedLines) : 0;
+      const prev = map.get(key) ?? { added: 0, removed: 0 };
+      map.set(key, { added: prev.added + added, removed: prev.removed + removed });
+    }
+    return map;
+  }, [current?.linearEntries, cwd]);
 
-  const sectionCard = (
-    icon: React.ReactNode,
-    label: string,
-    count: number | undefined,
-    children: React.ReactNode
-  ) => (
-    <section className="rounded-xl border-[0.5px] border-bd-strong bg-elevated p-3 shadow-sm">
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-tx-secondary">
-          {icon}
-          <span className="truncate">{label}</span>
-        </div>
-        {count !== undefined && count > 0 && (
-          <span className="shrink-0 rounded-full bg-hover px-1.5 py-0.5 font-mono text-[9px] text-tx-tertiary">
-            {count}
-          </span>
-        )}
-      </div>
-      {children}
-    </section>
-  );
+  const rawDiffRows = useMemo(() => {
+    if (!isGitRepo) return [];
+    if (gitFiles.length > 0) {
+      return gitFiles.map((f) => ({
+        key: f.path,
+        relPath: toRelativeDisplayPath(f.path, cwd),
+        addedLines: f.addedLines,
+        removedLines: f.removedLines,
+      }));
+    }
+    return sessionModifiedFiles.map((filePath) => {
+      const relPath = toRelativeDisplayPath(filePath, cwd);
+      const stat = sessionDiffStats.get(relPath.toLowerCase()) ?? { added: 0, removed: 0 };
+      return {
+        key: filePath,
+        relPath,
+        addedLines: stat.added,
+        removedLines: stat.removed,
+      };
+    });
+  }, [isGitRepo, gitFiles, sessionModifiedFiles, sessionDiffStats, cwd]);
+
+  const visibleDiffRows = useMemo(() => {
+    const slice = rawDiffRows.slice(0, 6);
+    const labels = compactDiffFileLabels(slice.map((r) => r.relPath));
+    return slice.map((r, i) => ({ ...r, label: labels[i] ?? r.relPath }));
+  }, [rawDiffRows]);
+  const outputCount = rawDiffRows.length;
+  const totalTasks = backgroundTasks.length + (subagentTree?.subagents.length ?? 0);
 
   return (
-    <aside className="absolute right-2 top-0 z-30 flex h-full w-[300px] shrink-0 flex-col bg-transparent px-2.5 pb-3 pt-2.5 select-none">
-      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto text-xs">
-        <div className="rounded-xl border-[0.5px] border-bd-strong bg-elevated p-3 shadow-sm">
-          <div className="mb-2 flex items-center justify-between">
-            <span className="text-[11px] font-medium text-tx-secondary">
-              {t("session.panel.title")}
+    <aside className="flex h-full w-[var(--ui-details-w)] shrink-0 flex-col bg-canvas px-[14px] pb-3 pt-2.5 select-none max-lg:absolute max-lg:right-0 max-lg:top-0 max-lg:z-30 max-lg:shadow-2xl">
+      <div className="min-h-0 flex-1 space-y-[10px] overflow-y-auto text-[12px]">
+        {/* Environment Card */}
+        <section className={CARD_CLASS}>
+          <button
+            type="button"
+            onClick={() => setEnvOpen((v) => !v)}
+            aria-expanded={envOpen}
+            className="flex w-full items-center justify-between gap-2 text-left cursor-pointer"
+          >
+            <span className="flex items-center gap-1 font-medium text-tx-primary">
+              <span>{t("session.panel.title")}</span>
+              {envOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.5} />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.5} />
+              )}
             </span>
-            <ChevronDown className="h-3 w-3 text-tx-muted" />
-          </div>
-          <div className="flex items-start gap-2.5">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
-              <FolderKanban className="h-4 w-4" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-[10px] text-tx-muted">
-                {t("session.panel.thisComputer")}
-              </div>
-              <div className="mt-0.5 truncate text-[12px] font-semibold text-tx-primary" title={cwd}>
-                {workspaceName}
-              </div>
-              <div className="mt-0.5 truncate font-mono text-[9px] text-tx-muted" title={cwd}>
+            <span className="truncate text-[12px] text-tx-secondary" title={cwd}>
+              {workspaceName}
+            </span>
+          </button>
+
+          {envOpen && (
+            <div className="mt-2.5 space-y-1.5 border-t border-bd-subtle pt-2 text-[11px]">
+              <div className="truncate font-mono text-tx-secondary" title={cwd}>
                 {cwd || t("session.panel.noWorkspace")}
               </div>
-            </div>
-          </div>
-          <div className="mt-2.5 flex min-w-0 items-center gap-1.5 border-t-[0.5px] border-bd-subtle pt-2 text-[10px] text-tx-muted">
-            <GitBranch className="h-3 w-3 shrink-0" />
-            <span className="truncate">
-              {branch || (gitDiff?.isGitRepo ? t("session.panel.gitRepo") : t("session.panel.notGitRepo"))}
-            </span>
-            <span className="shrink-0 text-tx-tertiary/60">·</span>
-            <span className="shrink-0">{t("session.panel.projectDir")}</span>
-          </div>
-        </div>
-
-        <section className="rounded-xl border-[0.5px] border-bd-strong bg-elevated p-3 shadow-sm">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
-              <span className="text-[11px] font-medium text-tx-secondary">
-                {t("session.panel.contextLabel")}
-              </span>
-              <span className="rounded-full bg-hover px-1.5 py-0.5 font-mono text-[9px] text-tx-tertiary">
-                {t("session.panel.contextUsed", { pct: contextPct })}
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span className="font-mono text-[9px] text-tx-muted tabular-nums">
-                {formatContextTokens(contextStats?.estimatedTokens ?? 0)} /{" "}
-                {formatContextTokens(contextStats?.contextWindow ?? 0)}
-              </span>
-              <ChevronDown className="h-3 w-3 text-tx-muted" />
-            </div>
-          </div>
-          {(contextStats?.estimatedTokens ?? 0) === 0 ? (
-            <p className="mt-2 text-[10px] text-tx-muted">
-              {t("session.panel.contextEmpty")}
-            </p>
-          ) : (
-            <>
-          <div className="mt-2.5 flex h-1.5 w-full items-center gap-[2px] overflow-hidden rounded-full bg-hover-solid/80">
-            {contextRows.map(
-              (row) =>
-                row.tokens > 0 && (
-                  <div
-                    key={row.key}
-                    className={`h-full rounded-full ${row.color}`}
-                    style={{ width: `${row.pct}%`, minWidth: "3px" }}
-                  />
-                )
-            )}
-          </div>
-          <div className="mt-2.5 space-y-1.5">
-            {contextRows.map((row) => (
-              <div key={row.key} className="flex items-center justify-between gap-2 text-[10px]">
-                <div className="flex min-w-0 items-center gap-1.5 text-tx-secondary">
-                  <span className={`h-2 w-2 shrink-0 rounded-[2px] ${row.color}`} />
-                  <span className="truncate">{row.label}</span>
-                </div>
-                <div className="flex shrink-0 items-center gap-2 font-mono tabular-nums">
-                  <span className="text-tx-primary">{formatContextTokens(row.tokens)}</span>
-                  <span className="w-9 text-right text-tx-muted">{row.pct.toFixed(1)}%</span>
-                </div>
+              <div className="flex items-center gap-1.5 text-tx-muted">
+                <GitBranch className="h-3 w-3 shrink-0" strokeWidth={1.5} />
+                <span className="truncate">
+                  {branch || (gitDiff?.isGitRepo ? t("session.panel.gitRepo") : t("session.panel.notGitRepo"))}
+                </span>
+                <span>·</span>
+                <span className="shrink-0">{t("session.panel.projectDir")}</span>
               </div>
-            ))}
-          </div>
-          <div className="mt-2.5 flex items-center justify-between border-t-[0.5px] border-bd-subtle pt-2 text-[10px] text-tx-muted">
-            <span>{t("session.panel.cacheLabel")}</span>
-            <span className="font-mono tabular-nums text-tx-secondary">
-              {formatCacheHitRate(metrics.cachePct)}%
-            </span>
-          </div>
-            </>
+            </div>
           )}
         </section>
 
-        <div className="grid grid-cols-3 overflow-hidden rounded-xl border-[0.5px] border-bd-strong bg-elevated shadow-sm">
-          {[
-            [t("session.panel.turns"), String(metrics.turns)],
-            [t("session.panel.steps"), String(metrics.steps)],
-            [t("session.panel.tokens"), formatCompactTokens(metrics.totalTokens)],
-          ].map(([label, value], index) => (
-            <div
-              key={label}
-              className={`px-2.5 py-2.5 ${index > 0 ? "border-l-[0.5px] border-bd-subtle" : ""}`}
-            >
-              <div className="text-[10px] text-tx-muted">{label}</div>
-              <div className="mt-1 font-mono text-[18px] font-semibold leading-none tabular-nums text-tx-primary">
-                {value}
-              </div>
-            </div>
-          ))}
-        </div>
-
-        {sectionCard(
-          <GitCompare className="h-3.5 w-3.5" />,
-          t("session.panel.gitChanges"),
-          gitFiles.length,
-          gitFiles.length === 0 ? (
-            <div className="flex items-start gap-2 rounded-lg bg-surface/60 px-2.5 py-2">
-              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" />
-              <div>
-                <div className="text-[11px] text-tx-secondary">{t("session.panel.noGitChanges")}</div>
-                <div className="mt-0.5 text-[10px] text-tx-muted">{t("session.panel.noGitChangesHint")}</div>
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-1">
-              {gitFiles.slice(0, 5).map((file) => (
-                <div key={file.path} className="flex items-center gap-2 rounded-lg px-0.5 py-1">
-                  <span className="w-4 shrink-0 rounded bg-accent/10 px-1 py-0.5 text-center font-mono text-[9px] font-medium text-accent">
-                    {file.status}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-tx-secondary" title={file.path}>
-                    {file.path}
-                  </span>
-                  <span className="shrink-0 font-mono text-[9px] text-success">+{file.addedLines}</span>
-                  <span className="shrink-0 font-mono text-[9px] text-danger">-{file.removedLines}</span>
-                </div>
-              ))}
-              {gitFiles.length > 5 && (
-                <div className="px-0.5 pt-0.5 text-[10px] text-tx-muted">
-                  {t("session.panel.moreFiles", { count: gitFiles.length - 5 })}
-                </div>
+        {/* Context Card */}
+        <section className={CARD_CLASS}>
+          <button
+            type="button"
+            onClick={() => setContextOpen((v) => !v)}
+            aria-expanded={contextOpen}
+            className="flex w-full items-center justify-between gap-2 text-left cursor-pointer"
+          >
+            <span className="flex items-center gap-1 font-medium text-tx-primary">
+              <span>{t("session.panel.contextLabel")}</span>
+              {contextOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.5} />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.5} />
               )}
-            </div>
-          )
-        )}
+            </span>
+            {!contextOpen && (
+              <span className="font-mono text-[11px] text-tx-muted tabular-nums">
+                {contextPct}%
+              </span>
+            )}
+          </button>
 
-        {sectionCard(
-          <Loader2 className="h-3.5 w-3.5" />,
-          t("session.panel.background"),
-          backgroundTasks.length,
-          backgroundTasks.length === 0 ? (
-            <div className="flex items-start gap-2 rounded-lg bg-surface/60 px-2.5 py-2">
-              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" />
-              <div>
-                <div className="text-[11px] text-tx-secondary">{t("session.panel.noBackground")}</div>
-                <div className="mt-0.5 text-[10px] text-tx-muted">{t("session.panel.noBackgroundHint")}</div>
+          {contextOpen && (
+            <div className="mt-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] font-medium text-tx-primary">
+                  {t("session.panel.contextUsed", { pct: contextPct })}
+                </span>
+                <span className="font-mono text-[11px] text-tx-muted tabular-nums">
+                  {formatContextTokens(contextStats?.estimatedTokens ?? 0)} /{" "}
+                  {formatContextTokens(contextStats?.contextWindow ?? 0)}
+                </span>
               </div>
-            </div>
-          ) : (
-            <div className="space-y-1.5">
-              {backgroundTasks.map((task) => {
-                const elapsed =
-                  task.startedAt !== undefined
-                    ? formatElapsedDuration(Math.max(0, nowMs - task.startedAt), locale)
-                    : "";
-                return (
-                  <div key={task.id} className="rounded-lg border-[0.5px] border-bd-subtle bg-surface/60 px-2.5 py-2">
-                    <div className="flex items-center gap-2">
-                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
-                      <span
-                        className="min-w-0 flex-1 truncate font-mono text-[10px] text-tx-secondary"
-                        title={task.command}
-                      >
-                        {task.command}
+
+              {(contextStats?.estimatedTokens ?? 0) === 0 ? (
+                <p className="mt-2 text-[11px] text-tx-muted">
+                  {t("session.panel.contextEmpty")}
+                </p>
+              ) : (
+                <>
+                  <div className="mt-2 flex h-[6px] w-full items-center gap-[2px] overflow-hidden rounded-full bg-[var(--ui-track)]">
+                    {contextRows
+                      .filter((r) => r.used && r.tokens > 0)
+                      .map((row) => (
+                        <div
+                          key={row.key}
+                          className="h-full first:rounded-l-full last:rounded-r-full"
+                          style={{
+                            width: `${row.pct}%`,
+                            minWidth: "3px",
+                            backgroundColor: row.colorVar,
+                          }}
+                        />
+                      ))}
+                  </div>
+
+                  <div className="mt-2.5 space-y-1.5">
+                    {contextRows.map((row) => (
+                      <div key={row.key} className="flex items-center justify-between gap-2 text-[11.5px]">
+                        <div className="flex min-w-0 items-center gap-2 text-tx-secondary">
+                          <span
+                            className="h-2 w-2 shrink-0 rounded-[2px]"
+                            style={{ backgroundColor: row.colorVar }}
+                          />
+                          <span className="truncate">{row.label}</span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] tabular-nums">
+                          <span className="text-tx-primary">{formatContextTokens(row.tokens)}</span>
+                          <span className="w-10 text-right text-tx-muted">{row.pct.toFixed(1)}%</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="mt-2.5 space-y-1 border-t border-bd-subtle pt-2 text-[11px] text-tx-muted">
+                    <div className="flex items-center justify-between">
+                      <span>{t("session.panel.cacheLabel")}</span>
+                      <span className="font-mono tabular-nums text-tx-secondary">
+                        {formatCacheHitRate(metrics.cachePct)}%
                       </span>
-                      {elapsed && (
-                        <span className="shrink-0 rounded bg-accent/10 px-1.5 py-0.5 font-mono text-[9px] text-accent tabular-nums">
-                          {elapsed}
-                        </span>
-                      )}
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span>AGENTS.md / Skills</span>
+                      <span className="font-mono tabular-nums text-tx-secondary">
+                        {resources.agentsMdFiles.length} / {resources.skills.length}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span>
+                        {t("session.panel.turns")} · {t("session.panel.steps")} · {t("session.panel.tokens")}
+                      </span>
+                      <span className="font-mono tabular-nums text-tx-secondary">
+                        {metrics.turns} · {metrics.steps} · {formatCompactTokens(metrics.totalTokens)}
+                      </span>
                     </div>
                   </div>
-                );
-              })}
+                </>
+              )}
             </div>
-          )
+          )}
+        </section>
+
+        {/* Outputs / Git Changes Card (shown only for Git repositories) */}
+        {isGitRepo && (
+          <section className={CARD_CLASS}>
+            <button
+              type="button"
+              onClick={() => setOutputsOpen((v) => !v)}
+              aria-expanded={outputsOpen}
+              className="flex w-full items-center justify-between gap-2 text-left cursor-pointer"
+            >
+              <span className="flex items-center gap-1 font-medium text-tx-primary">
+                <span>{t("session.panel.gitChanges")}</span>
+                {outputsOpen ? (
+                  <ChevronDown className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.5} />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.5} />
+                )}
+              </span>
+              {outputCount > 0 && (
+                <span className="font-mono text-[11px] text-tx-muted tabular-nums">
+                  {outputCount}
+                </span>
+              )}
+            </button>
+
+            {outputsOpen && (
+              <div className="mt-2">
+                {visibleDiffRows.length === 0 ? (
+                  <div className="flex items-center gap-2 text-[11px] text-tx-muted">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" strokeWidth={1.5} />
+                    <span>{t("session.panel.noGitChanges")}</span>
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    {visibleDiffRows.map((row) => (
+                      <button
+                        key={row.key}
+                        type="button"
+                        onClick={() => setActiveWorkbenchTab("changes")}
+                        className="flex w-full min-w-0 items-center gap-2 rounded-[var(--ui-radius-pill)] px-1 py-0.5 text-left hover:bg-hover transition-colors cursor-pointer"
+                      >
+                        <FileText className="h-3.5 w-3.5 shrink-0 text-tx-tertiary" strokeWidth={1.5} />
+                        <span
+                          className="min-w-0 flex-1 truncate font-mono text-[11px] text-tx-secondary"
+                          title={row.relPath}
+                        >
+                          {row.label}
+                        </span>
+                        <span className="ml-auto flex shrink-0 items-center gap-1.5 font-mono text-[10.5px] tabular-nums">
+                          <span className="text-success">+{row.addedLines}</span>
+                          <span className="text-danger">-{row.removedLines}</span>
+                        </span>
+                      </button>
+                    ))}
+                    {outputCount > 6 && (
+                      <div className="px-1 pt-0.5 text-[10.5px] text-tx-muted">
+                        {t("session.panel.moreFiles", { count: outputCount - 6 })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
         )}
 
-        {subagentTree && subagentTree.subagents.length > 0 && (
-          <section className="rounded-xl border-[0.5px] border-bd-strong bg-elevated p-3 shadow-sm">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-tx-secondary">
-                <Bot className="h-3.5 w-3.5 shrink-0 text-accent" />
-                <span className="truncate">{t("subagent.panel.title")}</span>
-              </div>
-              <span className="shrink-0 rounded-full bg-accent-subtle px-2 py-0.5 text-[10px] font-mono font-medium text-accent tabular-nums">
-                {t("subagent.panel.capacity", {
-                  running: subagentTree.running,
-                  limit: subagentTree.limit,
-                })}
+        {/* Background Tasks & Subagents Card */}
+        <section className={CARD_CLASS}>
+          <button
+            type="button"
+            onClick={() => setTasksOpen((v) => !v)}
+            aria-expanded={tasksOpen}
+            className="flex w-full items-center justify-between gap-2 text-left cursor-pointer"
+          >
+            <span className="flex items-center gap-1 font-medium text-tx-primary">
+              <span>{t("session.panel.background")}</span>
+              {tasksOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.5} />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.5} />
+              )}
+            </span>
+            {totalTasks > 0 && (
+              <span className="font-mono text-[11px] text-tx-muted tabular-nums">
+                {totalTasks}
               </span>
-            </div>
-            <div className="space-y-1.5">
-              {subagentTree.subagents.map((sub) => {
-                const isChildRunning = sub.status === "running";
-                const statusBadgeClass =
-                  sub.status === "running"
-                    ? "bg-accent-subtle text-accent"
-                    : sub.status === "completed"
-                      ? "bg-success-bg text-success"
-                      : sub.status === "error"
-                        ? "bg-danger-bg text-danger"
-                        : "bg-elevated text-tx-muted border border-bd-subtle";
-                const statusLabel =
-                  sub.status === "running"
-                    ? t("subagent.status.running")
-                    : sub.status === "completed"
-                      ? t("subagent.status.completed")
-                      : sub.status === "error"
-                        ? t("subagent.status.error")
-                        : sub.status === "aborted"
-                          ? t("subagent.status.aborted")
-                          : t("subagent.status.inactive");
-                // Current epoch only: resume resets startedAt. Unknown end (history) => no label.
-                const epochStart = sub.startedAt || sub.createdAt;
-                const elapsedLabel = isChildRunning
-                  ? formatElapsedDuration(Math.max(0, nowMs - epochStart), locale)
-                  : sub.finishedAt !== undefined
-                    ? formatElapsedDuration(Math.max(0, sub.finishedAt - epochStart), locale)
-                    : "";
-                return (
-                  <div
-                    key={sub.childId}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => openSubagentInspector(sub.rootSessionId, sub.childId)}
-                    onKeyDown={(e) => {
-                      // Keys from the nested interrupt button must reach that button.
-                      if (e.target !== e.currentTarget) return;
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        openSubagentInspector(sub.rootSessionId, sub.childId);
-                      }
-                    }}
-                    className="group rounded-lg border-[0.5px] border-bd-subtle bg-surface/70 px-2.5 py-2 hover:border-accent/40 hover:bg-hover/60 transition-colors cursor-pointer"
-                  >
-                    <div className="flex items-center gap-2">
-                      <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                        {isChildRunning ? (
-                          <Loader2 className="h-3 w-3 shrink-0 animate-spin text-accent" />
-                        ) : (
-                          <span
-                            className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                              sub.status === "completed"
-                                ? "bg-success"
-                                : sub.status === "error"
-                                  ? "bg-danger"
-                                  : "bg-tx-muted"
-                            }`}
-                          />
-                        )}
-                        <span className="truncate font-mono text-[11px] font-semibold text-tx-primary">
-                          {sub.name}
-                        </span>
-                        <span className="shrink-0 rounded border border-bd-subtle bg-canvas px-1 py-0 text-[9px] text-tx-muted">
-                          {sub.mode === "fork"
-                            ? t("subagent.mode.fork")
-                            : t("subagent.mode.spawn")}
-                        </span>
-                      </div>
-                      {elapsedLabel && (
+            )}
+          </button>
+
+          {tasksOpen && (
+            <div className="mt-2 space-y-1.5">
+              {totalTasks === 0 ? (
+                <div className="flex items-center gap-2 text-[11px] text-tx-muted">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" strokeWidth={1.5} />
+                  <span>{t("session.panel.noBackground")}</span>
+                </div>
+              ) : (
+                <>
+                  {backgroundTasks.map((task) => {
+                    const elapsed =
+                      task.startedAt !== undefined
+                        ? formatElapsedDuration(Math.max(0, nowMs - task.startedAt), locale)
+                        : "";
+                    return (
+                      <div key={task.id} className="flex items-center gap-2 rounded-[var(--ui-radius-pill)] bg-surface/60 px-2 py-1.5">
+                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
                         <span
-                          className={`shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums ${
-                            isChildRunning ? "bg-accent/10 text-accent" : "bg-canvas text-tx-muted"
-                          }`}
+                          className="min-w-0 flex-1 truncate font-mono text-[11px] text-tx-secondary"
+                          title={task.command}
                         >
-                          {elapsedLabel}
+                          {task.command}
                         </span>
-                      )}
-                      {isChildRunning && (
-                        <>
+                        {elapsed && (
+                          <span className="shrink-0 font-mono text-[10px] text-tx-muted tabular-nums">
+                            {elapsed}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {subagentTree?.subagents.map((sub) => {
+                    const isChildRunning = sub.status === "running";
+                    const epochStart = sub.startedAt || sub.createdAt;
+                    const elapsedLabel = isChildRunning
+                      ? formatElapsedDuration(Math.max(0, nowMs - epochStart), locale)
+                      : sub.finishedAt !== undefined
+                        ? formatElapsedDuration(Math.max(0, sub.finishedAt - epochStart), locale)
+                        : "";
+                    return (
+                      <div
+                        key={sub.childId}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => openSubagentInspector(sub.rootSessionId, sub.childId)}
+                        onKeyDown={(e) => {
+                          if (e.target !== e.currentTarget) return;
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            openSubagentInspector(sub.rootSessionId, sub.childId);
+                          }
+                        }}
+                        className="group flex items-center gap-2 rounded-[var(--ui-radius-pill)] bg-surface/60 px-2 py-1.5 hover:bg-hover transition-colors cursor-pointer"
+                      >
+                        {isChildRunning ? (
+                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
+                        ) : (
+                          <Bot className="h-3.5 w-3.5 shrink-0 text-tx-tertiary" strokeWidth={1.5} />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[11.5px] font-medium text-tx-primary">
+                            {sub.name}
+                          </div>
+                          <div className="truncate text-[10px] text-tx-muted" title={sub.label}>
+                            {sub.label}
+                          </div>
+                        </div>
+                        {elapsedLabel && (
+                          <span className="shrink-0 font-mono text-[10px] text-tx-muted tabular-nums">
+                            {elapsedLabel}
+                          </span>
+                        )}
+                        {isChildRunning ? (
                           <button
                             type="button"
                             onClick={(e) => {
@@ -495,28 +562,21 @@ export const SessionPanel: React.FC = () => {
                             }}
                             title={t("subagent.panel.interrupt")}
                             aria-label={t("subagent.panel.interrupt")}
-                            className="-my-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-danger hover:bg-danger-bg transition-colors cursor-pointer"
+                            className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-danger hover:bg-danger-bg transition-colors cursor-pointer"
                           >
-                            <OctagonX className="h-[18px] w-[18px]" />
+                            <OctagonX className="h-3.5 w-3.5" />
                           </button>
-                        </>
-                      )}
-                    </div>
-                    <div className="mt-1 flex items-center gap-2">
-                      <span className="min-w-0 flex-1 truncate text-[10px] text-tx-tertiary" title={sub.label}>
-                        {sub.label}
-                      </span>
-                      <span className={`shrink-0 rounded-full px-1.5 py-0 text-[9px] leading-4 font-medium ${statusBadgeClass}`}>
-                        {statusLabel}
-                      </span>
-                      <ExternalLink className="h-2.5 w-2.5 shrink-0 text-tx-muted opacity-0 group-hover:opacity-100 transition-opacity" />
-                    </div>
-                  </div>
-                );
-              })}
+                        ) : (
+                          <ExternalLink className="h-3 w-3 shrink-0 text-tx-muted opacity-0 group-hover:opacity-100 transition-opacity" />
+                        )}
+                      </div>
+                    );
+                  })}
+                </>
+              )}
             </div>
-          </section>
-        )}
+          )}
+        </section>
       </div>
     </aside>
   );

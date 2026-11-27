@@ -1,0 +1,52 @@
+import React from "react";
+import { Compass } from "lucide-react";
+import { useSessionStore } from "@/stores/useSessionStore";
+import { useI18n } from "@/lib/i18n";
+import { PlanReviewCard } from "@/components/chat/PlanReviewCard";
+
+export const PlanPaneTab: React.FC = () => {
+  const current = useSessionStore((s) => s.current);
+  const draftPlanMode = useSessionStore((s) => s.draftPlanMode);
+  const togglePlanMode = useSessionStore((s) => s.togglePlanMode);
+  const pendingPlanReview = useSessionStore((s) => s.pendingPlanReview);
+  const { t } = useI18n();
+
+  const planMode = current ? current.planMode : draftPlanMode;
+
+  return (
+    <div className="flex h-full flex-col overflow-y-auto p-3 text-xs">
+      <div className="flex items-center justify-between gap-2 rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] px-3 py-2.5">
+        <div className="flex items-center gap-2 min-w-0">
+          <Compass className={`h-4 w-4 shrink-0 ${planMode ? "text-warning" : "text-tx-tertiary"}`} strokeWidth={1.5} />
+          <div className="min-w-0">
+            <div className="font-medium text-tx-primary">{t("plan.pane.title")}</div>
+            <div className="text-[11px] text-tx-muted">
+              {planMode ? t("plan.pane.activeDesc") : t("plan.pane.idleDesc")}
+            </div>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => void togglePlanMode()}
+          className={`shrink-0 rounded-[var(--ui-radius-pill)] px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+            planMode
+              ? "bg-warning-bg text-warning hover:opacity-90"
+              : "border border-bd-strong bg-canvas text-tx-secondary hover:bg-hover hover:text-tx-primary"
+          }`}
+        >
+          {planMode ? t("plan.pane.exitBtn") : t("plan.pane.enterBtn")}
+        </button>
+      </div>
+
+      {pendingPlanReview ? (
+        <div className="mt-3">
+          <PlanReviewCard />
+        </div>
+      ) : (
+        <div className="flex flex-1 items-center justify-center p-6 text-center text-[11.5px] text-tx-muted">
+          {t("plan.pane.empty")}
+        </div>
+      )}
+    </div>
+  );
+};

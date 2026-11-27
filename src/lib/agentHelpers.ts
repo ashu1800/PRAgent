@@ -183,3 +183,77 @@ export function expandPromptTemplateSinglePass(template: string, argsStr: string
 
   return out;
 }
+
+const STREAMABLE_TOOL_ARG_KEYS = [
+  "path",
+  "command",
+  "pattern",
+  "title",
+  "objective",
+  "action",
+  "name",
+  "description",
+  "agent",
+  "provider",
+  "model",
+] as const;
+
+/**
+ * Extracts completed string fields from a partial JSON tool-call buffer while arguments
+ * are still streaming so the UI can show target file paths or commands immediately.
+ */
+export function extractPartialToolArgs(rawJson: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!rawJson) return out;
+  for (const key of STREAMABLE_TOOL_ARG_KEYS) {
+    const re = new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`);
+    const match = re.exec(rawJson);
+    if (!match) continue;
+    try {
+      const parsed = JSON.parse(`"${match[1]}"`);
+      if (typeof parsed === "string") {
+        out[key] = parsed;
+      }
+    } catch {
+      // Ignore malformed/incomplete escape sequences until more bytes arrive.
+    }
+  }
+  return out;
+}
+
+/** Strips workspace `cwd` prefix and normalizes slashes for compact UI display. */
+export function toRelativeDisplayPath(rawPath: string, cwd?: string | null): string {
+  const clean = rawPath.trim().replace(/\\/g, "/");
+  if (!clean) return "";
+  if (cwd && cwd.trim()) {
+    const cleanCwd = cwd.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+    const lowerClean = clean.toLowerCase();
+    const lowerCwd = cleanCwd.toLowerCase();
+    if (lowerClean === lowerCwd) return ".";
+    if (lowerClean.startsWith(`${lowerCwd}/`)) {
+      return clean.slice(cleanCwd.length + 1);
+    }
+  }
+  return clean.replace(/^\.\//, "");
+}
+
+/**
+ * Formats paths as short labels (basename by default, adding parent segments only
+ * when two visible paths share the same filename) so trailing diff counts remain visible.
+ */
+export function compactDiffFileLabels(relPaths: string[]): string[] {
+  const splitParts = relPaths.map((p) => p.replace(/\\/g, "/").split("/").filter(Boolean));
+  const counts = new Map<string, number>();
+  for (const parts of splitParts) {
+    const base = parts[parts.length - 1] ?? "";
+    counts.set(base, (counts.get(base) ?? 0) + 1);
+  }
+  return splitParts.map((parts, idx) => {
+    if (parts.length === 0) return relPaths[idx] ?? "";
+    const base = parts[parts.length - 1];
+    if ((counts.get(base) ?? 0) <= 1 || parts.length === 1) {
+      return base;
+    }
+    return `${parts[parts.length - 2]}/${base}`;
+  });
+}

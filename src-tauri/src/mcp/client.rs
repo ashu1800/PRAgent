@@ -161,6 +161,7 @@ impl McpServerConnection {
                 break;
             }
         }
+        all.sort_by(|a, b| a.name.cmp(&b.name));
         *self.tools.write().await = all.clone();
         Ok(all)
     }

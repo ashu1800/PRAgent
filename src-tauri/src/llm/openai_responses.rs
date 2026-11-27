@@ -487,5 +487,44 @@ pub fn build_responses_body(req: &LlmRequest) -> Value {
         }
     }
 
+    if let Some(retention) = resolve_prompt_cache_retention(req) {
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("prompt_cache_retention".to_string(), json!(retention));
+        }
+    }
+
     body
+}
+
+fn resolve_prompt_cache_retention(req: &LlmRequest) -> Option<String> {
+    if let Some(explicit) = req
+        .model
+        .compat
+        .as_ref()
+        .and_then(|c| c.prompt_cache_retention.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if matches!(
+            explicit.to_ascii_lowercase().as_str(),
+            "off" | "none" | "false"
+        ) {
+            return None;
+        }
+        return Some(explicit.to_string());
+    }
+    let is_openai = req.model.provider == "openai" || req.model.base_url.contains("api.openai.com");
+    if !is_openai {
+        return None;
+    }
+    let id = req.model.id.to_ascii_lowercase();
+    if id.starts_with("gpt-5")
+        || id.starts_with("gpt-4.1")
+        || id.starts_with("o3")
+        || id.starts_with("o4")
+    {
+        Some("24h".to_string())
+    } else {
+        None
+    }
 }

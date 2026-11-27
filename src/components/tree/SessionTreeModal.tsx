@@ -6,6 +6,7 @@ import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { Checkbox } from "@/components/ui/FormControls";
+import { appPrompt } from "@/components/ui/AppDialog";
 import type { SessionTreeNode } from "@/types/ipc";
 
 interface PositionedNode {
@@ -116,7 +117,10 @@ export const SessionTreeModal: React.FC = () => {
 
   const handleLabel = async () => {
     if (!selectedNode) return;
-    const next = window.prompt(t("msg.labelPrompt"), selectedNode.label || "");
+    const next = await appPrompt({
+      title: t("msg.labelPrompt"),
+      defaultValue: selectedNode.label || "",
+    });
     if (next === null) return;
     setActionError(null);
     try {

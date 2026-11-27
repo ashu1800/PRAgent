@@ -38,6 +38,8 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(runtime_state)
         .manage(terminal_mgr)
         .invoke_handler(tauri::generate_handler![
@@ -94,6 +96,9 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::terminal_cmd::terminal_write,
             commands::terminal_cmd::terminal_resize,
             commands::terminal_cmd::terminal_kill,
+            commands::updater_cmd::app_check_update,
+            commands::updater_cmd::app_download_and_install_update,
+            commands::updater_cmd::app_relaunch,
         ])
         .build(tauri::generate_context!())
         .expect("error while building PRAgent")
@@ -1813,5 +1818,235 @@ mod tests {
         );
         assert!(!text_omitted.contains("Final finding"));
         assert!(text_omitted.contains("closing message is omitted"));
+    }
+
+    #[test]
+    fn test_updater_error_normalization_and_ui_prefs_auto_check() {
+        use crate::commands::updater_cmd::normalize_updater_error_message;
+        use crate::config::ui_prefs::UiPreferences;
+
+        assert!(UiPreferences::default().auto_check_updates);
+        assert!(normalize_updater_error_message("HTTP 404 Not Found").contains("latest.json"));
+        assert!(
+            normalize_updater_error_message("invalid signature mismatch").contains("签名或公钥")
+        );
+        assert!(
+            normalize_updater_error_message("request timed out").contains("连接 GitHub 更新服务器")
+        );
+    }
+
+    #[test]
+    fn test_cache_ttl_prompt_retention_and_transient_mode_reminder() {
+        use crate::agent::system_prompt::{build_system_prompt, build_transient_mode_reminder};
+        use crate::config::models::{ApiProtocol, OpenAiCompat, ResolvedModel};
+        use crate::config::settings::{ThinkingBudgets, ThinkingLevel};
+        use crate::llm::anthropic::build_anthropic_body;
+        use crate::llm::openai_responses::build_responses_body;
+        use crate::llm::{AgentMessage, LlmRequest, UserContentPart};
+        use std::collections::HashMap;
+
+        let dir = std::env::temp_dir().join(format!("pragent_cache_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let base_prompt = build_system_prompt(&dir, None);
+
+        // Transient reminder sits outside static system prompt when Plan Mode is enabled
+        assert!(build_transient_mode_reminder(false, None).is_none());
+        let plan_rem = build_transient_mode_reminder(true, None).expect("plan reminder");
+        assert!(plan_rem.contains("<system-reminder>"));
+        assert!(plan_rem.contains("exit_plan_mode"));
+        assert!(!base_prompt.contains("Plan Mode (Active)"));
+
+        // Anthropic 1h cache TTL opt-in
+        let req_1h = LlmRequest {
+            model: ResolvedModel {
+                id: "claude-sonnet-4-5".to_string(),
+                name: "Claude Sonnet 4.5".to_string(),
+                provider: "anthropic".to_string(),
+                api: ApiProtocol::AnthropicMessages,
+                base_url: "https://api.anthropic.com".to_string(),
+                reasoning: false,
+                reasoning_levels: vec![],
+                supports_image: true,
+                context_window: 200_000,
+                max_tokens: 8192,
+                headers: HashMap::new(),
+                auth_header: None,
+                cost: None,
+                compat: Some(OpenAiCompat {
+                    cache_ttl: Some("1h".to_string()),
+                    ..Default::default()
+                }),
+            },
+            api_key: Some("k".to_string()),
+            system_prompt: base_prompt,
+            messages: vec![AgentMessage::User {
+                content: vec![UserContentPart::Text {
+                    text: "hi".to_string(),
+                }],
+                timestamp: 1,
+            }],
+            tools: vec![],
+            thinking_level: ThinkingLevel::Off,
+            thinking_budgets: ThinkingBudgets::default(),
+            max_tokens_override: None,
+            extra_headers: HashMap::new(),
+            session_id: Some("sess-1h".to_string()),
+        };
+        let body_1h = build_anthropic_body(&req_1h);
+        assert_eq!(body_1h["system"][0]["cache_control"]["ttl"], "1h");
+
+        // OpenAI Responses sends 24h retention automatically on supported OpenAI models
+        let mut req_resp = req_1h;
+        req_resp.model.provider = "openai".to_string();
+        req_resp.model.id = "gpt-5".to_string();
+        req_resp.model.base_url = "https://api.openai.com/v1".to_string();
+        req_resp.model.api = ApiProtocol::OpenaiResponses;
+        req_resp.model.compat = None;
+        let resp_body = build_responses_body(&req_resp);
+        assert_eq!(resp_body["prompt_cache_retention"], "24h");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_bash_overflow_log_whitelist_and_upgraded_read_edit_grep() {
+        use crate::tools::bash::bash_logs_dir;
+        use crate::tools::grep::GrepTool;
+        use crate::tools::{resolve_tool_path, resolve_workspace_read_path};
+
+        let dir = std::env::temp_dir().join(format!("pragent_tools_{}", uuid::Uuid::new_v4()));
+        let ws = dir.join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+
+        // 1. bash_logs_dir files are readable by `read` while unrelated external files stay blocked
+        let logs_dir = bash_logs_dir();
+        std::fs::create_dir_all(&logs_dir).unwrap();
+        let bash_log = logs_dir.join(format!("pi-bash-{}.log", uuid::Uuid::new_v4()));
+        std::fs::write(&bash_log, "ok-line-1\nok-line-2\n").unwrap();
+        let outside = dir.join("secret.txt");
+        std::fs::write(&outside, "secret").unwrap();
+
+        assert!(resolve_workspace_read_path(&ws, bash_log.to_str().unwrap()).is_ok());
+        assert!(resolve_workspace_read_path(&ws, outside.to_str().unwrap()).is_err());
+
+        // MSYS drive path translation check on Windows
+        #[cfg(windows)]
+        {
+            let translated = resolve_tool_path(&ws, "/e/PRAgent/Cargo.toml");
+            assert_eq!(
+                translated,
+                std::path::PathBuf::from("E:/PRAgent/Cargo.toml")
+            );
+            let non_drive = resolve_tool_path(&ws, "/Users/me/app");
+            let non_drive_norm = non_drive.to_string_lossy().replace('\\', "/");
+            assert!(!non_drive_norm.starts_with("U:"));
+            assert!(non_drive_norm.ends_with("/Users/me/app"));
+        }
+
+        // 2. Read adds 1-indexed line prefixes; Edit handles replaceAll & diagnostic errors
+        let src = ws.join("code.rs");
+        std::fs::write(&src, "let foo = 1;\nlet bar = foo + 1;\nlet baz = foo;\n").unwrap();
+        let ctx = ToolContext {
+            cwd: ws.clone(),
+            supports_image: false,
+            shell_path_override: None,
+            output_tx: None,
+        };
+
+        let read_out = ReadTool
+            .execute(
+                serde_json::json!({ "path": "code.rs" }),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let crate::llm::ToolResultContentPart::Text { text: read_txt } = &read_out.content[0]
+        else {
+            panic!("expected read text");
+        };
+        assert!(read_txt.contains("1| let foo = 1;"));
+        assert!(read_txt.contains("3| let baz = foo;"));
+
+        // Multi-match without replaceAll reports line numbers
+        let dup_err = EditTool
+            .execute(
+                serde_json::json!({ "path": "code.rs", "oldText": "foo", "newText": "qux" }),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(dup_err.is_error);
+        let crate::llm::ToolResultContentPart::Text { text: dup_msg } = &dup_err.content[0] else {
+            panic!("expected error text");
+        };
+        assert!(dup_msg.contains("line 1") && dup_msg.contains("line 2"));
+
+        // Line-number prefix mistake triggers tailored hint
+        let prefix_err = EditTool
+            .execute(
+                serde_json::json!({ "path": "code.rs", "oldText": "1| let foo = 1;", "newText": "let foo = 2;" }),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(prefix_err.is_error);
+        let crate::llm::ToolResultContentPart::Text { text: prefix_msg } = &prefix_err.content[0]
+        else {
+            panic!("expected error text");
+        };
+        assert!(prefix_msg.contains("prefixes from `read`"));
+
+        // replaceAll updates every match cleanly
+        let ok_all = EditTool
+            .execute(
+                serde_json::json!({ "path": "code.rs", "oldText": "foo", "newText": "qux", "replaceAll": true }),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!ok_all.is_error);
+        assert_eq!(ok_all.details.as_ref().unwrap()["replacements"], 3);
+        let updated = std::fs::read_to_string(&src).unwrap();
+        assert_eq!(
+            updated,
+            "let qux = 1;\nlet bar = qux + 1;\nlet baz = qux;\n"
+        );
+
+        // 3. Grep streaming `files` & `count` modes
+        let grep_files = GrepTool
+            .execute(
+                serde_json::json!({ "pattern": "qux", "mode": "files" }),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!grep_files.is_error);
+        let crate::llm::ToolResultContentPart::Text { text: gf_txt } = &grep_files.content[0]
+        else {
+            panic!("expected text");
+        };
+        assert_eq!(gf_txt.trim(), "code.rs");
+
+        let grep_count = GrepTool
+            .execute(
+                serde_json::json!({ "pattern": "qux", "mode": "count" }),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let crate::llm::ToolResultContentPart::Text { text: gc_txt } = &grep_count.content[0]
+        else {
+            panic!("expected text");
+        };
+        assert_eq!(gc_txt.trim(), "code.rs: 3");
+
+        let _ = std::fs::remove_file(&bash_log);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

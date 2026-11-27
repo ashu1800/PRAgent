@@ -371,7 +371,7 @@ pub fn goal_tool_definitions() -> Vec<ToolDefinition> {
 pub fn exit_plan_mode_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: "exit_plan_mode".to_string(),
-        description: "Present your finished Markdown implementation plan to the user for review before making code changes or running mutating commands. Only call this once exploration and design are complete.".to_string(),
+        description: "Present your finished Markdown implementation plan to the user for review before making code changes or running mutating commands. Only call this when Plan Mode is active and exploration and design are complete.".to_string(),
         parameters: serde_json::json!({
             "type": "object",
             "properties": {
@@ -392,7 +392,30 @@ pub fn exit_plan_mode_tool_definition() -> ToolDefinition {
 pub fn resolve_tool_path(cwd: &Path, raw_path: &str) -> PathBuf {
     let trimmed = raw_path.trim();
     let stripped = trimmed.strip_prefix('@').unwrap_or(trimmed);
-    let expanded = expand_tilde(stripped);
+    #[cfg(windows)]
+    let stripped_cow: std::borrow::Cow<'_, str> = {
+        let bytes = stripped.as_bytes();
+        // Translate Git Bash / MSYS2 drive paths like `/e/PRAgent/src` to `E:/PRAgent/src`.
+        if bytes.len() >= 2
+            && bytes[0] == b'/'
+            && bytes[1].is_ascii_alphabetic()
+            && (bytes.len() == 2 || bytes[2] == b'/')
+        {
+            let drive = (bytes[1] as char).to_ascii_uppercase();
+            let rest = &stripped[2..];
+            if rest.is_empty() {
+                std::borrow::Cow::Owned(format!("{drive}:/"))
+            } else {
+                std::borrow::Cow::Owned(format!("{drive}:{rest}"))
+            }
+        } else {
+            std::borrow::Cow::Borrowed(stripped)
+        }
+    };
+    #[cfg(not(windows))]
+    let stripped_cow = std::borrow::Cow::Borrowed(stripped);
+
+    let expanded = expand_tilde(&stripped_cow);
     if expanded.is_absolute() {
         expanded
     } else {
@@ -407,7 +430,7 @@ pub fn resolve_workspace_path_existing(cwd: &Path, raw_path: &str) -> AppResult<
 }
 
 /// Resolves a read target: permits files inside canonical `cwd`, plus read-only access
-/// to global Pi skill directories (`~/.pragent/skills`) referenced by `<available_skills>`.
+/// to global Pi skill directories (`~/.pragent/skills`) and overflow `bash` log files.
 pub fn resolve_workspace_read_path(cwd: &Path, raw_path: &str) -> AppResult<PathBuf> {
     let candidate = resolve_tool_path(cwd, raw_path);
     match crate::workspace::ensure_within_workspace(cwd, &candidate) {
@@ -421,6 +444,17 @@ pub fn resolve_workspace_read_path(cwd: &Path, raw_path: &str) -> AppResult<Path
                 ) {
                     if canon_target.starts_with(&canon_skills) {
                         return Ok(canon_target);
+                    }
+                }
+                let bash_logs = bash::bash_logs_dir();
+                if candidate.is_file() {
+                    if let (Ok(canon_logs), Ok(canon_target)) = (
+                        std::fs::canonicalize(&bash_logs),
+                        std::fs::canonicalize(&candidate),
+                    ) {
+                        if canon_target.starts_with(&canon_logs) && canon_target != canon_logs {
+                            return Ok(canon_target);
+                        }
                     }
                 }
             }

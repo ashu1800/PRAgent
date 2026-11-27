@@ -5,9 +5,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  compactDiffFileLabels,
   computeCacheHitRatePct,
   computeSessionMetrics,
   expandPromptTemplateSinglePass,
+  extractPartialToolArgs,
   extractUserPromptText,
   filterScopedModels,
   formatCacheHitRate,
@@ -17,11 +19,13 @@ import {
   nextPermissionPolicy,
   normalizePermissionPolicy,
   normalizeWorkspacePathKey,
+  toRelativeDisplayPath,
 } from "../src/lib/agentHelpers.ts";
-import { groupEntriesIntoTurns, windowTurnGroups } from "../src/lib/chatTurns.ts";
+import { groupEntriesIntoTurns, summarizeTurnDiff, windowTurnGroups } from "../src/lib/chatTurns.ts";
 import { planProcessSegments } from "../src/lib/processSegments.ts";
 import { getContextBreakdown } from "../src/lib/contextStats.ts";
 import { advanceSmoothCursor, computeReasoningStep } from "../src/lib/streamSmoothing.ts";
+import { splitStreamingMarkdownBlocks } from "../src/lib/markdownBlocks.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -171,6 +175,34 @@ describe("chatTurns", () => {
     assert.deepEqual(groups.map((g) => g.id), ["u1", "u2"]);
     assert.deepEqual(groups.map((g) => g.entries.length), [5, 2]);
   });
+
+  it("summarizes unique modified files and added/removed line counts per turn", () => {
+    const tr = (id: string, toolName: string, path: string, addedLines: number, removedLines: number, isError = false) =>
+      ({
+        kind: "message",
+        id,
+        timestamp: new Date().toISOString(),
+        message: {
+          role: "toolResult",
+          toolCallId: `c-${id}`,
+          toolName,
+          content: [{ type: "text", text: "ok" }],
+          isError,
+          details: { path, addedLines, removedLines },
+          timestamp: 3,
+        },
+      }) as any;
+
+    assert.equal(summarizeTurnDiff([tr("r0", "read", "src/a.ts", 0, 0)]), null);
+    assert.equal(summarizeTurnDiff([tr("r1", "edit", "src/a.ts", 5, 2, true)]), null);
+
+    const summary = summarizeTurnDiff([
+      tr("e1", "edit", "src/a.ts", 10, 3),
+      tr("e2", "edit", "src/a.ts", 5, 1),
+      tr("w1", "write", "src/b.ts", 26, 4),
+    ]);
+    assert.deepEqual(summary, { fileCount: 2, addedLines: 41, removedLines: 8 });
+  });
 });
 
 describe("contextStats", () => {
@@ -309,6 +341,35 @@ describe("agentHelpers", () => {
     );
     assert.equal(normalizeWorkspacePathKey("/home/user/repo///"), "/home/user/repo");
   });
+
+  it("extracts partial path and command fields from incomplete streaming tool JSON", () => {
+    const partialEdit = '{"path": "internal/service/sms.go", "oldText": "line1\\nline2';
+    assert.deepEqual(extractPartialToolArgs(partialEdit), {
+      path: "internal/service/sms.go",
+    });
+
+    const partialBash = '{"command": "cargo test --lib", "timeoutMs": 5';
+    assert.deepEqual(extractPartialToolArgs(partialBash), {
+      command: "cargo test --lib",
+    });
+
+    assert.deepEqual(extractPartialToolArgs('{"path": "unterminated'), {});
+  });
+
+  it("strips workspace prefix and disambiguates compact file labels", () => {
+    assert.equal(
+      toRelativeDisplayPath("D:\\Sync\\AICoding\\CodePool\\internal\\httpapi\\public.go", "D:\\Sync\\AICoding\\CodePool"),
+      "internal/httpapi/public.go"
+    );
+    assert.deepEqual(
+      compactDiffFileLabels(["internal/httpapi/public.go", "internal/service/sms.go"]),
+      ["public.go", "sms.go"]
+    );
+    assert.deepEqual(
+      compactDiffFileLabels(["internal/httpapi/mod.go", "internal/service/mod.go", "README.md"]),
+      ["httpapi/mod.go", "service/mod.go", "README.md"]
+    );
+  });
 });
 
 describe("contract checks", () => {
@@ -357,6 +418,43 @@ describe("contract checks", () => {
     for (const cmd of invoked) {
       const fnPattern = new RegExp(`commands::[a-zA-Z0-9_]+::${cmd}\\b`);
       assert.match(libRs, fnPattern, `IPC command "${cmd}" is not registered in lib.rs`);
+    }
+  });
+
+  it("bundles no proprietary Anthropic font binaries or @font-face declarations", () => {
+    const forbiddenAsset = /Anthropic|Styrene|Tiempos|Copernicus/i;
+    const forbiddenFontFace = /@font-face\s*\{[^}]*(Anthropic|Styrene|Tiempos|Copernicus)/i;
+    const walk = (dir: string, out: string[] = []): string[] => {
+      if (!fs.existsSync(dir)) return out;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full, out);
+        else out.push(full);
+      }
+      return out;
+    };
+
+    for (const file of [path.join(ROOT, "index.html"), ...walk(path.join(ROOT, "src")), ...walk(path.join(ROOT, "public"))]) {
+      if (/\.(ttf|otf|woff2?|eot)$/i.test(file)) {
+        assert.equal(forbiddenAsset.test(path.basename(file)), false, `Forbidden font binary in repo: ${file}`);
+      }
+      if (/\.(html|css|ts|tsx)$/i.test(file)) {
+        const text = fs.readFileSync(file, "utf8");
+        assert.equal(forbiddenFontFace.test(text), false, `Forbidden @font-face found in ${file}`);
+      }
+    }
+
+    const distDir = path.join(ROOT, "dist");
+    if (fs.existsSync(distDir)) {
+      for (const file of walk(distDir)) {
+        if (/\.(ttf|otf|woff2?|eot)$/i.test(file)) {
+          assert.equal(forbiddenAsset.test(path.basename(file)), false, `Forbidden font binary in dist/: ${file}`);
+        }
+        if (/\.(html|css|js)$/i.test(file)) {
+          const text = fs.readFileSync(file, "utf8");
+          assert.equal(forbiddenFontFace.test(text), false, `Forbidden @font-face found in dist file ${file}`);
+        }
+      }
     }
   });
 });
@@ -412,5 +510,35 @@ describe("streamSmoothing", () => {
     });
     assert.equal(largeBurst.targetOffsetPx, 220);
     assert.ok(largeBurst.transitionMs <= 160);
+  });
+});
+
+describe("markdownBlocks", () => {
+  it("keeps settled prefix blocks stable during streaming without breaking fences or ref-links", () => {
+    assert.deepEqual(splitStreamingMarkdownBlocks("short text"), {
+      settled: [],
+      tail: "short text",
+    });
+
+    const p1 = "Section one ".repeat(140).trim();
+    const fence = "```ts\nconst x = 1;\n\nconst y = 2;\n```\n\n";
+    const p2 = "Tail paragraph";
+    const full = `${p1}\n\n${fence}${p2}`;
+    const res = splitStreamingMarkdownBlocks(full);
+    assert.ok(res.settled.length >= 1);
+    assert.equal(res.settled.join("") + res.tail, full);
+    // Extending the tail keeps already-settled prefix blocks byte-for-byte identical.
+    const extended = splitStreamingMarkdownBlocks(`${full} with more streaming text`);
+    assert.deepEqual(extended.settled, res.settled);
+
+    // Must never split at blank lines inside an unclosed fenced code block > 1500 chars.
+    const longOpenFence = "```ts\n" + "const a = 1;\n".repeat(120) + "\nconst b = 2;";
+    assert.deepEqual(splitStreamingMarkdownBlocks(longOpenFence), {
+      settled: [],
+      tail: longOpenFence,
+    });
+
+    const refDoc = `${p1}\n\n[link][id]\n\n[id]: https://example.com`;
+    assert.deepEqual(splitStreamingMarkdownBlocks(refDoc), { settled: [], tail: refDoc });
   });
 });

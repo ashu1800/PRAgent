@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Plus, X, Terminal as TerminalIcon } from "lucide-react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -8,7 +8,7 @@ import "@xterm/xterm/css/xterm.css";
 
 import { useTerminalStore } from "@/stores/useTerminalStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
-import { useAppStore, type Palette } from "@/stores/useAppStore";
+import { useAppStore } from "@/stores/useAppStore";
 import { useI18n } from "@/lib/i18n";
 import { api } from "@/lib/tauri";
 
@@ -21,7 +21,9 @@ interface TerminalTabProps {
 export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
   const cwd = useWorkspaceStore((s) => s.cwd);
   const resolvedTheme = useAppStore((s) => s.resolvedTheme);
-  const palette = useAppStore((s) => s.palette);
+  const preferLocalAnthropicFonts = useAppStore((s) => s.preferLocalAnthropicFonts);
+  const fontFamilyMono = useAppStore((s) => s.fontFamilyMono);
+  const fontKey = `${preferLocalAnthropicFonts}:${fontFamilyMono}`;
   const { t } = useI18n();
   const tabs = useTerminalStore((s) => s.tabs);
   const activeTabId = useTerminalStore((s) => s.activeTabId);
@@ -32,6 +34,29 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
   const markExited = useTerminalStore((s) => s.markExited);
 
   const spawningRef = useRef(false);
+  const [editingTabId, setEditingTabId] = useState<string | null>(null);
+  const [editValue, setEditValue] = useState("");
+  const editInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!editingTabId) return;
+    const input = editInputRef.current;
+    input?.focus();
+    input?.select();
+  }, [editingTabId]);
+
+  const commitRename = () => {
+    if (!editingTabId) return;
+    const next = editValue.trim();
+    if (next) renameTab(editingTabId, next);
+    setEditingTabId(null);
+    setEditValue("");
+  };
+
+  const cancelRename = () => {
+    setEditingTabId(null);
+    setEditValue("");
+  };
 
   const handleSpawn = async () => {
     if (!cwd || spawningRef.current) return;
@@ -98,16 +123,22 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
   return (
     <div className="flex h-full flex-col bg-canvas">
       {/* Terminal Tab Bar */}
-      <div className="flex items-center gap-1 border-b border-bd-subtle bg-surface px-2 py-1 overflow-x-auto shrink-0">
+      <div
+        role="tablist"
+        className="flex items-center gap-1 border-b border-bd-subtle bg-surface px-2 py-1 overflow-x-auto shrink-0"
+      >
         {tabs.map((tab) => {
           const active = tab.id === activeTabId;
+          const isEditing = editingTabId === tab.id;
           return (
             <div
               key={tab.id}
+              role="tab"
+              aria-selected={active}
               onClick={() => setActiveTab(tab.id)}
               onDoubleClick={() => {
-                const next = window.prompt(t("term.rename"), tab.title);
-                if (next?.trim()) renameTab(tab.id, next.trim());
+                setEditingTabId(tab.id);
+                setEditValue(tab.title);
               }}
               className={`group flex items-center gap-1.5 rounded px-2 py-1 text-[11px] cursor-pointer shrink-0 ${
                 active
@@ -115,8 +146,34 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
                   : "text-tx-secondary hover:bg-hover"
               }`}
             >
-              <TerminalIcon className="w-3 h-3 text-accent" />
-              <span className="max-w-[110px] truncate">{tab.title}</span>
+              <TerminalIcon className="w-3 h-3 text-accent shrink-0" />
+              {isEditing ? (
+                <input
+                  ref={editInputRef}
+                  type="text"
+                  value={editValue}
+                  aria-label={t("term.rename")}
+                  onClick={(e) => e.stopPropagation()}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onChange={(e) => setEditValue(e.target.value)}
+                  onBlur={commitRename}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      commitRename();
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      cancelRename();
+                    }
+                  }}
+                  className="w-24 rounded border border-bd-focus bg-canvas px-1 py-0 text-[11px] text-tx-primary outline-none"
+                />
+              ) : (
+                <span className="max-w-[110px] truncate">{tab.title}</span>
+              )}
               {tab.exited && <span className="text-[9px] text-tx-muted">({t("term.exited")})</span>}
               <button
                 type="button"
@@ -150,7 +207,7 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
             terminalId={tab.id}
             active={visible && tab.id === activeTabId}
             theme={resolvedTheme}
-            palette={palette}
+            fontKey={fontKey}
           />
         ))}
       </div>
@@ -162,8 +219,8 @@ const XtermPane: React.FC<{
   terminalId: string;
   active: boolean;
   theme: "light" | "dark";
-  palette: Palette;
-}> = ({ terminalId, active, theme, palette }) => {
+  fontKey: string;
+}> = ({ terminalId, active, theme, fontKey }) => {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -173,10 +230,10 @@ const XtermPane: React.FC<{
     if (!el) return;
 
     const term = new Terminal({
-      fontFamily: "var(--dsw-font-mono)",
+      fontFamily: readXtermFontFamily(),
       fontSize: 12,
       cursorBlink: true,
-      theme: getXtermTheme(theme, palette),
+      theme: readXtermTheme(),
     });
     const fitAddon = new FitAddon();
     term.loadAddon(fitAddon);
@@ -238,14 +295,30 @@ const XtermPane: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [terminalId]);
 
+  // `theme` is only the trigger: data-theme has already flipped, so the tokens are current.
   useEffect(() => {
     if (termRef.current) {
-      termRef.current.options.theme = getXtermTheme(theme, palette);
+      termRef.current.options.theme = readXtermTheme();
     }
-  }, [theme, palette]);
+  }, [theme]);
 
   useEffect(() => {
-    if (!active || !fitRef.current || !termRef.current) return;
+    if (termRef.current) {
+      termRef.current.options.fontFamily = readXtermFontFamily();
+      try {
+        fitRef.current?.fit();
+      } catch {
+        // Ignore fit errors when panel is hidden.
+      }
+    }
+  }, [fontKey]);
+
+  useEffect(() => {
+    if (!active) {
+      termRef.current?.blur();
+      return;
+    }
+    if (!fitRef.current || !termRef.current) return;
     const timer = window.setTimeout(() => {
       try {
         fitRef.current?.fit();
@@ -268,35 +341,21 @@ const XtermPane: React.FC<{
   );
 };
 
-// xterm needs concrete colors (no CSS vars); keep in sync with tokens.css.
-function getXtermTheme(mode: "light" | "dark", palette: Palette) {
-  if (palette === "claude") {
-    return mode === "dark"
-      ? {
-          background: "#1f1e1d",
-          foreground: "#faf9f5",
-          cursor: "#d97757",
-          selectionBackground: "rgba(217, 119, 87, 0.3)",
-        }
-      : {
-          background: "#faf9f5",
-          foreground: "#141413",
-          cursor: "#c96442",
-          selectionBackground: "rgba(201, 100, 66, 0.2)",
-        };
-  }
-  if (mode === "dark") {
-    return {
-      background: "#111214",
-      foreground: "#eceef2",
-      cursor: "#5b8def",
-      selectionBackground: "rgba(91, 141, 239, 0.3)",
-    };
-  }
+function readXtermFontFamily() {
+  return (
+    getComputedStyle(document.documentElement).getPropertyValue("--ui-font-mono").trim() ||
+    'Consolas, Menlo, monospace'
+  );
+}
+
+// xterm paints to a canvas and needs concrete colours, so read the --ui-term-* tokens directly.
+function readXtermTheme() {
+  const css = getComputedStyle(document.documentElement);
+  const token = (name: string) => css.getPropertyValue(name).trim();
   return {
-    background: "#ffffff",
-    foreground: "#18181b",
-    cursor: "#4176e6",
-    selectionBackground: "rgba(65, 118, 230, 0.2)",
+    background: token("--ui-term-bg"),
+    foreground: token("--ui-term-fg"),
+    cursor: token("--ui-term-cursor"),
+    selectionBackground: token("--ui-term-selection"),
   };
 }

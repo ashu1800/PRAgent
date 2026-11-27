@@ -4,6 +4,7 @@ import { useI18n } from "@/lib/i18n";
 import { EMPTY_PROCESS_PLAN, planProcessSegments } from "@/lib/processSegments";
 import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
+import { isUserTurnBoundary, summarizeTurnDiff } from "@/lib/chatTurns";
 import { MessageBubble, type PairedToolResult } from "./MessageBubble";
 import type { DisplayEntry } from "@/types/ipc";
 
@@ -99,12 +100,27 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
   }, [completed]);
 
   const groupToolCalls = useAppStore((s) => s.groupToolCalls);
+  const transcriptExpanded = useAppStore((s) => s.transcriptExpanded);
+  const prevTranscriptExpanded = useRef(transcriptExpanded);
+  useEffect(() => {
+    if (prevTranscriptExpanded.current !== transcriptExpanded) {
+      prevTranscriptExpanded.current = transcriptExpanded;
+      if (completed) {
+        setOpen(transcriptExpanded);
+      }
+    }
+  }, [transcriptExpanded, completed]);
+
   const hideThinking = useConfigStore(
     (s) => s.bundle?.effectiveSettings.hideThinkingBlock ?? false
   );
 
   const userEntries = entries.filter(isUserEntry);
   const finalEntry = completed ? pickFinalAnswer(entries) : null;
+  const turnDiffSummary = useMemo(
+    () => (completed ? summarizeTurnDiff(entries) : null),
+    [completed, entries]
+  );
 
   // Merge thinking/tool calls between two texts across the entries actually shown.
   const processPlan = useMemo(() => {
@@ -149,12 +165,21 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
         showRetry={showRetry && isUserEntry(entry)}
         processPlan={compactProcess ? undefined : processPlan.byEntry.get(entry.id)}
         latestAssistantId={latestAssistantId}
+        turnDiffSummary={
+          finalEntry && entry.id === finalEntry.id ? turnDiffSummary ?? undefined : undefined
+        }
       />
     </div>
   );
 
+  const turnId = entries.find(isUserTurnBoundary)?.id ?? userEntries[0]?.id ?? entries[0]?.id;
+  if (typeof window !== "undefined" && turnId && window.__PRAGENT_MOCK__) {
+    const counts = (window.__PRAGENT_MOCK__.turnRenders ??= {});
+    counts[turnId] = (counts[turnId] ?? 0) + 1;
+  }
+
   return (
-    <div data-turn-id={userEntries[0]?.id ?? entries[0]?.id} className="flex flex-col">
+    <div data-turn-id={turnId} className="flex flex-col scroll-mt-4">
       {!completed ? (
         entries.map((entry) => renderEntry(entry))
       ) : (
@@ -194,5 +219,57 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
   );
 };
 
+function sameToolResult(a?: PairedToolResult, b?: PairedToolResult): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.isError === b.isError && a.content === b.content && a.details === b.details;
+}
+
+function sameTurnUsage(a?: TurnUsage, b?: TurnUsage): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.model === b.model &&
+    a.input === b.input &&
+    a.cacheRead === b.cacheRead &&
+    a.output === b.output
+  );
+}
+
+function areTaskTurnPropsEqual(prev: TaskTurnProps, next: TaskTurnProps): boolean {
+  if (
+    prev.running !== next.running ||
+    prev.isLatestTurn !== next.isLatestTurn ||
+    (next.isLatestTurn && prev.latestAssistantId !== next.latestAssistantId) ||
+    prev.entries.length !== next.entries.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < prev.entries.length; i += 1) {
+    if (prev.entries[i] !== next.entries[i]) return false;
+  }
+  if (prev.toolResultMap !== next.toolResultMap) {
+    for (const entry of prev.entries) {
+      if (entry.kind !== "message" || entry.message.role !== "assistant") continue;
+      for (const part of entry.message.content) {
+        if (
+          part.type === "toolCall" &&
+          !sameToolResult(prev.toolResultMap[part.id], next.toolResultMap[part.id])
+        ) {
+          return false;
+        }
+      }
+    }
+  }
+  if (prev.usageByEntryId !== next.usageByEntryId) {
+    for (const entry of prev.entries) {
+      if (!sameTurnUsage(prev.usageByEntryId[entry.id], next.usageByEntryId[entry.id])) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 // Memoized so ChatView re-renders (scroll highlight, streaming) skip unchanged turns.
-export const TaskTurn = memo(TaskTurnInner);
+export const TaskTurn = memo(TaskTurnInner, areTaskTurnPropsEqual);

@@ -114,12 +114,18 @@ pub fn build_system_prompt_with_options(cwd: &Path, opts: SystemPromptOptions<'_
 
     let shell = detect_shell(opts.shell_override);
     let today = Local::now().format("%Y-%m-%d").to_string();
+    let path_note = if shell.display_name == "Git Bash" {
+        "\n- Tool paths: Use workspace-relative or Windows paths (e.g. `src/main.rs`) for file tools; bash also accepts forward slashes."
+    } else {
+        ""
+    };
     parts.push(format!(
-        "Environment:\n- Current date: {today}\n- OS: {} ({})\n- Shell: {}\n- Working directory: {}",
+        "Environment:\n- Current date: {today}\n- OS: {} ({})\n- Shell: {}\n- Working directory: {}{}",
         std::env::consts::OS,
         std::env::consts::ARCH,
         shell.display_name,
-        cwd.display()
+        cwd.display(),
+        path_note
     ));
 
     parts.join("\n\n")
@@ -210,31 +216,60 @@ pub fn apply_subagent_turn_guidance(
     prompt
 }
 
+fn format_goal_mode_section(goal: &GoalState) -> Option<String> {
+    if goal.phase == GoalPhase::Complete {
+        return None;
+    }
+    // Keep per-round volatile fields (`roundsUsed`) out of system/reminder blocks so KV prefix cache
+    // stays invariant across continuation rounds; live revision & rounds appear in `<goal_continue>` / `get_goal`.
+    Some(format!(
+        "# Long-Running Goal Mode ({phase})\n\
+        - Goal ID: `{id}`\n\
+        - Objective: {obj}\n\
+        - Max rounds: {max}\n\
+        - Behavior (DeepSeek Harness Goal Mode): Keep working persistently across turns until the objective is genuinely achieved and verified. \
+        If completed, call `update_goal(goal_id=\"{id}\", revision=<current_revision>, action=\"complete\", summary=\"...\")`. \
+        Call `get_goal` if you need the latest revision before calling `update_goal` (also provided inside `<goal_continue>`). \
+        If blocked on missing external credentials, permissions, or human input, call `update_goal(..., action=\"blocked\", blocked_reason=\"...\")`.",
+        phase = goal.phase.as_str(),
+        id = goal.goal_id,
+        obj = goal.objective,
+        max = goal.max_goal_rounds,
+    ))
+}
+
+/// Builds an append-only `<system-reminder>` for active Plan/Goal modes so the static
+/// `tools` + `system` prompt prefix remains immutable across mode toggles.
+pub fn build_transient_mode_reminder(
+    plan_mode: bool,
+    goal_state: Option<&GoalState>,
+) -> Option<String> {
+    let mut sections = Vec::new();
+    if let Some(goal) = goal_state.and_then(format_goal_mode_section) {
+        sections.push(goal);
+    }
+    if plan_mode {
+        sections.push(PLAN_MODE_GUIDANCE.to_string());
+    }
+    if sections.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "<system-reminder>\n{}\n</system-reminder>",
+            sections.join("\n\n")
+        ))
+    }
+}
+
 pub fn apply_turn_mode_guidance(
     base_prompt: &str,
     plan_mode: bool,
     goal_state: Option<&GoalState>,
 ) -> String {
     let mut out = base_prompt.to_string();
-    if let Some(goal) = goal_state {
-        if goal.phase != GoalPhase::Complete {
-            // Keep per-round volatile fields (`roundsUsed`) out of the system prompt so KV prefix cache
-            // stays invariant across continuation rounds; live revision & rounds appear in `<goal_continue>` / `get_goal`.
-            out.push_str(&format!(
-                "\n\n# Long-Running Goal Mode ({phase})\n\
-                - Goal ID: `{id}`\n\
-                - Objective: {obj}\n\
-                - Max rounds: {max}\n\
-                - Behavior (DeepSeek Harness Goal Mode): Keep working persistently across turns until the objective is genuinely achieved and verified. \
-                If completed, call `update_goal(goal_id=\"{id}\", revision=<current_revision>, action=\"complete\", summary=\"...\")`. \
-                Call `get_goal` if you need the latest revision before calling `update_goal` (also provided inside `<goal_continue>`). \
-                If blocked on missing external credentials, permissions, or human input, call `update_goal(..., action=\"blocked\", blocked_reason=\"...\")`.",
-                phase = goal.phase.as_str(),
-                id = goal.goal_id,
-                obj = goal.objective,
-                max = goal.max_goal_rounds,
-            ));
-        }
+    if let Some(section) = goal_state.and_then(format_goal_mode_section) {
+        out.push_str("\n\n");
+        out.push_str(&section);
     }
     if plan_mode {
         out.push_str("\n\n");

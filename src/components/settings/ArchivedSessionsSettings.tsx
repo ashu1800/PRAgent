@@ -3,6 +3,7 @@ import { ArchiveRestore, Trash2 } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
+import { appConfirm } from "@/components/ui/AppDialog";
 
 export const ArchivedSessionsSettings: React.FC = () => {
   const { t } = useI18n();
@@ -21,7 +22,12 @@ export const ArchivedSessionsSettings: React.FC = () => {
   const archived = sessions.filter((session) => archivedSessionIds.includes(session.sessionId));
 
   const handleDelete = async (sessionPath: string, sessionId: string, name: string) => {
-    if (!window.confirm(t("settings.archived.deleteConfirm", { name }))) return;
+    const ok = await appConfirm({
+      title: t("sidebar.deleteSession"),
+      message: t("settings.archived.deleteConfirm", { name }),
+      destructive: true,
+    });
+    if (!ok) return;
     setBusyId(sessionId);
     try {
       await deleteSession(sessionPath);

@@ -10,7 +10,7 @@ use crate::agent::state::{AppRuntimeState, BranchSwitchGuard};
 use crate::config::auth::AuthStore;
 use crate::config::models::{build_resolved_providers, find_resolved_model, load_models_config};
 use crate::config::paths::PiPaths;
-use crate::config::settings::{load_settings, merge_settings, PiSettings};
+use crate::config::settings::{load_settings, merge_settings, PiSettings, ThinkingLevel};
 use crate::error::{AppError, AppResult};
 use crate::llm::registry::ProviderRegistry;
 use crate::session::compaction::{
@@ -102,6 +102,7 @@ pub async fn session_list(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn session_create(
     state: State<'_, Arc<AppRuntimeState>>,
     cwd: String,
@@ -110,6 +111,7 @@ pub async fn session_create(
     plan_mode: Option<bool>,
     goal_objective: Option<String>,
     max_goal_rounds: Option<u32>,
+    thinking_level: Option<ThinkingLevel>,
 ) -> AppResult<SessionLoadedState> {
     let cwd_path = PathBuf::from(&cwd);
     if !cwd_path.is_dir() {
@@ -136,7 +138,14 @@ pub async fn session_create(
         (Some(p), Some(m)) => (p, m),
         _ => fallback,
     };
-    let def_thinking = settings.default_thinking_level.unwrap_or_default();
+    let resolved_opt = find_resolved_model(&providers, &def_provider, &def_model);
+    let def_thinking = if resolved_opt.as_ref().is_some_and(|m| !m.reasoning) {
+        ThinkingLevel::Off
+    } else {
+        thinking_level
+            .or(settings.default_thinking_level)
+            .unwrap_or_default()
+    };
 
     let mut mgr = SessionManager::create(&cwd_path, &def_provider, &def_model, def_thinking, None)?;
     if plan_mode == Some(true) {

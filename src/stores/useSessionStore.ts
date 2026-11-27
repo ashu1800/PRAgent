@@ -1,7 +1,8 @@
 import { create } from "zustand";
 import { api } from "@/lib/tauri";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
-import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
+import { useAppStore } from "@/stores/useAppStore";
+import { extractPartialToolArgs, normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import type {
   AgentStreamEvent,
   AssistantContentPart,
@@ -227,6 +228,7 @@ interface SessionStoreState {
   sessions: SessionSummary[];
   current: SessionLoadedState | null;
   runStates: Record<string, SessionRunState>;
+  unreadCounts: Record<string, number>;
   activeRunSessionIds: Record<string, boolean>;
   draftsBySession: Record<string, DraftState>;
   composerDraft: string;
@@ -253,7 +255,12 @@ interface SessionStoreState {
   setComposerDraft: (text: string) => void;
   setComposerImages: (images: ImageAttachment[]) => void;
   loadSessionList: (cwd?: string) => Promise<void>;
-  createNewSession: (cwd: string, provider?: string, modelId?: string) => Promise<SessionLoadedState | null>;
+  createNewSession: (
+    cwd: string,
+    provider?: string,
+    modelId?: string,
+    thinkingLevel?: ThinkingLevel
+  ) => Promise<SessionLoadedState | null>;
   openSession: (sessionPath: string) => Promise<SessionLoadedState | null>;
   deleteSession: (sessionPath: string) => Promise<void>;
   renameSession: (name: string) => Promise<void>;
@@ -302,12 +309,19 @@ function updateSessionRun(
 ): Partial<SessionStoreState> {
   const prev = s.runStates[sessionId] ?? createEmptyRunState();
   const nextRs = updater(prev);
-  const nextRunStates = { ...s.runStates, [sessionId]: nextRs };
-  const nextActiveIds = { ...s.activeRunSessionIds };
-  if (nextRs.isRunning) {
-    nextActiveIds[sessionId] = true;
-  } else {
-    delete nextActiveIds[sessionId];
+  const nextRunStates =
+    nextRs === prev ? s.runStates : { ...s.runStates, [sessionId]: nextRs };
+
+  const wasActive = Boolean(s.activeRunSessionIds[sessionId]);
+  const isActive = Boolean(nextRs.isRunning);
+  let nextActiveIds = s.activeRunSessionIds;
+  if (wasActive !== isActive) {
+    nextActiveIds = { ...s.activeRunSessionIds };
+    if (isActive) {
+      nextActiveIds[sessionId] = true;
+    } else {
+      delete nextActiveIds[sessionId];
+    }
   }
 
   const nextCur =
@@ -317,10 +331,10 @@ function updateSessionRun(
 
   const isViewing = nextCur?.sessionId === sessionId;
   return {
-    runStates: nextRunStates,
-    activeRunSessionIds: nextActiveIds,
+    ...(nextRunStates !== s.runStates ? { runStates: nextRunStates } : {}),
+    ...(nextActiveIds !== s.activeRunSessionIds ? { activeRunSessionIds: nextActiveIds } : {}),
     ...(currentUpdater && nextCur !== s.current ? { current: nextCur } : {}),
-    ...(isViewing ? projectRunState(sessionId, nextRs) : {}),
+    ...(isViewing && nextRs !== prev ? projectRunState(sessionId, nextRs) : {}),
   };
 }
 
@@ -328,6 +342,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   sessions: [],
   current: null,
   runStates: {},
+  unreadCounts: {},
   activeRunSessionIds: {},
   draftsBySession: {},
   composerDraft: "",
@@ -424,12 +439,19 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     }
   },
 
-  async createNewSession(cwd, provider, modelId) {
+  async createNewSession(cwd, provider, modelId, thinkingLevel) {
     const reqSeq = ++openSessionSeq;
     const initialPlan = get().draftPlanMode || undefined;
     const initialGoal = get().draftGoalObjective || undefined;
     const heroDraft = get().draftsBySession[HERO_DRAFT_KEY];
     const previous = get().current;
+    const appState = useAppStore.getState();
+    const targetProvider =
+      provider ?? (previous?.activeProvider || appState.lastProvider || undefined);
+    const targetModelId =
+      modelId ?? (previous?.activeModelId || appState.lastModelId || undefined);
+    const targetThinking =
+      thinkingLevel ?? previous?.thinkingLevel ?? appState.lastThinkingLevel ?? undefined;
     const previousDraft = previous
       ? get().draftsBySession[previous.sessionId] ?? {
           text: get().composerDraft,
@@ -444,15 +466,23 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         : heroDraft;
     const loaded = await api.sessionCreate(
       cwd,
-      provider,
-      modelId,
+      targetProvider,
+      targetModelId,
       initialPlan,
-      initialGoal
+      initialGoal,
+      undefined,
+      targetThinking
     );
     if (reqSeq !== openSessionSeq) {
       return null;
     }
+    useAppStore
+      .getState()
+      .setLastModelChoice(loaded.activeProvider, loaded.activeModelId, loaded.thinkingLevel);
     const sid = loaded.sessionId;
+    useAppStore
+      .getState()
+      .setLastModelChoice(loaded.activeProvider, loaded.activeModelId, loaded.thinkingLevel);
     set((s) => {
       const nextDrafts = { ...s.draftsBySession };
       const carriedText = pendingDraft?.text ?? "";
@@ -461,9 +491,12 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       if (carriedText || carriedImgs.length > 0) {
         nextDrafts[sid] = { text: carriedText, images: carriedImgs };
       }
+      const nextUnread = s.unreadCounts[sid] ? { ...s.unreadCounts } : s.unreadCounts;
+      if (nextUnread !== s.unreadCounts) delete nextUnread[sid];
       return {
         current: loaded,
         draftsBySession: nextDrafts,
+        unreadCounts: nextUnread,
         composerDraft: nextDrafts[sid]?.text ?? "",
         composerImages: nextDrafts[sid]?.images ?? [],
         draftPlanMode: false,
@@ -483,6 +516,9 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       return null;
     }
     const sid = loaded.sessionId;
+    useAppStore
+      .getState()
+      .setLastModelChoice(loaded.activeProvider, loaded.activeModelId, loaded.thinkingLevel);
     set((s) => {
       const existingRs = s.runStates[sid];
       const mergedEntries = existingRs?.isRunning
@@ -508,9 +544,12 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         }
       }
       const draft = nextDrafts[sid];
+      const nextUnread = s.unreadCounts[sid] ? { ...s.unreadCounts } : s.unreadCounts;
+      if (nextUnread !== s.unreadCounts) delete nextUnread[sid];
       return {
         current: mergedLoaded,
         draftsBySession: nextDrafts,
+        unreadCounts: nextUnread,
         composerDraft: draft?.text ?? "",
         composerImages: draft?.images ?? [],
         sessionModifiedFiles: extractModifiedFiles(mergedLoaded.linearEntries),
@@ -540,17 +579,20 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     set((s) => {
       // Clean per-session state whether or not it was the open session.
       const nextRuns = { ...s.runStates };
+      const nextUnread = { ...s.unreadCounts };
       const nextActive = { ...s.activeRunSessionIds };
       const nextDrafts = { ...s.draftsBySession };
       const nextTrees = { ...s.subagentTrees };
       if (sid) {
         delete nextRuns[sid];
+        delete nextUnread[sid];
         delete nextActive[sid];
         delete nextDrafts[sid];
         delete nextTrees[sid];
       }
       return {
         runStates: nextRuns,
+        unreadCounts: nextUnread,
         activeRunSessionIds: nextActive,
         draftsBySession: nextDrafts,
         subagentTrees: nextTrees,
@@ -584,6 +626,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     const cur = get().current;
     if (!cur) return;
     const thinkingLevel = await api.agentSetModel(cur.sessionId, provider, modelId);
+    useAppStore.getState().setLastModelChoice(provider, modelId, thinkingLevel);
     set((s) =>
       s.current && s.current.sessionId === cur.sessionId
         ? {
@@ -602,6 +645,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     const cur = get().current;
     if (!cur) return;
     await api.agentSetThinking(cur.sessionId, level);
+    useAppStore.getState().setLastModelChoice(cur.activeProvider, cur.activeModelId, level);
     set((s) =>
       s.current && s.current.sessionId === cur.sessionId
         ? { current: { ...s.current, thinkingLevel: level } }
@@ -868,22 +912,11 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         excludeFromContext,
         (ev) => {
           if (ev.type === "inlineBashDelta") {
-            set((s) =>
-              updateSessionRun(s, originSessionId, (rs) =>
-                rs.liveInlineBash
-                  ? {
-                      ...rs,
-                      liveInlineBash: {
-                        ...rs.liveInlineBash,
-                        output: appendCapped(rs.liveInlineBash.output, ev.delta),
-                      },
-                    }
-                  : rs
-              )
-            );
+            enqueueInlineBashDelta(originSessionId, set, ev.delta);
           }
         }
       );
+      flushSessionDeltas(originSessionId);
       set((s) =>
         updateSessionRun(
           s,
@@ -1004,6 +1037,8 @@ interface PendingDeltaBucket {
   text: Map<number, string>;
   thinking: Map<number, string>;
   toolArgs: Map<number, string>;
+  toolOutput: Map<string, string>;
+  inlineBashOutput: string;
   firstTokenAt: number;
 }
 
@@ -1019,59 +1054,123 @@ function flushSessionDeltas(sessionId?: string) {
     if (
       bucket.text.size === 0 &&
       bucket.thinking.size === 0 &&
-      bucket.toolArgs.size === 0
+      bucket.toolArgs.size === 0 &&
+      bucket.toolOutput.size === 0 &&
+      bucket.inlineBashOutput.length === 0
     ) {
       continue;
     }
     bucket.set((s) =>
       updateSessionRun(s, sid, (rs) => {
-        if (!rs.streaming) return rs;
-        const parts = [...rs.streaming.parts];
-        for (const [idx, delta] of bucket.text) {
-          const existing = parts[idx];
-          if (existing && existing.type === "text") {
-            parts[idx] = { type: "text", text: existing.text + delta };
-          } else {
-            parts[idx] = { type: "text", text: delta };
+        let nextStreaming = rs.streaming;
+        let nextLiveTools = rs.liveTools;
+        const hasStreamDeltas =
+          bucket.text.size > 0 || bucket.thinking.size > 0 || bucket.toolArgs.size > 0;
+        if (hasStreamDeltas && rs.streaming) {
+          const parts = [...rs.streaming.parts];
+          for (const [idx, delta] of bucket.text) {
+            const existing = parts[idx];
+            if (existing && existing.type === "text") {
+              parts[idx] = { type: "text", text: existing.text + delta };
+            } else {
+              parts[idx] = { type: "text", text: delta };
+            }
           }
-        }
-        for (const [idx, delta] of bucket.thinking) {
-          const existing = parts[idx];
-          if (existing && existing.type === "thinking") {
-            parts[idx] = { ...existing, thinking: existing.thinking + delta };
-          } else {
-            parts[idx] = { type: "thinking", thinking: delta };
+          for (const [idx, delta] of bucket.thinking) {
+            const existing = parts[idx];
+            if (existing && existing.type === "thinking") {
+              parts[idx] = { ...existing, thinking: existing.thinking + delta };
+            } else {
+              parts[idx] = { type: "thinking", thinking: delta };
+            }
           }
-        }
-        let toolArgsBuffers = rs.streaming.toolArgsBuffers;
-        if (bucket.toolArgs.size > 0) {
-          toolArgsBuffers = { ...toolArgsBuffers };
-          for (const [idx, chunk] of bucket.toolArgs) {
-            toolArgsBuffers[idx] = (toolArgsBuffers[idx] || "") + chunk;
+          let toolArgsBuffers = rs.streaming.toolArgsBuffers;
+          if (bucket.toolArgs.size > 0) {
+            toolArgsBuffers = { ...toolArgsBuffers };
+            for (const [idx, chunk] of bucket.toolArgs) {
+              const nextBuf = (toolArgsBuffers[idx] || "") + chunk;
+              toolArgsBuffers[idx] = nextBuf;
+              const part = parts[idx];
+              if (part && part.type === "toolCall") {
+                const partial = extractPartialToolArgs(nextBuf);
+                const partialKeys = Object.keys(partial);
+                if (partialKeys.length > 0) {
+                  let changed = false;
+                  for (const k of partialKeys) {
+                    if (part.arguments[k] !== partial[k]) {
+                      changed = true;
+                      break;
+                    }
+                  }
+                  if (changed) {
+                    const mergedArgs = { ...part.arguments, ...partial };
+                    parts[idx] = { ...part, arguments: mergedArgs };
+                    const existingTool = nextLiveTools[part.id];
+                    if (existingTool) {
+                      if (nextLiveTools === rs.liveTools) {
+                        nextLiveTools = { ...rs.liveTools };
+                      }
+                      nextLiveTools[part.id] = {
+                        ...existingTool,
+                        arguments: mergedArgs,
+                      };
+                    }
+                  }
+                }
+              }
+            }
           }
-        }
-        return {
-          ...rs,
-          waitingForModel: false,
-          streaming: {
+          nextStreaming = {
             ...rs.streaming,
             parts,
             firstTokenAt: rs.streaming.firstTokenAt ?? bucket.firstTokenAt,
             toolArgsBuffers,
-          },
+          };
+        }
+
+        if (bucket.toolOutput.size > 0) {
+          for (const [toolCallId, chunk] of bucket.toolOutput) {
+            const existing = nextLiveTools[toolCallId];
+            if (!existing) continue;
+            if (nextLiveTools === rs.liveTools) {
+              nextLiveTools = { ...rs.liveTools };
+            }
+            nextLiveTools[toolCallId] = {
+              ...existing,
+              output: appendCapped(existing.output, chunk),
+            };
+          }
+        }
+
+        let nextInlineBash = rs.liveInlineBash;
+        if (bucket.inlineBashOutput.length > 0 && rs.liveInlineBash) {
+          nextInlineBash = {
+            ...rs.liveInlineBash,
+            output: appendCapped(rs.liveInlineBash.output, bucket.inlineBashOutput),
+          };
+        }
+
+        if (
+          nextStreaming === rs.streaming &&
+          nextLiveTools === rs.liveTools &&
+          nextInlineBash === rs.liveInlineBash
+        ) {
+          return rs;
+        }
+
+        return {
+          ...rs,
+          waitingForModel: hasStreamDeltas ? false : rs.waitingForModel,
+          streaming: nextStreaming,
+          liveTools: nextLiveTools,
+          liveInlineBash: nextInlineBash,
         };
       })
     );
   }
 }
 
-function enqueueStreamDelta(
-  sessionId: string,
-  set: StoreSetter,
-  kind: "text" | "thinking" | "toolArgs",
-  contentIndex: number,
-  chunk: string
-) {
+function getOrCreateDeltaBucket(sessionId: string, set: StoreSetter): PendingDeltaBucket {
   let bucket = pendingDeltaBuckets.get(sessionId);
   if (!bucket) {
     bucket = {
@@ -1079,15 +1178,18 @@ function enqueueStreamDelta(
       text: new Map(),
       thinking: new Map(),
       toolArgs: new Map(),
+      toolOutput: new Map(),
+      inlineBashOutput: "",
       firstTokenAt: Date.now(),
     };
     pendingDeltaBuckets.set(sessionId, bucket);
   } else {
     bucket.set = set;
   }
-  const targetMap = bucket[kind];
-  targetMap.set(contentIndex, (targetMap.get(contentIndex) || "") + chunk);
+  return bucket;
+}
 
+function scheduleDeltaFlush(sessionId: string) {
   if (typeof requestAnimationFrame !== "function") {
     flushSessionDeltas(sessionId);
     return;
@@ -1098,6 +1200,36 @@ function enqueueStreamDelta(
       flushSessionDeltas();
     });
   }
+}
+
+function enqueueStreamDelta(
+  sessionId: string,
+  set: StoreSetter,
+  kind: "text" | "thinking" | "toolArgs",
+  contentIndex: number,
+  chunk: string
+) {
+  const bucket = getOrCreateDeltaBucket(sessionId, set);
+  const targetMap = bucket[kind];
+  targetMap.set(contentIndex, (targetMap.get(contentIndex) || "") + chunk);
+  scheduleDeltaFlush(sessionId);
+}
+
+function enqueueToolOutputDelta(
+  sessionId: string,
+  set: StoreSetter,
+  toolCallId: string,
+  chunk: string
+) {
+  const bucket = getOrCreateDeltaBucket(sessionId, set);
+  bucket.toolOutput.set(toolCallId, (bucket.toolOutput.get(toolCallId) || "") + chunk);
+  scheduleDeltaFlush(sessionId);
+}
+
+function enqueueInlineBashDelta(sessionId: string, set: StoreSetter, chunk: string) {
+  const bucket = getOrCreateDeltaBucket(sessionId, set);
+  bucket.inlineBashOutput += chunk;
+  scheduleDeltaFlush(sessionId);
 }
 
 function handleStreamEvent(
@@ -1119,6 +1251,10 @@ function handleStreamEvent(
   }
   if (ev.type === "toolCallArgsDelta") {
     enqueueStreamDelta(originSessionId, set, "toolArgs", ev.contentIndex, ev.partialJson);
+    return;
+  }
+  if (ev.type === "toolExecOutputDelta") {
+    enqueueToolOutputDelta(originSessionId, set, ev.toolCallId, ev.chunk);
     return;
   }
 
@@ -1265,25 +1401,6 @@ function handleStreamEvent(
                 ...existing,
                 status: "running",
                 startedAt: existing.startedAt ?? Date.now(),
-              },
-            },
-          };
-        })
-      );
-      break;
-
-    case "toolExecOutputDelta":
-      set((s) =>
-        updateSessionRun(s, originSessionId, (rs) => {
-          const existing = rs.liveTools[ev.toolCallId];
-          if (!existing) return rs;
-          return {
-            ...rs,
-            liveTools: {
-              ...rs.liveTools,
-              [ev.toolCallId]: {
-                ...existing,
-                output: appendCapped(existing.output, ev.chunk),
               },
             },
           };
@@ -1580,13 +1697,23 @@ function handleStreamEvent(
 
     case "runFinished": {
       const errMsg = ev.status === "error" ? ev.error || "Agent run failed" : null;
-      set((s) =>
-        updateSessionRun(s, originSessionId, () => ({
+      set((s) => {
+        const updated = updateSessionRun(s, originSessionId, () => ({
           ...createEmptyRunState(),
           lastRunStatus: ev.status,
           lastError: errMsg,
-        }))
-      );
+        }));
+        if (s.current?.sessionId !== originSessionId) {
+          return {
+            ...updated,
+            unreadCounts: {
+              ...s.unreadCounts,
+              [originSessionId]: (s.unreadCounts[originSessionId] ?? 0) + 1,
+            },
+          };
+        }
+        return updated;
+      });
       if (get().current?.sessionId === originSessionId) {
         api
           .sessionLoad(originSessionPath)

@@ -13,6 +13,7 @@ import {
 import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
 import { Checkbox } from "@/components/ui/FormControls";
+import { appConfirm } from "@/components/ui/AppDialog";
 import type { McpServerConfig, McpServerStatus, McpState } from "@/types/ipc";
 
 type Transport = "stdio" | "http";
@@ -216,7 +217,12 @@ export const McpSettings: React.FC = () => {
   };
 
   const remove = async (id: string) => {
-    if (!window.confirm(t("mcp.deleteConfirm", { id }))) return;
+    const ok = await appConfirm({
+      title: id,
+      message: t("mcp.deleteConfirm", { id }),
+      destructive: true,
+    });
+    if (!ok) return;
     setBusyId(id);
     try {
       setState(await api.mcpDeleteServer(id));

@@ -132,8 +132,89 @@ export const ToolCard: React.FC<ToolCardProps> = ({
                                   ? OctagonX
                                   : Terminal;
 
-  const titleLabel =
-    toolName === "read"
+  const isDone = status === "done";
+  const titleLabel = (() => {
+    if (isRunning) {
+      switch (toolName) {
+        case "read":
+          return t("tool.running.read");
+        case "write":
+          return t("tool.running.write");
+        case "edit":
+          return t("tool.running.edit");
+        case "grep":
+          return t("tool.running.grep");
+        case "find":
+          return t("tool.running.find");
+        case "ls":
+          return t("tool.running.ls");
+        case "exit_plan_mode":
+          return t("tool.running.plan");
+        case "get_goal":
+        case "create_goal":
+        case "update_goal":
+          return t("tool.running.goal");
+        case "bash":
+          return t("tool.running.bash");
+        case "subagent":
+          return t("tool.subagent.spawn");
+        case "subagent_fork":
+          return t("tool.subagent.fork");
+        case "list_subagent_models":
+          return t("tool.subagent.listModels");
+        case "list_agents":
+          return t("tool.subagent.listAgents");
+        case "send_message":
+          return t("tool.subagent.sendMessage");
+        case "wait_agent":
+          return t("tool.subagent.waitAgent");
+        case "interrupt_agent":
+          return t("tool.subagent.interrupt");
+        default:
+          return t("tool.running.other", { name: toolName });
+      }
+    }
+    if (isDone) {
+      switch (toolName) {
+        case "read":
+          return t("tool.verb.read");
+        case "write":
+          return t("tool.verb.write");
+        case "edit":
+          return t("tool.verb.edit");
+        case "grep":
+          return t("tool.verb.grep");
+        case "find":
+          return t("tool.verb.find");
+        case "ls":
+          return t("tool.verb.ls");
+        case "exit_plan_mode":
+          return t("tool.verb.plan");
+        case "get_goal":
+        case "create_goal":
+        case "update_goal":
+          return t("tool.verb.goal");
+        case "bash":
+          return t("tool.verb.bash");
+        case "subagent":
+          return t("tool.subagent.spawn");
+        case "subagent_fork":
+          return t("tool.subagent.fork");
+        case "list_subagent_models":
+          return t("tool.subagent.listModels");
+        case "list_agents":
+          return t("tool.subagent.listAgents");
+        case "send_message":
+          return t("tool.subagent.sendMessage");
+        case "wait_agent":
+          return t("tool.subagent.waitAgent");
+        case "interrupt_agent":
+          return t("tool.subagent.interrupt");
+        default:
+          return t("tool.verb.other", { name: toolName });
+      }
+    }
+    return toolName === "read"
       ? t("tool.read")
       : toolName === "write"
         ? t("tool.write")
@@ -163,7 +244,10 @@ export const ToolCard: React.FC<ToolCardProps> = ({
                                 ? t("tool.subagent.waitAgent")
                                 : toolName === "interrupt_agent"
                                   ? t("tool.subagent.interrupt")
-                                  : t("tool.bash");
+                                  : toolName === "bash"
+                                    ? t("tool.bash")
+                                    : toolName;
+  })();
 
   const summaryText = (() => {
     if (toolName === "bash") return cmdArg || "...";
@@ -224,7 +308,7 @@ export const ToolCard: React.FC<ToolCardProps> = ({
       }
       return pathArg;
     }
-    return JSON.stringify(argumentsObj);
+    return Object.keys(argumentsObj).length === 0 ? "..." : JSON.stringify(argumentsObj);
   })();
 
   const resultText =
@@ -307,33 +391,17 @@ export const ToolCard: React.FC<ToolCardProps> = ({
             </span>
           )}
 
-          {/* Diff +/- mono stat (colored on row hover or expand) */}
+          {/* Diff +/- mono stat (always highlighted in semantic green/red) */}
           {(details?.addedLines !== undefined || details?.removedLines !== undefined) && (
             <span className="ml-1 font-mono text-[11px] shrink-0 translate-y-[0.5px]">
               {Boolean(details.addedLines) && (
-                <span
-                  className={
-                    expanded
-                      ? "text-success"
-                      : "text-tx-tertiary group-hover/row:text-success transition-colors"
-                  }
-                >
-                  +{details.addedLines}
-                </span>
+                <span className="text-success">+{details.addedLines}</span>
               )}
               {Boolean(details.addedLines) && Boolean(details.removedLines) && (
                 <span className="mx-0.5" />
               )}
               {Boolean(details.removedLines) && (
-                <span
-                  className={
-                    expanded
-                      ? "text-danger"
-                      : "text-tx-tertiary group-hover/row:text-danger transition-colors"
-                  }
-                >
-                  -{details.removedLines}
-                </span>
+                <span className="text-danger">-{details.removedLines}</span>
               )}
             </span>
           )}
@@ -380,14 +448,12 @@ export const ToolCard: React.FC<ToolCardProps> = ({
               <span>{t("tool.subagent.inspect")}</span>
             </button>
           )}
-          {status === "streamingArgs" ? (
-            <span className="inline-flex items-center rounded-full bg-accent-subtle px-1.5 py-0 text-[10px] leading-4 font-medium text-accent">
-              {t("tool.status.preparing")}
-            </span>
-          ) : status === "running" ? (
+          {isRunning ? (
             <span className="inline-flex items-center rounded-full bg-accent-subtle px-1.5 py-0 text-[10px] leading-4 font-medium text-accent tabular-nums">
-              {t("tool.status.running")}
-              {runningElapsedMs !== undefined ? ` ${formatToolElapsed(runningElapsedMs)}` : ""}
+              {status === "streamingArgs"
+                ? t("tool.status.preparing")
+                : t("tool.status.running")}
+              {runningElapsedMs !== undefined ? ` · ${formatToolElapsed(runningElapsedMs)}` : ""}
             </span>
           ) : null}
 

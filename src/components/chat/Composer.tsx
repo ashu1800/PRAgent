@@ -1,43 +1,35 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { save } from "@tauri-apps/plugin-dialog";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ArrowUp,
-  Plus,
-  X,
+  Check,
+  Compass,
+  CornerDownLeft,
   FastForward,
   FileCode2,
-  Terminal,
-  Sparkles,
+  Plus,
   Shield,
   ShieldAlert,
-  Compass,
+  Sparkles,
   Target,
+  Terminal,
+  X,
 } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
-import { api } from "@/lib/tauri";
 import {
-  computeSessionMetrics,
-  expandPromptTemplateSinglePass,
-  extractUserPromptText,
   filterScopedModels,
-  formatCacheHitRate,
-  nextPermissionPolicy,
   normalizePermissionPolicy,
+  type PermissionPolicy,
 } from "@/lib/agentHelpers";
-import { safeCopyText } from "@/lib/clipboard";
 import { useI18n } from "@/lib/i18n";
+import { useComposerAutocomplete } from "@/hooks/useComposerAutocomplete";
+import { useComposerAttachments } from "@/hooks/useComposerAttachments";
+import { useComposerCommands } from "@/hooks/useComposerCommands";
 import { ModelEffortSelector, type ThinkingOption } from "./ModelEffortSelector";
 import { ContextMeter } from "./ContextMeter";
-import type { ImageAttachment, ThinkingLevel } from "@/types/ipc";
-
-// Formats every supported provider accepts; base64 stays in memory, so cap size and count.
-const ACCEPTED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-const MAX_IMAGES = 10;
+import type { ThinkingLevel } from "@/types/ipc";
 
 const THINKING_OPTIONS: ThinkingOption[] = [
   { value: "off", label: "Off" },
@@ -48,13 +40,15 @@ const THINKING_OPTIONS: ThinkingOption[] = [
   { value: "xhigh", label: "Max" },
 ];
 
-interface AutocompleteItem {
-  id: string;
-  label: string;
-  description?: string;
-  insertText: string;
-  kind: "command" | "skill" | "prompt" | "file";
-}
+const PERMISSION_OPTIONS: ReadonlyArray<{
+  value: PermissionPolicy;
+  labelKey: "perm.readOnly" | "perm.confirm" | "perm.full";
+  tipKey: "perm.readOnlyTip" | "perm.confirmTip" | "perm.fullTip";
+}> = [
+  { value: "readOnly", labelKey: "perm.readOnly", tipKey: "perm.readOnlyTip" },
+  { value: "confirm", labelKey: "perm.confirm", tipKey: "perm.confirmTip" },
+  { value: "full", labelKey: "perm.full", tipKey: "perm.fullTip" },
+];
 
 interface ComposerProps {
   heroMode?: boolean;
@@ -66,60 +60,29 @@ export const Composer: React.FC<ComposerProps> = ({
   onPickWorkspace,
 }) => {
   const current = useSessionStore((s) => s.current);
-  const sessions = useSessionStore((s) => s.sessions);
   const isRunning = useSessionStore((s) => s.isRunning);
   const text = useSessionStore((s) => s.composerDraft);
   const setText = useSessionStore((s) => s.setComposerDraft);
-  const sendPrompt = useSessionStore((s) => s.sendPrompt);
-  const runInlineBash = useSessionStore((s) => s.runInlineBash);
   const abortRun = useSessionStore((s) => s.abortRun);
   const setModel = useSessionStore((s) => s.setModel);
   const setThinkingLevel = useSessionStore((s) => s.setThinkingLevel);
   const draftPlanMode = useSessionStore((s) => s.draftPlanMode);
-  const setPlanMode = useSessionStore((s) => s.setPlanMode);
   const togglePlanMode = useSessionStore((s) => s.togglePlanMode);
-  const runGoalAction = useSessionStore((s) => s.runGoalAction);
-  const compactNow = useSessionStore((s) => s.compactNow);
   const createNewSession = useSessionStore((s) => s.createNewSession);
-  const openSession = useSessionStore((s) => s.openSession);
-  const loadSessionList = useSessionStore((s) => s.loadSessionList);
-  const renameSession = useSessionStore((s) => s.renameSession);
-  const forkFrom = useSessionStore((s) => s.forkFrom);
 
   const bundle = useConfigStore((s) => s.bundle);
   const resources = useConfigStore((s) => s.resources);
-  const refreshConfig = useConfigStore((s) => s.refreshConfig);
-  const refreshResources = useConfigStore((s) => s.refreshResources);
   const saveSettings = useConfigStore((s) => s.saveSettings);
-  const openSettings = useAppStore((s) => s.openSettings);
-  const setTreeModalOpen = useAppStore((s) => s.setTreeModalOpen);
-  const triggerSessionSearch = useAppStore((s) => s.triggerSessionSearch);
-
+  const lastProvider = useAppStore((s) => s.lastProvider);
+  const lastModelId = useAppStore((s) => s.lastModelId);
+  const lastThinkingLevel = useAppStore((s) => s.lastThinkingLevel);
   const cwd = useWorkspaceStore((s) => s.cwd);
-  const refreshTree = useWorkspaceStore((s) => s.refreshTree);
-  const refreshGitDiff = useWorkspaceStore((s) => s.refreshGitDiff);
   const { t } = useI18n();
 
-  const [queueMode, setQueueMode] = useState<"steer" | "followUp">("steer");
-  const [acItems, setAcItems] = useState<AutocompleteItem[]>([]);
-  const [acIndex, setAcIndex] = useState(0);
-  const [acTrigger, setAcTrigger] = useState<"slash" | "at" | null>(null);
   const [notice, setNotice] = useState<{ text: string; isError: boolean } | null>(null);
-  const [previewImage, setPreviewImage] = useState<ImageAttachment | null>(null);
-
-  const images = useSessionStore((s) => s.composerImages);
-  const setImages = useSessionStore((s) => s.setComposerImages);
+  const [permMenuOpen, setPermMenuOpen] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const suppressSlashAcRef = useRef(false);
-  const acItemRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  const sentHistoryRef = useRef<string[]>([]);
-  // Guards handleSubmit: several branches await (createNewSession, setPlanMode)
-  // before the draft is cleared, so a fast second Enter would resend it.
-  const submittingRef = useRef(false);
-  const historyIdxRef = useRef<number>(-1);
-  const draftBeforeHistoryRef = useRef<string>("");
   const noticeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -129,33 +92,6 @@ export const Composer: React.FC<ComposerProps> = ({
       }
     };
   }, []);
-
-  useEffect(() => {
-    if (!previewImage) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setPreviewImage(null);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [previewImage]);
-
-  const promptHistory = useMemo(() => {
-    const hist: string[] = [];
-    for (const entry of current?.linearEntries || []) {
-      if (entry.kind === "message" && entry.message.role === "user") {
-        const msgText = extractUserPromptText(entry.message.content);
-        if (msgText && hist[hist.length - 1] !== msgText) {
-          hist.push(msgText);
-        }
-      }
-    }
-    for (const h of sentHistoryRef.current) {
-      if (h && hist[hist.length - 1] !== h) {
-        hist.push(h);
-      }
-    }
-    return hist.slice(-100);
-  }, [current?.sessionId, current?.linearEntries?.length]);
 
   const flashNotice = (msg: string, isError = false) => {
     setNotice({ text: msg, isError });
@@ -167,6 +103,119 @@ export const Composer: React.FC<ComposerProps> = ({
       noticeTimerRef.current = null;
     }, 3200);
   };
+
+  const permissionMode = normalizePermissionPolicy(bundle?.effectiveSettings.permissionMode);
+  const permissionLabel =
+    permissionMode === "readOnly"
+      ? t("perm.readOnly")
+      : permissionMode === "confirm"
+        ? t("perm.confirm")
+        : t("perm.full");
+  const permissionTip =
+    permissionMode === "readOnly"
+      ? t("perm.readOnlyTip")
+      : permissionMode === "confirm"
+        ? t("perm.confirmTip")
+        : t("perm.fullTip");
+
+  const selectPermissionMode = async (nextPerm: PermissionPolicy) => {
+    try {
+      await saveSettings(
+        { ...(bundle?.globalSettings || {}), permissionMode: nextPerm },
+        "global",
+        cwd || undefined
+      );
+      setPermMenuOpen(false);
+    } catch (err) {
+      flashNotice(String(err), true);
+    }
+  };
+
+  useEffect(() => {
+    const onGlobalKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      const targetEl = event.target as HTMLElement | null;
+      if (targetEl?.closest(".xterm")) return;
+
+      const mod = event.ctrlKey || event.metaKey;
+      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === "m") {
+        event.preventDefault();
+        setPermMenuOpen((open) => !open);
+        return;
+      }
+
+      if (!permMenuOpen) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setPermMenuOpen(false);
+        return;
+      }
+      if (!event.ctrlKey && !event.metaKey && !event.altKey && /^[1-3]$/.test(event.key)) {
+        const chosen = PERMISSION_OPTIONS[Number(event.key) - 1];
+        if (chosen) {
+          event.preventDefault();
+          void selectPermissionMode(chosen.value);
+        }
+      }
+    };
+    window.addEventListener("keydown", onGlobalKeyDown);
+    return () => window.removeEventListener("keydown", onGlobalKeyDown);
+  }, [permMenuOpen, bundle?.globalSettings, cwd]);
+
+  const {
+    acItems,
+    acIndex,
+    setAcIndex,
+    acTrigger,
+    setAcTrigger,
+    suppressSlashAcRef,
+    acItemRefs,
+    applyAutocomplete,
+  } = useComposerAutocomplete({
+    text,
+    setText,
+    cwd,
+    resources,
+    textareaRef,
+    t,
+  });
+
+  const {
+    images,
+    setImages,
+    previewImage,
+    setPreviewImage,
+    fileInputRef,
+    handleFilesToImages,
+    handlePaste,
+  } = useComposerAttachments({
+    flashNotice,
+    t,
+  });
+
+  const {
+    queueMode,
+    setQueueMode,
+    handleSubmit,
+    handleKeyDown,
+  } = useComposerCommands({
+    text,
+    setText,
+    images,
+    setImages,
+    permissionLabel,
+    onPickWorkspace,
+    flashNotice,
+    acTrigger,
+    acItems,
+    acIndex,
+    setAcIndex,
+    setAcTrigger,
+    suppressSlashAcRef,
+    applyAutocomplete,
+    t,
+  });
 
   const allConfiguredModels = useMemo(() => {
     if (!bundle) return [];
@@ -189,628 +238,24 @@ export const Composer: React.FC<ComposerProps> = ({
       ) || null
     );
   }, [allConfiguredModels, current]);
+
   const hasMultipleProviders = useMemo(
     () => new Set(allModels.map((model) => model.provider)).size > 1,
     [allModels]
   );
 
-  // If the session has no valid configured model yet, bind automatically once models exist.
   useEffect(() => {
     if (current && !activeModelObj && allModels.length > 0) {
-      setModel(allModels[0].provider, allModels[0].id);
+      void setModel(allModels[0].provider, allModels[0].id);
     }
   }, [current?.sessionId, activeModelObj, allModels, setModel]);
 
-  // Auto-resize textarea
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
-    const minH = heroMode ? 52 : 36;
-    el.style.height = `${Math.min(280, Math.max(minH, el.scrollHeight))}px`;
+    el.style.height = `${Math.min(280, Math.max(26, el.scrollHeight))}px`;
   }, [text, heroMode]);
-
-  // Autocomplete detection for `/` and `@`
-  useEffect(() => {
-    if (text.startsWith("/") && !text.includes("\n")) {
-      if (suppressSlashAcRef.current) {
-        setAcTrigger(null);
-        setAcItems([]);
-        return;
-      }
-      const q = text.slice(1).toLowerCase();
-      const builtins: AutocompleteItem[] = [
-        { id: "cmd-goal", label: "/goal", description: t("cmd.goalDesc"), insertText: "/goal ", kind: "command" },
-        { id: "cmd-goal-pause", label: "/goal pause", description: t("cmd.goalPauseDesc"), insertText: "/goal pause", kind: "command" },
-        { id: "cmd-goal-resume", label: "/goal resume", description: t("cmd.goalResumeDesc"), insertText: "/goal resume", kind: "command" },
-        { id: "cmd-goal-complete", label: "/goal complete", description: t("cmd.goalCompleteDesc"), insertText: "/goal complete", kind: "command" },
-        { id: "cmd-goal-clear", label: "/goal clear", description: t("cmd.goalClearDesc"), insertText: "/goal clear", kind: "command" },
-        { id: "cmd-plan", label: "/plan", description: t("cmd.planDesc"), insertText: "/plan", kind: "command" },
-        { id: "cmd-plan-off", label: "/plan off", description: t("cmd.planOffDesc"), insertText: "/plan off", kind: "command" },
-        { id: "cmd-compact", label: "/compact", description: t("cmd.compactDesc"), insertText: "/compact ", kind: "command" },
-        { id: "cmd-tree", label: "/tree", description: t("cmd.treeDesc"), insertText: "/tree", kind: "command" },
-        { id: "cmd-fork", label: "/fork", description: t("cmd.forkDesc"), insertText: "/fork", kind: "command" },
-        { id: "cmd-new", label: "/new", description: t("cmd.newDesc"), insertText: "/new", kind: "command" },
-        { id: "cmd-export", label: "/export", description: t("cmd.exportDesc"), insertText: "/export", kind: "command" },
-        { id: "cmd-copy", label: "/copy", description: t("cmd.copyDesc"), insertText: "/copy", kind: "command" },
-        { id: "cmd-scoped", label: "/scoped-models", description: t("cmd.scopedModelsDesc"), insertText: "/scoped-models", kind: "command" },
-        { id: "cmd-hotkeys", label: "/hotkeys", description: t("cmd.hotkeysDesc"), insertText: "/hotkeys", kind: "command" },
-        { id: "cmd-models", label: "/models", description: t("cmd.modelsDesc"), insertText: "/models", kind: "command" },
-        { id: "cmd-settings", label: "/settings", description: t("cmd.settingsDesc"), insertText: "/settings", kind: "command" },
-        { id: "cmd-resume", label: "/resume", description: t("cmd.resumeDesc"), insertText: "/resume", kind: "command" },
-        { id: "cmd-name", label: "/name", description: t("cmd.nameDesc"), insertText: "/name ", kind: "command" },
-        { id: "cmd-session", label: "/session", description: t("cmd.sessionDesc"), insertText: "/session", kind: "command" },
-        { id: "cmd-login", label: "/login", description: t("cmd.loginDesc"), insertText: "/login", kind: "command" },
-        { id: "cmd-logout", label: "/logout", description: t("cmd.logoutDesc"), insertText: "/logout ", kind: "command" },
-        { id: "cmd-reload", label: "/reload", description: t("cmd.reloadDesc"), insertText: "/reload", kind: "command" },
-        { id: "cmd-doctor", label: "/doctor", description: t("cmd.doctorDesc"), insertText: "/doctor", kind: "command" },
-        { id: "cmd-quit", label: "/quit", description: t("cmd.quitDesc"), insertText: "/quit", kind: "command" },
-      ];
-      const skillItems: AutocompleteItem[] = resources.skills.map((s) => ({
-        id: `skill-${s.location}`,
-        label: `/skill:${s.name}`,
-        description: s.description,
-        insertText: `/skill:${s.name} `,
-        kind: "skill",
-      }));
-      const promptItems: AutocompleteItem[] = resources.promptTemplates.map((p) => ({
-        id: `prompt-${p.location}`,
-        label: `/${p.name}`,
-        description: p.description || t("cmd.promptDefault"),
-        insertText: `/${p.name} `,
-        kind: "prompt",
-      }));
-      const filtered = [...builtins, ...skillItems, ...promptItems]
-        .filter((it) => it.label.toLowerCase().includes(q))
-        .slice(0, 30);
-      setAcItems(filtered);
-      setAcIndex(0);
-      setAcTrigger(filtered.length > 0 ? "slash" : null);
-      return;
-    }
-
-    const atMatch = /(?:^|\s)@([^\s@]*)$/.exec(text);
-    if (atMatch && cwd) {
-      const query = atMatch[1];
-      let cancelled = false;
-      api
-        .workspaceSearchFiles(cwd, query, 12)
-        .then((files) => {
-          if (cancelled) return;
-          const items: AutocompleteItem[] = files.map((f) => ({
-            id: `file-${f}`,
-            label: `@${f}`,
-            insertText: `@${f} `,
-            kind: "file",
-          }));
-          setAcItems(items);
-          setAcIndex(0);
-          setAcTrigger(items.length > 0 ? "at" : null);
-        })
-        .catch(() => {
-          if (!cancelled) {
-            setAcItems([]);
-            setAcTrigger(null);
-          }
-        });
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    setAcTrigger(null);
-    setAcItems([]);
-  }, [text, resources, cwd, t]);
-
-  useEffect(() => {
-    if (acTrigger && acItemRefs.current[acIndex]) {
-      acItemRefs.current[acIndex]?.scrollIntoView({ block: "nearest" });
-    }
-  }, [acTrigger, acIndex]);
-
-  const applyAutocomplete = (item: AutocompleteItem) => {
-    if (acTrigger === "slash") {
-      suppressSlashAcRef.current = !item.insertText.includes(" ");
-      setText(item.insertText);
-    } else if (acTrigger === "at") {
-      setText(text.replace(/@([^\s@]*)$/, item.insertText));
-    }
-    setAcTrigger(null);
-    textareaRef.current?.focus();
-  };
-
-  const handleFilesToImages = async (files: FileList | File[]) => {
-    const arr = Array.from(files);
-    // Remember which session the images belong to: reads are async and the
-    // user may switch sessions before they finish.
-    const sid = useSessionStore.getState().current?.sessionId;
-    for (const f of arr) {
-      if (!f.type.startsWith("image/")) continue;
-      if (!ACCEPTED_IMAGE_TYPES.has(f.type)) {
-        flashNotice(t("composer.imageUnsupported", { name: f.name }), true);
-        continue;
-      }
-      if (f.size > MAX_IMAGE_BYTES) {
-        flashNotice(t("composer.imageTooLarge", { name: f.name, mb: MAX_IMAGE_BYTES / 1024 / 1024 }), true);
-        continue;
-      }
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (useSessionStore.getState().current?.sessionId !== sid) return;
-        const res = String(reader.result || "");
-        const comma = res.indexOf(",");
-        if (comma >= 0) {
-          const prev = useSessionStore.getState().composerImages;
-          if (prev.length >= MAX_IMAGES) return;
-          setImages([...prev, { data: res.slice(comma + 1), mimeType: f.type, name: f.name }]);
-        }
-      };
-      reader.onerror = () => flashNotice(String(reader.error ?? f.name), true);
-      reader.readAsDataURL(f);
-    }
-  };
-
-  const handlePaste = (e: React.ClipboardEvent) => {
-    const items = e.clipboardData?.files;
-    if (items && items.length > 0) {
-      const hasImg = Array.from(items).some((f) => f.type.startsWith("image/"));
-      if (hasImg) {
-        e.preventDefault();
-        handleFilesToImages(items);
-      }
-    }
-  };
-
-  const handleSubmit = async (modeOverride?: "steer" | "followUp") => {
-    if (!cwd) {
-      onPickWorkspace?.();
-      return;
-    }
-    const raw = text.trim();
-    if (!raw && images.length === 0) return;
-    if (submittingRef.current) return;
-    submittingRef.current = true;
-
-    const savedDraft = text;
-    const savedImages = [...images];
-    let clearedDraft = false;
-    const clearDraftNow = () => {
-      clearedDraft = true;
-      setText("");
-      setImages([]);
-      setAcTrigger(null);
-    };
-
-    try {
-      if (raw === "/models") {
-        setText("");
-        openSettings("models");
-        return;
-      }
-      if (raw === "/settings") {
-        setText("");
-        openSettings("general");
-        return;
-      }
-      if (raw === "/reload") {
-        clearDraftNow();
-        await refreshConfig(cwd || undefined);
-        if (cwd) await refreshResources(cwd);
-        await loadSessionList();
-        flashNotice(t("composer.reloadedNotice"));
-        return;
-      }
-      if (raw === "/doctor") {
-        clearDraftNow();
-        const report = await api.systemDoctor(cwd || undefined);
-        const issueSummary =
-          report.issues.length > 0 ? ` (${report.issues.slice(0, 2).join("; ")})` : "";
-        flashNotice(
-          t("composer.doctorReport", {
-            providers: report.providerCount,
-            models: report.modelCount,
-            shell: report.shellName,
-            issues: report.issues.length,
-          }) + issueSummary
-        );
-        return;
-      }
-      if (raw === "/login") {
-        setText("");
-        openSettings("models");
-        flashNotice(t("composer.loginNotice"));
-        return;
-      }
-      if (raw === "/logout" || raw.startsWith("/logout ")) {
-        const targetProv = raw.slice("/logout".length).trim();
-        clearDraftNow();
-        if (targetProv) {
-          await api.authLogout(targetProv);
-          await refreshConfig(cwd || undefined);
-          flashNotice(t("composer.logoutNotice", { provider: targetProv }));
-        } else {
-          openSettings("models");
-        }
-        return;
-      }
-      if (raw === "/session") {
-        setText("");
-        if (!current) {
-          flashNotice(t("composer.sessionNoneNotice"));
-          return;
-        }
-        const { totalTokens, cacheHitRatePct } = computeSessionMetrics(current.contextStats);
-        flashNotice(
-          t("composer.sessionStatsNotice", {
-            name: current.name || current.sessionId.slice(0, 8),
-            model: current.activeModelId || t("composer.noModel"),
-            msgs: current.linearEntries.filter((e) => e.kind === "message").length,
-            tokens: totalTokens.toLocaleString(),
-            cache: formatCacheHitRate(cacheHitRatePct),
-            perm: permissionLabel,
-          })
-        );
-        return;
-      }
-      if (raw === "/quit" || raw === "/exit") {
-        setText("");
-        await getCurrentWindow().close();
-        return;
-      }
-      if (raw === "/resume" || raw.startsWith("/resume ")) {
-        const q = raw.slice("/resume".length).trim().toLowerCase();
-        setText("");
-        if (q) {
-          const match = sessions.find(
-            (s) =>
-              s.sessionId.toLowerCase().startsWith(q) ||
-              (s.name || "").toLowerCase().includes(q) ||
-              s.previewText.toLowerCase().includes(q)
-          );
-          if (match) {
-            await openSession(match.sessionPath);
-            return;
-          }
-        }
-        triggerSessionSearch();
-        return;
-      }
-      if (raw === "/name" || raw.startsWith("/name ")) {
-        const targetName = raw.slice("/name".length).trim();
-        clearDraftNow();
-        if (current && targetName) {
-          await renameSession(targetName);
-          flashNotice(t("composer.renamedNotice", { name: targetName }));
-        } else if (current) {
-          const next = window.prompt(t("header.renamePrompt"), current.name || "");
-          if (next && next.trim()) {
-            await renameSession(next.trim());
-            flashNotice(t("composer.renamedNotice", { name: next.trim() }));
-          }
-        }
-        return;
-      }
-      if (raw === "/scoped-models") {
-        setText("");
-        openSettings("agent");
-        return;
-      }
-      if (raw === "/hotkeys") {
-        setText("");
-        openSettings("hotkeys");
-        return;
-      }
-      if (raw === "/new") {
-        clearDraftNow();
-        await createNewSession(cwd);
-        return;
-      }
-      if (raw === "/plan") {
-        clearDraftNow();
-        const next = await togglePlanMode();
-        flashNotice(next ? t("plan.enabledNotice") : t("plan.disabledNotice"));
-        return;
-      }
-      if (raw === "/plan on") {
-        clearDraftNow();
-        await setPlanMode(true);
-        flashNotice(t("plan.enabledNotice"));
-        return;
-      }
-      if (raw === "/plan off" || raw === "/plan exit" || raw === "/plan cancel") {
-        clearDraftNow();
-        await setPlanMode(false);
-        flashNotice(t("plan.disabledNotice"));
-        return;
-      }
-      if (raw === "/goal") {
-        setText("");
-        const g = current?.goalState;
-        flashNotice(
-          g
-            ? `${t("goal.statusPrefix")}: ${g.objective} (${g.roundsUsed}/${g.maxGoalRounds})`
-            : t("goal.usageHint")
-        );
-        return;
-      }
-      if (raw === "/goal pause") {
-        clearDraftNow();
-        await runGoalAction("pause");
-        flashNotice(t("goal.pausedNotice"));
-        return;
-      }
-      if (raw === "/goal complete") {
-        clearDraftNow();
-        await runGoalAction("complete");
-        flashNotice(t("goal.completedNotice"));
-        return;
-      }
-      if (raw === "/goal clear") {
-        clearDraftNow();
-        await runGoalAction("clear");
-        flashNotice(t("goal.clearedNotice"));
-        return;
-      }
-      if (raw === "/goal resume") {
-        clearDraftNow();
-        if (current?.goalState) {
-          const updated = await runGoalAction("resume");
-          if (updated && !isRunning) {
-            await sendPrompt(
-              t("goal.continuePrompt", {
-                used: updated.roundsUsed,
-                max: updated.maxGoalRounds,
-                objective: updated.objective,
-              }),
-              [],
-              "normal",
-              () => {
-                refreshTree();
-                refreshGitDiff();
-              }
-            );
-          }
-        } else {
-          flashNotice(t("goal.noneNotice"));
-        }
-        return;
-      }
-      if (raw.startsWith("/goal edit ")) {
-        const nextObj = raw.slice("/goal edit ".length).trim();
-        if (nextObj) {
-          clearDraftNow();
-          await runGoalAction("edit", nextObj);
-          flashNotice(t("goal.updatedNotice"));
-        }
-        return;
-      }
-      if (raw === "/copy") {
-        setText("");
-        const entries = current?.linearEntries || [];
-        let lastReply = "";
-        for (let i = entries.length - 1; i >= 0; i -= 1) {
-          const e = entries[i];
-          if (e.kind === "message" && e.message.role === "assistant") {
-            lastReply = e.message.content
-              .filter((p): p is { type: "text"; text: string } => p.type === "text")
-              .map((p) => p.text)
-              .join("\n\n")
-              .trim();
-            if (lastReply) break;
-          }
-        }
-        if (lastReply) {
-          const ok = await safeCopyText(lastReply);
-          flashNotice(ok ? t("composer.copiedLastReply") : "Copy failed", !ok);
-        } else {
-          flashNotice(t("composer.noAssistantReply"));
-        }
-        return;
-      }
-
-      const activeSession = current || (await createNewSession(cwd));
-      if (!activeSession) return;
-
-      if (raw.startsWith("/goal ") && raw !== "/goal edit") {
-        const obj = raw.slice("/goal ".length).trim();
-        if (obj) {
-          clearDraftNow();
-          await runGoalAction("set", obj);
-          const mode = isRunning ? modeOverride || "steer" : "normal";
-          await sendPrompt(
-            `Goal objective set: ${obj}\nWork persistently step-by-step until verified complete, then call update_goal(action="complete"). If blocked on user/external action, call update_goal(action="blocked").`,
-            savedImages,
-            mode,
-            () => {
-              refreshTree();
-              refreshGitDiff();
-            }
-          );
-          return;
-        }
-      }
-
-      if (raw === "/export") {
-        clearDraftNow();
-        const baseName = (activeSession.name || `pragent-${activeSession.sessionId.slice(0, 8)}`)
-          .replace(/[\\/:*?"<>|]/g, "-");
-        const dest = await save({
-          defaultPath: `${baseName}.html`,
-          filters: [{ name: "HTML", extensions: ["html"] }],
-        });
-        if (dest) {
-          await api.sessionExportHtml(activeSession.sessionId, dest);
-          flashNotice(t("composer.exportedHtml", { path: dest }));
-        }
-        return;
-      }
-      if (raw.startsWith("!") && !isRunning) {
-        const excludeFromContext = raw.startsWith("!!");
-        const cmd = (excludeFromContext ? raw.slice(2) : raw.slice(1)).trim();
-        if (cmd) {
-          clearDraftNow();
-          await runInlineBash(cmd, excludeFromContext);
-          return;
-        }
-      }
-
-      if (raw === "/tree") {
-        setText("");
-        setTreeModalOpen(true);
-        return;
-      }
-      if (raw === "/fork") {
-        clearDraftNow();
-        if (activeSession.activeLeafId) await forkFrom(activeSession.activeLeafId);
-        return;
-      }
-      if (raw === "/compact" || raw.startsWith("/compact ")) {
-        clearDraftNow();
-        const instr = raw.slice("/compact".length).trim() || undefined;
-        await compactNow(instr);
-        return;
-      }
-
-      let outgoing = raw;
-      if (raw.startsWith("/plan ")) {
-        const task = raw.slice(6).trim();
-        if (task) {
-          await setPlanMode(true);
-          outgoing = task;
-        }
-      } else if (raw.startsWith("/skill:")) {
-        const spaceIdx = raw.indexOf(" ");
-        const skillName = spaceIdx > 0 ? raw.slice(7, spaceIdx) : raw.slice(7);
-        const rest = spaceIdx > 0 ? raw.slice(spaceIdx + 1).trim() : "";
-        const found = resources.skills.find((s) => s.name === skillName);
-        if (found) {
-          outgoing = `Use the skill "${found.name}" located at "${found.location}". Read it first with the read tool, then complete: ${rest || "follow the skill instructions."}`;
-        }
-      } else if (raw.startsWith("/")) {
-        const spaceIdx = raw.indexOf(" ");
-        const cmdName = spaceIdx > 0 ? raw.slice(1, spaceIdx) : raw.slice(1);
-        const argsStr = spaceIdx > 0 ? raw.slice(spaceIdx + 1).trim() : "";
-        const tpl = resources.promptTemplates.find((p) => p.name === cmdName);
-        if (tpl) {
-          outgoing = expandPromptTemplateSinglePass(tpl.content, argsStr);
-        }
-      }
-
-      if (raw && sentHistoryRef.current[sentHistoryRef.current.length - 1] !== raw) {
-        sentHistoryRef.current.push(raw);
-        if (sentHistoryRef.current.length > 100) sentHistoryRef.current.shift();
-      }
-      historyIdxRef.current = -1;
-      draftBeforeHistoryRef.current = "";
-      clearDraftNow();
-
-      const mode = isRunning ? modeOverride || queueMode : "normal";
-      await sendPrompt(outgoing, savedImages, mode, () => {
-        refreshTree();
-        refreshGitDiff();
-      });
-    } catch (err) {
-      if (clearedDraft) {
-        if (!useSessionStore.getState().composerDraft && savedDraft) {
-          setText(savedDraft);
-        }
-        if (useSessionStore.getState().composerImages.length === 0 && savedImages.length > 0) {
-          setImages(savedImages);
-        }
-      }
-      flashNotice(String(err), true);
-    } finally {
-      submittingRef.current = false;
-    }
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-    if (acTrigger && acItems.length > 0) {
-      if (e.key === "ArrowDown") {
-        e.preventDefault();
-        setAcIndex((i) => (i + 1) % acItems.length);
-        return;
-      }
-      if (e.key === "ArrowUp") {
-        e.preventDefault();
-        setAcIndex((i) => (i - 1 + acItems.length) % acItems.length);
-        return;
-      }
-      if ((e.key === "Tab" && !e.shiftKey) || (e.key === "Enter" && !e.shiftKey)) {
-        e.preventDefault();
-        applyAutocomplete(acItems[acIndex]);
-        return;
-      }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        setAcTrigger(null);
-        return;
-      }
-    }
-
-    if (
-      e.key === "ArrowUp" &&
-      !e.shiftKey &&
-      !e.altKey &&
-      !e.ctrlKey &&
-      !e.metaKey &&
-      promptHistory.length > 0
-    ) {
-      const el = e.currentTarget;
-      const atTop =
-        (el.selectionStart === 0 && el.selectionEnd === 0) || !text.includes("\n");
-      if (atTop) {
-        e.preventDefault();
-        if (historyIdxRef.current === -1) {
-          draftBeforeHistoryRef.current = text;
-          historyIdxRef.current = promptHistory.length - 1;
-        } else if (historyIdxRef.current > 0) {
-          historyIdxRef.current -= 1;
-        }
-        suppressSlashAcRef.current = true;
-        setText(promptHistory[historyIdxRef.current] ?? "");
-        return;
-      }
-    }
-
-    if (
-      e.key === "ArrowDown" &&
-      !e.shiftKey &&
-      !e.altKey &&
-      !e.ctrlKey &&
-      !e.metaKey &&
-      historyIdxRef.current >= 0
-    ) {
-      const el = e.currentTarget;
-      const atBottom =
-        (el.selectionStart === el.value.length && el.selectionEnd === el.value.length) ||
-        !text.includes("\n");
-      if (atBottom) {
-        e.preventDefault();
-        if (historyIdxRef.current < promptHistory.length - 1) {
-          historyIdxRef.current += 1;
-          suppressSlashAcRef.current = true;
-          setText(promptHistory[historyIdxRef.current] ?? "");
-        } else {
-          historyIdxRef.current = -1;
-          suppressSlashAcRef.current = false;
-          setText(draftBeforeHistoryRef.current);
-        }
-        return;
-      }
-    }
-
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      if (isRunning && e.altKey) {
-        handleSubmit("followUp");
-      } else {
-        handleSubmit();
-      }
-    }
-  };
 
   const trimmedLeft = text.trimStart();
   const inlineBashMode: "excluded" | "context" | null = !isRunning
@@ -822,38 +267,22 @@ export const Composer: React.FC<ComposerProps> = ({
     : null;
 
   const planMode = current ? current.planMode : draftPlanMode;
-  const permissionMode = normalizePermissionPolicy(bundle?.effectiveSettings.permissionMode);
-  const permissionLabel =
-    permissionMode === "readOnly"
-      ? t("perm.readOnly")
-      : permissionMode === "confirm"
-      ? t("perm.confirm")
-      : t("perm.full");
-  const permissionTip =
-    permissionMode === "readOnly"
-      ? t("perm.readOnlyTip")
-      : permissionMode === "confirm"
-      ? t("perm.confirmTip")
-      : t("perm.fullTip");
-
-  const cyclePermissionMode = async () => {
-    const nextPerm = nextPermissionPolicy(permissionMode);
-    try {
-      await saveSettings(
-        { ...(bundle?.globalSettings || {}), permissionMode: nextPerm },
-        "global",
-        cwd || undefined
-      );
-    } catch (err) {
-      flashNotice(String(err), true);
-    }
-  };
-
   const isWorkspaceTrigger = !cwd;
   const hasDraft = Boolean(text.trim()) || images.length > 0;
   const showStopButton = isRunning && !hasDraft;
-  const displayModelObj = activeModelObj || (!current && allModels.length > 0 ? allModels[0] : null);
-  const effectiveThinkingLevel: ThinkingLevel = current?.thinkingLevel ?? "off";
+  const heroFallbackModel = !current
+    ? (lastProvider && lastModelId
+        ? allModels.find((m) => m.provider === lastProvider && m.id === lastModelId)
+        : undefined) ??
+      allModels[0] ??
+      null
+    : null;
+  const displayModelObj = activeModelObj || heroFallbackModel;
+  const effectiveThinkingLevel: ThinkingLevel =
+    current?.thinkingLevel ??
+    lastThinkingLevel ??
+    bundle?.effectiveSettings.defaultThinkingLevel ??
+    "off";
   const visibleThinkingOptions = useMemo(() => {
     const configured = displayModelObj?.reasoningLevels;
     if (!configured || configured.length === 0) return THINKING_OPTIONS;
@@ -865,6 +294,7 @@ export const Composer: React.FC<ComposerProps> = ({
         (opt.value === "xhigh" && allowed.has("max"))
     );
   }, [displayModelObj?.reasoningLevels]);
+
   return (
     <div className="relative w-full">
       {/* Slash / File Autocomplete Popover */}
@@ -900,10 +330,10 @@ export const Composer: React.FC<ComposerProps> = ({
         </div>
       )}
 
-      {/* DSH InputBar Card: rounded-[24px], balanced inner padding & neutral dark surface */}
+      {/* Composer Card: 14px radius, upward-growing attachments, single-row ~44px baseline */}
       <div
         onClick={isWorkspaceTrigger ? onPickWorkspace : undefined}
-        className={`relative flex flex-col gap-3 rounded-[20px] bg-composer pt-3 pb-2.5 px-3 transition-all ${
+        className={`relative flex flex-col gap-2 rounded-[var(--ui-radius-composer)] bg-composer px-2.5 py-2 transition-all ${
           isWorkspaceTrigger
             ? "cursor-pointer border border-dashed border-bd-divider hover:border-accent"
             : planMode
@@ -911,9 +341,9 @@ export const Composer: React.FC<ComposerProps> = ({
               : "dsw-shadow-composer"
         }`}
       >
-        {/* Image Previews */}
+        {/* Image Previews (grow card upward) */}
         {images.length > 0 && (
-          <div className="flex flex-wrap gap-2 px-1">
+          <div className="flex flex-wrap gap-2 px-1 pt-0.5">
             {images.map((im, idx) => (
               <div key={idx} className="relative group">
                 <button
@@ -949,7 +379,7 @@ export const Composer: React.FC<ComposerProps> = ({
 
         {/* Inline Feedback / Shell Indicator */}
         {(notice || inlineBashMode) && (
-          <div className="flex flex-wrap items-center gap-2 px-1.5 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2 px-1 text-[11px]">
             {inlineBashMode && (
               <span
                 className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-0.5 font-mono ${
@@ -974,162 +404,66 @@ export const Composer: React.FC<ComposerProps> = ({
           </div>
         )}
 
-        {/* Draft Input Surface */}
-        <textarea
-          ref={textareaRef}
-          data-composer-input
-          rows={1}
-          disabled={isWorkspaceTrigger}
-          value={text}
-          onChange={(e) => {
-            suppressSlashAcRef.current = false;
-            setText(e.target.value);
-          }}
-          onKeyDown={handleKeyDown}
-          onPaste={handlePaste}
-          placeholder={
-            isWorkspaceTrigger
-              ? t("composer.placeholderPickWs")
-              : isRunning
-                ? t("composer.placeholderRunning")
-                : planMode
-                  ? t("composer.placeholderPlan")
-                  : t("composer.placeholderIdle")
-          }
-          className={`w-full resize-none bg-transparent px-1.5 text-[14px] leading-[24px] text-tx-primary placeholder:text-tx-tertiary focus:outline-none caret-accent ${
-            isWorkspaceTrigger ? "pointer-events-none cursor-pointer" : ""
-          } ${heroMode ? "min-h-[52px]" : "min-h-[38px]"}`}
-        />
+        {/* Primary Input Row */}
+        <div className="flex items-end gap-2">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files) void handleFilesToImages(e.target.files);
+              e.target.value = "";
+            }}
+          />
+          <button
+            type="button"
+            disabled={isWorkspaceTrigger}
+            onClick={(e) => {
+              e.stopPropagation();
+              fileInputRef.current?.click();
+            }}
+            className="grid place-items-center h-7 w-7 shrink-0 rounded-[var(--ui-radius-pill)] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors disabled:opacity-40 cursor-pointer"
+            title={t("composer.attachImage")}
+            aria-label={t("composer.attachImage")}
+          >
+            <Plus className="w-4 h-4" strokeWidth={1.75} />
+          </button>
 
-        {/* DSH Bottom Toolbar Row */}
-        <div className="flex items-center justify-between gap-3">
-          {/* Leading: 32x32 circular `+` + clean permission indicator */}
-          <div className="flex items-center gap-3">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp,image/gif"
-              multiple
-              className="hidden"
-              onChange={(e) => {
-                if (e.target.files) handleFilesToImages(e.target.files);
-                e.target.value = "";
-              }}
-            />
-            <button
-              type="button"
-              disabled={isWorkspaceTrigger}
-              onClick={() => fileInputRef.current?.click()}
-              className="grid place-items-center h-8 w-8 rounded-lg border-[0.5px] border-bd-strong text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors disabled:opacity-40 cursor-pointer"
-              title={t("composer.attachImage")}
-            >
-              <Plus className="w-4 h-4" />
-            </button>
+          <textarea
+            ref={textareaRef}
+            data-composer-input
+            rows={1}
+            disabled={isWorkspaceTrigger}
+            value={text}
+            onChange={(e) => {
+              suppressSlashAcRef.current = false;
+              setText(e.target.value);
+            }}
+            onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
+            placeholder={
+              isWorkspaceTrigger
+                ? t("composer.placeholderPickWs")
+                : isRunning
+                  ? t("composer.placeholderRunning")
+                  : planMode
+                    ? t("composer.placeholderPlan")
+                    : t("composer.placeholderIdle")
+            }
+            className={`w-full resize-none bg-transparent py-[1px] text-[14px] leading-[24px] text-tx-primary placeholder:text-tx-tertiary focus:outline-none caret-accent min-h-[26px] ${
+              isWorkspaceTrigger ? "pointer-events-none cursor-pointer" : ""
+            }`}
+          />
 
-            <button
-              type="button"
-              onClick={cyclePermissionMode}
-              title={permissionTip}
-              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
-                permissionMode === "full"
-                  ? "bg-danger-bg text-danger border-[0.5px] border-danger/35"
-                  : permissionMode === "readOnly"
-                    ? "bg-accent-subtle text-accent border-[0.5px] border-accent/35"
-                    : "bg-warning-bg text-warning border-[0.5px] border-warning/35"
-              }`}
-            >
-              {permissionMode === "readOnly" ? (
-                <Shield className="w-3.5 h-3.5" />
-              ) : (
-                <ShieldAlert className="w-3.5 h-3.5" />
-              )}
-              <span>{permissionLabel}</span>
-            </button>
-
-            {planMode && (
-              <button
-                type="button"
-                disabled={isWorkspaceTrigger}
-                onClick={async () => {
-                  try {
-                    const next = await togglePlanMode();
-                    flashNotice(next ? t("plan.enabledNotice") : t("plan.disabledNotice"));
-                  } catch (err) {
-                    flashNotice(String(err), true);
-                  }
-                }}
-                title={t("plan.toggleTip")}
-                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors disabled:opacity-40 cursor-pointer bg-warning-bg text-warning border-[0.5px] border-warning/35"
-              >
-                <Compass className="w-3.5 h-3.5" />
-                <span>{t("plan.badgeOn")}</span>
-              </button>
-            )}
-
-            {current?.goalState && current.goalState.phase !== "complete" && (
-              <button
-                type="button"
-                disabled={isWorkspaceTrigger}
-                onClick={() => {
-                  const g = current.goalState!;
-                  flashNotice(
-                    `${t("goal.statusPrefix")}: ${g.objective} (${g.roundsUsed}/${g.maxGoalRounds})`
-                  );
-                }}
-                title={t("goal.toggleTip")}
-                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors disabled:opacity-40 cursor-pointer ${
-                  current.goalState.phase === "active"
-                    ? "bg-accent-subtle text-accent border-[0.5px] border-accent/35"
-                    : "border-[0.5px] border-bd-strong bg-surface text-tx-secondary hover:bg-hover hover:text-tx-primary"
-                }`}
-              >
-                <Target className="w-3.5 h-3.5" />
-                <span>
-                  {`${t("goal.badge")} ${current.goalState.roundsUsed}/${current.goalState.maxGoalRounds}`}
-                </span>
-              </button>
-            )}
-          </div>
-
-          {/* Trailing: Context meter + Model/Effort selector + 32x32 circular Send/Stop */}
-          <div className="flex items-center gap-1.5">
-            {current && <ContextMeter stats={current.contextStats} />}
-            {(current || cwd) && (
-              <ModelEffortSelector
-                models={allModels}
-                selected={displayModelObj}
-                hasMultipleProviders={hasMultipleProviders}
-                isScoped={isScoped}
-                thinkingLevel={effectiveThinkingLevel}
-                thinkingOptions={visibleThinkingOptions}
-                onSelectModel={async (model) => {
-                  if (!current && cwd) {
-                    await createNewSession(cwd, model.provider, model.id);
-                  } else {
-                    await setModel(model.provider, model.id);
-                  }
-                }}
-                onSelectThinking={async (level) => {
-                  if (!current && cwd && displayModelObj) {
-                    await createNewSession(
-                      cwd,
-                      displayModelObj.provider,
-                      displayModelObj.id
-                    );
-                  }
-                  await setThinkingLevel(level);
-                }}
-                onError={(message) => flashNotice(message, true)}
-              />
-            )}
-
-            {/* Steer vs Follow-up selector when streaming + Single DSH 32x32 Circular Primary Action */}
+          <div className="flex items-center gap-1.5 shrink-0">
             {isRunning && hasDraft && (
-              <div className="inline-flex items-center rounded-lg border-[0.5px] border-bd-strong bg-surface p-0.5 text-[11px]">
+              <div className="inline-flex items-center rounded-[var(--ui-radius-pill)] border-[0.5px] border-bd-strong bg-surface p-0.5 text-[11px]">
                 <button
                   type="button"
                   onClick={() => setQueueMode("steer")}
-                  className={`rounded-md px-2 py-0.5 transition-colors cursor-pointer ${
+                  className={`rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
                     queueMode === "steer"
                       ? "bg-active text-accent font-medium"
                       : "text-tx-tertiary hover:text-tx-primary"
@@ -1141,7 +475,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 <button
                   type="button"
                   onClick={() => setQueueMode("followUp")}
-                  className={`rounded-md px-2 py-0.5 transition-colors cursor-pointer ${
+                  className={`rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
                     queueMode === "followUp"
                       ? "bg-active text-accent font-medium"
                       : "text-tx-tertiary hover:text-tx-primary"
@@ -1152,12 +486,14 @@ export const Composer: React.FC<ComposerProps> = ({
                 </button>
               </div>
             )}
+
             {showStopButton ? (
               <button
                 type="button"
                 onClick={abortRun}
-                className="grid place-items-center h-8 w-8 rounded-lg bg-accent text-white hover:bg-accent-hover transition-colors cursor-pointer"
+                className="grid place-items-center h-7 w-7 rounded-[var(--ui-radius-pill)] bg-accent text-white hover:bg-accent-hover transition-colors cursor-pointer"
                 title={t("composer.stop")}
+                aria-label={t("composer.stop")}
               >
                 <span className="h-2.5 w-2.5 rounded-[2px] bg-white block" />
               </button>
@@ -1165,8 +501,15 @@ export const Composer: React.FC<ComposerProps> = ({
               <button
                 type="button"
                 disabled={!cwd || !hasDraft}
-                onClick={() => handleSubmit()}
-                className="grid place-items-center h-8 w-8 rounded-lg bg-accent text-white hover:bg-accent-hover transition-colors disabled:opacity-40 cursor-pointer disabled:cursor-default"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void handleSubmit();
+                }}
+                className={`grid place-items-center h-7 w-7 rounded-[var(--ui-radius-pill)] transition-colors ${
+                  hasDraft && cwd
+                    ? "bg-accent text-white hover:bg-accent-hover cursor-pointer"
+                    : "text-tx-muted cursor-default"
+                }`}
                 title={
                   isRunning
                     ? queueMode === "followUp"
@@ -1174,15 +517,155 @@ export const Composer: React.FC<ComposerProps> = ({
                       : t("composer.steerTip")
                     : t("composer.sendTip")
                 }
+                aria-label={t("composer.sendTip")}
               >
                 {isRunning ? (
                   <FastForward className="w-3.5 h-3.5" />
+                ) : hasDraft ? (
+                  <ArrowUp className="w-4 h-4 stroke-[2]" />
                 ) : (
-                  <ArrowUp className="w-4 h-4 stroke-[2.2]" />
+                  <CornerDownLeft className="w-3.5 h-3.5" strokeWidth={1.5} />
                 )}
               </button>
             )}
           </div>
+        </div>
+      </div>
+
+      {/* Status Row below Composer Card: Permission Mode (left) · Model/Effort + Context Ring (right) */}
+      <div className="mt-1.5 flex items-center justify-between gap-2 px-1 text-[12px]">
+        <div className="relative flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => setPermMenuOpen((open) => !open)}
+            title={`${permissionTip} (Ctrl+Shift+M)`}
+            aria-haspopup="menu"
+            aria-expanded={permMenuOpen}
+            className={`inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] px-1.5 py-0.5 text-[12px] transition-colors hover:bg-hover cursor-pointer ${
+              permissionMode === "full"
+                ? "text-danger"
+                : permissionMode === "readOnly"
+                  ? "text-accent"
+                  : "text-tx-secondary hover:text-tx-primary"
+            }`}
+          >
+            {permissionMode === "readOnly" ? (
+              <Shield className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
+            ) : (
+              <ShieldAlert className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
+            )}
+            <span className="truncate">{permissionLabel}</span>
+          </button>
+
+          {permMenuOpen && (
+            <>
+              <div className="fixed inset-0 z-30" onClick={() => setPermMenuOpen(false)} />
+              <div
+                role="menu"
+                className="absolute bottom-full left-0 z-40 mb-2 w-[240px] rounded-2xl border-[0.5px] border-bd-strong bg-elevated p-1.5 text-xs dsw-shadow-popover"
+              >
+                {PERMISSION_OPTIONS.map((opt, idx) => {
+                  const selected = permissionMode === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={selected}
+                      onClick={() => void selectPermissionMode(opt.value)}
+                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${
+                        selected ? "bg-hover text-tx-primary" : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span className="w-3 shrink-0 font-mono text-[10px] text-tx-muted">{idx + 1}</span>
+                        <span className={selected ? "font-medium text-tx-primary" : ""}>{t(opt.labelKey)}</span>
+                      </span>
+                      {selected && <Check className="h-3.5 w-3.5 shrink-0 text-accent" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+
+          {planMode && (
+            <button
+              type="button"
+              disabled={isWorkspaceTrigger}
+              onClick={async () => {
+                try {
+                  const next = await togglePlanMode();
+                  flashNotice(next ? t("plan.enabledNotice") : t("plan.disabledNotice"));
+                } catch (err) {
+                  flashNotice(String(err), true);
+                }
+              }}
+              title={t("plan.toggleTip")}
+              className="inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] bg-warning-bg px-1.5 py-0.5 text-[11px] font-medium text-warning transition-colors hover:opacity-90 disabled:opacity-40 cursor-pointer"
+            >
+              <Compass className="w-3 h-3" strokeWidth={1.5} />
+              <span>{t("plan.badgeOn")}</span>
+            </button>
+          )}
+
+          {current?.goalState && current.goalState.phase !== "complete" && (
+            <button
+              type="button"
+              disabled={isWorkspaceTrigger}
+              onClick={() => {
+                const g = current.goalState!;
+                flashNotice(
+                  `${t("goal.statusPrefix")}: ${g.objective} (${g.roundsUsed}/${g.maxGoalRounds})`
+                );
+              }}
+              title={t("goal.toggleTip")}
+              className={`inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] px-1.5 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-40 cursor-pointer ${
+                current.goalState.phase === "active"
+                  ? "bg-accent-subtle text-accent"
+                  : "bg-surface text-tx-secondary hover:bg-hover hover:text-tx-primary"
+              }`}
+            >
+              <Target className="w-3 h-3" strokeWidth={1.5} />
+              <span>
+                {`${t("goal.badge")} ${current.goalState.roundsUsed}/${current.goalState.maxGoalRounds}`}
+              </span>
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          {(current || cwd) && (
+            <ModelEffortSelector
+              models={allModels}
+              selected={displayModelObj}
+              hasMultipleProviders={hasMultipleProviders}
+              isScoped={isScoped}
+              thinkingLevel={effectiveThinkingLevel}
+              thinkingOptions={visibleThinkingOptions}
+              onSelectModel={async (model) => {
+                if (!current && cwd) {
+                  await createNewSession(cwd, model.provider, model.id, effectiveThinkingLevel);
+                } else {
+                  await setModel(model.provider, model.id);
+                }
+              }}
+              onSelectThinking={async (level) => {
+                if (!current && cwd && displayModelObj) {
+                  await createNewSession(
+                    cwd,
+                    displayModelObj.provider,
+                    displayModelObj.id,
+                    level
+                  );
+                } else {
+                  await setThinkingLevel(level);
+                }
+              }}
+              onError={(message) => flashNotice(message, true)}
+            />
+          )}
+          {current && <ContextMeter stats={current.contextStats} />}
         </div>
       </div>
 

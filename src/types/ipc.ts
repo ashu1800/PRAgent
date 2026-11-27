@@ -124,6 +124,8 @@ export interface OpenAiCompat {
   supportsUsageInStreaming?: boolean;
   maxTokensField?: "max_tokens" | "max_completion_tokens" | string;
   requiresToolResultName?: boolean;
+  cacheTtl?: string;
+  promptCacheRetention?: string;
 }
 
 export interface ModelDefinition {
@@ -229,12 +231,17 @@ export type AppLocale = "zh-CN" | "en";
 export interface UiPreferences {
   locale: AppLocale;
   theme: "system" | "light" | "dark";
-  palette?: "claude" | "dsh";
   fontSize: number;
   sidebarCollapsed: boolean;
+  sidebarWidth?: number;
   workbenchOpen: boolean;
   workbenchWidth: number;
-  activeWorkbenchTab: "files" | "changes" | "terminal" | "context";
+  activeWorkbenchTab: "files" | "changes" | "terminal" | "plan" | "tasks" | "context";
+  sessionStatusOpen?: boolean;
+  preferLocalAnthropicFonts?: boolean;
+  fontFamilySans?: string;
+  fontFamilyMono?: string;
+  motionMode?: "system" | "reduced";
   groupToolCalls?: boolean;
   lastCwd?: string;
   recentCwds: string[];
@@ -243,6 +250,10 @@ export interface UiPreferences {
   archivedSessionIds?: string[];
   workspaceAliases?: Record<string, string>;
   hiddenWorkspaces?: string[];
+  lastProvider?: string;
+  lastModelId?: string;
+  lastThinkingLevel?: ThinkingLevel;
+  autoCheckUpdates?: boolean;
 }
 
 export interface ConfigBundle {
@@ -597,3 +608,17 @@ export type AgentStreamEvent =
 export type TerminalEvent =
   | { type: "data"; chunk: string }
   | { type: "exit"; exitCode?: number };
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  available: boolean;
+  version?: string;
+  date?: string;
+  notes?: string;
+  releaseUrl: string;
+}
+
+export type UpdateDownloadEvent =
+  | { event: "started"; contentLength?: number | null }
+  | { event: "progress"; chunkLength: number; downloaded: number; total?: number | null }
+  | { event: "finished" };

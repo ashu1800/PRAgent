@@ -149,7 +149,7 @@ impl AgentTool for ReadTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "read".to_string(),
-            description: "Read the contents of a file. Output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset and limit to read large files in chunks. Supports image files (png, jpg, jpeg, gif, webp).".to_string(),
+            description: "Read the contents of a file (lines are prefixed with 1-indexed line numbers `<line>| <text>`; omit line prefixes when calling `edit`). Output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset and limit to read large files in chunks. Supports image files (png, jpg, jpeg, gif, webp).".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -302,10 +302,11 @@ impl AgentTool for ReadTool {
 
         for (i, line) in lines.iter().enumerate().skip(start_idx).take(limit) {
             let line_clean = line.trim_end_matches('\r');
-            let addition_len = line_clean.len() + if out.is_empty() { 0 } else { 1 };
+            let formatted = format!("{}| {line_clean}", i + 1);
+            let addition_len = formatted.len() + if out.is_empty() { 0 } else { 1 };
             if out.len() + addition_len > MAX_TOOL_BYTES {
                 if out.is_empty() {
-                    out.push_str(truncate_utf8_prefix(line_clean, MAX_TOOL_BYTES));
+                    out.push_str(truncate_utf8_prefix(&formatted, MAX_TOOL_BYTES));
                     end_line = i + 1;
                 }
                 hit_byte_limit = true;
@@ -314,7 +315,7 @@ impl AgentTool for ReadTool {
             if !out.is_empty() {
                 out.push('\n');
             }
-            out.push_str(line_clean);
+            out.push_str(&formatted);
             end_line = i + 1;
         }
 

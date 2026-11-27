@@ -166,14 +166,18 @@ impl McpManager {
 
     pub async fn tool_definitions(&self) -> Vec<ToolDefinition> {
         self.ensure_all().await;
-        let servers: Vec<(String, Arc<McpServerConnection>)> = self
+        let mut servers: Vec<(String, Arc<McpServerConnection>)> = self
             .servers
             .iter()
             .map(|entry| (entry.key().clone(), entry.value().clone()))
             .collect();
+        // Sort deterministically by server_id and tool name so KV prompt cache prefixes never churn.
+        servers.sort_by(|a, b| a.0.cmp(&b.0));
         let mut definitions = Vec::new();
         for (server_id, connection) in servers {
-            for tool in connection.tools().await {
+            let mut tools = connection.tools().await;
+            tools.sort_by(|a, b| a.name.cmp(&b.name));
+            for tool in tools {
                 definitions.push(tool_definition(&server_id, &tool));
             }
         }
@@ -187,11 +191,12 @@ impl McpManager {
         cancel: CancellationToken,
     ) -> Option<Result<ToolExecutionOutput, String>> {
         self.ensure_all().await;
-        let servers: Vec<(String, Arc<McpServerConnection>)> = self
+        let mut servers: Vec<(String, Arc<McpServerConnection>)> = self
             .servers
             .iter()
             .map(|entry| (entry.key().clone(), entry.value().clone()))
             .collect();
+        servers.sort_by(|a, b| a.0.cmp(&b.0));
         for (server_id, connection) in servers {
             if let Some(tool) = connection
                 .tools()

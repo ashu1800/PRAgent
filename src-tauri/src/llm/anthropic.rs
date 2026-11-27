@@ -65,6 +65,17 @@ impl LlmProvider for AnthropicProvider {
         for (k, v) in &req.extra_headers {
             builder = builder.header(k, v);
         }
+        if resolve_anthropic_cache_ttl(&req) == Some("1h") {
+            let has_beta = req
+                .model
+                .headers
+                .keys()
+                .chain(req.extra_headers.keys())
+                .any(|k| k.eq_ignore_ascii_case("anthropic-beta"));
+            if !has_beta {
+                builder = builder.header("anthropic-beta", "extended-cache-ttl-2025-04-11");
+            }
+        }
 
         let response = tokio::select! {
             _ = cancel.cancelled() => return Err(AppError::Aborted),
@@ -317,14 +328,15 @@ impl LlmProvider for AnthropicProvider {
 
 pub fn build_anthropic_body(req: &LlmRequest) -> Value {
     let mut messages = convert_messages_to_anthropic(&req.messages);
+    let cache_ctrl = anthropic_cache_control(resolve_anthropic_cache_ttl(req));
 
     // Place incremental prompt-caching checkpoints (at most 4 total across tools + system + 2 messages)
     let len = messages.len();
     if len >= 3 {
-        attach_ephemeral_cache(&mut messages[len - 3]);
+        attach_ephemeral_cache(&mut messages[len - 3], &cache_ctrl);
     }
     if let Some(last_msg) = messages.last_mut() {
-        attach_ephemeral_cache(last_msg);
+        attach_ephemeral_cache(last_msg, &cache_ctrl);
     }
 
     let mut max_tokens = req.max_tokens_override.unwrap_or(req.model.max_tokens);
@@ -353,7 +365,7 @@ pub fn build_anthropic_body(req: &LlmRequest) -> Value {
                 json!([{
                     "type": "text",
                     "text": req.system_prompt,
-                    "cache_control": { "type": "ephemeral" }
+                    "cache_control": cache_ctrl.clone()
                 }]),
             );
         }
@@ -372,7 +384,7 @@ pub fn build_anthropic_body(req: &LlmRequest) -> Value {
             })
             .collect();
         if let Some(last_tool) = tools_json.last_mut().and_then(|v| v.as_object_mut()) {
-            last_tool.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
+            last_tool.insert("cache_control".to_string(), cache_ctrl);
         }
         if let Some(obj) = body.as_object_mut() {
             obj.insert("tools".to_string(), Value::Array(tools_json));
@@ -493,7 +505,28 @@ fn convert_messages_to_anthropic(messages: &[AgentMessage]) -> Vec<Value> {
     out
 }
 
-fn attach_ephemeral_cache(msg: &mut Value) {
+fn resolve_anthropic_cache_ttl(req: &LlmRequest) -> Option<&'static str> {
+    let raw = req
+        .model
+        .compat
+        .as_ref()
+        .and_then(|c| c.cache_ttl.as_deref())
+        .map(str::trim)?;
+    if raw.eq_ignore_ascii_case("1h") {
+        Some("1h")
+    } else {
+        None
+    }
+}
+
+fn anthropic_cache_control(ttl: Option<&str>) -> Value {
+    match ttl {
+        Some("1h") => json!({ "type": "ephemeral", "ttl": "1h" }),
+        _ => json!({ "type": "ephemeral" }),
+    }
+}
+
+fn attach_ephemeral_cache(msg: &mut Value, cache_ctrl: &Value) {
     if let Some(arr) = msg.get_mut("content").and_then(|c| c.as_array_mut()) {
         // Anthropic rejects `cache_control` on `thinking` blocks; attach to last non-thinking block
         for part in arr.iter_mut().rev() {
@@ -501,7 +534,7 @@ fn attach_ephemeral_cache(msg: &mut Value) {
                 continue;
             }
             if let Some(obj) = part.as_object_mut() {
-                obj.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
+                obj.insert("cache_control".to_string(), cache_ctrl.clone());
                 break;
             }
         }

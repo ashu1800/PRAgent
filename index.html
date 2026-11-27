@@ -3,6 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>PRAgent</title>
     <script>
       (function () {
@@ -15,13 +16,13 @@
                 : "light"
               : pref;
           document.documentElement.setAttribute("data-theme", resolved);
-          document.documentElement.setAttribute(
-            "data-palette",
-            localStorage.getItem("pragent-palette") === "dsh" ? "dsh" : "claude"
-          );
           var fontSize = localStorage.getItem("pragent-font-size");
           if (fontSize) {
             document.documentElement.style.setProperty("--dsw-font-size-base", fontSize + "px");
+          }
+          var sidebarW = Number(localStorage.getItem("pragent-sidebar-width"));
+          if (sidebarW >= 216 && sidebarW <= 420) {
+            document.documentElement.style.setProperty("--ui-sidebar-w", sidebarW + "px");
           }
           var locale = localStorage.getItem("pragent-locale") || "zh-CN";
           document.documentElement.lang = locale;

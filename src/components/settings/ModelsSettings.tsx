@@ -11,6 +11,7 @@ import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
+import { appConfirm } from "@/components/ui/AppDialog";
 import { ModelCatalogEditor } from "./ModelCatalogEditor";
 import type {
   ApiProtocol,
@@ -116,7 +117,12 @@ export const ModelsSettings: React.FC = () => {
 
   const handleDeleteProvider = async (p: ResolvedProvider) => {
     if (!bundle) return;
-    if (!window.confirm(t("models.deleteProviderConfirm", { name: p.name }))) {
+    const ok = await appConfirm({
+      title: p.name,
+      message: t("models.deleteProviderConfirm", { name: p.name }),
+      destructive: true,
+    });
+    if (!ok) {
       return;
     }
     setActionError(null);

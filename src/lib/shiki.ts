@@ -21,8 +21,31 @@ const PRELOADED_LANGS = [
   "diff",
 ];
 
-const MAX_HIGHLIGHT_CACHE = 200;
-const highlightCache = new Map<string, string | null>();
+const MAX_HIGHLIGHT_CACHE = 120;
+const MAX_HIGHLIGHT_CACHE_BYTES = 4 * 1024 * 1024;
+const highlightCache = new Map<string, { html: string; bytes: number }>();
+let highlightCacheBytes = 0;
+
+function hashCodeKey(code: string): string {
+  // Dual 32-bit FNV-1a/DJB hashes + length prevent pinning 40KB source strings in Map keys.
+  let h1 = 0x811c9dc5;
+  let h2 = 5381;
+  for (let i = 0; i < code.length; i += 1) {
+    const ch = code.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 = Math.imul(h2, 33) ^ ch;
+  }
+  return `${code.length}:${h1 >>> 0}:${h2 >>> 0}`;
+}
+
+function evictOldestHighlight() {
+  const oldest = highlightCache.entries().next().value;
+  if (!oldest) return;
+  const [key, entry] = oldest;
+  highlightCache.delete(key);
+  highlightCacheBytes = Math.max(0, highlightCacheBytes - entry.bytes);
+}
 
 function getHighlighter(): Promise<Highlighter> {
   if (!highlighterPromise) {
@@ -78,9 +101,13 @@ export async function highlightCodeHtml(
   if (!normalized || normalized === "text" || normalized === "plain") {
     return null;
   }
-  const cacheKey = `${themeMode}:${normalized}:${code}`;
-  if (highlightCache.has(cacheKey)) {
-    return highlightCache.get(cacheKey) ?? null;
+  const cacheKey = `${themeMode}:${normalized}:${hashCodeKey(code)}`;
+  const cached = highlightCache.get(cacheKey);
+  if (cached !== undefined) {
+    // Refresh LRU order without reallocating the HTML payload.
+    highlightCache.delete(cacheKey);
+    highlightCache.set(cacheKey, cached);
+    return cached.html;
   }
   try {
     const hl = await getHighlighter();
@@ -96,11 +123,15 @@ export async function highlightCodeHtml(
       lang: normalized,
       theme: themeMode === "dark" ? "github-dark" : "github-light",
     });
-    if (highlightCache.size >= MAX_HIGHLIGHT_CACHE) {
-      const oldestKey = highlightCache.keys().next().value;
-      if (oldestKey !== undefined) highlightCache.delete(oldestKey);
+    const entryBytes = html.length * 2;
+    while (
+      highlightCache.size >= MAX_HIGHLIGHT_CACHE ||
+      (highlightCache.size > 0 && highlightCacheBytes + entryBytes > MAX_HIGHLIGHT_CACHE_BYTES)
+    ) {
+      evictOldestHighlight();
     }
-    highlightCache.set(cacheKey, html);
+    highlightCache.set(cacheKey, { html, bytes: entryBytes });
+    highlightCacheBytes += entryBytes;
     return html;
   } catch {
     return null;

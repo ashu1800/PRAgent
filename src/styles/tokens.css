@@ -1,206 +1,223 @@
+/*
+ * Design tokens (docs/06 §1.4): a hue-free gray ramp, translucent text / border / hover layers so
+ * one token reads correctly on any surface, and a blue accent.
+ * Components still read the legacy --dsw-* names, aliased to --ui-* at the bottom of this file;
+ * new layout work should read --ui-* directly.
+ */
+:root {
+  /* Geometry & motion — theme-independent. */
+  --ui-titlebar-h: 36px;
+  --ui-sidebar-w: 288px;
+  --ui-sidebar-min: 216px;
+  --ui-sidebar-max: 420px;
+  --ui-details-w: 307px;
+  --ui-details-reserve: var(--ui-details-w);
+  --ui-control-h: 40px;
+  --ui-control-h-sm: 28px;
+  --ui-control-h-xs: 24px;
+  --ui-radius: 10px;
+  --ui-radius-composer: 14px;
+  --ui-radius-card: 8px;
+  --ui-radius-pill: 6px;
+  --ui-dur-fast: 60ms;
+  --ui-dur-snap: 120ms;
+  --ui-dur-base: 200ms;
+  --ui-dur-slow: 450ms;
+  --ui-ease-out: cubic-bezier(0.165, 0.84, 0.44, 1);
+  --ui-ease-snap: cubic-bezier(0.32, 0.72, 0, 1);
+  --ui-ease-overshoot: cubic-bezier(0.34, 1.3, 0.64, 1);
+
+  /* Local-first stack (uses OS-installed Anthropic fonts if present, never bundled) with Noto/Source Han & system fallbacks. */
+  --ui-font-sans: "Anthropic Sans Web Text", "Noto Sans SC", "Source Han Sans SC", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+  --ui-font-serif: "Anthropic Serif Web Text", Georgia, "Times New Roman", "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", serif;
+  --ui-font-mono: "Anthropic Mono Variable", "Source Han Sans SC", ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", "Cascadia Mono", Consolas, Menlo, "Microsoft YaHei", monospace;
+
+  --ui-accent: #257de0;
+  --ui-accent-hover: #2171ca;
+  --ui-accent-subtle: rgba(37, 125, 224, 0.12);
+  --ui-accent-border: rgba(37, 125, 224, 0.22);
+}
+
 :root,
 [data-theme="light"] {
   color-scheme: light;
-  --dsw-brand-primary: #0f1115;
-  --dsw-brand-primary-fg: #ffffff;
-  --dsw-accent: rgb(65, 118, 230);
-  --dsw-accent-hover: rgb(52, 102, 212);
-  --dsw-accent-subtle: rgb(228, 237, 253);
-  --dsw-accent-tint: rgb(237, 243, 254);
-  --dsw-accent-border: rgba(65, 118, 230, 0.28);
-  --dsw-accent-ink: rgb(14, 48, 116);
 
-  /* DSH Light Surfaces (Shell/Sidebar slightly tinted, Center Canvas pure white with 16px TL corner) */
-  --dsw-bg-canvas: #ffffff;
-  --dsw-bg-sidebar: rgb(244, 245, 247);
-  --dsw-bg-surface: rgb(248, 249, 250);
-  --dsw-bg-elevated: #ffffff;
-  --dsw-bg-composer: #ffffff;
-  --dsw-bg-selector: rgb(241, 243, 245);
-  --dsw-bg-user-bubble: rgb(237, 243, 254);
-  --dsw-bg-hover: rgba(38, 49, 72, 0.055);
-  --dsw-bg-hover-solid: rgb(237, 240, 244);
-  --dsw-bg-active: rgba(65, 118, 230, 0.10);
-  --dsw-bg-code: rgb(247, 248, 250);
+  --ui-bg-sidebar: #fcfcfc;
+  --ui-bg-canvas: #fcfcfc;
+  --ui-bg-surface: #f3f3f3;
+  --ui-bg-elevated: #ffffff;
+  --ui-bg-composer: #ffffff;
+  --ui-bg-popover: #ffffff;
+  --ui-bg-selector: #efefef;
+  --ui-bg-user-bubble: rgba(0, 0, 0, 0.05);
+  --ui-bg-hover: rgba(0, 0, 0, 0.035);
+  --ui-bg-hover-solid: #efefef;
+  --ui-bg-active: rgba(0, 0, 0, 0.05);
+  --ui-bg-code: #f0f0f0;
+  --ui-bg-card: rgba(0, 0, 0, 0.035);
+  --ui-border-card: #e3e3e2;
+  --ui-track: #ebeae9;
+  --ui-data-blue: #2a78d6;
+  --ui-data-orange: #eb6834;
+  --ui-data-green: #1baf7a;
+  --ui-data-amber: #eda100;
+  --ui-data-gray: #898781;
 
-  --dsw-text-primary: rgb(15, 17, 21);
-  --dsw-text-secondary: rgb(88, 93, 100);
-  --dsw-text-tertiary: rgb(125, 130, 138);
-  --dsw-text-muted: rgb(166, 172, 180);
+  --ui-text-primary: rgba(0, 0, 0, 0.9);
+  --ui-text-secondary: rgba(0, 0, 0, 0.6);
+  --ui-text-tertiary: rgba(0, 0, 0, 0.47);
+  --ui-text-muted: rgba(0, 0, 0, 0.35);
 
-  --dsw-border-subtle: rgba(0, 0, 0, 0.05);
-  --dsw-border-strong: rgba(0, 0, 0, 0.09);
-  --dsw-border-divider: rgba(0, 0, 0, 0.10);
-  --dsw-border-focus: rgb(65, 118, 230);
-  --dsw-shadow-composer: 0 2px 16px rgba(15, 17, 21, 0.055), 0 0 0 0.5px rgba(0, 0, 0, 0.10);
-  --dsw-shadow-popover: 0 12px 32px rgba(15, 17, 21, 0.10), 0 0 0 0.5px rgba(0, 0, 0, 0.10);
+  --ui-border-subtle: rgba(0, 0, 0, 0.08);
+  --ui-border-strong: rgba(0, 0, 0, 0.12);
+  --ui-border-divider: rgba(0, 0, 0, 0.1);
 
-  --dsw-state-done: rgb(124, 58, 237);
-  --dsw-success: rgb(22, 163, 74);
-  --dsw-success-bg: rgb(230, 250, 237);
-  --dsw-warning: rgb(221, 134, 41);
-  --dsw-warning-bg: rgb(254, 245, 231);
-  --dsw-danger: rgb(220, 38, 38);
-  --dsw-danger-bg: rgb(254, 242, 242);
+  --ui-brand: #191919;
+  --ui-brand-fg: #ffffff;
+  --ui-accent-tint: #e5effb;
+  --ui-accent-ink: #1757ac;
+  --ui-state-done: #5437b8;
 
-  --dsw-diff-add-bg: rgb(230, 244, 231);
-  --dsw-diff-add-text: rgb(1, 162, 65);
-  --dsw-diff-del-bg: rgb(252, 230, 226);
-  --dsw-diff-del-text: rgb(186, 39, 35);
+  --ui-success: #006c10;
+  --ui-success-bg: rgba(16, 161, 34, 0.14);
+  --ui-warning: #895902;
+  --ui-warning-bg: rgba(251, 179, 21, 0.12);
+  --ui-danger: #a42528;
+  --ui-danger-bg: rgba(220, 60, 61, 0.12);
 
-  --dsw-font-size-base: 14px;
-  --dsw-font-sans: "Anthropic Sans Web Text", "Noto Sans SC", "Source Han Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
-  /* CJK falls back per glyph: prefer real serif CJK faces, then YaHei over SimSun (thin/bitmap at 14-16px on Windows). */
-  --dsw-font-serif: "Anthropic Serif Web Text", Georgia, "Noto Serif SC", "Source Han Serif SC", "Songti SC", "Microsoft YaHei", serif;
-  --dsw-font-mono: "Anthropic Mono Variable", "Source Han Sans SC", ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", Consolas, "Liberation Mono", Menlo, Courier, monospace;
+  --ui-diff-add-bg: rgba(16, 161, 34, 0.12);
+  --ui-diff-add-text: #006c10;
+  --ui-diff-del-bg: rgba(220, 60, 61, 0.12);
+  --ui-diff-del-text: #a42528;
+
+  --ui-shadow-composer: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(11, 11, 11, 0.06), 0 2px 8px rgba(11, 11, 11, 0.08);
+  --ui-shadow-popover: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 8px 24px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.08);
+
+  --ui-scrollbar: rgba(0, 0, 0, 0.3);
+  --ui-scrollbar-hover: rgba(0, 0, 0, 0.45);
+
+  /* xterm needs opaque colours it can parse; TerminalTab reads these at runtime. */
+  --ui-term-bg: #fcfcfc;
+  --ui-term-fg: #1a1a1a;
+  --ui-term-cursor: #257de0;
+  --ui-term-selection: rgba(37, 125, 224, 0.25);
 }
 
 [data-theme="dark"] {
   color-scheme: dark;
-  --dsw-brand-primary: rgb(244, 245, 247);
-  --dsw-brand-primary-fg: rgb(20, 21, 24);
-  --dsw-accent: rgb(92, 143, 255);
-  --dsw-accent-hover: rgb(115, 160, 255);
-  --dsw-accent-subtle: rgba(92, 143, 255, 0.16);
-  --dsw-accent-tint: rgb(36, 44, 62);
-  --dsw-accent-border: rgba(115, 160, 255, 0.30);
-  --dsw-accent-ink: rgb(219, 232, 255);
 
-  /* DSH Dark Surfaces matched directly against official DSH dark theme */
-  --dsw-bg-canvas: #19191b;
-  --dsw-bg-sidebar: #121214;
-  --dsw-bg-surface: #222225;
-  --dsw-bg-elevated: #2a2a2e;
-  --dsw-bg-composer: #262629;
-  --dsw-bg-selector: #343538;
-  --dsw-bg-user-bubble: #263147;
-  --dsw-bg-hover: rgba(255, 255, 255, 0.06);
-  --dsw-bg-hover-solid: #323337;
-  --dsw-bg-active: rgba(255, 255, 255, 0.09);
-  --dsw-bg-code: #141416;
+  --ui-bg-sidebar: #111111;
+  --ui-bg-canvas: #151515;
+  --ui-bg-surface: #1d1d1d;
+  --ui-bg-elevated: #1f1f1f;
+  --ui-bg-composer: #202020;
+  --ui-bg-popover: #303030;
+  --ui-bg-selector: #2c2c2c;
+  --ui-bg-user-bubble: rgba(255, 255, 255, 0.05);
+  --ui-bg-hover: rgba(255, 255, 255, 0.05);
+  --ui-bg-hover-solid: #202020;
+  --ui-bg-active: rgba(255, 255, 255, 0.075);
+  --ui-bg-code: #212121;
+  --ui-bg-card: rgba(255, 255, 255, 0.03);
+  --ui-border-card: #2d2d2d;
+  --ui-track: #292827;
+  --ui-data-blue: #3987e5;
+  --ui-data-orange: #d95926;
+  --ui-data-green: #199e70;
+  --ui-data-amber: #c98500;
+  --ui-data-gray: #97958d;
 
-  --dsw-text-primary: #eceef2;
-  --dsw-text-secondary: #a2a7b2;
-  --dsw-text-tertiary: #7c828f;
-  --dsw-text-muted: #5b606b;
+  --ui-text-primary: rgba(255, 255, 255, 0.93);
+  --ui-text-secondary: rgba(255, 255, 255, 0.57);
+  --ui-text-tertiary: rgba(255, 255, 255, 0.4);
+  --ui-text-muted: rgba(255, 255, 255, 0.3);
 
-  --dsw-border-subtle: rgba(255, 255, 255, 0.055);
-  --dsw-border-strong: rgba(255, 255, 255, 0.10);
-  --dsw-border-divider: rgba(255, 255, 255, 0.09);
-  --dsw-border-focus: rgb(92, 143, 255);
-  --dsw-shadow-composer: 0 6px 24px rgba(0, 0, 0, 0.30), 0 0 0 0.5px rgba(255, 255, 255, 0.10);
-  --dsw-shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.12);
+  --ui-border-subtle: rgba(255, 255, 255, 0.08);
+  --ui-border-strong: rgba(255, 255, 255, 0.12);
+  --ui-border-divider: rgba(255, 255, 255, 0.1);
 
-  --dsw-state-done: rgb(167, 139, 250);
-  --dsw-success: rgb(78, 209, 126);
-  --dsw-success-bg: rgb(34 197 94 / 12%);
-  --dsw-warning: rgb(247, 173, 49);
-  --dsw-warning-bg: rgb(39, 36, 31);
-  --dsw-danger: rgb(242, 90, 90);
-  --dsw-danger-bg: rgb(242 90 90 / 12%);
+  --ui-brand: #efefef;
+  --ui-brand-fg: #191919;
+  --ui-accent-tint: #1a2531;
+  --ui-accent-ink: #6aabf1;
+  --ui-state-done: #a89af0;
 
-  --dsw-diff-add-bg: rgb(34 197 94 / 12%);
-  --dsw-diff-add-text: rgb(78, 209, 126);
-  --dsw-diff-del-bg: rgb(242 90 90 / 12%);
-  --dsw-diff-del-text: rgb(242, 90, 90);
+  --ui-success: #53c556;
+  --ui-success-bg: rgba(16, 161, 34, 0.12);
+  --ui-warning: #e49c06;
+  --ui-warning-bg: rgba(251, 179, 21, 0.08);
+  --ui-danger: #fa8080;
+  --ui-danger-bg: rgba(220, 60, 61, 0.2);
+
+  --ui-diff-add-bg: rgba(16, 161, 34, 0.16);
+  --ui-diff-add-text: #53c556;
+  --ui-diff-del-bg: rgba(220, 60, 61, 0.18);
+  --ui-diff-del-text: #f17778;
+
+  --ui-shadow-composer: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 2px 8px rgba(0, 0, 0, 0.24);
+  --ui-shadow-popover: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 8px 24px rgba(0, 0, 0, 0.32), 0 2px 6px rgba(0, 0, 0, 0.2);
+
+  --ui-scrollbar: rgba(255, 255, 255, 0.3);
+  --ui-scrollbar-hover: rgba(255, 255, 255, 0.45);
+
+  --ui-term-bg: #151515;
+  --ui-term-fg: #ededed;
+  --ui-term-cursor: #6aabf1;
+  --ui-term-selection: rgba(37, 125, 224, 0.35);
 }
 
-/*
- * Claude palette (default; `data-palette="dsh"` opts back into the blocks above).
- * Overrides colour tokens only; fonts and sizes are shared by both palettes.
- */
-[data-theme="light"]:not([data-palette="dsh"]) {
-  --dsw-brand-primary: #141413;
-  --dsw-brand-primary-fg: #faf9f5;
-  --dsw-accent: #c96442;
-  --dsw-accent-hover: #b4573a;
-  --dsw-accent-subtle: rgba(201, 100, 66, 0.12);
-  --dsw-accent-tint: #f6ece6;
-  --dsw-accent-border: rgba(201, 100, 66, 0.3);
-  --dsw-accent-ink: #7a3520;
+/* Legacy names read by components and global.css. Same element as the theme blocks, so each
+ * var() resolves against the active theme. */
+:root {
+  --dsw-brand-primary: var(--ui-brand);
+  --dsw-brand-primary-fg: var(--ui-brand-fg);
+  --dsw-accent: var(--ui-accent);
+  --dsw-accent-hover: var(--ui-accent-hover);
+  --dsw-accent-subtle: var(--ui-accent-subtle);
+  --dsw-accent-tint: var(--ui-accent-tint);
+  --dsw-accent-border: var(--ui-accent-border);
+  --dsw-accent-ink: var(--ui-accent-ink);
 
-  --dsw-bg-canvas: #faf9f5;
-  --dsw-bg-sidebar: #f5f4ed;
-  --dsw-bg-surface: #f5f4ed;
-  --dsw-bg-elevated: #ffffff;
-  --dsw-bg-composer: #ffffff;
-  --dsw-bg-selector: #f0eee6;
-  --dsw-bg-user-bubble: #f0eee6;
-  --dsw-bg-hover: rgba(31, 30, 29, 0.05);
-  --dsw-bg-hover-solid: #efede5;
-  --dsw-bg-active: rgba(31, 30, 29, 0.08);
-  --dsw-bg-code: #f5f4ed;
+  --dsw-bg-canvas: var(--ui-bg-canvas);
+  --dsw-bg-sidebar: var(--ui-bg-sidebar);
+  --dsw-bg-surface: var(--ui-bg-surface);
+  --dsw-bg-elevated: var(--ui-bg-elevated);
+  --dsw-bg-composer: var(--ui-bg-composer);
+  --dsw-bg-selector: var(--ui-bg-selector);
+  --dsw-bg-user-bubble: var(--ui-bg-user-bubble);
+  --dsw-bg-hover: var(--ui-bg-hover);
+  --dsw-bg-hover-solid: var(--ui-bg-hover-solid);
+  --dsw-bg-active: var(--ui-bg-active);
+  --dsw-bg-code: var(--ui-bg-code);
 
-  --dsw-text-primary: #141413;
-  --dsw-text-secondary: #3d3d3a;
-  --dsw-text-tertiary: #73726c;
-  --dsw-text-muted: #9c9a92;
+  --dsw-text-primary: var(--ui-text-primary);
+  --dsw-text-secondary: var(--ui-text-secondary);
+  --dsw-text-tertiary: var(--ui-text-tertiary);
+  --dsw-text-muted: var(--ui-text-muted);
 
-  --dsw-border-subtle: rgba(31, 30, 29, 0.08);
-  --dsw-border-strong: rgba(31, 30, 29, 0.15);
-  --dsw-border-divider: rgba(31, 30, 29, 0.12);
-  --dsw-border-focus: #c96442;
-  --dsw-shadow-composer: 0 4px 20px rgba(20, 20, 19, 0.04), 0 0 0 0.5px rgba(31, 30, 29, 0.15);
-  --dsw-shadow-popover: 0 12px 32px rgba(20, 20, 19, 0.08), 0 0 0 0.5px rgba(31, 30, 29, 0.15);
+  --dsw-border-subtle: var(--ui-border-subtle);
+  --dsw-border-strong: var(--ui-border-strong);
+  --dsw-border-divider: var(--ui-border-divider);
+  --dsw-border-focus: var(--ui-accent);
+  --dsw-shadow-composer: var(--ui-shadow-composer);
+  --dsw-shadow-popover: var(--ui-shadow-popover);
 
-  --dsw-state-done: #7c5cbf;
-  --dsw-success: #2f7d4f;
-  --dsw-success-bg: #e8f2e9;
-  --dsw-warning: #a8670f;
-  --dsw-warning-bg: #f8efdc;
-  --dsw-danger: #b53333;
-  --dsw-danger-bg: #f9e8e6;
+  --dsw-state-done: var(--ui-state-done);
+  --dsw-success: var(--ui-success);
+  --dsw-success-bg: var(--ui-success-bg);
+  --dsw-warning: var(--ui-warning);
+  --dsw-warning-bg: var(--ui-warning-bg);
+  --dsw-danger: var(--ui-danger);
+  --dsw-danger-bg: var(--ui-danger-bg);
 
-  --dsw-diff-add-bg: #e6f0e1;
-  --dsw-diff-add-text: #2f7d4f;
-  --dsw-diff-del-bg: #f6e3df;
-  --dsw-diff-del-text: #b53333;
-}
+  --dsw-diff-add-bg: var(--ui-diff-add-bg);
+  --dsw-diff-add-text: var(--ui-diff-add-text);
+  --dsw-diff-del-bg: var(--ui-diff-del-bg);
+  --dsw-diff-del-text: var(--ui-diff-del-text);
 
-[data-theme="dark"]:not([data-palette="dsh"]) {
-  --dsw-brand-primary: #faf9f5;
-  --dsw-brand-primary-fg: #1f1e1d;
-  --dsw-accent: #d97757;
-  --dsw-accent-hover: #e3896b;
-  --dsw-accent-subtle: rgba(217, 119, 87, 0.16);
-  --dsw-accent-tint: #3a2d27;
-  --dsw-accent-border: rgba(217, 119, 87, 0.32);
-  --dsw-accent-ink: #f3d3c6;
-
-  --dsw-bg-canvas: #262624;
-  --dsw-bg-sidebar: #1f1e1d;
-  --dsw-bg-surface: #30302e;
-  --dsw-bg-elevated: #30302e;
-  --dsw-bg-composer: #30302e;
-  --dsw-bg-selector: #3a3a37;
-  --dsw-bg-user-bubble: #141413;
-  --dsw-bg-hover: rgba(250, 249, 245, 0.05);
-  --dsw-bg-hover-solid: #353532;
-  --dsw-bg-active: rgba(250, 249, 245, 0.08);
-  --dsw-bg-code: #1f1e1d;
-
-  --dsw-text-primary: #faf9f5;
-  --dsw-text-secondary: #c2c0b6;
-  --dsw-text-tertiary: #9c9a92;
-  --dsw-text-muted: #6f6d66;
-
-  --dsw-border-subtle: rgba(222, 220, 209, 0.08);
-  --dsw-border-strong: rgba(222, 220, 209, 0.15);
-  --dsw-border-divider: rgba(222, 220, 209, 0.12);
-  --dsw-border-focus: #d97757;
-  --dsw-shadow-composer: 0 6px 24px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(222, 220, 209, 0.15);
-  --dsw-shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.5), 0 0 0 0.5px rgba(222, 220, 209, 0.15);
-
-  --dsw-state-done: #b39ddb;
-  --dsw-success: #7cc08f;
-  --dsw-success-bg: rgba(124, 192, 143, 0.12);
-  --dsw-warning: #e0a458;
-  --dsw-warning-bg: rgba(224, 164, 88, 0.12);
-  --dsw-danger: #e07a6e;
-  --dsw-danger-bg: rgba(224, 122, 110, 0.12);
-
-  --dsw-diff-add-bg: rgba(124, 192, 143, 0.12);
-  --dsw-diff-add-text: #7cc08f;
-  --dsw-diff-del-bg: rgba(224, 122, 110, 0.12);
-  --dsw-diff-del-text: #e07a6e;
+  /* Overridden inline by the font-size setting (useAppStore.applyDomTheme). */
+  --dsw-font-size-base: 14px;
+  --dsw-font-sans: var(--ui-font-sans);
+  --dsw-font-serif: var(--ui-font-serif);
+  --dsw-font-mono: var(--ui-font-mono);
 }

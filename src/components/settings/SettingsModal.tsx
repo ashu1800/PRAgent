@@ -1,11 +1,37 @@
-import React, { useEffect, useState } from "react";
-import { X, Sliders, Cpu, Key, Keyboard, RotateCcw, Plug, Archive } from "lucide-react";
-import { DEFAULT_HOTKEYS, type HotkeyAction, type SettingsSection, useAppStore } from "@/stores/useAppStore";
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  Archive,
+  CheckCircle2,
+  Code2,
+  Download,
+  ExternalLink,
+  Key,
+  Keyboard,
+  Loader2,
+  Monitor,
+  Moon,
+  Plug,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Settings as SettingsIcon,
+  Sun,
+  X,
+} from "lucide-react";
+import {
+  DEFAULT_HOTKEYS,
+  type HotkeyAction,
+  type SettingsSection,
+  useAppStore,
+} from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
+import { useUpdateStore } from "@/stores/useUpdateStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { useI18n } from "@/lib/i18n";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { Checkbox, ToggleSwitch } from "@/components/ui/FormControls";
+import { BrandLogo } from "@/components/ui/BrandLogo";
 import { ModelsSettings } from "./ModelsSettings";
 import { McpSettings } from "./McpSettings";
 import { ArchivedSessionsSettings } from "./ArchivedSessionsSettings";
@@ -13,13 +39,7 @@ import type { PiSettings } from "@/types/ipc";
 
 const BUILTIN_TOOL_NAMES = ["read", "edit", "write", "bash", "grep", "find", "ls"] as const;
 
-// Swatches are fixed previews of each palette (light canvas, dark canvas, accent), not live tokens.
-const PALETTE_OPTIONS = [
-  { id: "claude", labelKey: "settings.palette.claude", swatch: ["#faf9f5", "#262624", "#c96442"] },
-  { id: "dsh", labelKey: "settings.palette.dsh", swatch: ["#ffffff", "#19191b", "rgb(65, 118, 230)"] },
-] as const;
-
-const SETTINGS_NAV_ITEMS: ReadonlyArray<{
+interface NavItem {
   id: SettingsSection;
   labelKey:
     | "settings.nav.general"
@@ -28,14 +48,65 @@ const SETTINGS_NAV_ITEMS: ReadonlyArray<{
     | "settings.nav.hotkeys"
     | "settings.nav.mcp"
     | "settings.nav.archived";
-  icon: React.ComponentType<{ className?: string }>;
+  keywords: string;
+  icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+}
+
+const SETTINGS_NAV_GROUPS: ReadonlyArray<{
+  groupKey: "settings.group.settings" | "settings.group.system" | "settings.group.data";
+  items: ReadonlyArray<NavItem>;
 }> = [
-  { id: "general", labelKey: "settings.nav.general", icon: Sliders },
-  { id: "agent", labelKey: "settings.nav.agent", icon: Cpu },
-  { id: "models", labelKey: "settings.nav.models", icon: Key },
-  { id: "hotkeys", labelKey: "settings.nav.hotkeys", icon: Keyboard },
-  { id: "mcp", labelKey: "settings.nav.mcp", icon: Plug },
-  { id: "archived", labelKey: "settings.nav.archived", icon: Archive },
+  {
+    groupKey: "settings.group.settings",
+    items: [
+      {
+        id: "general",
+        labelKey: "settings.nav.general",
+        keywords: "general language theme appearance font motion thinking update github release version 通用 语言 主题 外观 字体 动效 思考 更新 版本 检查更新",
+        icon: SettingsIcon,
+      },
+      {
+        id: "agent",
+        labelKey: "settings.nav.agent",
+        keywords: "agent compaction tools permission subagent shell 压缩 工具 权限 子代理",
+        icon: Code2,
+      },
+      {
+        id: "models",
+        labelKey: "settings.nav.models",
+        keywords: "models api key provider oauth 模型 密钥 提供商",
+        icon: Key,
+      },
+    ],
+  },
+  {
+    groupKey: "settings.group.system",
+    items: [
+      {
+        id: "mcp",
+        labelKey: "settings.nav.mcp",
+        keywords: "mcp servers connectors 工具 服务",
+        icon: Plug,
+      },
+      {
+        id: "hotkeys",
+        labelKey: "settings.nav.hotkeys",
+        keywords: "hotkeys shortcuts keybindings 快捷键",
+        icon: Keyboard,
+      },
+    ],
+  },
+  {
+    groupKey: "settings.group.data",
+    items: [
+      {
+        id: "archived",
+        labelKey: "settings.nav.archived",
+        keywords: "archived sessions 归档 会话",
+        icon: Archive,
+      },
+    ],
+  },
 ];
 
 function formatComboFromKeyEvent(e: React.KeyboardEvent): string | null {
@@ -50,6 +121,37 @@ function formatComboFromKeyEvent(e: React.KeyboardEvent): string | null {
   return parts.join("+");
 }
 
+const SettingRow: React.FC<{
+  title: React.ReactNode;
+  description?: React.ReactNode;
+  children: React.ReactNode;
+  asLabel?: boolean;
+}> = ({ title, description, children, asLabel = false }) => {
+  const inner = (
+    <>
+      <div className="min-w-0 flex-1 pr-4">
+        <div className="text-[13px] font-medium text-tx-primary">{title}</div>
+        {description && (
+          <div className="mt-0.5 text-[12px] leading-snug text-tx-muted">{description}</div>
+        )}
+      </div>
+      <div className="shrink-0">{children}</div>
+    </>
+  );
+  if (asLabel) {
+    return (
+      <label className="flex items-center justify-between gap-4 border-b border-bd-subtle py-3.5 last:border-b-0 cursor-pointer">
+        {inner}
+      </label>
+    );
+  }
+  return (
+    <div className="flex items-center justify-between gap-4 border-b border-bd-subtle py-3.5 last:border-b-0">
+      {inner}
+    </div>
+  );
+};
+
 export const SettingsModal: React.FC = () => {
   const open = useAppStore((s) => s.settingsOpen);
   const section = useAppStore((s) => s.settingsSection);
@@ -57,21 +159,40 @@ export const SettingsModal: React.FC = () => {
   const closeSettings = useAppStore((s) => s.closeSettings);
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
-  const palette = useAppStore((s) => s.palette);
-  const setPalette = useAppStore((s) => s.setPalette);
   const fontSize = useAppStore((s) => s.fontSize);
   const setFontSize = useAppStore((s) => s.setFontSize);
+  const preferLocalAnthropicFonts = useAppStore((s) => s.preferLocalAnthropicFonts);
+  const setPreferLocalAnthropicFonts = useAppStore((s) => s.setPreferLocalAnthropicFonts);
+  const fontFamilySans = useAppStore((s) => s.fontFamilySans);
+  const setFontFamilySans = useAppStore((s) => s.setFontFamilySans);
+  const fontFamilyMono = useAppStore((s) => s.fontFamilyMono);
+  const setFontFamilyMono = useAppStore((s) => s.setFontFamilyMono);
+  const motionMode = useAppStore((s) => s.motionMode);
+  const setMotionMode = useAppStore((s) => s.setMotionMode);
   const groupToolCalls = useAppStore((s) => s.groupToolCalls);
   const setGroupToolCalls = useAppStore((s) => s.setGroupToolCalls);
   const hotkeys = useAppStore((s) => s.hotkeys);
   const setHotkey = useAppStore((s) => s.setHotkey);
   const resetHotkeys = useAppStore((s) => s.resetHotkeys);
+  const autoCheckUpdates = useAppStore((s) => s.autoCheckUpdates);
+  const setAutoCheckUpdates = useAppStore((s) => s.setAutoCheckUpdates);
+
+  const updateStatus = useUpdateStore((s) => s.status);
+  const currentVersion = useUpdateStore((s) => s.currentVersion);
+  const releaseUrl = useUpdateStore((s) => s.releaseUrl);
+  const availableUpdate = useUpdateStore((s) => s.availableUpdate);
+  const updateProgressPct = useUpdateStore((s) => s.progressPct);
+  const updateError = useUpdateStore((s) => s.error);
+  const checkForUpdates = useUpdateStore((s) => s.checkForUpdates);
+  const installUpdate = useUpdateStore((s) => s.installUpdate);
+  const relaunchApp = useUpdateStore((s) => s.relaunchApp);
 
   const bundle = useConfigStore((s) => s.bundle);
   const saveSettings = useConfigStore((s) => s.saveSettings);
   const cwd = useWorkspaceStore((s) => s.cwd);
   const { locale, setLocale, t } = useI18n();
 
+  const [navSearch, setNavSearch] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [capturingAction, setCapturingAction] = useState<HotkeyAction | null>(null);
@@ -116,8 +237,22 @@ export const SettingsModal: React.FC = () => {
     if (!open) {
       setCapturingAction(null);
       setSaveError(null);
+      setNavSearch("");
     }
   }, [open]);
+
+  const filteredNavGroups = useMemo(() => {
+    const q = navSearch.trim().toLowerCase();
+    if (!q) return SETTINGS_NAV_GROUPS;
+    return SETTINGS_NAV_GROUPS.map((group) => ({
+      ...group,
+      items: group.items.filter(
+        (item) =>
+          t(item.labelKey).toLowerCase().includes(q) ||
+          item.keywords.toLowerCase().includes(q)
+      ),
+    })).filter((group) => group.items.length > 0);
+  }, [navSearch, t]);
 
   if (!open) return null;
 
@@ -127,8 +262,6 @@ export const SettingsModal: React.FC = () => {
     setSaving(true);
     setSaveError(null);
     try {
-      // Merge into the latest saved settings, not this render's snapshot:
-      // back-to-back blur saves would otherwise revert each other.
       const latest = useConfigStore.getState().bundle?.globalSettings || {};
       const resolved = typeof patch === "function" ? patch(latest) : patch;
       await saveSettings({ ...latest, ...resolved }, "global", cwd || undefined);
@@ -139,60 +272,103 @@ export const SettingsModal: React.FC = () => {
     }
   };
 
+  const segmentedWrap =
+    "inline-flex items-center rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-surface p-0.5";
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-[2px] p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px] p-4"
+      onClick={closeSettings}
+    >
       <div
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-labelledby="settings-dialog-title"
-        className="flex h-[82vh] w-full max-w-5xl flex-col rounded-[20px] bg-elevated dsw-shadow-popover overflow-hidden"
+        aria-label={t("settings.title")}
+        onClick={(e) => e.stopPropagation()}
+        className="flex h-[84vh] w-full max-w-[940px] overflow-hidden rounded-[var(--ui-radius-composer)] border border-bd-strong bg-canvas dsw-shadow-popover"
       >
-        {/* Header */}
-        <div className="flex items-center justify-between border-b-[0.5px] border-bd-divider px-6 py-4">
-          <div>
-            <h2 id="settings-dialog-title" className="text-[15px] font-semibold text-tx-primary">{t("settings.title")}</h2>
-            {bundle && (
-              <p className="text-[11px] text-tx-muted font-mono">
-                {t("settings.agentDir", { dir: bundle.agentDir })}
-              </p>
+        {/* Left Navigation Sidebar */}
+        <aside className="flex w-[224px] shrink-0 flex-col border-r border-bd-subtle bg-sidebar p-3 select-none">
+          <div className="mb-3 flex h-8 items-center gap-2 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5">
+            <Search className="h-3.5 w-3.5 shrink-0 text-tx-muted" strokeWidth={1.5} />
+            <input
+              type="text"
+              value={navSearch}
+              onChange={(e) => setNavSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && filteredNavGroups[0]?.items[0]) {
+                  openSettings(filteredNavGroups[0].items[0].id);
+                }
+              }}
+              placeholder={t("settings.searchPlaceholder")}
+              className="w-full bg-transparent text-[12.5px] text-tx-primary placeholder:text-tx-muted focus:outline-none"
+            />
+            {navSearch && (
+              <button
+                type="button"
+                onClick={() => setNavSearch("")}
+                className="text-tx-muted hover:text-tx-primary"
+              >
+                <X className="h-3 w-3" />
+              </button>
             )}
           </div>
+
+          <nav className="flex-1 space-y-4 overflow-y-auto">
+            {filteredNavGroups.map((group) => (
+              <div key={group.groupKey}>
+                <div className="mb-1 px-2.5 text-[11.5px] font-medium text-tx-muted">
+                  {t(group.groupKey)}
+                </div>
+                <div className="space-y-0.5">
+                  {group.items.map(({ id, labelKey, icon: Icon }) => {
+                    const active = section === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => openSettings(id)}
+                        className={`flex h-[30px] w-full items-center gap-2.5 rounded-[var(--ui-radius-pill)] px-2.5 text-left text-[13px] transition-colors cursor-pointer ${
+                          active
+                            ? "bg-active text-tx-primary font-medium"
+                            : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
+                        }`}
+                      >
+                        <Icon className="h-4 w-4 shrink-0 text-tx-tertiary" strokeWidth={1.5} />
+                        <span className="truncate">{t(labelKey)}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </nav>
+
+          {bundle && (
+            <div
+              className="mt-2 truncate border-t border-bd-subtle px-2 pt-2.5 font-mono text-[10.5px] text-tx-muted"
+              title={bundle.agentDir}
+            >
+              {bundle.agentDir}
+            </div>
+          )}
+        </aside>
+
+        {/* Right Content Area */}
+        <div className="relative flex flex-1 min-w-0 flex-col bg-canvas">
           <button
             type="button"
             aria-label={t("chat.dismiss")}
             onClick={closeSettings}
-            className="p-1.5 rounded-lg text-tx-muted hover:bg-hover hover:text-tx-primary"
+            className="absolute right-4 top-3.5 z-10 flex h-7 w-7 items-center justify-center rounded-[var(--ui-radius-pill)] text-tx-muted hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
           >
-            <X className="w-4 h-4" />
+            <X className="h-4 w-4" strokeWidth={1.5} />
           </button>
-        </div>
 
-        {/* Body */}
-        <div className="flex flex-1 min-h-0">
-          {/* Left Navigation */}
-          <nav className="w-52 shrink-0 border-r border-bd-subtle bg-sidebar p-2.5 space-y-0.5 text-sm">
-            {SETTINGS_NAV_ITEMS.map(({ id, labelKey, icon: Icon }) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => openSettings(id)}
-                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left transition-colors cursor-pointer ${
-                  section === id
-                    ? "bg-active text-accent font-medium"
-                    : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
-                }`}
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span>{t(labelKey)}</span>
-              </button>
-            ))}
-          </nav>
-
-          {/* Right Content */}
-          <div className="flex-1 min-h-0 p-6 overflow-y-auto text-[13px]">
+          <div className="flex-1 min-h-0 overflow-y-auto px-8 py-6 text-[13px]">
             {saveError && (
-              <div className="mb-4 flex items-center justify-between gap-2 rounded-xl bg-danger-bg px-3 py-2 text-xs text-danger">
+              <div className="mb-5 flex items-center justify-between gap-2 rounded-[var(--ui-radius-card)] bg-danger-bg px-3 py-2 text-xs text-danger">
                 <span className="break-words">{saveError}</span>
                 <button
                   type="button"
@@ -203,265 +379,434 @@ export const SettingsModal: React.FC = () => {
                 </button>
               </div>
             )}
+
             {section === "general" && (
-              <div className="space-y-5 max-w-2xl">
-                <h3 className="text-[15px] font-semibold text-tx-primary">
-                  {t("settings.nav.general")}
-                </h3>
-                <div>
-                  <label className="block font-medium text-tx-primary mb-2">
-                    {t("settings.language")}
-                  </label>
-                  <div className="grid grid-cols-2 gap-2">
-                    {(
-                      [
-                        { id: "zh-CN", label: "简体中文" },
-                        { id: "en", label: "English" },
-                      ] as const
-                    ).map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => setLocale(item.id)}
-                        className={`rounded-lg border py-2 font-medium transition-colors cursor-pointer ${
-                          locale === item.id
-                            ? "border-accent bg-active text-accent"
-                            : "border-bd-subtle bg-surface text-tx-secondary hover:bg-hover"
-                        }`}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
+              <div className="max-w-[640px] space-y-7">
+                <section>
+                  <h3 className="mb-1 text-[14px] font-semibold text-tx-primary">
+                    {t("settings.nav.general")}
+                  </h3>
+                  <div>
+                    <SettingRow title={t("settings.language")}>
+                      <div className={segmentedWrap}>
+                        {(
+                          [
+                            { id: "zh-CN", label: "简体中文" },
+                            { id: "en", label: "English" },
+                          ] as const
+                        ).map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => setLocale(item.id)}
+                            className={`rounded-[5px] px-2.5 py-1 text-[12px] transition-colors cursor-pointer ${
+                              locale === item.id
+                                ? "bg-active text-tx-primary font-medium"
+                                : "text-tx-secondary hover:text-tx-primary"
+                            }`}
+                          >
+                            {item.label}
+                          </button>
+                        ))}
+                      </div>
+                    </SettingRow>
                   </div>
-                </div>
+                </section>
 
-                <div>
-                  <label className="block font-medium text-tx-primary mb-2">
-                    {t("settings.theme")}
-                  </label>
-                  <div className="grid grid-cols-3 gap-2">
-                    {(["system", "light", "dark"] as const).map((th) => (
-                      <button
-                        key={th}
-                        type="button"
-                        onClick={() => setTheme(th)}
-                        className={`rounded-lg border py-2 font-medium cursor-pointer ${
-                          theme === th
-                            ? "border-accent bg-active text-accent"
-                            : "border-bd-subtle bg-surface text-tx-secondary hover:bg-hover"
-                        }`}
-                      >
-                        {th === "system"
-                          ? t("settings.theme.system")
-                          : th === "light"
-                            ? t("settings.theme.light")
-                            : t("settings.theme.dark")}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                <section>
+                  <h3 className="mb-1 text-[14px] font-semibold text-tx-primary">
+                    {t("settings.section.appearance")}
+                  </h3>
+                  <div>
+                    <SettingRow title={t("settings.theme")}>
+                      <div className={segmentedWrap}>
+                        {(
+                          [
+                            { id: "system", label: t("settings.theme.system"), Icon: Monitor },
+                            { id: "light", label: t("settings.theme.light"), Icon: Sun },
+                            { id: "dark", label: t("settings.theme.dark"), Icon: Moon },
+                          ] as const
+                        ).map(({ id, label, Icon }) => (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => setTheme(id)}
+                            title={label}
+                            aria-label={label}
+                            aria-pressed={theme === id}
+                            className={`flex h-6 w-7 items-center justify-center rounded-[5px] transition-colors cursor-pointer ${
+                              theme === id
+                                ? "bg-active text-tx-primary"
+                                : "text-tx-tertiary hover:text-tx-primary"
+                            }`}
+                          >
+                            <Icon className="h-3.5 w-3.5" strokeWidth={1.5} />
+                          </button>
+                        ))}
+                      </div>
+                    </SettingRow>
 
-                <div>
-                  <div className="block font-medium text-tx-primary mb-2">
-                    {t("settings.palette")}
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    {PALETTE_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        aria-pressed={palette === opt.id}
-                        onClick={() => setPalette(opt.id)}
-                        className={`flex items-center justify-center gap-2.5 rounded-lg border py-2 font-medium cursor-pointer ${
-                          palette === opt.id
-                            ? "border-accent bg-active text-accent"
-                            : "border-bd-subtle bg-surface text-tx-secondary hover:bg-hover"
-                        }`}
-                      >
-                        <span
-                          aria-hidden="true"
-                          className="flex shrink-0 overflow-hidden rounded-md border border-bd-strong"
-                        >
-                          {opt.swatch.map((c) => (
-                            <span key={c} className="h-4 w-3" style={{ backgroundColor: c }} />
-                          ))}
+                    <SettingRow
+                      title={
+                        <span className="inline-flex items-center gap-2">
+                          <span>{t("settings.fontSize")}</span>
+                          <span className="font-mono text-[11px] font-normal text-tx-muted tabular-nums">
+                            {fontSize}px
+                          </span>
                         </span>
-                        {t(opt.labelKey)}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                      }
+                    >
+                      <input
+                        type="range"
+                        min={12}
+                        max={17}
+                        value={fontSize}
+                        onChange={(e) => setFontSize(Number(e.target.value))}
+                        className="w-40 accent-[var(--ui-accent)] cursor-pointer"
+                      />
+                    </SettingRow>
 
-                <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <label className="font-medium text-tx-primary">{t("settings.fontSize")}</label>
-                    <span className="font-mono text-tx-muted">{fontSize}px</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={12}
-                    max={17}
-                    value={fontSize}
-                    onChange={(e) => setFontSize(Number(e.target.value))}
-                    className="w-full accent-[var(--dsw-accent)]"
-                  />
-                </div>
+                    <SettingRow
+                      asLabel
+                      title={t("settings.preferLocalAnthropicFonts")}
+                      description={t("settings.preferLocalAnthropicFontsDesc")}
+                    >
+                      <ToggleSwitch
+                        checked={preferLocalAnthropicFonts}
+                        onChange={(checked) => setPreferLocalAnthropicFonts(checked)}
+                      />
+                    </SettingRow>
 
-                <label className="group flex items-center justify-between gap-4 rounded-xl border border-bd-subtle bg-surface p-4 cursor-pointer transition-colors hover:border-bd-strong">
+                    <SettingRow
+                      title={t("settings.customSansFont")}
+                      description={t("settings.customSansFontPlaceholder")}
+                    >
+                      <input
+                        type="text"
+                        value={fontFamilySans}
+                        onChange={(e) => setFontFamilySans(e.target.value)}
+                        placeholder={t("settings.customSansFontPlaceholder")}
+                        className="w-56 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-[12px] text-tx-primary placeholder:text-tx-muted outline-none focus:border-accent"
+                      />
+                    </SettingRow>
+
+                    <SettingRow
+                      title={t("settings.customMonoFont")}
+                      description={t("settings.customMonoFontPlaceholder")}
+                    >
+                      <input
+                        type="text"
+                        value={fontFamilyMono}
+                        onChange={(e) => setFontFamilyMono(e.target.value)}
+                        placeholder={t("settings.customMonoFontPlaceholder")}
+                        className="w-56 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 font-mono text-[12px] text-tx-primary placeholder:text-tx-muted outline-none focus:border-accent"
+                      />
+                    </SettingRow>
+
+                    <SettingRow
+                      title={t("settings.motion")}
+                      description={t("settings.motionDesc")}
+                    >
+                      <div className={segmentedWrap}>
+                        {(
+                          [
+                            { id: "system", label: t("settings.motion.system") },
+                            { id: "reduced", label: t("settings.motion.reduced") },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setMotionMode(opt.id)}
+                            className={`rounded-[5px] px-2.5 py-1 text-[12px] transition-colors cursor-pointer ${
+                              motionMode === opt.id
+                                ? "bg-active text-tx-primary font-medium"
+                                : "text-tx-secondary hover:text-tx-primary"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </SettingRow>
+                  </div>
+                </section>
+
+                <section>
+                  <h3 className="mb-1 text-[14px] font-semibold text-tx-primary">
+                    {t("settings.section.behavior")}
+                  </h3>
                   <div>
-                    <div className="font-medium text-tx-primary">{t("settings.hideThinking")}</div>
-                    <div className="mt-0.5 text-[11px] text-tx-muted">
-                      {t("settings.hideThinkingDesc")}
-                    </div>
-                  </div>
-                  <ToggleSwitch
-                    disabled={saving}
-                    checked={Boolean(globalSettings.hideThinkingBlock)}
-                    onChange={(checked) => updateGlobal({ hideThinkingBlock: checked })}
-                  />
-                </label>
+                    <SettingRow
+                      asLabel
+                      title={t("settings.hideThinking")}
+                      description={t("settings.hideThinkingDesc")}
+                    >
+                      <ToggleSwitch
+                        disabled={saving}
+                        checked={Boolean(globalSettings.hideThinkingBlock)}
+                        onChange={(checked) => updateGlobal({ hideThinkingBlock: checked })}
+                      />
+                    </SettingRow>
 
-                <label className="group flex items-center justify-between gap-4 rounded-xl border border-bd-subtle bg-surface p-4 cursor-pointer transition-colors hover:border-bd-strong">
-                  <div>
-                    <div className="font-medium text-tx-primary">{t("settings.groupToolCalls")}</div>
-                    <div className="mt-0.5 text-[11px] text-tx-muted">
-                      {t("settings.groupToolCallsDesc")}
-                    </div>
+                    <SettingRow
+                      asLabel
+                      title={t("settings.groupToolCalls")}
+                      description={t("settings.groupToolCallsDesc")}
+                    >
+                      <ToggleSwitch
+                        checked={groupToolCalls}
+                        onChange={(checked) => setGroupToolCalls(checked)}
+                      />
+                    </SettingRow>
                   </div>
-                  <ToggleSwitch
-                    checked={groupToolCalls}
-                    onChange={(checked) => setGroupToolCalls(checked)}
-                  />
-                </label>
+                </section>
+
+                <section>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <h3 className="flex items-center gap-2 text-[14px] font-semibold text-tx-primary">
+                      <BrandLogo variant="badge" size={20} className="rounded-[5px]" />
+                      <span>{t("settings.section.updates")}</span>
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => openUrl(releaseUrl).catch(() => {})}
+                      className="inline-flex items-center gap-1 text-[11.5px] text-tx-muted hover:text-tx-primary transition-colors cursor-pointer"
+                    >
+                      <span>{t("settings.updates.githubReleases")}</span>
+                      <ExternalLink className="h-3 w-3" />
+                    </button>
+                  </div>
+                  <div>
+                    <SettingRow
+                      asLabel
+                      title={t("settings.updates.autoCheck")}
+                      description={t("settings.updates.autoCheckDesc")}
+                    >
+                      <ToggleSwitch
+                        checked={autoCheckUpdates}
+                        onChange={(checked) => setAutoCheckUpdates(checked)}
+                      />
+                    </SettingRow>
+
+                    <SettingRow
+                      title={
+                        <span className="inline-flex items-center gap-2">
+                          <span>{t("settings.updates.currentVersion")}</span>
+                          <span className="rounded-md bg-active px-1.5 py-0.5 font-mono text-[11px] font-normal text-tx-secondary">
+                            v{currentVersion}
+                          </span>
+                        </span>
+                      }
+                      description={
+                        updateStatus === "up_to_date" ? (
+                          <span className="inline-flex items-center gap-1 text-success">
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            <span>{t("settings.updates.upToDate")}</span>
+                          </span>
+                        ) : updateStatus === "available" && availableUpdate ? (
+                          <span className="text-accent font-medium">
+                            {t("settings.updates.available", { version: availableUpdate.version })}
+                          </span>
+                        ) : updateStatus === "downloading" ? (
+                          <span className="text-accent">
+                            {t("settings.updates.downloading", { pct: updateProgressPct })}
+                          </span>
+                        ) : updateStatus === "installed" ? (
+                          <span className="inline-flex items-center gap-1 text-success">
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            <span>{t("settings.updates.installed")}</span>
+                          </span>
+                        ) : updateStatus === "error" && updateError ? (
+                          <span className="text-danger">{updateError}</span>
+                        ) : undefined
+                      }
+                    >
+                      <div className="flex items-center gap-2">
+                        {updateStatus === "installed" ? (
+                          <button
+                            type="button"
+                            onClick={() => void relaunchApp()}
+                            className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] bg-accent px-3 py-1.5 text-[12px] font-medium text-accent-fg hover:opacity-90 transition-opacity cursor-pointer"
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" />
+                            <span>{t("settings.updates.relaunch")}</span>
+                          </button>
+                        ) : updateStatus === "available" && availableUpdate ? (
+                          <button
+                            type="button"
+                            onClick={() => void installUpdate()}
+                            className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] bg-accent px-3 py-1.5 text-[12px] font-medium text-accent-fg hover:opacity-90 transition-opacity cursor-pointer"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            <span>{t("settings.updates.install")}</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={updateStatus === "checking" || updateStatus === "downloading"}
+                            onClick={() => void checkForUpdates(false)}
+                            className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-3 py-1.5 text-[12px] text-tx-primary hover:bg-hover disabled:opacity-50 transition-colors cursor-pointer"
+                          >
+                            {updateStatus === "checking" || updateStatus === "downloading" ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <RefreshCw className="h-3.5 w-3.5" />
+                            )}
+                            <span>
+                              {updateStatus === "checking"
+                                ? t("settings.updates.checking")
+                                : updateStatus === "downloading"
+                                  ? t("settings.updates.downloading", { pct: updateProgressPct })
+                                  : t("settings.updates.checkNow")}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    </SettingRow>
+
+                    {updateStatus === "downloading" && (
+                      <div className="py-2">
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--ui-track)]">
+                          <div
+                            className="h-full rounded-full bg-accent transition-all duration-150"
+                            style={{ width: `${updateProgressPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {availableUpdate?.notes &&
+                      (updateStatus === "available" ||
+                        updateStatus === "downloading" ||
+                        updateStatus === "installed") && (
+                        <div className="mt-2 rounded-[var(--ui-radius-card)] border border-bd-subtle bg-composer/70 px-3 py-2.5 text-[11.5px]">
+                          <div className="mb-1 font-medium text-tx-secondary">
+                            {t("settings.updates.notesLabel")}
+                          </div>
+                          <pre className="whitespace-pre-wrap font-sans leading-relaxed text-tx-muted">
+                            {availableUpdate.notes}
+                          </pre>
+                        </div>
+                      )}
+                  </div>
+                </section>
               </div>
             )}
 
             {section === "agent" && (
-              <div className="space-y-5 max-w-2xl">
-                <h3 className="text-[15px] font-semibold text-tx-primary">
-                  {t("settings.nav.agent")}
-                </h3>
-                <label className="group flex items-center justify-between gap-4 rounded-xl border border-bd-subtle bg-surface p-4 cursor-pointer transition-colors hover:border-bd-strong">
+              <div className="max-w-[640px] space-y-7">
+                <section>
+                  <h3 className="mb-1 text-[14px] font-semibold text-tx-primary">
+                    {t("settings.nav.agent")}
+                  </h3>
                   <div>
-                    <div className="font-medium text-tx-primary">{t("settings.autoCompact")}</div>
-                    <div className="mt-0.5 text-[11px] text-tx-muted">
-                      {t("settings.autoCompactDesc")}
-                    </div>
+                    <SettingRow
+                      asLabel
+                      title={t("settings.autoCompact")}
+                      description={t("settings.autoCompactDesc")}
+                    >
+                      <ToggleSwitch
+                        disabled={saving}
+                        checked={globalSettings.compaction?.enabled ?? true}
+                        onChange={(checked) =>
+                          updateGlobal((latest) => ({
+                            compaction: {
+                              ...latest.compaction,
+                              enabled: checked,
+                            },
+                          }))
+                        }
+                      />
+                    </SettingRow>
+
+                    <SettingRow title={t("settings.reserveTokens")}>
+                      <input
+                        type="number"
+                        min={0}
+                        value={reserveTokensDraft}
+                        onChange={(e) => setReserveTokensDraft(e.target.value)}
+                        onBlur={() => {
+                          const parsed = Number.parseInt(reserveTokensDraft.trim(), 10);
+                          const val = Number.isFinite(parsed) && parsed >= 0 ? parsed : 16384;
+                          setReserveTokensDraft(String(val));
+                          if (val === (globalSettings.compaction?.reserveTokens ?? 16384)) return;
+                          void updateGlobal((latest) => ({
+                            compaction: {
+                              ...latest.compaction,
+                              reserveTokens: val,
+                            },
+                          }));
+                        }}
+                        className="w-32 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-right font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
+                      />
+                    </SettingRow>
+
+                    <SettingRow title={t("settings.keepRecent")}>
+                      <input
+                        type="number"
+                        min={0}
+                        value={keepRecentDraft}
+                        onChange={(e) => setKeepRecentDraft(e.target.value)}
+                        onBlur={() => {
+                          const parsed = Number.parseInt(keepRecentDraft.trim(), 10);
+                          const val = Number.isFinite(parsed) && parsed >= 0 ? parsed : 20000;
+                          setKeepRecentDraft(String(val));
+                          if (val === (globalSettings.compaction?.keepRecentTokens ?? 20000)) return;
+                          void updateGlobal((latest) => ({
+                            compaction: {
+                              ...latest.compaction,
+                              keepRecentTokens: val,
+                            },
+                          }));
+                        }}
+                        className="w-32 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-right font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
+                      />
+                    </SettingRow>
+
+                    <SettingRow title={t("settings.maxGoalRounds")}>
+                      <input
+                        type="number"
+                        min={1}
+                        max={2000}
+                        value={maxGoalRoundsDraft}
+                        onChange={(e) => setMaxGoalRoundsDraft(e.target.value)}
+                        onBlur={() => {
+                          const parsed = Number.parseInt(maxGoalRoundsDraft.trim(), 10);
+                          const val = Number.isFinite(parsed)
+                            ? Math.max(1, Math.min(2000, parsed))
+                            : 256;
+                          setMaxGoalRoundsDraft(String(val));
+                          if (val === (globalSettings.defaultMaxGoalRounds ?? 256)) return;
+                          void updateGlobal({ defaultMaxGoalRounds: val });
+                        }}
+                        className="w-32 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-right font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
+                      />
+                    </SettingRow>
+
+                    <SettingRow title={t("settings.shellPath")}>
+                      <input
+                        type="text"
+                        value={shellPathDraft}
+                        onChange={(e) => setShellPathDraft(e.target.value)}
+                        placeholder={t("settings.shellPlaceholder")}
+                        onBlur={() => {
+                          const next = shellPathDraft.trim() || undefined;
+                          if (next === (globalSettings.shellPath || undefined)) return;
+                          void updateGlobal({ shellPath: next });
+                        }}
+                        className="w-56 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
+                      />
+                    </SettingRow>
                   </div>
-                  <ToggleSwitch
-                    disabled={saving}
-                    checked={globalSettings.compaction?.enabled ?? true}
-                    onChange={(checked) =>
-                      updateGlobal({
-                        compaction: {
-                          ...globalSettings.compaction,
-                          enabled: checked,
-                        },
-                      })
-                    }
-                  />
-                </label>
+                </section>
 
-                <div className="rounded-xl border border-bd-subtle bg-surface p-4 space-y-4">
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-[11px] text-tx-muted mb-1.5">
-                      {t("settings.reserveTokens")}
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={reserveTokensDraft}
-                      onChange={(e) => setReserveTokensDraft(e.target.value)}
-                      onBlur={() => {
-                        const parsed = Number.parseInt(reserveTokensDraft.trim(), 10);
-                        const val = Number.isFinite(parsed) && parsed >= 0 ? parsed : 16384;
-                        setReserveTokensDraft(String(val));
-                        if (val === (globalSettings.compaction?.reserveTokens ?? 16384)) return;
-                        void updateGlobal((latest) => ({
-                          compaction: {
-                            ...latest.compaction,
-                            reserveTokens: val,
-                          },
-                        }));
-                      }}
-                      className="w-full rounded-lg border border-bd-subtle bg-canvas px-3 py-2 font-mono text-tx-primary outline-none focus:border-accent"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-tx-muted mb-1.5">
-                      {t("settings.keepRecent")}
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={keepRecentDraft}
-                      onChange={(e) => setKeepRecentDraft(e.target.value)}
-                      onBlur={() => {
-                        const parsed = Number.parseInt(keepRecentDraft.trim(), 10);
-                        const val = Number.isFinite(parsed) && parsed >= 0 ? parsed : 20000;
-                        setKeepRecentDraft(String(val));
-                        if (val === (globalSettings.compaction?.keepRecentTokens ?? 20000)) return;
-                        void updateGlobal((latest) => ({
-                          compaction: {
-                            ...latest.compaction,
-                            keepRecentTokens: val,
-                          },
-                        }));
-                      }}
-                      className="w-full rounded-lg border border-bd-subtle bg-canvas px-3 py-2 font-mono text-tx-primary outline-none focus:border-accent"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] text-tx-muted mb-1.5">
-                    {t("settings.maxGoalRounds")}
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={2000}
-                    value={maxGoalRoundsDraft}
-                    onChange={(e) => setMaxGoalRoundsDraft(e.target.value)}
-                    onBlur={() => {
-                      const parsed = Number.parseInt(maxGoalRoundsDraft.trim(), 10);
-                      const val = Number.isFinite(parsed)
-                        ? Math.max(1, Math.min(2000, parsed))
-                        : 256;
-                      setMaxGoalRoundsDraft(String(val));
-                      if (val === (globalSettings.defaultMaxGoalRounds ?? 256)) return;
-                      void updateGlobal({ defaultMaxGoalRounds: val });
-                    }}
-                    className="w-full rounded-lg border border-bd-subtle bg-canvas px-3 py-2 font-mono text-tx-primary outline-none focus:border-accent"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[11px] text-tx-muted mb-1.5">
-                    {t("settings.shellPath")}
-                  </label>
-                  <input
-                    type="text"
-                    value={shellPathDraft}
-                    onChange={(e) => setShellPathDraft(e.target.value)}
-                    placeholder={t("settings.shellPlaceholder")}
-                    onBlur={() => {
-                      const next = shellPathDraft.trim() || undefined;
-                      if (next === (globalSettings.shellPath || undefined)) return;
-                      void updateGlobal({ shellPath: next });
-                    }}
-                    className="w-full rounded-lg border border-bd-subtle bg-canvas px-3 py-2 font-mono text-tx-primary outline-none focus:border-accent"
-                  />
-                </div>
-                </div>
-
-                {/* Scoped Models (enabledModels) */}
-                <div className="rounded-xl border border-bd-subtle bg-surface p-4 space-y-3">
+                {/* Scoped Models */}
+                <section className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] p-4 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <div>
                       <div className="font-medium text-tx-primary">{t("settings.scopedModels")}</div>
-                      <div className="text-[11px] text-tx-muted">
+                      <div className="text-[11.5px] text-tx-muted">
                         {t("settings.scopedModelsDesc")}
                       </div>
                     </div>
@@ -470,7 +815,7 @@ export const SettingsModal: React.FC = () => {
                         type="button"
                         disabled={saving}
                         onClick={() => updateGlobal({ enabledModels: undefined })}
-                        className="rounded-lg border border-bd-subtle px-2 py-1 text-[11px] text-tx-secondary hover:bg-hover hover:text-tx-primary shrink-0 cursor-pointer"
+                        className="rounded-[var(--ui-radius-pill)] border border-bd-subtle px-2.5 py-1 text-[11px] text-tx-secondary hover:bg-hover hover:text-tx-primary shrink-0 cursor-pointer"
                       >
                         {t("settings.scopedClear")}
                       </button>
@@ -495,7 +840,7 @@ export const SettingsModal: React.FC = () => {
                           return (
                             <label
                               key={key}
-                              className={`group flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-xs transition-colors cursor-pointer ${
+                              className={`group flex items-center justify-between gap-3 rounded-[var(--ui-radius-pill)] border px-3 py-2 text-xs transition-colors cursor-pointer ${
                                 checked
                                   ? "border-accent/40 bg-accent-subtle/40"
                                   : "border-bd-subtle/50 bg-canvas/35 hover:bg-hover"
@@ -525,14 +870,14 @@ export const SettingsModal: React.FC = () => {
                       </div>
                     );
                   })()}
-                </div>
+                </section>
 
-                {/* Built-in Tools (defaultTools) */}
-                <div className="rounded-xl border border-bd-subtle bg-surface p-4 space-y-3">
+                {/* Built-in Tools */}
+                <section className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] p-4 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <div>
                       <div className="font-medium text-tx-primary">{t("settings.defaultTools")}</div>
-                      <div className="text-[11px] text-tx-muted">
+                      <div className="text-[11.5px] text-tx-muted">
                         {t("settings.defaultToolsDesc")}
                       </div>
                     </div>
@@ -541,7 +886,7 @@ export const SettingsModal: React.FC = () => {
                         type="button"
                         disabled={saving}
                         onClick={() => updateGlobal({ defaultTools: undefined })}
-                        className="rounded-lg border border-bd-subtle px-2 py-1 text-[11px] text-tx-secondary hover:bg-hover hover:text-tx-primary shrink-0 cursor-pointer"
+                        className="rounded-[var(--ui-radius-pill)] border border-bd-subtle px-2.5 py-1 text-[11px] text-tx-secondary hover:bg-hover hover:text-tx-primary shrink-0 cursor-pointer"
                       >
                         {t("settings.toolsReset")}
                       </button>
@@ -554,7 +899,7 @@ export const SettingsModal: React.FC = () => {
                       return (
                         <label
                           key={toolName}
-                          className={`group flex items-center justify-between rounded-lg px-3 py-2 text-xs border transition-colors cursor-pointer ${
+                          className={`group flex items-center justify-between rounded-[var(--ui-radius-pill)] px-3 py-2 text-xs border transition-colors cursor-pointer ${
                             checked
                               ? "border-accent/40 bg-accent-subtle/35"
                               : "border-bd-subtle/70 bg-canvas/35 hover:bg-hover"
@@ -579,38 +924,37 @@ export const SettingsModal: React.FC = () => {
                       );
                     })}
                   </div>
-                </div>
+                </section>
 
                 {/* Execution Permission Policy */}
-                <div className="rounded-xl border border-bd-subtle bg-surface p-4 space-y-3">
+                <section className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] p-4 space-y-3">
                   <div>
                     <div className="font-medium text-tx-primary">
                       {t("settings.permissionPolicy")}
                     </div>
-                    <div className="text-[11px] text-tx-muted">
+                    <div className="text-[11.5px] text-tx-muted">
                       {t("settings.permissionPolicyDesc")}
                     </div>
                   </div>
                   <div className="grid grid-cols-3 gap-1.5">
-                    {(["full", "confirm", "readOnly"] as const).map((modeVal) => {
-                      const currentPerm = globalSettings.permissionMode ?? "full";
-                      const active = currentPerm === modeVal;
+                    {(["full", "confirm", "readOnly"] as const).map((policy) => {
+                      const active = (globalSettings.permissionMode ?? "full") === policy;
                       const label =
-                        modeVal === "readOnly"
+                        policy === "readOnly"
                           ? t("perm.readOnly")
-                          : modeVal === "confirm"
-                          ? t("perm.confirm")
-                          : t("perm.full");
+                          : policy === "confirm"
+                            ? t("perm.confirm")
+                            : t("perm.full");
                       return (
                         <button
-                          key={modeVal}
+                          key={policy}
                           type="button"
                           disabled={saving}
-                          onClick={() => updateGlobal({ permissionMode: modeVal })}
-                          className={`rounded-lg px-2.5 py-2 text-xs font-medium border transition-colors cursor-pointer ${
+                          onClick={() => updateGlobal({ permissionMode: policy })}
+                          className={`rounded-[var(--ui-radius-pill)] border px-2.5 py-2 text-xs font-medium transition-colors cursor-pointer ${
                             active
-                              ? "border-accent bg-accent-subtle text-accent"
-                              : "border-bd-subtle text-tx-secondary hover:bg-hover hover:text-tx-primary"
+                              ? "border-accent bg-active text-tx-primary"
+                              : "border-bd-subtle bg-canvas text-tx-secondary hover:bg-hover"
                           }`}
                         >
                           {label}
@@ -618,22 +962,21 @@ export const SettingsModal: React.FC = () => {
                       );
                     })}
                   </div>
-                </div>
+                </section>
 
-                <div className="rounded-xl border border-bd-subtle bg-elevated p-4 space-y-3">
-                  <div>
-                    <div className="text-tx-primary font-medium">
+                {/* Subagents */}
+                <section>
+                  <div className="mb-1">
+                    <h3 className="text-[14px] font-semibold text-tx-primary">
                       {t("settings.subagent")}
-                    </div>
-                    <div className="text-[11px] text-tx-muted mt-0.5">
+                    </h3>
+                    <div className="mt-0.5 text-[12px] text-tx-muted">
                       {t("settings.subagentDesc")}
                     </div>
                   </div>
+                  <div>
 
-                  <label className="flex items-center justify-between gap-3 cursor-pointer">
-                    <span className="text-tx-primary">
-                      {t("settings.subagentEnabled")}
-                    </span>
+                  <SettingRow asLabel title={t("settings.subagentEnabled")}>
                     <ToggleSwitch
                       checked={globalSettings.subagent?.enabled ?? true}
                       disabled={saving}
@@ -646,12 +989,9 @@ export const SettingsModal: React.FC = () => {
                         })
                       }
                     />
-                  </label>
+                  </SettingRow>
 
-                  <label className="flex items-center justify-between gap-3 cursor-pointer">
-                    <span className="text-tx-primary">
-                      {t("settings.subagentModelSelection")}
-                    </span>
+                  <SettingRow asLabel title={t("settings.subagentModelSelection")}>
                     <ToggleSwitch
                       checked={globalSettings.subagent?.modelSelection ?? true}
                       disabled={saving}
@@ -664,97 +1004,91 @@ export const SettingsModal: React.FC = () => {
                         })
                       }
                     />
-                  </label>
+                  </SettingRow>
 
-                  <div className="grid grid-cols-2 gap-3 pt-1">
-                    <label className="block">
-                      <span className="block text-[11px] text-tx-muted mb-1">
-                        {t("settings.subagentMaxDepth")}
-                      </span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={4}
-                        value={subagentMaxDepthDraft}
-                        disabled={saving}
-                        onChange={(e) => setSubagentMaxDepthDraft(e.target.value)}
-                        onBlur={() => {
-                          const parsed = Number.parseInt(subagentMaxDepthDraft.trim(), 10);
-                          const val = Number.isFinite(parsed)
-                            ? Math.max(0, Math.min(4, parsed))
-                            : 1;
-                          setSubagentMaxDepthDraft(String(val));
-                          if (val === (globalSettings.subagent?.maxDepth ?? 1)) return;
-                          void updateGlobal({
-                            subagent: {
-                              ...(globalSettings.subagent ?? {}),
-                              maxDepth: val,
-                            },
-                          });
-                        }}
-                        className="w-full rounded-lg border border-bd-subtle bg-canvas px-3 py-1.5 font-mono text-tx-primary outline-none focus:border-accent"
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="block text-[11px] text-tx-muted mb-1">
-                        {t("settings.subagentMaxActive")}
-                      </span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={32}
-                        value={subagentMaxActiveDraft}
-                        disabled={saving}
-                        onChange={(e) => setSubagentMaxActiveDraft(e.target.value)}
-                        onBlur={() => {
-                          const parsed = Number.parseInt(subagentMaxActiveDraft.trim(), 10);
-                          const val = Number.isFinite(parsed)
-                            ? Math.max(1, Math.min(32, parsed))
-                            : 8;
-                          setSubagentMaxActiveDraft(String(val));
-                          if (val === (globalSettings.subagent?.maxActiveSubagents ?? 8)) return;
-                          void updateGlobal({
-                            subagent: {
-                              ...(globalSettings.subagent ?? {}),
-                              maxActiveSubagents: val,
-                            },
-                          });
-                        }}
-                        className="w-full rounded-lg border border-bd-subtle bg-canvas px-3 py-1.5 font-mono text-tx-primary outline-none focus:border-accent"
-                      />
-                    </label>
+                  <SettingRow title={t("settings.subagentMaxDepth")}>
+                    <input
+                      type="number"
+                      min={0}
+                      max={4}
+                      value={subagentMaxDepthDraft}
+                      disabled={saving}
+                      onChange={(e) => setSubagentMaxDepthDraft(e.target.value)}
+                      onBlur={() => {
+                        const parsed = Number.parseInt(subagentMaxDepthDraft.trim(), 10);
+                        const val = Number.isFinite(parsed)
+                          ? Math.max(0, Math.min(4, parsed))
+                          : 1;
+                        setSubagentMaxDepthDraft(String(val));
+                        if (val === (globalSettings.subagent?.maxDepth ?? 1)) return;
+                        void updateGlobal({
+                          subagent: {
+                            ...(globalSettings.subagent ?? {}),
+                            maxDepth: val,
+                          },
+                        });
+                      }}
+                      className="w-24 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1 text-right font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
+                    />
+                  </SettingRow>
+
+                  <SettingRow title={t("settings.subagentMaxActive")}>
+                    <input
+                      type="number"
+                      min={1}
+                      max={32}
+                      value={subagentMaxActiveDraft}
+                      disabled={saving}
+                      onChange={(e) => setSubagentMaxActiveDraft(e.target.value)}
+                      onBlur={() => {
+                        const parsed = Number.parseInt(subagentMaxActiveDraft.trim(), 10);
+                        const val = Number.isFinite(parsed)
+                          ? Math.max(1, Math.min(32, parsed))
+                          : 8;
+                        setSubagentMaxActiveDraft(String(val));
+                        if (val === (globalSettings.subagent?.maxActiveSubagents ?? 8)) return;
+                        void updateGlobal({
+                          subagent: {
+                            ...(globalSettings.subagent ?? {}),
+                            maxActiveSubagents: val,
+                          },
+                        });
+                      }}
+                      className="w-24 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1 text-right font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
+                    />
+                  </SettingRow>
                   </div>
-                </div>
+                </section>
               </div>
             )}
 
             {section === "hotkeys" && (
-              <div className="space-y-4 max-w-2xl text-xs">
+              <div className="max-w-[640px] space-y-4 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <div>
-                    <h3 className="text-[15px] font-semibold text-tx-primary">{t("hotkeys.title")}</h3>
-                    <div className="mt-0.5 text-[11px] text-tx-muted">{t("hotkeys.desc")}</div>
+                    <h3 className="text-[14px] font-semibold text-tx-primary">{t("hotkeys.title")}</h3>
+                    <div className="mt-0.5 text-[12px] text-tx-muted">{t("hotkeys.desc")}</div>
                   </div>
                   <button
                     type="button"
                     onClick={resetHotkeys}
-                    className="inline-flex items-center gap-1 rounded-lg border border-bd-subtle px-2.5 py-1.5 text-[11px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] border border-bd-subtle px-2.5 py-1.5 text-[11.5px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                     <span>{t("hotkeys.resetAll")}</span>
                   </button>
                 </div>
 
-                <div className="rounded-xl border border-bd-subtle bg-surface divide-y divide-bd-subtle">
+                <div className="divide-y divide-bd-subtle border-t border-bd-subtle">
                   {(Object.keys(DEFAULT_HOTKEYS) as HotkeyAction[]).map((action) => {
                     const currentCombo = hotkeys[action] || DEFAULT_HOTKEYS[action];
                     const listening = capturingAction === action;
                     return (
                       <div
                         key={action}
-                        className="flex items-center justify-between gap-3 px-3.5 py-2.5"
+                        className="flex items-center justify-between gap-3 py-2.5"
                       >
-                        <span className="text-tx-primary font-medium">
+                        <span className="text-[13px] font-medium text-tx-primary">
                           {t(`hotkeys.action.${action}` as const)}
                         </span>
                         <button
@@ -774,10 +1108,10 @@ export const SettingsModal: React.FC = () => {
                               setCapturingAction(null);
                             }
                           }}
-                          className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] transition-colors cursor-pointer ${
+                          className={`rounded-[var(--ui-radius-pill)] border px-2.5 py-1 font-mono text-[11px] transition-colors cursor-pointer ${
                             listening
                               ? "border-accent bg-accent-subtle text-accent"
-                              : "border-bd-subtle bg-canvas text-tx-primary hover:bg-hover"
+                              : "border-bd-subtle bg-composer text-tx-primary hover:bg-hover"
                           }`}
                         >
                           {listening ? t("hotkeys.pressKeys") : currentCombo}
@@ -789,9 +1123,21 @@ export const SettingsModal: React.FC = () => {
               </div>
             )}
 
-            {section === "models" && <ModelsSettings />}
-            {section === "mcp" && <McpSettings />}
-            {section === "archived" && <ArchivedSessionsSettings />}
+            {section === "models" && (
+              <div className="max-w-[680px]">
+                <ModelsSettings />
+              </div>
+            )}
+            {section === "mcp" && (
+              <div className="max-w-[680px]">
+                <McpSettings />
+              </div>
+            )}
+            {section === "archived" && (
+              <div className="max-w-[680px]">
+                <ArchivedSessionsSettings />
+              </div>
+            )}
           </div>
         </div>
       </div>
