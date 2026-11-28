@@ -713,6 +713,7 @@ impl SubagentRuntime {
             permission_mode_override: Some(effective_perm),
             include_goal_tools: false,
             include_timeline_tools: false,
+            auto_title: false,
             subagent_meta: Some(SubagentRunMeta {
                 root_session_id: root_id.clone(),
                 parent_session_id: spec.parent_session_id.clone(),
@@ -1293,6 +1294,7 @@ impl SubagentRuntime {
             permission_mode_override: resume_scope.permission_mode_override,
             include_goal_tools: false,
             include_timeline_tools: false,
+            auto_title: false,
             subagent_meta: Some(SubagentRunMeta {
                 root_session_id: root_id.clone(),
                 parent_session_id: parent_id,

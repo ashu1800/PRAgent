@@ -8,6 +8,7 @@ import {
   compactDiffFileLabels,
   computeCacheHitRatePct,
   computeSessionMetrics,
+  deriveFallbackSessionTitle,
   expandPromptTemplateSinglePass,
   extractPartialToolArgs,
   extractUserPromptText,
@@ -406,6 +407,18 @@ describe("agentHelpers", () => {
     assert.deepEqual(
       compactDiffFileLabels(["internal/httpapi/mod.go", "internal/service/mod.go", "README.md"]),
       ["httpapi/mod.go", "service/mod.go", "README.md"]
+    );
+    assert.equal(
+      deriveFallbackSessionTitle([
+        {
+          kind: "message",
+          message: {
+            role: "user",
+            content: [{ type: "text", text: "请帮我审查一下\n\n<attached_files>\ncode\n</attached_files>" }],
+          },
+        },
+      ]),
+      "请帮我审查一下"
     );
   });
 });

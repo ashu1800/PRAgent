@@ -116,6 +116,28 @@ export function extractUserPromptText(
   return stripAttachedFilesXml(raw);
 }
 
+const FALLBACK_SESSION_TITLE_MAX_CHARS = 36;
+
+/** Temporary title derived from the first user prompt before LLM summarization finishes. */
+export function deriveFallbackSessionTitle(
+  entries: Array<{
+    kind: string;
+    source?: unknown;
+    message?: { role: string; content: Array<{ type: string; text?: string }> };
+  }>
+): string {
+  for (const entry of entries) {
+    if (entry.kind !== "message" || entry.source || !entry.message) continue;
+    if (entry.message.role !== "user") continue;
+    const prompt = extractUserPromptText(entry.message.content).replace(/\s+/g, " ").trim();
+    if (!prompt) continue;
+    return prompt.length > FALLBACK_SESSION_TITLE_MAX_CHARS
+      ? `${prompt.slice(0, FALLBACK_SESSION_TITLE_MAX_CHARS)}…`
+      : prompt;
+  }
+  return "";
+}
+
 export function splitShellArgsClient(argsStr: string): string[] {
   const args: string[] = [];
   let cur = "";

@@ -11,9 +11,11 @@ import {
   Key,
   Keyboard,
   Loader2,
+  Minus,
   Monitor,
   Moon,
   Plug,
+  Plus,
   RefreshCw,
   RotateCcw,
   Search,
@@ -525,14 +527,38 @@ export const SettingsModal: React.FC = () => {
                         </span>
                       }
                     >
-                      <input
-                        type="range"
-                        min={12}
-                        max={17}
-                        value={fontSize}
-                        onChange={(e) => setFontSize(Number(e.target.value))}
-                        className="w-40 accent-[var(--ui-accent)] cursor-pointer"
-                      />
+                      <div className="inline-flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setFontSize(fontSize - 1)}
+                          disabled={fontSize <= 12}
+                          title={t("settings.fontSizeDecrease")}
+                          aria-label={t("settings.fontSizeDecrease")}
+                          className="flex h-6 w-6 items-center justify-center rounded-[5px] border border-bd-subtle bg-composer text-tx-secondary transition-colors cursor-pointer hover:bg-active hover:text-tx-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-composer disabled:hover:text-tx-secondary"
+                        >
+                          <Minus className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        </button>
+                        <input
+                          type="range"
+                          min={12}
+                          max={17}
+                          step={1}
+                          value={fontSize}
+                          aria-label={t("settings.fontSize")}
+                          onChange={(e) => setFontSize(Number(e.target.value))}
+                          className="w-36 accent-[var(--ui-accent)] cursor-pointer"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setFontSize(fontSize + 1)}
+                          disabled={fontSize >= 17}
+                          title={t("settings.fontSizeIncrease")}
+                          aria-label={t("settings.fontSizeIncrease")}
+                          className="flex h-6 w-6 items-center justify-center rounded-[5px] border border-bd-subtle bg-composer text-tx-secondary transition-colors cursor-pointer hover:bg-active hover:text-tx-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-composer disabled:hover:text-tx-secondary"
+                        >
+                          <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        </button>
+                      </div>
                     </SettingRow>
 
                     <SettingRow

@@ -358,18 +358,20 @@ pub async fn run_branch_summary(
     Ok((summary, details))
 }
 
-async fn call_summarizer(
+pub async fn complete_text_once(
     provider: &dyn LlmProvider,
     model: &ResolvedModel,
     api_key: Option<String>,
+    system_prompt: &str,
     prompt_text: String,
+    max_tokens: u32,
     cancel: CancellationToken,
 ) -> AppResult<String> {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let req = LlmRequest {
         model: model.clone(),
         api_key,
-        system_prompt: "You are a precise technical summarizer for a coding agent.".to_string(),
+        system_prompt: system_prompt.to_string(),
         messages: vec![AgentMessage::User {
             content: vec![UserContentPart::Text { text: prompt_text }],
             timestamp: chrono::Utc::now().timestamp_millis(),
@@ -377,26 +379,45 @@ async fn call_summarizer(
         tools: Vec::new(),
         thinking_level: ThinkingLevel::Off,
         thinking_budgets: ThinkingBudgets::default(),
-        max_tokens_override: Some(4096),
+        max_tokens_override: Some(max_tokens),
         extra_headers: HashMap::new(),
         session_id: None,
     };
 
     provider.stream(req, tx, cancel).await?;
 
-    let mut summary = String::new();
+    let mut output = String::new();
     while let Some(ev) = rx.recv().await {
         match ev {
-            LlmStreamEvent::TextDelta { delta, .. } => summary.push_str(&delta),
+            LlmStreamEvent::TextDelta { delta, .. } => output.push_str(&delta),
             LlmStreamEvent::Error { message, .. } => return Err(AppError::Llm(message)),
             LlmStreamEvent::Done { .. } => break,
             _ => {}
         }
     }
-    if summary.trim().is_empty() {
+    if output.trim().is_empty() {
         return Err(AppError::Llm("Summarizer returned empty text".to_string()));
     }
-    Ok(summary)
+    Ok(output)
+}
+
+async fn call_summarizer(
+    provider: &dyn LlmProvider,
+    model: &ResolvedModel,
+    api_key: Option<String>,
+    prompt_text: String,
+    cancel: CancellationToken,
+) -> AppResult<String> {
+    complete_text_once(
+        provider,
+        model,
+        api_key,
+        "You are a precise technical summarizer for a coding agent.",
+        prompt_text,
+        4096,
+        cancel,
+    )
+    .await
 }
 
 fn estimate_entry_chars(entry: &SessionLine) -> usize {

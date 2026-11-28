@@ -484,77 +484,51 @@ body,
   animation: none !important;
 }
 
-/* File-type semantic chips in Markdown prose and links */
+/* Inline file references in Markdown prose and links */
 .pragent-file-chip {
-  --file-accent: var(--dsw-accent-ink);
   display: inline-flex;
   align-items: center;
-  gap: 0.35em;
-  vertical-align: -0.16em;
-  padding: 1px 6px 1px 4px;
-  border-radius: var(--ui-radius-pill);
-  border: 1px solid color-mix(in srgb, var(--file-accent) 26%, var(--dsw-border-subtle));
-  background: color-mix(in srgb, var(--file-accent) 10%, var(--dsw-bg-code));
-  color: var(--file-accent);
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 0.87em;
+  gap: 0.28em;
+  vertical-align: -0.15em;
+  padding: 0 1px;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-text-primary);
+  font-family: var(--dsw-font-sans);
+  font-size: inherit;
   font-weight: 500;
-  line-height: 1.4;
+  line-height: inherit;
   text-decoration: none;
   white-space: nowrap;
 }
 
 a.pragent-file-chip {
+  color: var(--dsw-accent-ink);
+  font-weight: 400;
   cursor: pointer;
 }
 
 a.pragent-file-chip:hover {
-  background: color-mix(in srgb, var(--file-accent) 16%, var(--dsw-bg-code));
-  border-color: color-mix(in srgb, var(--file-accent) 44%, var(--dsw-border-strong));
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
+.prose-dsh code.pragent-file-chip,
 .pragent-md-table :is(th, td) code.pragent-file-chip {
-  background: color-mix(in srgb, var(--file-accent) 11%, var(--dsw-bg-active));
-  border: 1px solid color-mix(in srgb, var(--file-accent) 24%, transparent);
-  padding: 1px 6px 1px 4px;
-  color: var(--file-accent);
+  border: 0;
+  background: transparent;
+  padding: 0 1px;
+  font-family: var(--dsw-font-sans);
+  font-size: inherit;
+  color: var(--dsw-text-primary);
 }
-
-.pragent-file-tone-react { --file-accent: #0284c7; }
-.pragent-file-tone-typescript { --file-accent: #2563eb; }
-.pragent-file-tone-javascript { --file-accent: #a16207; }
-.pragent-file-tone-rust { --file-accent: #c2410c; }
-.pragent-file-tone-go { --file-accent: #0e7490; }
-.pragent-file-tone-python { --file-accent: #1d4ed8; }
-.pragent-file-tone-style { --file-accent: #7e22ce; }
-.pragent-file-tone-web { --file-accent: #047857; }
-.pragent-file-tone-config { --file-accent: #b45309; }
-.pragent-file-tone-markdown { --file-accent: #1d4ed8; }
-.pragent-file-tone-shell { --file-accent: #15803d; }
-.pragent-file-tone-data { --file-accent: #a16207; }
-.pragent-file-tone-media { --file-accent: #be185d; }
-.pragent-file-tone-code { --file-accent: #475569; }
-
-[data-theme="dark"] .pragent-file-tone-react { --file-accent: #38bdf8; }
-[data-theme="dark"] .pragent-file-tone-typescript { --file-accent: #60a5fa; }
-[data-theme="dark"] .pragent-file-tone-javascript { --file-accent: #facc15; }
-[data-theme="dark"] .pragent-file-tone-rust { --file-accent: #fb923c; }
-[data-theme="dark"] .pragent-file-tone-go { --file-accent: #22d3ee; }
-[data-theme="dark"] .pragent-file-tone-python { --file-accent: #7dd3fc; }
-[data-theme="dark"] .pragent-file-tone-style { --file-accent: #c084fc; }
-[data-theme="dark"] .pragent-file-tone-web { --file-accent: #34d399; }
-[data-theme="dark"] .pragent-file-tone-config { --file-accent: #fbbf24; }
-[data-theme="dark"] .pragent-file-tone-markdown { --file-accent: #93c5fd; }
-[data-theme="dark"] .pragent-file-tone-shell { --file-accent: #4ade80; }
-[data-theme="dark"] .pragent-file-tone-data { --file-accent: #fbbf24; }
-[data-theme="dark"] .pragent-file-tone-media { --file-accent: #f472b6; }
-[data-theme="dark"] .pragent-file-tone-code { --file-accent: #cbd5e1; }
 
 a.pragent-file-chip code.pragent-file-chip {
   border: 0;
   background: transparent;
   padding: 0;
   box-shadow: none;
+  color: inherit;
 }
 
 a.pragent-file-chip code.pragent-file-chip > svg {

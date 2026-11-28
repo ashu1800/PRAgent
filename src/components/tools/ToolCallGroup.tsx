@@ -251,16 +251,11 @@ const GroupedCallsInner: React.FC<{
           <span className="text-[11px] text-danger shrink-0">
             {t("tool.failedCount", { count: errorCount })}
           </span>
-        ) : (
-          <span className="inline-flex items-center gap-1 shrink-0 tabular-nums">
-            <span className="inline-flex items-center rounded-full bg-success-bg px-1.5 py-0 text-[10px] leading-4 text-success">
-              {t("tool.status.done")} · {calls.length}
-            </span>
-            {totalDurationMs > 0 && (
-              <span className="text-[11px] text-tx-muted">{totalDurationMs}ms</span>
-            )}
+        ) : totalDurationMs > 0 ? (
+          <span className="text-[11px] text-tx-muted shrink-0 tabular-nums">
+            {totalDurationMs}ms
           </span>
-        )}
+        ) : null}
         <span className="text-tx-muted opacity-50 group-hover:opacity-100 transition-opacity shrink-0">
           {open ? (
             <ChevronDown className="w-3.5 h-3.5" />

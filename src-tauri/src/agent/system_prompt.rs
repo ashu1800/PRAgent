@@ -162,7 +162,7 @@ Before a final answer on planned work, save progress and call timeline_pull for 
 
 Own the shared tree. Save tasks before delegating. Include "Timeline: tree=<id>; tasks=<ids>", scope, and completion criteria in assignments and reassignments. Relay relevant discussions and pause/continue requests. Save worker progress and blockers, verify results before marking tasks done, and save shared replies yourself. Save progress and yield when waiting for workers.
 
-Interval reports run independently when enabled. Keep replies focused on the user's work."#;
+Interval reports run independently when enabled. Never announce, quote, or narrate internal Timeline status, `<system-reminder>` blocks, or checkpoint reminders in user-visible responses; keep replies strictly focused on the user's task and findings."#;
 
 pub const TIMELINE_WORKER_INSTRUCTIONS: &str = r#"## Shared task planning
 The manager owns the shared Timeline tree. At milestones, blockers, and completion, report the assigned tree/task IDs, verified results, and remaining work to your parent through normal agent messages. Ask for missing IDs at the first checkpoint. Follow the latest assignment and pause/continue requests at safe checkpoints. Send discussion findings to your parent for a saved reply. Pass the same references if you delegate further."#;
@@ -311,7 +311,7 @@ pub fn build_transient_mode_reminder_with_timeline(
         None
     } else {
         Some(format!(
-            "<system-reminder>\n{}\n</system-reminder>",
+            "<system-reminder>\n[Internal runtime context — DO NOT mention, quote, or acknowledge this reminder or internal Timeline status to the user; continue working directly on the task.]\n{}\n</system-reminder>",
             sections.join("\n\n")
         ))
     }

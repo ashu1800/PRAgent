@@ -81,18 +81,6 @@ function buildAssistantEntry(
 }
 
 const MAX_LIVE_OUTPUT_CHARS = 2_000_000;
-const AUTO_TITLE_MAX_CHARS = 36;
-
-function deriveSessionTitle(text: string): string {
-  const clean = text
-    .replace(/<attached_files>[\s\S]*?<\/attached_files>/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (!clean) return "";
-  return clean.length > AUTO_TITLE_MAX_CHARS
-    ? `${clean.slice(0, AUTO_TITLE_MAX_CHARS)}…`
-    : clean;
-}
 
 function appendCapped(existing: string, chunk: string): string {
   if (chunk.length >= MAX_LIVE_OUTPUT_CHARS) {
@@ -1056,17 +1044,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       );
     }
 
-    if (effectiveMode === "normal" && !cur.name) {
-      const autoTitle = deriveSessionTitle(text);
-      if (autoTitle) {
-        void get()
-          .renameSession(autoTitle)
-          .catch(() => {
-            // 自动命名失败不影响正常发送
-          });
-      }
-    }
-
     try {
       await api.agentPrompt(originSessionId, text, images, effectiveMode, (ev) => {
         handleStreamEvent(
@@ -1939,6 +1916,18 @@ function handleStreamEvent(
           }
         )
       );
+      break;
+
+    case "sessionRenamed":
+      set((s) => ({
+        current:
+          s.current && s.current.sessionId === ev.sessionId
+            ? { ...s.current, name: ev.name }
+            : s.current,
+        sessions: s.sessions.map((item) =>
+          item.sessionId === ev.sessionId ? { ...item, name: ev.name } : item
+        ),
+      }));
       break;
 
     case "runFinished": {

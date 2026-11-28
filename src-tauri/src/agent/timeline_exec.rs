@@ -611,11 +611,14 @@ pub async fn handle_timeline_tool(
 }
 
 /// Formats turn-start Timeline plan context for `<system-reminder>` without changing
-/// the base system prompt prefix.
+/// the base system prompt prefix. When `include_plan_snapshot` is false (e.g. mid-turn
+/// immediately after tool execution), the snapshot is omitted unless open discussions or
+/// periodic checkpoint reminders actually require attention.
 pub fn build_timeline_turn_reminder(
     view: &crate::session::timeline::TimelineView,
     stale_steps: u32,
     reminder_iterations: u32,
+    include_plan_snapshot: bool,
 ) -> Option<String> {
     const CONTEXT_ITEM_LIMIT: usize = 12;
     const CONTEXT_NOTE_LIMIT: usize = 160;
@@ -732,7 +735,7 @@ pub fn build_timeline_turn_reminder(
         .filter(|a| a.reply.is_none() && a.control.as_ref().is_none_or(|c| c.outcome.is_none()))
         .collect();
 
-    if !tree_summaries.is_empty() || !open_anns.is_empty() {
+    if (!tree_summaries.is_empty() && include_plan_snapshot) || !open_anns.is_empty() {
         let prios = prioritized_tasks(&view.trees, 12);
         let mut plan_obj = serde_json::Map::new();
         plan_obj.insert("selectedTree".to_string(), json!(view.active_tree_id));
@@ -755,7 +758,7 @@ pub fn build_timeline_turn_reminder(
             plan_obj.insert("openAnnotations".to_string(), json!(ann_items));
         }
         let mut text = format!(
-            "Current Timeline plan (turn-start state, not a new request): {}",
+            "<timeline_state>{}</timeline_state>",
             Value::Object(plan_obj)
         );
         if !open_anns.is_empty() {
@@ -765,7 +768,7 @@ pub fn build_timeline_turn_reminder(
     }
 
     if stale_steps >= reminder_iterations {
-        sections.push("Task progress checkpoint: Save changes to the current goal’s tree, or start one if this multi-step goal has none. Use timeline_pull when choosing the next task.".to_string());
+        sections.push("Checkpoint: update the current goal's task tree silently before or alongside your next step if progress has changed, and use timeline_pull before final completion.".to_string());
     }
 
     if sections.is_empty() {

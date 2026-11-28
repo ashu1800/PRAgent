@@ -38,7 +38,7 @@ use crate::llm::{
     StopReason, TokenUsage, ToolResultContentPart, UserContentPart,
 };
 use crate::session::compaction::{
-    commit_compaction_summary, execute_compaction_job, prepare_compaction_job,
+    commit_compaction_summary, complete_text_once, execute_compaction_job, prepare_compaction_job,
 };
 use crate::session::goal::{
     advance_continuation_round, agent_create_goal, agent_update_goal, AgentUpdateGoalArgs,
@@ -228,6 +228,11 @@ pub enum AgentStreamEvent {
     UserMessageAppended {
         entry: Box<DisplayEntry>,
     },
+    SessionRenamed {
+        #[serde(rename = "sessionId")]
+        session_id: String,
+        name: String,
+    },
     RunFinished {
         #[serde(rename = "sessionId")]
         session_id: String,
@@ -285,6 +290,7 @@ pub struct AgentRunOptions {
     pub permission_mode_override: Option<String>,
     pub include_goal_tools: bool,
     pub include_timeline_tools: bool,
+    pub auto_title: bool,
     pub subagent_meta: Option<SubagentRunMeta>,
     pub initial_message_source: Option<MessageSource>,
 }
@@ -302,6 +308,7 @@ impl Default for AgentRunOptions {
             permission_mode_override: None,
             include_goal_tools: true,
             include_timeline_tools: true,
+            auto_title: false,
             subagent_meta: None,
             initial_message_source: None,
         }
@@ -319,6 +326,7 @@ pub async fn start_agent_run(
 ) {
     let options = AgentRunOptions {
         mcp_manager: Some(Arc::clone(&state.mcp)),
+        auto_title: true,
         ..Default::default()
     };
     start_agent_run_with_sink(
@@ -408,6 +416,10 @@ pub async fn start_agent_run_with_sink(
 
     flush_queued_inputs(&session_arc, &handle, is_root).await;
 
+    if is_root && options.auto_title && matches!(result, Ok(false)) {
+        maybe_auto_title_session(&session_arc, &session_id, &options, &handle.cancel, &sink).await;
+    }
+
     state
         .active_runs
         .remove_if(&session_id, |_, existing| existing.run_id == run_id);
@@ -441,6 +453,259 @@ pub async fn start_agent_run_with_sink(
                 error: Some(e.to_string()),
             });
         }
+    }
+}
+
+struct TurnLlmSetup {
+    paths: PiPaths,
+    cwd: PathBuf,
+    settings: PiSettings,
+    resolved_providers: Vec<crate::config::models::ResolvedProvider>,
+    context_build: crate::session::manager::SessionContextBuild,
+    api_key: Option<String>,
+    model: ResolvedModel,
+}
+
+async fn resolve_turn_llm_setup(
+    session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
+    options: &AgentRunOptions,
+) -> AppResult<TurnLlmSetup> {
+    let paths = PiPaths::resolve_with_dir(options.agent_dir_override.as_deref());
+    let cwd = {
+        let mgr = session_arc.lock().await;
+        PathBuf::from(&mgr.header.cwd)
+    };
+    let global_settings = load_settings(&paths.global_settings_path())?;
+    let proj_settings = {
+        let p = paths.project_settings_path(&cwd);
+        if p.exists() {
+            Some(load_settings(&p)?)
+        } else {
+            None
+        }
+    };
+    let settings = merge_settings(&global_settings, proj_settings.as_ref());
+    let models_cfg = load_models_config(&paths.models_path())?;
+    let resolved_providers = build_resolved_providers(&models_cfg);
+    let auth_store = AuthStore::load(&paths.auth_path())?;
+
+    let (context_build, mut api_key, model) = {
+        let mgr = session_arc.lock().await;
+        let built = mgr.build_context(&settings);
+        let resolved_model = if !built.active_provider.trim().is_empty()
+            && !built.active_model_id.trim().is_empty()
+        {
+            find_resolved_model(
+                &resolved_providers,
+                &built.active_provider,
+                &built.active_model_id,
+            )
+        } else {
+            None
+        }
+        .or_else(|| {
+            resolved_providers
+                .iter()
+                .find_map(|p| p.models.first().cloned())
+        })
+        .ok_or_else(|| {
+            if resolved_providers.is_empty() {
+                AppError::Config(
+                    "尚未配置模型供应商，请前往「设置 → 模型与密钥」添加供应商与模型。".to_string(),
+                )
+            } else {
+                AppError::Config(format!(
+                    "Model not found: {}/{}",
+                    built.active_provider, built.active_model_id
+                ))
+            }
+        })?;
+        let key = options
+            .api_key_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .map(|k| k.to_string())
+            .or_else(|| {
+                auth_store
+                    .resolve_api_key(&resolved_model.provider, &models_cfg)
+                    .map(|(k, _)| k)
+            });
+        (built, key, resolved_model)
+    };
+    if options.api_key_override.is_none() {
+        if let Some(fresh_oauth) =
+            refresh_oauth_if_expired(&paths.auth_path(), &model.provider).await
+        {
+            api_key = Some(fresh_oauth);
+        }
+    }
+
+    Ok(TurnLlmSetup {
+        paths,
+        cwd,
+        settings,
+        resolved_providers,
+        context_build,
+        api_key,
+        model,
+    })
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut out: String = text.chars().take(max_chars).collect();
+    if text.chars().count() > max_chars {
+        out.push('…');
+    }
+    out
+}
+
+fn sanitize_generated_title(raw: &str) -> Option<String> {
+    let first_line = raw.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let mut cleaned = first_line.to_string();
+    for prefix in ["Title:", "title:", "标题：", "标题:"] {
+        if let Some(rest) = cleaned.strip_prefix(prefix) {
+            cleaned = rest.trim().to_string();
+        }
+    }
+    let trim_chars: &[char] = &[
+        '"', '\'', '`', '“', '”', '‘', '’', '「', '」', '《', '》', '*', ' ',
+    ];
+    cleaned = cleaned.trim_matches(trim_chars).to_string();
+    cleaned = cleaned
+        .trim_end_matches(['。', '.'])
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if cleaned.is_empty() {
+        return None;
+    }
+    Some(truncate_chars(&cleaned, 36))
+}
+
+fn extract_first_turn_excerpt(
+    entries: &[crate::session::schema::SessionLine],
+) -> Option<(String, String)> {
+    let mut first_user: Option<String> = None;
+    let mut last_assistant: Option<String> = None;
+
+    for entry in entries {
+        match &entry.payload {
+            SessionPayload::Message {
+                message: AgentMessage::User { content, .. },
+            } if first_user.is_none() => {
+                let raw = content
+                    .iter()
+                    .filter_map(|part| match part {
+                        UserContentPart::Text { text } => Some(text.as_str()),
+                        UserContentPart::Image { .. } => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let cleaned = raw
+                    .split("\n\n<attached_files>\n")
+                    .next()
+                    .unwrap_or(&raw)
+                    .trim();
+                if !cleaned.is_empty()
+                    && !(cleaned.starts_with("<goal_continue ")
+                        && cleaned.ends_with("</goal_continue>"))
+                {
+                    first_user = Some(truncate_chars(cleaned, 1000));
+                }
+            }
+            SessionPayload::Message {
+                message: AgentMessage::Assistant { content, .. },
+            } => {
+                let text = content
+                    .iter()
+                    .filter_map(|part| match part {
+                        AssistantContentPart::Text { text } if !text.trim().is_empty() => {
+                            Some(text.trim())
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !text.is_empty() {
+                    last_assistant = Some(truncate_chars(&text, 1200));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let user = first_user.unwrap_or_default();
+    let assistant = last_assistant.unwrap_or_default();
+    if user.is_empty() && assistant.is_empty() {
+        return None;
+    }
+    Some((user, assistant))
+}
+
+async fn maybe_auto_title_session(
+    session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
+    session_id: &str,
+    options: &AgentRunOptions,
+    cancel: &CancellationToken,
+    sink: &EventSink,
+) {
+    let excerpt = {
+        let mgr = session_arc.lock().await;
+        if mgr.session_name().is_some() {
+            return;
+        }
+        extract_first_turn_excerpt(&mgr.entries)
+    };
+    let Some((user_snippet, assistant_snippet)) = excerpt else {
+        return;
+    };
+    let Ok(setup) = resolve_turn_llm_setup(session_arc, options).await else {
+        return;
+    };
+
+    let registry = ProviderRegistry::new();
+    let provider = registry.get(setup.model.api);
+    let prompt_text = format!(
+        "Summarize the conversation below into one short session title (about 4–18 Chinese characters or 3–7 English words, matching the user's language). Keep key technical or module names when helpful.\n\n<user_prompt>\n{user_snippet}\n</user_prompt>\n\n<assistant_reply>\n{assistant_snippet}\n</assistant_reply>"
+    );
+    let system_prompt = "You generate a concise session title summarizing the first turn of a coding assistant conversation. Output ONLY the plain title text with no quotes, markdown, prefixes, or trailing punctuation.";
+
+    let raw_res = tokio::time::timeout(
+        std::time::Duration::from_secs(12),
+        complete_text_once(
+            provider.as_ref(),
+            &setup.model,
+            setup.api_key,
+            system_prompt,
+            prompt_text,
+            64,
+            cancel.clone(),
+        ),
+    )
+    .await;
+    let Ok(Ok(raw_title)) = raw_res else {
+        return;
+    };
+    let Some(title) = sanitize_generated_title(&raw_title) else {
+        return;
+    };
+
+    let saved = {
+        let mut mgr = session_arc.lock().await;
+        if mgr.session_name().is_some() {
+            return;
+        }
+        mgr.append_payload(SessionPayload::SessionInfo {
+            name: Some(title.clone()),
+        })
+        .is_ok()
+    };
+    if saved {
+        sink.send(AgentStreamEvent::SessionRenamed {
+            session_id: session_id.to_string(),
+            name: title,
+        });
     }
 }
 
@@ -606,77 +871,15 @@ async fn run_loop(
         turn_index += 1;
 
         // 1. Load fresh settings, models, auth, and build context
-        let paths = PiPaths::resolve_with_dir(options.agent_dir_override.as_deref());
-        let cwd = {
-            let mgr = session_arc.lock().await;
-            PathBuf::from(&mgr.header.cwd)
-        };
-        let global_settings = load_settings(&paths.global_settings_path())?;
-        let proj_settings = {
-            let p = paths.project_settings_path(&cwd);
-            if p.exists() {
-                Some(load_settings(&p)?)
-            } else {
-                None
-            }
-        };
-        let settings = merge_settings(&global_settings, proj_settings.as_ref());
-        let models_cfg = load_models_config(&paths.models_path())?;
-        let resolved_providers = build_resolved_providers(&models_cfg);
-        let auth_store = AuthStore::load(&paths.auth_path())?;
-
-        let (mut context_build, mut api_key, model) = {
-            let mgr = session_arc.lock().await;
-            let built = mgr.build_context(&settings);
-            let resolved_model = if !built.active_provider.trim().is_empty()
-                && !built.active_model_id.trim().is_empty()
-            {
-                find_resolved_model(
-                    &resolved_providers,
-                    &built.active_provider,
-                    &built.active_model_id,
-                )
-            } else {
-                None
-            }
-            .or_else(|| {
-                resolved_providers
-                    .iter()
-                    .find_map(|p| p.models.first().cloned())
-            })
-            .ok_or_else(|| {
-                if resolved_providers.is_empty() {
-                    AppError::Config(
-                        "尚未配置模型供应商，请前往「设置 → 模型与密钥」添加供应商与模型。"
-                            .to_string(),
-                    )
-                } else {
-                    AppError::Config(format!(
-                        "Model not found: {}/{}",
-                        built.active_provider, built.active_model_id
-                    ))
-                }
-            })?;
-            let key = options
-                .api_key_override
-                .as_deref()
-                .map(str::trim)
-                .filter(|k| !k.is_empty())
-                .map(|k| k.to_string())
-                .or_else(|| {
-                    auth_store
-                        .resolve_api_key(&resolved_model.provider, &models_cfg)
-                        .map(|(k, _)| k)
-                });
-            (built, key, resolved_model)
-        };
-        if options.api_key_override.is_none() {
-            if let Some(fresh_oauth) =
-                refresh_oauth_if_expired(&paths.auth_path(), &model.provider).await
-            {
-                api_key = Some(fresh_oauth);
-            }
-        }
+        let TurnLlmSetup {
+            paths,
+            cwd,
+            settings,
+            resolved_providers,
+            mut context_build,
+            api_key,
+            model,
+        } = resolve_turn_llm_setup(session_arc, options).await?;
 
         let provider = registry.get(model.api);
 
@@ -867,11 +1070,14 @@ async fn run_loop(
             }
 
             let mut req_messages = context_build.llm_messages.clone();
+            let include_plan_snapshot =
+                matches!(req_messages.last(), Some(AgentMessage::User { .. }));
             let timeline_reminder = if options.subagent_meta.is_none() && timeline_enabled {
                 build_timeline_turn_reminder(
                     &context_build.timeline_state.view,
                     stale_timeline_steps,
                     tl_cfg.effective_reminder_iterations(),
+                    include_plan_snapshot,
                 )
             } else {
                 None

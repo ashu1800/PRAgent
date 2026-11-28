@@ -1893,8 +1893,35 @@ mod tests {
         assert!(build_transient_mode_reminder(false, None).is_none());
         let plan_rem = build_transient_mode_reminder(true, None).expect("plan reminder");
         assert!(plan_rem.contains("<system-reminder>"));
+        assert!(plan_rem.contains("DO NOT mention"));
         assert!(plan_rem.contains("exit_plan_mode"));
         assert!(!base_prompt.contains("Plan Mode (Active)"));
+
+        // Mid-loop tool steps skip repeating unchanged timeline plan snapshots
+        let sample_view = crate::session::timeline::TimelineView {
+            active_tree_id: Some("t1".to_string()),
+            trees: vec![crate::session::timeline::TimelineTree {
+                id: "t1".to_string(),
+                title: "Review".to_string(),
+                description: String::new(),
+                tasks: Vec::new(),
+                created_at: 1,
+                last_task_update: None,
+            }],
+            annotations: Vec::new(),
+            reports: Vec::new(),
+            error: None,
+        };
+        assert!(
+            crate::agent::timeline_exec::build_timeline_turn_reminder(&sample_view, 1, 24, false)
+                .is_none(),
+            "intermediate tool steps without open discussions or stale checkpoints should stay silent"
+        );
+        let start_tl =
+            crate::agent::timeline_exec::build_timeline_turn_reminder(&sample_view, 1, 24, true)
+                .expect("turn-start snapshot");
+        assert!(start_tl.contains("<timeline_state>"));
+        assert!(!start_tl.contains("not a new request"));
 
         // Anthropic 1h cache TTL opt-in
         let req_1h = LlmRequest {

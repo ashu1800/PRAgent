@@ -2757,3 +2757,79 @@ async fn e2e_subagent_model_and_thinking_inheritance_and_overrides() {
     );
     let _ = std::fs::remove_dir_all(base);
 }
+
+#[tokio::test]
+async fn e2e_auto_session_title_summarization() {
+    let (base, agent_dir, ws) = new_temp_env("auto_session_title");
+    let srv = RoutedMockServer::start(|req, _| {
+        let s = req.to_string();
+        if s.contains("Summarize the conversation below into one short session title") {
+            return openai_chat_text_sse("「后端 Rust 安全审查。」");
+        }
+        openai_chat_text_sse("已完成 src-tauri 后端代码与安全审查。")
+    })
+    .await;
+
+    let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
+    std::fs::create_dir_all(paths.sessions_dir()).unwrap();
+    write_mock_provider_config(
+        &agent_dir,
+        "mock",
+        &srv.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "mock-model",
+        128_000,
+    );
+
+    let mgr = SessionManager::create_in_memory(&ws, "mock", "mock-model", ThinkingLevel::Off, None)
+        .unwrap();
+    let sid = mgr.header.id.clone();
+    let state = Arc::new(AppRuntimeState::new());
+    let session_arc = Arc::new(tokio::sync::Mutex::new(mgr));
+    state.sessions.insert(sid.clone(), Arc::clone(&session_arc));
+    let handle = ActiveRunHandle::new("r_title_1".to_string());
+    state.active_runs.insert(sid.clone(), handle.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    tokio::spawn(start_agent_run_with_sink(
+        Arc::clone(&state),
+        Arc::clone(&session_arc),
+        sid.clone(),
+        "r_title_1".to_string(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "请帮我详细检查一下当前项目后端有哪些安全风险".to_string(),
+            }],
+            timestamp: 1,
+        },
+        handle,
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir),
+            non_interactive: true,
+            auto_title: true,
+            ..Default::default()
+        },
+        EventSink::Channel(tx),
+    ));
+
+    let mut renamed: Option<String> = None;
+    while let Some(ev) = recv_ev(&mut rx).await {
+        match ev {
+            AgentStreamEvent::SessionRenamed { session_id, name } if session_id == sid => {
+                renamed = Some(name);
+            }
+            AgentStreamEvent::RunFinished { .. } => break,
+            _ => {}
+        }
+    }
+
+    assert_eq!(renamed.as_deref(), Some("后端 Rust 安全审查"));
+    let mgr_after = session_arc.lock().await;
+    assert_eq!(
+        mgr_after.session_name().as_deref(),
+        Some("后端 Rust 安全审查")
+    );
+    drop(mgr_after);
+    assert_eq!(srv.requests.lock().await.len(), 2);
+    let _ = std::fs::remove_dir_all(base);
+}

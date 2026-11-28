@@ -37,7 +37,7 @@ import { useSessionStore } from "@/stores/useSessionStore";
 import { useUpdateStore } from "@/stores/useUpdateStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { api } from "@/lib/tauri";
-import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
+import { deriveFallbackSessionTitle, normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { useI18n } from "@/lib/i18n";
@@ -142,10 +142,17 @@ export const TitleBar: React.FC = () => {
     setOpenInOpen(false);
   };
 
+  const displayedTitle =
+    currentSession?.name ||
+    (currentSession ? deriveFallbackSessionTitle(currentSession.linearEntries) : "") ||
+    t("header.untitledSession");
+
   const handleRenameSession = async () => {
     if (!currentSession) return;
     closeTitleMenu();
-    setRenameValue(currentSession.name || "");
+    setRenameValue(
+      currentSession.name || deriveFallbackSessionTitle(currentSession.linearEntries)
+    );
     setRenaming(true);
   };
 
@@ -431,7 +438,7 @@ export const TitleBar: React.FC = () => {
             />
           ) : (
             <Tooltip
-              content={currentSession.name || t("header.untitledSession")}
+              content={displayedTitle}
               side="bottom"
               disabled={titleMenuOpen}
             >
@@ -445,7 +452,7 @@ export const TitleBar: React.FC = () => {
                 aria-haspopup="menu"
                 aria-expanded={titleMenuOpen}
               >
-                <span className="truncate">{currentSession.name || t("header.untitledSession")}</span>
+                <span className="truncate">{displayedTitle}</span>
                 <ChevronDown className="h-3.5 w-3.5 shrink-0 text-tx-tertiary" />
               </button>
             </Tooltip>
