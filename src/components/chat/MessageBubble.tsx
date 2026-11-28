@@ -13,6 +13,7 @@ import {
   Paperclip,
   RotateCcw,
   Bot,
+  FileDiff,
 } from "lucide-react";
 import type { DisplayEntry, ToolResultContentPart, ToolResultDetails } from "@/types/ipc";
 import { MarkdownRenderer } from "./MarkdownRenderer";
@@ -30,7 +31,7 @@ import { useI18n } from "@/lib/i18n";
 import { appPrompt } from "@/components/ui/AppDialog";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { safeCopyText } from "@/lib/clipboard";
-import { stripAttachedFilesXml } from "@/lib/agentHelpers";
+import { stripAttachedFilesXml, toRelativeDisplayPath } from "@/lib/agentHelpers";
 
 const EMPTY_LIVE_TOOLS: Record<string, LiveToolExec> = {};
 
@@ -136,10 +137,6 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   entry,
   toolResultMap,
   isLatestAssistant = false,
-  usageModel,
-  usageInput,
-  usageCacheRead,
-  usageOutput,
   compactProcess = false,
   showRetry = false,
   processPlan,
@@ -587,7 +584,6 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
     return nodes;
   })();
 
-  const hasTaskUsage = usageInput !== undefined && usageOutput !== undefined;
   const isAborted = message.stopReason === "aborted";
   const showAbortedBadge = isAborted && !suppressAbortedNote;
 
@@ -596,7 +592,6 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
     suppressAbortedNote &&
     renderedParts.length === 0 &&
     !label &&
-    !hasTaskUsage &&
     !turnDiffSummary
   ) {
     return null;
@@ -605,7 +600,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   return (
     <div
       className={`group flex flex-col gap-1.5 ${
-        hasTaskUsage || isLatestAssistant ? "mt-2 mb-3" : "mt-1.5 mb-1"
+        isLatestAssistant || turnDiffSummary ? "mt-2 mb-3" : "mt-1.5 mb-1"
       }`}
     >
       {label && (
@@ -624,63 +619,11 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
         </div>
       )}
 
-      {(hasTaskUsage || turnDiffSummary) ? (
+      {turnDiffSummary && <TurnDiffSummaryBar summary={turnDiffSummary} readOnly={readOnly} />}
+
+      {turnDiffSummary && ActionBar ? (
         <div className="mt-0.5 flex flex-wrap items-center justify-between gap-2 min-h-[28px]">
           {ActionBar}
-          <div className="ml-auto flex flex-wrap items-center justify-end gap-2.5">
-            {hasTaskUsage && (
-              <div className="flex items-center gap-1.5 text-[11px] text-tx-muted tabular-nums opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
-                <span>{usageModel || message.model}</span>
-                <span>·</span>
-                <span>
-                  {usageInput!.toLocaleString()} {t("msg.in")}
-                </span>
-                {(usageCacheRead ?? 0) > 0 && (
-                  <span>
-                    · {(usageCacheRead ?? 0).toLocaleString()} {t("msg.cached")}
-                  </span>
-                )}
-                <span>
-                  · {usageOutput!.toLocaleString()} {t("msg.out")}
-                </span>
-              </div>
-            )}
-            {turnDiffSummary && (
-              <Tooltip content={t("turn.viewChanges")} disabled={readOnly}>
-                <button
-                  type="button"
-                  disabled={readOnly}
-                  onClick={() => {
-                    if (readOnly) return;
-                    useAppStore.getState().setActiveWorkbenchTab("changes");
-                    void useWorkspaceStore.getState().refreshGitDiff();
-                  }}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border-[0.5px] border-bd-subtle bg-surface/85 px-2.5 py-1 text-[12px] leading-none transition-colors ${
-                    readOnly
-                      ? "cursor-default"
-                      : "hover:bg-hover-solid hover:border-bd-strong cursor-pointer"
-                  }`}
-                >
-                <span className="text-tx-secondary">
-                  {turnDiffSummary.fileCount === 1
-                    ? t("turn.fileChangedOne")
-                    : t("turn.filesChanged", { count: turnDiffSummary.fileCount })}
-                </span>
-                <span className="inline-flex items-center gap-1 font-mono text-[11.5px] font-medium tabular-nums">
-                  {(turnDiffSummary.addedLines > 0 || turnDiffSummary.removedLines === 0) && (
-                    <span className="text-success">+{turnDiffSummary.addedLines}</span>
-                  )}
-                  {turnDiffSummary.removedLines > 0 && (
-                    <span className="text-danger">-{turnDiffSummary.removedLines}</span>
-                  )}
-                </span>
-                {!readOnly && (
-                  <ChevronRight className="h-3.5 w-3.5 text-tx-muted" strokeWidth={1.75} />
-                )}
-                </button>
-              </Tooltip>
-            )}
-          </div>
         </div>
       ) : !isPending && ActionBar ? (
         <div className="pointer-events-none relative h-0">
@@ -694,6 +637,111 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
 });
 
 MessageBubble.displayName = "MessageBubble";
+
+const TurnDiffSummaryBar: React.FC<{ summary: TurnDiffSummary; readOnly: boolean }> = ({
+  summary,
+  readOnly,
+}) => {
+  const { t } = useI18n();
+  const cwd = useWorkspaceStore((s) => s.cwd);
+  const [expanded, setExpanded] = useState(false);
+
+  const openChangesTab = () => {
+    if (readOnly) return;
+    useAppStore.getState().setActiveWorkbenchTab("changes");
+    void useWorkspaceStore.getState().refreshGitDiff();
+  };
+
+  return (
+    <div className="mt-1.5 w-full rounded-xl border-[0.5px] border-bd-subtle bg-surface/65 overflow-hidden">
+      <div className="flex items-center justify-between gap-2 px-3 py-1.5">
+        <button
+          type="button"
+          onClick={() => {
+            if (summary.files.length > 0) {
+              setExpanded((v) => !v);
+            }
+          }}
+          aria-expanded={expanded}
+          className={`flex min-w-0 items-center gap-1.5 text-left text-[12px] leading-5 ${
+            summary.files.length > 0
+              ? "cursor-pointer hover:text-tx-primary"
+              : "cursor-default"
+          }`}
+        >
+          <span className="text-tx-secondary truncate">
+            {summary.fileCount === 1
+              ? t("turn.fileChangedOne")
+              : t("turn.filesChanged", { count: summary.fileCount })}
+          </span>
+          <span className="inline-flex items-center gap-1 font-mono text-[12px] font-medium tabular-nums shrink-0">
+            {(summary.addedLines > 0 || summary.removedLines === 0) && (
+              <span className="text-success">+{summary.addedLines}</span>
+            )}
+            {summary.removedLines > 0 && (
+              <span className="text-danger">-{summary.removedLines}</span>
+            )}
+          </span>
+          {summary.files.length > 0 && (
+            <ChevronRight
+              className={`h-3.5 w-3.5 shrink-0 text-tx-muted transition-transform duration-150 ${
+                expanded ? "rotate-90" : ""
+              }`}
+              strokeWidth={1.75}
+            />
+          )}
+        </button>
+
+        {!readOnly && (
+          <Tooltip content={t("turn.viewChanges")}>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                openChangesTab();
+              }}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border-[0.5px] border-bd-subtle bg-elevated/85 px-2.5 py-1 text-[12px] leading-none font-medium text-tx-secondary hover:bg-hover-solid hover:text-tx-primary hover:border-bd-strong transition-colors cursor-pointer"
+            >
+              <FileDiff className="h-3.5 w-3.5 text-tx-muted" strokeWidth={1.75} />
+              <span>{t("turn.review")}</span>
+            </button>
+          </Tooltip>
+        )}
+      </div>
+
+      {expanded && summary.files.length > 0 && (
+        <div className="border-t-[0.5px] border-bd-subtle/80 px-2 py-1.5 space-y-0.5 bg-surface/40">
+          {summary.files.map((file) => {
+            const label = toRelativeDisplayPath(file.path, cwd) || file.path;
+            return (
+              <button
+                key={file.path}
+                type="button"
+                disabled={readOnly}
+                onClick={openChangesTab}
+                className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[11.5px] ${
+                  readOnly
+                    ? "cursor-default"
+                    : "cursor-pointer hover:bg-hover/70"
+                }`}
+              >
+                <span className="truncate font-mono text-tx-secondary">{label}</span>
+                <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] font-medium tabular-nums">
+                  {(file.addedLines > 0 || file.removedLines === 0) && (
+                    <span className="text-success">+{file.addedLines}</span>
+                  )}
+                  {file.removedLines > 0 && (
+                    <span className="text-danger">-{file.removedLines}</span>
+                  )}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
 
 interface ParsedAttachedFile {
   path: string;

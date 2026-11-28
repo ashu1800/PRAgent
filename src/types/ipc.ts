@@ -942,6 +942,7 @@ export type AgentStreamEvent =
       subagents: SubagentInfo[];
     }
   | { type: "subagentInboxAppended"; sessionId: string; entry: DisplayEntry }
+  | { type: "userMessageAppended"; entry: DisplayEntry }
   | { type: "runFinished"; sessionId: string; runId: string; status: "completed" | "aborted" | "error"; error?: string };
 
 export type TerminalEvent =

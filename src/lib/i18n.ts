@@ -278,6 +278,7 @@ const zhCN = {
   "turn.fileChangedOne": "1 个文件已变更",
   "turn.filesChanged": "{count} 个文件已变更",
   "turn.viewChanges": "在工作台查看代码变更",
+  "turn.review": "审查",
 
   // RightWorkbench & Tabs
   "wb.resizeTip": "拖拽调整工作台宽度",
@@ -1183,6 +1184,7 @@ const en: Record<I18nKey, string> = {
   "turn.fileChangedOne": "1 file changed",
   "turn.filesChanged": "{count} files changed",
   "turn.viewChanges": "View file changes",
+  "turn.review": "Review",
 
   "wb.resizeTip": "Drag to resize panel",
   "wb.closePane": "Close pane (Ctrl+\\)",

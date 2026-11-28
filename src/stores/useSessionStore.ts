@@ -1917,6 +1917,7 @@ function handleStreamEvent(
       break;
 
     case "subagentInboxAppended":
+    case "userMessageAppended":
       set((s) =>
         updateSessionRun(
           s,

@@ -231,7 +231,15 @@ describe("chatTurns", () => {
       tr("e2", "edit", "src/a.ts", 5, 1),
       tr("w1", "write", "src/b.ts", 26, 4),
     ]);
-    assert.deepEqual(summary, { fileCount: 2, addedLines: 41, removedLines: 8 });
+    assert.deepEqual(summary, {
+      fileCount: 2,
+      addedLines: 41,
+      removedLines: 8,
+      files: [
+        { path: "src/a.ts", addedLines: 15, removedLines: 4 },
+        { path: "src/b.ts", addedLines: 26, removedLines: 4 },
+      ],
+    });
   });
 });
 

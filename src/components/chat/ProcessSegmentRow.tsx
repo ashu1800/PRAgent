@@ -11,7 +11,12 @@ import { useI18n } from "@/lib/i18n";
 import { useSessionStore, type LiveToolExec } from "@/stores/useSessionStore";
 import type { ProcessSegment } from "@/lib/processSegments";
 import { ToolCard, type ToolCardProps } from "@/components/tools/ToolCard";
-import { describeRunningCall, summarizeCompletedCalls } from "@/components/tools/ToolCallGroup";
+import {
+  CallsDiffStat,
+  describeRunningCall,
+  summarizeCallsDiff,
+  summarizeCompletedCalls,
+} from "@/components/tools/ToolCallGroup";
 import { ThinkingBlock } from "./ThinkingBlock";
 import type { PairedToolResult } from "./MessageBubble";
 
@@ -110,6 +115,7 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = ({
   const errorCount = calls.filter((c) => c.status === "error").length;
   const completedCount = calls.filter((c) => c.status === "done" || c.status === "error").length;
   const totalDurationMs = calls.reduce((acc, c) => acc + (c.durationMs ?? 0), 0);
+  const diffStat = runningCall ? null : summarizeCallsDiff(calls);
   const summary = runningCall
     ? describeRunningCall(runningCall, t)
     : calls.length > 0
@@ -165,6 +171,7 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = ({
         <span className="text-tx-muted opacity-50 group-hover:opacity-100 transition-opacity shrink-0">
           {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
         </span>
+        {calls.length > 0 && <CallsDiffStat diff={diffStat} />}
       </button>
 
       {open && (

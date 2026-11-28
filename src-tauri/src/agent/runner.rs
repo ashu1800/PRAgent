@@ -225,6 +225,9 @@ pub enum AgentStreamEvent {
         session_id: String,
         entry: Box<DisplayEntry>,
     },
+    UserMessageAppended {
+        entry: Box<DisplayEntry>,
+    },
     RunFinished {
         #[serde(rename = "sessionId")]
         session_id: String,
@@ -1151,7 +1154,7 @@ async fn run_loop(
             if !steering_msgs.is_empty() {
                 let mut mgr = session_arc.lock().await;
                 for u_msg in steering_msgs {
-                    mgr.append_payload(SessionPayload::Message { message: u_msg })?;
+                    append_user_message_and_emit(&mut mgr, channel, u_msg)?;
                 }
                 continue;
             }
@@ -1187,14 +1190,14 @@ async fn run_loop(
                     if !steer.is_empty() {
                         let mut mgr = session_arc.lock().await;
                         for u_msg in steer {
-                            mgr.append_payload(SessionPayload::Message { message: u_msg })?;
+                            append_user_message_and_emit(&mut mgr, channel, u_msg)?;
                         }
                         woke_with_input = true;
                         break;
                     }
                     if let Some(follow) = pop_follow_up_message(handle, channel) {
                         let mut mgr = session_arc.lock().await;
-                        mgr.append_payload(SessionPayload::Message { message: follow })?;
+                        append_user_message_and_emit(&mut mgr, channel, follow)?;
                         woke_with_input = true;
                         break;
                     }
@@ -1218,14 +1221,14 @@ async fn run_loop(
                         if !steer.is_empty() {
                             let mut mgr = session_arc.lock().await;
                             for u_msg in steer {
-                                mgr.append_payload(SessionPayload::Message { message: u_msg })?;
+                                append_user_message_and_emit(&mut mgr, channel, u_msg)?;
                             }
                             woke_with_input = true;
                             break;
                         }
                         if let Some(follow) = pop_follow_up_message(handle, channel) {
                             let mut mgr = session_arc.lock().await;
-                            mgr.append_payload(SessionPayload::Message { message: follow })?;
+                            append_user_message_and_emit(&mut mgr, channel, follow)?;
                             woke_with_input = true;
                             break;
                         }
@@ -1243,7 +1246,7 @@ async fn run_loop(
             let next_follow = pop_follow_up_message(handle, channel);
             if let Some(user_msg) = next_follow {
                 let mut mgr = session_arc.lock().await;
-                mgr.append_payload(SessionPayload::Message { message: user_msg })?;
+                append_user_message_and_emit(&mut mgr, channel, user_msg)?;
                 continue;
             }
 
@@ -1274,12 +1277,14 @@ async fn run_loop(
                             next_goal.revision,
                             next_goal.objective
                         );
-                        mgr.append_payload(SessionPayload::Message {
-                            message: AgentMessage::User {
+                        append_user_message_and_emit(
+                            &mut mgr,
+                            channel,
+                            AgentMessage::User {
                                 content: vec![UserContentPart::Text { text: nudge }],
                                 timestamp: chrono::Utc::now().timestamp_millis(),
                             },
-                        })?;
+                        )?;
                         continue;
                     }
                 }
@@ -1881,7 +1886,7 @@ async fn check_and_apply_steering(
         })?;
     }
     for u_msg in steering_msgs {
-        mgr.append_payload(SessionPayload::Message { message: u_msg })?;
+        append_user_message_and_emit(&mut mgr, channel, u_msg)?;
     }
     Ok(true)
 }
@@ -2501,6 +2506,26 @@ async fn drain_subagent_inbox(
         }
     }
     Ok(count)
+}
+
+fn append_user_message_and_emit(
+    mgr: &mut SessionManager,
+    channel: &EventSink,
+    message: AgentMessage,
+) -> AppResult<()> {
+    let saved = mgr.append_payload(SessionPayload::Message {
+        message: message.clone(),
+    })?;
+    channel.send(AgentStreamEvent::UserMessageAppended {
+        entry: Box::new(DisplayEntry::Message {
+            id: saved.id,
+            timestamp: saved.timestamp,
+            label: None,
+            message,
+            source: None,
+        }),
+    });
+    Ok(())
 }
 
 fn drain_steering_messages(handle: &ActiveRunHandle, channel: &EventSink) -> Vec<AgentMessage> {

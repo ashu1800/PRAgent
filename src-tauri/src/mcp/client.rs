@@ -116,6 +116,17 @@ impl McpServerConnection {
         self.tools.read().await.clone()
     }
 
+    pub async fn cached_tools(&self) -> Vec<McpToolInfo> {
+        if self.dirty.swap(false, Ordering::SeqCst) {
+            let _ = self.refresh_tools().await;
+        }
+        let cached = self.tools.read().await.clone();
+        if !cached.is_empty() {
+            return cached;
+        }
+        self.tools().await
+    }
+
     pub async fn refresh_tools(&self) -> Result<Vec<McpToolInfo>, String> {
         let mut all = Vec::new();
         let mut cursor: Option<String> = None;
@@ -457,7 +468,50 @@ impl HttpClient {
         })
     }
 
+    async fn initialize_session(&self) -> Result<(), String> {
+        *self.session_id.write().await = None;
+        *self.protocol_version.write().await = None;
+        let init_result = self
+            .send_rpc(
+                "initialize",
+                json!({
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": { "name": "PRAgent", "version": env!("CARGO_PKG_VERSION") }
+                }),
+            )
+            .await?;
+        let negotiated = init_result
+            .get("protocolVersion")
+            .and_then(Value::as_str)
+            .unwrap_or(MCP_PROTOCOL_VERSION)
+            .to_string();
+        *self.protocol_version.write().await = Some(negotiated);
+        self.notify("notifications/initialized", json!({})).await
+    }
+
     async fn request(&self, method: &str, params: Value) -> Result<Value, String> {
+        let had_session = self.session_id.read().await.is_some();
+        match self.send_rpc(method, params.clone()).await {
+            Ok(value) => Ok(value),
+            Err(error)
+                if had_session
+                    && method != "initialize"
+                    && (error.starts_with("MCP HTTP 400") || error.starts_with("MCP HTTP 404")) =>
+            {
+                self.initialize_session().await?;
+                self.send_rpc(method, params).await
+            }
+            Err(error)
+                if method == "tools/list" && error.starts_with("MCP HTTP request failed:") =>
+            {
+                self.send_rpc(method, params).await
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn send_rpc(&self, method: &str, params: Value) -> Result<Value, String> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let payload = json!({
             "jsonrpc": "2.0",
@@ -475,6 +529,8 @@ impl HttpClient {
             .headers()
             .get("mcp-session-id")
             .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
         {
             *self.session_id.write().await = Some(session_id.to_string());
         }
@@ -524,25 +580,52 @@ impl HttpClient {
     }
 }
 
+fn parse_http_event_value(value: Value, id: u64) -> Option<Result<Value, String>> {
+    if let Some(items) = value.as_array() {
+        return items
+            .iter()
+            .find(|item| item.get("id").and_then(Value::as_u64) == Some(id))
+            .cloned()
+            .map(|item| response_result(item, id));
+    }
+    if value.get("id").and_then(Value::as_u64) == Some(id) || value.get("error").is_some() {
+        return Some(response_result(value, id));
+    }
+    None
+}
+
 fn parse_http_response(body: &str, id: u64) -> Result<Value, String> {
     if let Ok(value) = serde_json::from_str::<Value>(body) {
-        return response_result(value, id);
-    }
-    for line in body.lines() {
-        let Some(data) = line.trim_start().strip_prefix("data:") else {
-            continue;
-        };
-        let data = data.trim();
-        if data.is_empty() || data == "[DONE]" {
-            continue;
+        if let Some(res) = parse_http_event_value(value, id) {
+            return res;
         }
-        if let Ok(value) = serde_json::from_str::<Value>(data) {
-            if value.get("id").and_then(Value::as_u64) == Some(id) {
-                return response_result(value, id);
+    }
+    let mut data_lines: Vec<&str> = Vec::new();
+    for line in body.lines().chain(std::iter::once("")) {
+        let trimmed = line.trim_end_matches('\r');
+        if trimmed.is_empty() {
+            if !data_lines.is_empty() {
+                let payload = data_lines.join("\n");
+                data_lines.clear();
+                let payload = payload.trim();
+                if !payload.is_empty() && payload != "[DONE]" {
+                    if let Ok(value) = serde_json::from_str::<Value>(payload) {
+                        if let Some(res) = parse_http_event_value(value, id) {
+                            return res;
+                        }
+                    }
+                }
             }
+            continue;
+        }
+        if let Some(data) = trimmed.trim_start().strip_prefix("data:") {
+            data_lines.push(data.trim_start());
         }
     }
-    Err("MCP HTTP response did not contain a JSON-RPC result".to_string())
+    let preview = crate::llm::sanitize_error_body(body);
+    Err(format!(
+        "MCP HTTP response did not contain a JSON-RPC result ({preview})"
+    ))
 }
 
 fn response_result(value: Value, id: u64) -> Result<Value, String> {
@@ -575,21 +658,22 @@ pub fn tool_definition(server_id: &str, tool: &McpToolInfo) -> ToolDefinition {
     }
 }
 
+pub fn sanitize_mcp_segment(value: &str) -> String {
+    value
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
 pub fn safe_tool_name(server_id: &str, tool_name: &str) -> String {
-    let sanitize = |value: &str| {
-        value
-            .chars()
-            .map(|ch| {
-                if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
-                    ch
-                } else {
-                    '_'
-                }
-            })
-            .collect::<String>()
-    };
-    let server = sanitize(server_id);
-    let tool = sanitize(tool_name);
+    let server = sanitize_mcp_segment(server_id);
+    let tool = sanitize_mcp_segment(tool_name);
     let base = format!("mcp__{server}__{tool}");
     let sanitized_differently = server != server_id || tool != tool_name;
     if !sanitized_differently && base.len() <= 64 {

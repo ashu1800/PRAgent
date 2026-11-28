@@ -80,8 +80,8 @@ const SessionPanelBody: React.FC = () => {
 
   const [envOpen, setEnvOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(true);
-  const [outputsOpen, setOutputsOpen] = useState(true);
-  const [tasksOpen, setTasksOpen] = useState(true);
+  const [outputsOpen, setOutputsOpen] = useState(false);
+  const [tasksOpen, setTasksOpen] = useState(false);
   const [refreshingGit, setRefreshingGit] = useState(false);
 
   const handleRefreshGit = async () => {
@@ -436,24 +436,24 @@ const SessionPanelBody: React.FC = () => {
           )}
         </section>
 
-        {/* Outputs / Git Changes Card (shown only for Git repositories) */}
-        {isGitRepo && (
-          <section className={CARD_CLASS}>
-            <div className="flex w-full items-center justify-between gap-2">
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => setOutputsOpen((v) => !v)}
-                  aria-expanded={outputsOpen}
-                  className="flex items-center gap-1 text-left font-medium text-tx-primary cursor-pointer"
-                >
-                  <span>{t("session.panel.gitChanges")}</span>
-                  {outputsOpen ? (
-                    <ChevronDown className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.5} />
-                  ) : (
-                    <ChevronRight className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.5} />
-                  )}
-                </button>
+        {/* Outputs / Git Changes Card */}
+        <section className={CARD_CLASS}>
+          <div className="flex w-full items-center justify-between gap-2">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setOutputsOpen((v) => !v)}
+                aria-expanded={outputsOpen}
+                className="flex items-center gap-1 text-left font-medium text-tx-primary cursor-pointer"
+              >
+                <span>{t("session.panel.gitChanges")}</span>
+                {outputsOpen ? (
+                  <ChevronDown className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.5} />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.5} />
+                )}
+              </button>
+              {cwd && (
                 <Tooltip content={t("session.panel.refreshGitChanges")} wrapperClassName="inline-flex">
                   <button
                     type="button"
@@ -468,170 +468,186 @@ const SessionPanelBody: React.FC = () => {
                     />
                   </button>
                 </Tooltip>
-              </div>
-              {outputCount > 0 && (
-                <span className="flex shrink-0 items-center gap-1.5 font-mono text-[11px] tabular-nums">
-                  <span className="text-success">+{totalAddedLines}</span>
-                  <span className="text-danger">-{totalRemovedLines}</span>
-                </span>
               )}
             </div>
-
-            {outputsOpen && (
-              <div className="mt-2">
-                {visibleDiffRows.length === 0 ? (
-                  <div className="flex items-center gap-2 text-[11px] text-tx-muted">
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" strokeWidth={1.5} />
-                    <span>{t("session.panel.noGitChanges")}</span>
-                  </div>
-                ) : (
-                  <div className="space-y-1">
-                    {visibleDiffRows.map((row) => (
-                      <button
-                        key={row.key}
-                        type="button"
-                        onClick={() => setActiveWorkbenchTab("changes")}
-                        className="flex w-full min-w-0 items-center gap-2 rounded-[var(--ui-radius-pill)] px-1 py-0.5 text-left hover:bg-hover transition-colors cursor-pointer"
-                      >
-                        <FileTypeIcon filename={row.label} size={14} />
-                        <span
-                          className="min-w-0 flex-1 truncate font-mono text-[11px] text-tx-secondary"
-                          title={row.relPath}
-                        >
-                          {row.label}
-                        </span>
-                        <span className="ml-auto flex shrink-0 items-center gap-1.5 font-mono text-[10.5px] tabular-nums">
-                          <span className="text-success">+{row.addedLines}</span>
-                          <span className="text-danger">-{row.removedLines}</span>
-                        </span>
-                      </button>
-                    ))}
-                    {outputCount > 6 && (
-                      <div className="px-1 pt-0.5 text-[10.5px] text-tx-muted">
-                        {t("session.panel.moreFiles", { count: outputCount - 6 })}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-          </section>
-        )}
-
-        {/* Background Tasks & Subagents Card */}
-        {runningTaskCount > 0 && (
-          <section className={CARD_CLASS}>
-            <button
-              type="button"
-              onClick={() => setTasksOpen((v) => !v)}
-              aria-expanded={tasksOpen}
-              className="flex w-full items-center justify-between gap-2 text-left cursor-pointer"
-            >
-              <span className="flex items-center gap-1 font-medium text-tx-primary">
-                <span>{t("session.panel.background")}</span>
-                {tasksOpen ? (
-                  <ChevronDown className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.5} />
-                ) : (
-                  <ChevronRight className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.5} />
-                )}
+            {outputCount > 0 ? (
+              <span className="flex shrink-0 items-center gap-1.5 font-mono text-[11px] tabular-nums">
+                <span className="text-success">+{totalAddedLines}</span>
+                <span className="text-danger">-{totalRemovedLines}</span>
               </span>
-              {totalTasks > 0 && (
-                <span className="font-mono text-[11px] text-tx-muted tabular-nums">
-                  {totalTasks}
-                </span>
-              )}
-            </button>
+            ) : (
+              <span className="font-mono text-[11px] text-tx-muted tabular-nums">0</span>
+            )}
+          </div>
 
-            {tasksOpen && (
-              <div className="mt-2 space-y-1.5">
-                {backgroundTasks.map((task) => {
-                  const elapsed =
-                    task.startedAt !== undefined
-                      ? formatElapsedDuration(Math.max(0, nowMs - task.startedAt), locale)
-                      : "";
-                  return (
-                    <div key={task.id} className="flex items-center gap-2 rounded-[var(--ui-radius-pill)] bg-surface/60 px-2 py-1.5">
-                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
+          {outputsOpen && (
+            <div className="mt-2">
+              {!isGitRepo ? (
+                <div className="text-[11px] text-tx-muted">
+                  {cwd ? t("session.panel.notGitRepo") : t("session.panel.noWorkspace")}
+                </div>
+              ) : visibleDiffRows.length === 0 ? (
+                <div className="flex items-center gap-2 text-[11px] text-tx-muted">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" strokeWidth={1.5} />
+                  <span>{t("session.panel.noGitChanges")}</span>
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  {visibleDiffRows.map((row) => (
+                    <button
+                      key={row.key}
+                      type="button"
+                      onClick={() => setActiveWorkbenchTab("changes")}
+                      className="flex w-full min-w-0 items-center gap-2 rounded-[var(--ui-radius-pill)] px-1 py-0.5 text-left hover:bg-hover transition-colors cursor-pointer"
+                    >
+                      <FileTypeIcon filename={row.label} size={14} />
                       <span
                         className="min-w-0 flex-1 truncate font-mono text-[11px] text-tx-secondary"
-                        title={task.command}
+                        title={row.relPath}
                       >
-                        {task.command}
+                        {row.label}
                       </span>
-                      {elapsed && (
-                        <span className="shrink-0 font-mono text-[10px] text-tx-muted tabular-nums">
-                          {elapsed}
-                        </span>
-                      )}
+                      <span className="ml-auto flex shrink-0 items-center gap-1.5 font-mono text-[10.5px] tabular-nums">
+                        <span className="text-success">+{row.addedLines}</span>
+                        <span className="text-danger">-{row.removedLines}</span>
+                      </span>
+                    </button>
+                  ))}
+                  {outputCount > 6 && (
+                    <div className="px-1 pt-0.5 text-[10.5px] text-tx-muted">
+                      {t("session.panel.moreFiles", { count: outputCount - 6 })}
                     </div>
-                  );
-                })}
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
 
-                {subagentTree?.subagents.map((sub) => {
-                  const isChildRunning = sub.status === "running";
-                  const epochStart = sub.startedAt || sub.createdAt;
-                  const elapsedLabel = isChildRunning
-                    ? formatElapsedDuration(Math.max(0, nowMs - epochStart), locale)
-                    : sub.finishedAt !== undefined
-                      ? formatElapsedDuration(Math.max(0, sub.finishedAt - epochStart), locale)
-                      : "";
-                  return (
-                    <div
-                      key={sub.childId}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => openSubagentInspector(sub.rootSessionId, sub.childId)}
-                      onKeyDown={(e) => {
-                        if (e.target !== e.currentTarget) return;
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          openSubagentInspector(sub.rootSessionId, sub.childId);
-                        }
-                      }}
-                      className="group flex items-center gap-2 rounded-[var(--ui-radius-pill)] bg-surface/60 px-2 py-1.5 hover:bg-hover transition-colors cursor-pointer"
-                    >
-                      {isChildRunning ? (
+        {/* Background Tasks & Subagents Card */}
+        <section className={CARD_CLASS}>
+          <button
+            type="button"
+            onClick={() => setTasksOpen((v) => !v)}
+            aria-expanded={tasksOpen}
+            className="flex w-full items-center justify-between gap-2 text-left cursor-pointer"
+          >
+            <span className="flex items-center gap-1 font-medium text-tx-primary">
+              <span>{t("session.panel.background")}</span>
+              {tasksOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.5} />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.5} />
+              )}
+            </span>
+            <span className="flex items-center gap-1.5 font-mono text-[11px] text-tx-muted tabular-nums">
+              {runningTaskCount > 0 && (
+                <Loader2 className="h-3 w-3 animate-spin text-accent" />
+              )}
+              <span>{totalTasks}</span>
+            </span>
+          </button>
+
+          {tasksOpen && (
+            <div className="mt-2 space-y-1.5">
+              {totalTasks === 0 ? (
+                <div className="text-[11px] text-tx-muted">
+                  <div>{t("session.panel.noBackground")}</div>
+                  <div className="mt-0.5 text-[10.5px] opacity-80">
+                    {t("session.panel.noBackgroundHint")}
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {backgroundTasks.map((task) => {
+                    const elapsed =
+                      task.startedAt !== undefined
+                        ? formatElapsedDuration(Math.max(0, nowMs - task.startedAt), locale)
+                        : "";
+                    return (
+                      <div key={task.id} className="flex items-center gap-2 rounded-[var(--ui-radius-pill)] bg-surface/60 px-2 py-1.5">
                         <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
-                      ) : (
-                        <Bot className="h-3.5 w-3.5 shrink-0 text-tx-tertiary" strokeWidth={1.5} />
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-[11.5px] font-medium text-tx-primary">
-                          {sub.name}
-                        </div>
-                        <div className="truncate text-[10px] text-tx-muted" title={sub.label}>
-                          {sub.label}
-                        </div>
-                      </div>
-                      {elapsedLabel && (
-                        <span className="shrink-0 font-mono text-[10px] text-tx-muted tabular-nums">
-                          {elapsedLabel}
+                        <span
+                          className="min-w-0 flex-1 truncate font-mono text-[11px] text-tx-secondary"
+                          title={task.command}
+                        >
+                          {task.command}
                         </span>
-                      )}
-                      {isChildRunning ? (
-                        <Tooltip content={t("subagent.panel.interrupt")}>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void interruptSubagent(sub.rootSessionId, sub.childId);
-                            }}
-                            aria-label={t("subagent.panel.interrupt")}
-                            className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-danger hover:bg-danger-bg transition-colors cursor-pointer"
-                          >
-                            <OctagonX className="h-3.5 w-3.5" />
-                          </button>
-                        </Tooltip>
-                      ) : (
-                        <ExternalLink className="h-3 w-3 shrink-0 text-tx-muted opacity-0 group-hover:opacity-100 transition-opacity" />
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        )}
+                        {elapsed && (
+                          <span className="shrink-0 font-mono text-[10px] text-tx-muted tabular-nums">
+                            {elapsed}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {subagentTree?.subagents.map((sub) => {
+                    const isChildRunning = sub.status === "running";
+                    const epochStart = sub.startedAt || sub.createdAt;
+                    const elapsedLabel = isChildRunning
+                      ? formatElapsedDuration(Math.max(0, nowMs - epochStart), locale)
+                      : sub.finishedAt !== undefined
+                        ? formatElapsedDuration(Math.max(0, sub.finishedAt - epochStart), locale)
+                        : "";
+                    return (
+                      <div
+                        key={sub.childId}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => openSubagentInspector(sub.rootSessionId, sub.childId)}
+                        onKeyDown={(e) => {
+                          if (e.target !== e.currentTarget) return;
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            openSubagentInspector(sub.rootSessionId, sub.childId);
+                          }
+                        }}
+                        className="group flex items-center gap-2 rounded-[var(--ui-radius-pill)] bg-surface/60 px-2 py-1.5 hover:bg-hover transition-colors cursor-pointer"
+                      >
+                        {isChildRunning ? (
+                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
+                        ) : (
+                          <Bot className="h-3.5 w-3.5 shrink-0 text-tx-tertiary" strokeWidth={1.5} />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[11.5px] font-medium text-tx-primary">
+                            {sub.name}
+                          </div>
+                          <div className="truncate text-[10px] text-tx-muted" title={sub.label}>
+                            {sub.label}
+                          </div>
+                        </div>
+                        {elapsedLabel && (
+                          <span className="shrink-0 font-mono text-[10px] text-tx-muted tabular-nums">
+                            {elapsedLabel}
+                          </span>
+                        )}
+                        {isChildRunning ? (
+                          <Tooltip content={t("subagent.panel.interrupt")}>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void interruptSubagent(sub.rootSessionId, sub.childId);
+                              }}
+                              aria-label={t("subagent.panel.interrupt")}
+                              className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-danger hover:bg-danger-bg transition-colors cursor-pointer"
+                            >
+                              <OctagonX className="h-3.5 w-3.5" />
+                            </button>
+                          </Tooltip>
+                        ) : (
+                          <ExternalLink className="h-3 w-3 shrink-0 text-tx-muted opacity-0 group-hover:opacity-100 transition-opacity" />
+                        )}
+                      </div>
+                    );
+                  })}
+                </>
+              )}
+            </div>
+          )}
+        </section>
       </div>
     </aside>
   );

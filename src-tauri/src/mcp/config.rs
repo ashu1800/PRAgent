@@ -22,7 +22,7 @@ impl TransportKind {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct McpServerConfig {
     #[serde(alias = "type", skip_serializing_if = "Option::is_none")]

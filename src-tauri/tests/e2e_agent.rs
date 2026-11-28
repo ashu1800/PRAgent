@@ -1863,6 +1863,7 @@ async fn e2e_sse_error_truncated_eof_steering_and_malformed_tool() {
 
         let mut malformed_err_seen = false;
         let mut steer_injected = false;
+        let mut user_appended_seen = false;
         let mut text_buf = String::new();
         let mut finished_status = String::new();
         while let Some(ev) = recv_ev(&mut rx).await {
@@ -1877,6 +1878,15 @@ async fn e2e_sse_error_truncated_eof_steering_and_malformed_tool() {
                     let s = serde_json::to_string(&result).unwrap();
                     assert!(s.contains("Malformed JSON arguments"));
                     malformed_err_seen = true;
+                }
+                AgentStreamEvent::UserMessageAppended { entry } => {
+                    if let pragent_lib::session::schema::DisplayEntry::Message { message, .. } =
+                        *entry
+                    {
+                        if matches!(message, pragent_lib::llm::AgentMessage::User { .. }) {
+                            user_appended_seen = true;
+                        }
+                    }
                 }
                 AgentStreamEvent::TextDelta { delta, .. } => {
                     text_buf.push_str(&delta);
@@ -1906,6 +1916,10 @@ async fn e2e_sse_error_truncated_eof_steering_and_malformed_tool() {
         assert!(
             steer_injected,
             "expected steer queued during text-only turn"
+        );
+        assert!(
+            user_appended_seen,
+            "expected UserMessageAppended event when steering message is drained into session"
         );
         assert_eq!(finished_status, "completed");
         assert!(text_buf.contains("First text"));

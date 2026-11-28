@@ -137,6 +137,41 @@ export function describeRunningCall(c: ToolCardProps, t: TranslateFn): string {
   return arg ? `${verb} · ${arg}` : verb;
 }
 
+export function summarizeCallsDiff(
+  calls: readonly ToolCardProps[]
+): { addedLines: number; removedLines: number } | null {
+  let addedLines = 0;
+  let removedLines = 0;
+  let hasDiff = false;
+  for (const c of calls) {
+    if (c.status === "error") continue;
+    const added = c.details?.addedLines;
+    const removed = c.details?.removedLines;
+    if (typeof added === "number" && Number.isFinite(added)) {
+      addedLines += Math.max(0, added);
+      hasDiff = true;
+    }
+    if (typeof removed === "number" && Number.isFinite(removed)) {
+      removedLines += Math.max(0, removed);
+      hasDiff = true;
+    }
+  }
+  if (!hasDiff || (addedLines === 0 && removedLines === 0)) return null;
+  return { addedLines, removedLines };
+}
+
+export const CallsDiffStat: React.FC<{
+  diff: { addedLines: number; removedLines: number } | null;
+}> = ({ diff }) => {
+  if (!diff) return null;
+  return (
+    <span className="inline-flex items-center gap-1 font-mono text-[11px] shrink-0 tabular-nums">
+      {diff.addedLines > 0 && <span className="text-success">+{diff.addedLines}</span>}
+      {diff.removedLines > 0 && <span className="text-danger">-{diff.removedLines}</span>}
+    </span>
+  );
+};
+
 export const ToolCallGroup: React.FC<ToolCallGroupProps> = ({ calls }) => {
   const groupToolCalls = useAppStore((s) => s.groupToolCalls);
 
@@ -183,6 +218,7 @@ const GroupedCallsInner: React.FC<{
     (c) => c.status === "done" || c.status === "error"
   ).length;
   const totalDurationMs = calls.reduce((acc, c) => acc + (c.durationMs ?? 0), 0);
+  const diffStat = runningCall ? null : summarizeCallsDiff(calls);
 
   return (
     <div className="my-0.5 flex flex-col">
@@ -232,6 +268,7 @@ const GroupedCallsInner: React.FC<{
             <ChevronRight className="w-3.5 h-3.5" />
           )}
         </span>
+        <CallsDiffStat diff={diffStat} />
       </button>
 
       {open && (
