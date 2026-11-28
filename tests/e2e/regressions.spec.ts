@@ -472,6 +472,7 @@ test("tool rows display live action verbs without redundant status bar above com
 
   await expect(page.getByText(/正在读取|Reading/i).first()).toBeVisible({ timeout: 10_000 });
   await expect(page.getByText(/执行工具:|Running tool:/i)).toHaveCount(0);
+  await expect(page.getByText(/等待模型响应|Waiting for model/i)).toHaveCount(0);
   await waitForRunsToFinish(page);
 });
 
@@ -492,12 +493,16 @@ test("new session inherits previous session model and thinking level", async ({ 
 test("SessionPanel git changes card renders compact filename with trailing line counts", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
   const panel = page.locator("aside:visible").last();
-  await expect(panel.getByText(/Git 变更|Git changes/i)).toBeVisible();
+  const gitHeader = panel.locator("button", { hasText: /Git 变更|Git changes/i }).first();
+  await expect(gitHeader).toBeVisible();
+  await expect(gitHeader).toContainText("+4");
+  await expect(gitHeader).toContainText("-2");
   const rowBtn = panel.locator("button", { hasText: "format.ts" }).first();
   await expect(rowBtn).toBeVisible();
   await expect(rowBtn).not.toContainText("src/lib/format.ts");
   await expect(rowBtn).toContainText("+4");
   await expect(rowBtn).toContainText("-2");
+  await expect(panel.locator("button", { hasText: /后台任务|Background tasks/i })).toHaveCount(0);
 });
 
 test("GitHub updater checks, downloads, and prompts relaunch", async ({ page }) => {
@@ -514,4 +519,131 @@ test("GitHub updater checks, downloads, and prompts relaunch", async ({ page }) 
   await dialog.getByRole("button", { name: /下载并安装|Download & Install/i }).click();
   await expect(dialog.getByRole("button", { name: /立即重启|Restart Now/i })).toBeVisible();
   await expect(page.getByRole("button", { name: /重启以更新|Restart to Update/i })).toBeVisible();
+});
+
+test("Settings Skills management toggles, creates, imports from other agents, and deletes", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+
+  await page.getByRole("button", { name: /设置|Settings/i }).first().click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: /Skills/i }).click();
+
+  await expect(dialog.getByText("/skill:code-review")).toBeVisible();
+  await expect(dialog.getByText("/skill:format-helper")).toBeVisible();
+
+  // Toggle disable / enable
+  const firstRowToggle = dialog.getByRole("switch").first();
+  await expect(firstRowToggle).toBeChecked();
+  await firstRowToggle.click();
+  await expect(firstRowToggle).not.toBeChecked();
+  await expect(dialog.getByText(/已禁用|Disabled/i)).toBeVisible();
+  await firstRowToggle.click();
+  await expect(firstRowToggle).toBeChecked();
+
+  // Import from other Agents (Claude Code)
+  await dialog.getByRole("button", { name: /导入 Skills|Import Skills/i }).click();
+  await expect(dialog.getByText("Claude Code", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("claude-commit")).toBeVisible();
+  await dialog.getByRole("button", { name: /导入所选|Import Selected/i }).click();
+  await expect(dialog.getByText("/skill:claude-commit")).toBeVisible();
+
+  // Add new custom skill
+  await dialog.getByRole("button", { name: /添加 Skill|Add Skill/i }).click();
+  await dialog.getByPlaceholder(/code-reviewer/i).fill("perf-check");
+  await dialog.getByPlaceholder(/适用场景|should load/i).fill("Check N+1 queries and hot loops");
+  await dialog.getByRole("button", { name: /保存 Skill|Save Skill/i }).click();
+  await expect(dialog.getByText("/skill:perf-check")).toBeVisible();
+
+  // Delete created skill via appConfirm
+  await dialog.getByRole("button", { name: /删除 perf-check|Delete perf-check/i }).click();
+  const confirmDlg = page.getByRole("alertdialog");
+  await confirmDlg.getByRole("button", { name: /^(删除|Delete|确定|确认|Confirm)$/i }).click();
+  await expect(dialog.getByText("/skill:perf-check")).toHaveCount(0);
+});
+
+test("Settings Agent shell selector prioritizes PowerShell 7 and supports preset/custom shell", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  await page.getByRole("button", { name: /设置|Settings/i }).first().click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: /Agent/i }).click();
+
+  const shellSelect = dialog.getByRole("combobox", { name: /命令执行工具|Command Execution Shell/i });
+  await expect(shellSelect).toBeVisible();
+  await expect(shellSelect.locator("option[value='']")).toContainText(/PowerShell 7 \(pwsh\)/);
+
+  await shellSelect.selectOption("git-bash");
+  await expect(shellSelect).toHaveValue("git-bash");
+
+  await shellSelect.selectOption("__custom__");
+  const customInput = dialog.getByRole("textbox", { name: /自定义工具路径|Custom executable path/i });
+  await expect(customInput).toBeVisible();
+  await customInput.fill("D:\\tools\\nu.exe");
+  await customInput.blur();
+  await expect(customInput).toHaveValue("D:\\tools\\nu.exe");
+  await expect(dialog.getByText(/enabledModels/)).toHaveCount(0);
+  await expect(dialog.getByText(/defaultTools/)).toHaveCount(0);
+});
+
+test("Right-click context menu is disabled by default and toggleable in Settings", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+
+  const dispatchContextMenu = async () =>
+    page.evaluate(() => {
+      const ev = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+      document.body.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    });
+
+  // Disabled by default -> defaultPrevented === true
+  expect(await dispatchContextMenu()).toBe(true);
+
+  await page.getByRole("button", { name: /设置|Settings/i }).first().click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: /通用|General/i }).click();
+  const toggle = dialog.getByRole("switch", { name: /启用鼠标右键菜单|Enable Right-Click Context Menu/i });
+  await expect(toggle).not.toBeChecked();
+
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  expect(await dispatchContextMenu()).toBe(false);
+
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  expect(await dispatchContextMenu()).toBe(true);
+});
+
+test("Sidebar usage button opens Usage Statistics dashboard in Settings", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+
+  const usageBtn = page.getByRole("button", { name: /查看用量统计|View Usage Statistics/i });
+  await expect(usageBtn).toBeVisible();
+  await usageBtn.click();
+
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText(/活跃热力图|Activity Heatmap/i)).toBeVisible();
+  await expect(dialog.getByText(/模型分布|Model Distribution/i)).toBeVisible();
+  await expect(dialog.getByText(/Token 统计|Token Breakdown/i)).toBeVisible();
+  await expect(dialog.getByText("41.9 亿").first()).toBeVisible();
+
+  await dialog.getByRole("button", { name: /占比|Share/i }).click();
+  await expect(dialog.getByText("100%")).toBeVisible();
+  await dialog.getByRole("button", { name: /按日|Day/i }).click();
+  await expect(dialog.getByText("11/28")).toBeVisible();
+
+  // Verify refresh button clears top-right close button and heatmap fits inside its card
+  const refreshBox = await dialog.getByRole("button", { name: /刷新|Refresh/i }).boundingBox();
+  const closeBox = await dialog.getByRole("button", { name: /关闭|Close|Dismiss/i }).boundingBox();
+  expect(refreshBox).not.toBeNull();
+  expect(closeBox).not.toBeNull();
+  expect(refreshBox!.x + refreshBox!.width).toBeLessThanOrEqual(closeBox!.x);
+
+  const heatmapCard = dialog.locator('section[aria-label*="热力图"], section[aria-label*="Heatmap"]');
+  const heatmapCardBox = await heatmapCard.boundingBox();
+  const lastCellBox = await heatmapCard.locator("[title]").last().boundingBox();
+  expect(heatmapCardBox).not.toBeNull();
+  expect(lastCellBox).not.toBeNull();
+  expect(lastCellBox!.x + lastCellBox!.width).toBeLessThanOrEqual(
+    heatmapCardBox!.x + heatmapCardBox!.width
+  );
 });

@@ -5,7 +5,6 @@ import {
   Compass,
   CornerDownLeft,
   FastForward,
-  FileCode2,
   Plus,
   Shield,
   ShieldAlert,
@@ -14,6 +13,7 @@ import {
   Terminal,
   X,
 } from "lucide-react";
+import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
@@ -315,7 +315,7 @@ export const Composer: React.FC<ComposerProps> = ({
               }`}
             >
               {it.kind === "file" ? (
-                <FileCode2 className="w-3.5 h-3.5 shrink-0 text-tx-tertiary" />
+                <FileTypeIcon filename={it.label} size={14} />
               ) : it.kind === "skill" ? (
                 <Sparkles className="w-3.5 h-3.5 shrink-0 text-accent" />
               ) : (

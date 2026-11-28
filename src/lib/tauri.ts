@@ -19,9 +19,18 @@ import type {
   SessionLoadedState,
   SessionSummary,
   SessionTreeNode,
+  ShellOption,
+  SkillInfo,
+  SkillsOverview,
+  SkillDocument,
+  SaveSkillParams,
+  ExternalAgentSkillsGroup,
+  ImportSkillsParams,
+  ImportSkillsResult,
   TerminalEvent,
   ThinkingLevel,
   UiPreferences,
+  UsageStatsReport,
 } from "@/types/ipc";
 
 export const api = {
@@ -301,8 +310,53 @@ export const api = {
     return invoke("system_doctor", { cwd });
   },
 
+  systemListShells(): Promise<ShellOption[]> {
+    return invoke("system_list_shells");
+  },
+
+  systemPickShell(): Promise<string | null> {
+    return invoke("system_pick_shell");
+  },
+
+  systemGetUsageStats(): Promise<UsageStatsReport> {
+    return invoke("system_get_usage_stats");
+  },
+
   resourcesList(cwd: string): Promise<ResourcesBundle> {
     return invoke("resources_list", { cwd });
+  },
+
+  // Skills Management
+  skillsListAll(cwd?: string): Promise<SkillsOverview> {
+    return invoke("skills_list_all", { cwd });
+  },
+
+  skillsSetEnabled(name: string, enabled: boolean, cwd?: string): Promise<SkillsOverview> {
+    return invoke("skills_set_enabled", { name, enabled, cwd });
+  },
+
+  skillsReadContent(location: string, cwd?: string): Promise<SkillDocument> {
+    return invoke("skills_read_content", { location, cwd });
+  },
+
+  skillsSave(params: SaveSkillParams): Promise<SkillInfo> {
+    return invoke("skills_save", { params });
+  },
+
+  skillsDelete(location: string, cwd?: string): Promise<void> {
+    return invoke("skills_delete", { location, cwd });
+  },
+
+  skillsScanExternalAgents(cwd?: string): Promise<ExternalAgentSkillsGroup[]> {
+    return invoke("skills_scan_external_agents", { cwd });
+  },
+
+  skillsImport(params: ImportSkillsParams): Promise<ImportSkillsResult> {
+    return invoke("skills_import", { params });
+  },
+
+  skillsPickSource(mode: "folder" | "file"): Promise<string | null> {
+    return invoke("skills_pick_source", { mode });
   },
 
   // MCP

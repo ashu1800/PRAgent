@@ -3,7 +3,15 @@ import { api } from "@/lib/tauri";
 import type { AppLocale, ThinkingLevel, UiPreferences } from "@/types/ipc";
 
 export type WorkbenchTab = "files" | "changes" | "terminal" | "plan" | "tasks" | "context";
-export type SettingsSection = "general" | "agent" | "models" | "hotkeys" | "mcp" | "archived";
+export type SettingsSection =
+  | "general"
+  | "agent"
+  | "models"
+  | "usage"
+  | "skills"
+  | "hotkeys"
+  | "mcp"
+  | "archived";
 
 export const SIDEBAR_WIDTH_DEFAULT = 288;
 export const SIDEBAR_WIDTH_MIN = 216;
@@ -64,6 +72,7 @@ interface AppStoreState {
   lastModelId?: string;
   lastThinkingLevel?: ThinkingLevel;
   autoCheckUpdates: boolean;
+  enableContextMenu: boolean;
 
   hydrateFromPrefs: (prefs: UiPreferences) => void;
   setLocale: (locale: AppLocale) => void;
@@ -101,6 +110,7 @@ interface AppStoreState {
   removeWorkspace: (wsKey: string) => void;
   setLastModelChoice: (provider?: string, modelId?: string, thinkingLevel?: ThinkingLevel) => void;
   setAutoCheckUpdates: (enabled: boolean) => void;
+  setEnableContextMenu: (enabled: boolean) => void;
   persistPrefs: () => void;
 }
 
@@ -304,6 +314,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   lastModelId: undefined,
   lastThinkingLevel: undefined,
   autoCheckUpdates: true,
+  enableContextMenu: false,
 
   hydrateFromPrefs(prefs) {
     const resolved = applyDomTheme(prefs.theme, prefs.fontSize);
@@ -348,6 +359,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       lastModelId: prefs.lastModelId || undefined,
       lastThinkingLevel,
       autoCheckUpdates: prefs.autoCheckUpdates ?? true,
+      enableContextMenu: prefs.enableContextMenu ?? false,
     });
   },
 
@@ -604,6 +616,11 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     get().persistPrefs();
   },
 
+  setEnableContextMenu(enabled) {
+    set({ enableContextMenu: enabled });
+    get().persistPrefs();
+  },
+
   persistPrefs() {
     const s = get();
     api
@@ -633,6 +650,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         lastModelId: s.lastModelId,
         lastThinkingLevel: s.lastThinkingLevel,
         autoCheckUpdates: s.autoCheckUpdates,
+        enableContextMenu: s.enableContextMenu,
       })
       .catch(() => {});
   },

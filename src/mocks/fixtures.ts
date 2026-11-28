@@ -111,7 +111,7 @@ function sessionEntries(): DisplayEntry[] {
       {
         type: "text",
         text:
-          "修好了，测试全部通过。\n\n- 负数、`NaN`、`Infinity` 统一显示为 `—`\n- 60 秒以上显示为 `1m 5s` 这种格式\n\n```ts\nformatDuration(65_000) // \"1m 5s\"\n```",
+          "修好了，测试全部通过。\n\n- 负数、`NaN`、`Infinity` 统一显示为 `—`\n- 60 秒以上显示为 `1m 5s` 这种格式\n\n```ts\nformatDuration(65_000) // \"1m 5s\"\n```\n\n| 修复 | 文件 |\n| --- | --- |\n| **boundaryGuard**：`NaN`、`Infinity` 与负数统一返回 `—`，避免界面出现无效计时 | `src/lib/format.ts` |\n| **minuteFormatting**：超过 `60s` 自动切换为 `Xm Ys` 分钟分段格式 | `src/lib/format.ts`、`tests/format.test.ts` |",
       },
     ]),
   ];

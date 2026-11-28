@@ -59,7 +59,6 @@ export function useComposerAutocomplete({
         { id: "cmd-new", label: "/new", description: t("cmd.newDesc"), insertText: "/new", kind: "command" },
         { id: "cmd-export", label: "/export", description: t("cmd.exportDesc"), insertText: "/export", kind: "command" },
         { id: "cmd-copy", label: "/copy", description: t("cmd.copyDesc"), insertText: "/copy", kind: "command" },
-        { id: "cmd-scoped", label: "/scoped-models", description: t("cmd.scopedModelsDesc"), insertText: "/scoped-models", kind: "command" },
         { id: "cmd-hotkeys", label: "/hotkeys", description: t("cmd.hotkeysDesc"), insertText: "/hotkeys", kind: "command" },
         { id: "cmd-models", label: "/models", description: t("cmd.modelsDesc"), insertText: "/models", kind: "command" },
         { id: "cmd-settings", label: "/settings", description: t("cmd.settingsDesc"), insertText: "/settings", kind: "command" },

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   Archive,
+  BarChart3,
   CheckCircle2,
   Code2,
   Download,
@@ -15,6 +16,7 @@ import {
   RotateCcw,
   Search,
   Settings as SettingsIcon,
+  Sparkles,
   Sun,
   X,
 } from "lucide-react";
@@ -30,14 +32,15 @@ import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useI18n } from "@/lib/i18n";
 import { useFocusTrap } from "@/lib/useFocusTrap";
-import { Checkbox, ToggleSwitch } from "@/components/ui/FormControls";
+import { ToggleSwitch } from "@/components/ui/FormControls";
 import { BrandLogo } from "@/components/ui/BrandLogo";
+import { api } from "@/lib/tauri";
 import { ModelsSettings } from "./ModelsSettings";
 import { McpSettings } from "./McpSettings";
+import { SkillsSettings } from "./SkillsSettings";
+import { UsageSettings } from "./UsageSettings";
 import { ArchivedSessionsSettings } from "./ArchivedSessionsSettings";
-import type { PiSettings } from "@/types/ipc";
-
-const BUILTIN_TOOL_NAMES = ["read", "edit", "write", "bash", "grep", "find", "ls"] as const;
+import type { PiSettings, ShellOption } from "@/types/ipc";
 
 interface NavItem {
   id: SettingsSection;
@@ -45,6 +48,8 @@ interface NavItem {
     | "settings.nav.general"
     | "settings.nav.agent"
     | "settings.nav.models"
+    | "settings.nav.usage"
+    | "settings.nav.skills"
     | "settings.nav.hotkeys"
     | "settings.nav.mcp"
     | "settings.nav.archived";
@@ -62,7 +67,7 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
       {
         id: "general",
         labelKey: "settings.nav.general",
-        keywords: "general language theme appearance font motion thinking update github release version 通用 语言 主题 外观 字体 动效 思考 更新 版本 检查更新",
+        keywords: "general language theme appearance font motion thinking update github release version context menu right click 通用 语言 主题 外观 字体 动效 思考 更新 版本 检查更新 右键 菜单",
         icon: SettingsIcon,
       },
       {
@@ -77,11 +82,23 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
         keywords: "models api key provider oauth 模型 密钥 提供商",
         icon: Key,
       },
+      {
+        id: "usage",
+        labelKey: "settings.nav.usage",
+        keywords: "usage statistics tokens heatmap models breakdown 用量 统计 热力图 模型 分布 token",
+        icon: BarChart3,
+      },
     ],
   },
   {
     groupKey: "settings.group.system",
     items: [
+      {
+        id: "skills",
+        labelKey: "settings.nav.skills",
+        keywords: "skills skill import claude codex cursor antigravity agent prompt 技能 导入 启用 禁用 添加 删除",
+        icon: Sparkles,
+      },
       {
         id: "mcp",
         labelKey: "settings.nav.mcp",
@@ -176,6 +193,8 @@ export const SettingsModal: React.FC = () => {
   const resetHotkeys = useAppStore((s) => s.resetHotkeys);
   const autoCheckUpdates = useAppStore((s) => s.autoCheckUpdates);
   const setAutoCheckUpdates = useAppStore((s) => s.setAutoCheckUpdates);
+  const enableContextMenu = useAppStore((s) => s.enableContextMenu);
+  const setEnableContextMenu = useAppStore((s) => s.setEnableContextMenu);
 
   const updateStatus = useUpdateStore((s) => s.status);
   const currentVersion = useUpdateStore((s) => s.currentVersion);
@@ -215,6 +234,13 @@ export const SettingsModal: React.FC = () => {
     String(globalSettings.subagent?.maxActiveSubagents ?? 8)
   );
   const [shellPathDraft, setShellPathDraft] = useState(globalSettings.shellPath || "");
+  const [availableShells, setAvailableShells] = useState<ShellOption[]>([]);
+  const [customShellMode, setCustomShellMode] = useState(false);
+
+  const shellPresetIds = useMemo(
+    () => new Set(availableShells.map((s) => s.id.toLowerCase())),
+    [availableShells]
+  );
 
   useEffect(() => {
     setReserveTokensDraft(String(globalSettings.compaction?.reserveTokens ?? 16384));
@@ -232,6 +258,31 @@ export const SettingsModal: React.FC = () => {
     globalSettings.subagent?.maxActiveSubagents,
     globalSettings.shellPath,
   ]);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    api
+      .systemListShells()
+      .then((list) => {
+        if (!cancelled && Array.isArray(list)) setAvailableShells(list);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
+  useEffect(() => {
+    const val = (globalSettings.shellPath || "").trim();
+    if (!val || val.toLowerCase() === "auto") {
+      setCustomShellMode(false);
+    } else if (shellPresetIds.has(val.toLowerCase())) {
+      setCustomShellMode(false);
+    } else if (availableShells.length > 0) {
+      setCustomShellMode(true);
+    }
+  }, [globalSettings.shellPath, availableShells, shellPresetIds]);
 
   useEffect(() => {
     if (!open) {
@@ -559,6 +610,17 @@ export const SettingsModal: React.FC = () => {
                         onChange={(checked) => setGroupToolCalls(checked)}
                       />
                     </SettingRow>
+
+                    <SettingRow
+                      asLabel
+                      title={t("settings.enableContextMenu")}
+                      description={t("settings.enableContextMenuDesc")}
+                    >
+                      <ToggleSwitch
+                        checked={enableContextMenu}
+                        onChange={(checked) => setEnableContextMenu(checked)}
+                      />
+                    </SettingRow>
                   </div>
                 </section>
 
@@ -784,145 +846,102 @@ export const SettingsModal: React.FC = () => {
                       />
                     </SettingRow>
 
-                    <SettingRow title={t("settings.shellPath")}>
-                      <input
-                        type="text"
-                        value={shellPathDraft}
-                        onChange={(e) => setShellPathDraft(e.target.value)}
-                        placeholder={t("settings.shellPlaceholder")}
-                        onBlur={() => {
-                          const next = shellPathDraft.trim() || undefined;
-                          if (next === (globalSettings.shellPath || undefined)) return;
-                          void updateGlobal({ shellPath: next });
-                        }}
-                        className="w-56 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
-                      />
-                    </SettingRow>
-                  </div>
-                </section>
-
-                {/* Scoped Models */}
-                <section className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] p-4 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <div className="font-medium text-tx-primary">{t("settings.scopedModels")}</div>
-                      <div className="text-[11.5px] text-tx-muted">
-                        {t("settings.scopedModelsDesc")}
-                      </div>
-                    </div>
-                    {(globalSettings.enabledModels?.length ?? 0) > 0 && (
-                      <button
-                        type="button"
-                        disabled={saving}
-                        onClick={() => updateGlobal({ enabledModels: undefined })}
-                        className="rounded-[var(--ui-radius-pill)] border border-bd-subtle px-2.5 py-1 text-[11px] text-tx-secondary hover:bg-hover hover:text-tx-primary shrink-0 cursor-pointer"
-                      >
-                        {t("settings.scopedClear")}
-                      </button>
-                    )}
-                  </div>
-
-                  {(() => {
-                    const allModels = (bundle?.resolvedProviders || []).flatMap((p) => p.models);
-                    const enabledSet = new Set(globalSettings.enabledModels || []);
-                    if (allModels.length === 0) {
-                      return (
-                        <div className="text-[11px] text-tx-muted py-1">
-                          {t("composer.noModelsHint")}
+                    <div className="space-y-2 py-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="text-[13px] font-medium text-tx-primary">
+                          {t("settings.shellPath")}
                         </div>
-                      );
-                    }
-                    return (
-                      <div className="max-h-52 overflow-y-auto space-y-1.5 pr-1">
-                        {allModels.map((m) => {
-                          const key = `${m.provider}/${m.id}`;
-                          const checked = enabledSet.has(key);
-                          return (
-                            <label
-                              key={key}
-                              className={`group flex items-center justify-between gap-3 rounded-[var(--ui-radius-pill)] border px-3 py-2 text-xs transition-colors cursor-pointer ${
-                                checked
-                                  ? "border-accent/40 bg-accent-subtle/40"
-                                  : "border-bd-subtle/50 bg-canvas/35 hover:bg-hover"
-                              }`}
-                            >
-                              <div className="min-w-0 pr-2">
-                                <span className="font-medium text-tx-primary">{m.name}</span>
-                                <span className="ml-2 font-mono text-[10.5px] text-tx-muted">
-                                  {key}
-                                </span>
-                              </div>
-                              <Checkbox
-                                disabled={saving}
-                                checked={checked}
-                                onChange={(isChecked) => {
-                                  const next = isChecked
-                                    ? Array.from(new Set([...enabledSet, key]))
-                                    : Array.from(enabledSet).filter((x) => x !== key);
-                                  updateGlobal({
-                                    enabledModels: next.length > 0 ? next : undefined,
-                                  });
-                                }}
-                              />
-                            </label>
-                          );
-                        })}
-                      </div>
-                    );
-                  })()}
-                </section>
-
-                {/* Built-in Tools */}
-                <section className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] p-4 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <div className="font-medium text-tx-primary">{t("settings.defaultTools")}</div>
-                      <div className="text-[11.5px] text-tx-muted">
-                        {t("settings.defaultToolsDesc")}
-                      </div>
-                    </div>
-                    {globalSettings.defaultTools !== undefined && (
-                      <button
-                        type="button"
-                        disabled={saving}
-                        onClick={() => updateGlobal({ defaultTools: undefined })}
-                        className="rounded-[var(--ui-radius-pill)] border border-bd-subtle px-2.5 py-1 text-[11px] text-tx-secondary hover:bg-hover hover:text-tx-primary shrink-0 cursor-pointer"
-                      >
-                        {t("settings.toolsReset")}
-                      </button>
-                    )}
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    {BUILTIN_TOOL_NAMES.map((toolName) => {
-                      const activeList = globalSettings.defaultTools ?? [...BUILTIN_TOOL_NAMES];
-                      const checked = activeList.includes(toolName);
-                      return (
-                        <label
-                          key={toolName}
-                          className={`group flex items-center justify-between rounded-[var(--ui-radius-pill)] px-3 py-2 text-xs border transition-colors cursor-pointer ${
-                            checked
-                              ? "border-accent/40 bg-accent-subtle/35"
-                              : "border-bd-subtle/70 bg-canvas/35 hover:bg-hover"
-                          }`}
+                        <select
+                          aria-label={t("settings.shellPath")}
+                          value={
+                            customShellMode
+                              ? "__custom__"
+                              : (globalSettings.shellPath || "").trim().toLowerCase() === "auto" ||
+                                  !(globalSettings.shellPath || "").trim()
+                                ? ""
+                                : (globalSettings.shellPath || "").trim().toLowerCase()
+                          }
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (val === "__custom__") {
+                              setCustomShellMode(true);
+                              if (
+                                !shellPathDraft.trim() ||
+                                shellPresetIds.has(shellPathDraft.trim().toLowerCase())
+                              ) {
+                                setShellPathDraft("");
+                              }
+                              return;
+                            }
+                            setCustomShellMode(false);
+                            const next = val || undefined;
+                            setShellPathDraft(next ?? "");
+                            void updateGlobal({ shellPath: next });
+                          }}
+                          className="w-64 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-[12px] text-tx-primary outline-none focus:border-accent"
                         >
-                          <span className="font-mono text-tx-primary">{toolName}</span>
-                          <Checkbox
-                            disabled={saving}
-                            checked={checked}
-                            onChange={(isChecked) => {
-                              const base = globalSettings.defaultTools ?? [...BUILTIN_TOOL_NAMES];
-                              const next = isChecked
-                                ? Array.from(new Set([...base, toolName]))
-                                : base.filter((x) => x !== toolName);
-                              updateGlobal({
-                                defaultTools:
-                                  next.length === BUILTIN_TOOL_NAMES.length ? undefined : next,
-                              });
+                          {(() => {
+                            const autoShell = availableShells.find((s) => s.isDefault);
+                            return (
+                              <option value="">
+                                {autoShell
+                                  ? t("settings.shellAutoOption", { defaultLabel: autoShell.label })
+                                  : t("settings.shellAutoFallback")}
+                              </option>
+                            );
+                          })()}
+                          {availableShells.map((sh) => (
+                            <option key={sh.id} value={sh.id} disabled={!sh.installed}>
+                              {sh.installed
+                                ? sh.label
+                                : `${sh.label} (${t("settings.shellNotInstalled")})`}
+                            </option>
+                          ))}
+                          <option value="__custom__">{t("settings.shellCustomOption")}</option>
+                        </select>
+                      </div>
+
+                      {customShellMode && (
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            aria-label={t("settings.shellCustomOption")}
+                            value={shellPathDraft}
+                            onChange={(e) => setShellPathDraft(e.target.value)}
+                            placeholder={t("settings.shellPlaceholder")}
+                            onBlur={() => {
+                              const next = shellPathDraft.trim() || undefined;
+                              if (next === (globalSettings.shellPath || undefined)) return;
+                              void updateGlobal({ shellPath: next });
                             }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                const next = shellPathDraft.trim() || undefined;
+                                void updateGlobal({ shellPath: next });
+                              }
+                            }}
+                            className="min-w-0 flex-1 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
                           />
-                        </label>
-                      );
-                    })}
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const picked = await api.systemPickShell();
+                                if (picked) {
+                                  setShellPathDraft(picked);
+                                  await updateGlobal({ shellPath: picked });
+                                }
+                              } catch {
+                                // ignore cancel/errors
+                              }
+                            }}
+                            className="shrink-0 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-surface px-3 py-1.5 text-[12px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
+                          >
+                            {t("settings.shellBrowse")}
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </section>
 
@@ -1062,6 +1081,8 @@ export const SettingsModal: React.FC = () => {
               </div>
             )}
 
+            {section === "usage" && <UsageSettings />}
+
             {section === "hotkeys" && (
               <div className="max-w-[640px] space-y-4 text-xs">
                 <div className="flex items-center justify-between gap-2">
@@ -1126,6 +1147,11 @@ export const SettingsModal: React.FC = () => {
             {section === "models" && (
               <div className="max-w-[680px]">
                 <ModelsSettings />
+              </div>
+            )}
+            {section === "skills" && (
+              <div className="max-w-[680px]">
+                <SkillsSettings />
               </div>
             )}
             {section === "mcp" && (

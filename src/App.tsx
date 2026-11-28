@@ -27,6 +27,7 @@ function fetchStartupOptionsOnce(): Promise<CliStartupOptions | null> {
 
 export const App: React.FC = () => {
   const { t } = useI18n();
+  const enableContextMenu = useAppStore((s) => s.enableContextMenu);
   const hydrateFromPrefs = useAppStore((s) => s.hydrateFromPrefs);
   const refreshConfig = useConfigStore((s) => s.refreshConfig);
   const loadSessionList = useSessionStore((s) => s.loadSessionList);
@@ -35,6 +36,21 @@ export const App: React.FC = () => {
   const setCwd = useWorkspaceStore((s) => s.setCwd);
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
+
+  useEffect(() => {
+    if (enableContextMenu) return;
+    const blockContextMenu = (e: MouseEvent) => {
+      // Keep the native menu where it's needed for editing: inputs and selected text (copy/paste).
+      const target = e.target instanceof Element ? e.target : null;
+      if (target?.closest("input, textarea, [contenteditable]:not([contenteditable='false'])")) return;
+      if (window.getSelection()?.toString()) return;
+      e.preventDefault();
+    };
+    window.addEventListener("contextmenu", blockContextMenu, { capture: true });
+    return () => {
+      window.removeEventListener("contextmenu", blockContextMenu, { capture: true });
+    };
+  }, [enableContextMenu]);
 
   useEffect(() => {
     let cancelled = false;

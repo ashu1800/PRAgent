@@ -27,55 +27,226 @@ pub fn bash_logs_dir() -> std::path::PathBuf {
 
 pub struct BashTool;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellFlavor {
+    PowerShell,
+    Posix,
+    Cmd,
+}
+
 #[derive(Debug, Clone)]
 pub struct ResolvedShell {
     pub program: String,
-    pub is_powershell: bool,
+    pub flavor: ShellFlavor,
     pub display_name: String,
 }
 
-pub fn detect_shell(override_path: Option<&str>) -> ResolvedShell {
-    if let Some(custom) = override_path {
-        let trimmed = custom.trim();
-        if !trimmed.is_empty() {
-            let lower = trimmed.to_ascii_lowercase();
-            let is_ps = lower.contains("pwsh") || lower.contains("powershell");
-            return ResolvedShell {
-                program: trimmed.to_string(),
-                is_powershell: is_ps,
-                display_name: trimmed.to_string(),
-            };
+impl ResolvedShell {
+    /// Windows PowerShell 5.1 (`powershell.exe`), as opposed to PowerShell 7 (`pwsh`).
+    pub fn is_windows_powershell(&self) -> bool {
+        self.flavor == ShellFlavor::PowerShell
+            && matches!(
+                shell_basename(&self.program).as_str(),
+                "powershell" | "powershell.exe"
+            )
+    }
+}
+
+/// Lowercased file name of a shell path, splitting on both `/` and `\` so Windows paths
+/// are handled the same on every host platform.
+fn shell_basename(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    lower.rsplit(['/', '\\']).next().unwrap_or("").to_string()
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellOption {
+    pub id: String,
+    pub label: String,
+    pub program: String,
+    pub installed: bool,
+    pub is_default: bool,
+}
+
+fn infer_custom_shell_flavor(raw: &str) -> ShellFlavor {
+    let base = shell_basename(raw);
+    let base = base.as_str();
+    if base.contains("pwsh") || base.contains("powershell") {
+        ShellFlavor::PowerShell
+    } else if base == "cmd" || base == "cmd.exe" {
+        ShellFlavor::Cmd
+    } else {
+        ShellFlavor::Posix
+    }
+}
+
+#[cfg(windows)]
+fn first_existing_path(candidates: &[String]) -> Option<String> {
+    candidates
+        .iter()
+        .find(|p| !p.is_empty() && std::path::Path::new(p).is_file())
+        .cloned()
+}
+
+#[cfg(windows)]
+fn find_pwsh_program() -> Option<String> {
+    let mut candidates = vec![
+        r"C:\Program Files\PowerShell\7\pwsh.exe".to_string(),
+        r"C:\Program Files\PowerShell\7-preview\pwsh.exe".to_string(),
+    ];
+    for env_key in ["ProgramFiles", "ProgramW6432"] {
+        if let Ok(base) = std::env::var(env_key) {
+            candidates.push(format!(r"{base}\PowerShell\7\pwsh.exe"));
+            candidates.push(format!(r"{base}\PowerShell\7-preview\pwsh.exe"));
         }
     }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        candidates.push(format!(r"{local}\Microsoft\WindowsApps\pwsh.exe"));
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        candidates.push(format!(r"{profile}\.dotnet\tools\pwsh.exe"));
+    }
+    first_existing_path(&candidates).or_else(|| where_resolve("pwsh.exe"))
+}
 
-    #[cfg(windows)]
-    {
-        // Prefer Git Bash if installed for high compatibility with Unix-style agent commands
-        let candidates = [
-            r"C:\Program Files\Git\bin\bash.exe",
-            r"C:\Program Files (x86)\Git\bin\bash.exe",
-        ];
-        for cand in candidates {
-            if std::path::Path::new(cand).exists() {
-                return ResolvedShell {
-                    program: cand.to_string(),
-                    is_powershell: false,
-                    display_name: "Git Bash".to_string(),
-                };
+#[cfg(windows)]
+fn find_git_bash_program() -> Option<String> {
+    let mut candidates = vec![
+        r"C:\Program Files\Git\bin\bash.exe".to_string(),
+        r"C:\Program Files (x86)\Git\bin\bash.exe".to_string(),
+    ];
+    if let Ok(pf) = std::env::var("ProgramFiles") {
+        candidates.push(format!(r"{pf}\Git\bin\bash.exe"));
+    }
+    if let Ok(pf86) = std::env::var("ProgramFiles(x86)") {
+        candidates.push(format!(r"{pf86}\Git\bin\bash.exe"));
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        candidates.push(format!(r"{local}\Programs\Git\bin\bash.exe"));
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        candidates.push(format!(r"{profile}\scoop\apps\git\current\bin\bash.exe"));
+    }
+    if let Some(found) = first_existing_path(&candidates) {
+        return Some(found);
+    }
+    if let Some(git_exe) = where_resolve("git.exe") {
+        let git_path = std::path::Path::new(&git_exe);
+        if let Some(root) = git_path.parent().and_then(|p| p.parent()) {
+            let derived = root.join("bin").join("bash.exe");
+            if derived.is_file() {
+                return Some(derived.to_string_lossy().to_string());
+            }
+            let usr_derived = root.join("usr").join("bin").join("bash.exe");
+            if usr_derived.is_file() {
+                return Some(usr_derived.to_string_lossy().to_string());
             }
         }
-        if which_exists("pwsh.exe") {
-            return ResolvedShell {
-                program: "pwsh.exe".to_string(),
-                is_powershell: true,
-                display_name: "PowerShell 7 (pwsh)".to_string(),
-            };
+    }
+    None
+}
+
+#[cfg(windows)]
+fn find_win_powershell_program() -> (String, bool) {
+    let mut candidates = Vec::new();
+    if let Ok(root) = std::env::var("SystemRoot") {
+        candidates.push(format!(
+            r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe"
+        ));
+    }
+    candidates.push(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".to_string());
+    if let Some(path) = first_existing_path(&candidates).or_else(|| where_resolve("powershell.exe")) {
+        (path, true)
+    } else {
+        ("powershell.exe".to_string(), false)
+    }
+}
+
+#[cfg(windows)]
+fn find_cmd_program() -> (String, bool) {
+    let mut candidates = Vec::new();
+    if let Ok(comspec) = std::env::var("ComSpec") {
+        candidates.push(comspec);
+    }
+    if let Ok(root) = std::env::var("SystemRoot") {
+        candidates.push(format!(r"{root}\System32\cmd.exe"));
+    }
+    candidates.push(r"C:\Windows\System32\cmd.exe".to_string());
+    if let Some(path) = first_existing_path(&candidates).or_else(|| where_resolve("cmd.exe")) {
+        (path, true)
+    } else {
+        ("cmd.exe".to_string(), false)
+    }
+}
+
+#[cfg(any(windows, test))]
+fn select_windows_default_from(
+    git_bash: Option<String>,
+    pwsh: Option<String>,
+    win_powershell: String,
+) -> ResolvedShell {
+    // Windows default priority: Git Bash (installed) -> PowerShell 7 (installed) -> Windows PowerShell.
+    // Git Bash stays first for compatibility with the Unix-style commands agents emit.
+    if let Some(program) = git_bash {
+        return ResolvedShell {
+            program,
+            flavor: ShellFlavor::Posix,
+            display_name: "Git Bash".to_string(),
+        };
+    }
+    if let Some(program) = pwsh {
+        return ResolvedShell {
+            program,
+            flavor: ShellFlavor::PowerShell,
+            display_name: "PowerShell 7 (pwsh)".to_string(),
+        };
+    }
+    ResolvedShell {
+        program: win_powershell,
+        flavor: ShellFlavor::PowerShell,
+        display_name: "Windows PowerShell".to_string(),
+    }
+}
+
+/// Default shell for the interactive terminal on Windows: keeps preferring PowerShell
+/// (pwsh, then Windows PowerShell) even though the agent default prefers Git Bash.
+#[cfg(windows)]
+pub fn detect_interactive_windows_shell() -> ResolvedShell {
+    match find_pwsh_program() {
+        Some(program) => ResolvedShell {
+            program,
+            flavor: ShellFlavor::PowerShell,
+            display_name: "PowerShell 7 (pwsh)".to_string(),
+        },
+        None => {
+            let (program, _) = find_win_powershell_program();
+            ResolvedShell {
+                program,
+                flavor: ShellFlavor::PowerShell,
+                display_name: "Windows PowerShell".to_string(),
+            }
         }
-        ResolvedShell {
-            program: "powershell.exe".to_string(),
-            is_powershell: true,
-            display_name: "Windows PowerShell".to_string(),
-        }
+    }
+}
+
+/// Probing spawns `where.exe` on Windows, so the result is computed once per process.
+fn detect_default_shell() -> ResolvedShell {
+    static DEFAULT_SHELL: std::sync::OnceLock<ResolvedShell> = std::sync::OnceLock::new();
+    DEFAULT_SHELL.get_or_init(probe_default_shell).clone()
+}
+
+fn probe_default_shell() -> ResolvedShell {
+    #[cfg(windows)]
+    {
+        let git_bash = find_git_bash_program();
+        let pwsh = if git_bash.is_none() {
+            find_pwsh_program()
+        } else {
+            None
+        };
+        let (win_ps, _) = find_win_powershell_program();
+        select_windows_default_from(git_bash, pwsh, win_ps)
     }
 
     #[cfg(not(windows))]
@@ -83,31 +254,208 @@ pub fn detect_shell(override_path: Option<&str>) -> ResolvedShell {
         if std::path::Path::new("/bin/bash").exists() {
             ResolvedShell {
                 program: "/bin/bash".to_string(),
-                is_powershell: false,
+                flavor: ShellFlavor::Posix,
                 display_name: "bash".to_string(),
             }
         } else {
             ResolvedShell {
                 program: "/bin/sh".to_string(),
-                is_powershell: false,
+                flavor: ShellFlavor::Posix,
                 display_name: "sh".to_string(),
             }
         }
     }
 }
 
+fn resolve_preset_shell(key: &str) -> Option<ResolvedShell> {
+    match key {
+        "pwsh" | "pwsh.exe" | "powershell 7" | "powershell7" | "powershell-7" => {
+            #[cfg(windows)]
+            let program = find_pwsh_program().unwrap_or_else(|| "pwsh.exe".to_string());
+            #[cfg(not(windows))]
+            let program = "pwsh".to_string();
+            Some(ResolvedShell {
+                program,
+                flavor: ShellFlavor::PowerShell,
+                display_name: "PowerShell 7 (pwsh)".to_string(),
+            })
+        }
+        "git-bash" | "gitbash" | "git bash" => {
+            #[cfg(windows)]
+            let program = find_git_bash_program()
+                .unwrap_or_else(|| r"C:\Program Files\Git\bin\bash.exe".to_string());
+            #[cfg(not(windows))]
+            let program = "/bin/bash".to_string();
+            Some(ResolvedShell {
+                program,
+                flavor: ShellFlavor::Posix,
+                display_name: "Git Bash".to_string(),
+            })
+        }
+        "powershell" | "powershell.exe" | "win-powershell" | "windows powershell" => {
+            #[cfg(windows)]
+            let (program, _) = find_win_powershell_program();
+            #[cfg(not(windows))]
+            let program = "powershell".to_string();
+            Some(ResolvedShell {
+                program,
+                flavor: ShellFlavor::PowerShell,
+                display_name: "Windows PowerShell".to_string(),
+            })
+        }
+        "cmd" | "cmd.exe" | "command prompt" => {
+            #[cfg(windows)]
+            let (program, _) = find_cmd_program();
+            #[cfg(not(windows))]
+            let program = "sh".to_string();
+            #[cfg(windows)]
+            let flavor = ShellFlavor::Cmd;
+            #[cfg(not(windows))]
+            let flavor = ShellFlavor::Posix;
+            Some(ResolvedShell {
+                program,
+                flavor,
+                display_name: if flavor == ShellFlavor::Cmd {
+                    "Command Prompt (cmd.exe)".to_string()
+                } else {
+                    "sh".to_string()
+                },
+            })
+        }
+        "bash" | "zsh" | "sh" | "fish" => Some(ResolvedShell {
+            program: key.to_string(),
+            flavor: ShellFlavor::Posix,
+            display_name: key.to_string(),
+        }),
+        _ => None,
+    }
+}
+
+pub fn detect_shell(override_path: Option<&str>) -> ResolvedShell {
+    if let Some(custom) = override_path {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto") {
+            let lower = trimmed.to_ascii_lowercase();
+            if let Some(preset) = resolve_preset_shell(&lower) {
+                return preset;
+            }
+            let flavor = infer_custom_shell_flavor(trimmed);
+            return ResolvedShell {
+                program: trimmed.to_string(),
+                flavor,
+                display_name: trimmed.to_string(),
+            };
+        }
+    }
+
+    detect_default_shell()
+}
+
+pub fn detect_available_shells() -> Vec<ShellOption> {
+    #[cfg(windows)]
+    {
+        let pwsh = find_pwsh_program();
+        let git_bash = find_git_bash_program();
+        let (win_ps, win_ps_installed) = find_win_powershell_program();
+        let (cmd_path, cmd_installed) = find_cmd_program();
+        let default_id = if git_bash.is_some() {
+            "git-bash"
+        } else if pwsh.is_some() {
+            "pwsh"
+        } else {
+            "powershell"
+        };
+
+        vec![
+            ShellOption {
+                id: "pwsh".to_string(),
+                label: "PowerShell 7 (pwsh)".to_string(),
+                program: pwsh.clone().unwrap_or_else(|| "pwsh.exe".to_string()),
+                installed: pwsh.is_some(),
+                is_default: default_id == "pwsh",
+            },
+            ShellOption {
+                id: "git-bash".to_string(),
+                label: "Git Bash".to_string(),
+                program: git_bash
+                    .clone()
+                    .unwrap_or_else(|| r"C:\Program Files\Git\bin\bash.exe".to_string()),
+                installed: git_bash.is_some(),
+                is_default: default_id == "git-bash",
+            },
+            ShellOption {
+                id: "powershell".to_string(),
+                label: "Windows PowerShell".to_string(),
+                program: win_ps,
+                installed: win_ps_installed,
+                is_default: default_id == "powershell",
+            },
+            ShellOption {
+                id: "cmd".to_string(),
+                label: "Command Prompt (cmd.exe)".to_string(),
+                program: cmd_path,
+                installed: cmd_installed,
+                is_default: false,
+            },
+        ]
+    }
+
+    #[cfg(not(windows))]
+    {
+        let has_bash = std::path::Path::new("/bin/bash").exists();
+        let has_zsh = std::path::Path::new("/bin/zsh").exists()
+            || std::path::Path::new("/usr/bin/zsh").exists();
+        let has_sh = std::path::Path::new("/bin/sh").exists();
+        let mut list = vec![ShellOption {
+            id: "bash".to_string(),
+            label: "bash (/bin/bash)".to_string(),
+            program: "/bin/bash".to_string(),
+            installed: has_bash,
+            is_default: has_bash,
+        }];
+        if has_zsh {
+            let zsh_path = if std::path::Path::new("/bin/zsh").exists() {
+                "/bin/zsh"
+            } else {
+                "/usr/bin/zsh"
+            };
+            list.push(ShellOption {
+                id: "zsh".to_string(),
+                label: "zsh".to_string(),
+                program: zsh_path.to_string(),
+                installed: true,
+                is_default: false,
+            });
+        }
+        list.push(ShellOption {
+            id: "sh".to_string(),
+            label: "sh (/bin/sh)".to_string(),
+            program: "/bin/sh".to_string(),
+            installed: has_sh,
+            is_default: !has_bash,
+        });
+        list
+    }
+}
+
 #[cfg(windows)]
-fn which_exists(exe: &str) -> bool {
+fn where_resolve(exe: &str) -> Option<String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
-    std::process::Command::new("where.exe")
+    let out = std::process::Command::new("where.exe")
         .arg(exe)
         .creation_flags(CREATE_NO_WINDOW)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    stdout
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && std::path::Path::new(line).is_file())
+        .map(ToString::to_string)
 }
 
 #[async_trait]
@@ -171,13 +519,25 @@ impl AgentTool for BashTool {
             cmd.process_group(0);
         }
 
-        if shell.is_powershell {
-            let wrapped = format!(
-                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; {command_str}"
-            );
-            cmd.args(["-NoProfile", "-NonInteractive", "-Command", &wrapped]);
-        } else {
-            cmd.args(["-c", command_str]);
+        match shell.flavor {
+            ShellFlavor::PowerShell => {
+                let wrapped = format!(
+                    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; {command_str}"
+                );
+                cmd.args(["-NoProfile", "-NonInteractive", "-Command", &wrapped]);
+            }
+            ShellFlavor::Cmd => {
+                // cmd.exe does not understand MSVC-style `\"` escaping, so pass the command
+                // verbatim; with `/s` cmd strips exactly the outer pair of quotes.
+                cmd.args(["/d", "/s", "/c"]);
+                #[cfg(windows)]
+                cmd.raw_arg(format!("\"{command_str}\""));
+                #[cfg(not(windows))]
+                cmd.arg(command_str);
+            }
+            ShellFlavor::Posix => {
+                cmd.args(["-c", command_str]);
+            }
         }
 
         let mut child = cmd.spawn()?;
@@ -438,4 +798,66 @@ fn tail_truncate_and_spill(
         "{kept}\n\n[Output truncated: showing last {kept_lines} lines ({kept_bytes} bytes); full output ({total_bytes} bytes) saved to: {temp_str}]"
     );
     Ok((result, true, Some(temp_str)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_default_prefers_git_bash_then_pwsh_then_powershell() {
+        let win_ps = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".to_string();
+
+        // 1. Both Git Bash and pwsh installed -> Git Bash wins
+        let res1 = select_windows_default_from(
+            Some(r"C:\Program Files\Git\bin\bash.exe".to_string()),
+            Some(r"C:\Program Files\PowerShell\7\pwsh.exe".to_string()),
+            win_ps.clone(),
+        );
+        assert_eq!(res1.display_name, "Git Bash");
+        assert_eq!(res1.flavor, ShellFlavor::Posix);
+
+        // 2. Git Bash missing, pwsh installed -> PowerShell 7 wins
+        let res2 = select_windows_default_from(
+            None,
+            Some(r"C:\Program Files\PowerShell\7\pwsh.exe".to_string()),
+            win_ps.clone(),
+        );
+        assert_eq!(res2.display_name, "PowerShell 7 (pwsh)");
+        assert_eq!(res2.flavor, ShellFlavor::PowerShell);
+
+        // 3. Neither pwsh nor Git Bash installed -> Windows PowerShell fallback
+        let res3 = select_windows_default_from(None, None, win_ps.clone());
+        assert_eq!(res3.display_name, "Windows PowerShell");
+        assert_eq!(res3.program, win_ps);
+        assert_eq!(res3.flavor, ShellFlavor::PowerShell);
+    }
+
+    #[test]
+    fn custom_overrides_and_presets_resolve_proper_flavors() {
+        let pwsh = detect_shell(Some("pwsh"));
+        assert_eq!(pwsh.display_name, "PowerShell 7 (pwsh)");
+        assert_eq!(pwsh.flavor, ShellFlavor::PowerShell);
+
+        let git_bash = detect_shell(Some("git-bash"));
+        assert_eq!(git_bash.display_name, "Git Bash");
+        assert_eq!(git_bash.flavor, ShellFlavor::Posix);
+
+        let win_ps = detect_shell(Some("powershell"));
+        assert_eq!(win_ps.display_name, "Windows PowerShell");
+        assert_eq!(win_ps.flavor, ShellFlavor::PowerShell);
+
+        let custom_cmd = detect_shell(Some(r"C:\Windows\System32\cmd.exe"));
+        assert_eq!(custom_cmd.flavor, ShellFlavor::Cmd);
+
+        let custom_zsh = detect_shell(Some("/usr/local/bin/zsh"));
+        assert_eq!(custom_zsh.flavor, ShellFlavor::Posix);
+        assert_eq!(custom_zsh.program, "/usr/local/bin/zsh");
+
+        let custom_win_ps =
+            detect_shell(Some(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"));
+        assert_eq!(custom_win_ps.flavor, ShellFlavor::PowerShell);
+        assert!(custom_win_ps.is_windows_powershell());
+        assert!(!pwsh.is_windows_powershell());
+    }
 }

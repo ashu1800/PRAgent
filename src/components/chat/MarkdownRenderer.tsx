@@ -8,10 +8,63 @@ import { Check, Copy } from "lucide-react";
 import { highlightCodeHtml } from "@/lib/shiki";
 import { safeCopyText } from "@/lib/clipboard";
 import { splitStreamingMarkdownBlocks } from "@/lib/markdownBlocks";
+import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
+import { api } from "@/lib/tauri";
+import {
+  getFileTypeTone,
+  isLocalFileHref,
+  isProbableInlineFileCode,
+  parseFileHrefPath,
+} from "@/lib/filePresentation";
+import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
+import { appAlert } from "@/components/ui/AppDialog";
 import { useAppStore } from "@/stores/useAppStore";
-import { useI18n } from "@/lib/i18n";
+import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
+import { translate, useI18n } from "@/lib/i18n";
 
 import { useSmoothStreamText } from "@/lib/useSmoothStreamText";
+
+function extractPlainText(node: React.ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(extractPlainText).join("");
+  if (React.isValidElement<{ children?: React.ReactNode }>(node)) {
+    return extractPlainText(node.props.children);
+  }
+  return "";
+}
+
+function openLocalFileHref(href: string) {
+  const parsed = parseFileHrefPath(href);
+  const { cwd, openFilePreview } = useWorkspaceStore.getState();
+  const normParsed = normalizeWorkspacePathKey(parsed);
+  const normCwd = cwd ? normalizeWorkspacePathKey(cwd) : "";
+  const cleanParsed = parsed.replace(/\\/g, "/").replace(/\/+$/, "");
+  const cleanCwd = cwd ? cwd.replace(/\\/g, "/").replace(/\/+$/, "") : "";
+
+  let relPath: string | null = null;
+  if (!/^(?:\/|[a-z]:\/)/i.test(cleanParsed)) {
+    relPath = cleanParsed.replace(/^\.\//, "");
+  } else if (normCwd && (normParsed === normCwd || normParsed.startsWith(`${normCwd}/`))) {
+    relPath = cleanParsed.slice(cleanCwd.length).replace(/^\/+/, "");
+  }
+
+  const notify = (key: "chat.fileLinkNoWorkspace" | "chat.fileOpenFailed") => {
+    void appAlert({ title: translate(useAppStore.getState().locale, key, { path: parsed }) });
+  };
+
+  if (relPath) {
+    if (!cwd) {
+      notify("chat.fileLinkNoWorkspace");
+      return;
+    }
+    openFilePreview(relPath).catch(() => notify("chat.fileOpenFailed"));
+    useAppStore.getState().setActiveWorkbenchTab("files");
+    return;
+  }
+
+  const parentDir = parsed.replace(/[\\/][^\\/]*$/, "") || parsed;
+  api.workspaceOpenDir(parentDir).catch(() => notify("chat.fileOpenFailed"));
+}
 
 function isSafeExternalUrl(raw?: string): raw is string {
   if (!raw) return false;
@@ -106,22 +159,42 @@ const MARKDOWN_COMPONENTS: Components = {
             <ol className="list-decimal pl-5 space-y-1 marker:text-tx-tertiary">{children}</ol>
           ),
           li: ({ children }) => <li className="leading-relaxed">{children}</li>,
-          a: ({ href, children }) =>
-            isSafeExternalUrl(href) ? (
-              <a
-                href={href}
-                onClick={(e) => {
-                  e.preventDefault();
-                  openUrl(href).catch(() => {});
-                }}
-                rel="noreferrer"
-                className="text-accent-ink hover:underline cursor-pointer"
-              >
-                {children}
-              </a>
-            ) : (
-              <span className="text-tx-secondary">{children}</span>
-            ),
+          a: ({ href, children }) => {
+            if (isLocalFileHref(href)) {
+              const targetPath = parseFileHrefPath(href) || extractPlainText(children);
+              const tone = getFileTypeTone(targetPath);
+              return (
+                <a
+                  href={href}
+                  title={targetPath}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    openLocalFileHref(href);
+                  }}
+                  className={`pragent-file-chip pragent-file-tone-${tone}`}
+                >
+                  <FileTypeIcon filename={targetPath} size={13} />
+                  <span>{children}</span>
+                </a>
+              );
+            }
+            if (isSafeExternalUrl(href)) {
+              return (
+                <a
+                  href={href}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    openUrl(href).catch(() => {});
+                  }}
+                  rel="noreferrer"
+                  className="text-accent-ink hover:underline cursor-pointer"
+                >
+                  {children}
+                </a>
+              );
+            }
+            return <span className="text-tx-secondary">{children}</span>;
+          },
           blockquote: ({ children }) => (
             <blockquote className="rounded-r-lg border-l-2 border-bd-strong bg-surface/60 py-1.5 pl-3 pr-2 text-tx-secondary italic">
               {children}
@@ -134,19 +207,17 @@ const MARKDOWN_COMPONENTS: Components = {
           del: ({ children }) => <del className="text-tx-muted line-through">{children}</del>,
           hr: () => <hr className="my-4 border-bd-subtle" />,
           table: ({ children }) => (
-            <div className="overflow-x-auto my-2">
-              <table className="w-full border-collapse border border-bd-subtle text-xs">
-                {children}
-              </table>
+            <div className="my-3 overflow-hidden rounded-[var(--ui-radius-card)] border border-bd-subtle bg-elevated/45">
+              <div className="overflow-x-auto">
+                <table className="pragent-md-table">{children}</table>
+              </div>
             </div>
           ),
-          th: ({ children }) => (
-            <th className="border border-bd-subtle bg-surface px-2.5 py-1.5 text-left font-semibold text-tx-primary">
-              {children}
-            </th>
+          th: ({ children, node: _node, className: _className, ...props }) => (
+            <th {...props}>{children}</th>
           ),
-          td: ({ children }) => (
-            <td className="border border-bd-subtle px-2.5 py-1.5">{children}</td>
+          td: ({ children, node: _node, className: _className, ...props }) => (
+            <td {...props}>{children}</td>
           ),
           // Fenced blocks arrive as <pre><code>; render them at the <pre> level so
           // CodeBlock is not nested inside a <pre> and unlabeled one-liners stay blocks.
@@ -159,10 +230,24 @@ const MARKDOWN_COMPONENTS: Components = {
             }
             return <pre>{children}</pre>;
           },
-          code({ children, node: _node, ...props }) {
+          code({ children, node: _node, className, ...props }) {
+            const plain = extractPlainText(children);
+            const hasLangClass = /\blanguage-/.test(String(className ?? ""));
+            if (!hasLangClass && plain && isProbableInlineFileCode(plain)) {
+              const tone = getFileTypeTone(plain);
+              return (
+                <code
+                  className={`pragent-file-chip pragent-file-tone-${tone}${className ? ` ${className}` : ""}`}
+                  {...props}
+                >
+                  <FileTypeIcon filename={plain} size={13} />
+                  <span>{children}</span>
+                </code>
+              );
+            }
             return (
               <code
-                className="rounded-[var(--ui-radius-pill)] bg-code px-1.5 py-0.5 font-mono text-[0.88em] text-tx-primary border border-bd-subtle"
+                className={`rounded-[var(--ui-radius-pill)] bg-code px-1.5 py-0.5 font-mono text-[0.88em] text-tx-primary border border-bd-subtle${className ? ` ${className}` : ""}`}
                 {...props}
               >
                 {children}
@@ -214,7 +299,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ content
 
   return (
     <StreamingContext.Provider value={streaming}>
-      <div className="prose-dsh text-tx-primary leading-relaxed break-words space-y-2.5 text-[14px]">
+      <div className="prose-dsh text-tx-primary leading-relaxed break-words space-y-2.5 text-[14px] [&>:first-child]:!mt-0">
         {settled.map((chunk, idx) => (
           <SettledMarkdownChunk key={idx} content={chunk} />
         ))}

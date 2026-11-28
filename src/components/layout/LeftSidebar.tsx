@@ -8,6 +8,7 @@ import {
   Moon,
   Monitor,
   Search,
+  BarChart3,
   ChevronsUpDown,
   ChevronRight,
   ChevronDown,
@@ -811,8 +812,18 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
             }`}
             title={t("sidebar.searchTooltip")}
+            aria-label={t("sidebar.searchTooltip")}
           >
             <Search className="w-3.5 h-3.5" strokeWidth={1.5} />
+          </button>
+          <button
+            type="button"
+            onClick={() => openSettings("usage")}
+            className="flex h-7 w-7 items-center justify-center rounded-[var(--ui-radius-pill)] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
+            title={t("sidebar.usageTooltip")}
+            aria-label={t("sidebar.usageTooltip")}
+          >
+            <BarChart3 className="w-3.5 h-3.5" strokeWidth={1.5} />
           </button>
           <button
             type="button"

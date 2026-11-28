@@ -114,10 +114,17 @@ pub fn build_system_prompt_with_options(cwd: &Path, opts: SystemPromptOptions<'_
 
     let shell = detect_shell(opts.shell_override);
     let today = Local::now().format("%Y-%m-%d").to_string();
-    let path_note = if shell.display_name == "Git Bash" {
-        "\n- Tool paths: Use workspace-relative or Windows paths (e.g. `src/main.rs`) for file tools; bash also accepts forward slashes."
-    } else {
-        ""
+    let path_note = match shell.flavor {
+        crate::tools::bash::ShellFlavor::Posix if cfg!(windows) => {
+            "\n- Tool paths: Use workspace-relative or Windows paths (e.g. `src/main.rs`) for file tools; Git Bash / POSIX shell also accepts forward slashes."
+        }
+        crate::tools::bash::ShellFlavor::PowerShell if shell.is_windows_powershell() => {
+            "\n- Shell syntax: Windows PowerShell 5.1 does not support `&&` / `||` operators; use `;` or `$LASTEXITCODE` checks instead."
+        }
+        crate::tools::bash::ShellFlavor::Cmd => {
+            "\n- Shell syntax: Commands execute inside Windows Command Prompt (`cmd.exe`)."
+        }
+        _ => "",
     };
     parts.push(format!(
         "Environment:\n- Current date: {today}\n- OS: {} ({})\n- Shell: {}\n- Working directory: {}{}",
