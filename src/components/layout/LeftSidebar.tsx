@@ -23,6 +23,7 @@ import {
 import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
+import { useUpdateStore } from "@/stores/useUpdateStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { api } from "@/lib/tauri";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
@@ -92,6 +93,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const pushRecentCwd = useAppStore((s) => s.pushRecentCwd);
   const recentCwds = useAppStore((s) => s.recentCwds);
   const sessionSearchTrigger = useAppStore((s) => s.sessionSearchTrigger);
+  const updateStatus = useUpdateStore((s) => s.status);
+  const availableUpdate = useUpdateStore((s) => s.availableUpdate);
+  const updateProgressPct = useUpdateStore((s) => s.progressPct);
+  const openUpdateModal = useUpdateStore((s) => s.openUpdateModal);
+  const startUpdateFlow = useUpdateStore((s) => s.startUpdateFlow);
+  const relaunchApp = useUpdateStore((s) => s.relaunchApp);
   const { t } = useI18n();
 
   const collapsed = forceExpanded ? false : sidebarCollapsed;
@@ -794,6 +801,52 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             <ChevronDown className="w-3 h-3 shrink-0 text-tx-tertiary" strokeWidth={1.5} />
           </button>
         </Tooltip>
+
+        {(updateStatus === "available" ||
+          updateStatus === "downloading" ||
+          updateStatus === "installed") && (
+          <Tooltip
+            content={
+              updateStatus === "installed"
+                ? t("updater.sidebarInstalledTip")
+                : t("updater.sidebarTip", { version: availableUpdate?.version ?? "" })
+            }
+          >
+            <button
+              type="button"
+              onClick={() => {
+                if (updateStatus === "installed") {
+                  openUpdateModal();
+                  void relaunchApp();
+                } else if (updateStatus === "downloading") {
+                  openUpdateModal();
+                } else {
+                  void startUpdateFlow();
+                }
+              }}
+              className={`inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] font-medium transition-colors cursor-pointer ${
+                updateStatus === "installed"
+                  ? "bg-success-bg text-success hover:opacity-90"
+                  : "border border-accent/30 bg-accent-subtle text-accent hover:bg-accent/20"
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  updateStatus === "installed"
+                    ? "bg-success"
+                    : "bg-accent animate-pulse"
+                }`}
+              />
+              <span className="tabular-nums">
+                {updateStatus === "downloading"
+                  ? t("updater.sidebarDownloading", { pct: updateProgressPct })
+                  : updateStatus === "installed"
+                    ? t("updater.sidebarReady")
+                    : t("updater.sidebarNewVersion")}
+              </span>
+            </button>
+          </Tooltip>
+        )}
 
         <div className="flex items-center gap-0.5 shrink-0">
           <Tooltip content={allExpanded ? t("sidebar.collapseAll") : t("sidebar.expandAll")}>

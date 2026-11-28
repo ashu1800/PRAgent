@@ -633,11 +633,11 @@ export function installMockIpc() {
         case "app_check_update": {
           const mockAvailable = new URLSearchParams(window.location.search).get("update") === "available";
           return {
-            currentVersion: "0.1.0",
+            currentVersion: "0.3.2",
             available: mockAvailable,
-            version: mockAvailable ? "0.2.0" : undefined,
-            date: mockAvailable ? "2026-11-27T10:00:00Z" : undefined,
-            notes: mockAvailable ? "- Added GitHub Releases auto-updater\n- Improved KV cache stability" : undefined,
+            version: mockAvailable ? "0.3.3" : undefined,
+            date: mockAvailable ? "2026-11-28T13:30:00Z" : undefined,
+            notes: mockAvailable ? "- Improved auto-updater progress modal\n- Polished sidebar shadow and timeline auto-hide" : undefined,
             releaseUrl: "https://github.com/ashu1800/PRAgent/releases",
           };
         }

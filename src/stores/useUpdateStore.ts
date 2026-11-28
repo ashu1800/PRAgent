@@ -29,10 +29,14 @@ interface UpdateStoreState {
   error: string | null;
   lastCheckedAt: number | null;
   dismissedVersion: string | null;
+  modalOpen: boolean;
 
   checkForUpdates: (silent?: boolean) => Promise<UpdateCheckResult | null>;
   installUpdate: () => Promise<boolean>;
+  startUpdateFlow: () => Promise<void>;
   relaunchApp: () => Promise<void>;
+  openUpdateModal: () => void;
+  closeUpdateModal: () => void;
   dismissBanner: () => void;
 }
 
@@ -40,7 +44,7 @@ const DEFAULT_RELEASES_URL = "https://github.com/ashu1800/PRAgent/releases";
 
 export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
   status: "idle",
-  currentVersion: "0.3.1",
+  currentVersion: "0.3.2",
   releaseUrl: DEFAULT_RELEASES_URL,
   availableUpdate: null,
   downloadedBytes: 0,
@@ -49,10 +53,11 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
   error: null,
   lastCheckedAt: null,
   dismissedVersion: null,
+  modalOpen: false,
 
   async checkForUpdates(silent = false) {
     const curStatus = get().status;
-    if (curStatus === "checking" || curStatus === "downloading") {
+    if (curStatus === "checking" || curStatus === "downloading" || curStatus === "installed") {
       return null;
     }
     if (!silent) {
@@ -61,6 +66,7 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
     try {
       const res = await api.appCheckUpdate();
       if (res.available && res.version) {
+        const dismissed = get().dismissedVersion;
         set({
           status: "available",
           currentVersion: res.currentVersion,
@@ -71,6 +77,7 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
             notes: res.notes,
             releaseUrl: res.releaseUrl || DEFAULT_RELEASES_URL,
           },
+          dismissedVersion: dismissed && dismissed !== res.version ? null : dismissed,
           error: null,
           lastCheckedAt: Date.now(),
         });
@@ -88,7 +95,7 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (silent) {
-        // Keep silent startup checks non-intrusive on offline/unreleased environments.
+        // Keep silent background checks non-intrusive on offline/unreleased environments.
         return null;
       }
       set({
@@ -101,7 +108,7 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
   },
 
   async installUpdate() {
-    if (get().status === "downloading") return false;
+    if (get().status === "downloading" || get().status === "installed") return false;
     set({
       status: "downloading",
       downloadedBytes: 0,
@@ -141,8 +148,34 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
     }
   },
 
+  async startUpdateFlow() {
+    set({ modalOpen: true });
+    const state = get();
+    if (state.status === "installed") {
+      await state.relaunchApp();
+      return;
+    }
+    if (state.status === "downloading") {
+      return;
+    }
+    const ok = await state.installUpdate();
+    if (ok) {
+      window.setTimeout(() => {
+        void get().relaunchApp();
+      }, 800);
+    }
+  },
+
   async relaunchApp() {
     await api.appRelaunch();
+  },
+
+  openUpdateModal() {
+    set({ modalOpen: true });
+  },
+
+  closeUpdateModal() {
+    set({ modalOpen: false });
   },
 
   dismissBanner() {

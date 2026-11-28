@@ -76,6 +76,8 @@ export const TitleBar: React.FC = () => {
   const updateProgressPct = useUpdateStore((s) => s.progressPct);
   const dismissedVersion = useUpdateStore((s) => s.dismissedVersion);
   const relaunchApp = useUpdateStore((s) => s.relaunchApp);
+  const openUpdateModal = useUpdateStore((s) => s.openUpdateModal);
+  const startUpdateFlow = useUpdateStore((s) => s.startUpdateFlow);
 
   const [maximized, setMaximized] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -551,9 +553,12 @@ export const TitleBar: React.FC = () => {
             type="button"
             onClick={() => {
               if (updateStatus === "installed") {
+                openUpdateModal();
                 void relaunchApp();
+              } else if (updateStatus === "downloading") {
+                openUpdateModal();
               } else {
-                openSettings("general");
+                void startUpdateFlow();
               }
             }}
             className={`mr-1.5 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${

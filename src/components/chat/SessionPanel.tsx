@@ -8,6 +8,7 @@ import {
   GitBranch,
   Loader2,
   OctagonX,
+  RefreshCw,
 } from "lucide-react";
 import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
 import { Tooltip } from "@/components/ui/Tooltip";
@@ -73,6 +74,7 @@ const SessionPanelBody: React.FC = () => {
   const bundle = useConfigStore((s) => s.bundle);
   const cwd = useWorkspaceStore((s) => s.cwd);
   const gitDiff = useWorkspaceStore((s) => s.gitDiff);
+  const refreshGitDiff = useWorkspaceStore((s) => s.refreshGitDiff);
   const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
   const { locale, t } = useI18n();
 
@@ -80,6 +82,17 @@ const SessionPanelBody: React.FC = () => {
   const [contextOpen, setContextOpen] = useState(true);
   const [outputsOpen, setOutputsOpen] = useState(true);
   const [tasksOpen, setTasksOpen] = useState(true);
+  const [refreshingGit, setRefreshingGit] = useState(false);
+
+  const handleRefreshGit = async () => {
+    if (refreshingGit) return;
+    setRefreshingGit(true);
+    try {
+      await refreshGitDiff();
+    } finally {
+      setRefreshingGit(false);
+    }
+  };
 
   const costMap = useMemo(() => {
     const map = new Map<string, ModelCost>();
@@ -426,27 +439,43 @@ const SessionPanelBody: React.FC = () => {
         {/* Outputs / Git Changes Card (shown only for Git repositories) */}
         {isGitRepo && (
           <section className={CARD_CLASS}>
-            <button
-              type="button"
-              onClick={() => setOutputsOpen((v) => !v)}
-              aria-expanded={outputsOpen}
-              className="flex w-full items-center justify-between gap-2 text-left cursor-pointer"
-            >
-              <span className="flex items-center gap-1 font-medium text-tx-primary">
-                <span>{t("session.panel.gitChanges")}</span>
-                {outputsOpen ? (
-                  <ChevronDown className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.5} />
-                ) : (
-                  <ChevronRight className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.5} />
-                )}
-              </span>
+            <div className="flex w-full items-center justify-between gap-2">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setOutputsOpen((v) => !v)}
+                  aria-expanded={outputsOpen}
+                  className="flex items-center gap-1 text-left font-medium text-tx-primary cursor-pointer"
+                >
+                  <span>{t("session.panel.gitChanges")}</span>
+                  {outputsOpen ? (
+                    <ChevronDown className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.5} />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.5} />
+                  )}
+                </button>
+                <Tooltip content={t("session.panel.refreshGitChanges")} wrapperClassName="inline-flex">
+                  <button
+                    type="button"
+                    onClick={() => void handleRefreshGit()}
+                    disabled={refreshingGit}
+                    aria-label={t("session.panel.refreshGitChanges")}
+                    className="flex h-5 w-5 items-center justify-center rounded-md text-tx-muted hover:bg-hover hover:text-tx-primary disabled:opacity-50 transition-colors cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`h-3 w-3 ${refreshingGit ? "animate-spin text-accent" : ""}`}
+                      strokeWidth={1.75}
+                    />
+                  </button>
+                </Tooltip>
+              </div>
               {outputCount > 0 && (
                 <span className="flex shrink-0 items-center gap-1.5 font-mono text-[11px] tabular-nums">
                   <span className="text-success">+{totalAddedLines}</span>
                   <span className="text-danger">-{totalRemovedLines}</span>
                 </span>
               )}
-            </button>
+            </div>
 
             {outputsOpen && (
               <div className="mt-2">

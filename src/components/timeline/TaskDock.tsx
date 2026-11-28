@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, GitBranch, X } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useConfigStore } from "@/stores/useConfigStore";
@@ -35,8 +35,52 @@ export const TaskDock: React.FC = () => {
 
   const [removing, setRemoving] = useState(false);
   const [removeFailedTree, setRemoveFailedTree] = useState<string | null>(null);
+  const sawIncompleteTreeIdRef = useRef<string | null>(null);
+  const [fadingOut, setFadingOut] = useState(false);
+  const [hiddenTreeId, setHiddenTreeId] = useState<string | null>(null);
 
-  if (tlSettings?.enabled === false || !view || !activeTree) return null;
+  const activeTreeId = activeTree?.id ?? null;
+  const progress = overall?.progress ?? 0;
+  const status = overall?.status ?? "pending";
+  const hasTasks = Boolean(activeTree && activeTree.tasks.some((task) => task.status !== "retired"));
+  const isCompleted = hasTasks && (status === "done" || progress >= 1);
+
+  useEffect(() => {
+    if (!activeTreeId) {
+      setFadingOut(false);
+      return;
+    }
+    if (!isCompleted) {
+      sawIncompleteTreeIdRef.current = activeTreeId;
+      setFadingOut(false);
+      setHiddenTreeId((prev) => (prev === activeTreeId ? null : prev));
+      return;
+    }
+    // If opened directly onto an already-100% tree, hide without flashing.
+    if (sawIncompleteTreeIdRef.current !== activeTreeId) {
+      setFadingOut(false);
+      setHiddenTreeId(activeTreeId);
+      return;
+    }
+    const fadeTimer = window.setTimeout(() => setFadingOut(true), 900);
+    const hideTimer = window.setTimeout(() => {
+      setHiddenTreeId(activeTreeId);
+      setFadingOut(false);
+    }, 1250);
+    return () => {
+      window.clearTimeout(fadeTimer);
+      window.clearTimeout(hideTimer);
+    };
+  }, [activeTreeId, isCompleted]);
+
+  if (
+    tlSettings?.enabled === false ||
+    !view ||
+    !activeTree ||
+    (isCompleted && (hiddenTreeId === activeTree.id || sawIncompleteTreeIdRef.current !== activeTree.id))
+  ) {
+    return null;
+  }
 
   const isBlankDraft =
     !isRunning &&
@@ -51,9 +95,6 @@ export const TaskDock: React.FC = () => {
     timelineUi.tab === "tasks" &&
     timelineUi.detail === null;
 
-  const progress = overall?.progress ?? 0;
-  const status = overall?.status ?? "pending";
-
   const handleToggle = () => {
     if (showingTree) {
       setWorkbenchOpen(false);
@@ -65,7 +106,10 @@ export const TaskDock: React.FC = () => {
   };
 
   return (
-    <section className="mb-2" aria-label={t("tl.tasks")}>
+    <section
+      className={`mb-2 transition-opacity duration-300 ${fadingOut ? "opacity-0 pointer-events-none" : "opacity-100"}`}
+      aria-label={t("tl.tasks")}
+    >
       <div
         role="button"
         tabIndex={0}
