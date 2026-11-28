@@ -95,6 +95,15 @@ interface AppStoreState {
   setGroupToolCalls: (enabled: boolean) => void;
   openSettings: (section?: SettingsSection) => void;
   closeSettings: () => void;
+  /** Raised by a settings panel while it holds unsaved edits; blocks close/tab-switch until confirmed. */
+  settingsDirty: boolean;
+  setSettingsDirty: (dirty: boolean) => void;
+  /**
+   * Injected by SettingsModal (keeps the store free of UI imports): resolves true when the user
+   * agrees to discard dirty edits. `null` means "no guard" → close immediately.
+   */
+  settingsCloseGuard: (() => Promise<boolean>) | null;
+  setSettingsCloseGuard: (guard: (() => Promise<boolean>) | null) => void;
   setShortcutsOpen: (open: boolean) => void;
   toggleShortcuts: () => void;
   setTreeModalOpen: (open: boolean) => void;
@@ -176,10 +185,24 @@ function initialFontMono(): string {
   return typeof localStorage !== "undefined" ? localStorage.getItem("pragent-font-mono") || "" : "";
 }
 
+const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
+
+function systemPrefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? window.matchMedia(REDUCED_MOTION_QUERY).matches
+    : false;
+}
+
+/**
+ * `mode` is the user's preference ("system" follows the OS, "reduced" forces it off). The
+ * `data-motion` attribute carries the resolved value so the existing CSS rules keep working:
+ * "system" + OS reduce → "reduced", otherwise "full".
+ */
 function applyDomMotion(mode: "system" | "reduced"): "system" | "reduced" {
   const normalized: "system" | "reduced" = mode === "reduced" ? "reduced" : "system";
   if (typeof document !== "undefined") {
-    document.documentElement.setAttribute("data-motion", normalized);
+    const resolved = normalized === "reduced" || systemPrefersReducedMotion() ? "reduced" : "full";
+    document.documentElement.setAttribute("data-motion", resolved);
   }
   if (typeof localStorage !== "undefined") {
     localStorage.setItem("pragent-motion", normalized);
@@ -268,6 +291,12 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     mq.addEventListener?.("change", onSystemThemeChange);
   }
 
+  // Mirror the theme listener above: re-resolve `data-motion` when the OS flips reduced-motion.
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    const motionMq = window.matchMedia(REDUCED_MOTION_QUERY);
+    motionMq.addEventListener?.("change", () => applyDomMotion(get().motionMode));
+  }
+
   const schedulePersistPrefs = () => {
     if (persistTimer) clearTimeout(persistTimer);
     persistTimer = setTimeout(() => {
@@ -275,6 +304,18 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       get().persistPrefs();
     }, 250);
   };
+
+  // Debounced prefs (font size / sidebar width drags) would otherwise be lost if the window
+  // closes within 250ms. The invoke is fire-and-forget; Tauri serialises it before teardown.
+  if (typeof window !== "undefined") {
+    window.addEventListener("beforeunload", () => {
+      if (persistTimer) {
+        clearTimeout(persistTimer);
+        persistTimer = null;
+        void get().persistPrefs();
+      }
+    });
+  }
 
   return {
   locale: initialLocale(),
@@ -300,6 +341,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   groupToolCalls: true,
   settingsOpen: false,
   settingsSection: "general",
+  settingsDirty: false,
+  settingsCloseGuard: null,
   shortcutsOpen: false,
   treeModalOpen: false,
   sessionSearchTrigger: 0,
@@ -329,7 +372,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     const locale: AppLocale = prefs.locale === "en" ? "en" : "zh-CN";
     localStorage.setItem("pragent-locale", locale);
     document.documentElement.lang = locale;
-    const validThinking = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh"]);
+    const validThinking = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
     const lastThinkingLevel =
       prefs.lastThinkingLevel && validThinking.has(prefs.lastThinkingLevel)
         ? prefs.lastThinkingLevel
@@ -454,12 +497,30 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     get().persistPrefs();
   },
 
-  openSettings(section = "general") {
+  async openSettings(section = "general") {
+    // Switching tabs while open unmounts the current panel; honour the dirty guard first.
+    if (get().settingsOpen && get().settingsDirty) {
+      const guard = get().settingsCloseGuard;
+      if (guard && !(await guard())) return;
+      set({ settingsDirty: false });
+    }
     set({ settingsOpen: true, settingsSection: section });
   },
 
-  closeSettings() {
-    set({ settingsOpen: false });
+  async closeSettings() {
+    if (get().settingsDirty) {
+      const guard = get().settingsCloseGuard;
+      if (guard && !(await guard())) return;
+    }
+    set({ settingsOpen: false, settingsDirty: false });
+  },
+
+  setSettingsDirty(dirty) {
+    if (get().settingsDirty !== dirty) set({ settingsDirty: dirty });
+  },
+
+  setSettingsCloseGuard(guard) {
+    set({ settingsCloseGuard: guard });
   },
 
   setShortcutsOpen(open) {

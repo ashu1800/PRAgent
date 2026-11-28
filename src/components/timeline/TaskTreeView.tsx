@@ -207,11 +207,11 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
                   />
 
                   <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
-                    <span className={`rounded-full px-1.5 py-0.2 ${STATUS_TAG_CLASS[status]}`}>
+                    <span className={`rounded-full px-1.5 py-px ${STATUS_TAG_CLASS[status]}`}>
                       {t(`tl.status.${status}` as const)}
                     </span>
                     {prio && (
-                      <span className={`rounded px-1 py-0.2 ${PRIORITY_BADGE_CLASS[prio]}`}>
+                      <span className={`rounded px-1 py-px ${PRIORITY_BADGE_CLASS[prio]}`}>
                         {prio}
                       </span>
                     )}

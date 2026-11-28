@@ -4,8 +4,11 @@ import { DEFAULT_HOTKEYS, type HotkeyAction, useAppStore } from "@/stores/useApp
 import { useI18n } from "@/lib/i18n";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 
+const isMac =
+  typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform ?? "");
+
 function formatComboDisplay(combo: string): string {
-  return combo.replace(/\bMod\b/g, "Ctrl");
+  return combo.replace(/\bMod\b/g, isMac ? "⌘" : "Ctrl");
 }
 
 export const ShortcutCheatsheetModal: React.FC = () => {

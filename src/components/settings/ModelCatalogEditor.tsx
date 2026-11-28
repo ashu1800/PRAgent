@@ -72,6 +72,10 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   // Keep raw text drafts while typing K-formatted numbers (e.g. "500K")
   const [tokenDrafts, setTokenDrafts] = useState<Record<string, string>>({});
 
+  // Prefer a stable content identity (model `id` / level name) over object identity: the parent
+  // rebuilds the whole models array after every save, which would otherwise re-key every row,
+  // collapse expanded rows and drop in-progress token drafts. Objects without such a field fall
+  // back to a WeakMap so they keep their original behaviour.
   const uidMapRef = useRef<WeakMap<object, string>>(new WeakMap());
   const uidCounterRef = useRef(0);
   const latestModelsRef = useRef(models);
@@ -86,6 +90,9 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   }, []);
 
   const getUid = (obj: object): string => {
+    const withKey = obj as { id?: unknown; level?: unknown };
+    if (typeof withKey.id === "string" && withKey.id) return `id:${withKey.id}`;
+    if (typeof withKey.level === "string" && withKey.level) return `lvl:${withKey.level}`;
     let existing = uidMapRef.current.get(obj);
     if (!existing) {
       uidCounterRef.current += 1;
@@ -96,9 +103,12 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   };
 
   const cloneWithUid = <T extends object>(obj: T, patch: Partial<T>): T => {
-    const uid = getUid(obj);
     const next = { ...obj, ...patch };
-    uidMapRef.current.set(next, uid);
+    // Content-keyed objects carry their uid with them; only WeakMap ones need re-binding.
+    const withKey = obj as { id?: unknown; level?: unknown };
+    if (!(typeof withKey.id === "string" && withKey.id) && !(typeof withKey.level === "string" && withKey.level)) {
+      uidMapRef.current.set(next, getUid(obj));
+    }
     return next;
   };
 

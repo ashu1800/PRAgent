@@ -1,6 +1,7 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Download, FileUp, Trash2, X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { useFocusTrap } from "@/lib/useFocusTrap";
 import {
   CHECKPOINT_BYTES,
   buildCheckpointExport,
@@ -74,6 +75,30 @@ export const TreeTransferModal: React.FC<TreeTransferModalProps> = ({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Hooks must run before the `!mode` early return; the trap only activates while open.
+  const dialogRef = useFocusTrap<HTMLDivElement>(mode !== null);
+  useEffect(() => {
+    if (!mode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.isComposing || e.keyCode === 229) return;
+      e.stopPropagation();
+      if (!busy) onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mode, busy, onClose]);
+
+  // The component stays mounted between openings; drop stale import state on every close so a
+  // reopened dialog does not show the previously picked file with an expired request id.
+  useEffect(() => {
+    if (mode) return;
+    setFileInfo(null);
+    setProceed(false);
+    setCopy(false);
+    setBusy(false);
+    setError(null);
+  }, [mode]);
+
   if (!mode) return null;
 
   const isRemove = mode === "remove" && tree !== undefined;
@@ -126,8 +151,10 @@ export const TreeTransferModal: React.FC<TreeTransferModalProps> = ({
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
+        tabIndex={-1}
         aria-label={t(isRemove ? "tl.deleteTree" : "tl.importTree")}
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-md rounded-2xl border border-bd-strong bg-elevated p-5 text-xs dsw-shadow-popover space-y-4"

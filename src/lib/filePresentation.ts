@@ -241,6 +241,10 @@ export function parseFileHrefPath(href: string): string {
       let decoded = decodeURIComponent(url.pathname);
       if (/^\/[A-Za-z]:/.test(decoded)) {
         decoded = decoded.slice(1);
+      } else if (url.host) {
+        // file://server/share/x → UNC \\server\share\x; keep the host as a // prefix
+        // so downstream absolute-path checks still recognise it.
+        decoded = `//${url.host}${decoded}`;
       }
       return decoded;
     } catch {

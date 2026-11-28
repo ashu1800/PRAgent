@@ -1,7 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { advanceSmoothCursor, type SmoothStepResult } from "./streamSmoothing";
-
-export { advanceSmoothCursor, type SmoothStepResult };
+import { advanceSmoothCursor } from "./streamSmoothing";
 
 /**
  * Smoothly paces incoming streaming text at display refresh cadence while `active` is true.

@@ -160,13 +160,17 @@ export const SkillsSettings: React.FC = () => {
     setFormOpen(true);
   };
 
+  const editSeq = useRef(0);
   const openEditForm = async (skill: SkillInfo) => {
+    const seq = ++editSeq.current;
     setImportOpen(false);
     setNotice(null);
     setError(null);
     setBusyKey(`edit:${skill.location}`);
     try {
       const doc = await api.skillsReadContent(skill.location, activeCwd);
+      // A slower earlier read must not overwrite the draft of the skill the user clicked last.
+      if (seq !== editSeq.current) return;
       setDraft({
         name: doc.name,
         description: doc.description,
@@ -176,9 +180,9 @@ export const SkillsSettings: React.FC = () => {
       });
       setFormOpen(true);
     } catch (e) {
-      setError(String(e));
+      if (seq === editSeq.current) setError(String(e));
     } finally {
-      setBusyKey(null);
+      if (seq === editSeq.current) setBusyKey(null);
     }
   };
 

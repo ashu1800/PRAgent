@@ -1,8 +1,10 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   AgentStreamEvent,
+  CliStartupOptions,
   ConfigBundle,
   DisplayEntry,
+  DoctorReport,
   FilePreviewPayload,
   FileTreeNode,
   GitWorkspaceDiff,
@@ -15,6 +17,7 @@ import type {
   ModelsConfig,
   ApiProtocol,
   PiSettings,
+  ProviderTestReport,
   QueuedInput,
   ResourcesBundle,
   SessionLoadedState,
@@ -28,6 +31,7 @@ import type {
   ExternalAgentSkillsGroup,
   ImportSkillsParams,
   ImportSkillsResult,
+  SubagentTreeSnapshot,
   TerminalEvent,
   ThinkingLevel,
   TimelineActionResult,
@@ -37,8 +41,25 @@ import type {
   TimelinePriority,
   TimelineView,
   UiPreferences,
+  UpdateCheckResult,
+  UpdateDownloadEvent,
   UsageStatsReport,
 } from "@/types/ipc";
+
+/**
+ * `invoke` with a streaming callback: wraps the Tauri `Channel` boilerplate shared by every
+ * event-emitting command (agent stream, terminal PTY, update download).
+ */
+function invokeWithChannel<T, R>(
+  cmd: string,
+  args: Record<string, unknown>,
+  channelKey: string,
+  onMessage: (ev: T) => void
+): Promise<R> {
+  const channel = new Channel<T>();
+  channel.onmessage = onMessage;
+  return invoke<R>(cmd, { ...args, [channelKey]: channel });
+}
 
 export const api = {
   // Agent
@@ -49,15 +70,12 @@ export const api = {
     mode: "normal" | "steer" | "followUp",
     onEvent: (ev: AgentStreamEvent) => void
   ): Promise<{ runId: string; queued: boolean }> {
-    const channel = new Channel<AgentStreamEvent>();
-    channel.onmessage = onEvent;
-    return invoke("agent_prompt", {
-      sessionId,
-      text,
-      images,
-      mode,
-      onEvent: channel,
-    });
+    return invokeWithChannel<AgentStreamEvent, { runId: string; queued: boolean }>(
+      "agent_prompt",
+      { sessionId, text, images, mode },
+      "onEvent",
+      onEvent
+    );
   },
 
   agentAbort(sessionId: string): Promise<void> {
@@ -134,14 +152,12 @@ export const api = {
     excludeFromContext: boolean,
     onEvent: (ev: AgentStreamEvent) => void
   ): Promise<DisplayEntry> {
-    const channel = new Channel<AgentStreamEvent>();
-    channel.onmessage = onEvent;
-    return invoke("agent_run_inline_bash", {
-      sessionId,
-      command,
-      excludeFromContext,
-      onEvent: channel,
-    });
+    return invokeWithChannel<AgentStreamEvent, DisplayEntry>(
+      "agent_run_inline_bash",
+      { sessionId, command, excludeFromContext },
+      "onEvent",
+      onEvent
+    );
   },
 
   // Sessions
@@ -210,13 +226,12 @@ export const api = {
     customInstructions: string | undefined,
     onEvent: (ev: AgentStreamEvent) => void
   ): Promise<void> {
-    const channel = new Channel<AgentStreamEvent>();
-    channel.onmessage = onEvent;
-    return invoke("session_compact", {
-      sessionId,
-      customInstructions,
-      onEvent: channel,
-    });
+    return invokeWithChannel<AgentStreamEvent, void>(
+      "session_compact",
+      { sessionId, customInstructions },
+      "onEvent",
+      onEvent
+    );
   },
 
   sessionDelete(sessionPath: string): Promise<void> {
@@ -228,7 +243,7 @@ export const api = {
   },
 
   // Subagents
-  subagentListTree(sessionId: string): Promise<import("@/types/ipc").SubagentTreeSnapshot> {
+  subagentListTree(sessionId: string): Promise<SubagentTreeSnapshot> {
     return invoke("subagent_list_tree", { sessionId });
   },
 
@@ -256,7 +271,7 @@ export const api = {
     return invoke("config_get_state", { cwd });
   },
 
-  configGetStartupOptions(): Promise<import("@/types/ipc").CliStartupOptions | null> {
+  configGetStartupOptions(): Promise<CliStartupOptions | null> {
     return invoke("config_get_startup_options");
   },
 
@@ -309,11 +324,11 @@ export const api = {
     baseUrl?: string,
     api?: ApiProtocol,
     apiKey?: string
-  ): Promise<import("@/types/ipc").ProviderTestReport> {
+  ): Promise<ProviderTestReport> {
     return invoke("config_test_provider", { providerId, baseUrl, api, apiKey });
   },
 
-  systemDoctor(cwd?: string): Promise<import("@/types/ipc").DoctorReport> {
+  systemDoctor(cwd?: string): Promise<DoctorReport> {
     return invoke("system_doctor", { cwd });
   },
 
@@ -439,9 +454,12 @@ export const api = {
     rows: number,
     onData: (ev: TerminalEvent) => void
   ): Promise<{ terminalId: string; shellName: string }> {
-    const channel = new Channel<TerminalEvent>();
-    channel.onmessage = onData;
-    return invoke("terminal_spawn", { cwd, cols, rows, onData: channel });
+    return invokeWithChannel<TerminalEvent, { terminalId: string; shellName: string }>(
+      "terminal_spawn",
+      { cwd, cols, rows },
+      "onData",
+      onData
+    );
   },
 
   terminalWrite(terminalId: string, data: string): Promise<void> {
@@ -531,16 +549,20 @@ export const api = {
   },
 
   // Updater
-  appCheckUpdate(): Promise<import("@/types/ipc").UpdateCheckResult> {
+  appCheckUpdate(): Promise<UpdateCheckResult> {
     return invoke("app_check_update");
   },
 
   appDownloadAndInstallUpdate(
-    onEvent: (ev: import("@/types/ipc").UpdateDownloadEvent) => void
+    onEvent: (ev: UpdateDownloadEvent) => void
   ): Promise<void> {
-    const channel = new Channel<import("@/types/ipc").UpdateDownloadEvent>();
-    channel.onmessage = onEvent;
-    return invoke("app_download_and_install_update", { channel });
+    // Rust side names this parameter `channel` (not `onEvent`), keep it in sync.
+    return invokeWithChannel<UpdateDownloadEvent, void>(
+      "app_download_and_install_update",
+      {},
+      "channel",
+      onEvent
+    );
   },
 
   appRelaunch(): Promise<void> {

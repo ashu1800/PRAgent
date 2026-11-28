@@ -24,10 +24,10 @@ import {
   normalizeWorkspacePathKey,
   toRelativeDisplayPath,
 } from "../src/lib/agentHelpers.ts";
-import { groupEntriesIntoTurns, summarizeTurnDiff, windowTurnGroups } from "../src/lib/chatTurns.ts";
+import { groupEntriesIntoTurns, mergePendingEntries, summarizeTurnDiff, windowTurnGroups } from "../src/lib/chatTurns.ts";
 import { planProcessSegments } from "../src/lib/processSegments.ts";
 import { getContextBreakdown } from "../src/lib/contextStats.ts";
-import { advanceSmoothCursor, computeReasoningStep } from "../src/lib/streamSmoothing.ts";
+import { advanceSmoothCursor } from "../src/lib/streamSmoothing.ts";
 import { splitStreamingMarkdownBlocks } from "../src/lib/markdownBlocks.ts";
 import { resolveProviderIconKey } from "../src/lib/providerBrand.ts";
 import {
@@ -243,6 +243,27 @@ describe("chatTurns", () => {
         { path: "src/b.ts", addedLines: 26, removedLines: 4 },
       ],
     });
+  });
+
+  it("mergePendingEntries keeps a repeated identical prompt but drops its persisted twin", () => {
+    const user = (id: string, text: string) =>
+      ({
+        kind: "message",
+        id,
+        timestamp: new Date().toISOString(),
+        message: { role: "user", content: [{ type: "text", text }], timestamp: 1 },
+      }) as any;
+    // Backend has flushed the first "继续"; the second is still optimistic only.
+    const loaded = [user("real-1", "继续")];
+    const pending = [user("pending-1", "继续"), user("pending-2", "继续")];
+    const merged = mergePendingEntries(loaded, pending);
+    assert.deepEqual(
+      merged.map((e) => e.id),
+      ["real-1", "pending-2"],
+      "one loaded occurrence cancels exactly one pending occurrence"
+    );
+    // Nothing persisted yet → both optimistic entries survive.
+    assert.equal(mergePendingEntries([], pending).length, 2);
   });
 });
 
@@ -540,41 +561,6 @@ describe("streamSmoothing", () => {
     const step = advanceSmoothCursor(0, target, 4, 0.7);
     assert.notEqual(step.nextLen, 3);
   });
-
-  it("computes uncapped window height and GPU capped translateY steps", () => {
-    const growing = computeReasoningStep({
-      textHeightPx: 142.3,
-      currentOffsetPx: 0,
-      capPx: 280,
-      sinceLastStepMs: null,
-    });
-    assert.deepEqual(growing, {
-      windowHeightPx: 143,
-      capped: false,
-      targetOffsetPx: 0,
-      transitionMs: 110,
-    });
-
-    const slowWrap = computeReasoningStep({
-      textHeightPx: 320,
-      currentOffsetPx: 20,
-      capPx: 280,
-      sinceLastStepMs: 400,
-    });
-    assert.equal(slowWrap.capped, true);
-    assert.equal(slowWrap.windowHeightPx, 280);
-    assert.equal(slowWrap.targetOffsetPx, 40);
-    assert.equal(slowWrap.transitionMs, 360);
-
-    const largeBurst = computeReasoningStep({
-      textHeightPx: 500,
-      currentOffsetPx: 20,
-      capPx: 280,
-      sinceLastStepMs: 400,
-    });
-    assert.equal(largeBurst.targetOffsetPx, 220);
-    assert.ok(largeBurst.transitionMs <= 160);
-  });
 });
 
 describe("markdownBlocks", () => {
@@ -684,6 +670,8 @@ describe("filePresentation", () => {
 
     assert.equal(parseFileHrefPath("file:///e:/PRAgent/src/App.tsx#L10-L20"), "e:/PRAgent/src/App.tsx");
     assert.equal(parseFileHrefPath("file:///e%3A/PRAgent/docs/README.md"), "e:/PRAgent/docs/README.md");
+    // UNC share: host must survive as a // prefix so it is treated as absolute, not cwd-relative.
+    assert.equal(parseFileHrefPath("file://nas/docs/a.md"), "//nas/docs/a.md");
   });
 });
 

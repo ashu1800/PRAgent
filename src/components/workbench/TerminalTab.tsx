@@ -12,6 +12,7 @@ import { useAppStore } from "@/stores/useAppStore";
 import { useI18n } from "@/lib/i18n";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { api } from "@/lib/tauri";
+import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 
 const mountedTerminalPanes = new Set<string>();
 
@@ -105,13 +106,26 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
     }
   };
 
-  // Auto-spawn first terminal when tab becomes visible with a workspace
+  // Shells belong to the workspace they were spawned in. When the workspace changes,
+  // retire terminals from the old cwd so the auto-spawn below can open one for the new one.
+  useEffect(() => {
+    if (!cwd) return;
+    for (const tab of tabs) {
+      if (normalizeWorkspacePathKey(tab.cwd) !== normalizeWorkspacePathKey(cwd)) {
+        void closeTab(tab.id);
+      }
+    }
+  }, [cwd]); // eslint-disable-line react-hooks/exhaustive-deps -- only react to cwd changes
+
+  // Auto-spawn first terminal when tab becomes visible with a workspace. `tabs.length` is a
+  // real dependency: retiring the old workspace's shells above is async, so this must re-run
+  // once they are gone; `spawningRef` inside handleSpawn already guards against double spawns.
   useEffect(() => {
     if (visible && cwd && tabs.length === 0) {
       handleSpawn().catch(() => {});
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, cwd]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- handleSpawn closes over cwd only
+  }, [visible, cwd, tabs.length]);
 
   if (!cwd) {
     return (
@@ -242,6 +256,9 @@ const XtermPane: React.FC<{
     term.loadAddon(fitAddon);
     term.loadAddon(
       new WebLinksAddon((_event, uri) => {
+        // Terminal output is untrusted (any CLI can print a link): only hand http(s) to the OS
+        // opener, never custom protocol handlers (search-ms:, smb:, ...).
+        if (!/^https?:\/\//i.test(uri)) return;
         openUrl(uri).catch(() => {});
       })
     );

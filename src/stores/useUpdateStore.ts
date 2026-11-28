@@ -161,7 +161,9 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
     const ok = await state.installUpdate();
     if (ok) {
       window.setTimeout(() => {
-        void get().relaunchApp();
+        // The user may have closed the progress modal during the grace period; do not relaunch
+        // underneath them, the modal's "Relaunch" button still calls startUpdateFlow again.
+        if (get().modalOpen) void get().relaunchApp();
       }, 800);
     }
   },

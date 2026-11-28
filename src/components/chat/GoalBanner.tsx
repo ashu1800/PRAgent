@@ -19,6 +19,9 @@ export const GoalBanner: React.FC = () => {
   const [editDraft, setEditDraft] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
   const cancelEditRef = useRef(false);
+  // Guards `handleResume` against double clicks. Must be declared before any early return:
+  // hook count has to be constant across renders with and without a goal.
+  const resumingRef = useRef(false);
 
   const safeGoalAction = async (
     action: "set" | "edit" | "pause" | "resume" | "complete" | "clear",
@@ -96,7 +99,6 @@ export const GoalBanner: React.FC = () => {
     }
   };
 
-  const resumingRef = useRef(false);
   const handleResume = async () => {
     // A double click would otherwise send two continue prompts.
     if (resumingRef.current) return;

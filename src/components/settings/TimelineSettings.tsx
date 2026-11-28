@@ -100,6 +100,25 @@ export const TimelineSettings: React.FC = () => {
     await patchTimeline({ intervalMs: nextInterval, rollupFactors: nextFactors });
   };
 
+  const removeLevel = async (idx: number) => {
+    const nextFactors = factorsDraft.filter((_, fi) => fi !== idx - 1);
+    const nextLvlPrompts = levelPromptsDraft.filter((_, pi) => pi !== idx);
+    setFactorsDraft(nextFactors);
+    setLevelPromptsDraft(nextLvlPrompts);
+    const nextPeriods = reportPeriods({ intervalMs: intervalDraft, rollupFactors: nextFactors });
+    if (!validReportPeriods(nextPeriods)) {
+      setError(t("tl.invalidSettings"));
+      return;
+    }
+    // Single write: two concurrent patchTimeline calls would both read the same stale
+    // bundle and the second save would revert the first one's rollupFactors.
+    await patchTimeline({
+      intervalMs: intervalDraft,
+      rollupFactors: nextFactors,
+      levelPrompts: nextLvlPrompts,
+    });
+  };
+
   return (
     <div className="max-w-[640px] space-y-6 text-[13px]">
       <div>
@@ -339,14 +358,7 @@ export const TimelineSettings: React.FC = () => {
                           <button
                             type="button"
                             aria-label={t("tl.removeLevel")}
-                            onClick={() => {
-                              const nextFactors = factorsDraft.filter((_, fi) => fi !== idx - 1);
-                              const nextLvlPrompts = levelPromptsDraft.filter((_, pi) => pi !== idx);
-                              setFactorsDraft(nextFactors);
-                              setLevelPromptsDraft(nextLvlPrompts);
-                              void commitCadence(intervalDraft, nextFactors);
-                              void patchTimeline({ levelPrompts: nextLvlPrompts });
-                            }}
+                            onClick={() => void removeLevel(idx)}
                             className="rounded p-1 text-tx-muted hover:bg-danger-bg hover:text-danger cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" />

@@ -368,6 +368,9 @@ export function useComposerCommands({
         if (!current) {
           await createNewSession(cwd);
         }
+        // createNewSession yields null when a concurrent session switch superseded it; bail
+        // before clearing the draft so the user's command is not replaced by a stray error.
+        if (!useSessionStore.getState().current) return;
         clearDraftNow();
         const res = await importTimelineFromPath(
           relPath,

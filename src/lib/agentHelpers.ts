@@ -220,6 +220,11 @@ const STREAMABLE_TOOL_ARG_KEYS = [
   "model",
 ] as const;
 
+// Pre-compiled once: extractPartialToolArgs runs on every streamed tool-args delta.
+const STREAMABLE_ARG_RES = STREAMABLE_TOOL_ARG_KEYS.map(
+  (key) => [key, new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`)] as const
+);
+
 /**
  * Extracts completed string fields from a partial JSON tool-call buffer while arguments
  * are still streaming so the UI can show target file paths or commands immediately.
@@ -227,8 +232,7 @@ const STREAMABLE_TOOL_ARG_KEYS = [
 export function extractPartialToolArgs(rawJson: string): Record<string, string> {
   const out: Record<string, string> = {};
   if (!rawJson) return out;
-  for (const key of STREAMABLE_TOOL_ARG_KEYS) {
-    const re = new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`);
+  for (const [key, re] of STREAMABLE_ARG_RES) {
     const match = re.exec(rawJson);
     if (!match) continue;
     try {

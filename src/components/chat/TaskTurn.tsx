@@ -165,10 +165,6 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
         entry={entry}
         toolResultMap={toolResultMap}
         isLatestAssistant={entry.id === latestAssistantId}
-        usageModel={usageByEntryId[entry.id]?.model}
-        usageInput={usageByEntryId[entry.id]?.input}
-        usageCacheRead={usageByEntryId[entry.id]?.cacheRead}
-        usageOutput={usageByEntryId[entry.id]?.output}
         compactProcess={compactProcess}
         showRetry={showRetry && isUserEntry(entry)}
         processPlan={compactProcess ? undefined : processPlan.byEntry.get(entry.id)}

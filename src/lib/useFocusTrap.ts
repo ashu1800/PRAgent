@@ -15,7 +15,7 @@ export function useFocusTrap<T extends HTMLElement>(active: boolean) {
         container.querySelectorAll<HTMLElement>(
           'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
         )
-      ).filter((el) => el.offsetParent !== null);
+      ).filter((el) => el.getClientRects().length > 0); // offsetParent is null for position:fixed
 
     const first = focusables()[0];
     first?.focus();

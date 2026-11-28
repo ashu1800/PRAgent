@@ -4,6 +4,7 @@ import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { extractPartialToolArgs, normalizeWorkspacePathKey } from "@/lib/agentHelpers";
+import { mergePendingEntries } from "@/lib/chatTurns";
 import type {
   AgentStreamEvent,
   AssistantContentPart,
@@ -176,46 +177,6 @@ function projectRunState(sessionId: string | null | undefined, rs?: SessionRunSt
   };
 }
 
-function mergePendingEntries(
-  loadedEntries: DisplayEntry[],
-  pendingEntries: DisplayEntry[]
-): DisplayEntry[] {
-  if (pendingEntries.length === 0) return loadedEntries;
-  const seenToolResults = new Set<string>();
-  const seenIds = new Set<string>();
-  const seenUserKeys = new Set<string>();
-  for (const e of loadedEntries) {
-    seenIds.add(e.id);
-    if (e.kind === "message" && e.message.role === "toolResult") {
-      seenToolResults.add(e.message.toolCallId);
-    }
-    if (e.kind === "message" && e.message.role === "user") {
-      seenUserKeys.add(userEntryKey(e));
-    }
-  }
-  const extra = pendingEntries.filter((pe) => {
-    if (seenIds.has(pe.id)) return false;
-    if (pe.kind === "message" && pe.message.role === "toolResult") {
-      return !seenToolResults.has(pe.message.toolCallId);
-    }
-    if (pe.kind === "message" && pe.message.role === "user") {
-      return !seenUserKeys.has(userEntryKey(pe));
-    }
-    return true;
-  });
-  return extra.length > 0 ? [...loadedEntries, ...extra] : loadedEntries;
-}
-
-function userEntryKey(entry: DisplayEntry): string {
-  if (entry.kind !== "message" || entry.message.role !== "user") return "";
-  const text = entry.message.content
-    .filter((p): p is { type: "text"; text: string } => p.type === "text")
-    .map((p) => p.text)
-    .join("");
-  const images = entry.message.content.filter((p) => p.type === "image").length;
-  return `${text}\u0000${images}`;
-}
-
 export interface TimelineUiState {
   treeId: string | null;
   tab: "tasks" | "reports";
@@ -266,7 +227,7 @@ interface SessionStoreState {
 
   setComposerDraft: (text: string) => void;
   setComposerImages: (images: ImageAttachment[]) => void;
-  loadSessionList: (cwd?: string) => Promise<void>;
+  loadSessionList: () => Promise<void>;
   createNewSession: (
     cwd: string,
     provider?: string,
@@ -636,7 +597,9 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     }));
   },
 
-  async loadSessionList(_cwd) {
+  // Deliberately unfiltered: the sidebar groups sessions across every workspace, so the
+  // backend's per-cwd filter must not be used here.
+  async loadSessionList() {
     const seq = ++sessionListSeq;
     try {
       const sessions = await api.sessionList(undefined, 200);
@@ -687,9 +650,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       .getState()
       .setLastModelChoice(loaded.activeProvider, loaded.activeModelId, loaded.thinkingLevel);
     const sid = loaded.sessionId;
-    useAppStore
-      .getState()
-      .setLastModelChoice(loaded.activeProvider, loaded.activeModelId, loaded.thinkingLevel);
     set((s) => {
       const nextDrafts = { ...s.draftsBySession };
       const carriedText = pendingDraft?.text ?? "";
@@ -713,7 +673,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         ...projectRunState(sid, s.runStates[sid]),
       };
     });
-    await get().loadSessionList(cwd);
+    await get().loadSessionList();
     return loaded;
   },
 
@@ -785,6 +745,11 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       subagentTreeEpoch.delete(sid);
     }
     const hero = get().draftsBySession[HERO_DRAFT_KEY];
+    // Thinking durations are keyed by entry id with no session dimension; drop the ones that
+    // belong to the session being deleted so the map does not grow for the app's lifetime.
+    const removedEntryIds = isCurrent
+      ? (cur?.linearEntries ?? []).map((e) => e.id)
+      : [];
     set((s) => {
       // Clean per-session state whether or not it was the open session.
       const nextRuns = { ...s.runStates };
@@ -792,6 +757,15 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       const nextActive = { ...s.activeRunSessionIds };
       const nextDrafts = { ...s.draftsBySession };
       const nextTrees = { ...s.subagentTrees };
+      let nextThinkingDurations = s.thinkingDurationsByEntryId;
+      for (const entryId of removedEntryIds) {
+        if (nextThinkingDurations[entryId] !== undefined) {
+          if (nextThinkingDurations === s.thinkingDurationsByEntryId) {
+            nextThinkingDurations = { ...s.thinkingDurationsByEntryId };
+          }
+          delete nextThinkingDurations[entryId];
+        }
+      }
       if (sid) {
         delete nextRuns[sid];
         delete nextUnread[sid];
@@ -805,6 +779,9 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         activeRunSessionIds: nextActive,
         draftsBySession: nextDrafts,
         subagentTrees: nextTrees,
+        ...(nextThinkingDurations !== s.thinkingDurationsByEntryId
+          ? { thinkingDurationsByEntryId: nextThinkingDurations }
+          : {}),
         ...(isCurrent
           ? {
               current: null,
@@ -816,7 +793,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           : {}),
       };
     });
-    await get().loadSessionList(get().current?.cwd);
+    await get().loadSessionList();
   },
 
   async renameSession(name) {
@@ -828,7 +805,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         ? { current: { ...s.current, name } }
         : {}
     );
-    await get().loadSessionList(cur.cwd);
+    await get().loadSessionList();
   },
 
   async setModel(provider, modelId) {
@@ -978,14 +955,17 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         ...projectRunState(loaded.sessionId, s.runStates[loaded.sessionId]),
       }));
     }
-    await get().loadSessionList(loaded.cwd);
+    await get().loadSessionList();
   },
 
   async setLabel(targetId, label) {
     const cur = get().current;
     if (!cur) return;
     await api.sessionSetLabel(cur.sessionId, targetId, label);
+    const reqSeq = openSessionSeq;
     const reloaded = await api.sessionLoad(cur.sessionPath);
+    // A concurrent switchBranch/fork bumped the sequence and installed a newer view; keep that.
+    if (reqSeq !== openSessionSeq) return;
     set((s) =>
       s.current && s.current.sessionId === cur.sessionId ? { current: reloaded } : {}
     );
@@ -2004,9 +1984,11 @@ function handleStreamEvent(
         return updated;
       });
       if (get().current?.sessionId === originSessionId) {
+        const reqSeq = openSessionSeq;
         api
           .sessionLoad(originSessionPath)
           .then((loaded) => {
+            if (reqSeq !== openSessionSeq) return;
             if (get().current?.sessionId === originSessionId && !get().runStates[originSessionId]?.isRunning) {
               set({
                 current: loaded,
@@ -2023,7 +2005,7 @@ function handleStreamEvent(
           ws.refreshGitDiff().catch(() => {});
         }
       }
-      get().loadSessionList(originCwd).catch(() => {});
+      get().loadSessionList().catch(() => {});
       get().refreshSubagentTree(originSessionId).catch(() => {});
       break;
     }

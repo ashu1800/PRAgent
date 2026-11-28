@@ -1,6 +1,8 @@
 import { create } from "zustand";
 import { api } from "@/lib/tauri";
 
+const MAX_PENDING_CHUNK_CHARS = 2_000_000;
+
 export interface TerminalTabItem {
   id: string;
   title: string;
@@ -38,13 +40,22 @@ export const useTerminalStore = create<TerminalStoreState>((set, get) => ({
 
   appendPendingChunk(id, chunk) {
     set((s) => {
-      const prev = s.pendingChunks[id] || [];
-      return {
-        pendingChunks: {
-          ...s.pendingChunks,
-          [id]: prev.length > 512 ? [...prev.slice(-256), chunk] : [...prev, chunk],
-        },
-      };
+      const prev = s.pendingChunks[id];
+      if (!prev) {
+        return { pendingChunks: { ...s.pendingChunks, [id]: [chunk] } };
+      }
+      // Cap by characters (same order of magnitude as the session store's live-output cap) so a
+      // chatty background build does not silently lose its head; drop oldest chunks first.
+      let next = [...prev, chunk];
+      let total = 0;
+      for (let i = next.length - 1; i >= 0; i -= 1) {
+        total += next[i].length;
+        if (total > MAX_PENDING_CHUNK_CHARS) {
+          next = next.slice(i + 1);
+          break;
+        }
+      }
+      return { pendingChunks: { ...s.pendingChunks, [id]: next } };
     });
   },
 
@@ -78,12 +89,10 @@ export const useTerminalStore = create<TerminalStoreState>((set, get) => ({
 
   async closeTab(id) {
     await api.terminalKill(id).catch(() => {});
-    const remaining = get().tabs.filter((t) => t.id !== id);
-    const nextActive =
-      get().activeTabId === id
-        ? remaining[remaining.length - 1]?.id || null
-        : get().activeTabId;
     set((s) => {
+      const remaining = s.tabs.filter((t) => t.id !== id);
+      const nextActive =
+        s.activeTabId === id ? remaining[remaining.length - 1]?.id || null : s.activeTabId;
       const nextChunks = { ...s.pendingChunks };
       delete nextChunks[id];
       return { tabs: remaining, activeTabId: nextActive, pendingChunks: nextChunks };

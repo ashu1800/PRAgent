@@ -53,10 +53,9 @@ export function splitStreamingMarkdownBlocks(markdown: string): StreamingMarkdow
 
     if (fenceChar) {
       const trimmed = line.trim();
-      if (
-        trimmed.startsWith(fenceChar.repeat(fenceLen)) &&
-        new RegExp(`^\\${fenceChar}{${fenceLen},}\\s*$`).test(trimmed)
-      ) {
+      // Closing fence: same char, at least as long as the opener, nothing else on the line.
+      // (Plain string checks instead of a per-line `new RegExp` — this runs every frame.)
+      if (trimmed.length >= fenceLen && trimmed === fenceChar.repeat(trimmed.length)) {
         fenceChar = null;
         fenceLen = 0;
       }

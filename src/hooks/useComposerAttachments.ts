@@ -28,6 +28,8 @@ export function useComposerAttachments({
   useEffect(() => {
     if (!previewImage) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      // IME: Esc cancels the candidate list, not the preview (matches Composer / inspector).
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") setPreviewImage(null);
     };
     window.addEventListener("keydown", onKeyDown);

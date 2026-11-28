@@ -114,3 +114,57 @@ export function groupEntriesIntoTurns(entries: DisplayEntry[]): TurnGroup[] {
   flush();
   return groups;
 }
+
+/**
+ * Content key for matching an optimistic user entry (id `pending-*`) to its persisted twin.
+ * Optimistic ids never equal backend ids, so content is the only bridge.
+ */
+export function userEntryKey(entry: DisplayEntry): string {
+  if (entry.kind !== "message" || entry.message.role !== "user") return "";
+  const text = entry.message.content
+    .filter((p): p is { type: "text"; text: string } => p.type === "text")
+    .map((p) => p.text)
+    .join("");
+  const images = entry.message.content.filter((p) => p.type === "image").length;
+  return `${text}\u0000${images}`;
+}
+
+/**
+ * Append the pending (optimistic / in-flight) entries that are not already present in the freshly
+ * loaded list. Ids handle everything except user messages, which need content matching; counts
+ * (not a Set) ensure two identical prompts keep both occurrences.
+ */
+export function mergePendingEntries(
+  loadedEntries: DisplayEntry[],
+  pendingEntries: DisplayEntry[]
+): DisplayEntry[] {
+  if (pendingEntries.length === 0) return loadedEntries;
+  const seenToolResults = new Set<string>();
+  const seenIds = new Set<string>();
+  const loadedUserKeyCounts = new Map<string, number>();
+  for (const e of loadedEntries) {
+    seenIds.add(e.id);
+    if (e.kind === "message" && e.message.role === "toolResult") {
+      seenToolResults.add(e.message.toolCallId);
+    }
+    if (e.kind === "message" && e.message.role === "user") {
+      const key = userEntryKey(e);
+      loadedUserKeyCounts.set(key, (loadedUserKeyCounts.get(key) ?? 0) + 1);
+    }
+  }
+  const consumedUserKeys = new Map<string, number>();
+  const extra = pendingEntries.filter((pe) => {
+    if (seenIds.has(pe.id)) return false;
+    if (pe.kind === "message" && pe.message.role === "toolResult") {
+      return !seenToolResults.has(pe.message.toolCallId);
+    }
+    if (pe.kind === "message" && pe.message.role === "user") {
+      const key = userEntryKey(pe);
+      const consumed = consumedUserKeys.get(key) ?? 0;
+      consumedUserKeys.set(key, consumed + 1);
+      return consumed >= (loadedUserKeyCounts.get(key) ?? 0);
+    }
+    return true;
+  });
+  return extra.length > 0 ? [...loadedEntries, ...extra] : loadedEntries;
+}

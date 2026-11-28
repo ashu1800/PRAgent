@@ -178,10 +178,11 @@ const zhCN = {
   "tool.running": "运行中...",
   "tool.noOutput": "(无输出)",
   "tool.fullLog": "完整日志",
+  "tool.outputTruncated": "输出过长，已截断显示；完整内容见上方日志路径。",
   "code.copy": "复制",
   "code.copied": "已复制",
 
-  // StatsPills & TurnNavigator
+  // TurnNavigator
   "stats.turnsSteps": "{turns} 轮 {steps} 步",
   "stats.cacheHit": "缓存命中 {pct}%",
   "stats.contextTip": "查看上下文与压缩详情",
@@ -349,6 +350,10 @@ const zhCN = {
   "settings.group.settings": "设置",
   "settings.group.system": "系统与扩展",
   "settings.group.data": "数据",
+  "settings.discardTitle": "放弃未保存的修改？",
+  "settings.discardMessage": "当前面板有尚未保存的修改，离开后将丢失。",
+  "settings.discardConfirm": "放弃修改",
+  "settings.discardCancel": "继续编辑",
   "settings.section.appearance": "外观",
   "settings.section.behavior": "对话与行为",
   "settings.motion": "动效",
@@ -1195,6 +1200,7 @@ const en: Record<I18nKey, string> = {
   "tool.running": "Running...",
   "tool.noOutput": "(no output)",
   "tool.fullLog": "Full log",
+  "tool.outputTruncated": "Output truncated for display; see the full log path above for everything.",
   "code.copy": "Copy",
   "code.copied": "Copied",
 
@@ -1271,6 +1277,10 @@ const en: Record<I18nKey, string> = {
   "settings.group.settings": "Settings",
   "settings.group.system": "System & Customize",
   "settings.group.data": "Data",
+  "settings.discardTitle": "Discard unsaved changes?",
+  "settings.discardMessage": "This panel has edits that have not been saved yet. They will be lost if you leave.",
+  "settings.discardConfirm": "Discard changes",
+  "settings.discardCancel": "Keep editing",
   "settings.section.appearance": "Appearance",
   "settings.section.behavior": "Behavior",
   "settings.motion": "Motion",

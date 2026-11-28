@@ -437,14 +437,41 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
     setCardError(null);
   }, [provider.id]);
 
+  // Depend on the scalar fields we actually copy, not on the `provider`/`customCfg` object
+  // identities: every refreshConfig rebuilds those objects and would reset untouched drafts
+  // (e.g. a URL being typed while the API key is saved, which does not mark the card dirty).
+  const {
+    name: providerName,
+    baseUrl: providerBaseUrl,
+    api: providerApi,
+    retryPolicy: providerRetryPolicy,
+  } = provider;
+  const customName = customCfg?.name;
+  const customBaseUrl = customCfg?.baseUrl;
+  const customApi = customCfg?.api;
+  const customRetryPolicy = customCfg?.retryPolicy;
+  // `models` is an array and gets a fresh identity on every refreshConfig; read it through a ref
+  // so only a *scalar* change (or the dirty flag flipping) re-runs the sync.
+  const customModelsRef = useRef(customCfg?.models);
+  customModelsRef.current = customCfg?.models;
   useEffect(() => {
     if (dirty) return;
-    setNameDraft(customCfg?.name || provider.name);
-    setUrlDraft(customCfg?.baseUrl || provider.baseUrl);
-    setProtocolDraft(customCfg?.api || provider.api);
-    setRetryDraft(customCfg?.retryPolicy || provider.retryPolicy || "default");
-    setCatalogDraft(customCfg?.models || []);
-  }, [customCfg, provider, dirty]);
+    setNameDraft(customName || providerName);
+    setUrlDraft(customBaseUrl || providerBaseUrl);
+    setProtocolDraft(customApi || providerApi);
+    setRetryDraft(customRetryPolicy || providerRetryPolicy || "default");
+    setCatalogDraft(customModelsRef.current || []);
+  }, [
+    customName,
+    customBaseUrl,
+    customApi,
+    customRetryPolicy,
+    providerName,
+    providerBaseUrl,
+    providerApi,
+    providerRetryPolicy,
+    dirty,
+  ]);
 
   const markDirty = () => {
     setDirty(true);

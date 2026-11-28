@@ -98,7 +98,7 @@ export const TimelinePanel: React.FC = () => {
             >
               <span>{t(tab === "tasks" ? "tl.tasks" : "tl.reports")}</span>
               {tab === "reports" && reportCount > 0 && (
-                <span className="rounded-full bg-elevated px-1.5 py-0.2 font-mono text-[10px] text-tx-muted">
+                <span className="rounded-full bg-elevated px-1.5 py-px font-mono text-[10px] text-tx-muted">
                   {reportCount}
                 </span>
               )}

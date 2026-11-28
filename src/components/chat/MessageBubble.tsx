@@ -45,10 +45,6 @@ interface MessageBubbleProps {
   entry: DisplayEntry;
   toolResultMap: Record<string, PairedToolResult>;
   isLatestAssistant?: boolean;
-  usageModel?: string;
-  usageInput?: number;
-  usageCacheRead?: number;
-  usageOutput?: number;
   compactProcess?: boolean;
   showRetry?: boolean;
   /** Cross-message merge plan for this entry's thinking/tool-call parts. */

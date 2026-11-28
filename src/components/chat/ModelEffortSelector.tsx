@@ -183,6 +183,15 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
       }
 
       if (!open || event.ctrlKey || event.metaKey || event.altKey) return;
+      // Opened via Ctrl+Shift+I the focus can still sit in the composer; digits and arrows typed
+      // there must reach the textarea instead of switching model / reasoning level.
+      if (
+        targetEl?.closest(
+          "input, textarea, select, [contenteditable]:not([contenteditable='false'])"
+        )
+      ) {
+        return;
+      }
 
       if (hasEffortSlider && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
         event.preventDefault();

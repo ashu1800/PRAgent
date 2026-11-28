@@ -14,6 +14,7 @@ import {
 import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
 import { useConfigStore } from "@/stores/useConfigStore";
+import { useAppStore } from "@/stores/useAppStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { ToggleSwitch } from "@/components/ui/FormControls";
 import { appConfirm } from "@/components/ui/AppDialog";
@@ -119,6 +120,25 @@ export const InstructionsSettings: React.FC = () => {
   }, [activeSlot?.path, activeSlot?.content]);
 
   const isDirty = (activeSlot?.content ?? "") !== draftContent;
+
+  // Surface unsaved edits to the store so closeSettings / tab switches can confirm first.
+  const setSettingsDirty = useAppStore((s) => s.setSettingsDirty);
+  useEffect(() => {
+    setSettingsDirty(isDirty);
+    return () => setSettingsDirty(false);
+  }, [isDirty, setSettingsDirty]);
+
+  /** Local slot switches bypass the store guard, so ask here too. Resolves true to proceed. */
+  const confirmDiscardIfDirty = async (): Promise<boolean> => {
+    if (!isDirty) return true;
+    return appConfirm({
+      title: t("settings.discardTitle"),
+      message: t("settings.discardMessage"),
+      confirmLabel: t("settings.discardConfirm"),
+      cancelLabel: t("settings.discardCancel"),
+      destructive: true,
+    });
+  };
 
   const syncStores = useCallback(async () => {
     try {
@@ -274,7 +294,11 @@ export const InstructionsSettings: React.FC = () => {
               <button
                 key={target}
                 type="button"
-                onClick={() => setSelectedTarget(target)}
+                onClick={() => void (async () => {
+                  if (target !== selectedTarget && (await confirmDiscardIfDirty())) {
+                    setSelectedTarget(target);
+                  }
+                })()}
                 className={`rounded-[var(--ui-radius-pill)] px-2.5 py-1 text-[11.5px] transition-colors cursor-pointer ${
                   selectedTarget === target
                     ? "bg-accent text-white font-medium"
@@ -300,7 +324,11 @@ export const InstructionsSettings: React.FC = () => {
                 <button
                   key={kind}
                   type="button"
-                  onClick={() => setSelectedKind(kind)}
+                  onClick={() => void (async () => {
+                    if (kind !== selectedKind && (await confirmDiscardIfDirty())) {
+                      setSelectedKind(kind);
+                    }
+                  })()}
                   className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11.5px] transition-colors cursor-pointer ${
                     active
                       ? "border-accent bg-accent-subtle text-accent font-medium"

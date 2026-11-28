@@ -358,15 +358,25 @@ export const ToolCard: React.FC<ToolCardProps> = ({
       }
       return pathArg;
     }
-    return Object.keys(argumentsObj).length === 0 ? "..." : JSON.stringify(argumentsObj);
+    if (Object.keys(argumentsObj).length === 0) return "...";
+    // `write` carries whole file bodies in `content`; a multi-MB title attribute is unusable.
+    const json = JSON.stringify(argumentsObj);
+    return json.length > 200 ? `${json.slice(0, 200)}…` : json;
   })();
 
-  const resultText =
+  const MAX_RENDERED_OUTPUT_CHARS = 50_000;
+  const rawResultText =
     liveOutput ||
     (resultContent || [])
       .filter((p): p is { type: "text"; text: string } => p.type === "text")
       .map((p) => p.text)
       .join("\n");
+  // Keep the DOM node bounded; the store already caps live output at 2 MB and the full log is
+  // reachable via details.fullOutputPath. Re-rendering multi-MB text every 250 ms is the issue.
+  const outputTruncated = rawResultText.length > MAX_RENDERED_OUTPUT_CHARS;
+  const resultText = outputTruncated
+    ? rawResultText.slice(0, MAX_RENDERED_OUTPUT_CHARS)
+    : rawResultText;
 
   const handleOpenInWorkbench = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -581,6 +591,11 @@ export const ToolCard: React.FC<ToolCardProps> = ({
                   <pre className="text-tx-primary whitespace-pre-wrap break-words leading-relaxed">
                     {resultText || (isRunning ? t("tool.running") : t("tool.noOutput"))}
                   </pre>
+                  {outputTruncated && (
+                    <div className="mt-2 pt-1.5 border-t-[0.5px] border-bd-subtle text-[11px] text-tx-muted">
+                      {t("tool.outputTruncated")}
+                    </div>
+                  )}
                   {details?.fullOutputPath && (
                     <div className="mt-2 pt-1.5 border-t-[0.5px] border-bd-subtle text-[11px] text-tx-muted">
                       {t("tool.fullLog")}: {details.fullOutputPath}

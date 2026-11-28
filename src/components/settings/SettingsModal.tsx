@@ -35,6 +35,7 @@ import { useUpdateStore } from "@/stores/useUpdateStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useI18n } from "@/lib/i18n";
+import { appConfirm } from "@/components/ui/AppDialog";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { ToggleSwitch } from "@/components/ui/FormControls";
 import { BrandLogo } from "@/components/ui/BrandLogo";
@@ -146,7 +147,7 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
   },
 ];
 
-function formatComboFromKeyEvent(e: React.KeyboardEvent): string | null {
+function formatComboFromKeyEvent(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">): string | null {
   const key = e.key;
   if (["Control", "Shift", "Alt", "Meta"].includes(key)) return null;
   const parts: string[] = [];
@@ -235,7 +236,44 @@ export const SettingsModal: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [capturingAction, setCapturingAction] = useState<HotkeyAction | null>(null);
+  const setSettingsCloseGuard = useAppStore((s) => s.setSettingsCloseGuard);
   const dialogRef = useFocusTrap<HTMLDivElement>(open);
+
+  // Let the store's closeSettings/openSettings ask before discarding unsaved panel edits.
+  useEffect(() => {
+    setSettingsCloseGuard(() =>
+      appConfirm({
+        title: t("settings.discardTitle"),
+        message: t("settings.discardMessage"),
+        confirmLabel: t("settings.discardConfirm"),
+        cancelLabel: t("settings.discardCancel"),
+        destructive: true,
+      })
+    );
+    return () => setSettingsCloseGuard(null);
+  }, [setSettingsCloseGuard, t]);
+
+  // Capture at the window level while recording: AppShell's global hotkey listener also lives on
+  // `window`, and a React synthetic stopPropagation cannot reach it, so Esc would otherwise both
+  // cancel the recording and close the whole settings dialog.
+  useEffect(() => {
+    if (!capturingAction) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.key === "Escape") {
+        setCapturingAction(null);
+        return;
+      }
+      const combo = formatComboFromKeyEvent(e);
+      if (combo) {
+        setHotkey(capturingAction, combo);
+        setCapturingAction(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [capturingAction, setHotkey]);
 
   const globalSettings = bundle?.globalSettings || {};
   const [reserveTokensDraft, setReserveTokensDraft] = useState(
@@ -1044,12 +1082,12 @@ export const SettingsModal: React.FC = () => {
                       checked={globalSettings.subagent?.enabled ?? true}
                       disabled={saving}
                       onChange={(checked) =>
-                        void updateGlobal({
+                        void updateGlobal((latest) => ({
                           subagent: {
-                            ...(globalSettings.subagent ?? {}),
+                            ...(latest.subagent ?? {}),
                             enabled: checked,
                           },
-                        })
+                        }))
                       }
                     />
                   </SettingRow>
@@ -1157,12 +1195,12 @@ export const SettingsModal: React.FC = () => {
                       checked={globalSettings.subagent?.modelSelection ?? true}
                       disabled={saving}
                       onChange={(checked) =>
-                        void updateGlobal({
+                        void updateGlobal((latest) => ({
                           subagent: {
-                            ...(globalSettings.subagent ?? {}),
+                            ...(latest.subagent ?? {}),
                             modelSelection: checked,
                           },
-                        })
+                        }))
                       }
                     />
                   </SettingRow>
@@ -1182,12 +1220,12 @@ export const SettingsModal: React.FC = () => {
                           : 1;
                         setSubagentMaxDepthDraft(String(val));
                         if (val === (globalSettings.subagent?.maxDepth ?? 1)) return;
-                        void updateGlobal({
+                        void updateGlobal((latest) => ({
                           subagent: {
-                            ...(globalSettings.subagent ?? {}),
+                            ...(latest.subagent ?? {}),
                             maxDepth: val,
                           },
-                        });
+                        }));
                       }}
                       className="w-24 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1 text-right font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
                     />
@@ -1208,12 +1246,12 @@ export const SettingsModal: React.FC = () => {
                           : 8;
                         setSubagentMaxActiveDraft(String(val));
                         if (val === (globalSettings.subagent?.maxActiveSubagents ?? 8)) return;
-                        void updateGlobal({
+                        void updateGlobal((latest) => ({
                           subagent: {
-                            ...(globalSettings.subagent ?? {}),
+                            ...(latest.subagent ?? {}),
                             maxActiveSubagents: val,
                           },
-                        });
+                        }));
                       }}
                       className="w-24 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1 text-right font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
                     />
@@ -1258,20 +1296,6 @@ export const SettingsModal: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => setCapturingAction(listening ? null : action)}
-                          onKeyDown={(e) => {
-                            if (!listening) return;
-                            e.preventDefault();
-                            e.stopPropagation();
-                            if (e.key === "Escape") {
-                              setCapturingAction(null);
-                              return;
-                            }
-                            const combo = formatComboFromKeyEvent(e);
-                            if (combo) {
-                              setHotkey(action, combo);
-                              setCapturingAction(null);
-                            }
-                          }}
                           className={`rounded-[var(--ui-radius-pill)] border px-2.5 py-1 font-mono text-[11px] transition-colors cursor-pointer ${
                             listening
                               ? "border-accent bg-accent-subtle text-accent"
