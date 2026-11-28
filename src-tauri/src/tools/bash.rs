@@ -1,5 +1,5 @@
 use std::process::Stdio;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -501,6 +501,7 @@ impl AgentTool for BashTool {
         let timeout_secs = args
             .get("timeout")
             .and_then(|v| v.as_u64())
+            .map(|n| n.max(1))
             .unwrap_or(DEFAULT_TIMEOUT_SECS);
         let shell = detect_shell(ctx.shell_path_override.as_deref());
 
@@ -665,6 +666,9 @@ impl AgentTool for BashTool {
                 abort_handle.abort();
             }
         }
+        if let Ok(f) = full_log_file.lock() {
+            let _ = f.sync_all();
+        }
         drop(full_log_file);
 
         let raw_bytes = {
@@ -711,7 +715,18 @@ impl AgentTool for BashTool {
 
 fn cleanup_old_bash_logs() {
     const TTL: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+    // ponytail: process-wide hourly throttle; a busy machine re-scans %TEMP% at most once per hour.
+    const MIN_INTERVAL_SECS: u64 = 3600;
+    static LAST_CLEANUP: AtomicU64 = AtomicU64::new(0);
     let now = std::time::SystemTime::now();
+    let now_secs = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let prev = LAST_CLEANUP.fetch_max(now_secs, Ordering::Relaxed);
+    if prev != 0 && now_secs.saturating_sub(prev) < MIN_INTERVAL_SECS {
+        return;
+    }
     for dir in [bash_logs_dir(), std::env::temp_dir()] {
         let Ok(entries) = std::fs::read_dir(dir) else {
             continue;

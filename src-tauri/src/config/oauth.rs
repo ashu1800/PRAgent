@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use crate::config::auth::{AuthCredential, AuthStore};
+use crate::config::auth::{is_usable_secret, AuthCredential, AuthStore};
 use crate::error::{AppError, AppResult};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -108,14 +108,20 @@ where
         loop {
             let (mut socket, _) = listener.accept().await?;
             let mut buf = [0u8; 8192];
-            let n = socket.read(&mut buf).await.unwrap_or(0);
+            // Any local process can connect; never let a silent or slow client pin the only
+            // accept loop for the whole 180s window.
+            let n = match tokio::time::timeout(Duration::from_secs(5), socket.read(&mut buf)).await {
+                Ok(Ok(n)) => n,
+                Ok(Err(_)) | Err(_) => 0,
+            };
             if n == 0 {
                 continue;
             }
             let req_text = String::from_utf8_lossy(&buf[..n]);
             let first_line = req_text.lines().next().unwrap_or("");
             let path_part = first_line.split_whitespace().nth(1).unwrap_or("/");
-            if !path_part.starts_with("/callback") {
+            let path_only = path_part.split('?').next().unwrap_or("/");
+            if path_only != "/callback" {
                 let _ = socket
                     .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found")
                     .await;
@@ -137,6 +143,8 @@ where
             }
 
             if got_state.as_deref() != Some(state_token.as_str()) {
+                // A stray/probe request must not abort the login; the real browser redirect
+                // may still arrive on a later connection.
                 let body = "Invalid OAuth state parameter";
                 let resp = format!(
                     "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -144,7 +152,7 @@ where
                     body
                 );
                 let _ = socket.write_all(resp.as_bytes()).await;
-                return Err(AppError::Config(body.to_string()));
+                continue;
             }
 
             if let Some(err) = got_error {
@@ -249,6 +257,12 @@ where
             expires_at,
             token_url: Some(params.token_url.trim().to_string()),
             client_id: Some(params.client_id.trim().to_string()),
+            client_secret: params
+                .client_secret
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
             extra: HashMap::new(),
         },
     );
@@ -263,6 +277,10 @@ where
 
 /// Automatically refreshes an expired or soon-expiring OAuth credential if `refresh_token` and
 /// `token_url` are stored. Saves refreshed tokens atomically into `auth_path`.
+///
+/// Returns `None` when no usable token can be produced (no stored credential, undecryptable
+/// ciphertext, refused endpoint, or a failed refresh); the caller then keeps whatever key it
+/// already resolved from other sources.
 pub async fn refresh_oauth_if_expired(auth_path: &Path, provider_id: &str) -> Option<String> {
     let mut store = AuthStore::load(auth_path).ok()?;
     let cred = store.entries.get(provider_id)?.clone();
@@ -272,15 +290,19 @@ pub async fn refresh_oauth_if_expired(auth_path: &Path, provider_id: &str) -> Op
         expires_at: Some(exp),
         token_url: Some(tok_url),
         client_id,
+        client_secret,
         extra,
     } = cred
     else {
         return None;
     };
 
+    // A DPAPI ciphertext that failed to decrypt must never be sent as a Bearer token.
+    let usable_access = access_token.filter(|t| is_usable_secret(t));
+
     let now = Utc::now().timestamp();
     if exp > now + 60 {
-        return access_token;
+        return usable_access;
     }
 
     let client = reqwest::Client::builder()
@@ -297,22 +319,36 @@ pub async fn refresh_oauth_if_expired(auth_path: &Path, provider_id: &str) -> Op
             form.push(("client_id", cid.clone()));
         }
     }
+    if let Some(ref sec) = client_secret {
+        if !sec.trim().is_empty() {
+            form.push(("client_secret", sec.trim().to_string()));
+        }
+    }
 
     // token_url comes from disk: re-validate it like at login time.
     let tok_endpoint = match validate_oauth_endpoint_url(&tok_url, "token_url") {
         Ok(url) => url,
         Err(err) => {
             tracing::warn!("Refusing OAuth refresh for {provider_id}: {err}");
-            return access_token;
+            return None;
         }
     };
-    let resp = client.post(tok_endpoint).form(&form).send().await.ok()?;
+    let resp = match client.post(tok_endpoint).form(&form).send().await {
+        Ok(resp) => resp,
+        Err(err) => {
+            tracing::warn!(
+                "OAuth refresh request for {provider_id} failed: {}",
+                err.without_url()
+            );
+            return None;
+        }
+    };
     if !resp.status().is_success() {
         tracing::warn!(
             "OAuth refresh for {provider_id} failed with HTTP {}",
             resp.status()
         );
-        return access_token;
+        return None;
     }
     let json: Value = resp.json().await.ok()?;
     let new_access = json
@@ -339,6 +375,7 @@ pub async fn refresh_oauth_if_expired(auth_path: &Path, provider_id: &str) -> Op
             expires_at: new_exp,
             token_url: Some(tok_url),
             client_id,
+            client_secret,
             extra,
         },
     );

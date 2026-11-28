@@ -155,14 +155,7 @@ impl AgentTool for EditTool {
             let raw_start = lf_to_raw[m_start];
             let raw_end = lf_to_raw[m_end];
             final_text.push_str(&without_bom[cursor_raw..raw_start]);
-            let matched_raw = &without_bom[raw_start..raw_end];
-            let use_crlf_for_insert = if matched_raw.contains("\r\n") {
-                true
-            } else if matched_raw.contains('\n') {
-                false
-            } else {
-                is_crlf
-            };
+            let use_crlf_for_insert = insert_uses_crlf(without_bom, raw_start, raw_end, is_crlf);
             if use_crlf_for_insert {
                 final_text.push_str(&new_lf.replace('\n', "\r\n"));
             } else {
@@ -230,6 +223,32 @@ fn detect_crlf(text: &str) -> bool {
     let crlf = text.matches("\r\n").count();
     let lf = text.matches('\n').count();
     crlf > 0 && crlf * 2 >= lf
+}
+
+/// Decides the line ending for the replacement text. A single-line match carries no
+/// newline of its own, so infer it from the line ending immediately after the match
+/// (or before it at EOF) instead of the file-wide majority, which would otherwise
+/// gradually homogenise mixed-ending files. `raw[raw_start..raw_end]` is the matched slice.
+fn insert_uses_crlf(raw: &str, raw_start: usize, raw_end: usize, is_crlf: bool) -> bool {
+    let matched = &raw[raw_start..raw_end];
+    if matched.contains("\r\n") {
+        return true;
+    }
+    if matched.contains('\n') {
+        return false;
+    }
+    let after = &raw[raw_end..];
+    if after.starts_with("\r\n") {
+        return true;
+    }
+    if after.starts_with('\n') {
+        return false;
+    }
+    let before = &raw[..raw_start];
+    if before.ends_with("\r\n") {
+        return true;
+    }
+    is_crlf
 }
 
 fn normalize_fuzzy_line(line: &str) -> String {
@@ -346,5 +365,76 @@ fn err_output(msg: &str) -> ToolExecutionOutput {
         }],
         is_error: true,
         details: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_line_match_inherits_adjacent_line_ending_not_file_majority() {
+        // Majority is CRLF; the matched LF line sits between two CRLF lines.
+        let raw = "a\r\nb\ncc\r\n";
+        let (content_lf, lf_to_raw) = normalize_lf_with_map(raw);
+        let is_crlf = detect_crlf(raw);
+        assert!(
+            is_crlf,
+            "fixture must be CRLF-majority for the test to mean anything"
+        );
+
+        let m_start = content_lf.find("b\ncc").unwrap();
+        let (m_start, m_end) = (m_start, m_start + "b\ncc".len());
+        // Multi-line match containing "\n" (no "\r\n") -> LF, unchanged behaviour.
+        assert!(!insert_uses_crlf(
+            raw,
+            lf_to_raw[m_start],
+            lf_to_raw[m_end],
+            is_crlf
+        ));
+
+        // Single-line LF match: old behaviour returned is_crlf (true); new behaviour looks ahead.
+        let s = content_lf.find("b").unwrap();
+        assert!(!insert_uses_crlf(
+            raw,
+            lf_to_raw[s],
+            lf_to_raw[s + 1],
+            is_crlf
+        ));
+
+        // Single-line match at EOF with no trailing newline: look behind -> CRLF.
+        let s = content_lf.find("cc").unwrap();
+        assert!(insert_uses_crlf(
+            raw,
+            lf_to_raw[s],
+            lf_to_raw[s + 2],
+            is_crlf
+        ));
+    }
+
+    #[tokio::test]
+    async fn edit_keeps_lf_ending_for_single_line_match_in_crlf_majority_file() {
+        let dir = std::env::temp_dir().join(format!("pragent-edit-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("mixed.txt");
+        std::fs::write(&file, "a\r\nold\ncc\r\n").unwrap();
+
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            supports_image: false,
+            shell_path_override: None,
+            output_tx: None,
+        };
+        let out = EditTool
+            .execute(
+                serde_json::json!({ "path": "mixed.txt", "oldText": "old", "newText": "new" }),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "a\r\nnew\ncc\r\n");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

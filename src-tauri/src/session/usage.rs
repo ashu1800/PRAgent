@@ -121,10 +121,12 @@ fn parse_local_date(ts_str: &str, epoch_ms: i64) -> String {
             return dt.format("%Y-%m-%d").to_string();
         }
     }
-    if ts_str.len() >= 10 && ts_str.as_bytes()[4] == b'-' && ts_str.as_bytes()[7] == b'-' {
-        return ts_str[..10].to_string();
+    match ts_str.get(..10) {
+        Some(prefix) if prefix.as_bytes()[4] == b'-' && prefix.as_bytes()[7] == b'-' => {
+            prefix.to_string()
+        }
+        _ => Local::now().format("%Y-%m-%d").to_string(),
     }
-    Local::now().format("%Y-%m-%d").to_string()
 }
 
 fn classify_user_text_weights(text: &str) -> (u64, u64, u64) {
@@ -330,14 +332,20 @@ pub fn collect_usage_stats_from_dir_with_costs(
                             let turn_total = if u.total_tokens > 0 {
                                 u.total_tokens
                             } else {
-                                u.input + u.output + u.cache_read + u.cache_write
+                                u.input
+                                    .saturating_add(u.output)
+                                    .saturating_add(u.cache_read)
+                                    .saturating_add(u.cache_write)
                             };
                             if turn_total == 0 {
                                 continue;
                             }
 
                             let date = parse_local_date(&parsed.timestamp, timestamp);
-                            let prompt_in = u.input + u.cache_read + u.cache_write;
+                            let prompt_in = u
+                                .input
+                                .saturating_add(u.cache_read)
+                                .saturating_add(u.cache_write);
                             let out_tokens = turn_total.saturating_sub(prompt_in).max(u.output);
                             let prompt_tokens = turn_total.saturating_sub(out_tokens);
 

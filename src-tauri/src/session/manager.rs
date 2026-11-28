@@ -65,6 +65,9 @@ pub struct SessionContextBuild {
     pub timeline_state: TimelineState,
     pub compaction_count: usize,
     pub estimated_tokens: u32,
+    /// Index in `llm_messages` where messages after the latest compaction boundary start.
+    /// Everything before it is compaction summary + kept history, not sent as-is to the LLM.
+    pub post_compaction_msg_start: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -211,9 +214,24 @@ impl SessionManager {
                     if matches!(entry.payload, SessionPayload::Unknown) {
                         entry.raw_payload = serde_json::from_str(line).ok();
                     }
+                    if index_by_id.contains_key(&entry.id) {
+                        // Never silently shadow an earlier entry: its children would
+                        // otherwise be re-parented onto the later duplicate on reload.
+                        let original_id = entry.id.clone();
+                        entry.id = short_id();
+                        let warning = format!(
+                            "Duplicate entry id {original_id} on JSONL line {}; re-assigned as {}",
+                            line_idx + 2,
+                            entry.id
+                        );
+                        tracing::warn!(session = %path.display(), "{warning}");
+                        load_warnings.push(warning);
+                    }
                     let idx = entries.len();
                     index_by_id.insert(entry.id.clone(), idx);
-                    active_leaf_id = Some(entry.id.clone());
+                    if !matches!(entry.payload, SessionPayload::Unknown) {
+                        active_leaf_id = Some(entry.id.clone());
+                    }
                     entries.push(entry);
                 }
                 Err(err) => {
@@ -222,6 +240,10 @@ impl SessionManager {
                     load_warnings.push(warning);
                 }
             }
+        }
+        if active_leaf_id.is_none() {
+            // Every entry is an Unknown payload; fall back to the last line.
+            active_leaf_id = entries.last().map(|e| e.id.clone());
         }
 
         Ok(Self {
@@ -489,21 +511,30 @@ impl SessionManager {
                     .iter()
                     .position(|e| e.id == *first_kept_entry_id)
                     .unwrap_or(c_idx + 1);
+                let mut kept = Vec::new();
                 for entry in path.iter().take(c_idx).skip(kept_start) {
-                    push_entry_to_llm(&mut llm_messages, entry);
+                    push_entry_to_llm(&mut kept, entry);
                 }
-                post_compaction_msg_start = llm_messages.len();
+                let mut post = Vec::new();
                 for entry in path.iter().skip(c_idx + 1) {
-                    push_entry_to_llm(&mut llm_messages, entry);
+                    push_entry_to_llm(&mut post, entry);
                 }
+                // Repair both halves with one shared call-id set so a kept ToolCall can
+                // still pair with its ToolResult after the boundary; the boundary index
+                // then stays exact even when orphan results are dropped.
+                llm_messages.extend(repair_unpaired_tool_calls(kept, &mut HashSet::new()));
+                post_compaction_msg_start = llm_messages.len();
+                let mut seen = collect_tool_call_ids(&llm_messages);
+                llm_messages.extend(repair_unpaired_tool_calls(post, &mut seen));
             }
         } else {
+            let mut all = Vec::new();
             for entry in &path {
-                push_entry_to_llm(&mut llm_messages, entry);
+                push_entry_to_llm(&mut all, entry);
             }
+            llm_messages = repair_unpaired_tool_calls(all, &mut HashSet::new());
         }
 
-        let llm_messages = repair_unpaired_tool_calls(llm_messages);
         let estimated_tokens =
             estimate_messages_tokens_from(&llm_messages, post_compaction_msg_start);
 
@@ -518,6 +549,7 @@ impl SessionManager {
             timeline_state,
             compaction_count,
             estimated_tokens,
+            post_compaction_msg_start,
         }
     }
 
@@ -545,17 +577,16 @@ impl SessionManager {
         let mut cache_write_tokens = 0u64;
         let mut output_tokens = 0u64;
         let mut has_usage = false;
-        for entry in &built.display_entries {
-            if let DisplayEntry::Message {
-                message: AgentMessage::Assistant { usage: Some(u), .. },
-                ..
-            } = entry
-            {
+        // Only messages after the compaction boundary count: `estimated_tokens` is
+        // computed from the same slice, so mixing in pre-compaction usage would
+        // under-report the context right after a compaction.
+        for msg in &built.llm_messages[built.post_compaction_msg_start..] {
+            if let AgentMessage::Assistant { usage: Some(u), .. } = msg {
                 has_usage = true;
-                uncached_input_tokens += u.input;
-                cache_read_tokens += u.cache_read;
-                cache_write_tokens += u.cache_write;
-                output_tokens += u.output;
+                uncached_input_tokens = uncached_input_tokens.saturating_add(u.input);
+                cache_read_tokens = cache_read_tokens.saturating_add(u.cache_read);
+                cache_write_tokens = cache_write_tokens.saturating_add(u.cache_write);
+                output_tokens = output_tokens.saturating_add(u.output);
             }
         }
 
@@ -1067,11 +1098,22 @@ pub fn bash_execution_to_user_message(
     }
 }
 
-fn repair_unpaired_tool_calls(messages: Vec<AgentMessage>) -> Vec<AgentMessage> {
+fn repair_unpaired_tool_calls(
+    messages: Vec<AgentMessage>,
+    seen_calls: &mut HashSet<String>,
+) -> Vec<AgentMessage> {
     let mut out = Vec::with_capacity(messages.len());
     let mut i = 0usize;
     while i < messages.len() {
         let msg = messages[i].clone();
+        // Anthropic rejects a tool_result whose tool_use is missing (400). A ToolResult
+        // whose call id was never issued by an earlier ToolCall can never pair: drop it.
+        if let AgentMessage::ToolResult { tool_call_id, .. } = &msg {
+            if !seen_calls.contains(tool_call_id) {
+                i += 1;
+                continue;
+            }
+        }
         let expected_calls: Vec<(String, String, i64)> = match &msg {
             AgentMessage::Assistant {
                 content, timestamp, ..
@@ -1079,6 +1121,7 @@ fn repair_unpaired_tool_calls(messages: Vec<AgentMessage>) -> Vec<AgentMessage> 
                 .iter()
                 .filter_map(|p| match p {
                     crate::llm::AssistantContentPart::ToolCall { id, name, .. } => {
+                        seen_calls.insert(id.clone());
                         Some((id.clone(), name.clone(), *timestamp))
                     }
                     _ => None,
@@ -1095,6 +1138,7 @@ fn repair_unpaired_tool_calls(messages: Vec<AgentMessage>) -> Vec<AgentMessage> 
         while i < messages.len() {
             if let AgentMessage::ToolResult { tool_call_id, .. } = &messages[i] {
                 seen_ids.insert(tool_call_id.clone());
+                seen_calls.insert(tool_call_id.clone());
                 out.push(messages[i].clone());
                 i += 1;
             } else {
@@ -1117,6 +1161,23 @@ fn repair_unpaired_tool_calls(messages: Vec<AgentMessage>) -> Vec<AgentMessage> 
         }
     }
     out
+}
+
+/// Tool-call ids issued anywhere in `messages`; used to pair kept ToolCalls with
+/// ToolResults that arrive after a compaction boundary.
+fn collect_tool_call_ids(messages: &[AgentMessage]) -> HashSet<String> {
+    messages
+        .iter()
+        .filter_map(|m| match m {
+            AgentMessage::Assistant { content, .. } => Some(content),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|p| match p {
+            crate::llm::AssistantContentPart::ToolCall { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn push_entry_to_llm(out: &mut Vec<AgentMessage>, entry: &SessionLine) {
@@ -1173,30 +1234,6 @@ fn usage_has_tokens(u: &crate::llm::TokenUsage) -> bool {
     u.input > 0 || u.cache_read > 0 || u.cache_write > 0 || u.output > 0
 }
 
-/// Estimates active context tokens, including system prompt and tool schemas before the
-/// first provider `usage` response arrives.
-pub fn estimate_context_tokens(
-    messages: &[AgentMessage],
-    system_prompt_bytes: usize,
-    tools_bytes: usize,
-) -> u32 {
-    let base = estimate_messages_tokens(messages);
-    let has_usage = messages.iter().any(|m| {
-        matches!(
-            m,
-            AgentMessage::Assistant {
-                usage: Some(ref u),
-                ..
-            } if usage_has_tokens(u)
-        )
-    });
-    if has_usage {
-        base
-    } else {
-        base.saturating_add(((system_prompt_bytes + tools_bytes) / 4) as u32)
-    }
-}
-
 pub fn estimate_messages_tokens(messages: &[AgentMessage]) -> u32 {
     estimate_messages_tokens_from(messages, 0)
 }
@@ -1220,9 +1257,14 @@ pub fn estimate_messages_tokens_from(messages: &[AgentMessage], min_usage_idx: u
             usage: Some(ref u), ..
         } = messages[idx]
         {
-            let base = (u.input + u.cache_read + u.cache_write + u.output) as u32;
+            let base = u
+                .input
+                .saturating_add(u.cache_read)
+                .saturating_add(u.cache_write)
+                .saturating_add(u.output)
+                .min(u32::MAX as u64) as u32;
             let trailing_chars: usize = messages[idx + 1..].iter().map(estimate_msg_chars).sum();
-            return base + (trailing_chars / 4) as u32;
+            return base.saturating_add((trailing_chars / 4) as u32);
         }
     }
 
@@ -1271,6 +1313,196 @@ fn truncate_preview(s: &str, max_chars: usize) -> String {
     }
 }
 
-fn short_id() -> String {
-    uuid::Uuid::new_v4().to_string()[..8].to_string()
+/// Entry id shared by every `SessionLine` writer (runner, commands, CLI).
+/// 12 hex chars = 48 bits: the JSONL tree indexes by this id, so 8 chars
+/// (32 bits, ~1% collision at 10k entries) was too narrow.
+pub(crate) fn short_id() -> String {
+    uuid::Uuid::new_v4().to_string()[..12].to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::models::ApiProtocol;
+    use crate::llm::{TokenUsage, ToolResultContentPart};
+
+    fn user(text: &str) -> AgentMessage {
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: text.to_string(),
+            }],
+            timestamp: 1,
+        }
+    }
+
+    fn assistant(parts: Vec<AssistantContentPart>, usage: Option<TokenUsage>) -> AgentMessage {
+        AgentMessage::Assistant {
+            content: parts,
+            api: ApiProtocol::OpenaiCompletions,
+            provider: "p".to_string(),
+            model: "m".to_string(),
+            usage,
+            stop_reason: None,
+            error_message: None,
+            timestamp: 1,
+        }
+    }
+
+    fn tool_call(id: &str) -> AssistantContentPart {
+        AssistantContentPart::ToolCall {
+            id: id.to_string(),
+            name: "read".to_string(),
+            arguments: serde_json::json!({}),
+        }
+    }
+
+    fn tool_result(id: &str) -> AgentMessage {
+        AgentMessage::ToolResult {
+            tool_call_id: id.to_string(),
+            tool_name: "read".to_string(),
+            content: vec![ToolResultContentPart::Text {
+                text: "ok".to_string(),
+            }],
+            is_error: false,
+            details: None,
+            timestamp: 1,
+        }
+    }
+
+    #[test]
+    fn repair_drops_orphan_tool_result_but_keeps_pairs() {
+        let msgs = vec![
+            tool_result("orphan"),
+            user("hi"),
+            assistant(vec![tool_call("x")], None),
+            tool_result("x"),
+        ];
+        let out = repair_unpaired_tool_calls(msgs, &mut HashSet::new());
+        let ids: Vec<&str> = out
+            .iter()
+            .filter_map(|m| match m {
+                AgentMessage::ToolResult { tool_call_id, .. } => Some(tool_call_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, vec!["x"], "orphan dropped, real pair kept");
+        assert_eq!(out.len(), 3);
+    }
+
+    #[test]
+    fn repair_synthesizes_missing_tool_result() {
+        let msgs = vec![assistant(vec![tool_call("y")], None), user("next")];
+        let out = repair_unpaired_tool_calls(msgs, &mut HashSet::new());
+        assert_eq!(out.len(), 3);
+        assert!(matches!(
+            &out[1],
+            AgentMessage::ToolResult {
+                tool_call_id,
+                is_error: true,
+                ..
+            } if tool_call_id == "y"
+        ));
+    }
+
+    fn in_memory_mgr() -> SessionManager {
+        SessionManager::create_in_memory(Path::new("."), "", "", ThinkingLevel::Off, None).unwrap()
+    }
+
+    fn usage(input: u64) -> Option<TokenUsage> {
+        Some(TokenUsage {
+            input,
+            output: 0,
+            cache_read: 0,
+            cache_write: 0,
+            total_tokens: input,
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn post_compaction_boundary_excludes_pre_compaction_usage() {
+        let mut mgr = in_memory_mgr();
+        let pre = mgr
+            .append_payload(SessionPayload::Message {
+                message: assistant(vec![], usage(5000)),
+            })
+            .unwrap();
+        mgr.append_payload(SessionPayload::Compaction {
+            summary: "s".to_string(),
+            first_kept_entry_id: pre.id.clone(),
+            tokens_before: 5000,
+            details: None,
+        })
+        .unwrap();
+        mgr.append_payload(SessionPayload::Message {
+            message: user("after"),
+        })
+        .unwrap();
+
+        let built = mgr.build_context(&PiSettings::default());
+        // kept segment = [pre assistant]; boundary sits after summary + kept history
+        assert_eq!(built.post_compaction_msg_start, 2);
+        assert!(built.llm_messages[built.post_compaction_msg_start..]
+            .iter()
+            .all(|m| !matches!(m, AgentMessage::Assistant { usage: Some(_), .. })));
+
+        let state = mgr.to_loaded_state(&PiSettings::default(), 128_000);
+        assert_eq!(
+            state.context_stats.uncached_input_tokens, 0,
+            "pre-compaction usage must not leak into totals"
+        );
+        // Without post-boundary usage, the estimate falls back to chars/4 + system tokens
+        assert!(state.context_stats.estimated_tokens > state.context_stats.system_tokens);
+    }
+
+    #[test]
+    fn open_regenerates_duplicate_ids_and_skips_unknown_for_leaf() {
+        let dir = std::env::temp_dir().join(format!("pragent_dup_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.jsonl");
+        let header = SessionHeader {
+            record_type: "session".to_string(),
+            version: 3,
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: "2026-01-01T00:00:00Z".to_string(),
+            cwd: dir.to_string_lossy().to_string(),
+            parent_session: None,
+            origin: None,
+            delegation_depth: None,
+        };
+        let line = |id: &str, body: &str| {
+            format!(
+                r#"{{"id":"{id}","parentId":null,"timestamp":"2026-01-01T00:00:01Z","type":"message","message":{{"role":"user","content":[{{"type":"text","text":"{body}"}}],"timestamp":1}}}}"#
+            )
+        };
+        let unknown = r#"{"id":"u9","parentId":null,"timestamp":"2026-01-01T00:00:02Z","type":"future_kind"}"#;
+        std::fs::write(
+            &path,
+            format!(
+                "{}\n{}\n{}\n{}\n",
+                serde_json::to_string(&header).unwrap(),
+                line("dup", "first"),
+                line("dup", "second"),
+                unknown
+            ),
+        )
+        .unwrap();
+
+        let mgr = SessionManager::open(&path).unwrap();
+        // Line 1 is the header (parsed separately); lines 2-4 are entries.
+        assert_eq!(mgr.entries.len(), 3);
+        assert_eq!(mgr.index_by_id.len(), 3, "duplicate id must not shadow");
+        assert_eq!(mgr.load_warnings.len(), 1);
+        assert!(mgr.load_warnings[0].contains("Duplicate entry id dup"));
+        assert_ne!(
+            mgr.entries[0].id, mgr.entries[1].id,
+            "duplicate must be regenerated"
+        );
+        assert_eq!(
+            mgr.active_leaf_id.as_deref(),
+            Some(mgr.entries[1].id.as_str()),
+            "leaf is the last non-Unknown entry (the regenerated duplicate), not u9"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

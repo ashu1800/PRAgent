@@ -106,6 +106,21 @@ impl McpServerConfig {
                 if !matches!(parsed.scheme(), "http" | "https") {
                     return Err("MCP server URL must use http:// or https://".to_string());
                 }
+                if parsed.scheme() == "http" {
+                    let is_loopback = match parsed.host_str() {
+                        Some(host) if host.eq_ignore_ascii_case("localhost") => true,
+                        Some(host) => host
+                            .parse::<std::net::IpAddr>()
+                            .map(|ip| ip.is_loopback())
+                            .unwrap_or(false),
+                        None => false,
+                    };
+                    if !is_loopback {
+                        return Err(
+                            "Plain http:// MCP servers are only allowed for localhost/127.0.0.1; use https:// for remote hosts".to_string(),
+                        );
+                    }
+                }
             }
         }
         Ok(())

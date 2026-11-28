@@ -182,6 +182,9 @@ pub struct PreparedCompactionJob {
     pub prefix_transcript: String,
     pub details: CompactionDetails,
     pub tokens_before: u32,
+    /// Active leaf when the plan was computed; `commit_compaction_summary` refuses to
+    /// append if it changed, since `first_kept_entry_id` may no longer be on the path.
+    pub prepared_leaf_id: Option<String>,
 }
 
 pub struct ComputedCompactionSummary {
@@ -189,6 +192,7 @@ pub struct ComputedCompactionSummary {
     pub first_kept_entry_id: String,
     pub tokens_before: u32,
     pub details: CompactionDetails,
+    pub prepared_leaf_id: Option<String>,
 }
 
 pub fn prepare_compaction_job(
@@ -236,6 +240,7 @@ pub fn prepare_compaction_job(
         prefix_transcript,
         details,
         tokens_before,
+        prepared_leaf_id: mgr.active_leaf_id.clone(),
     })
 }
 
@@ -299,6 +304,7 @@ pub async fn execute_compaction_job(
         first_kept_entry_id: job.plan.first_kept_entry_id,
         tokens_before: job.tokens_before,
         details: job.details,
+        prepared_leaf_id: job.prepared_leaf_id,
     })
 }
 
@@ -306,6 +312,11 @@ pub fn commit_compaction_summary(
     mgr: &mut SessionManager,
     computed: ComputedCompactionSummary,
 ) -> AppResult<CompactionOutput> {
+    if mgr.active_leaf_id != computed.prepared_leaf_id {
+        return Err(AppError::Session(
+            "active leaf changed during compaction; retry".to_string(),
+        ));
+    }
     let appended = mgr.append_payload(SessionPayload::Compaction {
         summary: computed.summary.clone(),
         first_kept_entry_id: computed.first_kept_entry_id.clone(),

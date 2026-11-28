@@ -47,12 +47,35 @@ pub async fn config_save_settings(
     } else {
         paths.global_settings_path()
     };
+    let mut settings = settings;
+    if scope == "project" {
+        // Keep the on-disk project file honest with `merge_settings`, which ignores these
+        // privileged fields for untrusted projects; storing them would only mislead readers.
+        settings.permission_mode = None;
+        settings.shell_path = None;
+        settings.default_tools = None;
+        settings.subagent = None;
+        settings.default_max_goal_rounds = None;
+        settings.project_doc_max_bytes = None;
+        settings.project_doc_fallback_filenames = None;
+        settings.enable_codex_global_guidance = None;
+    }
     save_settings(&target, &settings)
 }
 
 #[tauri::command]
 pub async fn config_save_models(models: ModelsConfig) -> AppResult<()> {
     let paths = PiPaths::resolve();
+    // `config_get_state` strips apiKey and sends `hasApiKey` instead. Re-merge the stored key
+    // by provider id so a webview round-trip never silently deletes a hand-edited models.json key.
+    let disk = load_models_config(&paths.models_path()).unwrap_or_default();
+    let mut models = models;
+    for (id, provider) in models.providers.iter_mut() {
+        if provider.api_key.is_none() && provider.has_api_key {
+            provider.api_key = disk.providers.get(id).and_then(|p| p.api_key.clone());
+        }
+        provider.has_api_key = false;
+    }
     save_models_config(&paths.models_path(), &models)
 }
 
@@ -201,7 +224,10 @@ pub async fn config_fetch_models(
         probe_models_endpoint(&base_url, api, resolved_key.as_deref()).await?;
 
     if !status.is_success() {
-        let snippet: String = body_text.chars().take(240).collect();
+        let snippet = crate::llm::sanitize_error_body(&body_text)
+            .chars()
+            .take(240)
+            .collect::<String>();
         return Err(AppError::Config(format!("HTTP {status}: {snippet}")));
     }
 
@@ -344,7 +370,10 @@ pub async fn config_test_provider(
     match probe_models_endpoint(&effective_url, effective_api, resolved_key.as_deref()).await {
         Ok((status, body_text, latency_ms)) => {
             if !status.is_success() {
-                let snippet: String = body_text.chars().take(200).collect();
+                let snippet = crate::llm::sanitize_error_body(&body_text)
+                    .chars()
+                    .take(200)
+                    .collect::<String>();
                 return Ok(ProviderTestReport {
                     provider: provider_id,
                     base_url: effective_url,

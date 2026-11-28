@@ -261,14 +261,17 @@ pub fn sanitize_error_body(body: &str) -> String {
     const MAX_CHARS: usize = 2000;
     static REDACT_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
-            r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+|\b(?:sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,})",
+            r#"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+|\b(?:sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,})|((?:x-api-key|api-key)["']?\s*[:=]\s*["']?)[A-Za-z0-9._~+/=-]{8,}"#,
         )
         .expect("valid redaction regex")
     });
     // Redact before truncating so a cut can never leave a partial REDACT_RE unmatched.
     let redacted = REDACT_RE.replace_all(body, |c: &regex::Captures| match c.get(1) {
         Some(prefix) => format!("{}[REDACTED]", prefix.as_str()),
-        None => "[REDACTED]".to_string(),
+        None => match c.get(2) {
+            Some(header) => format!("{}[REDACTED]", header.as_str()),
+            None => "[REDACTED]".to_string(),
+        },
     });
     let mut out: String = redacted.chars().take(MAX_CHARS).collect();
     if redacted.chars().nth(MAX_CHARS).is_some() {
@@ -286,7 +289,30 @@ pub fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Option<u64>
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.trim().parse::<u64>().ok())
-        .map(|secs| secs * 1000)
+        .map(|secs| secs.saturating_mul(1000))
+}
+
+#[cfg(test)]
+mod retry_after_tests {
+    use super::parse_retry_after_ms;
+    use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
+
+    #[test]
+    fn huge_retry_after_saturates_instead_of_overflowing() {
+        let mut headers = HeaderMap::new();
+        // Parses fine as u64 (well under u64::MAX), but *1000 overflows u64, so the
+        // result must saturate to u64::MAX rather than panicking (debug) or wrapping
+        // to a small, attacker-controlled value (release).
+        headers.insert(RETRY_AFTER, HeaderValue::from_static("18446744073709552"));
+        assert_eq!(parse_retry_after_ms(&headers), Some(u64::MAX));
+    }
+
+    #[test]
+    fn normal_retry_after_is_converted_to_ms() {
+        let mut headers = HeaderMap::new();
+        headers.insert(RETRY_AFTER, HeaderValue::from_static("5"));
+        assert_eq!(parse_retry_after_ms(&headers), Some(5000));
+    }
 }
 
 #[cfg(test)]
@@ -302,5 +328,18 @@ mod sanitize_tests {
         assert!(out.contains("[REDACTED]"));
         let cut = sanitize_error_body(&"x".repeat(5000));
         assert!(cut.chars().count() < 2100 && cut.ends_with("[truncated]"));
+    }
+
+    #[test]
+    fn redacts_api_key_header_values() {
+        let out = sanitize_error_body(
+            r#"request header: x-api-key: abcdefgh12345678 and {"x-api-key":"sk-ant-abcdefgh"} plus api-key=ZZZZZZZZ9999"#,
+        );
+        assert!(
+            !out.contains("abcdefgh12345678") && !out.contains("sk-ant-abcdefgh"),
+            "{out}"
+        );
+        assert!(!out.contains("ZZZZZZZZ9999"), "{out}");
+        assert!(out.contains("x-api-key: [REDACTED]"), "{out}");
     }
 }

@@ -331,12 +331,12 @@ pub fn merge_settings(global: &PiSettings, project: Option<&PiSettings>) -> PiSe
     }
     // Security invariant: untrusted project `.pragent/settings.json` must NOT override
     // `default_tools`, `permission_mode`, `shell_path`, `subagent` delegation limits,
-    // or custom instruction discovery caps (`project_doc_max_bytes`,
-    // `project_doc_fallback_filenames`, `enable_codex_global_guidance`).
+    // the goal round cap (`default_max_goal_rounds`), or custom instruction discovery caps
+    // (`project_doc_max_bytes`, `project_doc_fallback_filenames`, `enable_codex_global_guidance`).
     // Those policies remain governed by global user settings and explicit CLI/runtime flags.
-    if proj.default_max_goal_rounds.is_some() {
-        merged.default_max_goal_rounds = proj.default_max_goal_rounds;
-    }
+    // `schema`, `timeline`, and `unknown_fields` are likewise taken from global only: `timeline`
+    // is a user-level feature toggle and native-Pi extension fields are not merged per project.
+    // (See `commands::config_cmd::config_save_settings`, which strips these before a project write.)
     if proj.hide_thinking_block.is_some() {
         merged.hide_thinking_block = proj.hide_thinking_block;
     }

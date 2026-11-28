@@ -453,6 +453,13 @@ pub async fn agent_run_inline_bash(
         None
     };
     let effective = merge_settings(&global, proj.as_ref());
+    // Explicit user input is treated as authorization under `confirm`, but `readOnly` is a hard
+    // policy and must not be bypassable from the UI.
+    if is_read_only_permission(effective.permission_mode.as_deref()) {
+        return Err(AppError::Tool(
+            "Blocked by Read-Only permission policy".into(),
+        ));
+    }
 
     let run_id = uuid::Uuid::new_v4().to_string();
     let handle = ActiveRunHandle::new(run_id.clone());
@@ -608,6 +615,15 @@ pub fn prepare_user_prompt_parts(
             if meta.len() as usize <= MAX_INLINE_IMAGE_RAW_BYTES {
                 if let Ok(bytes) = std::fs::read(&canon) {
                     let norm = normalize_image_for_llm(&bytes, mime);
+                    // Undecodable bytes are rejected upstream (empty data) rather than
+                    // forwarded as a bogus image part; tell the model the file was skipped.
+                    if norm.data.is_empty() {
+                        blocks.push(format!(
+                            r#"<file path="{}" note="image could not be decoded; skipped" />"#,
+                            escape_attr(&token)
+                        ));
+                        continue;
+                    }
                     out_images.push(ImageAttachment {
                         data: BASE64.encode(&norm.data),
                         mime_type: norm.mime_type.clone(),
@@ -673,6 +689,10 @@ pub fn prepare_user_prompt_parts(
 fn normalize_attachment(img: ImageAttachment) -> ImageAttachment {
     if let Ok(bytes) = BASE64.decode(&img.data) {
         let norm = normalize_image_for_llm(&bytes, &img.mime_type);
+        // Never forward an undecodable attachment as an empty image part.
+        if norm.data.is_empty() {
+            return img;
+        }
         ImageAttachment {
             data: BASE64.encode(&norm.data),
             mime_type: norm.mime_type,
@@ -732,4 +752,12 @@ fn extract_at_tokens(text: &str) -> Vec<String> {
 
 fn escape_attr(s: &str) -> String {
     s.replace('&', "&amp;").replace('"', "&quot;")
+}
+
+/// Same spelling set as the runner's mutating-tool gate (runner.rs `is_mutating_tool` branch).
+pub(crate) fn is_read_only_permission(mode: Option<&str>) -> bool {
+    matches!(
+        mode.map(|m| m.trim().to_ascii_lowercase()).as_deref(),
+        Some("readonly" | "read_only" | "read-only")
+    )
 }

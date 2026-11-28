@@ -323,10 +323,11 @@ pub async fn session_switch_branch(
         (prev_leaf, settings, job)
     };
 
+    let mut branch_warnings: Vec<String> = Vec::new();
     let summary_res = if let Some((abandoned, model, api_key)) = summary_job {
         let reg = ProviderRegistry::new();
         let prov = reg.get(model.api);
-        run_branch_summary(
+        match run_branch_summary(
             &abandoned,
             prov.as_ref(),
             &model,
@@ -334,7 +335,16 @@ pub async fn session_switch_branch(
             CancellationToken::new(),
         )
         .await
-        .ok()
+        {
+            Ok(res) => Some(res),
+            Err(e) => {
+                // The user asked for this summary; surface the failure instead of
+                // silently switching without one.
+                tracing::warn!(session = %session_id, "Branch summary failed: {e}");
+                branch_warnings.push(format!("Branch summary failed: {e}"));
+                None
+            }
+        }
     } else {
         None
     };
@@ -366,7 +376,9 @@ pub async fn session_switch_branch(
         let name = mgr.session_name();
         mgr.append_payload_under(Some(target_entry_id), SessionPayload::SessionInfo { name })?;
     }
-    Ok(build_normalized_loaded_state(&mut mgr, &settings))
+    let mut loaded = build_normalized_loaded_state(&mut mgr, &settings);
+    loaded.load_warnings.extend(branch_warnings);
+    Ok(loaded)
 }
 
 #[tauri::command]
@@ -638,11 +650,18 @@ pub async fn session_delete(
         .iter()
         .map(|e| (e.key().clone(), Arc::clone(e.value())))
         .collect();
+    // `file_path` holds the canonical (possibly verbatim `\\?\`) path written by
+    // `session_load`; compare canonical forms like the other by-path commands do.
+    let canon_p = p.exists().then(|| std::fs::canonicalize(&p)).transpose()?;
     let mut keys: Vec<String> = Vec::new();
     for (sid, session_arc) in loaded_sessions {
         let matches = {
             let guard = session_arc.lock().await;
-            guard.file_path.to_string_lossy() == session_path
+            let canon_existing = std::fs::canonicalize(&guard.file_path).ok();
+            match canon_p.as_ref() {
+                Some(target) => canon_existing.as_ref() == Some(target),
+                None => guard.file_path.to_string_lossy() == session_path,
+            }
         };
         if matches {
             keys.push(sid);

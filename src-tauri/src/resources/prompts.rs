@@ -41,25 +41,33 @@ pub fn discover_prompt_templates(cwd: &Path) -> Vec<PromptTemplateInfo> {
             let path = entry.path();
             if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("md") {
                 if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                    if let Ok(raw) = std::fs::read_to_string(&path) {
-                        let (description, content) = match split_frontmatter(&raw) {
-                            Some((fm_str, body)) => {
-                                let fm: Option<PromptFrontmatter> =
-                                    serde_yaml::from_str(fm_str).ok();
-                                (fm.and_then(|f| f.description), body.to_string())
-                            }
-                            None => (None, raw),
-                        };
-                        by_name.insert(
-                            stem.to_string(),
-                            PromptTemplateInfo {
-                                name: stem.to_string(),
-                                description,
-                                content,
-                                location: path.to_string_lossy().to_string(),
-                                source: source.to_string(),
-                            },
-                        );
+                    // Prompt templates are small by nature; cap the read so a stray huge file in
+                    // a prompts dir cannot balloon memory and the system prompt.
+                    const MAX_PROMPT_TEMPLATE_BYTES: u64 = 1024 * 1024;
+                    let within_cap = std::fs::metadata(&path)
+                        .map(|m| m.len() <= MAX_PROMPT_TEMPLATE_BYTES)
+                        .unwrap_or(false);
+                    if within_cap {
+                        if let Ok(raw) = std::fs::read_to_string(&path) {
+                            let (description, content) = match split_frontmatter(&raw) {
+                                Some((fm_str, body)) => {
+                                    let fm: Option<PromptFrontmatter> =
+                                        serde_yaml::from_str(fm_str).ok();
+                                    (fm.and_then(|f| f.description), body.to_string())
+                                }
+                                None => (None, raw),
+                            };
+                            by_name.insert(
+                                stem.to_string(),
+                                PromptTemplateInfo {
+                                    name: stem.to_string(),
+                                    description,
+                                    content,
+                                    location: path.to_string_lossy().to_string(),
+                                    source: source.to_string(),
+                                },
+                            );
+                        }
                     }
                 }
             }

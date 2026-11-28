@@ -44,6 +44,9 @@ pub enum AppError {
 
     #[error("Updater error: {0}")]
     Updater(String),
+
+    #[error("Internal error: {0}")]
+    Internal(String),
 }
 
 impl Serialize for AppError {

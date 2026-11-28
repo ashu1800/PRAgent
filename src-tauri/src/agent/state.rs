@@ -1,5 +1,4 @@
 use std::collections::{HashSet, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dashmap::DashMap;
@@ -84,7 +83,6 @@ pub struct ActiveRunHandle {
     pub queues: Arc<Mutex<InputQueues>>,
     pub subagent_inbox: Arc<Mutex<VecDeque<PendingSubagentInput>>>,
     pub inbox_notify: Arc<Notify>,
-    pub inbox_seq: Arc<AtomicU64>,
     pub pending_plan_review: Arc<Mutex<Option<PendingPlanReview>>>,
     pub pending_tool_approval: Arc<Mutex<Option<PendingToolApproval>>>,
     pub session_approved_tools: Arc<Mutex<HashSet<String>>>,
@@ -99,7 +97,6 @@ impl ActiveRunHandle {
             queues: Arc::new(Mutex::new(InputQueues::default())),
             subagent_inbox: Arc::new(Mutex::new(VecDeque::new())),
             inbox_notify: Arc::new(Notify::new()),
-            inbox_seq: Arc::new(AtomicU64::new(0)),
             pending_plan_review: Arc::new(Mutex::new(None)),
             pending_tool_approval: Arc::new(Mutex::new(None)),
             session_approved_tools: Arc::new(Mutex::new(HashSet::new())),
@@ -115,7 +112,6 @@ impl ActiveRunHandle {
                 .unwrap_or_else(|e| e.into_inner());
             guard.push_back(item);
         }
-        self.inbox_seq.fetch_add(1, Ordering::Release);
         self.inbox_notify.notify_waiters();
     }
 
@@ -141,12 +137,7 @@ impl ActiveRunHandle {
     }
 
     pub fn bump_inbox_signal(&self) {
-        self.inbox_seq.fetch_add(1, Ordering::Release);
         self.inbox_notify.notify_waiters();
-    }
-
-    pub fn current_inbox_seq(&self) -> u64 {
-        self.inbox_seq.load(Ordering::Acquire)
     }
 
     pub fn set_sink(&self, sink: EventSink) {

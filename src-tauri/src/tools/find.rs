@@ -172,11 +172,8 @@ fn run_find_blocking(
         .hidden(false)
         .require_git(false)
         .filter_entry(|e| {
-            let name = e.file_name().to_string_lossy();
-            !matches!(
-                name.as_ref(),
-                ".git" | "node_modules" | "target" | ".pnpm-store"
-            )
+            // Only `.git` is force-skipped; build/dependency dirs are governed by .gitignore.
+            e.file_name() != ".git"
         })
         .build()
         .flatten()

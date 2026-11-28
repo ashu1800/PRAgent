@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use crate::config::models::ApiProtocol;
 use crate::error::{AppError, AppResult};
 use crate::llm::{
     apply_inclusive_prompt_usage, is_retryable_status, parse_retry_after_ms, AgentMessage,
@@ -91,6 +92,9 @@ impl LlmProvider for OpenAiResponsesProvider {
         let mut stream = response.bytes_stream().eventsource();
         let mut usage = TokenUsage::default();
         let mut item_to_idx: HashMap<String, usize> = HashMap::new();
+        // Arguments for `function_call_arguments.delta` whose item was never announced by
+        // `output_item.added`; flushed when `output_item.done` supplies the name.
+        let mut unnamed_call_args: HashMap<String, String> = HashMap::new();
         let mut unnamed_text_idx: Option<usize> = None;
         let mut unnamed_thinking_idx: Option<usize> = None;
         let mut next_idx: usize = 0;
@@ -114,8 +118,11 @@ impl LlmProvider for OpenAiResponsesProvider {
                 }
             };
 
-            if event.data.trim().is_empty() || event.data.trim() == "[DONE]" {
+            if event.data.trim().is_empty() {
                 continue;
+            }
+            if event.data.trim() == "[DONE]" {
+                break;
             }
             let val: Value = match serde_json::from_str(&event.data) {
                 Ok(v) => v,
@@ -228,6 +235,14 @@ impl LlmProvider for OpenAiResponsesProvider {
                                     partial_json: delta.to_string(),
                                 });
                             }
+                        } else {
+                            // Non-standard proxies may skip `output_item.added`; buffer the
+                            // shards instead of dropping them. `ToolCallStart` is deferred
+                            // until `output_item.done` so the block gets a real `name`.
+                            unnamed_call_args
+                                .entry(item_id.to_string())
+                                .or_default()
+                                .push_str(val.get("delta").and_then(|v| v.as_str()).unwrap_or(""));
                         }
                     }
                 }
@@ -236,7 +251,34 @@ impl LlmProvider for OpenAiResponsesProvider {
                         let item_type = item_obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
                         let item_id = item_obj.get("id").and_then(|v| v.as_str()).unwrap_or("");
                         if item_type == "function_call" {
-                            if let Some(&idx) = item_to_idx.get(item_id) {
+                            if let Some(idx) = item_to_idx.get(item_id).copied() {
+                                let _ = tx.send(LlmStreamEvent::ToolCallEnd { content_index: idx });
+                            } else if !item_id.is_empty() {
+                                saw_tool_call = true;
+                                let idx = next_idx;
+                                next_idx += 1;
+                                item_to_idx.insert(item_id.to_string(), idx);
+                                let _ = tx.send(LlmStreamEvent::ToolCallStart {
+                                    content_index: idx,
+                                    id: item_obj
+                                        .get("call_id")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or(item_id)
+                                        .to_string(),
+                                    name: item_obj
+                                        .get("name")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .to_string(),
+                                });
+                                if let Some(buf) = unnamed_call_args.remove(item_id) {
+                                    if !buf.is_empty() {
+                                        let _ = tx.send(LlmStreamEvent::ToolCallArgsDelta {
+                                            content_index: idx,
+                                            partial_json: buf,
+                                        });
+                                    }
+                                }
                                 let _ = tx.send(LlmStreamEvent::ToolCallEnd { content_index: idx });
                             }
                         } else if item_type == "reasoning" {
@@ -345,17 +387,18 @@ pub fn build_responses_body(req: &LlmRequest) -> Value {
                     .collect();
                 input.push(json!({ "role": "user", "content": parts }));
             }
-            AgentMessage::Assistant { content, .. } => {
+            AgentMessage::Assistant { content, api, .. } => {
                 let mut text_parts: Vec<Value> = Vec::new();
                 for p in content {
                     match p {
                         AssistantContentPart::Text { text } if !text.is_empty() => {
                             text_parts.push(json!({ "type": "output_text", "text": text }));
                         }
+                        // Only replay reasoning items this protocol itself produced.
                         AssistantContentPart::Thinking {
                             thinking_signature: Some(sig),
                             ..
-                        } if !sig.is_empty() => {
+                        } if !sig.is_empty() && *api == ApiProtocol::OpenaiResponses => {
                             if let Ok(item) = serde_json::from_str::<Value>(sig) {
                                 if item.get("type").and_then(|v| v.as_str()) == Some("reasoning") {
                                     if !text_parts.is_empty() {

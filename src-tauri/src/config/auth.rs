@@ -98,7 +98,7 @@ fn unprotect_secret_from_disk(stored: &str) -> String {
     stored.to_string()
 }
 
-fn is_usable_secret(value: &str) -> bool {
+pub(crate) fn is_usable_secret(value: &str) -> bool {
     !value.trim().is_empty() && !value.starts_with(DPAPI_PREFIX)
 }
 
@@ -116,6 +116,9 @@ pub enum AuthCredential {
         token_url: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client_id: Option<String>,
+        /// Needed for confidential-client refreshes; absent for public PKCE clients.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_secret: Option<String>,
         #[serde(flatten)]
         extra: HashMap<String, serde_json::Value>,
     },
@@ -269,8 +272,15 @@ impl AuthStore {
                         },
                     },
                     None => {
-                        let is_local =
-                            p.base_url.contains("localhost") || p.base_url.contains("127.0.0.1");
+                        let is_local = reqwest::Url::parse(&p.base_url)
+                            .ok()
+                            .map(|u| {
+                                matches!(
+                                    u.host_str(),
+                                    Some("localhost" | "127.0.0.1" | "::1" | "[::1]")
+                                )
+                            })
+                            .unwrap_or(false);
                         AuthStatusEntry {
                             provider: p.id.clone(),
                             configured: is_local,
@@ -306,7 +316,7 @@ fn env_vars_for_provider(provider: &str) -> &'static [&'static str] {
 
 fn mask_key(key: &str) -> String {
     let chars: Vec<char> = key.chars().collect();
-    if chars.len() <= 8 {
+    if chars.len() <= 12 {
         return "••••••••".to_string();
     }
     let prefix: String = chars[..4].iter().collect();

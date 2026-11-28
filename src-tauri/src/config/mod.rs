@@ -194,12 +194,24 @@ pub fn load_config_bundle(cwd: Option<&std::path::Path>) -> AppResult<ConfigBund
     let auth_statuses = auth_store.list_statuses(&resolved_providers, &models_config);
     let ui_prefs = ui_prefs::load_ui_prefs(&paths.ui_prefs_path())?;
 
+    // Security invariant: the webview never receives models.json API keys. `auth_statuses`
+    // above still reflects them (masked), and `config_save_models` re-merges the on-disk
+    // value by provider id, so stripping here is lossless for the UI round-trip.
+    let mut redacted_models_config = models_config.clone();
+    for provider in redacted_models_config.providers.values_mut() {
+        provider.has_api_key = provider
+            .api_key
+            .as_deref()
+            .is_some_and(|k| !k.trim().is_empty());
+        provider.api_key = None;
+    }
+
     Ok(ConfigBundle {
         agent_dir: paths.agent_dir.to_string_lossy().to_string(),
         global_settings,
         project_settings,
         effective_settings,
-        models_config,
+        models_config: redacted_models_config,
         resolved_providers,
         auth_statuses,
         ui_prefs,

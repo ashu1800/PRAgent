@@ -899,6 +899,9 @@ mod tests {
         };
         use std::collections::HashMap;
 
+        // build_system_prompt -> PiPaths::resolve() reads PRAGENT_AGENT_DIR; serialise with the
+        // test that mutates it.
+        let _guard = TEST_ENV_LOCK.lock().unwrap();
         let dir = std::env::temp_dir().join(format!("pragent_sys_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let p1 = build_system_prompt(&dir, None);
@@ -1017,6 +1020,8 @@ mod tests {
         use crate::session::schema::{SessionHeader, SessionPayload};
         use crate::tools::exit_plan_mode_tool_definition;
 
+        // build_system_prompt -> PiPaths::resolve() reads PRAGENT_AGENT_DIR.
+        let _guard = TEST_ENV_LOCK.lock().unwrap();
         let dir = std::env::temp_dir().join(format!("pragent_plan_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let sess_path = dir.join("sess.jsonl");
@@ -1346,6 +1351,8 @@ mod tests {
         use crate::workspace::ensure_write_path_within_workspace;
         use std::collections::HashMap;
 
+        // load_system_override -> PiPaths::resolve() reads PRAGENT_AGENT_DIR.
+        let _guard = TEST_ENV_LOCK.lock().unwrap();
         let dir = std::env::temp_dir().join(format!("pragent_sec_{}", uuid::Uuid::new_v4()));
         let ws = dir.join("ws");
         std::fs::create_dir_all(&ws).unwrap();
@@ -1356,7 +1363,8 @@ mod tests {
         assert!(ensure_write_path_within_workspace(&ws, &ws.join("../escape.txt")).is_err());
         assert!(resolve_workspace_write_path(&ws, "nested/new_file.txt").is_ok());
 
-        // 2. Untrusted project settings cannot override permission_mode, shell_path, or default_tools
+        // 2. Untrusted project settings cannot override permission_mode, shell_path, default_tools,
+        //    subagent limits, or the goal round cap
         let global = PiSettings {
             permission_mode: Some("confirm".to_string()),
             shell_path: Some("/bin/bash".to_string()),
@@ -1365,6 +1373,7 @@ mod tests {
             project_doc_max_bytes: Some(16384),
             project_doc_fallback_filenames: Some(vec!["CLAUDE.md".to_string()]),
             enable_codex_global_guidance: Some(false),
+            default_max_goal_rounds: Some(12),
             ..Default::default()
         };
         let mut unknown = HashMap::new();
@@ -1378,6 +1387,7 @@ mod tests {
             project_doc_max_bytes: Some(999999),
             project_doc_fallback_filenames: Some(vec!["SECRET.md".to_string()]),
             enable_codex_global_guidance: Some(true),
+            default_max_goal_rounds: Some(1000),
             unknown_fields: unknown,
             ..Default::default()
         };
@@ -1388,6 +1398,7 @@ mod tests {
             merged.default_tools,
             Some(vec!["read".to_string(), "ls".to_string()])
         );
+        assert_eq!(merged.default_max_goal_rounds, Some(12));
         assert_eq!(merged.project_doc_max_bytes, Some(16384));
         assert_eq!(
             merged.project_doc_fallback_filenames,
@@ -1885,6 +1896,8 @@ mod tests {
         use crate::llm::{AgentMessage, LlmRequest, UserContentPart};
         use std::collections::HashMap;
 
+        // build_system_prompt -> PiPaths::resolve() reads PRAGENT_AGENT_DIR.
+        let _guard = TEST_ENV_LOCK.lock().unwrap();
         let dir = std::env::temp_dir().join(format!("pragent_cache_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let base_prompt = build_system_prompt(&dir, None);
@@ -1981,20 +1994,27 @@ mod tests {
         use crate::tools::grep::GrepTool;
         use crate::tools::{resolve_tool_path, resolve_workspace_read_path};
 
+        // bash_logs_dir() is %TEMP%/pragent-bash-logs (no env), but the read whitelist in
+        // resolve_workspace_read_path calls PiPaths::resolve() for the global skills dir.
+        // Only section 1 touches env; release the lock before the awaited tool calls below.
         let dir = std::env::temp_dir().join(format!("pragent_tools_{}", uuid::Uuid::new_v4()));
         let ws = dir.join("ws");
         std::fs::create_dir_all(&ws).unwrap();
 
         // 1. bash_logs_dir files are readable by `read` while unrelated external files stay blocked
-        let logs_dir = bash_logs_dir();
-        std::fs::create_dir_all(&logs_dir).unwrap();
-        let bash_log = logs_dir.join(format!("pi-bash-{}.log", uuid::Uuid::new_v4()));
-        std::fs::write(&bash_log, "ok-line-1\nok-line-2\n").unwrap();
-        let outside = dir.join("secret.txt");
-        std::fs::write(&outside, "secret").unwrap();
+        {
+            let _guard = TEST_ENV_LOCK.lock().unwrap();
+            let logs_dir = bash_logs_dir();
+            std::fs::create_dir_all(&logs_dir).unwrap();
+            let bash_log = logs_dir.join(format!("pi-bash-{}.log", uuid::Uuid::new_v4()));
+            std::fs::write(&bash_log, "ok-line-1\nok-line-2\n").unwrap();
+            let outside = dir.join("secret.txt");
+            std::fs::write(&outside, "secret").unwrap();
 
-        assert!(resolve_workspace_read_path(&ws, bash_log.to_str().unwrap()).is_ok());
-        assert!(resolve_workspace_read_path(&ws, outside.to_str().unwrap()).is_err());
+            assert!(resolve_workspace_read_path(&ws, bash_log.to_str().unwrap()).is_ok());
+            assert!(resolve_workspace_read_path(&ws, outside.to_str().unwrap()).is_err());
+            let _ = std::fs::remove_file(&bash_log);
+        }
 
         // MSYS drive path translation check on Windows
         #[cfg(windows)]
@@ -2113,7 +2133,6 @@ mod tests {
         };
         assert_eq!(gc_txt.trim(), "code.rs: 3");
 
-        let _ = std::fs::remove_file(&bash_log);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

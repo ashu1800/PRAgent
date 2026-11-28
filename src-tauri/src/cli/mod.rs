@@ -868,8 +868,17 @@ pub fn run_cli(args: CliArgs) -> AppResult<i32> {
 
         let mut prompt_sections: Vec<String> = Vec::new();
         if !std::io::stdin().is_terminal() {
+            const MAX_STDIN_PROMPT_BYTES: u64 = 16 * 1024 * 1024;
             let mut buf = String::new();
-            if std::io::stdin().read_to_string(&mut buf).is_ok() && !buf.trim().is_empty() {
+            let read_res = std::io::stdin()
+                .take(MAX_STDIN_PROMPT_BYTES + 1)
+                .read_to_string(&mut buf);
+            if buf.len() as u64 > MAX_STDIN_PROMPT_BYTES {
+                return Err(AppError::InvalidArg(format!(
+                    "Piped stdin prompt exceeds the {MAX_STDIN_PROMPT_BYTES}-byte limit."
+                )));
+            }
+            if read_res.is_ok() && !buf.trim().is_empty() {
                 prompt_sections.push(buf.trim_end().to_string());
             }
         }
@@ -1743,6 +1752,18 @@ where
                     Some(cancel.clone());
                 let paths = PiPaths::resolve_with_dir(run_opts.agent_dir_override.as_deref());
                 let settings = load_settings(&paths.global_settings_path()).unwrap_or_default();
+                // RPC clients are automation; `readOnly` must hold even for an explicit `Bash`.
+                if crate::commands::agent_cmd::is_read_only_permission(
+                    settings.permission_mode.as_deref(),
+                ) {
+                    *active_bash_cancel.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    let _ = line_tx.send(rpc_err(
+                        "bash",
+                        id,
+                        "Blocked by Read-Only permission policy".to_string(),
+                    ));
+                    continue;
+                }
                 let line_tx_bash = line_tx.clone();
                 let bash_cancel_slot = Arc::clone(&active_bash_cancel);
 

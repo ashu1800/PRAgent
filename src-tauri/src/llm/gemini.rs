@@ -122,6 +122,9 @@ impl LlmProvider for GeminiProvider {
         let mut last_thought_sig: Option<String> = None;
         let mut pending_calls: HashMap<String, PendingGeminiCall> = HashMap::new();
         let mut anonymous_call_seq: usize = 0;
+        // Key of the last id-less part that carried `willContinue: true`; taken by the
+        // next id-less part so its `partialArgs` append to that call.
+        let mut last_anon_key: Option<String> = None;
 
         loop {
             let next = tokio::select! {
@@ -155,10 +158,21 @@ impl LlmProvider for GeminiProvider {
                     .and_then(|v| v.as_str())
                     .unwrap_or("Gemini stream error")
                     .to_string();
-                let code = err_val.get("code").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
+                // Some proxies send `code` as a numeric string (e.g. "429").
+                let code = err_val
+                    .get("code")
+                    .and_then(|v| {
+                        v.as_u64()
+                            .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+                    })
+                    .unwrap_or(0);
+                let status_retryable = matches!(
+                    err_val.get("status").and_then(|v| v.as_str()),
+                    Some("RESOURCE_EXHAUSTED" | "UNAVAILABLE" | "INTERNAL")
+                );
                 let _ = tx.send(LlmStreamEvent::Error {
                     message: msg,
-                    retryable: code == 429 || code >= 500,
+                    retryable: status_retryable || code == 429 || (500..=599).contains(&code),
                     retry_after_ms: None,
                 });
                 return Ok(());
@@ -249,9 +263,23 @@ impl LlmProvider for GeminiProvider {
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                             .map(str::to_string);
-                        let key = official_id
-                            .clone()
-                            .unwrap_or_else(|| format!("name:{name}"));
+                        let will_continue = fc
+                            .get("willContinue")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        // Official Gemini `functionCall`s carry no id, and parallel calls to the
+                        // same tool are common: without an id every part is a *new* call unless
+                        // the previous part explicitly said `willContinue: true`.
+                        let key =
+                            official_id
+                                .clone()
+                                .unwrap_or_else(|| match last_anon_key.take() {
+                                    Some(k) => k,
+                                    None => {
+                                        anonymous_call_seq += 1;
+                                        format!("anon:{anonymous_call_seq}")
+                                    }
+                                });
                         let pending = pending_calls.entry(key.clone()).or_insert_with(|| {
                             anonymous_call_seq += 1;
                             let id = official_id
@@ -296,11 +324,11 @@ impl LlmProvider for GeminiProvider {
                             });
                         }
 
-                        let will_continue = fc
-                            .get("willContinue")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false);
-                        if !will_continue {
+                        if will_continue {
+                            if official_id.is_none() {
+                                last_anon_key = Some(key);
+                            }
+                        } else {
                             let _ = tx.send(LlmStreamEvent::ToolCallEnd {
                                 content_index: pending.content_index,
                             });
@@ -492,10 +520,17 @@ fn build_gemini_body(req: &LlmRequest) -> Value {
     }
 
     let mut body = json!({
-        "systemInstruction": { "parts": [{ "text": req.system_prompt }] },
         "contents": contents,
         "generationConfig": Value::Object(gen_config)
     });
+    if !req.system_prompt.trim().is_empty() {
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert(
+                "systemInstruction".to_string(),
+                json!({ "parts": [{ "text": req.system_prompt }] }),
+            );
+        }
+    }
 
     if !req.tools.is_empty() {
         let decls: Vec<Value> = req
@@ -530,4 +565,157 @@ fn push_merged_gemini(out: &mut Vec<Value>, role: &str, mut parts: Vec<Value>) {
         }
     }
     out.push(json!({ "role": role, "parts": parts }));
+}
+
+#[cfg(test)]
+mod gemini_tests {
+    use super::*;
+    use crate::config::models::ApiProtocol;
+    use crate::config::settings::{ThinkingBudgets, ThinkingLevel};
+
+    fn test_request(base_url: String, system_prompt: &str) -> LlmRequest {
+        LlmRequest {
+            model: crate::config::models::ResolvedModel {
+                id: "gemini-2.5-pro".to_string(),
+                name: "Gemini".to_string(),
+                provider: "gemini".to_string(),
+                api: ApiProtocol::GoogleGenerativeAi,
+                base_url,
+                reasoning: false,
+                reasoning_levels: Vec::new(),
+                supports_image: false,
+                context_window: 128_000,
+                max_tokens: 8192,
+                headers: HashMap::new(),
+                cost: None,
+                auth_header: None,
+                compat: None,
+            },
+            api_key: Some("k".to_string()),
+            system_prompt: system_prompt.to_string(),
+            messages: Vec::new(),
+            tools: Vec::new(),
+            thinking_level: ThinkingLevel::Off,
+            thinking_budgets: ThinkingBudgets::default(),
+            max_tokens_override: None,
+            extra_headers: HashMap::new(),
+            session_id: None,
+        }
+    }
+
+    /// Minimal SSE server: answers one request with `frames` then closes.
+    async fn serve_sse(frames: &'static str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let mut req = Vec::new();
+            // read until end of headers (body is small and irrelevant)
+            while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = sock.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&buf[..n]);
+            }
+            let body = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{}",
+                frames.len(),
+                frames
+            );
+            sock.write_all(body.as_bytes()).await.unwrap();
+        });
+        format!("http://{}", addr)
+    }
+
+    #[tokio::test]
+    async fn parallel_same_name_function_calls_stay_independent() {
+        let frames = concat!(
+            r#"data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path":"a.rs"}}},{"functionCall":{"name":"read","args":{"path":"b.rs"}}}]},"finishReason":"STOP"}]}"#,
+            "\n\n"
+        );
+        let base_url = serve_sse(frames).await;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let provider = GeminiProvider::new(reqwest::Client::new());
+        provider
+            .stream(test_request(base_url, ""), tx, CancellationToken::new())
+            .await
+            .unwrap();
+
+        let mut starts = Vec::new();
+        let mut args_by_idx = std::collections::BTreeMap::new();
+        let mut ends = 0;
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                LlmStreamEvent::ToolCallStart {
+                    content_index,
+                    id,
+                    name,
+                } => starts.push((content_index, id, name)),
+                LlmStreamEvent::ToolCallArgsDelta {
+                    content_index,
+                    partial_json,
+                } => {
+                    args_by_idx
+                        .entry(content_index)
+                        .or_insert_with(String::new)
+                        .push_str(&partial_json);
+                }
+                LlmStreamEvent::ToolCallEnd { .. } => ends += 1,
+                LlmStreamEvent::Error { message, .. } => panic!("unexpected error: {message}"),
+                _ => {}
+            }
+        }
+        assert_eq!(starts.len(), 2, "two same-name calls must open two blocks");
+        assert_ne!(starts[0].0, starts[1].0);
+        assert!(starts[0].1 != starts[1].1, "ids must be unique");
+        assert_eq!(starts[0].2, "read");
+        assert_eq!(ends, 2);
+        let args: Vec<&str> = args_by_idx.values().map(String::as_str).collect();
+        assert_eq!(args, vec![r#"{"path":"a.rs"}"#, r#"{"path":"b.rs"}"#]);
+    }
+
+    #[test]
+    fn empty_system_prompt_omits_system_instruction() {
+        let body = build_gemini_body(&test_request("http://x".to_string(), ""));
+        assert!(body.get("systemInstruction").is_none());
+        let body = build_gemini_body(&test_request("http://x".to_string(), "  "));
+        assert!(body.get("systemInstruction").is_none());
+        let body = build_gemini_body(&test_request("http://x".to_string(), "sys"));
+        assert_eq!(body["systemInstruction"]["parts"][0]["text"], "sys");
+    }
+
+    #[tokio::test]
+    async fn will_continue_appends_to_previous_anonymous_call() {
+        let frames = concat!(
+            r#"data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","partialArgs":["{\"path\":"],"willContinue":true}}]}}]}"#,
+            "\n\n",
+            r#"data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","partialArgs":["\"a.rs\"}"]}}]},"finishReason":"STOP"}]}"#,
+            "\n\n"
+        );
+        let base_url = serve_sse(frames).await;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let provider = GeminiProvider::new(reqwest::Client::new());
+        provider
+            .stream(test_request(base_url, ""), tx, CancellationToken::new())
+            .await
+            .unwrap();
+
+        let mut starts = 0;
+        let mut args = String::new();
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                LlmStreamEvent::ToolCallStart { .. } => starts += 1,
+                LlmStreamEvent::ToolCallArgsDelta { partial_json, .. } => {
+                    args.push_str(&partial_json)
+                }
+                LlmStreamEvent::Error { message, .. } => panic!("unexpected error: {message}"),
+                _ => {}
+            }
+        }
+        assert_eq!(starts, 1, "willContinue must join, not open a new call");
+        assert_eq!(args, r#"{"path":"a.rs"}"#);
+    }
 }

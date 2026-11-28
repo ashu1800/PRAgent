@@ -258,7 +258,10 @@ pub fn human_goal_action(
                 next.max_goal_rounds = max_r.clamp(1, 2000);
             } else if next.rounds_used >= next.max_goal_rounds {
                 // Allow user `/goal resume` after round-limit by extending cap automatically by +32 rounds
-                next.max_goal_rounds = (next.rounds_used + 32).min(2000);
+                next.max_goal_rounds = next.rounds_used.saturating_add(32).min(2000);
+                if next.max_goal_rounds <= next.rounds_used {
+                    return Err("Goal already reached the hard round limit (2000).".to_string());
+                }
             }
             next.phase = GoalPhase::Active;
             next.blocked_code = None;

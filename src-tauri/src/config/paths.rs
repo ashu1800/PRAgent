@@ -32,7 +32,12 @@ impl PiPaths {
 
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
         let app_dir = home.join(".pragent");
-        migrate_legacy_config(&home.join(".pi").join("agent"), &app_dir);
+        // `resolve()` runs on nearly every config read; the legacy `~/.pi/agent` migration
+        // only ever needs to happen once per process (it is itself idempotent via a marker).
+        static MIGRATE_ONCE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        MIGRATE_ONCE.get_or_init(|| {
+            migrate_legacy_config(&home.join(".pi").join("agent"), &app_dir);
+        });
         Self {
             sessions_dir: app_dir.join("sessions"),
             agent_dir: app_dir,

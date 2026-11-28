@@ -104,55 +104,98 @@ pub fn list_sessions_in_root(
     Ok(summaries)
 }
 
-fn read_session_summary(path: &Path) -> AppResult<Option<SessionSummary>> {
-    let content = std::fs::read_to_string(path)?;
-    let mut lines = content.lines();
-    let Some(raw_first) = lines.next() else {
-        return Ok(None);
-    };
-    let first = raw_first.trim_start_matches('\u{FEFF}');
-    let Ok(header) = serde_json::from_str::<SessionHeader>(first) else {
-        return Ok(None);
-    };
-    if header.record_type != "session" {
-        return Ok(None);
-    }
+/// Lines scanned per session file for the list view. Only the first user preview and the
+/// latest name are needed; `updated_at` comes from the file mtime so long files are not
+/// read in full just to sort the list.
+const SUMMARY_SCAN_LINES: usize = 50;
+/// Bytes read from the tail to find the latest `SessionInfo` (renames are appended).
+const SUMMARY_TAIL_BYTES: u64 = 64 * 1024;
 
+fn read_session_summary(path: &Path) -> AppResult<Option<SessionSummary>> {
+    // mtime tracks the last appended entry (entries are appended line by line); fall back
+    // to the header timestamp if the stat fails rather than failing the whole list.
+    let updated_at = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .map(|t| chrono::DateTime::<Utc>::from(t).to_rfc3339())
+        .unwrap_or_default();
+
+    let mut file = std::fs::File::open(path)?;
+    let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
     let mut entry_count = 0usize;
     let mut name: Option<String> = None;
     let mut preview_text = String::new();
-    let mut updated_at = header.timestamp.clone();
     let mut has_user_message = false;
 
-    for line in lines {
-        if line.trim().is_empty() {
-            continue;
+    let header = {
+        use std::io::BufRead;
+        let mut lines = std::io::BufReader::new(&mut file).lines();
+        let Some(raw_first) = lines.next() else {
+            return Ok(None);
+        };
+        let first = raw_first?.trim_start_matches('\u{FEFF}').to_string();
+        let Ok(parsed_header) = serde_json::from_str::<SessionHeader>(&first) else {
+            return Ok(None);
+        };
+        if parsed_header.record_type != "session" {
+            return Ok(None);
         }
-        entry_count += 1;
-        if let Ok(parsed) = serde_json::from_str::<SessionLine>(line) {
-            updated_at = parsed.timestamp.clone();
-            match parsed.payload {
-                SessionPayload::SessionInfo { name: Some(val) } => {
-                    name = Some(val);
-                }
-                SessionPayload::SessionInfo { name: None } => {}
-                SessionPayload::Message {
-                    message: AgentMessage::User { content, .. },
-                } => {
-                    has_user_message = true;
-                    if preview_text.is_empty() {
-                        for part in content {
-                            if let UserContentPart::Text { text } = part {
-                                let clean = text.trim();
-                                if !clean.is_empty() {
-                                    preview_text = clean.chars().take(120).collect();
-                                    break;
+
+        for (line_idx, line) in lines.enumerate() {
+            if line_idx >= SUMMARY_SCAN_LINES {
+                break;
+            }
+            let line = line?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            entry_count += 1;
+            if let Ok(parsed) = serde_json::from_str::<SessionLine>(&line) {
+                match parsed.payload {
+                    SessionPayload::SessionInfo { name: Some(val) } => {
+                        name = Some(val);
+                    }
+                    SessionPayload::SessionInfo { name: None } => {}
+                    SessionPayload::Message {
+                        message: AgentMessage::User { content, .. },
+                    } => {
+                        has_user_message = true;
+                        if preview_text.is_empty() {
+                            for part in content {
+                                if let UserContentPart::Text { text } = part {
+                                    let clean = text.trim();
+                                    if !clean.is_empty() {
+                                        preview_text = clean.chars().take(120).collect();
+                                        break;
+                                    }
                                 }
                             }
                         }
                     }
+                    _ => {}
                 }
-                _ => {}
+            }
+        }
+        parsed_header
+    };
+    // Renames append `SessionInfo` at the end, which the bounded head scan misses on long
+    // sessions. The first tail line may be a torn fragment; it simply fails to parse.
+    if file_len > SUMMARY_TAIL_BYTES {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut tail = String::new();
+        if file
+            .seek(SeekFrom::End(-(SUMMARY_TAIL_BYTES as i64)))
+            .is_ok()
+            && file.read_to_string(&mut tail).is_ok()
+        {
+            for line in tail.lines().rev() {
+                let Ok(parsed) = serde_json::from_str::<SessionLine>(line) else {
+                    continue;
+                };
+                if let SessionPayload::SessionInfo { name: latest } = parsed.payload {
+                    name = latest;
+                    break;
+                }
             }
         }
     }
@@ -160,6 +203,11 @@ fn read_session_summary(path: &Path) -> AppResult<Option<SessionSummary>> {
     if preview_text.is_empty() {
         preview_text = "New session".to_string();
     }
+    let updated_at = if updated_at.is_empty() {
+        header.timestamp.clone()
+    } else {
+        updated_at
+    };
 
     Ok(Some(SessionSummary {
         session_id: header.id,
@@ -173,4 +221,53 @@ fn read_session_summary(path: &Path) -> AppResult<Option<SessionSummary>> {
         origin: header.origin,
         parent_session: header.parent_session,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summary_picks_up_rename_appended_after_head_scan() {
+        let dir = std::env::temp_dir().join(format!("pragent_summary_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.jsonl");
+        let header = SessionHeader {
+            record_type: "session".to_string(),
+            version: 3,
+            id: "sess".to_string(),
+            timestamp: "2026-01-01T00:00:00Z".to_string(),
+            cwd: dir.to_string_lossy().to_string(),
+            parent_session: None,
+            origin: None,
+            delegation_depth: None,
+        };
+        let filler = (0..80)
+            .map(|i| {
+                format!(
+                    r#"{{"id":"f{i}","parentId":null,"timestamp":"2026-01-01T00:00:01Z","type":"message","message":{{"role":"user","content":[{{"type":"text","text":"{}"}}],"timestamp":1}}}}"#,
+                    "x".repeat(2000)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let rename = r#"{"id":"n1","parentId":null,"timestamp":"2026-01-01T00:00:09Z","type":"session_info","name":"renamed"}"#;
+        std::fs::write(
+            &path,
+            format!(
+                "{}\n{filler}\n{rename}\n",
+                serde_json::to_string(&header).unwrap()
+            ),
+        )
+        .unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() > SUMMARY_TAIL_BYTES);
+
+        let summary = read_session_summary(&path).unwrap().unwrap();
+        assert_eq!(summary.name.as_deref(), Some("renamed"));
+        assert!(
+            summary.updated_at.starts_with("20"),
+            "mtime-based updated_at"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -104,8 +104,10 @@ pub fn discover_skills_in_dir(
     if !root.is_dir() {
         return Vec::new();
     }
+    // Skip dot-directories (`.git`, `.obsidian`, …) while still descending into the root itself,
+    // which may be a `.agents/skills` or `.claude/skills` path. Skill folders never start with `.`.
     let mut skill_paths: Vec<std::path::PathBuf> = ignore::WalkBuilder::new(root)
-        .hidden(false)
+        .hidden(true)
         .max_depth(Some(4))
         .build()
         .flatten()

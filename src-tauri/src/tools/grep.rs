@@ -94,7 +94,7 @@ impl AgentTool for GrepTool {
         let match_limit = args
             .get("limit")
             .and_then(|v| v.as_u64())
-            .map(|n| n.clamp(1, MAX_GREP_LINE_CHARS.max(MAX_TOOL_LINES) as u64) as usize)
+            .map(|n| n.clamp(1, MAX_TOOL_LINES as u64) as usize)
             .unwrap_or(DEFAULT_GREP_LIMIT)
             .min(MAX_TOOL_LINES);
 
@@ -253,11 +253,9 @@ fn run_grep_blocking(
             .hidden(false)
             .require_git(false)
             .filter_entry(|e| {
-                let name = e.file_name().to_string_lossy();
-                !matches!(
-                    name.as_ref(),
-                    ".git" | "node_modules" | "target" | ".pnpm-store"
-                )
+                // Only `.git` is force-skipped: `ignore` is unreliable on bare `.git` dirs.
+                // Everything else follows .gitignore via `require_git(false)`.
+                e.file_name() != ".git"
             })
             .build()
             .flatten()

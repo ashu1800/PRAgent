@@ -11,7 +11,9 @@ use crate::workspace::{
 
 #[tauri::command]
 pub async fn workspace_pick_directory(app: tauri::AppHandle) -> AppResult<Option<String>> {
-    let picked = app.dialog().file().blocking_pick_folder();
+    let picked = tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
+        .await
+        .map_err(|e| AppError::Tool(format!("directory picker failed: {e}")))?;
     Ok(picked.map(|fp| fp.to_string()))
 }
 
@@ -65,5 +67,7 @@ pub async fn workspace_read_file_preview(
 
 #[tauri::command]
 pub async fn workspace_git_status_and_diff(cwd: String) -> AppResult<GitWorkspaceDiff> {
-    Ok(git_status_and_diff(&PathBuf::from(cwd)))
+    tokio::task::spawn_blocking(move || git_status_and_diff(&PathBuf::from(cwd)))
+        .await
+        .map_err(|e| AppError::Tool(format!("git status worker failed: {e}")))
 }

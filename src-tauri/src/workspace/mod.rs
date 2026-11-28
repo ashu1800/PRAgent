@@ -143,11 +143,8 @@ fn collect_tree_paths(root: &Path, max_depth: usize) -> HashSet<PathBuf> {
         .hidden(false)
         .require_git(false)
         .filter_entry(|entry| {
-            let name = entry.file_name().to_string_lossy();
-            !matches!(
-                name.as_ref(),
-                ".git" | "node_modules" | "target" | "dist" | ".DS_Store" | ".pnpm-store"
-            )
+            // Only `.git` is force-skipped; build/dependency dirs are governed by .gitignore.
+            !matches!(entry.file_name().to_str(), Some(".git" | ".DS_Store"))
         })
         .build();
     for entry in walker.flatten() {
@@ -237,11 +234,8 @@ pub fn search_workspace_files(cwd: &Path, query: &str, limit: usize) -> Vec<Stri
         .hidden(false)
         .require_git(false)
         .filter_entry(|e| {
-            let name = e.file_name().to_string_lossy();
-            !matches!(
-                name.as_ref(),
-                ".git" | "node_modules" | "target" | "dist" | ".pnpm-store"
-            )
+            // Only `.git` is force-skipped; build/dependency dirs are governed by .gitignore.
+            e.file_name() != ".git"
         })
         .build()
         .flatten()

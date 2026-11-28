@@ -783,7 +783,7 @@ async fn e2e_abort_and_overflow_compaction_recovery() {
 
     let mut saw_compaction = false;
     let mut final_text = String::new();
-    while let Some(ev) = rx2.recv().await {
+    while let Some(ev) = recv_ev(&mut rx2).await {
         match ev {
             AgentStreamEvent::CompactionEnd { .. } => saw_compaction = true,
             AgentStreamEvent::TextDelta { delta, .. } => final_text.push_str(&delta),
@@ -956,7 +956,7 @@ async fn e2e_plan_mode_and_goal_mode_and_rpc_loop() {
     let mut saw_round1 = false;
     let mut saw_complete = false;
     let mut goal_status = String::new();
-    while let Some(ev) = grx.recv().await {
+    while let Some(ev) = recv_ev(&mut grx).await {
         match ev {
             AgentStreamEvent::GoalUpdated { goal: Some(g) } => {
                 if g.rounds_used == 1 {
@@ -1347,7 +1347,7 @@ async fn e2e_permission_mode_readonly_and_confirm() {
 
     let mut approval_prompts = 0usize;
     let mut deny_msg_seen = false;
-    while let Some(ev) = rx2.recv().await {
+    while let Some(ev) = recv_ev(&mut rx2).await {
         match ev {
             AgentStreamEvent::ToolApprovalRequested { tool_call_id, .. } => {
                 approval_prompts += 1;

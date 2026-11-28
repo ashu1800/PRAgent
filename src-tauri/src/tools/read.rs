@@ -23,11 +23,7 @@ pub fn normalize_image_for_llm(bytes: &[u8], mime_type: &str) -> NormalizedImage
         Ok(reader) => reader,
         Err(_) => {
             return NormalizedImage {
-                data: if bytes.len() <= MAX_IMAGE_BYTES {
-                    bytes.to_vec()
-                } else {
-                    Vec::new()
-                },
+                data: Vec::new(),
                 mime_type: mime_type.to_string(),
                 note: Some("image header could not be decoded".to_string()),
             };
@@ -40,11 +36,7 @@ pub fn normalize_image_for_llm(bytes: &[u8], mime_type: &str) -> NormalizedImage
     reader.limits(limits);
     let Ok(decoded) = reader.decode() else {
         return NormalizedImage {
-            data: if bytes.len() <= MAX_IMAGE_BYTES {
-                bytes.to_vec()
-            } else {
-                Vec::new()
-            },
+            data: Vec::new(),
             mime_type: mime_type.to_string(),
             note: Some("image could not be decoded within limits".to_string()),
         };
@@ -280,13 +272,13 @@ impl AgentTool for ReadTool {
         let total_lines = lines.len();
         let offset = args
             .get("offset")
-            .and_then(|v| v.as_u64())
-            .map(|n| n.max(1) as usize)
+            .and_then(|v| v.as_i64())
+            .map(|n| n.max(1) as u64 as usize)
             .unwrap_or(1);
         let limit = args
             .get("limit")
-            .and_then(|v| v.as_u64())
-            .map(|n| (n.max(1) as usize).min(MAX_TOOL_LINES))
+            .and_then(|v| v.as_i64())
+            .map(|n| (n.max(1) as u64 as usize).min(MAX_TOOL_LINES))
             .unwrap_or(MAX_TOOL_LINES);
 
         if offset > total_lines {

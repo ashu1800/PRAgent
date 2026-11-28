@@ -289,11 +289,11 @@ impl LlmProvider for AnthropicProvider {
                     return Ok(());
                 }
                 "error" => {
-                    let msg = val
-                        .pointer("/error/message")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Anthropic stream error")
-                        .to_string();
+                    let msg = crate::llm::sanitize_error_body(
+                        val.pointer("/error/message")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Anthropic stream error"),
+                    );
                     let err_type = val
                         .pointer("/error/type")
                         .and_then(|v| v.as_str())

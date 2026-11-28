@@ -52,8 +52,8 @@ use crate::subagent::names::ROOT_AGENT_NAME;
 use crate::subagent::RootSessionSpec;
 use crate::tools::{
     exit_plan_mode_tool_definition, is_subagent_tool_name, is_timeline_tool_name,
-    timeline_tool_definitions, tool_definitions_for_run, tools_for_selection, ToolContext,
-    ToolExecutionOutput,
+    timeline_tool_definitions, tool_definitions_for_run, tools_for_selection, truncate_utf8_prefix,
+    ToolContext, ToolExecutionOutput, MAX_TOOL_BYTES,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -392,7 +392,9 @@ pub async fn start_agent_run_with_sink(
         });
     }
 
-    let result = run_loop(
+    // A panic inside run_loop must not skip the cleanup below (active_runs removal,
+    // descendant drain), otherwise the session stays stuck in the Occupied branch forever.
+    let result = match futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(run_loop(
         &state,
         &session_arc,
         &session_id,
@@ -400,8 +402,15 @@ pub async fn start_agent_run_with_sink(
         &handle,
         &options,
         &sink,
-    )
-    .await;
+    )))
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => {
+            tracing::error!("Agent run {run_id} for session {session_id} panicked");
+            Err(AppError::Session("agent run panicked".to_string()))
+        }
+    };
 
     if is_root {
         state.subagents.drain_descendants_of(&session_id).await;
@@ -725,7 +734,7 @@ async fn execute_mcp_tool(
         };
     };
     match manager.execute_tool(tool_name, args, cancel).await {
-        Some(Ok(output)) => output,
+        Some(Ok(output)) => truncate_mcp_tool_output(output),
         Some(Err(error)) => ToolExecutionOutput {
             content: vec![ToolResultContentPart::Text {
                 text: format!("MCP tool `{tool_name}` failed: {error}"),
@@ -741,6 +750,21 @@ async fn execute_mcp_tool(
             details: None,
         },
     }
+}
+
+/// Caps each text part of an MCP tool result to the built-in tool limit so a huge
+/// server response cannot bloat the session file or overflow the next request.
+fn truncate_mcp_tool_output(mut output: ToolExecutionOutput) -> ToolExecutionOutput {
+    for part in &mut output.content {
+        if let ToolResultContentPart::Text { text } = part {
+            if text.len() > MAX_TOOL_BYTES {
+                let total = text.chars().count();
+                let kept = truncate_utf8_prefix(text, MAX_TOOL_BYTES).to_string();
+                *text = format!("{kept}… [truncated, {total} chars total]");
+            }
+        }
+    }
+    output
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -903,7 +927,6 @@ async fn run_loop(
             include_goal_tools,
             include_subagent_tools,
             sub_cfg.allows_model_selection(),
-            options.subagent_meta.is_some(),
         );
         if allow_special_tools {
             if let Some(mcp_manager) = options.mcp_manager.as_ref() {
@@ -1059,7 +1082,7 @@ async fn run_loop(
             1
         };
 
-        let pending_entry_id = uuid::Uuid::new_v4().to_string()[..8].to_string();
+        let pending_entry_id = crate::session::manager::short_id();
         let mut attempt = 0u32;
         let mut overflow_recovered = false;
 
@@ -1135,28 +1158,77 @@ async fn run_loop(
             });
 
             let raw_outcome = collect_stream_events(&mut rx, &model, channel, &handle.cancel).await;
-            let task_res = stream_task
-                .await
-                .map_err(|e| AppError::Llm(e.to_string()))?;
+            // A JoinError means the provider task panicked or was aborted mid-stream; the partial
+            // assistant message already streamed to the UI must still be persisted below.
+            let (task_res, stream_task_failed) = match stream_task.await {
+                Ok(res) => (res, false),
+                Err(join_err) => (Err(AppError::Llm(join_err.to_string())), true),
+            };
 
             let outcome = match raw_outcome {
                 StreamCollectOutcome::Success(msg) => match task_res {
                     Ok(()) => StreamCollectOutcome::Success(msg),
                     Err(AppError::Aborted) => StreamCollectOutcome::Aborted(msg),
                     Err(AppError::Http(http_err)) if !handle.cancel.is_cancelled() => {
+                        // No Error event was collected, so only a non-empty message proves
+                        // that content already reached the UI.
+                        let emitted_output = match &msg {
+                            crate::llm::AgentMessage::Assistant { content, .. } => {
+                                !content.is_empty()
+                            }
+                            _ => false,
+                        };
                         StreamCollectOutcome::Error {
                             message: format!("HTTP request error: {http_err}"),
                             retryable: true,
                             retry_after_ms: None,
+                            emitted_output,
                         }
                     }
-                    Err(other) => return Err(other),
+                    Err(other) => {
+                        // Mirror the Aborted branch: persist what the UI already rendered
+                        // before surfacing the provider failure. Nothing rendered → nothing to save.
+                        let has_partial = match &msg {
+                            crate::llm::AgentMessage::Assistant { content, .. } => {
+                                !content.is_empty()
+                            }
+                            _ => false,
+                        };
+                        if stream_task_failed && has_partial {
+                            let mut mgr = session_arc.lock().await;
+                            let (api, provider, model_id) = match &msg {
+                                crate::llm::AgentMessage::Assistant {
+                                    api,
+                                    provider,
+                                    model,
+                                    ..
+                                } => (*api, provider.clone(), model.clone()),
+                                _ => (
+                                    crate::config::models::ApiProtocol::OpenaiCompletions,
+                                    String::new(),
+                                    String::new(),
+                                ),
+                            };
+                            let saved =
+                                mgr.append_payload(SessionPayload::Message { message: msg })?;
+                            channel.send(AgentStreamEvent::MessageEnd {
+                                entry_id: saved.id,
+                                usage: None,
+                                stop_reason: StopReason::Aborted,
+                                api,
+                                provider,
+                                model_id,
+                            });
+                        }
+                        return Err(other);
+                    }
                 },
                 StreamCollectOutcome::Aborted(msg) => StreamCollectOutcome::Aborted(msg),
                 StreamCollectOutcome::Error {
                     message,
                     retryable,
                     retry_after_ms,
+                    emitted_output,
                 } => {
                     if matches!(task_res, Err(AppError::Aborted)) || handle.cancel.is_cancelled() {
                         return Ok(true);
@@ -1165,6 +1237,7 @@ async fn run_loop(
                         message,
                         retryable,
                         retry_after_ms,
+                        emitted_output,
                     }
                 }
             };
@@ -1205,6 +1278,7 @@ async fn run_loop(
                     message,
                     retryable,
                     retry_after_ms,
+                    emitted_output,
                 } => {
                     if !overflow_recovered
                         && is_context_overflow_error(&message)
@@ -1271,11 +1345,14 @@ async fn run_loop(
                             continue;
                         }
                     }
-                    if retryable && attempt < max_attempts {
+                    if retryable && !emitted_output && attempt < max_attempts {
                         let base = retry_policy.base_delay_ms;
                         let max_d = retry_policy.max_delay_ms;
                         let exp = 2u64.saturating_pow((attempt - 1).min(10));
-                        let jitter = (chrono::Utc::now().timestamp_millis() as u64) % 250;
+                        // Mix the attempt number in so consecutive retries do not share a slot.
+                        let jitter = (chrono::Utc::now().timestamp_millis() as u64)
+                            .wrapping_mul(attempt.max(1) as u64)
+                            % 250;
                         let delay_ms = retry_after_ms
                             .unwrap_or_else(|| base.saturating_mul(exp))
                             .saturating_add(jitter)
@@ -1516,7 +1593,6 @@ async fn run_loop(
             };
 
             if batch_len > 1 {
-                state.subagents.mark_child_messaged_other(&session_id);
                 let mut tasks = Vec::with_capacity(batch_len);
                 for (tc_id, tc_name, tc_args) in &tool_calls[tc_idx..tc_idx + batch_len] {
                     channel.send(AgentStreamEvent::ToolExecStart {
@@ -1650,10 +1726,6 @@ async fn run_loop(
             // tool as mutating for local permission policy.
             let is_mutating_tool =
                 matches!(tc_name.as_str(), "write" | "edit" | "bash") || is_mcp_tool;
-
-            if tc_name != "send_message" {
-                state.subagents.mark_child_messaged_other(&session_id);
-            }
 
             let malformed_json_err = tc_args
                 .get("__pragent_json_error")
@@ -1831,6 +1903,7 @@ async fn run_loop(
     }
 }
 
+#[derive(Debug)]
 enum StreamCollectOutcome {
     Success(AgentMessage),
     Aborted(AgentMessage),
@@ -1838,6 +1911,10 @@ enum StreamCollectOutcome {
         message: String,
         retryable: bool,
         retry_after_ms: Option<u64>,
+        /// True once any TextDelta/ThinkingDelta/ToolCallStart/ToolCallArgsDelta reached the
+        /// channel. A retry would re-emit that content and the UI would append it to the
+        /// already-rendered partial entry, so such errors must surface instead of retrying.
+        emitted_output: bool,
     },
 }
 
@@ -1957,7 +2034,7 @@ async fn persist_aborted_tool_results(
                 details: details.clone(),
             },
         });
-        let _ = mgr.append_payload(SessionPayload::Message {
+        if let Err(e) = mgr.append_payload(SessionPayload::Message {
             message: AgentMessage::ToolResult {
                 tool_call_id: tc_id.clone(),
                 tool_name: tc_name.clone(),
@@ -1966,7 +2043,9 @@ async fn persist_aborted_tool_results(
                 details,
                 timestamp: chrono::Utc::now().timestamp_millis(),
             },
-        });
+        }) {
+            tracing::warn!("Failed to persist aborted tool result for `{tc_name}`: {e}");
+        }
     }
 }
 
@@ -2362,6 +2441,7 @@ async fn collect_stream_events(
     let mut max_idx: usize = 0;
     let mut usage: Option<TokenUsage> = None;
     let mut stop_reason = StopReason::Stop;
+    let mut emitted_output = false;
 
     loop {
         let ev = tokio::select! {
@@ -2409,6 +2489,7 @@ async fn collect_stream_events(
                     content_index,
                     delta,
                 });
+                emitted_output = true;
             }
             LlmStreamEvent::ThinkingStart { content_index } => {
                 max_idx = max_idx.max(content_index + 1);
@@ -2437,6 +2518,7 @@ async fn collect_stream_events(
                     content_index,
                     delta,
                 });
+                emitted_output = true;
             }
             LlmStreamEvent::ThinkingSignature {
                 content_index,
@@ -2475,6 +2557,7 @@ async fn collect_stream_events(
                     tool_call_id: id,
                     tool_name: name,
                 });
+                emitted_output = true;
             }
             LlmStreamEvent::ToolCallArgsDelta {
                 content_index,
@@ -2489,6 +2572,7 @@ async fn collect_stream_events(
                     content_index,
                     partial_json,
                 });
+                emitted_output = true;
             }
             LlmStreamEvent::ToolCallEnd { content_index } => {
                 if let Some(PartialBlock::ToolCall { id, name, json_buf }) =
@@ -2518,6 +2602,7 @@ async fn collect_stream_events(
                     message,
                     retryable,
                     retry_after_ms,
+                    emitted_output,
                 };
             }
         }
@@ -2624,13 +2709,19 @@ async fn flush_queued_inputs(
     };
     if !items.is_empty() {
         let mut mgr = session_arc.lock().await;
+        let total = items.len();
+        let mut failed = 0usize;
+        // Keep going after a failure: one bad write must not take the remaining items with it.
         for item in items {
             if let Err(err) = mgr.append_payload(SessionPayload::Message {
                 message: queued_to_user_message(item),
             }) {
+                failed += 1;
                 tracing::warn!("Failed to persist queued user input after run end: {err}");
-                break;
             }
+        }
+        if failed > 0 {
+            tracing::error!("{failed} of {total} queued user inputs could not be persisted");
         }
     }
     // Subagent children drain their own leftovers in `run_child_epoch` (they may run
@@ -2760,4 +2851,124 @@ fn pop_follow_up_message(handle: &ActiveRunHandle, channel: &EventSink) -> Optio
         follow_up,
     });
     Some(queued_to_user_message(item))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::models::ApiProtocol;
+
+    fn test_model() -> ResolvedModel {
+        ResolvedModel {
+            id: "test-model".to_string(),
+            name: "Test".to_string(),
+            provider: "test".to_string(),
+            api: ApiProtocol::OpenaiCompletions,
+            base_url: String::new(),
+            reasoning: false,
+            reasoning_levels: Vec::new(),
+            supports_image: false,
+            context_window: 200_000,
+            max_tokens: 8192,
+            headers: HashMap::new(),
+            auth_header: None,
+            cost: None,
+            compat: None,
+        }
+    }
+
+    async fn collect(events: Vec<LlmStreamEvent>) -> StreamCollectOutcome {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        for ev in events {
+            tx.send(ev).expect("receiver alive");
+        }
+        drop(tx);
+        let (sink_tx, _sink_rx) = mpsc::unbounded_channel();
+        collect_stream_events(
+            &mut rx,
+            &test_model(),
+            &EventSink::Channel(sink_tx),
+            &CancellationToken::new(),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn stream_error_reports_whether_output_was_emitted() {
+        // Error before any content: safe to retry.
+        let outcome = collect(vec![
+            LlmStreamEvent::Start,
+            LlmStreamEvent::Error {
+                message: "boom".to_string(),
+                retryable: true,
+                retry_after_ms: None,
+            },
+        ])
+        .await;
+        match outcome {
+            StreamCollectOutcome::Error { emitted_output, .. } => assert!(!emitted_output),
+            other => panic!("expected Error, got {other:?}"),
+        }
+
+        // Error after a text delta: the UI already rendered it, retry must be blocked.
+        let outcome = collect(vec![
+            LlmStreamEvent::TextDelta {
+                content_index: 0,
+                delta: "partial".to_string(),
+            },
+            LlmStreamEvent::Error {
+                message: "boom".to_string(),
+                retryable: true,
+                retry_after_ms: None,
+            },
+        ])
+        .await;
+        match outcome {
+            StreamCollectOutcome::Error { emitted_output, .. } => assert!(emitted_output),
+            other => panic!("expected Error, got {other:?}"),
+        }
+
+        // Usage/Start/Done alone never count as emitted output.
+        let outcome = collect(vec![
+            LlmStreamEvent::Start,
+            LlmStreamEvent::Done {
+                stop_reason: StopReason::Stop,
+            },
+        ])
+        .await;
+        assert!(matches!(outcome, StreamCollectOutcome::Success(_)));
+    }
+
+    #[test]
+    fn mcp_output_truncation_is_utf8_safe_and_skips_images() {
+        // 3-byte chars (`€` = U+20AC) so the MAX_TOOL_BYTES cut lands inside a char boundary.
+        let big = "€".repeat(MAX_TOOL_BYTES / 3 + 100);
+        let out = truncate_mcp_tool_output(ToolExecutionOutput {
+            content: vec![
+                ToolResultContentPart::Text { text: big.clone() },
+                ToolResultContentPart::Image {
+                    data: "AAAA".to_string(),
+                    mime_type: "image/png".to_string(),
+                },
+                ToolResultContentPart::Text {
+                    text: "short".to_string(),
+                },
+            ],
+            is_error: false,
+            details: None,
+        });
+        let (first, rest) = out.content.split_at(1);
+        match &first[0] {
+            ToolResultContentPart::Text { text } => {
+                assert!(text.ends_with(&format!(
+                    "… [truncated, {} chars total]",
+                    big.chars().count()
+                )));
+                assert!(text.len() < MAX_TOOL_BYTES + 64);
+            }
+            other => panic!("expected Text, got {other:?}"),
+        }
+        assert!(matches!(rest[0], ToolResultContentPart::Image { .. }));
+        assert!(matches!(&rest[1], ToolResultContentPart::Text { text } if text == "short"));
+    }
 }

@@ -88,7 +88,46 @@ impl TerminalManager {
 
         let instances_arc = Arc::clone(&self.instances);
         let id_for_thread = id.clone();
-        let inst_weak = Arc::downgrade(&instance);
+        let id_for_waiter = id.clone();
+        // Shared state between the reader thread and the exit-poller below.
+        let reader_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let exit_sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let waiter_inst = Arc::downgrade(&instance);
+        let on_data_waiter = on_data.clone();
+        let reader_done_for_waiter = Arc::clone(&reader_done);
+        let exit_sent_for_waiter = Arc::clone(&exit_sent);
+        let instances_for_waiter = Arc::clone(&instances_arc);
+
+        // Windows ConPTY never delivers EOF on the master pipe while a descendant still holds
+        // the console handle, so the blocking reader below would spin forever. Poll the child
+        // instead; once it has exited, release the instance (closing master+writer) and emit Exit.
+        std::thread::spawn(move || {
+            loop {
+                if reader_done_for_waiter.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
+                let Some(inst) = waiter_inst.upgrade() else {
+                    return; // killed or already removed from the map
+                };
+                let status = inst
+                    .child
+                    .lock()
+                    .ok()
+                    .and_then(|mut c| c.try_wait().ok().flatten());
+                drop(inst);
+                if let Some(status) = status {
+                    exit_sent_for_waiter.store(true, std::sync::atomic::Ordering::Relaxed);
+                    drop(instances_for_waiter.remove(&id_for_waiter));
+                    let _ = on_data_waiter.send(TerminalEvent::Exit {
+                        exit_code: Some(status.exit_code()),
+                    });
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+        });
+
+        let exit_sent_for_reader = Arc::clone(&exit_sent);
         std::thread::spawn(move || {
             let mut buf = [0u8; 4096];
             let mut utf8_pending: Vec<u8> = Vec::new();
@@ -96,6 +135,9 @@ impl TerminalManager {
                 match reader.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
+                        if exit_sent_for_reader.load(std::sync::atomic::Ordering::Relaxed) {
+                            break; // shell already exited; the poller owns teardown now
+                        }
                         utf8_pending.extend_from_slice(&buf[..n]);
                         let chunk = drain_valid_utf8_prefix(&mut utf8_pending, false);
                         if !chunk.is_empty() && on_data.send(TerminalEvent::Data { chunk }).is_err()
@@ -106,28 +148,31 @@ impl TerminalManager {
                     Err(_) => break,
                 }
             }
+            reader_done.store(true, std::sync::atomic::Ordering::Relaxed);
+            if exit_sent.load(std::sync::atomic::Ordering::Relaxed) {
+                return; // the poller already removed the instance and emitted Exit
+            }
             if !utf8_pending.is_empty() {
                 let tail = drain_valid_utf8_prefix(&mut utf8_pending, true);
                 if !tail.is_empty() {
                     let _ = on_data.send(TerminalEvent::Data { chunk: tail });
                 }
             }
-            let exit_code = if let Some((_, removed_inst)) = instances_arc.remove(&id_for_thread) {
-                removed_inst
-                    .child
-                    .lock()
-                    .ok()
-                    .and_then(|mut c| c.wait().ok())
-                    .map(|s| s.exit_code())
-            } else {
-                inst_weak.upgrade().and_then(|inst| {
-                    inst.child
+            let exit_code = instances_arc
+                .remove(&id_for_thread)
+                .and_then(|(_, removed_inst)| {
+                    removed_inst
+                        .child
                         .lock()
                         .ok()
-                        .and_then(|mut c| c.try_wait().ok().flatten())
+                        .and_then(|mut c| c.wait().ok())
                         .map(|s| s.exit_code())
-                })
-            };
+                });
+            // Re-check after the remove: the poller sets the flag *before* it removes the
+            // instance, so seeing it true here means it already emitted Exit (no duplicate).
+            if exit_sent.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
             let _ = on_data.send(TerminalEvent::Exit { exit_code });
         });
 

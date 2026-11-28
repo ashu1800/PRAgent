@@ -368,7 +368,10 @@ export interface ProviderConfig {
   name?: string;
   baseUrl: string;
   api?: ApiProtocol;
+  /** Never populated by `config_get_state` (redacted); set when the caller wants to store a new key. */
   apiKey?: string;
+  /** Read-only IPC hint from the backend: a key is stored in models.json but not sent to the webview. */
+  hasApiKey?: boolean;
   retryPolicy?: string;
   headers?: Record<string, string>;
   authHeader?: boolean;

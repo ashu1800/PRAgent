@@ -34,6 +34,11 @@ pub struct McpServerConnection {
     client: McpClient,
     tools: RwLock<Vec<McpToolInfo>>,
     dirty: Arc<AtomicBool>,
+    // ponytail: HTTP MCP has no push notification channel (no SSE/webhook support),
+    // so it cannot rely on `dirty` like stdio's notifications/tools/list_changed.
+    // A short TTL cache avoids a tools/list round trip on every single agent turn
+    // while still picking up server-side tool changes within a few seconds.
+    http_tools_refreshed_at: Mutex<Option<std::time::Instant>>,
 }
 
 type PendingRequests = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
@@ -61,6 +66,9 @@ struct HttpClient {
 
 impl McpServerConnection {
     pub async fn connect(server_id: String, config: McpServerConfig) -> Result<Self, String> {
+        // Validate at the connection boundary too: `save_mcp_config` checks the write path, but a
+        // hand-edited mcp.json goes straight through `load_mcp_config` -> here without it.
+        config.validate()?;
         let transport = config
             .transport_kind()
             .ok_or_else(|| "Transport must be stdio or http".to_string())?;
@@ -77,6 +85,7 @@ impl McpServerConnection {
             client,
             tools: RwLock::new(Vec::new()),
             dirty,
+            http_tools_refreshed_at: Mutex::new(None),
         };
 
         let init_result = connection
@@ -110,8 +119,41 @@ impl McpServerConnection {
     }
 
     pub async fn tools(&self) -> Vec<McpToolInfo> {
-        if self.dirty.swap(false, Ordering::SeqCst) || matches!(&self.client, McpClient::Http(_)) {
-            let _ = self.refresh_tools().await;
+        let mut http_stale = false;
+        let needs_refresh = if self.dirty.swap(false, Ordering::SeqCst) {
+            true
+        } else if matches!(&self.client, McpClient::Http(_)) {
+            // HTTP MCP has no push notifications, so poll on a short TTL instead of
+            // refreshing on every call (every agent turn calls tools() once).
+            const HTTP_TOOLS_TTL: Duration = Duration::from_secs(30);
+            // Lock only long enough to read the timestamp; it is released before the refresh
+            // await so concurrent callers are not blocked on it. They may each see `stale` and
+            // run one idempotent `tools/list`, which is cheaper than serialising them.
+            http_stale = self
+                .http_tools_refreshed_at
+                .lock()
+                .await
+                .map(|t| t.elapsed() >= HTTP_TOOLS_TTL)
+                .unwrap_or(true);
+            http_stale
+        } else {
+            false
+        };
+        if needs_refresh {
+            let result = self.refresh_tools().await;
+            if http_stale {
+                // Only a *successful* refresh bumps the timestamp. On failure the previous value
+                // is kept, so the next call retries immediately instead of waiting out the TTL.
+                match result {
+                    Ok(_) => {
+                        *self.http_tools_refreshed_at.lock().await = Some(std::time::Instant::now())
+                    }
+                    Err(error) => tracing::warn!(
+                        server_id = %self.server_id,
+                        "HTTP MCP tools/list refresh failed; retrying on next call: {error}"
+                    ),
+                }
+            }
         }
         self.tools.read().await.clone()
     }
@@ -492,6 +534,7 @@ impl HttpClient {
 
     async fn request(&self, method: &str, params: Value) -> Result<Value, String> {
         let had_session = self.session_id.read().await.is_some();
+        let started = std::time::Instant::now();
         match self.send_rpc(method, params.clone()).await {
             Ok(value) => Ok(value),
             Err(error)
@@ -502,8 +545,15 @@ impl HttpClient {
                 self.initialize_session().await?;
                 self.send_rpc(method, params).await
             }
+            // `tools/list` is idempotent and read-only, so one immediate retry is safe for
+            // transport-level failures (refused / reset / DNS), which surface within a few
+            // seconds. We additionally key on elapsed time because reqwest's error text alone
+            // cannot distinguish a refused connection from the 120s client timeout; a timed-out
+            // request has already burned the full budget, so it is deliberately not retried.
             Err(error)
-                if method == "tools/list" && error.starts_with("MCP HTTP request failed:") =>
+                if method == "tools/list"
+                    && error.starts_with("MCP HTTP request failed:")
+                    && started.elapsed() < Duration::from_secs(5) =>
             {
                 self.send_rpc(method, params).await
             }
@@ -588,7 +638,14 @@ fn parse_http_event_value(value: Value, id: u64) -> Option<Result<Value, String>
             .cloned()
             .map(|item| response_result(item, id));
     }
-    if value.get("id").and_then(Value::as_u64) == Some(id) || value.get("error").is_some() {
+    // Accept a matching id; or an error with no id at all (JSON-RPC 2.0 permits omitting `id`
+    // when it could not be determined). An error carrying a *different* id is a late response to
+    // some other request and must not be attributed to this one. Messages with `method` are
+    // notifications/server requests, never responses, even if they somehow carry an `error`.
+    let matches_id = value.get("id").and_then(Value::as_u64) == Some(id);
+    let id_less_error =
+        value.get("id").is_none() && value.get("method").is_none() && value.get("error").is_some();
+    if matches_id || id_less_error {
         return Some(response_result(value, id));
     }
     None
@@ -629,6 +686,15 @@ fn parse_http_response(body: &str, id: u64) -> Result<Value, String> {
 }
 
 fn response_result(value: Value, id: u64) -> Result<Value, String> {
+    // Verify the id *before* honouring `error`: a late error for a different request must surface
+    // as an id mismatch (and be skipped by callers), not be misreported as this request failing.
+    if let Some(response_id) = value.get("id") {
+        if response_id.as_u64() != Some(id) {
+            return Err(format!(
+                "MCP response id mismatch: expected {id}, got {response_id}"
+            ));
+        }
+    }
     if let Some(error) = value.get("error") {
         let code = error.get("code").and_then(Value::as_i64).unwrap_or(0);
         let message = error
@@ -636,9 +702,6 @@ fn response_result(value: Value, id: u64) -> Result<Value, String> {
             .and_then(Value::as_str)
             .unwrap_or("unknown MCP error");
         return Err(format!("MCP error {code}: {message}"));
-    }
-    if value.get("id").and_then(Value::as_u64) != Some(id) {
-        return Err("MCP response id mismatch".to_string());
     }
     Ok(value.get("result").cloned().unwrap_or(Value::Null))
 }
@@ -690,4 +753,65 @@ pub fn safe_tool_name(server_id: &str, tool_name: &str) -> String {
         truncated.truncate(55);
     }
     format!("{truncated}_{suffix}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn http_error_with_matching_id_is_accepted() {
+        let value =
+            json!({ "jsonrpc": "2.0", "id": 7, "error": { "code": -32602, "message": "bad" } });
+        assert_eq!(
+            parse_http_event_value(value, 7),
+            Some(Err("MCP error -32602: bad".to_string()))
+        );
+    }
+
+    #[test]
+    fn http_error_without_id_is_accepted() {
+        // JSON-RPC 2.0: `id` may be omitted when it could not be determined.
+        let value = json!({ "jsonrpc": "2.0", "error": { "code": -32700, "message": "parse" } });
+        assert_eq!(
+            parse_http_event_value(value, 7),
+            Some(Err("MCP error -32700: parse".to_string()))
+        );
+    }
+
+    #[test]
+    fn http_error_for_other_request_is_not_attributed_to_this_one() {
+        let value =
+            json!({ "jsonrpc": "2.0", "id": 6, "error": { "code": -32602, "message": "late" } });
+        assert_eq!(parse_http_event_value(value, 7), None);
+    }
+
+    #[test]
+    fn http_notification_with_error_is_not_a_response() {
+        let value = json!({ "jsonrpc": "2.0", "method": "notifications/progress", "error": { "code": 1, "message": "x" } });
+        assert_eq!(parse_http_event_value(value, 7), None);
+    }
+
+    #[test]
+    fn response_result_reports_id_mismatch_before_error() {
+        let value = json!({ "id": 6, "error": { "code": 1, "message": "late" } });
+        let err = response_result(value, 7).unwrap_err();
+        assert!(err.starts_with("MCP response id mismatch"), "got: {err}");
+    }
+
+    #[test]
+    fn response_result_accepts_matching_success() {
+        let value = json!({ "id": 7, "result": { "tools": [] } });
+        assert_eq!(response_result(value, 7).unwrap(), json!({ "tools": [] }));
+    }
+
+    #[test]
+    fn sse_body_with_mismatched_error_then_matching_result_resolves_to_result() {
+        let body = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":6,\"error\":{\"code\":1,\"message\":\"late\"}}\n\n\
+                    event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"tools\":[]}}\n\n";
+        assert_eq!(
+            parse_http_response(body, 7).unwrap(),
+            json!({ "tools": [] })
+        );
+    }
 }

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -336,10 +336,6 @@ impl SubagentRuntime {
         idle
     }
 
-    pub fn mark_root_closing(&self, root_id: &str) {
-        self.closing_roots.insert(root_id.to_string(), ());
-    }
-
     pub fn live_entry(&self, session_id: &str) -> Option<Arc<LiveAgentEntry>> {
         self.live_agents
             .get(session_id)
@@ -383,12 +379,6 @@ impl SubagentRuntime {
             .iter()
             .any(|item| is_descendant(item.value()))
             || self.settling.iter().any(|item| is_descendant(item.value()))
-    }
-
-    pub fn mark_child_messaged_other(&self, agent_id: &str) {
-        if let Some(entry) = self.live_agents.get(agent_id) {
-            entry.omit_closing_text.store(false, Ordering::Release);
-        }
     }
 
     /// Cancels all live children in `root_id`'s subagent tree and waits briefly for cleanup.
@@ -605,24 +595,32 @@ impl SubagentRuntime {
         let created_at = Utc::now().timestamp_millis();
         let child_arc = Arc::new(tokio::sync::Mutex::new(child_mgr));
 
+        // Past this point any early return leaves a durable child session that no catalog
+        // references, so drop the file first.
         if self.closing_roots.contains_key(&root_id) || parent_entry.handle.cancel.is_cancelled() {
+            if persist {
+                let _ = std::fs::remove_file(&child_path);
+            }
             return Err("CANCELLED: parent cancelled during subagent startup".to_string());
         }
 
         // Commit catalog entry on parent before releasing name reservation guard.
         {
             let mut parent_mgr = parent_entry.session_arc.lock().await;
-            parent_mgr
-                .append_payload(SessionPayload::SubagentCatalog {
-                    child_id: child_id.clone(),
-                    name: segment_name.clone(),
-                    label: desc.to_string(),
-                    mode: spec.mode.as_str().to_string(),
-                    provider: child_provider.clone(),
-                    model_id: child_model.clone(),
-                    created_at,
-                })
-                .map_err(|e| format!("Failed to append subagent catalog: {e}"))?;
+            if let Err(e) = parent_mgr.append_payload(SessionPayload::SubagentCatalog {
+                child_id: child_id.clone(),
+                name: segment_name.clone(),
+                label: desc.to_string(),
+                mode: spec.mode.as_str().to_string(),
+                provider: child_provider.clone(),
+                model_id: child_model.clone(),
+                created_at,
+            }) {
+                if persist {
+                    let _ = std::fs::remove_file(&child_path);
+                }
+                return Err(format!("Failed to append subagent catalog: {e}"));
+            }
         }
 
         let mut ancestors = parent_entry.ancestors.clone();
@@ -1082,9 +1080,17 @@ impl SubagentRuntime {
         target_ref: &str,
         message_body: &str,
     ) -> Result<String, String> {
+        // ponytail: fixed cap, not configurable — this is a defensive upper bound on
+        // inter-agent messages, not a user-facing limit worth exposing as a setting.
+        const MAX_MESSAGE_BODY_BYTES: usize = 64 * 1024;
         let body = message_body.trim();
         if body.is_empty() {
             return Err("message must not be empty".to_string());
+        }
+        if body.len() > MAX_MESSAGE_BODY_BYTES {
+            return Err(format!(
+                "message exceeds maximum length of {MAX_MESSAGE_BODY_BYTES} bytes"
+            ));
         }
         let sender = self
             .live_agents
@@ -1129,9 +1135,12 @@ impl SubagentRuntime {
             sender_name,
         };
 
-        // Mark omitClosingText when child messages its direct parent.
+        // Mark omitClosingText when child messages its direct parent. Messaging anyone else
+        // (a sibling or a grandparent) resets it: only the direct parent would see a duplicate.
         if !sender.is_root && sender.ancestors.last() == Some(&target_id) {
             sender.omit_closing_text.store(true, Ordering::Release);
+        } else if !sender.is_root {
+            sender.omit_closing_text.store(false, Ordering::Release);
         }
 
         let msg_id = uuid::Uuid::new_v4().to_string()[..8].to_string();
@@ -1353,8 +1362,13 @@ impl SubagentRuntime {
                     "UNAUTHORIZED: subagent {target_ref:?} is not a descendant of caller"
                 ));
             }
+            return Ok(());
         }
-        Ok(())
+        // `resolve_name` passes unknown single-token names through as ID candidates; without
+        // this the caller would believe a mistyped target was interrupted (cf. interrupt_from_ui).
+        Err(format!(
+            "AGENT_NAME_NOT_FOUND: no subagent {target_ref:?} exists in this tree"
+        ))
     }
 
     /// UI/host interrupt authorized by the owning root session.
@@ -1370,7 +1384,17 @@ impl SubagentRuntime {
             target_live.handle.cancel.cancel();
             return Ok(true);
         }
-        Ok(false)
+        // Already finished: an accepted no-op, but still verify ownership so callers
+        // cannot use this to probe for settled agents outside their own tree.
+        if let Some(settled) = self.settled_children.get(target_id) {
+            if settled.info.root_session_id != root_session_id {
+                return Err("UNAUTHORIZED: target belongs to another root session".to_string());
+            }
+            return Ok(false);
+        }
+        Err(format!(
+            "AGENT_NAME_NOT_FOUND: no subagent {target_id:?} exists in this tree"
+        ))
     }
 
     pub async fn list_agents(&self, caller_id: &str) -> Result<SubagentListAgentsResult, String> {
@@ -1640,17 +1664,20 @@ impl SubagentRuntime {
                 let mgr = arc.lock().await;
                 (PathBuf::from(&mgr.header.cwd), mgr.own_subagent_catalog())
             };
+            // One directory scan for the whole tree instead of one read_dir per record.
+            let index = index_child_session_files(&session_dir_for_cwd(&cwd));
             self.collect_durable_catalog(
                 root_session_id,
                 root_session_id,
                 &[],
                 "",
                 1,
-                &cwd,
                 &records,
+                &index,
                 &mut seen,
                 &mut list,
-            );
+            )
+            .await;
         }
 
         list.sort_by_key(|a| a.created_at);
@@ -1664,34 +1691,38 @@ impl SubagentRuntime {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn collect_durable_catalog(
+    async fn collect_durable_catalog(
         &self,
         root_id: &str,
         parent_id: &str,
         parent_ancestors: &[String],
         parent_path: &str,
         depth: u32,
-        cwd: &Path,
         records: &[crate::session::manager::SubagentCatalogRecord],
+        file_index: &HashMap<String, PathBuf>,
         seen: &mut HashSet<String>,
         out: &mut Vec<SubagentInfo>,
     ) {
-        let sess_dir = session_dir_for_cwd(cwd);
         for rec in records {
             let full_name = if parent_path.is_empty() {
                 rec.name.clone()
             } else {
                 format!("{parent_path}/{}", rec.name)
             };
-            let child_file = find_child_session_file(&sess_dir, &rec.child_id);
+            let child_file = file_index.get(&rec.child_id).cloned();
             let child_path_str = child_file
                 .as_ref()
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_default();
 
-            let child_mgr = child_file
-                .as_ref()
-                .and_then(|cf| SessionManager::open(cf).ok());
+            // Full-file parse is blocking IO; keep it off the async worker.
+            let child_mgr = match child_file {
+                Some(path) => tokio::task::spawn_blocking(move || SessionManager::open(&path).ok())
+                    .await
+                    .ok()
+                    .flatten(),
+                None => None,
+            };
 
             if seen.insert(rec.child_id.clone()) {
                 let live = self.live_agents.contains_key(&rec.child_id);
@@ -1743,17 +1774,18 @@ impl SubagentRuntime {
                 if !sub_recs.is_empty() {
                     let mut child_ancestors = parent_ancestors.to_vec();
                     child_ancestors.push(parent_id.to_string());
-                    self.collect_durable_catalog(
+                    Box::pin(self.collect_durable_catalog(
                         root_id,
                         &rec.child_id,
                         &child_ancestors,
                         &full_name,
                         depth + 1,
-                        cwd,
                         &sub_recs,
+                        file_index,
                         seen,
                         out,
-                    );
+                    ))
+                    .await;
                 }
             }
         }
@@ -1819,20 +1851,28 @@ impl SubagentRuntime {
     }
 }
 
-fn find_child_session_file(sess_dir: &Path, child_id: &str) -> Option<PathBuf> {
-    let suffix = format!("_{child_id}.jsonl");
-    let entries = std::fs::read_dir(sess_dir).ok()?;
+/// Maps `child_id → path` for every `{timestamp}_{child_id}.jsonl` under `sess_dir` in one scan.
+fn index_child_session_files(sess_dir: &Path) -> HashMap<String, PathBuf> {
+    let mut index = HashMap::new();
+    let Ok(entries) = std::fs::read_dir(sess_dir) else {
+        return index;
+    };
     for entry in entries.flatten() {
         let p = entry.path();
-        if p.is_file() {
-            if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
-                if name.ends_with(&suffix) {
-                    return Some(p);
-                }
+        if !p.is_file() {
+            continue;
+        }
+        let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        // A child has exactly one durable file; if duplicates ever appear the last listed wins.
+        if let Some((_, child_id)) = stem.split_once('_') {
+            if !child_id.is_empty() {
+                index.insert(child_id.to_string(), p);
             }
         }
     }
-    None
+    index
 }
 
 fn extract_epoch_closing_text(mgr: &SessionManager, start_idx: usize) -> Option<String> {

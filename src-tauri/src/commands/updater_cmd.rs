@@ -38,8 +38,10 @@ pub enum UpdateDownloadEvent {
 
 pub fn normalize_updater_error_message(raw: &str) -> String {
     let lower = raw.to_ascii_lowercase();
-    if lower.contains("404") || lower.contains("not found") || lower.contains("valid release json")
-    {
+    // Bare "404" also appears in unrelated messages (chunk sizes, ports, signed byte counts);
+    // only treat it as a missing manifest when the "not found" phrase confirms an HTTP status.
+    let not_found = lower.contains("not found") || lower.contains("valid release json");
+    if not_found {
         return "GitHub Releases 暂未发现可用的更新清单 (latest.json)，请确认仓库已发布带签名产物的 Release。".to_string();
     }
     if lower.contains("pubkey") || lower.contains("signature") {

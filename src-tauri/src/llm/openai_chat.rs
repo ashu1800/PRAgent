@@ -34,7 +34,7 @@ impl LlmProvider for OpenAiChatProvider {
     ) -> AppResult<()> {
         // Local models like Ollama may not require an API key
         let api_key = req.api_key.clone().unwrap_or_default();
-        if api_key.is_empty() && req.model.provider != "ollama" {
+        if api_key.is_empty() && req.model.auth_header != Some(false) {
             // Allow custom local base_urls without api_key if localhost
             let is_local = req.model.base_url.contains("localhost")
                 || req.model.base_url.contains("127.0.0.1");
@@ -104,6 +104,7 @@ impl LlmProvider for OpenAiChatProvider {
         let mut tool_key_map: HashMap<String, usize> = HashMap::new();
         let mut fallback_tool_pos: usize = 1000;
         let mut last_tool_pos: Option<usize> = None;
+        let mut prev_frame_positions: Vec<usize> = Vec::new();
         let mut saw_tool_calls = false;
         let mut saw_terminal_frame = false;
 
@@ -250,6 +251,10 @@ impl LlmProvider for OpenAiChatProvider {
                 .filter(|a| !a.is_empty())
             {
                 saw_tool_calls = true;
+                // Bare continuations (no index/id/name) pair with the k-th element of the
+                // previous frame, so parallel calls keep their own argument stream.
+                let mut frame_positions = Vec::with_capacity(tcs.len());
+                let mut bare_k = 0usize;
                 for tc in tcs {
                     let id = tc
                         .get("id")
@@ -261,14 +266,28 @@ impl LlmProvider for OpenAiChatProvider {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string();
+                    let index = tc.get("index").and_then(|v| v.as_u64());
+                    let is_bare = index.is_none() && id.is_empty() && name.is_empty();
+                    // Bare shard k pairs with element k of the previous frame, but only
+                    // when that frame had the same shape; otherwise fall back to last_pos.
+                    let bare_pos = if is_bare && prev_frame_positions.len() == tcs.len() {
+                        prev_frame_positions.get(bare_k).copied()
+                    } else {
+                        None
+                    };
                     let tc_pos = resolve_tool_pos(
-                        tc.get("index").and_then(|v| v.as_u64()),
+                        index,
                         &id,
                         &name,
+                        bare_pos,
                         &mut last_tool_pos,
                         &mut tool_key_map,
                         &mut fallback_tool_pos,
                     );
+                    if is_bare {
+                        bare_k += 1;
+                    }
+                    frame_positions.push(tc_pos);
                     let content_idx = match tool_idx_map.get(&tc_pos) {
                         Some(&idx) => idx,
                         None => {
@@ -294,6 +313,7 @@ impl LlmProvider for OpenAiChatProvider {
                         }
                     }
                 }
+                prev_frame_positions = frame_positions;
             }
         }
 
@@ -324,19 +344,25 @@ impl LlmProvider for OpenAiChatProvider {
 
 /// Stable tool-call slot for a streamed `tool_calls` delta. Some OpenAI-compatible
 /// gateways omit `index`; they usually also omit id/name on argument continuations,
-/// which must append to the most recent call instead of opening a new one.
+/// which must append to the previous frame's call at the same array position
+/// (`bare_pos`, None if that frame had a different shape) instead of opening a new one.
 fn resolve_tool_pos(
     index: Option<u64>,
     id: &str,
     name: &str,
+    bare_pos: Option<usize>,
     last_pos: &mut Option<usize>,
     key_map: &mut HashMap<String, usize>,
     next_fallback: &mut usize,
 ) -> usize {
     let pos = if let Some(i) = index {
         i as usize
-    } else if let (true, Some(p)) = (id.is_empty() && name.is_empty(), *last_pos) {
-        p
+    } else if id.is_empty() && name.is_empty() {
+        bare_pos.or(*last_pos).unwrap_or_else(|| {
+            let p = *next_fallback;
+            *next_fallback += 1;
+            p
+        })
     } else {
         let key = if !id.is_empty() {
             id.to_string()
@@ -581,18 +607,53 @@ mod tool_pos_tests {
     #[test]
     fn continuation_without_index_or_id_appends_to_last_call() {
         let (mut last, mut keys, mut next) = (None, HashMap::new(), 1000);
-        let first = resolve_tool_pos(None, "call_1", "read", &mut last, &mut keys, &mut next);
-        let cont = resolve_tool_pos(None, "", "", &mut last, &mut keys, &mut next);
+        let first = resolve_tool_pos(
+            None, "call_1", "read", None, &mut last, &mut keys, &mut next,
+        );
+        let cont = resolve_tool_pos(None, "", "", None, &mut last, &mut keys, &mut next);
         assert_eq!(first, cont, "bare continuation must join the previous call");
-        let second = resolve_tool_pos(None, "call_2", "write", &mut last, &mut keys, &mut next);
+        let second = resolve_tool_pos(
+            None, "call_2", "write", None, &mut last, &mut keys, &mut next,
+        );
         assert_ne!(first, second);
         assert_eq!(
-            resolve_tool_pos(None, "", "", &mut last, &mut keys, &mut next),
+            resolve_tool_pos(None, "", "", None, &mut last, &mut keys, &mut next),
             second
         );
         assert_eq!(
-            resolve_tool_pos(Some(3), "", "", &mut last, &mut keys, &mut next),
+            resolve_tool_pos(Some(3), "", "", None, &mut last, &mut keys, &mut next),
             3
+        );
+    }
+
+    /// Frame 1: `[{index:0},{index:1}]`; frame 2: `[{args:"a"},{args:"b"}]` (both bare).
+    /// `a` must land on 0 and `b` on 1, not both on 1.
+    #[test]
+    fn bare_continuations_pair_with_previous_frame_positions() {
+        let (mut last, mut keys, mut next) = (None, HashMap::new(), 1000);
+        let prev = vec![
+            resolve_tool_pos(Some(0), "", "", None, &mut last, &mut keys, &mut next),
+            resolve_tool_pos(Some(1), "", "", None, &mut last, &mut keys, &mut next),
+        ];
+        assert_eq!(prev, vec![0, 1]);
+        let a = resolve_tool_pos(None, "", "", Some(prev[0]), &mut last, &mut keys, &mut next);
+        let b = resolve_tool_pos(None, "", "", Some(prev[1]), &mut last, &mut keys, &mut next);
+        assert_eq!(
+            (a, b),
+            (0, 1),
+            "bare shards must map back to their own call"
+        );
+    }
+
+    /// Previous frame had a different length: caller passes None, so fall back to last_pos.
+    #[test]
+    fn bare_continuation_without_matching_frame_falls_back_to_last_pos() {
+        let (mut last, mut keys, mut next) = (None, HashMap::new(), 1000);
+        resolve_tool_pos(Some(0), "", "", None, &mut last, &mut keys, &mut next);
+        let one = resolve_tool_pos(Some(1), "", "", None, &mut last, &mut keys, &mut next);
+        assert_eq!(
+            resolve_tool_pos(None, "", "", None, &mut last, &mut keys, &mut next),
+            one
         );
     }
 }

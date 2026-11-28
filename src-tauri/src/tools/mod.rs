@@ -105,7 +105,7 @@ pub fn tool_definitions_for_selection(
     selection: Option<&[String]>,
     include_goal_tools: bool,
 ) -> Vec<ToolDefinition> {
-    tool_definitions_for_run(selection, include_goal_tools, false, false, false)
+    tool_definitions_for_run(selection, include_goal_tools, false, false)
 }
 
 pub fn tool_definitions_for_run(
@@ -113,7 +113,6 @@ pub fn tool_definitions_for_run(
     include_goal_tools: bool,
     include_subagent_tools: bool,
     include_subagent_model_selection: bool,
-    subagent_inherits_context: bool,
 ) -> Vec<ToolDefinition> {
     let mut defs: Vec<ToolDefinition> = tools_for_selection(selection)
         .into_iter()
@@ -124,20 +123,14 @@ pub fn tool_definitions_for_run(
         defs.extend(goal_tool_definitions());
     }
     if include_subagent_tools && !no_tools_requested {
-        defs.extend(subagent_tool_definitions(
-            include_subagent_model_selection,
-            subagent_inherits_context,
-        ));
+        defs.extend(subagent_tool_definitions(include_subagent_model_selection));
     }
     defs
 }
 
 /// Subagent delegation and control tools modeled after DeepSeek Harness
 /// `@deepseek-ai/dsh-tool-subagent` and `@deepseek-ai/dsh-tool-subagent-control`.
-pub fn subagent_tool_definitions(
-    model_selection: bool,
-    _fork_allows_model_selection: bool,
-) -> Vec<ToolDefinition> {
+pub fn subagent_tool_definitions(model_selection: bool) -> Vec<ToolDefinition> {
     let mut spawn_props = serde_json::Map::new();
     spawn_props.insert(
         "description".to_string(),
