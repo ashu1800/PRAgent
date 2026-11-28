@@ -10,6 +10,7 @@ import {
   OctagonX,
 } from "lucide-react";
 import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
+import { Tooltip } from "@/components/ui/Tooltip";
 import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -559,18 +560,19 @@ const SessionPanelBody: React.FC = () => {
                         </span>
                       )}
                       {isChildRunning ? (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void interruptSubagent(sub.rootSessionId, sub.childId);
-                          }}
-                          title={t("subagent.panel.interrupt")}
-                          aria-label={t("subagent.panel.interrupt")}
-                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-danger hover:bg-danger-bg transition-colors cursor-pointer"
-                        >
-                          <OctagonX className="h-3.5 w-3.5" />
-                        </button>
+                        <Tooltip content={t("subagent.panel.interrupt")}>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void interruptSubagent(sub.rootSessionId, sub.childId);
+                            }}
+                            aria-label={t("subagent.panel.interrupt")}
+                            className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-danger hover:bg-danger-bg transition-colors cursor-pointer"
+                          >
+                            <OctagonX className="h-3.5 w-3.5" />
+                          </button>
+                        </Tooltip>
                       ) : (
                         <ExternalLink className="h-3 w-3 shrink-0 text-tx-muted opacity-0 group-hover:opacity-100 transition-opacity" />
                       )}

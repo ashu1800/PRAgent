@@ -14,6 +14,7 @@ use crate::session::path::new_session_file_path;
 use crate::session::schema::{
     CompactionDetails, DisplayEntry, SessionHeader, SessionLine, SessionPayload, SessionTreeNode,
 };
+use crate::session::timeline::{TimelineState, TimelineView};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,6 +46,7 @@ pub struct SessionLoadedState {
     pub thinking_level: ThinkingLevel,
     pub plan_mode: bool,
     pub goal_state: Option<GoalState>,
+    pub timeline_view: TimelineView,
     pub linear_entries: Vec<DisplayEntry>,
     pub total_entries: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -60,6 +62,7 @@ pub struct SessionContextBuild {
     pub thinking_level: ThinkingLevel,
     pub plan_mode: bool,
     pub goal_state: Option<GoalState>,
+    pub timeline_state: TimelineState,
     pub compaction_count: usize,
     pub estimated_tokens: u32,
 }
@@ -353,11 +356,19 @@ impl SessionManager {
         let mut thinking_level = settings.default_thinking_level.unwrap_or_default();
         let mut plan_mode = false;
         let mut goal_state: Option<GoalState> = None;
+        let header_created_ms = chrono::DateTime::parse_from_rfc3339(&self.header.timestamp)
+            .map(|dt| dt.timestamp_millis())
+            .unwrap_or(0);
+        let mut timeline_state = TimelineState::new(self.header.id.clone(), header_created_ms);
 
         let mut last_compaction_idx: Option<usize> = None;
         let mut compaction_count = 0usize;
 
         for (idx, entry) in path.iter().enumerate() {
+            let entry_ms = chrono::DateTime::parse_from_rfc3339(&entry.timestamp)
+                .map(|dt| dt.timestamp_millis())
+                .unwrap_or(header_created_ms);
+            timeline_state.apply_payload(&entry.payload, entry_ms);
             match &entry.payload {
                 SessionPayload::ModelChange { provider, model_id } => {
                     active_provider = provider.clone();
@@ -504,6 +515,7 @@ impl SessionManager {
             thinking_level,
             plan_mode,
             goal_state,
+            timeline_state,
             compaction_count,
             estimated_tokens,
         }
@@ -573,6 +585,7 @@ impl SessionManager {
             thinking_level: built.thinking_level,
             plan_mode: built.plan_mode,
             goal_state: built.goal_state,
+            timeline_view: built.timeline_state.view,
             linear_entries: built.display_entries,
             total_entries: self.entries.len(),
             load_warnings: self.load_warnings.clone(),
@@ -707,11 +720,20 @@ impl SessionManager {
         if !self.index_by_id.contains_key(entry_id) {
             return Err(AppError::NotFound(format!("Entry not found: {entry_id}")));
         }
-        let path_entries: Vec<SessionLine> = self
-            .path_to_entry(Some(entry_id))
-            .into_iter()
-            .cloned()
-            .collect();
+        let mut path_entries: Vec<SessionLine> = Vec::new();
+        let mut prev_kept_id: Option<String> = None;
+        for e in self.path_to_entry(Some(entry_id)) {
+            if matches!(
+                e.payload,
+                SessionPayload::TimelineReport { .. } | SessionPayload::TimelineFailure { .. }
+            ) {
+                continue;
+            }
+            let mut cloned = e.clone();
+            cloned.parent_id = prev_kept_id.clone();
+            prev_kept_id = Some(cloned.id.clone());
+            path_entries.push(cloned);
+        }
 
         let new_id = uuid::Uuid::new_v4().to_string();
         let cwd = PathBuf::from(&self.header.cwd);

@@ -28,6 +28,7 @@ import { useSessionStore, type LiveToolExec } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
 import { appPrompt } from "@/components/ui/AppDialog";
+import { Tooltip } from "@/components/ui/Tooltip";
 import { safeCopyText } from "@/lib/clipboard";
 import { stripAttachedFilesXml } from "@/lib/agentHelpers";
 
@@ -58,6 +59,8 @@ interface MessageBubbleProps {
   runActiveOverride?: boolean;
   /** File edit/write summary for a completed turn, rendered always-visible in the turn footer. */
   turnDiffSummary?: TurnDiffSummary;
+  /** Suppress redundant stopped badge when the turn summary header already conveys aborted status. */
+  suppressAbortedNote?: boolean;
 }
 
 interface SubagentNoticeBubbleProps {
@@ -144,6 +147,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   readOnly = false,
   runActiveOverride,
   turnDiffSummary,
+  suppressAbortedNote = false,
 }) => {
   const hideThinking = useConfigStore(
     (s) => s.bundle?.effectiveSettings.hideThinkingBlock ?? false
@@ -359,54 +363,64 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
       } transition-opacity flex items-center gap-0.5 text-tx-tertiary`}
     >
       {copyText && (
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors"
-          title={t("msg.copy")}
-        >
-          {copied ? <Check className="w-[14px] h-[14px] text-success" /> : <Copy className="w-[14px] h-[14px]" />}
-        </button>
+        <Tooltip content={t("msg.copy")}>
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors"
+            aria-label={t("msg.copy")}
+          >
+            {copied ? <Check className="w-[14px] h-[14px] text-success" /> : <Copy className="w-[14px] h-[14px]" />}
+          </button>
+        </Tooltip>
       )}
       {isUserMessage ? (
         showRetry && !isPending && (
-          <button
-            type="button"
-            onClick={handleRetry}
-            className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors"
-            title={t("app.retry")}
-          >
-            <RotateCcw className="w-[14px] h-[14px]" />
-          </button>
+          <Tooltip content={t("app.retry")}>
+            <button
+              type="button"
+              onClick={handleRetry}
+              className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors"
+              aria-label={t("app.retry")}
+            >
+              <RotateCcw className="w-[14px] h-[14px]" />
+            </button>
+          </Tooltip>
         )
       ) : (
         !isPending && !readOnly && (
           <>
-            <button
-              type="button"
-              onClick={handleLabel}
-              className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors"
-              title={t("msg.label")}
-            >
-              <Bookmark className="w-[14px] h-[14px]" />
-            </button>
-            <button
-              type="button"
-              onClick={() => forkFrom(entry.id)}
-              className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors"
-              title={t("msg.fork")}
-            >
-              <GitFork className="w-[14px] h-[14px]" />
-            </button>
-            {!isRunning && (
+            <Tooltip content={t("msg.label")}>
               <button
                 type="button"
-                onClick={() => switchBranch(entry.id, false)}
+                onClick={handleLabel}
                 className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors"
-                title={t("msg.jump")}
+                aria-label={t("msg.label")}
               >
-                <ArrowRight className="w-[14px] h-[14px]" />
+                <Bookmark className="w-[14px] h-[14px]" />
               </button>
+            </Tooltip>
+            <Tooltip content={t("msg.fork")}>
+              <button
+                type="button"
+                onClick={() => forkFrom(entry.id)}
+                className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors"
+                aria-label={t("msg.fork")}
+              >
+                <GitFork className="w-[14px] h-[14px]" />
+              </button>
+            </Tooltip>
+            {!isRunning && (
+              <Tooltip content={t("msg.jump")}>
+                <button
+                  type="button"
+                  onClick={() => switchBranch(entry.id, false)}
+                  className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors"
+                  aria-label={t("msg.jump")}
+                >
+                  <ArrowRight className="w-[14px] h-[14px]" />
+                </button>
+              </Tooltip>
             )}
           </>
         )
@@ -574,6 +588,19 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   })();
 
   const hasTaskUsage = usageInput !== undefined && usageOutput !== undefined;
+  const isAborted = message.stopReason === "aborted";
+  const showAbortedBadge = isAborted && !suppressAbortedNote;
+
+  if (
+    isAborted &&
+    suppressAbortedNote &&
+    renderedParts.length === 0 &&
+    !label &&
+    !hasTaskUsage &&
+    !turnDiffSummary
+  ) {
+    return null;
+  }
 
   return (
     <div
@@ -590,8 +617,11 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
 
       {renderedParts}
 
-      {message.stopReason === "aborted" && (
-        <div className="text-[11px] text-warning mt-0.5">{t("msg.aborted")}</div>
+      {showAbortedBadge && (
+        <div className="inline-flex items-center gap-1.5 self-start rounded-full border-[0.5px] border-bd-subtle bg-surface/75 px-2.5 py-0.5 text-[11px] leading-4 text-tx-muted select-none">
+          <span className="h-1.5 w-1.5 shrink-0 rounded-[1px] bg-tx-muted/75" />
+          <span>{t("msg.aborted")}</span>
+        </div>
       )}
 
       {(hasTaskUsage || turnDiffSummary) ? (
@@ -616,21 +646,21 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
               </div>
             )}
             {turnDiffSummary && (
-              <button
-                type="button"
-                disabled={readOnly}
-                onClick={() => {
-                  if (readOnly) return;
-                  useAppStore.getState().setActiveWorkbenchTab("changes");
-                  void useWorkspaceStore.getState().refreshGitDiff();
-                }}
-                title={readOnly ? undefined : t("turn.viewChanges")}
-                className={`inline-flex items-center gap-1.5 rounded-lg border-[0.5px] border-bd-subtle bg-surface/85 px-2.5 py-1 text-[12px] leading-none transition-colors ${
-                  readOnly
-                    ? "cursor-default"
-                    : "hover:bg-hover-solid hover:border-bd-strong cursor-pointer"
-                }`}
-              >
+              <Tooltip content={t("turn.viewChanges")} disabled={readOnly}>
+                <button
+                  type="button"
+                  disabled={readOnly}
+                  onClick={() => {
+                    if (readOnly) return;
+                    useAppStore.getState().setActiveWorkbenchTab("changes");
+                    void useWorkspaceStore.getState().refreshGitDiff();
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border-[0.5px] border-bd-subtle bg-surface/85 px-2.5 py-1 text-[12px] leading-none transition-colors ${
+                    readOnly
+                      ? "cursor-default"
+                      : "hover:bg-hover-solid hover:border-bd-strong cursor-pointer"
+                  }`}
+                >
                 <span className="text-tx-secondary">
                   {turnDiffSummary.fileCount === 1
                     ? t("turn.fileChangedOne")
@@ -647,7 +677,8 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
                 {!readOnly && (
                   <ChevronRight className="h-3.5 w-3.5 text-tx-muted" strokeWidth={1.75} />
                 )}
-              </button>
+                </button>
+              </Tooltip>
             )}
           </div>
         </div>

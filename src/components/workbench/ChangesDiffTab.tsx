@@ -3,6 +3,7 @@ import { RefreshCw, FileDiff } from "lucide-react";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
+import { Tooltip } from "@/components/ui/Tooltip";
 import { DiffView } from "@/components/tools/DiffView";
 
 export const ChangesDiffTab: React.FC = () => {
@@ -47,14 +48,16 @@ export const ChangesDiffTab: React.FC = () => {
     <div className="flex h-full flex-col">
       <div className="flex items-center justify-between border-b border-bd-subtle px-3 py-1.5 text-[11px] text-tx-muted">
         <span>{t("changes.gitHeader", { count: files.length })}</span>
-        <button
-          type="button"
-          onClick={refreshGitDiff}
-          className="p-1 rounded hover:bg-hover hover:text-tx-primary"
-          title={t("changes.refresh")}
-        >
-          <RefreshCw className="w-3 h-3" />
-        </button>
+        <Tooltip content={t("changes.refresh")}>
+          <button
+            type="button"
+            onClick={refreshGitDiff}
+            className="p-1 rounded hover:bg-hover hover:text-tx-primary"
+            aria-label={t("changes.refresh")}
+          >
+            <RefreshCw className="w-3 h-3" />
+          </button>
+        </Tooltip>
       </div>
 
       {files.length === 0 ? (

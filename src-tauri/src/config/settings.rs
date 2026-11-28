@@ -101,6 +101,71 @@ impl SubagentSettings {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
+pub struct TimelineSettings {
+    pub enabled: Option<bool>,
+    pub reports_enabled: Option<bool>,
+    pub interval_ms: Option<u64>,
+    pub rollup_factors: Option<Vec<f64>>,
+    pub language: Option<String>,
+    pub progress_decimals: Option<u8>,
+    pub segmented_progress: Option<bool>,
+    pub auto_open_sidebar: Option<bool>,
+    pub reminder_iterations: Option<u32>,
+    pub task_prompt: Option<String>,
+    pub summary_prompt: Option<String>,
+    pub level_prompts: Option<Vec<String>>,
+    pub report_max_tokens: Option<u32>,
+}
+
+impl TimelineSettings {
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
+
+    pub fn is_reports_enabled(&self) -> bool {
+        self.reports_enabled.unwrap_or(true)
+    }
+
+    pub fn effective_interval_ms(&self) -> u64 {
+        self.interval_ms
+            .unwrap_or(crate::session::timeline::DEFAULT_INTERVAL_MS as u64)
+            .clamp(60_000, 86_400_000)
+    }
+
+    pub fn effective_rollup_factors(&self) -> Vec<f64> {
+        match &self.rollup_factors {
+            Some(v) if !v.is_empty() => v.iter().copied().take(4).collect(),
+            _ => crate::session::timeline::DEFAULT_ROLLUP_FACTORS.to_vec(),
+        }
+    }
+
+    pub fn effective_reminder_iterations(&self) -> u32 {
+        self.reminder_iterations
+            .unwrap_or(crate::session::timeline::DEFAULT_REMINDER_ITERATIONS)
+            .max(1)
+    }
+
+    pub fn effective_task_prompt(&self) -> &str {
+        self.task_prompt
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(crate::session::timeline::DEFAULT_TASK_PROMPT)
+    }
+
+    pub fn effective_summary_prompt(&self) -> &str {
+        self.summary_prompt
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(crate::session::timeline::DEFAULT_SUMMARY_PROMPT)
+    }
+
+    pub fn effective_report_max_tokens(&self) -> u32 {
+        self.report_max_tokens.unwrap_or(4096).clamp(256, 32768)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct PiSettings {
     #[serde(rename = "$schema", skip_serializing_if = "Option::is_none")]
     pub schema: Option<String>,
@@ -130,6 +195,8 @@ pub struct PiSettings {
     pub retry: Option<RetrySettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subagent: Option<SubagentSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeline: Option<TimelineSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_max_goal_rounds: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]

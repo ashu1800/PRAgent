@@ -10,6 +10,7 @@ import {
 import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
 import { Checkbox, ToggleSwitch } from "@/components/ui/FormControls";
+import { Tooltip } from "@/components/ui/Tooltip";
 import type {
   ApiProtocol,
   ModelDefinition,
@@ -334,14 +335,16 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                     )}
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => removeModelAt(idx)}
-                    className="flex h-6 w-6 items-center justify-center rounded-md text-tx-tertiary hover:bg-danger-bg hover:text-danger cursor-pointer"
-                    title={t("models.removeModel")}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  <Tooltip content={t("models.removeModel")}>
+                    <button
+                      type="button"
+                      onClick={() => removeModelAt(idx)}
+                      className="flex h-6 w-6 items-center justify-center rounded-md text-tx-tertiary hover:bg-danger-bg hover:text-danger cursor-pointer"
+                      aria-label={t("models.removeModel")}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </Tooltip>
                 </div>
 
                 {/* Expanded Model Config Body */}

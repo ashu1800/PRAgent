@@ -146,6 +146,36 @@ While Plan Mode is active:
 3. When your design is ready for review, call the `exit_plan_mode` tool with the complete Markdown `plan` (and optional concise `title`).
 4. Wait for the user's decision: if approved, Plan Mode exits automatically and you may proceed with implementation; if revisions are requested, refine the plan and call `exit_plan_mode` again."#;
 
+pub const TIMELINE_PLANNING_INSTRUCTIONS: &str = r#"## Task planning with Timeline
+
+Before substantive multi-step work, reuse the goal's tree or start one with timeline_tree. Group work by deliverable and split large steps into checkable child tasks. Use timeline_tasks at meaningful checkpoints to update leaves and revise the tree as scope changes. Preserve completed work.
+
+Before a final answer on planned work, save progress and call timeline_pull for that goal. Continue eligible work in scope and repeat the check. Recheck blocked dependencies once and record remaining blockers. Resume paused work only at the user's request.
+
+Own the shared tree. Save tasks before delegating. Include "Timeline: tree=<id>; tasks=<ids>", scope, and completion criteria in assignments and reassignments. Relay relevant discussions and pause/continue requests. Save worker progress and blockers, verify results before marking tasks done, and save shared replies yourself. Save progress and yield when waiting for workers.
+
+Interval reports run independently when enabled. Keep replies focused on the user's work."#;
+
+pub const TIMELINE_WORKER_INSTRUCTIONS: &str = r#"## Shared task planning
+The manager owns the shared Timeline tree. At milestones, blockers, and completion, report the assigned tree/task IDs, verified results, and remaining work to your parent through normal agent messages. Ask for missing IDs at the first checkpoint. Follow the latest assignment and pause/continue requests at safe checkpoints. Send discussion findings to your parent for a saved reply. Pass the same references if you delegate further."#;
+
+pub fn timeline_task_language_instruction(lang: Option<&str>) -> Option<String> {
+    let label = match lang? {
+        "en" => "English",
+        "zh-CN" => "简体中文",
+        "ja" => "日本語",
+        "es" => "Español",
+        "fr" => "Français",
+        "de" => "Deutsch",
+        "ru" => "Русский",
+        "pt" => "Português (Brasil)",
+        _ => return None,
+    };
+    Some(format!(
+        "For Timeline task-tree content only, write titles, descriptions, progress notes, results, and discussion replies in {label}. Follow the user's language instructions for all other work and conversation."
+    ))
+}
+
 /// Appends Plan Mode and/or active Goal Mode guidance at the tail of the system prompt,
 /// keeping the base prompt + project context + skills prefix stable for KV cache reuse.
 #[derive(Debug, Clone, Default)]
@@ -245,11 +275,19 @@ fn format_goal_mode_section(goal: &GoalState) -> Option<String> {
     ))
 }
 
-/// Builds an append-only `<system-reminder>` for active Plan/Goal modes so the static
-/// `tools` + `system` prompt prefix remains immutable across mode toggles.
+/// Builds an append-only `<system-reminder>` for active Plan/Goal modes and Timeline state
+/// so the static `tools` + `system` prompt prefix remains immutable across mode toggles.
 pub fn build_transient_mode_reminder(
     plan_mode: bool,
     goal_state: Option<&GoalState>,
+) -> Option<String> {
+    build_transient_mode_reminder_with_timeline(plan_mode, goal_state, None)
+}
+
+pub fn build_transient_mode_reminder_with_timeline(
+    plan_mode: bool,
+    goal_state: Option<&GoalState>,
+    timeline_reminder: Option<&str>,
 ) -> Option<String> {
     let mut sections = Vec::new();
     if let Some(goal) = goal_state.and_then(format_goal_mode_section) {
@@ -257,6 +295,9 @@ pub fn build_transient_mode_reminder(
     }
     if plan_mode {
         sections.push(PLAN_MODE_GUIDANCE.to_string());
+    }
+    if let Some(tl) = timeline_reminder.map(str::trim).filter(|s| !s.is_empty()) {
+        sections.push(tl.to_string());
     }
     if sections.is_empty() {
         None

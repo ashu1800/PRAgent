@@ -14,6 +14,7 @@ import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
 import { Checkbox } from "@/components/ui/FormControls";
 import { appConfirm } from "@/components/ui/AppDialog";
+import { Tooltip } from "@/components/ui/Tooltip";
 import type { McpServerConfig, McpServerStatus, McpState } from "@/types/ipc";
 
 type Transport = "stdio" | "http";
@@ -516,40 +517,46 @@ export const McpSettings: React.FC = () => {
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => void reconnect(server.id)}
-                      disabled={busyId !== null || server.disabled}
-                      title={t("mcp.reconnect")}
-                      className="rounded-lg p-1.5 text-tx-tertiary hover:bg-hover hover:text-tx-primary disabled:opacity-40"
-                    >
-                      <RefreshCw className={`h-3.5 w-3.5 ${busyId === server.id ? "animate-spin" : ""}`} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingId(server.id);
-                        setDraft(
-                          draftFromServer(
-                            server.id,
-                            state?.config.mcpServers[server.id] ?? {}
-                          )
-                        );
-                      }}
-                      title={t("mcp.edit")}
-                      className="rounded-lg p-1.5 text-tx-tertiary hover:bg-hover hover:text-tx-primary"
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void remove(server.id)}
-                      disabled={busyId !== null}
-                      title={t("mcp.delete")}
-                      className="rounded-lg p-1.5 text-tx-tertiary hover:bg-danger-bg hover:text-danger disabled:opacity-40"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    <Tooltip content={t("mcp.reconnect")} wrapperClassName="inline-flex">
+                      <button
+                        type="button"
+                        onClick={() => void reconnect(server.id)}
+                        disabled={busyId !== null || server.disabled}
+                        aria-label={t("mcp.reconnect")}
+                        className="rounded-lg p-1.5 text-tx-tertiary hover:bg-hover hover:text-tx-primary disabled:opacity-40"
+                      >
+                        <RefreshCw className={`h-3.5 w-3.5 ${busyId === server.id ? "animate-spin" : ""}`} />
+                      </button>
+                    </Tooltip>
+                    <Tooltip content={t("mcp.edit")}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingId(server.id);
+                          setDraft(
+                            draftFromServer(
+                              server.id,
+                              state?.config.mcpServers[server.id] ?? {}
+                            )
+                          );
+                        }}
+                        aria-label={t("mcp.edit")}
+                        className="rounded-lg p-1.5 text-tx-tertiary hover:bg-hover hover:text-tx-primary"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                    </Tooltip>
+                    <Tooltip content={t("mcp.delete")} wrapperClassName="inline-flex">
+                      <button
+                        type="button"
+                        onClick={() => void remove(server.id)}
+                        disabled={busyId !== null}
+                        aria-label={t("mcp.delete")}
+                        className="rounded-lg p-1.5 text-tx-tertiary hover:bg-danger-bg hover:text-danger disabled:opacity-40"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </Tooltip>
                   </div>
                 </div>
               </div>

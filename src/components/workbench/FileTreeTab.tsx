@@ -16,6 +16,7 @@ import { highlightCodeHtml, inferLangFromPath } from "@/lib/shiki";
 import { safeCopyText } from "@/lib/clipboard";
 import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer";
 import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
+import { Tooltip } from "@/components/ui/Tooltip";
 import type { FileTreeNode } from "@/types/ipc";
 
 export const FileTreeTab: React.FC = () => {
@@ -78,14 +79,16 @@ export const FileTreeTab: React.FC = () => {
       >
         <div className="flex items-center justify-between px-3 py-1.5 border-b border-bd-subtle/60 text-[11px] text-tx-muted">
           <span className="truncate font-mono">{cwd}</span>
-          <button
-            type="button"
-            onClick={refreshTree}
-            className="p-1 rounded hover:bg-hover hover:text-tx-primary"
-            title={t("files.refresh")}
-          >
-            <RefreshCw className={`w-3 h-3 ${loadingTree ? "animate-spin" : ""}`} />
-          </button>
+          <Tooltip content={t("files.refresh")}>
+            <button
+              type="button"
+              onClick={refreshTree}
+              className="p-1 rounded hover:bg-hover hover:text-tx-primary"
+              aria-label={t("files.refresh")}
+            >
+              <RefreshCw className={`w-3 h-3 ${loadingTree ? "animate-spin" : ""}`} />
+            </button>
+          </Tooltip>
         </div>
         <div className="flex-1 overflow-y-auto p-1.5">
           {tree.map((node) => (
@@ -109,29 +112,33 @@ export const FileTreeTab: React.FC = () => {
             </span>
             <div className="flex items-center gap-1 shrink-0">
               {isMarkdown && (
+                <Tooltip content={renderMarkdown ? t("files.viewSource") : t("files.previewMd")}>
+                  <button
+                    type="button"
+                    onClick={() => setRenderMarkdown((v) => !v)}
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-tx-secondary hover:text-tx-primary hover:bg-hover"
+                    aria-label={renderMarkdown ? t("files.viewSource") : t("files.previewMd")}
+                  >
+                    {renderMarkdown ? (
+                      <Code2 className="w-3 h-3" />
+                    ) : (
+                      <Eye className="w-3 h-3" />
+                    )}
+                  </button>
+                </Tooltip>
+              )}
+              <Tooltip content={t("files.copyPath")}>
                 <button
                   type="button"
-                  onClick={() => setRenderMarkdown((v) => !v)}
-                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-tx-secondary hover:text-tx-primary hover:bg-hover"
-                  title={renderMarkdown ? t("files.viewSource") : t("files.previewMd")}
+                  onClick={() => {
+                    void safeCopyText(selectedFile.relPath);
+                  }}
+                  className="p-1 rounded text-tx-muted hover:text-tx-primary hover:bg-hover"
+                  aria-label={t("files.copyPath")}
                 >
-                  {renderMarkdown ? (
-                    <Code2 className="w-3 h-3" />
-                  ) : (
-                    <Eye className="w-3 h-3" />
-                  )}
+                  <Copy className="w-3 h-3" />
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  void safeCopyText(selectedFile.relPath);
-                }}
-                className="p-1 rounded text-tx-muted hover:text-tx-primary hover:bg-hover"
-                title={t("files.copyPath")}
-              >
-                <Copy className="w-3 h-3" />
-              </button>
+              </Tooltip>
             </div>
           </div>
 

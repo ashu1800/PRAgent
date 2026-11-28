@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "@/lib/tauri";
+import { Tooltip } from "@/components/ui/Tooltip";
 import { useI18n } from "@/lib/i18n";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { formatElapsedDuration } from "@/lib/agentHelpers";
@@ -529,19 +530,20 @@ export const SubagentInspectorModal: React.FC = () => {
                     disabled={sending}
                     className="flex-1 resize-none bg-transparent py-1 text-[13px] leading-5 max-h-32 text-tx-primary placeholder:text-tx-muted outline-none"
                   />
-                  <button
-                    type="submit"
-                    disabled={sending || !messageDraft.trim()}
-                    aria-label={t("subagent.inspector.sendBtn")}
-                    title={t("subagent.inspector.sendBtn")}
-                    className="grid place-items-center h-8 w-8 shrink-0 rounded-lg bg-accent text-white disabled:opacity-40 hover:opacity-90 transition-opacity cursor-pointer"
-                  >
-                    {sending ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Send className="w-4 h-4" />
-                    )}
-                  </button>
+                  <Tooltip content={t("subagent.inspector.sendBtn")} wrapperClassName="inline-flex shrink-0">
+                    <button
+                      type="submit"
+                      disabled={sending || !messageDraft.trim()}
+                      aria-label={t("subagent.inspector.sendBtn")}
+                      className="grid place-items-center h-8 w-8 shrink-0 rounded-lg bg-accent text-white disabled:opacity-40 hover:opacity-90 transition-opacity cursor-pointer"
+                    >
+                      {sending ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Send className="w-4 h-4" />
+                      )}
+                    </button>
+                  </Tooltip>
                 </div>
                 <div className="mt-1 px-1 text-[10.5px] text-tx-muted">
                   {t("subagent.inspector.sendHint")}

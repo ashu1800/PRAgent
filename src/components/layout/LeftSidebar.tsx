@@ -2,13 +2,11 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Plus,
   FolderPlus,
-  Settings,
   SlidersHorizontal,
   Sun,
   Moon,
   Monitor,
   Search,
-  BarChart3,
   ChevronsUpDown,
   ChevronRight,
   ChevronDown,
@@ -23,6 +21,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
+import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { api } from "@/lib/tauri";
@@ -30,6 +29,7 @@ import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import { useI18n, type I18nKey } from "@/lib/i18n";
 import { appAlert, appConfirm, appPrompt } from "@/components/ui/AppDialog";
 import { BrandLogo } from "@/components/ui/BrandLogo";
+import { Tooltip } from "@/components/ui/Tooltip";
 import type { SessionSummary } from "@/types/ipc";
 
 interface LeftSidebarProps {
@@ -88,6 +88,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
   const openSettings = useAppStore((s) => s.openSettings);
+  const lastProvider = useAppStore((s) => s.lastProvider);
   const pushRecentCwd = useAppStore((s) => s.pushRecentCwd);
   const recentCwds = useAppStore((s) => s.recentCwds);
   const sessionSearchTrigger = useAppStore((s) => s.sessionSearchTrigger);
@@ -113,6 +114,21 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
   const cwd = useWorkspaceStore((s) => s.cwd);
   const setCwd = useWorkspaceStore((s) => s.setCwd);
+  const bundle = useConfigStore((s) => s.bundle);
+
+  const activeProviderId =
+    current?.activeProvider ||
+    lastProvider ||
+    bundle?.effectiveSettings.defaultProvider ||
+    bundle?.resolvedProviders[0]?.id ||
+    "";
+  const activeProviderLabel = useMemo(() => {
+    if (!activeProviderId) return t("sidebar.localEngine");
+    const matched = bundle?.resolvedProviders.find(
+      (p) => p.id.toLowerCase() === activeProviderId.toLowerCase()
+    );
+    return matched?.name?.trim() || activeProviderId;
+  }, [activeProviderId, bundle?.resolvedProviders, t]);
 
   useEffect(() => {
     loadSessionList().catch(() => {});
@@ -550,30 +566,34 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   </div>
 
                   <div className="flex items-center gap-0.5">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setMenuWorkspaceKey((open) =>
-                          open === group.wsKey ? null : group.wsKey
-                        );
-                      }}
-                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-hover-solid text-tx-tertiary hover:text-tx-primary transition-opacity"
-                      title={t("sidebar.workspaceMore")}
-                    >
-                      <MoreHorizontal className="w-3.5 h-3.5" strokeWidth={1.5} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleNewSession(group.wsPath);
-                      }}
-                      className="p-0.5 rounded hover:bg-hover-solid text-tx-tertiary hover:text-tx-primary transition-colors"
-                      title={t("sidebar.newInWorkspace")}
-                    >
-                      <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
-                    </button>
+                    <Tooltip content={t("sidebar.workspaceMore")}>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setMenuWorkspaceKey((open) =>
+                            open === group.wsKey ? null : group.wsKey
+                          );
+                        }}
+                        className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-hover-solid text-tx-tertiary hover:text-tx-primary transition-opacity"
+                        aria-label={t("sidebar.workspaceMore")}
+                      >
+                        <MoreHorizontal className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      </button>
+                    </Tooltip>
+                    <Tooltip content={t("sidebar.newInWorkspace")}>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleNewSession(group.wsPath);
+                        }}
+                        className="p-0.5 rounded hover:bg-hover-solid text-tx-tertiary hover:text-tx-primary transition-colors"
+                        aria-label={t("sidebar.newInWorkspace")}
+                      >
+                        <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      </button>
+                    </Tooltip>
                   </div>
 
                   {menuWorkspaceKey === group.wsKey && (
@@ -676,19 +696,21 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                               {relTime}
                             </span>
                           ) : null}
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setMenuSessionPath((open) =>
-                                open === s.sessionPath ? null : s.sessionPath
-                              );
-                            }}
-                            className="hidden group-hover:inline-flex p-0.5 rounded hover:bg-hover-solid text-tx-tertiary hover:text-tx-primary shrink-0"
-                            title={t("sidebar.moreActions")}
-                          >
-                            <MoreHorizontal className="w-3.5 h-3.5" strokeWidth={1.5} />
-                          </button>
+                          <Tooltip content={t("sidebar.moreActions")}>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setMenuSessionPath((open) =>
+                                  open === s.sessionPath ? null : s.sessionPath
+                                );
+                              }}
+                              className="hidden group-hover:inline-flex p-0.5 rounded hover:bg-hover-solid text-tx-tertiary hover:text-tx-primary shrink-0"
+                              aria-label={t("sidebar.moreActions")}
+                            >
+                              <MoreHorizontal className="w-3.5 h-3.5" strokeWidth={1.5} />
+                            </button>
+                          </Tooltip>
 
                           {menuSessionPath === s.sessionPath && (
                             <>
@@ -759,31 +781,32 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
       {/* Bottom User Row & Quick Tools */}
       <div className="pt-2 px-0.5 flex items-center justify-between gap-1 shrink-0">
-        <button
-          type="button"
-          onClick={() => openSettings("general")}
-          className="flex flex-1 items-center gap-2 rounded-[var(--ui-radius-pill)] px-1.5 py-1 text-[12px] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors min-w-0"
-          title={t("sidebar.settings")}
-        >
-          <BrandLogo variant="badge" size={24} className="rounded-[6px]" />
-          <span className="truncate">{t("sidebar.localEngine")}</span>
-          <ChevronDown className="w-3 h-3 shrink-0 text-tx-tertiary" strokeWidth={1.5} />
-        </button>
+        <Tooltip content={activeProviderLabel}>
+          <button
+            type="button"
+            onClick={() => openSettings("general")}
+            className="flex flex-1 items-center gap-2 rounded-[var(--ui-radius-pill)] px-1.5 py-1 text-[12px] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors min-w-0"
+            aria-label={activeProviderLabel}
+          >
+            <BrandLogo variant="badge" size={24} className="rounded-[6px]" />
+            <span className="truncate">{activeProviderLabel}</span>
+            <ChevronDown className="w-3 h-3 shrink-0 text-tx-tertiary" strokeWidth={1.5} />
+          </button>
+        </Tooltip>
 
         <div className="flex items-center gap-0.5 shrink-0">
-          <button
-            type="button"
-            onClick={toggleAllWorkspaces}
-            className="flex h-7 w-7 items-center justify-center rounded-[var(--ui-radius-pill)] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors"
-            title={allExpanded ? t("sidebar.collapseAll") : t("sidebar.expandAll")}
-          >
-            <ChevronsUpDown className="w-3.5 h-3.5" strokeWidth={1.5} />
-          </button>
-          <button
-            type="button"
-            onClick={cycleTheme}
-            className="flex h-7 w-7 items-center justify-center rounded-[var(--ui-radius-pill)] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors"
-            title={`${t("settings.theme")}: ${
+          <Tooltip content={allExpanded ? t("sidebar.collapseAll") : t("sidebar.expandAll")}>
+            <button
+              type="button"
+              onClick={toggleAllWorkspaces}
+              className="flex h-7 w-7 items-center justify-center rounded-[var(--ui-radius-pill)] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors"
+              aria-label={allExpanded ? t("sidebar.collapseAll") : t("sidebar.expandAll")}
+            >
+              <ChevronsUpDown className="w-3.5 h-3.5" strokeWidth={1.5} />
+            </button>
+          </Tooltip>
+          <Tooltip
+            content={`${t("settings.theme")}: ${
               theme === "light"
                 ? t("settings.theme.light")
                 : theme === "dark"
@@ -791,48 +814,21 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 : t("settings.theme.system")
             }`}
           >
-            <ThemeIcon className="w-3.5 h-3.5" strokeWidth={1.5} />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setSearchOpen((open) => {
-                const next = !open;
-                if (next) {
-                  requestAnimationFrame(() => searchInputRef.current?.focus());
-                } else {
-                  setSearchQuery("");
-                }
-                return next;
-              });
-            }}
-            className={`flex h-7 w-7 items-center justify-center rounded-[var(--ui-radius-pill)] transition-colors ${
-              searchOpen
-                ? "bg-hover text-tx-primary"
-                : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
-            }`}
-            title={t("sidebar.searchTooltip")}
-            aria-label={t("sidebar.searchTooltip")}
-          >
-            <Search className="w-3.5 h-3.5" strokeWidth={1.5} />
-          </button>
-          <button
-            type="button"
-            onClick={() => openSettings("usage")}
-            className="flex h-7 w-7 items-center justify-center rounded-[var(--ui-radius-pill)] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
-            title={t("sidebar.usageTooltip")}
-            aria-label={t("sidebar.usageTooltip")}
-          >
-            <BarChart3 className="w-3.5 h-3.5" strokeWidth={1.5} />
-          </button>
-          <button
-            type="button"
-            onClick={() => openSettings("general")}
-            className="flex h-7 w-7 items-center justify-center rounded-[var(--ui-radius-pill)] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors"
-            title={t("sidebar.settings")}
-          >
-            <Settings className="w-3.5 h-3.5" strokeWidth={1.5} />
-          </button>
+            <button
+              type="button"
+              onClick={cycleTheme}
+              className="flex h-7 w-7 items-center justify-center rounded-[var(--ui-radius-pill)] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors"
+              aria-label={`${t("settings.theme")}: ${
+                theme === "light"
+                  ? t("settings.theme.light")
+                  : theme === "dark"
+                  ? t("settings.theme.dark")
+                  : t("settings.theme.system")
+              }`}
+            >
+              <ThemeIcon className="w-3.5 h-3.5" strokeWidth={1.5} />
+            </button>
+          </Tooltip>
         </div>
       </div>
     </aside>

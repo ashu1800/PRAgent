@@ -1,0 +1,141 @@
+import React, { useMemo, useState } from "react";
+import { ArrowUpRight, GitBranch, X } from "lucide-react";
+import { useSessionStore } from "@/stores/useSessionStore";
+import { useConfigStore } from "@/stores/useConfigStore";
+import { useAppStore } from "@/stores/useAppStore";
+import { useI18n } from "@/lib/i18n";
+import { Tooltip } from "@/components/ui/Tooltip";
+import { formatProgress, measureAll } from "@/lib/timeline";
+import { SegmentedProgress } from "./SegmentedProgress";
+
+export const TaskDock: React.FC = () => {
+  const current = useSessionStore((s) => s.current);
+  const isRunning = useSessionStore((s) => s.isRunning);
+  const timelineUi = useSessionStore((s) => s.timelineUi);
+  const setTimelineUi = useSessionStore((s) => s.setTimelineUi);
+  const removeTimelineTree = useSessionStore((s) => s.removeTimelineTree);
+
+  const workbenchOpen = useAppStore((s) => s.workbenchOpen);
+  const setWorkbenchOpen = useAppStore((s) => s.setWorkbenchOpen);
+  const activeWorkbenchTab = useAppStore((s) => s.activeWorkbenchTab);
+  const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
+  const tlSettings = useConfigStore((s) => s.bundle?.effectiveSettings.timeline);
+  const { t } = useI18n();
+
+  const view = current?.timelineView;
+  const activeTree = view?.trees.find((tr) => tr.id === view.activeTreeId);
+
+  const decimals = (tlSettings?.progressDecimals ?? 2) as 0 | 1 | 2 | 3;
+  const segmented = tlSettings?.segmentedProgress ?? true;
+
+  const overall = useMemo(
+    () => (activeTree ? measureAll(activeTree.tasks, segmented).get(null) : undefined),
+    [activeTree, segmented]
+  );
+
+  const [removing, setRemoving] = useState(false);
+  const [removeFailedTree, setRemoveFailedTree] = useState<string | null>(null);
+
+  if (tlSettings?.enabled === false || !view || !activeTree) return null;
+
+  const isBlankDraft =
+    !isRunning &&
+    !(current?.linearEntries ?? []).some(
+      (e) => e.kind === "message" && e.message.role === "user"
+    );
+
+  const showingTree =
+    workbenchOpen &&
+    activeWorkbenchTab === "tasks" &&
+    (timelineUi.treeId ?? view.activeTreeId) === activeTree.id &&
+    timelineUi.tab === "tasks" &&
+    timelineUi.detail === null;
+
+  const progress = overall?.progress ?? 0;
+  const status = overall?.status ?? "pending";
+
+  const handleToggle = () => {
+    if (showingTree) {
+      setWorkbenchOpen(false);
+    } else {
+      setTimelineUi({ treeId: activeTree.id, tab: "tasks", detail: null });
+      setActiveWorkbenchTab("tasks");
+      setWorkbenchOpen(true);
+    }
+  };
+
+  return (
+    <section className="mb-2" aria-label={t("tl.tasks")}>
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={handleToggle}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            handleToggle();
+          }
+        }}
+        className="group flex items-center gap-2.5 rounded-2xl border-[0.5px] border-bd-strong bg-elevated px-3.5 py-2 text-xs dsw-shadow-card hover:border-bd-focus transition-colors cursor-pointer"
+        data-status={status}
+        data-current-tree={showingTree}
+      >
+        <GitBranch className="h-3.5 w-3.5 shrink-0 text-accent" strokeWidth={1.75} />
+        <span
+          className="max-w-[180px] shrink-0 truncate font-medium text-tx-primary"
+          title={activeTree.title}
+        >
+          {activeTree.title}
+        </span>
+
+        <div className="min-w-[80px] flex-1">
+          <SegmentedProgress
+            value={progress}
+            status={status}
+            label={t("tl.progress")}
+            decimals={decimals}
+            parts={overall?.parts}
+          />
+        </div>
+
+        <span className="shrink-0 font-mono text-[11px] font-medium text-tx-secondary tabular-nums">
+          {formatProgress(progress, decimals)}%
+        </span>
+
+        <span className="inline-flex shrink-0 items-center gap-1 rounded-[var(--ui-radius-pill)] bg-surface px-2 py-0.5 text-[11px] text-tx-secondary group-hover:bg-hover group-hover:text-tx-primary transition-colors">
+          <span>{t(showingTree ? "tl.closeTaskTree" : "tl.openTaskTree")}</span>
+          <ArrowUpRight className="h-3 w-3" />
+        </span>
+
+        {isBlankDraft && (
+          <Tooltip
+            content={t(
+              removeFailedTree === activeTree.id ? "tl.draftRemoveFailed" : "tl.removeDraftTree"
+            )}
+            wrapperClassName="inline-flex shrink-0"
+          >
+            <button
+              type="button"
+              disabled={removing}
+              aria-label={t(
+                removeFailedTree === activeTree.id ? "tl.draftRemoveFailed" : "tl.removeDraftTree"
+              )}
+              onClick={(e) => {
+                e.stopPropagation();
+                setRemoving(true);
+                setRemoveFailedTree(null);
+                void removeTimelineTree(activeTree.id)
+                  .catch(() => setRemoveFailedTree(activeTree.id))
+                  .finally(() => setRemoving(false));
+              }}
+              className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-tx-muted hover:bg-hover hover:text-danger disabled:opacity-50 cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </Tooltip>
+        )}
+      </div>
+    </section>
+  );
+};

@@ -41,6 +41,19 @@ import {
   buildTokenBreakdownItems,
   formatUsageTokens,
 } from "../src/lib/usageStats.ts";
+import {
+  TimeScale,
+  buildCheckpointExport,
+  formatProgress,
+  latestControl,
+  measureAll,
+  parseCheckpointPreview,
+  pendingControl,
+  prioritiesOf,
+  reportPeriods,
+  validReportPeriods,
+} from "../src/lib/timeline.ts";
+import type { TimelineAnnotation, TimelineTask, TimelineTree } from "../src/types/ipc.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -719,5 +732,138 @@ describe("usageStats", () => {
     });
     assert.equal(items.length, 8);
     assert.equal(items.reduce((a, b) => a + b.pct, 0), 100);
+  });
+});
+
+describe("timeline helpers", () => {
+  const makeTask = (overrides: Partial<TimelineTask>): TimelineTask => ({
+    id: "t",
+    parent: null,
+    title: "Task",
+    description: "",
+    status: "pending",
+    done: [0, 1],
+    timeShare: 1,
+    remaining: null,
+    mode: "serial",
+    note: "",
+    details: "",
+    priority: null,
+    history: [],
+    createdAt: 1000,
+    updatedAt: 1000,
+    ...overrides,
+  });
+
+  it("computes weighted rollup progress, retired exclusion, and <100% incomplete cap", () => {
+    const tasks: TimelineTask[] = [
+      makeTask({ id: "root", title: "Root" }),
+      makeTask({
+        id: "a",
+        parent: "root",
+        status: "done",
+        done: [1, 1],
+        timeShare: 3,
+        remaining: 0,
+      }),
+      makeTask({
+        id: "b",
+        parent: "root",
+        status: "active",
+        done: [1, 2],
+        timeShare: 1,
+        remaining: 10,
+      }),
+      makeTask({
+        id: "c",
+        parent: "root",
+        status: "retired",
+        done: [0, 1],
+        timeShare: 10,
+      }),
+    ];
+
+    const measured = measureAll(tasks, true);
+    const rootMeasure = measured.get("root");
+    assert.ok(rootMeasure);
+    assert.equal(rootMeasure.status, "active");
+    assert.equal(rootMeasure.remaining, 10);
+    // (3*1 + 1*0.5) / 4 = 0.875
+    assert.ok(Math.abs(rootMeasure.progress - 0.875) < 1e-6);
+    assert.equal(rootMeasure.parts?.done.leaves, 1);
+    assert.equal(rootMeasure.parts?.active.leaves, 1);
+
+    assert.equal(formatProgress(0.99999, 2), "99.99");
+    assert.equal(formatProgress(1, 2), "100.00");
+  });
+
+  it("inherits and overrides priorities down the task hierarchy", () => {
+    const tasks: TimelineTask[] = [
+      makeTask({ id: "p", priority: "high" }),
+      makeTask({ id: "c1", parent: "p", priority: null }),
+      makeTask({ id: "c2", parent: "p", priority: "low" }),
+      makeTask({ id: "g", parent: "c2", priority: null }),
+    ];
+    const prios = prioritiesOf(tasks);
+    assert.equal(prios.get("p"), "high");
+    assert.equal(prios.get("c1"), "high");
+    assert.equal(prios.get("c2"), "low");
+    assert.equal(prios.get("g"), "low");
+  });
+
+  it("validates report cadence periods and TimeScale coordinate mapping", () => {
+    const periods = reportPeriods({ intervalMs: 15 * 60_000, rollupFactors: [4, 4] });
+    assert.deepEqual(periods, [900_000, 3_600_000, 14_400_000]);
+    assert.equal(validReportPeriods(periods), true);
+    assert.equal(validReportPeriods([30_000]), false);
+
+    const anchor = 1_700_000_000_000;
+    const scale = new TimeScale(anchor, 80);
+    assert.equal(scale.position(anchor), 0);
+    assert.equal(scale.time(0), anchor);
+    assert.ok(scale.ticks(0, 600, 60).length > 0);
+  });
+
+  it("round-trips checkpoint export and preview and inspects pending controls", () => {
+    const now = Date.now();
+    const tree: TimelineTree = {
+      id: "tree-1",
+      title: "Migrate Auth",
+      description: "Move to OAuth2",
+      createdAt: now - 60_000,
+      tasks: [
+        makeTask({ id: "root", title: "Phase 1" }),
+        makeTask({ id: "leaf", parent: "root", title: "Implement", status: "done", done: [1, 1] }),
+      ],
+    };
+    const annotations: TimelineAnnotation[] = [
+      {
+        id: "note-1",
+        target: { kind: "tree", tree: "tree-1" },
+        text: "Check tokens",
+        createdAt: now - 5_000,
+        reply: null,
+      },
+      {
+        id: "ctrl-1",
+        target: { kind: "tree", tree: "tree-1" },
+        text: "Pause tree",
+        createdAt: now - 1_000,
+        reply: null,
+        control: { action: "pause", delivery: "accepted", outcome: null },
+      },
+    ];
+
+    assert.equal(latestControl(annotations, { kind: "tree", tree: "tree-1" })?.id, "ctrl-1");
+    assert.equal(
+      pendingControl(annotations, { kind: "task", tree: "tree-1", task: "leaf" }, [tree], now)?.id,
+      "ctrl-1"
+    );
+
+    const exported = buildCheckpointExport(tree, annotations, "sess-1");
+    const preview = parseCheckpointPreview(exported);
+    assert.equal(preview.title, "Migrate Auth");
+    assert.equal(preview.taskCount, 2);
+    assert.equal(preview.progress, 1);
   });
 });

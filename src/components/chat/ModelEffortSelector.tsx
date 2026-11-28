@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { ProviderIcon } from "@/components/ui/ProviderIcon";
+import { Tooltip } from "@/components/ui/Tooltip";
 import type { ResolvedModel, ThinkingLevel } from "@/types/ipc";
 
 export interface ThinkingOption {
@@ -248,34 +249,35 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
 
   return (
     <div ref={rootRef} className="relative">
-      <button
-        type="button"
-        onClick={() => {
-          if (open) {
-            close();
-          } else {
-            setOpen(true);
-            setEffortMode(false);
-          }
-        }}
-        className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] px-1.5 py-0.5 text-[12px] leading-5 transition-colors hover:bg-hover cursor-pointer"
-        title="Ctrl+Shift+I / Ctrl+Shift+E"
-        aria-haspopup="menu"
-        aria-expanded={open}
-      >
-        {selected && <ProviderIcon model={selected} size={14} />}
-        <span
-          className={`max-w-[180px] truncate ${
-            selected ? "text-tx-secondary hover:text-tx-primary" : "text-tx-tertiary"
-          }`}
+      <Tooltip content="Ctrl+Shift+I / Ctrl+Shift+E" disabled={open}>
+        <button
+          type="button"
+          onClick={() => {
+            if (open) {
+              close();
+            } else {
+              setOpen(true);
+              setEffortMode(false);
+            }
+          }}
+          className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] px-1.5 py-0.5 text-[12px] leading-5 transition-colors hover:bg-hover cursor-pointer"
+          aria-haspopup="menu"
+          aria-expanded={open}
         >
-          {selected ? selected.name : t("composer.noModel")}
-        </span>
-        {selected?.reasoning && activeThinking && (
-          <span className="text-[12px] text-tx-tertiary">· {activeThinking.label}</span>
-        )}
-        <ChevronDown className="h-3 w-3 shrink-0 text-tx-tertiary" />
-      </button>
+          {selected && <ProviderIcon model={selected} size={14} />}
+          <span
+            className={`max-w-[180px] truncate ${
+              selected ? "text-tx-secondary hover:text-tx-primary" : "text-tx-tertiary"
+            }`}
+          >
+            {selected ? selected.name : t("composer.noModel")}
+          </span>
+          {selected?.reasoning && activeThinking && (
+            <span className="text-[12px] text-tx-tertiary">· {activeThinking.label}</span>
+          )}
+          <ChevronDown className="h-3 w-3 shrink-0 text-tx-tertiary" />
+        </button>
+      </Tooltip>
 
       {open && (
         <div
@@ -549,19 +551,19 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                   {thinkingOptions.map((option, idx) => {
                     const isChecked = idx === currentThinkingIdx;
                     return (
-                      <button
-                        key={option.value}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={isChecked}
-                        aria-label={option.label}
-                        title={option.label}
-                        onClick={() => {
-                          if (suppressClickRef.current) return;
-                          commitThinkingIndex(idx, false);
-                        }}
-                        className="h-full flex-1 bg-transparent cursor-pointer focus:outline-none"
-                      />
+                      <Tooltip key={option.value} content={option.label} wrapperClassName="flex h-full flex-1">
+                        <button
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={isChecked}
+                          aria-label={option.label}
+                          onClick={() => {
+                            if (suppressClickRef.current) return;
+                            commitThinkingIndex(idx, false);
+                          }}
+                          className="h-full w-full bg-transparent cursor-pointer focus:outline-none"
+                        />
+                      </Tooltip>
                     );
                   })}
                 </div>

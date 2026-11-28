@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from "react";
 import { X } from "lucide-react";
 import { useAppStore, type WorkbenchTab } from "@/stores/useAppStore";
+import { Tooltip } from "@/components/ui/Tooltip";
 import { useI18n } from "@/lib/i18n";
 import { FileTreeTab } from "@/components/workbench/FileTreeTab";
 import { ChangesDiffTab } from "@/components/workbench/ChangesDiffTab";
@@ -116,15 +117,16 @@ export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
             );
           })}
         </div>
-        <button
-          type="button"
-          onClick={() => setWorkbenchOpen(false)}
-          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--ui-radius-pill)] text-tx-tertiary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
-          title={t("wb.closePane")}
-          aria-label={t("wb.closePane")}
-        >
-          <X className="h-3.5 w-3.5" strokeWidth={1.5} />
-        </button>
+        <Tooltip content={t("wb.closePane")} side="bottom">
+          <button
+            type="button"
+            onClick={() => setWorkbenchOpen(false)}
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--ui-radius-pill)] text-tx-tertiary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
+            aria-label={t("wb.closePane")}
+          >
+            <X className="h-3.5 w-3.5" strokeWidth={1.5} />
+          </button>
+        </Tooltip>
       </div>
 
       {/* Pane Body: Terminal stays mounted to preserve PTY & scrollback */}

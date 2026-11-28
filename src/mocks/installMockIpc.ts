@@ -505,6 +505,44 @@ export function installMockIpc() {
         case "terminal_kill":
           return null;
 
+        // Timeline
+        case "timeline_get_view":
+          return session.timelineView ?? {
+            trees: [],
+            annotations: [],
+            activeTreeId: null,
+            reports: [],
+            error: null,
+          };
+        case "timeline_annotate":
+        case "timeline_control_task":
+        case "timeline_import_tree":
+        case "timeline_import_from_path":
+        case "timeline_remove_tree":
+          return {
+            view: session.timelineView ?? {
+              trees: [],
+              annotations: [],
+              activeTreeId: null,
+              reports: [],
+              error: null,
+            },
+            annotationId: null,
+            treeId: null,
+            reused: false,
+            notified: true,
+            promptToSend: null,
+          };
+        case "timeline_mark_delivery":
+        case "timeline_set_priority":
+          return session.timelineView ?? {
+            trees: [],
+            annotations: [],
+            activeTreeId: null,
+            reports: [],
+            error: null,
+          };
+
         // Updater
         case "app_check_update": {
           const mockAvailable = new URLSearchParams(window.location.search).get("update") === "available";

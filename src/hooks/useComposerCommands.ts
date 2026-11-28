@@ -70,12 +70,16 @@ export function useComposerCommands({
   const loadSessionList = useSessionStore((s) => s.loadSessionList);
   const renameSession = useSessionStore((s) => s.renameSession);
   const forkFrom = useSessionStore((s) => s.forkFrom);
+  const importTimelineFromPath = useSessionStore((s) => s.importTimelineFromPath);
+  const setTimelineUi = useSessionStore((s) => s.setTimelineUi);
 
   const resources = useConfigStore((s) => s.resources);
   const refreshConfig = useConfigStore((s) => s.refreshConfig);
   const refreshResources = useConfigStore((s) => s.refreshResources);
   const openSettings = useAppStore((s) => s.openSettings);
   const setTreeModalOpen = useAppStore((s) => s.setTreeModalOpen);
+  const setWorkbenchOpen = useAppStore((s) => s.setWorkbenchOpen);
+  const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
   const triggerSessionSearch = useAppStore((s) => s.triggerSessionSearch);
 
   const cwd = useWorkspaceStore((s) => s.cwd);
@@ -327,6 +331,53 @@ export function useComposerCommands({
           await runGoalAction("edit", nextObj);
           flashNotice(t("goal.updatedNotice"));
         }
+        return;
+      }
+      if (raw === "/timeline" || raw.startsWith("/timeline ")) {
+        const rest = raw.slice("/timeline".length).trim();
+        if (!rest) {
+          setText("");
+          setActiveWorkbenchTab("tasks");
+          setWorkbenchOpen(true);
+          flashNotice(t("tl.usage"));
+          return;
+        }
+        const refMatch = /^@(?:"([^"\r\n]+)"|([^\s"]+))(?=\s|$)/u.exec(rest);
+        if (!refMatch) {
+          flashNotice(t("tl.usage"), true);
+          return;
+        }
+        const relPath = refMatch[1] ?? refMatch[2] ?? "";
+        const flags = rest.slice(refMatch[0].length).trim().split(/\s+/u).filter(Boolean);
+        if (
+          flags.some((f) => f !== "--continue" && f !== "--copy") ||
+          new Set(flags).size !== flags.length
+        ) {
+          flashNotice(t("tl.usage"), true);
+          return;
+        }
+        if (isRunning) {
+          flashNotice(t("tl.importIdleRequired"), true);
+          return;
+        }
+        if (!current) {
+          await createNewSession(cwd);
+        }
+        clearDraftNow();
+        const res = await importTimelineFromPath(
+          relPath,
+          flags.includes("--copy"),
+          flags.includes("--continue")
+        );
+        if (res.treeId) {
+          setTimelineUi({ treeId: res.treeId, tab: "tasks", detail: null });
+        }
+        setActiveWorkbenchTab("tasks");
+        setWorkbenchOpen(true);
+        const msg = res.reused
+          ? t("tl.importReused", { tree: res.treeId ?? "" })
+          : t("tl.importSuccess", { tree: res.treeId ?? "" });
+        flashNotice(flags.includes("--continue") ? `${msg} ${t("tl.importContinue")}` : msg);
         return;
       }
       if (raw === "/copy") {

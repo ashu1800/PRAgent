@@ -4,6 +4,8 @@ import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
 import { formatElapsedDuration } from "@/lib/agentHelpers";
 import { GoalBanner } from "@/components/chat/GoalBanner";
+import { TimelinePanel } from "@/components/timeline/TimelinePanel";
+import { Tooltip } from "@/components/ui/Tooltip";
 
 export const TasksPaneTab: React.FC = () => {
   const current = useSessionStore((s) => s.current);
@@ -58,6 +60,7 @@ export const TasksPaneTab: React.FC = () => {
   return (
     <div className="flex h-full flex-col overflow-y-auto p-3 space-y-3 text-xs">
       <GoalBanner />
+      <TimelinePanel />
 
       <div className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] px-3 py-2.5 space-y-2">
         <div className="flex items-center justify-between">
@@ -137,18 +140,19 @@ export const TasksPaneTab: React.FC = () => {
                     </span>
                   )}
                   {isChildRunning ? (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void interruptSubagent(sub.rootSessionId, sub.childId);
-                      }}
-                      title={t("subagent.panel.interrupt")}
-                      aria-label={t("subagent.panel.interrupt")}
-                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-danger hover:bg-danger-bg transition-colors cursor-pointer"
-                    >
-                      <OctagonX className="h-3.5 w-3.5" />
-                    </button>
+                    <Tooltip content={t("subagent.panel.interrupt")}>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void interruptSubagent(sub.rootSessionId, sub.childId);
+                        }}
+                        aria-label={t("subagent.panel.interrupt")}
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-danger hover:bg-danger-bg transition-colors cursor-pointer"
+                      >
+                        <OctagonX className="h-3.5 w-3.5" />
+                      </button>
+                    </Tooltip>
                   ) : (
                     <ExternalLink className="h-3 w-3 shrink-0 text-tx-muted opacity-0 group-hover:opacity-100 transition-opacity" />
                   )}

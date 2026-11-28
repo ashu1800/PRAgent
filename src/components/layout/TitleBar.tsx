@@ -39,6 +39,7 @@ import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { api } from "@/lib/tauri";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import { appConfirm } from "@/components/ui/AppDialog";
+import { Tooltip } from "@/components/ui/Tooltip";
 import { useI18n } from "@/lib/i18n";
 
 export const TitleBar: React.FC = () => {
@@ -223,16 +224,18 @@ export const TitleBar: React.FC = () => {
         }`}
       >
         <div className="relative">
-          <button
-            type="button"
-            onClick={() => setMenuOpen((open) => !open)}
-            className={`${iconButton} ${menuOpen ? "bg-hover text-tx-primary" : ""}`}
-            title={t("menu.app")}
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-          >
-            <Menu className="h-[15px] w-[15px]" strokeWidth={1.5} />
-          </button>
+          <Tooltip content={t("menu.app")} side="bottom" disabled={menuOpen}>
+            <button
+              type="button"
+              onClick={() => setMenuOpen((open) => !open)}
+              className={`${iconButton} ${menuOpen ? "bg-hover text-tx-primary" : ""}`}
+              aria-label={t("menu.app")}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+            >
+              <Menu className="h-[15px] w-[15px]" strokeWidth={1.5} />
+            </button>
+          </Tooltip>
 
           {menuOpen && (
             <>
@@ -334,56 +337,67 @@ export const TitleBar: React.FC = () => {
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={toggleSidebar}
-          className={`${iconButton} ${sidebarCollapsed ? "" : "text-tx-primary"}`}
-          title={sidebarCollapsed ? t("win.expandSidebar") : t("win.collapseSidebar")}
-          aria-keyshortcuts="Control+b"
+        <Tooltip
+          content={sidebarCollapsed ? t("win.expandSidebar") : t("win.collapseSidebar")}
+          side="bottom"
         >
-          <PanelLeft className="h-[15px] w-[15px]" strokeWidth={1.5} />
-        </button>
+          <button
+            type="button"
+            onClick={toggleSidebar}
+            className={`${iconButton} ${sidebarCollapsed ? "" : "text-tx-primary"}`}
+            aria-label={sidebarCollapsed ? t("win.expandSidebar") : t("win.collapseSidebar")}
+            aria-keyshortcuts="Control+b"
+          >
+            <PanelLeft className="h-[15px] w-[15px]" strokeWidth={1.5} />
+          </button>
+        </Tooltip>
 
-        <button
-          type="button"
-          onClick={() => void handleHistoryNavigate(-1)}
-          disabled={!canGoBack}
-          className={iconButton}
-          title={t("win.back")}
-          aria-label={t("win.back")}
-        >
-          <ArrowLeft className="h-[15px] w-[15px]" strokeWidth={1.5} />
-        </button>
+        <Tooltip content={t("win.back")} side="bottom" wrapperClassName="inline-flex">
+          <button
+            type="button"
+            onClick={() => void handleHistoryNavigate(-1)}
+            disabled={!canGoBack}
+            className={iconButton}
+            aria-label={t("win.back")}
+          >
+            <ArrowLeft className="h-[15px] w-[15px]" strokeWidth={1.5} />
+          </button>
+        </Tooltip>
 
-        <button
-          type="button"
-          onClick={() => void handleHistoryNavigate(1)}
-          disabled={!canGoForward}
-          className={iconButton}
-          title={t("win.forward")}
-          aria-label={t("win.forward")}
-        >
-          <ArrowRight className="h-[15px] w-[15px]" strokeWidth={1.5} />
-        </button>
+        <Tooltip content={t("win.forward")} side="bottom" wrapperClassName="inline-flex">
+          <button
+            type="button"
+            onClick={() => void handleHistoryNavigate(1)}
+            disabled={!canGoForward}
+            className={iconButton}
+            aria-label={t("win.forward")}
+          >
+            <ArrowRight className="h-[15px] w-[15px]" strokeWidth={1.5} />
+          </button>
+        </Tooltip>
 
         <div className="ml-auto flex items-center gap-0.5">
-          <button
-            type="button"
-            onClick={handleNewSession}
-            className={iconButton}
-            title={t("menu.newSession")}
-          >
-            <SquarePen className="h-[15px] w-[15px]" strokeWidth={1.5} />
-          </button>
+          <Tooltip content={t("menu.newSession")} side="bottom">
+            <button
+              type="button"
+              onClick={handleNewSession}
+              className={iconButton}
+              aria-label={t("menu.newSession")}
+            >
+              <SquarePen className="h-[15px] w-[15px]" strokeWidth={1.5} />
+            </button>
+          </Tooltip>
 
-          <button
-            type="button"
-            onClick={handleOpenFolder}
-            className={iconButton}
-            title={t("menu.openWorkspace")}
-          >
-            <FolderOpen className="h-[15px] w-[15px]" strokeWidth={1.5} />
-          </button>
+          <Tooltip content={t("menu.openWorkspace")} side="bottom">
+            <button
+              type="button"
+              onClick={handleOpenFolder}
+              className={iconButton}
+              aria-label={t("menu.openWorkspace")}
+            >
+              <FolderOpen className="h-[15px] w-[15px]" strokeWidth={1.5} />
+            </button>
+          </Tooltip>
         </div>
       </div>
 
@@ -412,20 +426,25 @@ export const TitleBar: React.FC = () => {
               aria-label={t("sidebar.renameSession")}
             />
           ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setTitleMenuOpen((open) => !open);
-                setOpenInOpen(false);
-              }}
-              className="flex min-w-0 max-w-[300px] items-center gap-1 rounded-lg px-2 py-1 text-[13px] font-medium text-tx-primary transition-colors hover:bg-hover"
-              aria-haspopup="menu"
-              aria-expanded={titleMenuOpen}
-              title={currentSession.name || t("header.untitledSession")}
+            <Tooltip
+              content={currentSession.name || t("header.untitledSession")}
+              side="bottom"
+              disabled={titleMenuOpen}
             >
-              <span className="truncate">{currentSession.name || t("header.untitledSession")}</span>
-              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-tx-tertiary" />
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTitleMenuOpen((open) => !open);
+                  setOpenInOpen(false);
+                }}
+                className="flex min-w-0 max-w-[300px] items-center gap-1 rounded-lg px-2 py-1 text-[13px] font-medium text-tx-primary transition-colors hover:bg-hover"
+                aria-haspopup="menu"
+                aria-expanded={titleMenuOpen}
+              >
+                <span className="truncate">{currentSession.name || t("header.untitledSession")}</span>
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-tx-tertiary" />
+              </button>
+            </Tooltip>
           )}
 
           {titleMenuOpen && (
@@ -516,21 +535,9 @@ export const TitleBar: React.FC = () => {
         (updateStatus === "available" &&
           availableUpdate &&
           dismissedVersion !== availableUpdate.version)) && (
-        <button
-          type="button"
-          onClick={() => {
-            if (updateStatus === "installed") {
-              void relaunchApp();
-            } else {
-              openSettings("general");
-            }
-          }}
-          className={`mr-1.5 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
-            updateStatus === "installed"
-              ? "bg-success-bg text-success hover:opacity-90"
-              : "bg-accent-subtle text-accent hover:bg-accent/20"
-          }`}
-          title={
+        <Tooltip
+          side="bottom"
+          content={
             updateStatus === "installed"
               ? t("settings.updates.installed")
               : availableUpdate
@@ -538,29 +545,45 @@ export const TitleBar: React.FC = () => {
                 : t("settings.updates.checkNow")
           }
         >
-          {updateStatus === "installed" ? (
-            <>
-              <RefreshCw className="h-3 w-3" />
-              <span>{t("titlebar.updateRelaunch")}</span>
-            </>
-          ) : updateStatus === "downloading" ? (
-            <>
-              <Download className="h-3 w-3 animate-pulse" />
-              <span className="tabular-nums">
-                {t("titlebar.updateDownloading", { pct: updateProgressPct })}
-              </span>
-            </>
-          ) : (
-            <>
-              <Download className="h-3 w-3" />
-              <span>
-                {t("titlebar.updateAvailable", {
-                  version: availableUpdate?.version ?? "",
-                })}
-              </span>
-            </>
-          )}
-        </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (updateStatus === "installed") {
+                void relaunchApp();
+              } else {
+                openSettings("general");
+              }
+            }}
+            className={`mr-1.5 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
+              updateStatus === "installed"
+                ? "bg-success-bg text-success hover:opacity-90"
+                : "bg-accent-subtle text-accent hover:bg-accent/20"
+            }`}
+          >
+            {updateStatus === "installed" ? (
+              <>
+                <RefreshCw className="h-3 w-3" />
+                <span>{t("titlebar.updateRelaunch")}</span>
+              </>
+            ) : updateStatus === "downloading" ? (
+              <>
+                <Download className="h-3 w-3 animate-pulse" />
+                <span className="tabular-nums">
+                  {t("titlebar.updateDownloading", { pct: updateProgressPct })}
+                </span>
+              </>
+            ) : (
+              <>
+                <Download className="h-3 w-3" />
+                <span>
+                  {t("titlebar.updateAvailable", {
+                    version: availableUpdate?.version ?? "",
+                  })}
+                </span>
+              </>
+            )}
+          </button>
+        </Tooltip>
       )}
 
       <div className="flex items-center gap-0.5">
@@ -574,70 +597,77 @@ export const TitleBar: React.FC = () => {
         ].map(({ id, label, Icon }) => {
           const active = workbenchOpen && activeWorkbenchTab === id;
           return (
-            <button
-              key={id}
-              type="button"
-              onClick={() => {
-                if (active) {
-                  setWorkbenchOpen(false);
-                } else {
-                  setActiveWorkbenchTab(id);
-                }
-              }}
-              className={`${iconButton} ${
-                active ? "bg-hover text-accent" : ""
-              }`}
-              title={label}
-              aria-label={label}
-              aria-pressed={active}
-            >
-              <Icon className="h-[15px] w-[15px]" />
-            </button>
+            <Tooltip key={id} content={label} side="bottom">
+              <button
+                type="button"
+                onClick={() => {
+                  if (active) {
+                    setWorkbenchOpen(false);
+                  } else {
+                    setActiveWorkbenchTab(id);
+                  }
+                }}
+                className={`${iconButton} ${
+                  active ? "bg-hover text-accent" : ""
+                }`}
+                aria-label={label}
+                aria-pressed={active}
+              >
+                <Icon className="h-[15px] w-[15px]" />
+              </button>
+            </Tooltip>
           );
         })}
         {hasActiveConversation && (
-          <button
-            type="button"
-            onClick={() => setSessionStatusOpen(!sessionStatusOpen)}
-            className={`${iconButton} ${
-              sessionStatusOpen ? "bg-hover text-accent" : ""
-            }`}
-            title={t("session.panel.title")}
-            aria-label={t("session.panel.title")}
-            aria-pressed={sessionStatusOpen}
-          >
-            <Activity className="h-[15px] w-[15px]" />
-          </button>
+          <Tooltip content={t("session.panel.title")} side="bottom">
+            <button
+              type="button"
+              onClick={() => setSessionStatusOpen(!sessionStatusOpen)}
+              className={`${iconButton} ${
+                sessionStatusOpen ? "bg-hover text-accent" : ""
+              }`}
+              aria-label={t("session.panel.title")}
+              aria-pressed={sessionStatusOpen}
+            >
+              <Activity className="h-[15px] w-[15px]" />
+            </button>
+          </Tooltip>
         )}
       </div>
 
       <div className="mx-1 h-4 w-[0.5px] bg-bd-subtle" />
 
       <div className="flex h-full shrink-0 items-center">
-        <button
-          type="button"
-          onClick={() => appWin.minimize().catch(() => {})}
-          className="flex h-full w-11 items-center justify-center text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
-          title={t("win.minimize")}
-        >
-          <Minus className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={() => appWin.toggleMaximize().catch(() => {})}
-          className="flex h-full w-11 items-center justify-center text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
-          title={maximized ? t("win.restore") : t("win.maximize")}
-        >
-          {maximized ? <Copy className="h-3 w-3" /> : <Square className="h-3 w-3" />}
-        </button>
-        <button
-          type="button"
-          onClick={() => appWin.close().catch(() => {})}
-          className="flex h-full w-11 items-center justify-center text-tx-secondary transition-colors hover:bg-[#e81123] hover:text-white"
-          title={t("win.close")}
-        >
-          <X className="h-4 w-4" />
-        </button>
+        <Tooltip content={t("win.minimize")} side="bottom">
+          <button
+            type="button"
+            onClick={() => appWin.minimize().catch(() => {})}
+            className="flex h-full w-11 items-center justify-center text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
+            aria-label={t("win.minimize")}
+          >
+            <Minus className="h-3.5 w-3.5" />
+          </button>
+        </Tooltip>
+        <Tooltip content={maximized ? t("win.restore") : t("win.maximize")} side="bottom">
+          <button
+            type="button"
+            onClick={() => appWin.toggleMaximize().catch(() => {})}
+            className="flex h-full w-11 items-center justify-center text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
+            aria-label={maximized ? t("win.restore") : t("win.maximize")}
+          >
+            {maximized ? <Copy className="h-3 w-3" /> : <Square className="h-3 w-3" />}
+          </button>
+        </Tooltip>
+        <Tooltip content={t("win.close")} side="bottom">
+          <button
+            type="button"
+            onClick={() => appWin.close().catch(() => {})}
+            className="flex h-full w-11 items-center justify-center text-tx-secondary transition-colors hover:bg-[#e81123] hover:text-white"
+            aria-label={t("win.close")}
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </Tooltip>
       </div>
       </div>
     </div>

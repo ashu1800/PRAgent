@@ -6,6 +6,7 @@ export type WorkbenchTab = "files" | "changes" | "terminal" | "plan" | "tasks" |
 export type SettingsSection =
   | "general"
   | "agent"
+  | "timeline"
   | "models"
   | "usage"
   | "skills"

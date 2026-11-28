@@ -45,6 +45,177 @@ export interface SubagentSettings {
   modelSelection?: boolean;
 }
 
+export type TimelineLanguage =
+  | "ui"
+  | "chat"
+  | "en"
+  | "zh-CN"
+  | "ja"
+  | "es"
+  | "fr"
+  | "de"
+  | "ru"
+  | "pt";
+
+export interface TimelineSettings {
+  enabled?: boolean;
+  reportsEnabled?: boolean;
+  intervalMs?: number;
+  rollupFactors?: number[];
+  language?: TimelineLanguage;
+  progressDecimals?: 0 | 1 | 2 | 3;
+  segmentedProgress?: boolean;
+  autoOpenSidebar?: boolean;
+  reminderIterations?: number;
+  taskPrompt?: string;
+  summaryPrompt?: string;
+  levelPrompts?: string[];
+  reportMaxTokens?: number;
+}
+
+export type TimelineTaskStatus =
+  | "pending"
+  | "active"
+  | "paused"
+  | "blocked"
+  | "done"
+  | "retired";
+
+export type TimelinePriority = "P0" | "P1" | "P2" | "P3";
+
+export interface TimelineTaskRevision {
+  parent: string | null;
+  title: string;
+  description: string;
+  status: TimelineTaskStatus;
+  progress: number;
+  done: [number, number];
+  weight: number;
+  note: string;
+  details: string;
+  priority: TimelinePriority | null;
+  at: number;
+  previousProgress: number | null;
+}
+
+export interface TimelineTask {
+  id: string;
+  parent: string | null;
+  title: string;
+  description: string;
+  status: TimelineTaskStatus;
+  done: [number, number];
+  timeShare: number;
+  remaining: number | null;
+  mode: "serial" | "parallel";
+  note: string;
+  details: string;
+  priority: TimelinePriority | null;
+  history: TimelineTaskRevision[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TimelineTree {
+  id: string;
+  title: string;
+  description: string;
+  tasks: TimelineTask[];
+  createdAt: number;
+  lastTaskUpdate?: number;
+}
+
+export interface TimelineTaskReceiptItem {
+  id: string;
+  title: string;
+  note: string;
+  status: TimelineTaskStatus;
+  before: number;
+  after: number;
+}
+
+export interface TimelineTaskReceipt {
+  version: 1;
+  tree: string;
+  title: string;
+  branch: string | null;
+  at: number;
+  previousAt: number | null;
+  before: number;
+  after: number;
+  total: number;
+  tasks: TimelineTaskReceiptItem[];
+}
+
+export type TimelineAnnotationTarget =
+  | { kind: "tree"; tree: string }
+  | { kind: "task"; tree: string; task: string }
+  | { kind: "report"; report: string };
+
+export type TimelineControlAction = "pause" | "resume";
+export type TimelineControlDelivery = "sending" | "accepted" | "unknown";
+export type TimelineControlOutcomeStatus =
+  | "applied"
+  | "completed"
+  | "unavailable"
+  | "answered"
+  | "superseded";
+
+export interface TimelineAnnotationControl {
+  action: TimelineControlAction;
+  delivery: TimelineControlDelivery;
+  outcome: { status: TimelineControlOutcomeStatus; at: number } | null;
+}
+
+export interface TimelineAnnotation {
+  id: string;
+  target: TimelineAnnotationTarget;
+  text: string;
+  createdAt: number;
+  reply: { text: string; createdAt: number } | null;
+  control?: TimelineAnnotationControl;
+}
+
+export interface TimelineReportSummary {
+  progress: string[];
+  uncertainties: string[];
+  userActions: string[];
+}
+
+export interface TimelineIntervalReport {
+  id: string;
+  level: number;
+  start: number;
+  end: number;
+  createdAt?: number;
+  policy: string;
+  children: string[];
+  source: "model" | "no-activity";
+  toolCount: number;
+  covered: number;
+  contextSeq: number;
+  workMs?: number;
+  ranges?: Array<[number, number]>;
+  summary: TimelineReportSummary;
+}
+
+export interface TimelineView {
+  trees: TimelineTree[];
+  annotations: TimelineAnnotation[];
+  activeTreeId: string | null;
+  reports: TimelineIntervalReport[];
+  error: string | null;
+}
+
+export interface TimelineActionResult {
+  view: TimelineView;
+  annotationId?: string | null;
+  treeId?: string | null;
+  reused: boolean;
+  notified: boolean;
+  promptToSend?: string | null;
+}
+
 export type MessageSource =
   | {
       kind: "agentMessage";
@@ -102,6 +273,7 @@ export interface PiSettings {
   compaction?: CompactionSettings;
   retry?: RetrySettings;
   subagent?: SubagentSettings;
+  timeline?: TimelineSettings;
   defaultMaxGoalRounds?: number;
   [key: string]: unknown;
 }
@@ -422,6 +594,7 @@ export interface ToolResultDetails {
   agents?: Array<{ name: string; status: string; description?: string }>;
   timedOut?: boolean;
   timeoutMs?: number;
+  timeline?: TimelineTaskReceipt | null;
 }
 
 export type UserContentPart =
@@ -552,6 +725,7 @@ export interface SessionLoadedState {
   thinkingLevel: ThinkingLevel;
   planMode: boolean;
   goalState?: GoalState | null;
+  timelineView?: TimelineView;
   linearEntries: DisplayEntry[];
   totalEntries: number;
   loadWarnings?: string[];
@@ -709,6 +883,7 @@ export type AgentStreamEvent =
   | { type: "toolApprovalRequested"; approvalId: string; toolCallId: string; toolName: string; arguments: Record<string, unknown> }
   | { type: "toolApprovalResolved"; approvalId: string; approved: boolean }
   | { type: "goalUpdated"; goal?: GoalState | null }
+  | { type: "timelineUpdated"; sessionId: string; timeline: TimelineView }
   | {
       type: "subagentUpdated";
       rootSessionId: string;

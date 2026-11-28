@@ -53,6 +53,7 @@ export function useComposerAutocomplete({
         { id: "cmd-goal-clear", label: "/goal clear", description: t("cmd.goalClearDesc"), insertText: "/goal clear", kind: "command" },
         { id: "cmd-plan", label: "/plan", description: t("cmd.planDesc"), insertText: "/plan", kind: "command" },
         { id: "cmd-plan-off", label: "/plan off", description: t("cmd.planOffDesc"), insertText: "/plan off", kind: "command" },
+        { id: "cmd-timeline", label: "/timeline", description: t("cmd.timelineDesc"), insertText: "/timeline ", kind: "command" },
         { id: "cmd-compact", label: "/compact", description: t("cmd.compactDesc"), insertText: "/compact ", kind: "command" },
         { id: "cmd-tree", label: "/tree", description: t("cmd.treeDesc"), insertText: "/tree", kind: "command" },
         { id: "cmd-fork", label: "/fork", description: t("cmd.forkDesc"), insertText: "/fork", kind: "command" },

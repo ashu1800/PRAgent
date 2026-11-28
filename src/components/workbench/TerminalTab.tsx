@@ -10,6 +10,7 @@ import { useTerminalStore } from "@/stores/useTerminalStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useI18n } from "@/lib/i18n";
+import { Tooltip } from "@/components/ui/Tooltip";
 import { api } from "@/lib/tauri";
 
 const mountedTerminalPanes = new Set<string>();
@@ -189,14 +190,16 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
           );
         })}
 
-        <button
-          type="button"
-          onClick={handleSpawn}
-          className="p-1 rounded text-tx-secondary hover:bg-hover hover:text-tx-primary shrink-0"
-          title={t("term.new")}
-        >
-          <Plus className="w-3.5 h-3.5" />
-        </button>
+        <Tooltip content={t("term.new")}>
+          <button
+            type="button"
+            onClick={handleSpawn}
+            className="p-1 rounded text-tx-secondary hover:bg-hover hover:text-tx-primary shrink-0"
+            aria-label={t("term.new")}
+          >
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+        </Tooltip>
       </div>
 
       {/* Xterm Instances */}

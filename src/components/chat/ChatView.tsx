@@ -27,6 +27,8 @@ import { TurnNavigator } from "./TurnNavigator";
 import { PlanReviewCard } from "./PlanReviewCard";
 import { ToolApprovalCard } from "./ToolApprovalCard";
 import { GoalBanner } from "./GoalBanner";
+import { TaskDock } from "@/components/timeline/TaskDock";
+import { Tooltip } from "@/components/ui/Tooltip";
 import { LiveSessionStatusBar } from "./SessionStatusBadge";
 import { BrandLogo } from "@/components/ui/BrandLogo";
 import type { ToolCardProps } from "@/components/tools/ToolCard";
@@ -665,6 +667,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         {/* Sticky Docked Composer */}
         <div ref={footerRef} className="sticky bottom-0 z-10 mt-auto dsw-composer-mask pt-7 pb-2.5">
           <div className="mx-auto w-full max-w-[772px]">
+            <TaskDock />
             <GoalBanner />
             <QueueBanner />
             <StreamingThinkingStatus hideThinking={hideThinking} />
@@ -675,16 +678,18 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       </div>
 
       {!autoStick && (
-        <button
-          type="button"
-          onClick={scrollToBottom}
-          className={`absolute bottom-36 z-20 flex h-8 w-8 items-center justify-center rounded-full bg-elevated dsw-shadow-popover text-tx-primary hover:bg-hover-solid transition-colors ${
-            sessionStatusOpen ? "max-lg:right-[var(--ui-details-reserve)] lg:right-6" : "right-6"
-          }`}
-          title={t("chat.scrollToBottom")}
-        >
-          <ArrowDown className="w-4 h-4 text-accent" />
-        </button>
+        <Tooltip content={t("chat.scrollToBottom")}>
+          <button
+            type="button"
+            onClick={scrollToBottom}
+            aria-label={t("chat.scrollToBottom")}
+            className={`absolute bottom-36 z-20 flex h-8 w-8 items-center justify-center rounded-full bg-elevated dsw-shadow-popover text-tx-primary hover:bg-hover-solid transition-colors ${
+              sessionStatusOpen ? "max-lg:right-[var(--ui-details-reserve)] lg:right-6" : "right-6"
+            }`}
+          >
+            <ArrowDown className="w-4 h-4 text-accent" />
+          </button>
+        </Tooltip>
       )}
     </div>
   );

@@ -2,6 +2,7 @@ import React, { useRef, useState } from "react";
 import { Target, Pause, Play, Check, Pencil, X, AlertCircle, CheckCircle2 } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
+import { Tooltip } from "@/components/ui/Tooltip";
 import { useI18n } from "@/lib/i18n";
 
 export const GoalBanner: React.FC = () => {
@@ -43,14 +44,16 @@ export const GoalBanner: React.FC = () => {
           <span className="font-medium text-accent shrink-0">{t("goal.pendingBadge")}</span>
           <span className="truncate text-tx-primary">{draftGoalObjective}</span>
         </div>
-        <button
-          type="button"
-          onClick={() => void safeGoalAction("clear")}
-          className="p-1 rounded-lg text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
-          title={t("goal.clearBtn")}
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
+        <Tooltip content={t("goal.clearBtn")}>
+          <button
+            type="button"
+            onClick={() => void safeGoalAction("clear")}
+            className="p-1 rounded-lg text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
+            aria-label={t("goal.clearBtn")}
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </Tooltip>
       </div>
     );
   }
@@ -183,58 +186,66 @@ export const GoalBanner: React.FC = () => {
 
         <div className="flex items-center gap-1 shrink-0">
           {goal.phase === "active" && isRunning ? (
-            <button
-              type="button"
-              onClick={() => void safeGoalAction("pause")}
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
-              title={t("goal.pauseBtn")}
-            >
-              <Pause className="w-3 h-3" />
-              <span>{t("goal.pauseBtn")}</span>
-            </button>
-          ) : (
-            goal.phase !== "complete" && (
+            <Tooltip content={t("goal.pauseBtn")}>
               <button
                 type="button"
-                onClick={() => void handleResume()}
-                className="inline-flex items-center gap-1 rounded-lg bg-accent-subtle px-2 py-1 text-[11px] font-medium text-accent hover:opacity-90 cursor-pointer"
-                title={t("goal.resumeBtn")}
+                onClick={() => void safeGoalAction("pause")}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
               >
-                <Play className="w-3 h-3" />
-                <span>{t("goal.resumeBtn")}</span>
+                <Pause className="w-3 h-3" />
+                <span>{t("goal.pauseBtn")}</span>
               </button>
+            </Tooltip>
+          ) : (
+            goal.phase !== "complete" && (
+              <Tooltip content={t("goal.resumeBtn")}>
+                <button
+                  type="button"
+                  onClick={() => void handleResume()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-accent-subtle px-2 py-1 text-[11px] font-medium text-accent hover:opacity-90 cursor-pointer"
+                >
+                  <Play className="w-3 h-3" />
+                  <span>{t("goal.resumeBtn")}</span>
+                </button>
+              </Tooltip>
             )
           )}
 
           {goal.phase !== "complete" && (
             <>
-              <button
-                type="button"
-                onClick={startEdit}
-                className="p-1 rounded-lg text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
-                title={t("goal.editBtn")}
-              >
-                <Pencil className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
-                onClick={() => void safeGoalAction("complete")}
-                className="p-1 rounded-lg text-tx-muted hover:bg-hover hover:text-success cursor-pointer"
-                title={t("goal.completeBtn")}
-              >
-                <Check className="w-3.5 h-3.5" />
-              </button>
+              <Tooltip content={t("goal.editBtn")}>
+                <button
+                  type="button"
+                  onClick={startEdit}
+                  className="p-1 rounded-lg text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
+                  aria-label={t("goal.editBtn")}
+                >
+                  <Pencil className="w-3 h-3" />
+                </button>
+              </Tooltip>
+              <Tooltip content={t("goal.completeBtn")}>
+                <button
+                  type="button"
+                  onClick={() => void safeGoalAction("complete")}
+                  className="p-1 rounded-lg text-tx-muted hover:bg-hover hover:text-success cursor-pointer"
+                  aria-label={t("goal.completeBtn")}
+                >
+                  <Check className="w-3.5 h-3.5" />
+                </button>
+              </Tooltip>
             </>
           )}
 
-          <button
-            type="button"
-            onClick={() => void safeGoalAction("clear")}
-            className="p-1 rounded-lg text-tx-muted hover:bg-hover hover:text-danger cursor-pointer"
-            title={t("goal.clearBtn")}
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
+          <Tooltip content={t("goal.clearBtn")}>
+            <button
+              type="button"
+              onClick={() => void safeGoalAction("clear")}
+              className="p-1 rounded-lg text-tx-muted hover:bg-hover hover:text-danger cursor-pointer"
+              aria-label={t("goal.clearBtn")}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </Tooltip>
         </div>
       </div>
 

@@ -163,6 +163,13 @@ export function buildSession(scenario: MockScenario): SessionLoadedState {
     thinkingLevel: "medium",
     planMode: false,
     goalState: null,
+    timelineView: {
+      trees: [],
+      annotations: [],
+      activeTreeId: null,
+      reports: [],
+      error: null,
+    },
     linearEntries,
     totalEntries: linearEntries.length,
     contextStats: contextStats(linearEntries.length),

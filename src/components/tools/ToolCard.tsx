@@ -22,9 +22,13 @@ import {
   Clock,
   OctagonX,
   ExternalLink,
+  ListTree,
 } from "lucide-react";
 import type { ToolResultContentPart, ToolResultDetails } from "@/types/ipc";
 import { DiffView } from "./DiffView";
+import { TaskReceiptCard } from "@/components/timeline/TaskReceiptCard";
+import { Tooltip } from "@/components/ui/Tooltip";
+import { formatProgress } from "@/lib/timeline";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
@@ -88,6 +92,7 @@ export const ToolCard: React.FC<ToolCardProps> = ({
     currentSessionId ? s.subagentTrees[currentSessionId] : undefined
   );
   const openSubagentInspector = useSessionStore((s) => s.openSubagentInspector);
+  const openTimelineTask = useSessionStore((s) => s.openTimelineTask);
   const { t } = useI18n();
 
   const pathArg = typeof argumentsObj?.path === "string" ? argumentsObj.path : undefined;
@@ -130,7 +135,9 @@ export const ToolCard: React.FC<ToolCardProps> = ({
                                 ? Clock
                                 : toolName === "interrupt_agent"
                                   ? OctagonX
-                                  : Terminal;
+                                  : toolName.startsWith("timeline_")
+                                    ? ListTree
+                                    : Terminal;
 
   const isDone = status === "done";
   const titleLabel = (() => {
@@ -170,6 +177,16 @@ export const ToolCard: React.FC<ToolCardProps> = ({
           return t("tool.subagent.waitAgent");
         case "interrupt_agent":
           return t("tool.subagent.interrupt");
+        case "timeline_tree":
+          return t("tl.tool.running.tree");
+        case "timeline_tasks":
+          return t("tl.tool.running.tasks");
+        case "timeline_pull":
+          return t("tl.tool.running.pull");
+        case "timeline_read":
+          return t("tl.tool.running.read");
+        case "timeline_reply":
+          return t("tl.tool.running.reply");
         default:
           return t("tool.running.other", { name: toolName });
       }
@@ -210,6 +227,16 @@ export const ToolCard: React.FC<ToolCardProps> = ({
           return t("tool.subagent.waitAgent");
         case "interrupt_agent":
           return t("tool.subagent.interrupt");
+        case "timeline_tree":
+          return t("tl.tool.verb.tree");
+        case "timeline_tasks":
+          return t("tl.tool.verb.tasks");
+        case "timeline_pull":
+          return t("tl.tool.verb.pull");
+        case "timeline_read":
+          return t("tl.tool.verb.read");
+        case "timeline_reply":
+          return t("tl.tool.verb.reply");
         default:
           return t("tool.verb.other", { name: toolName });
       }
@@ -244,9 +271,19 @@ export const ToolCard: React.FC<ToolCardProps> = ({
                                 ? t("tool.subagent.waitAgent")
                                 : toolName === "interrupt_agent"
                                   ? t("tool.subagent.interrupt")
-                                  : toolName === "bash"
-                                    ? t("tool.bash")
-                                    : toolName;
+                                  : toolName === "timeline_tree"
+                                    ? t("tl.tool.verb.tree")
+                                    : toolName === "timeline_tasks"
+                                      ? t("tl.tool.verb.tasks")
+                                      : toolName === "timeline_pull"
+                                        ? t("tl.tool.verb.pull")
+                                        : toolName === "timeline_read"
+                                          ? t("tl.tool.verb.read")
+                                          : toolName === "timeline_reply"
+                                            ? t("tl.tool.verb.reply")
+                                            : toolName === "bash"
+                                              ? t("tool.bash")
+                                              : toolName;
   })();
 
   const summaryText = (() => {
@@ -301,6 +338,19 @@ export const ToolCard: React.FC<ToolCardProps> = ({
         return `${details.running}/${details.limit}`;
       }
       return "tree";
+    }
+    if (toolName === "timeline_tasks" && details?.timeline) {
+      const rec = details.timeline;
+      const before = `${formatProgress(rec.before)}%`;
+      const after = `${formatProgress(rec.after)}%`;
+      return `${rec.title} · ${before === after ? after : `${before} → ${after}`}`;
+    }
+    if (toolName === "timeline_tree") {
+      return typeof argumentsObj?.title === "string"
+        ? argumentsObj.title
+        : typeof argumentsObj?.id === "string"
+          ? argumentsObj.id
+          : "tree";
     }
     if (pathArg) {
       if (toolName === "read" && details?.shownLines) {
@@ -372,14 +422,15 @@ export const ToolCard: React.FC<ToolCardProps> = ({
         {/* Summary / dotted-underline file link */}
         <div className="flex-1 min-w-0 flex items-center gap-1.5">
           {pathArg ? (
-            <button
-              type="button"
-              onClick={handleOpenInWorkbench}
-              className="truncate text-left text-[13px] leading-[24px] underline decoration-dotted underline-offset-[3px] decoration-current hover:text-tx-primary cursor-pointer max-w-full"
-              title={pathArg}
-            >
-              {summaryText}
-            </button>
+            <Tooltip content={pathArg}>
+              <button
+                type="button"
+                onClick={handleOpenInWorkbench}
+                className="truncate text-left text-[13px] leading-[24px] underline decoration-dotted underline-offset-[3px] decoration-current hover:text-tx-primary cursor-pointer max-w-full"
+              >
+                {summaryText}
+              </button>
+            </Tooltip>
           ) : (
             <span
               className={`truncate font-mono text-[12px] leading-[24px] ${
@@ -498,7 +549,11 @@ export const ToolCard: React.FC<ToolCardProps> = ({
       {/* DSH Expanded Card (16px radius, 0.5px border, --dsw-bg-code) */}
       {expanded && (
         <div className="my-1 ml-1 overflow-hidden rounded-2xl border-[0.5px] border-bd-strong bg-code">
-          {(toolName === "edit" || toolName === "write") &&
+          {toolName === "timeline_tasks" && details?.timeline && !isError ? (
+            <div className="p-2 bg-canvas">
+              <TaskReceiptCard receipt={details.timeline} onOpenTask={openTimelineTask} />
+            </div>
+          ) : (toolName === "edit" || toolName === "write") &&
           details?.hunks &&
           details.hunks.length > 0 ? (
             <DiffView hunks={details.hunks} />

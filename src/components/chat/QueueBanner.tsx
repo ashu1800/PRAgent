@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { CornerDownRight, FastForward, X } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
+import { Tooltip } from "@/components/ui/Tooltip";
 import { useI18n } from "@/lib/i18n";
 
 export const QueueBanner: React.FC = () => {
@@ -41,14 +42,16 @@ export const QueueBanner: React.FC = () => {
             {t("queue.steer")}
           </span>
           <span className="truncate flex-1 text-tx-primary">{item.text}</span>
-          <button
-            type="button"
-            onClick={() => handleRemove("steer", item.id)}
-            className="p-0.5 rounded text-tx-muted hover:text-tx-primary hover:bg-hover"
-            title={t("queue.cancelRestore")}
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
+          <Tooltip content={t("queue.cancelRestore")}>
+            <button
+              type="button"
+              onClick={() => handleRemove("steer", item.id)}
+              className="p-0.5 rounded text-tx-muted hover:text-tx-primary hover:bg-hover"
+              aria-label={t("queue.cancelRestore")}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </Tooltip>
         </div>
       ))}
       {followUpQueue.map((item) => (
@@ -58,14 +61,16 @@ export const QueueBanner: React.FC = () => {
             {t("queue.followUp")}
           </span>
           <span className="truncate flex-1 text-tx-primary">{item.text}</span>
-          <button
-            type="button"
-            onClick={() => handleRemove("followUp", item.id)}
-            className="p-0.5 rounded text-tx-muted hover:text-tx-primary hover:bg-hover"
-            title={t("queue.cancelRestore")}
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
+          <Tooltip content={t("queue.cancelRestore")}>
+            <button
+              type="button"
+              onClick={() => handleRemove("followUp", item.id)}
+              className="p-0.5 rounded text-tx-muted hover:text-tx-primary hover:bg-hover"
+              aria-label={t("queue.cancelRestore")}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </Tooltip>
         </div>
       ))}
     </div>

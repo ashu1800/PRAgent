@@ -5,5 +5,6 @@ pub mod session_cmd;
 pub mod skills_cmd;
 pub mod subagent_cmd;
 pub mod terminal_cmd;
+pub mod timeline_cmd;
 pub mod updater_cmd;
 pub mod workspace_cmd;

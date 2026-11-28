@@ -3,6 +3,9 @@ use serde::{Deserialize, Serialize};
 use crate::config::settings::ThinkingLevel;
 use crate::llm::AgentMessage;
 use crate::session::goal::GoalState;
+use crate::session::timeline::{
+    ControlDelivery, IntervalReport, Priority, TaskReceipt, TimelineAnnotation, TimelineTree,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -163,6 +166,59 @@ pub enum SessionPayload {
         started_at: i64,
         #[serde(rename = "finishedAt")]
         finished_at: i64,
+    },
+    TimelineTreeUpdate {
+        #[serde(rename = "callId")]
+        call_id: String,
+        tree: TimelineTree,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        receipt: Option<TaskReceipt>,
+    },
+    TimelineSelect {
+        #[serde(rename = "callId")]
+        call_id: String,
+        #[serde(rename = "treeId")]
+        tree_id: String,
+    },
+    TimelineRemove {
+        #[serde(rename = "treeId")]
+        tree_id: String,
+    },
+    TimelineImport {
+        #[serde(rename = "callId")]
+        call_id: String,
+        tree: TimelineTree,
+        #[serde(default)]
+        annotations: Vec<TimelineAnnotation>,
+    },
+    TimelineAnnotationAdd {
+        annotation: TimelineAnnotation,
+    },
+    TimelineAnnotationDelivery {
+        id: String,
+        delivery: ControlDelivery,
+    },
+    TimelineAnnotationReply {
+        id: String,
+        text: String,
+        #[serde(rename = "createdAt")]
+        created_at: i64,
+    },
+    TimelinePriority {
+        #[serde(rename = "treeId")]
+        tree_id: String,
+        #[serde(rename = "taskId")]
+        task_id: String,
+        priority: Option<Priority>,
+        #[serde(rename = "createdAt")]
+        created_at: i64,
+    },
+    TimelineReport {
+        report: IntervalReport,
+    },
+    TimelineFailure {
+        id: String,
+        message: String,
     },
     /// Preserves unknown custom/extension JSONL entries without breaking the parentId chain
     #[serde(other)]

@@ -29,6 +29,12 @@ import type {
   ImportSkillsResult,
   TerminalEvent,
   ThinkingLevel,
+  TimelineActionResult,
+  TimelineAnnotationTarget,
+  TimelineControlAction,
+  TimelineControlDelivery,
+  TimelinePriority,
+  TimelineView,
   UiPreferences,
   UsageStatsReport,
 } from "@/types/ipc";
@@ -427,6 +433,80 @@ export const api = {
 
   terminalKill(terminalId: string): Promise<void> {
     return invoke("terminal_kill", { terminalId });
+  },
+
+  // Timeline
+  timelineGetView(sessionId: string): Promise<TimelineView> {
+    return invoke("timeline_get_view", { sessionId });
+  },
+
+  timelineAnnotate(
+    sessionId: string,
+    id: string,
+    target: TimelineAnnotationTarget,
+    text: string
+  ): Promise<TimelineActionResult> {
+    return invoke("timeline_annotate", { sessionId, id, target, text });
+  },
+
+  timelineControlTask(
+    sessionId: string,
+    action: TimelineControlAction,
+    treeId: string,
+    taskId?: string
+  ): Promise<TimelineActionResult> {
+    return invoke("timeline_control_task", { sessionId, action, treeId, taskId });
+  },
+
+  timelineMarkDelivery(
+    sessionId: string,
+    id: string,
+    delivery: TimelineControlDelivery
+  ): Promise<TimelineView> {
+    return invoke("timeline_mark_delivery", { sessionId, id, delivery });
+  },
+
+  timelineSetPriority(
+    sessionId: string,
+    treeId: string,
+    taskId: string,
+    priority: TimelinePriority | null
+  ): Promise<TimelineView> {
+    return invoke("timeline_set_priority", { sessionId, treeId, taskId, priority });
+  },
+
+  timelineImportTree(
+    sessionId: string,
+    callId: string,
+    content: string,
+    copy: boolean,
+    shouldContinue: boolean
+  ): Promise<TimelineActionResult> {
+    return invoke("timeline_import_tree", {
+      sessionId,
+      callId,
+      content,
+      copy,
+      shouldContinue,
+    });
+  },
+
+  timelineImportFromPath(
+    sessionId: string,
+    path: string,
+    copy: boolean,
+    shouldContinue: boolean
+  ): Promise<TimelineActionResult> {
+    return invoke("timeline_import_from_path", {
+      sessionId,
+      path,
+      copy,
+      shouldContinue,
+    });
+  },
+
+  timelineRemoveTree(sessionId: string, treeId: string): Promise<TimelineActionResult> {
+    return invoke("timeline_remove_tree", { sessionId, treeId });
   },
 
   // Updater

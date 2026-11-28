@@ -1,7 +1,6 @@
 import React, { useState } from "react";
 import {
   AlertCircle,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Loader2,
@@ -56,6 +55,21 @@ export function summarizeCompletedCalls(
       case "update_goal":
         pushUnique(t("tool.verb.goal"));
         break;
+      case "timeline_tree":
+        pushUnique(t("tl.tool.verb.tree"));
+        break;
+      case "timeline_tasks":
+        pushUnique(t("tl.tool.verb.tasks"));
+        break;
+      case "timeline_pull":
+        pushUnique(t("tl.tool.verb.pull"));
+        break;
+      case "timeline_read":
+        pushUnique(t("tl.tool.verb.read"));
+        break;
+      case "timeline_reply":
+        pushUnique(t("tl.tool.verb.reply"));
+        break;
       default:
         pushUnique(t("tool.verb.other", { name: c.toolName }));
     }
@@ -106,6 +120,16 @@ export function describeRunningCall(c: ToolCardProps, t: TranslateFn): string {
       case "create_goal":
       case "update_goal":
         return t("tool.running.goal");
+      case "timeline_tree":
+        return t("tl.tool.running.tree");
+      case "timeline_tasks":
+        return t("tl.tool.running.tasks");
+      case "timeline_pull":
+        return t("tl.tool.running.pull");
+      case "timeline_read":
+        return t("tl.tool.running.read");
+      case "timeline_reply":
+        return t("tl.tool.running.reply");
       default:
         return t("tool.running.other", { name: c.toolName });
     }
@@ -172,9 +196,7 @@ const GroupedCallsInner: React.FC<{
           <Loader2 className="w-3.5 h-3.5 animate-spin text-accent shrink-0" />
         ) : errorCount > 0 ? (
           <AlertCircle className="w-3.5 h-3.5 text-danger shrink-0" />
-        ) : (
-          <CheckCircle2 className="w-3.5 h-3.5 text-success shrink-0" />
-        )}
+        ) : null}
         <span
           className={`truncate ${
             runningCall ? "text-tx-primary" : "text-tx-tertiary group-hover:text-tx-secondary"

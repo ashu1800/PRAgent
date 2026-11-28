@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
+import { Tooltip } from "@/components/ui/Tooltip";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
@@ -346,32 +347,36 @@ export const Composer: React.FC<ComposerProps> = ({
           <div className="flex flex-wrap gap-2 px-1 pt-0.5">
             {images.map((im, idx) => (
               <div key={idx} className="relative group">
-                <button
-                  type="button"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    setPreviewImage(im);
-                  }}
-                  title={t("composer.previewImage")}
-                  className="block cursor-zoom-in"
-                >
-                  <img
-                    src={`data:${im.mimeType};base64,${im.data}`}
-                    alt={im.name || "image"}
-                    className="h-14 w-14 rounded-xl object-cover border-[0.5px] border-bd-strong"
-                  />
-                </button>
-                <button
-                  type="button"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    setImages(images.filter((_, i) => i !== idx));
-                  }}
-                  className="absolute -top-1.5 -right-1.5 rounded-full bg-brand text-brand-fg p-0.5 shadow"
-                  title={t("composer.removeImage")}
-                >
-                  <X className="w-3 h-3" />
-                </button>
+                <Tooltip content={t("composer.previewImage")}>
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setPreviewImage(im);
+                    }}
+                    aria-label={t("composer.previewImage")}
+                    className="block cursor-zoom-in"
+                  >
+                    <img
+                      src={`data:${im.mimeType};base64,${im.data}`}
+                      alt={im.name || "image"}
+                      className="h-14 w-14 rounded-xl object-cover border-[0.5px] border-bd-strong"
+                    />
+                  </button>
+                </Tooltip>
+                <Tooltip content={t("composer.removeImage")}>
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setImages(images.filter((_, i) => i !== idx));
+                    }}
+                    className="absolute -top-1.5 -right-1.5 rounded-full bg-brand text-brand-fg p-0.5 shadow"
+                    aria-label={t("composer.removeImage")}
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </Tooltip>
               </div>
             ))}
           </div>
@@ -417,19 +422,20 @@ export const Composer: React.FC<ComposerProps> = ({
               e.target.value = "";
             }}
           />
-          <button
-            type="button"
-            disabled={isWorkspaceTrigger}
-            onClick={(e) => {
-              e.stopPropagation();
-              fileInputRef.current?.click();
-            }}
-            className="grid place-items-center h-7 w-7 shrink-0 rounded-[var(--ui-radius-pill)] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors disabled:opacity-40 cursor-pointer"
-            title={t("composer.attachImage")}
-            aria-label={t("composer.attachImage")}
-          >
-            <Plus className="w-4 h-4" strokeWidth={1.75} />
-          </button>
+          <Tooltip content={t("composer.attachImage")} wrapperClassName="inline-flex shrink-0">
+            <button
+              type="button"
+              disabled={isWorkspaceTrigger}
+              onClick={(e) => {
+                e.stopPropagation();
+                fileInputRef.current?.click();
+              }}
+              className="grid place-items-center h-7 w-7 shrink-0 rounded-[var(--ui-radius-pill)] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors disabled:opacity-40 cursor-pointer"
+              aria-label={t("composer.attachImage")}
+            >
+              <Plus className="w-4 h-4" strokeWidth={1.75} />
+            </button>
+          </Tooltip>
 
           <textarea
             ref={textareaRef}
@@ -460,73 +466,80 @@ export const Composer: React.FC<ComposerProps> = ({
           <div className="flex items-center gap-1.5 shrink-0">
             {isRunning && hasDraft && (
               <div className="inline-flex items-center rounded-[var(--ui-radius-pill)] border-[0.5px] border-bd-strong bg-surface p-0.5 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => setQueueMode("steer")}
-                  className={`rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
-                    queueMode === "steer"
-                      ? "bg-active text-accent font-medium"
-                      : "text-tx-tertiary hover:text-tx-primary"
-                  }`}
-                  title={t("composer.steerTip")}
-                >
-                  {t("composer.steerLabel")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setQueueMode("followUp")}
-                  className={`rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
-                    queueMode === "followUp"
-                      ? "bg-active text-accent font-medium"
-                      : "text-tx-tertiary hover:text-tx-primary"
-                  }`}
-                  title={t("composer.followUpTip")}
-                >
-                  {t("composer.followUpLabel")}
-                </button>
+                <Tooltip content={t("composer.steerTip")}>
+                  <button
+                    type="button"
+                    onClick={() => setQueueMode("steer")}
+                    className={`rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
+                      queueMode === "steer"
+                        ? "bg-active text-accent font-medium"
+                        : "text-tx-tertiary hover:text-tx-primary"
+                    }`}
+                  >
+                    {t("composer.steerLabel")}
+                  </button>
+                </Tooltip>
+                <Tooltip content={t("composer.followUpTip")}>
+                  <button
+                    type="button"
+                    onClick={() => setQueueMode("followUp")}
+                    className={`rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
+                      queueMode === "followUp"
+                        ? "bg-active text-accent font-medium"
+                        : "text-tx-tertiary hover:text-tx-primary"
+                    }`}
+                  >
+                    {t("composer.followUpLabel")}
+                  </button>
+                </Tooltip>
               </div>
             )}
 
             {showStopButton ? (
-              <button
-                type="button"
-                onClick={abortRun}
-                className="grid place-items-center h-7 w-7 rounded-[var(--ui-radius-pill)] bg-accent text-white hover:bg-accent-hover transition-colors cursor-pointer"
-                title={t("composer.stop")}
-                aria-label={t("composer.stop")}
-              >
-                <span className="h-2.5 w-2.5 rounded-[2px] bg-white block" />
-              </button>
+              <Tooltip content={t("composer.stop")}>
+                <button
+                  type="button"
+                  onClick={abortRun}
+                  className="grid place-items-center h-7 w-7 rounded-[var(--ui-radius-pill)] bg-accent text-white hover:bg-accent-hover transition-colors cursor-pointer"
+                  aria-label={t("composer.stop")}
+                >
+                  <span className="h-2.5 w-2.5 rounded-[2px] bg-white block" />
+                </button>
+              </Tooltip>
             ) : (
-              <button
-                type="button"
-                disabled={!cwd || !hasDraft}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void handleSubmit();
-                }}
-                className={`grid place-items-center h-7 w-7 rounded-[var(--ui-radius-pill)] transition-colors ${
-                  hasDraft && cwd
-                    ? "bg-accent text-white hover:bg-accent-hover cursor-pointer"
-                    : "text-tx-muted cursor-default"
-                }`}
-                title={
+              <Tooltip
+                wrapperClassName="inline-flex"
+                content={
                   isRunning
                     ? queueMode === "followUp"
                       ? t("composer.followUpTip")
                       : t("composer.steerTip")
                     : t("composer.sendTip")
                 }
-                aria-label={t("composer.sendTip")}
               >
-                {isRunning ? (
-                  <FastForward className="w-3.5 h-3.5" />
-                ) : hasDraft ? (
-                  <ArrowUp className="w-4 h-4 stroke-[2]" />
-                ) : (
-                  <CornerDownLeft className="w-3.5 h-3.5" strokeWidth={1.5} />
-                )}
-              </button>
+                <button
+                  type="button"
+                  disabled={!cwd || !hasDraft}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleSubmit();
+                  }}
+                  className={`grid place-items-center h-7 w-7 rounded-[var(--ui-radius-pill)] transition-colors ${
+                    hasDraft && cwd
+                      ? "bg-accent text-white hover:bg-accent-hover cursor-pointer"
+                      : "text-tx-muted cursor-default"
+                  }`}
+                  aria-label={t("composer.sendTip")}
+                >
+                  {isRunning ? (
+                    <FastForward className="w-3.5 h-3.5" />
+                  ) : hasDraft ? (
+                    <ArrowUp className="w-4 h-4 stroke-[2]" />
+                  ) : (
+                    <CornerDownLeft className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  )}
+                </button>
+              </Tooltip>
             )}
           </div>
         </div>
@@ -535,27 +548,28 @@ export const Composer: React.FC<ComposerProps> = ({
       {/* Status Row below Composer Card: Permission Mode (left) · Model/Effort + Context Ring (right) */}
       <div className="mt-1.5 flex items-center justify-between gap-2 px-1 text-[12px]">
         <div className="relative flex items-center gap-2 min-w-0">
-          <button
-            type="button"
-            onClick={() => setPermMenuOpen((open) => !open)}
-            title={`${permissionTip} (Ctrl+Shift+M)`}
-            aria-haspopup="menu"
-            aria-expanded={permMenuOpen}
-            className={`inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] px-1.5 py-0.5 text-[12px] transition-colors hover:bg-hover cursor-pointer ${
-              permissionMode === "full"
-                ? "text-danger"
-                : permissionMode === "readOnly"
-                  ? "text-accent"
-                  : "text-tx-secondary hover:text-tx-primary"
-            }`}
-          >
-            {permissionMode === "readOnly" ? (
-              <Shield className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
-            ) : (
-              <ShieldAlert className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
-            )}
-            <span className="truncate">{permissionLabel}</span>
-          </button>
+          <Tooltip content={`${permissionTip} (Ctrl+Shift+M)`} disabled={permMenuOpen}>
+            <button
+              type="button"
+              onClick={() => setPermMenuOpen((open) => !open)}
+              aria-haspopup="menu"
+              aria-expanded={permMenuOpen}
+              className={`inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] px-1.5 py-0.5 text-[12px] transition-colors hover:bg-hover cursor-pointer ${
+                permissionMode === "full"
+                  ? "text-danger"
+                  : permissionMode === "readOnly"
+                    ? "text-accent"
+                    : "text-tx-secondary hover:text-tx-primary"
+              }`}
+            >
+              {permissionMode === "readOnly" ? (
+                <Shield className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
+              ) : (
+                <ShieldAlert className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
+              )}
+              <span className="truncate">{permissionLabel}</span>
+            </button>
+          </Tooltip>
 
           {permMenuOpen && (
             <>
@@ -590,47 +604,49 @@ export const Composer: React.FC<ComposerProps> = ({
           )}
 
           {planMode && (
-            <button
-              type="button"
-              disabled={isWorkspaceTrigger}
-              onClick={async () => {
-                try {
-                  const next = await togglePlanMode();
-                  flashNotice(next ? t("plan.enabledNotice") : t("plan.disabledNotice"));
-                } catch (err) {
-                  flashNotice(String(err), true);
-                }
-              }}
-              title={t("plan.toggleTip")}
-              className="inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] bg-warning-bg px-1.5 py-0.5 text-[11px] font-medium text-warning transition-colors hover:opacity-90 disabled:opacity-40 cursor-pointer"
-            >
-              <Compass className="w-3 h-3" strokeWidth={1.5} />
-              <span>{t("plan.badgeOn")}</span>
-            </button>
+            <Tooltip content={t("plan.toggleTip")}>
+              <button
+                type="button"
+                disabled={isWorkspaceTrigger}
+                onClick={async () => {
+                  try {
+                    const next = await togglePlanMode();
+                    flashNotice(next ? t("plan.enabledNotice") : t("plan.disabledNotice"));
+                  } catch (err) {
+                    flashNotice(String(err), true);
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] bg-warning-bg px-1.5 py-0.5 text-[11px] font-medium text-warning transition-colors hover:opacity-90 disabled:opacity-40 cursor-pointer"
+              >
+                <Compass className="w-3 h-3" strokeWidth={1.5} />
+                <span>{t("plan.badgeOn")}</span>
+              </button>
+            </Tooltip>
           )}
 
           {current?.goalState && current.goalState.phase !== "complete" && (
-            <button
-              type="button"
-              disabled={isWorkspaceTrigger}
-              onClick={() => {
-                const g = current.goalState!;
-                flashNotice(
-                  `${t("goal.statusPrefix")}: ${g.objective} (${g.roundsUsed}/${g.maxGoalRounds})`
-                );
-              }}
-              title={t("goal.toggleTip")}
-              className={`inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] px-1.5 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-40 cursor-pointer ${
-                current.goalState.phase === "active"
-                  ? "bg-accent-subtle text-accent"
-                  : "bg-surface text-tx-secondary hover:bg-hover hover:text-tx-primary"
-              }`}
-            >
-              <Target className="w-3 h-3" strokeWidth={1.5} />
-              <span>
-                {`${t("goal.badge")} ${current.goalState.roundsUsed}/${current.goalState.maxGoalRounds}`}
-              </span>
-            </button>
+            <Tooltip content={t("goal.toggleTip")}>
+              <button
+                type="button"
+                disabled={isWorkspaceTrigger}
+                onClick={() => {
+                  const g = current.goalState!;
+                  flashNotice(
+                    `${t("goal.statusPrefix")}: ${g.objective} (${g.roundsUsed}/${g.maxGoalRounds})`
+                  );
+                }}
+                className={`inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] px-1.5 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-40 cursor-pointer ${
+                  current.goalState.phase === "active"
+                    ? "bg-accent-subtle text-accent"
+                    : "bg-surface text-tx-secondary hover:bg-hover hover:text-tx-primary"
+                }`}
+              >
+                <Target className="w-3 h-3" strokeWidth={1.5} />
+                <span>
+                  {`${t("goal.badge")} ${current.goalState.roundsUsed}/${current.goalState.maxGoalRounds}`}
+                </span>
+              </button>
+            </Tooltip>
           )}
         </div>
 
@@ -686,14 +702,16 @@ export const Composer: React.FC<ComposerProps> = ({
               alt={previewImage.name || "image"}
               className="max-h-[85vh] max-w-[90vw] rounded-xl object-contain shadow-2xl"
             />
-            <button
-              type="button"
-              onClick={() => setPreviewImage(null)}
-              className="absolute -right-2 -top-2 grid h-7 w-7 place-items-center rounded-full bg-elevated text-tx-primary shadow-lg hover:bg-hover-solid"
-              title={t("composer.closePreview")}
-            >
-              <X className="h-4 w-4" />
-            </button>
+            <Tooltip content={t("composer.closePreview")}>
+              <button
+                type="button"
+                onClick={() => setPreviewImage(null)}
+                className="absolute -right-2 -top-2 grid h-7 w-7 place-items-center rounded-full bg-elevated text-tx-primary shadow-lg hover:bg-hover-solid"
+                aria-label={t("composer.closePreview")}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </Tooltip>
           </div>
         </div>
       )}

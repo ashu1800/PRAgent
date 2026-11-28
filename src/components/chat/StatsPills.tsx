@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Gauge, Database, Coins } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useConfigStore } from "@/stores/useConfigStore";
+import { Tooltip } from "@/components/ui/Tooltip";
 import { useI18n } from "@/lib/i18n";
 import {
   computeCacheHitRatePct,
@@ -400,13 +401,12 @@ export const StatsPills: React.FC = () => {
 
       {/* Pill 2b: Session Cumulative USD Cost (when model cost rates configured) */}
       {metrics.hasCost && (
-        <span
-          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md"
-          title={t("stats.costTip")}
-        >
-          <Coins className="w-3.5 h-3.5 text-tx-muted" />
-          <span>${metrics.totalCostUsd.toFixed(metrics.totalCostUsd >= 0.1 ? 2 : 4)}</span>
-        </span>
+        <Tooltip content={t("stats.costTip")}>
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md">
+            <Coins className="w-3.5 h-3.5 text-tx-muted" />
+            <span>${metrics.totalCostUsd.toFixed(metrics.totalCostUsd >= 0.1 ? 2 : 4)}</span>
+          </span>
+        </Tooltip>
       )}
 
       {/* Pill 3: Interactive Context Meter Ring & Breakdown Popover */}
@@ -498,18 +498,19 @@ export const StatsPills: React.FC = () => {
           );
         })()}
 
-        <button
-          type="button"
-          onClick={() =>
-            setOpenPopover((prev) => (prev === "context" ? null : "context"))
-          }
-          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md transition-colors cursor-pointer ${
-            openPopover === "context"
-              ? "bg-hover text-tx-primary"
-              : "hover:bg-hover hover:text-tx-secondary"
-          }`}
-          title={t("stats.contextTip")}
-        >
+        <Tooltip content={t("stats.contextTip")} disabled={openPopover === "context"}>
+          <button
+            type="button"
+            onClick={() =>
+              setOpenPopover((prev) => (prev === "context" ? null : "context"))
+            }
+            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md transition-colors cursor-pointer ${
+              openPopover === "context"
+                ? "bg-hover text-tx-primary"
+                : "hover:bg-hover hover:text-tx-secondary"
+            }`}
+            aria-label={t("stats.contextTip")}
+          >
           <svg width="14" height="14" viewBox="0 0 14 14" className="-rotate-90">
             <circle
               cx="7"
@@ -539,7 +540,8 @@ export const StatsPills: React.FC = () => {
             />
           </svg>
           <span>{metrics.contextPct}%</span>
-        </button>
+          </button>
+        </Tooltip>
       </div>
     </div>
   );

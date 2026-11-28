@@ -1,11 +1,12 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { EMPTY_PROCESS_PLAN, planProcessSegments } from "@/lib/processSegments";
 import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { isUserTurnBoundary, summarizeTurnDiff } from "@/lib/chatTurns";
 import { MessageBubble, type PairedToolResult } from "./MessageBubble";
+import { Tooltip } from "@/components/ui/Tooltip";
 import type { DisplayEntry } from "@/types/ipc";
 
 export interface TurnUsage {
@@ -116,6 +117,13 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
   );
 
   const userEntries = entries.filter(isUserEntry);
+  const turnAssistants = entries.filter(isAssistantEntry);
+  const lastAssistantEntry = turnAssistants[turnAssistants.length - 1];
+  const isAbortedTurn =
+    completed &&
+    lastAssistantEntry?.kind === "message" &&
+    lastAssistantEntry.message.role === "assistant" &&
+    lastAssistantEntry.message.stopReason === "aborted";
   const finalEntry = completed ? pickFinalAnswer(entries) : null;
   const turnDiffSummary = useMemo(
     () => (completed ? summarizeTurnDiff(entries) : null),
@@ -168,6 +176,12 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
         turnDiffSummary={
           finalEntry && entry.id === finalEntry.id ? turnDiffSummary ?? undefined : undefined
         }
+        suppressAbortedNote={
+          compactProcess &&
+          processEntries.length > 0 &&
+          isAbortedTurn &&
+          !hasText(entry)
+        }
       />
     </div>
   );
@@ -187,27 +201,31 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
           {userEntries.map((entry) => renderEntry(entry))}
 
           {processEntries.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setOpen((value) => !value)}
-              aria-expanded={open}
-              title={open ? t("chat.collapseTask") : t("chat.expandTask")}
-              className="group/task flex max-w-full items-center gap-1.5 self-start rounded-lg px-1 py-1 -mx-1 text-[12px] leading-5 text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-secondary"
-            >
-              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" />
-              <span className="truncate">
-                {duration
-                  ? t("chat.taskCompletedWithDuration", { duration })
-                  : t("chat.taskCompleted")}
-              </span>
-              <span className="text-tx-muted opacity-60 transition-opacity group-hover/task:opacity-100">
-                {open ? (
-                  <ChevronDown className="h-3.5 w-3.5" />
-                ) : (
-                  <ChevronRight className="h-3.5 w-3.5" />
-                )}
-              </span>
-            </button>
+            <Tooltip content={open ? t("chat.collapseTask") : t("chat.expandTask")}>
+              <button
+                type="button"
+                onClick={() => setOpen((value) => !value)}
+                aria-expanded={open}
+                className="group/task flex max-w-full items-center gap-1 self-start rounded-lg px-1 py-1 -mx-1 text-[13px] leading-5 text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-secondary"
+              >
+                <span className="truncate">
+                  {isAbortedTurn
+                    ? duration
+                      ? t("chat.taskAbortedWithDuration", { duration })
+                      : t("chat.taskAborted")
+                    : duration
+                      ? t("chat.taskCompletedWithDuration", { duration })
+                      : t("chat.taskCompleted")}
+                </span>
+                <span className="text-tx-muted opacity-60 transition-opacity group-hover/task:opacity-100">
+                  {open ? (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  )}
+                </span>
+              </button>
+            </Tooltip>
           )}
 
           {open && processEntries.map((entry) => renderEntry(entry))}

@@ -13,8 +13,14 @@ use crate::agent::state::{
     PlanReviewDecision, QueuedInput, ToolApprovalDecision,
 };
 use crate::agent::system_prompt::{
-    apply_subagent_turn_guidance, build_system_prompt_with_options, build_transient_mode_reminder,
-    SubagentTurnGuidance, SystemPromptOptions,
+    apply_subagent_turn_guidance, build_system_prompt_with_options,
+    build_transient_mode_reminder_with_timeline, timeline_task_language_instruction,
+    SubagentTurnGuidance, SystemPromptOptions, TIMELINE_PLANNING_INSTRUCTIONS,
+    TIMELINE_WORKER_INSTRUCTIONS,
+};
+use crate::agent::timeline_exec::{build_timeline_turn_reminder, handle_timeline_tool};
+use crate::agent::timeline_reports::{
+    check_and_emit_due_reports, resolve_report_language, ReportSnapshot,
 };
 use crate::config::auth::AuthStore;
 use crate::config::models::{
@@ -24,6 +30,7 @@ use crate::config::models::{
 use crate::config::oauth::refresh_oauth_if_expired;
 use crate::config::paths::PiPaths;
 use crate::config::settings::{load_settings, merge_settings, PiSettings};
+use crate::config::ui_prefs::load_ui_prefs;
 use crate::error::{AppError, AppResult};
 use crate::llm::registry::ProviderRegistry;
 use crate::llm::{
@@ -39,12 +46,14 @@ use crate::session::goal::{
 };
 use crate::session::manager::SessionManager;
 use crate::session::schema::{DisplayEntry, MessageSource, SessionPayload};
+use crate::session::timeline::{TimelineView, DEFAULT_MAX_TASKS};
 use crate::subagent::executor::execute_subagent_tool;
 use crate::subagent::names::ROOT_AGENT_NAME;
 use crate::subagent::RootSessionSpec;
 use crate::tools::{
-    exit_plan_mode_tool_definition, is_subagent_tool_name, tool_definitions_for_run,
-    tools_for_selection, ToolContext, ToolExecutionOutput,
+    exit_plan_mode_tool_definition, is_subagent_tool_name, is_timeline_tool_name,
+    timeline_tool_definitions, tool_definitions_for_run, tools_for_selection, ToolContext,
+    ToolExecutionOutput,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -199,6 +208,11 @@ pub enum AgentStreamEvent {
     GoalUpdated {
         goal: Option<GoalState>,
     },
+    TimelineUpdated {
+        #[serde(rename = "sessionId")]
+        session_id: String,
+        timeline: TimelineView,
+    },
     SubagentUpdated {
         #[serde(rename = "rootSessionId")]
         root_session_id: String,
@@ -267,6 +281,7 @@ pub struct AgentRunOptions {
     pub mcp_manager: Option<Arc<crate::mcp::McpManager>>,
     pub permission_mode_override: Option<String>,
     pub include_goal_tools: bool,
+    pub include_timeline_tools: bool,
     pub subagent_meta: Option<SubagentRunMeta>,
     pub initial_message_source: Option<MessageSource>,
 }
@@ -283,6 +298,7 @@ impl Default for AgentRunOptions {
             mcp_manager: None,
             permission_mode_override: None,
             include_goal_tools: true,
+            include_timeline_tools: true,
             subagent_meta: None,
             initial_message_source: None,
         }
@@ -510,6 +526,75 @@ async fn run_loop(
     let mut cached_system_key: Option<SystemPromptCacheKey> = None;
     let mut cached_system_prompt = String::new();
     let mut turn_index = 0usize;
+    let mut stale_timeline_steps: u32 = 0;
+    let report_snapshot_slot: Arc<tokio::sync::RwLock<Option<ReportSnapshot>>> =
+        Arc::new(tokio::sync::RwLock::new(None));
+    let report_route_slot: Arc<
+        tokio::sync::RwLock<
+            Option<(
+                Arc<dyn crate::llm::LlmProvider>,
+                ResolvedModel,
+                Option<String>,
+                PiSettings,
+                Option<String>,
+            )>,
+        >,
+    > = Arc::new(tokio::sync::RwLock::new(None));
+    let report_cancel = handle.cancel.child_token();
+    let report_task = if options.subagent_meta.is_none() {
+        let sess_arc = Arc::clone(session_arc);
+        let snap_slot = Arc::clone(&report_snapshot_slot);
+        let route_slot = Arc::clone(&report_route_slot);
+        let sink_clone = channel.clone();
+        let cancel_clone = report_cancel.clone();
+        Some(tokio::spawn(async move {
+            let mut retry_at = HashMap::new();
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // Skip immediate first tick; check starts after 60s or on demand
+            ticker.tick().await;
+            loop {
+                tokio::select! {
+                    _ = cancel_clone.cancelled() => break,
+                    _ = ticker.tick() => {}
+                }
+                if cancel_clone.is_cancelled() {
+                    break;
+                }
+                let route_opt = route_slot.read().await.clone();
+                let Some((prov, mdl, key, cfg, app_loc)) = route_opt else {
+                    continue;
+                };
+                let snap = snap_slot.read().await.clone();
+                check_and_emit_due_reports(
+                    &sess_arc,
+                    &cfg,
+                    prov.as_ref(),
+                    &mdl,
+                    key,
+                    snap.as_ref(),
+                    &sink_clone,
+                    &mut retry_at,
+                    app_loc.as_deref(),
+                    cancel_clone.clone(),
+                )
+                .await;
+            }
+        }))
+    } else {
+        None
+    };
+
+    struct AbortOnDrop(CancellationToken, Option<tokio::task::JoinHandle<()>>);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.cancel();
+            if let Some(h) = self.1.take() {
+                h.abort();
+            }
+        }
+    }
+    let _report_guard = AbortOnDrop(report_cancel.clone(), report_task);
 
     loop {
         if handle.cancel.is_cancelled() {
@@ -604,6 +689,11 @@ async fn run_loop(
             .is_none_or(|s| !s.is_empty());
         let sub_cfg = settings.subagent.clone().unwrap_or_default();
         let subagent_enabled = sub_cfg.is_enabled();
+        let tl_cfg = settings.timeline.clone().unwrap_or_default();
+        let timeline_enabled = options.include_timeline_tools && tl_cfg.is_enabled();
+        let app_locale = load_ui_prefs(&paths.ui_prefs_path())
+            .ok()
+            .map(|p| p.locale);
         let include_goal_tools = options.include_goal_tools && allow_special_tools;
         let include_subagent_tools = subagent_enabled && allow_special_tools;
         let mut turn_tools = tool_definitions_for_run(
@@ -621,6 +711,12 @@ async fn run_loop(
             // never invalidates the leading `tools` KV cache prefix.
             if options.subagent_meta.is_none() {
                 turn_tools.push(exit_plan_mode_tool_definition());
+                if timeline_enabled {
+                    turn_tools.extend(timeline_tool_definitions(
+                        tl_cfg.effective_task_prompt(),
+                        DEFAULT_MAX_TASKS,
+                    ));
+                }
             }
         }
 
@@ -654,7 +750,7 @@ async fn run_loop(
             Some(meta) => (meta.self_name.as_str(), Some(meta.parent_name.as_str())),
             None => (ROOT_AGENT_NAME, None),
         };
-        let system_prompt = apply_subagent_turn_guidance(
+        let mut system_prompt = apply_subagent_turn_guidance(
             system_prompt,
             &SubagentTurnGuidance {
                 delegation_enabled: include_subagent_tools,
@@ -673,6 +769,20 @@ async fn run_loop(
                 max_depth,
             },
         );
+        if timeline_enabled && allow_special_tools {
+            if options.subagent_meta.is_some() {
+                system_prompt.push_str("\n\n");
+                system_prompt.push_str(TIMELINE_WORKER_INSTRUCTIONS);
+            } else {
+                system_prompt.push_str("\n\n");
+                system_prompt.push_str(TIMELINE_PLANNING_INSTRUCTIONS);
+                let lang = resolve_report_language(&tl_cfg, app_locale.as_deref());
+                if let Some(lang_inst) = timeline_task_language_instruction(lang) {
+                    system_prompt.push_str("\n\n");
+                    system_prompt.push_str(&lang_inst);
+                }
+            }
+        }
 
         // 2. Check Auto-Compaction before LLM call
         let comp_cfg = settings.compaction.clone().unwrap_or_default();
@@ -758,11 +868,41 @@ async fn run_loop(
             }
 
             let mut req_messages = context_build.llm_messages.clone();
-            if let Some(reminder) = build_transient_mode_reminder(
+            let timeline_reminder = if options.subagent_meta.is_none() && timeline_enabled {
+                build_timeline_turn_reminder(
+                    &context_build.timeline_state.view,
+                    stale_timeline_steps,
+                    tl_cfg.effective_reminder_iterations(),
+                )
+            } else {
+                None
+            };
+            if let Some(reminder) = build_transient_mode_reminder_with_timeline(
                 context_build.plan_mode,
                 context_build.goal_state.as_ref(),
+                timeline_reminder.as_deref(),
             ) {
                 append_transient_user_reminder(&mut req_messages, reminder);
+            }
+
+            if options.subagent_meta.is_none() && timeline_enabled {
+                stale_timeline_steps = stale_timeline_steps.saturating_add(1);
+                if tl_cfg.is_reports_enabled() {
+                    *report_route_slot.write().await = Some((
+                        Arc::clone(&provider),
+                        model.clone(),
+                        api_key.clone(),
+                        settings.clone(),
+                        app_locale.clone(),
+                    ));
+                    *report_snapshot_slot.write().await = Some(ReportSnapshot {
+                        messages: req_messages.clone(),
+                        system_prompt: system_prompt.clone(),
+                        tool_count: context_build.timeline_state.tool_count,
+                        seq: context_build.timeline_state.tool_count,
+                        time: chrono::Utc::now().timestamp_millis(),
+                    });
+                }
             }
 
             let req = LlmRequest {
@@ -1380,6 +1520,32 @@ async fn run_loop(
                 }
             } else if matches!(tc_name.as_str(), "get_goal" | "create_goal" | "update_goal") {
                 handle_goal_tool(tc_name, tc_args, session_arc, &settings, channel).await
+            } else if is_timeline_tool_name(tc_name) {
+                if options.subagent_meta.is_some() {
+                    Ok(error_tool_output(
+                        "The delegating agent owns the shared task tree. Report assigned IDs, progress, blockers, and results to your parent instead.".to_string(),
+                    ))
+                } else if !timeline_enabled {
+                    Ok(error_tool_output(
+                        "Timeline tools are disabled in settings.".to_string(),
+                    ))
+                } else {
+                    let res = handle_timeline_tool(
+                        tc_name,
+                        tc_id,
+                        tc_args,
+                        session_arc,
+                        &settings,
+                        channel,
+                    )
+                    .await;
+                    if let Ok(ref out) = res {
+                        if tc_name == "timeline_tasks" && !out.is_error {
+                            stale_timeline_steps = 0;
+                        }
+                    }
+                    res
+                }
             } else if is_subagent_tool_name(tc_name) {
                 if !include_subagent_tools {
                     Ok(error_tool_output(format!(

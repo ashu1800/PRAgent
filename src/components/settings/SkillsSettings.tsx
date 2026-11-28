@@ -19,6 +19,7 @@ import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { Checkbox, ToggleSwitch } from "@/components/ui/FormControls";
 import { appConfirm } from "@/components/ui/AppDialog";
+import { Tooltip } from "@/components/ui/Tooltip";
 import type {
   ExternalAgentSkillsGroup,
   ImportSkillsResult,
@@ -385,16 +386,17 @@ export const SkillsSettings: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => void loadSkills()}
-            disabled={loading}
-            className="inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] border border-bd-subtle px-2.5 py-1.5 text-[11.5px] text-tx-secondary hover:bg-hover hover:text-tx-primary disabled:opacity-50 cursor-pointer"
-            title={t("skills.refresh")}
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-            <span>{t("skills.refresh")}</span>
-          </button>
+          <Tooltip content={t("skills.refresh")} wrapperClassName="inline-flex">
+            <button
+              type="button"
+              onClick={() => void loadSkills()}
+              disabled={loading}
+              className="inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] border border-bd-subtle px-2.5 py-1.5 text-[11.5px] text-tx-secondary hover:bg-hover hover:text-tx-primary disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+              <span>{t("skills.refresh")}</span>
+            </button>
+          </Tooltip>
           <button
             type="button"
             onClick={openImportPanel}
@@ -873,33 +875,37 @@ export const SkillsSettings: React.FC = () => {
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
-                    <button
-                      type="button"
-                      onClick={() => void handleOpenFolder(skill.location)}
-                      className="rounded-md p-1.5 text-tx-tertiary hover:bg-hover hover:text-tx-primary cursor-pointer"
-                      title={t("skills.openFolder")}
-                    >
-                      <FolderOpen className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void openEditForm(skill)}
-                      className="rounded-md p-1.5 text-tx-tertiary hover:bg-hover hover:text-tx-primary cursor-pointer"
-                      title={t("skills.edit")}
-                      aria-label={`${t("skills.edit")} ${skill.name}`}
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isDeleting}
-                      onClick={() => void handleDelete(skill)}
-                      className="rounded-md p-1.5 text-tx-tertiary hover:bg-danger-bg hover:text-danger disabled:opacity-40 cursor-pointer"
-                      title={t("skills.delete")}
-                      aria-label={`${t("skills.delete")} ${skill.name}`}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    <Tooltip content={t("skills.openFolder")}>
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenFolder(skill.location)}
+                        className="rounded-md p-1.5 text-tx-tertiary hover:bg-hover hover:text-tx-primary cursor-pointer"
+                        aria-label={t("skills.openFolder")}
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" />
+                      </button>
+                    </Tooltip>
+                    <Tooltip content={t("skills.edit")}>
+                      <button
+                        type="button"
+                        onClick={() => void openEditForm(skill)}
+                        className="rounded-md p-1.5 text-tx-tertiary hover:bg-hover hover:text-tx-primary cursor-pointer"
+                        aria-label={`${t("skills.edit")} ${skill.name}`}
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                    </Tooltip>
+                    <Tooltip content={t("skills.delete")} wrapperClassName="inline-flex">
+                      <button
+                        type="button"
+                        disabled={isDeleting}
+                        onClick={() => void handleDelete(skill)}
+                        className="rounded-md p-1.5 text-tx-tertiary hover:bg-danger-bg hover:text-danger disabled:opacity-40 cursor-pointer"
+                        aria-label={`${t("skills.delete")} ${skill.name}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </Tooltip>
                     <div className="pl-1">
                       <ToggleSwitch
                         checked={skill.enabled}

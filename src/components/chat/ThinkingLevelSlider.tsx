@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Brain, ChevronDown } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { Tooltip } from "@/components/ui/Tooltip";
 import type { ThinkingLevel } from "@/types/ipc";
 
 export interface ThinkingOption {
@@ -43,24 +44,26 @@ export const ThinkingLevelSlider: React.FC<ThinkingLevelSliderProps> = ({
 
   return (
     <div className="relative">
-      <button
-        type="button"
-        disabled={disabled}
-        onClick={() => {
-          setDraftIndex(index);
-          setOpen((value) => !value);
-        }}
-        className={`inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[12px] leading-5 transition-colors cursor-pointer disabled:opacity-40 ${
-          atMax ? "text-accent" : "text-tx-tertiary hover:bg-hover hover:text-tx-primary"
-        }`}
-        title={t("composer.thinkingTitle")}
-      >
-        <Brain className={`w-3.5 h-3.5 ${atMax ? "animate-pulse" : ""}`} />
-        <span className="font-medium">
-          {active?.value === "off" ? t("composer.thinkingOff") : active?.label}
-        </span>
-        <ChevronDown className="w-3 h-3 opacity-60" />
-      </button>
+      <Tooltip content={t("composer.thinkingTitle")} disabled={open} wrapperClassName="inline-flex">
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => {
+            setDraftIndex(index);
+            setOpen((value) => !value);
+          }}
+          className={`inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[12px] leading-5 transition-colors cursor-pointer disabled:opacity-40 ${
+            atMax ? "text-accent" : "text-tx-tertiary hover:bg-hover hover:text-tx-primary"
+          }`}
+          aria-label={t("composer.thinkingTitle")}
+        >
+          <Brain className={`w-3.5 h-3.5 ${atMax ? "animate-pulse" : ""}`} />
+          <span className="font-medium">
+            {active?.value === "off" ? t("composer.thinkingOff") : active?.label}
+          </span>
+          <ChevronDown className="w-3 h-3 opacity-60" />
+        </button>
+      </Tooltip>
 
       {open && (
         <>
