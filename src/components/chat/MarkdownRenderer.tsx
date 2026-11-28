@@ -8,6 +8,7 @@ import { Check, Copy } from "lucide-react";
 import { highlightCodeHtml } from "@/lib/shiki";
 import { safeCopyText } from "@/lib/clipboard";
 import { splitStreamingMarkdownBlocks } from "@/lib/markdownBlocks";
+import { remarkGithubAlerts, type GithubAlertKind } from "@/lib/markdownAlerts";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import { api } from "@/lib/tauri";
 import {
@@ -134,9 +135,32 @@ function useThrottledText(value: string, delayMs: number): string {
   return delayMs <= 0 ? value : text;
 }
 
+const ALERT_STYLES: Record<GithubAlertKind, { border: string; label: string }> = {
+  NOTE: {
+    border: "border-[#0969da] dark:border-[#1f6feb]",
+    label: "text-[#0969da] dark:text-[#388bfd]",
+  },
+  TIP: {
+    border: "border-[#1a7f37] dark:border-[#3fb950]",
+    label: "text-[#1a7f37] dark:text-[#3fb950]",
+  },
+  IMPORTANT: {
+    border: "border-[#8250df] dark:border-[#a371f7]",
+    label: "text-[#8250df] dark:text-[#a371f7]",
+  },
+  WARNING: {
+    border: "border-[#9a6700] dark:border-[#d29922]",
+    label: "text-[#9a6700] dark:text-[#d29922]",
+  },
+  CAUTION: {
+    border: "border-[#cf222e] dark:border-[#f85149]",
+    label: "text-[#cf222e] dark:text-[#f85149]",
+  },
+};
+
 // Hoisted so element types stay referentially stable: inline objects made
 // react-markdown remount every CodeBlock (and re-run Shiki) on each render.
-const REMARK_PLUGINS = [remarkGfm, remarkMath];
+const REMARK_PLUGINS = [remarkGfm, remarkGithubAlerts, remarkMath];
 const REHYPE_PLUGINS = [rehypeKatex];
 const MARKDOWN_COMPONENTS: Components = {
           h1: ({ children }) => (
@@ -195,11 +219,32 @@ const MARKDOWN_COMPONENTS: Components = {
             }
             return <span className="text-tx-secondary">{children}</span>;
           },
-          blockquote: ({ children }) => (
-            <blockquote className="rounded-r-lg border-l-2 border-bd-strong bg-surface/60 py-1.5 pl-3 pr-2 text-tx-secondary italic">
-              {children}
-            </blockquote>
-          ),
+          blockquote: ({ children, node: _node, ...props }) => {
+            const rawKind = (props as Record<string, unknown>)["data-github-alert"];
+            const kind =
+              typeof rawKind === "string" && rawKind in ALERT_STYLES
+                ? (rawKind as GithubAlertKind)
+                : null;
+            if (kind) {
+              const tone = ALERT_STYLES[kind];
+              return (
+                <div
+                  role="note"
+                  className={`my-1 border-l-[3px] ${tone.border} py-0.5 pl-3.5 pr-2 not-italic text-tx-primary space-y-1.5`}
+                >
+                  <div className={`text-[12px] font-semibold tracking-wide leading-5 ${tone.label}`}>
+                    {kind}
+                  </div>
+                  {children}
+                </div>
+              );
+            }
+            return (
+              <blockquote className="rounded-r-lg border-l-2 border-bd-strong bg-surface/60 py-1.5 pl-3 pr-2 text-tx-secondary italic">
+                {children}
+              </blockquote>
+            );
+          },
           strong: ({ children }) => (
             <strong className="font-semibold text-tx-primary">{children}</strong>
           ),

@@ -241,34 +241,35 @@ export function installMockIpc() {
           return {
             today: "2026-11-28",
             totalTokens: 4_190_000_000,
+            totalCostUsd: 1216.25,
             totalSessions: 48,
             totalTurns: 620,
             activeDays: 19,
             daily: [
-              { date: "2026-10-12", totalTokens: 420_000_000, inputTokens: 340_000_000, outputTokens: 80_000_000, cacheReadTokens: 280_000_000, sessions: 5, turns: 64 },
-              { date: "2026-10-20", totalTokens: 570_000_000, inputTokens: 460_000_000, outputTokens: 110_000_000, cacheReadTokens: 390_000_000, sessions: 6, turns: 82 },
-              { date: "2026-11-10", totalTokens: 780_000_000, inputTokens: 610_000_000, outputTokens: 170_000_000, cacheReadTokens: 510_000_000, sessions: 9, turns: 110 },
-              { date: "2026-11-18", totalTokens: 1_120_000_000, inputTokens: 900_000_000, outputTokens: 220_000_000, cacheReadTokens: 750_000_000, sessions: 12, turns: 176 },
-              { date: "2026-11-27", totalTokens: 820_000_000, inputTokens: 650_000_000, outputTokens: 170_000_000, cacheReadTokens: 540_000_000, sessions: 9, turns: 118 },
-              { date: "2026-11-28", totalTokens: 480_000_000, inputTokens: 380_000_000, outputTokens: 100_000_000, cacheReadTokens: 310_000_000, sessions: 7, turns: 70 },
+              { date: "2026-10-12", totalTokens: 420_000_000, inputTokens: 340_000_000, outputTokens: 80_000_000, cacheReadTokens: 280_000_000, costUsd: 105.4, sessions: 5, turns: 64 },
+              { date: "2026-10-20", totalTokens: 570_000_000, inputTokens: 460_000_000, outputTokens: 110_000_000, cacheReadTokens: 390_000_000, costUsd: 142.8, sessions: 6, turns: 82 },
+              { date: "2026-11-10", totalTokens: 780_000_000, inputTokens: 610_000_000, outputTokens: 170_000_000, cacheReadTokens: 510_000_000, costUsd: 194.2, sessions: 9, turns: 110 },
+              { date: "2026-11-18", totalTokens: 1_120_000_000, inputTokens: 900_000_000, outputTokens: 220_000_000, cacheReadTokens: 750_000_000, costUsd: 395.5, sessions: 12, turns: 176 },
+              { date: "2026-11-27", totalTokens: 820_000_000, inputTokens: 650_000_000, outputTokens: 170_000_000, cacheReadTokens: 540_000_000, costUsd: 256.8, sessions: 9, turns: 118 },
+              { date: "2026-11-28", totalTokens: 480_000_000, inputTokens: 380_000_000, outputTokens: 100_000_000, cacheReadTokens: 310_000_000, costUsd: 121.55, sessions: 7, turns: 70 },
             ],
             modelDaily: [
-              { date: "2026-10-12", modelKey: "magpie/deepseek-v4.1-flash", modelName: "DeepSeek-V4.1-Flash", provider: "magpie", totalTokens: 420_000_000 },
-              { date: "2026-10-20", modelKey: "magpie/deepseek-v4.1-flash", modelName: "DeepSeek-V4.1-Flash", provider: "magpie", totalTokens: 570_000_000 },
-              { date: "2026-11-10", modelKey: "magpie/deepseek-v4.1-flash", modelName: "DeepSeek-V4.1-Flash", provider: "magpie", totalTokens: 720_000_000 },
-              { date: "2026-11-10", modelKey: "magpie/glm-5.3-flash", modelName: "GLM-5.3-Flash", provider: "magpie", totalTokens: 60_000_000 },
-              { date: "2026-11-18", modelKey: "magpie/deepseek-v4.1-flash", modelName: "DeepSeek-V4.1-Flash", provider: "magpie", totalTokens: 980_000_000 },
-              { date: "2026-11-18", modelKey: "magpie/gpt-6.1-sol", modelName: "GPT-6.1-Sol", provider: "magpie", totalTokens: 140_000_000 },
-              { date: "2026-11-27", modelKey: "magpie/deepseek-v4.1-flash", modelName: "DeepSeek-V4.1-Flash", provider: "magpie", totalTokens: 740_000_000 },
-              { date: "2026-11-27", modelKey: "magpie/glm-5.4", modelName: "GLM-5.4", provider: "magpie", totalTokens: 80_000_000 },
-              { date: "2026-11-28", modelKey: "magpie/deepseek-v4.1-flash", modelName: "DeepSeek-V4.1-Flash", provider: "magpie", totalTokens: 440_000_000 },
-              { date: "2026-11-28", modelKey: "magpie/glm-5.3-flash", modelName: "GLM-5.3-Flash", provider: "magpie", totalTokens: 40_000_000 },
+              { date: "2026-10-12", modelKey: "magpie/deepseek-v4.1-flash", modelName: "DeepSeek-V4.1-Flash", provider: "magpie", totalTokens: 420_000_000, costUsd: 105.4 },
+              { date: "2026-10-20", modelKey: "magpie/deepseek-v4.1-flash", modelName: "DeepSeek-V4.1-Flash", provider: "magpie", totalTokens: 570_000_000, costUsd: 142.8 },
+              { date: "2026-11-10", modelKey: "magpie/deepseek-v4.1-flash", modelName: "DeepSeek-V4.1-Flash", provider: "magpie", totalTokens: 720_000_000, costUsd: 180.4 },
+              { date: "2026-11-10", modelKey: "magpie/glm-5.3-flash", modelName: "GLM-5.3-Flash", provider: "magpie", totalTokens: 60_000_000, costUsd: 13.8 },
+              { date: "2026-11-18", modelKey: "magpie/deepseek-v4.1-flash", modelName: "DeepSeek-V4.1-Flash", provider: "magpie", totalTokens: 980_000_000, costUsd: 245.5 },
+              { date: "2026-11-18", modelKey: "magpie/gpt-6.1-sol", modelName: "GPT-6.1-Sol", provider: "magpie", totalTokens: 140_000_000, costUsd: 150.0 },
+              { date: "2026-11-27", modelKey: "magpie/deepseek-v4.1-flash", modelName: "DeepSeek-V4.1-Flash", provider: "magpie", totalTokens: 740_000_000, costUsd: 184.8 },
+              { date: "2026-11-27", modelKey: "magpie/glm-5.4", modelName: "GLM-5.4", provider: "magpie", totalTokens: 80_000_000, costUsd: 72.0 },
+              { date: "2026-11-28", modelKey: "magpie/deepseek-v4.1-flash", modelName: "DeepSeek-V4.1-Flash", provider: "magpie", totalTokens: 440_000_000, costUsd: 112.35 },
+              { date: "2026-11-28", modelKey: "magpie/glm-5.3-flash", modelName: "GLM-5.3-Flash", provider: "magpie", totalTokens: 40_000_000, costUsd: 9.2 },
             ],
             models: [
-              { modelKey: "magpie/deepseek-v4.1-flash", modelName: "DeepSeek-V4.1-Flash", provider: "magpie", totalTokens: 3_870_000_000, inputTokens: 3_100_000_000, outputTokens: 770_000_000, turns: 540 },
-              { modelKey: "magpie/gpt-6.1-sol", modelName: "GPT-6.1-Sol", provider: "magpie", totalTokens: 140_000_000, inputTokens: 110_000_000, outputTokens: 30_000_000, turns: 32 },
-              { modelKey: "magpie/glm-5.3-flash", modelName: "GLM-5.3-Flash", provider: "magpie", totalTokens: 100_000_000, inputTokens: 80_000_000, outputTokens: 20_000_000, turns: 28 },
-              { modelKey: "magpie/glm-5.4", modelName: "GLM-5.4", provider: "magpie", totalTokens: 80_000_000, inputTokens: 64_000_000, outputTokens: 16_000_000, turns: 20 },
+              { modelKey: "magpie/deepseek-v4.1-flash", modelName: "DeepSeek-V4.1-Flash", provider: "magpie", totalTokens: 3_870_000_000, inputTokens: 3_100_000_000, outputTokens: 770_000_000, costUsd: 971.25, turns: 540 },
+              { modelKey: "magpie/gpt-6.1-sol", modelName: "GPT-6.1-Sol", provider: "magpie", totalTokens: 140_000_000, inputTokens: 110_000_000, outputTokens: 30_000_000, costUsd: 150.0, turns: 32 },
+              { modelKey: "magpie/glm-5.3-flash", modelName: "GLM-5.3-Flash", provider: "magpie", totalTokens: 100_000_000, inputTokens: 80_000_000, outputTokens: 20_000_000, costUsd: 23.0, turns: 28 },
+              { modelKey: "magpie/glm-5.4", modelName: "GLM-5.4", provider: "magpie", totalTokens: 80_000_000, inputTokens: 64_000_000, outputTokens: 16_000_000, costUsd: 72.0, turns: 20 },
             ],
             breakdown: {
               systemPrompt: 62_363_000,
@@ -302,6 +303,91 @@ export function installMockIpc() {
             promptTemplates: [],
             agentsMdFiles: ["AGENTS.md"],
           };
+        case "instructions_get_overview": {
+          const basePath = `${MOCK_CWD}/AGENTS.md`;
+          return {
+            pragentDir: "C:/Users/demo/.pragent",
+            codexHomeDir: "C:/Users/demo/.codex",
+            codexGlobalEnabled: true,
+            maxBytes: 32768,
+            fallbackFilenames: ["CLAUDE.md"],
+            globalSlots: [
+              {
+                target: "pragent",
+                kind: "base",
+                filename: "AGENTS.md",
+                path: "C:/Users/demo/.pragent/AGENTS.md",
+                exists: false,
+                bytes: 0,
+                isActive: false,
+                content: "",
+              },
+              {
+                target: "pragent",
+                kind: "override",
+                filename: "AGENTS.override.md",
+                path: "C:/Users/demo/.pragent/AGENTS.override.md",
+                exists: false,
+                bytes: 0,
+                isActive: false,
+                content: "",
+              },
+              {
+                target: "codex",
+                kind: "override",
+                filename: "AGENTS.override.md",
+                path: "C:/Users/demo/.codex/AGENTS.override.md",
+                exists: false,
+                bytes: 0,
+                isActive: false,
+                content: "",
+              },
+              {
+                target: "codex",
+                kind: "base",
+                filename: "AGENTS.md",
+                path: "C:/Users/demo/.codex/AGENTS.md",
+                exists: true,
+                bytes: 42,
+                isActive: true,
+                content: "# Codex Global\nPrefer concise diffs.",
+              },
+            ],
+            discovery: {
+              files: [
+                {
+                  path: "C:/Users/demo/.codex/AGENTS.md",
+                  filename: "AGENTS.md",
+                  scope: "codexGlobal",
+                  isOverride: false,
+                  isFallback: false,
+                  bytes: 42,
+                  truncated: false,
+                  content: "# Codex Global\nPrefer concise diffs.",
+                },
+                {
+                  path: basePath,
+                  filename: "AGENTS.md",
+                  scope: "project",
+                  isOverride: false,
+                  isFallback: false,
+                  bytes: 28,
+                  truncated: false,
+                  content: "# Project Rules\nRun pnpm test.",
+                },
+              ],
+              totalBytes: 70,
+              maxBytes: 32768,
+              truncated: false,
+              skippedFiles: [],
+            },
+            projectDirectories: [MOCK_CWD],
+          };
+        }
+        case "instructions_save_global_file":
+          return `C:/Users/demo/.${String(p.target ?? "pragent")}/${p.kind === "override" ? "AGENTS.override.md" : "AGENTS.md"}`;
+        case "instructions_delete_global_file":
+          return null;
         case "skills_list_all":
           return currentSkillsOverview(p.cwd);
         case "skills_set_enabled": {

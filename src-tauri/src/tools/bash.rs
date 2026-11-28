@@ -156,7 +156,8 @@ fn find_win_powershell_program() -> (String, bool) {
         ));
     }
     candidates.push(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".to_string());
-    if let Some(path) = first_existing_path(&candidates).or_else(|| where_resolve("powershell.exe")) {
+    if let Some(path) = first_existing_path(&candidates).or_else(|| where_resolve("powershell.exe"))
+    {
         (path, true)
     } else {
         ("powershell.exe".to_string(), false)
@@ -854,8 +855,9 @@ mod tests {
         assert_eq!(custom_zsh.flavor, ShellFlavor::Posix);
         assert_eq!(custom_zsh.program, "/usr/local/bin/zsh");
 
-        let custom_win_ps =
-            detect_shell(Some(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"));
+        let custom_win_ps = detect_shell(Some(
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        ));
         assert_eq!(custom_win_ps.flavor, ShellFlavor::PowerShell);
         assert!(custom_win_ps.is_windows_powershell());
         assert!(!pwsh.is_windows_powershell());

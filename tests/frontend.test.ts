@@ -54,6 +54,8 @@ import {
   validReportPeriods,
 } from "../src/lib/timeline.ts";
 import type { TimelineAnnotation, TimelineTask, TimelineTree } from "../src/types/ipc.ts";
+import { applyGithubAlertsAst, parseAlertMarker, type MdastNode } from "../src/lib/markdownAlerts.ts";
+import { calculateTokenCostUsd, formatUsd, lookupBuiltinModelCost } from "../src/lib/modelPricing.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -669,6 +671,7 @@ describe("usageStats", () => {
           inputTokens: 10000,
           outputTokens: 2000,
           cacheReadTokens: 4000,
+          costUsd: 0.012,
           sessions: 2,
           turns: 4,
         },
@@ -681,24 +684,26 @@ describe("usageStats", () => {
     assert.equal(heatmap.weeks[51][6].date, "2026-11-28");
     assert.equal(heatmap.weeks[51][6].isToday, true);
     assert.equal(heatmap.weeks[51][6].level, 1);
+    assert.equal(heatmap.weeks[51][6].costUsd, 0.012);
 
     const chart = buildModelChartData(
       {
         today: "2026-11-28",
         totalTokens: 700,
+        totalCostUsd: 0.35,
         totalSessions: 2,
         totalTurns: 7,
         activeDays: 1,
         daily: [],
         modelDaily: [
-          { date: "2026-11-28", modelKey: "p/m1", modelName: "M1", provider: "p", totalTokens: 200 },
-          { date: "2026-11-28", modelKey: "p/m2", modelName: "M2", provider: "p", totalTokens: 100 },
-          { date: "2026-11-28", modelKey: "p/m3", modelName: "M3", provider: "p", totalTokens: 50 },
+          { date: "2026-11-28", modelKey: "p/m1", modelName: "M1", provider: "p", totalTokens: 200, costUsd: 0.2 },
+          { date: "2026-11-28", modelKey: "p/m2", modelName: "M2", provider: "p", totalTokens: 100, costUsd: 0.1 },
+          { date: "2026-11-28", modelKey: "p/m3", modelName: "M3", provider: "p", totalTokens: 50, costUsd: 0.05 },
         ],
         models: [
-          { modelKey: "p/m1", modelName: "M1", provider: "p", totalTokens: 200, inputTokens: 150, outputTokens: 50, turns: 2 },
-          { modelKey: "p/m2", modelName: "M2", provider: "p", totalTokens: 100, inputTokens: 80, outputTokens: 20, turns: 1 },
-          { modelKey: "p/m3", modelName: "M3", provider: "p", totalTokens: 50, inputTokens: 40, outputTokens: 10, turns: 1 },
+          { modelKey: "p/m1", modelName: "M1", provider: "p", totalTokens: 200, inputTokens: 150, outputTokens: 50, costUsd: 0.2, turns: 2 },
+          { modelKey: "p/m2", modelName: "M2", provider: "p", totalTokens: 100, inputTokens: 80, outputTokens: 20, costUsd: 0.1, turns: 1 },
+          { modelKey: "p/m3", modelName: "M3", provider: "p", totalTokens: 50, inputTokens: 40, outputTokens: 10, costUsd: 0.05, turns: 1 },
         ],
         breakdown: {
           systemPrompt: 10,
@@ -865,5 +870,100 @@ describe("timeline helpers", () => {
     assert.equal(preview.title, "Migrate Auth");
     assert.equal(preview.taskCount, 2);
     assert.equal(preview.progress, 1);
+  });
+});
+
+describe("markdownAlerts", () => {
+  it("parses case-insensitive GitHub alert markers and rejects plain text", () => {
+    assert.deepEqual(parseAlertMarker("[!note]\nDetails"), { kind: "NOTE", rest: "Details" });
+    assert.deepEqual(parseAlertMarker("[!WARNING] Watch out"), {
+      kind: "WARNING",
+      rest: "Watch out",
+    });
+    assert.equal(parseAlertMarker("[!NOTE]no-space"), null);
+    assert.equal(parseAlertMarker("Regular quote"), null);
+  });
+
+  it("transforms alert blockquotes while preserving nested inline code and leaving standard quotes untouched", () => {
+    const tree: MdastNode = {
+      type: "root",
+      children: [
+        {
+          type: "blockquote",
+          children: [
+            {
+              type: "paragraph",
+              children: [
+                { type: "text", value: "[!NOTE]\nRun " },
+                { type: "inlineCode", value: "git push" },
+              ],
+            },
+          ],
+        },
+        {
+          type: "blockquote",
+          children: [
+            {
+              type: "paragraph",
+              children: [{ type: "text", value: "[!CAUTION]" }, { type: "break" }],
+            },
+            {
+              type: "list",
+              children: [{ type: "listItem", children: [] }],
+            },
+          ],
+        },
+        {
+          type: "blockquote",
+          children: [
+            {
+              type: "paragraph",
+              children: [{ type: "text", value: "Normal quote text" }],
+            },
+          ],
+        },
+      ],
+    };
+
+    applyGithubAlertsAst(tree);
+    const noteQuote = tree.children![0];
+    assert.equal(noteQuote.data?.hProperties?.["data-github-alert"], "NOTE");
+    assert.equal(noteQuote.children![0].children![0].value, "Run ");
+    assert.equal(noteQuote.children![0].children![1].type, "inlineCode");
+
+    const cautionQuote = tree.children![1];
+    assert.equal(cautionQuote.data?.hProperties?.["data-github-alert"], "CAUTION");
+    assert.equal(cautionQuote.children!.length, 1);
+    assert.equal(cautionQuote.children![0].type, "list");
+
+    const normalQuote = tree.children![2];
+    assert.equal(normalQuote.data?.hProperties, undefined);
+  });
+});
+
+describe("modelPricing", () => {
+  it("resolves prefixed, variant, and legacy models from built-in LiteLLM pricing table", () => {
+    const glmFlash = lookupBuiltinModelCost("magpie/GLM-5.3-Flash");
+    assert.ok(glmFlash);
+    assert.equal(glmFlash.input, 0.15);
+    assert.equal(glmFlash.output, 0.5);
+
+    const claude = lookupBuiltinModelCost("anthropic/claude-sonnet-4.6:thinking");
+    assert.ok(claude);
+    assert.equal(claude.input, 3.0);
+    assert.equal(claude.cacheWrite, 3.75);
+
+    const gptMini = lookupBuiltinModelCost("gpt-4o-mini-2024-07-18");
+    assert.ok(gptMini);
+    assert.equal(gptMini.input, 0.15);
+
+    const usd = calculateTokenCostUsd(
+      { input: 1_000_000, output: 500_000, cacheRead: 1_000_000, cacheWrite: 0 },
+      lookupBuiltinModelCost("deepseek-chat")!
+    );
+    assert.ok(Math.abs(usd - 0.518) < 1e-9);
+    assert.equal(formatUsd(0), "$0.00");
+    assert.equal(formatUsd(0.01234), "$0.0123");
+    assert.equal(formatUsd(1.5), "$1.50");
   });
 });

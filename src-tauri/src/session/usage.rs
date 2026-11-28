@@ -4,8 +4,9 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Local, TimeZone};
 use serde::Serialize;
 
-use crate::config::models::{build_resolved_providers, load_models_config};
+use crate::config::models::{build_resolved_providers, load_models_config, ModelCost};
 use crate::config::paths::PiPaths;
+use crate::config::pricing::{calculate_cost_usd, lookup_builtin_model_cost};
 use crate::error::AppResult;
 use crate::llm::{AgentMessage, AssistantContentPart, ToolResultContentPart, UserContentPart};
 use crate::session::schema::{SessionHeader, SessionLine, SessionPayload};
@@ -18,6 +19,7 @@ pub struct UsageDailyPoint {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
+    pub cost_usd: f64,
     pub sessions: u32,
     pub turns: u32,
 }
@@ -30,6 +32,7 @@ pub struct UsageModelDailyPoint {
     pub model_name: String,
     pub provider: String,
     pub total_tokens: u64,
+    pub cost_usd: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -41,6 +44,7 @@ pub struct UsageModelSummary {
     pub total_tokens: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    pub cost_usd: f64,
     pub turns: u32,
 }
 
@@ -62,6 +66,7 @@ pub struct UsageTokenBreakdown {
 pub struct UsageStatsReport {
     pub today: String,
     pub total_tokens: u64,
+    pub total_cost_usd: f64,
     pub total_sessions: u32,
     pub total_turns: u32,
     pub active_days: u32,
@@ -77,6 +82,7 @@ struct DailyAcc {
     input_tokens: u64,
     output_tokens: u64,
     cache_read_tokens: u64,
+    cost_usd: f64,
     turns: u32,
     sessions: HashSet<String>,
 }
@@ -88,6 +94,7 @@ struct ModelAcc {
     total_tokens: u64,
     input_tokens: u64,
     output_tokens: u64,
+    cost_usd: f64,
     turns: u32,
 }
 
@@ -177,22 +184,36 @@ fn distribute_proportional(total: u64, weights: &[u64]) -> Vec<u64> {
 pub fn collect_usage_stats() -> AppResult<UsageStatsReport> {
     let paths = PiPaths::resolve();
     let mut model_names: HashMap<String, String> = HashMap::new();
+    let mut model_costs: HashMap<String, ModelCost> = HashMap::new();
     if let Ok(cfg) = load_models_config(&paths.models_path()) {
         for p in build_resolved_providers(&cfg) {
             for m in p.models {
-                model_names.insert(
-                    format!("{}/{}", m.provider.to_ascii_lowercase(), m.id.to_ascii_lowercase()),
-                    m.name,
+                let key = format!(
+                    "{}/{}",
+                    m.provider.to_ascii_lowercase(),
+                    m.id.to_ascii_lowercase()
                 );
+                model_names.insert(key.clone(), m.name);
+                if let Some(cost) = m.cost {
+                    model_costs.insert(key, cost);
+                }
             }
         }
     }
-    collect_usage_stats_from_dir(&paths.sessions_dir(), &model_names)
+    collect_usage_stats_from_dir_with_costs(&paths.sessions_dir(), &model_names, &model_costs)
 }
 
 pub fn collect_usage_stats_from_dir(
     sessions_root: &Path,
     model_names: &HashMap<String, String>,
+) -> AppResult<UsageStatsReport> {
+    collect_usage_stats_from_dir_with_costs(sessions_root, model_names, &HashMap::new())
+}
+
+pub fn collect_usage_stats_from_dir_with_costs(
+    sessions_root: &Path,
+    model_names: &HashMap<String, String>,
+    model_costs: &HashMap<String, ModelCost>,
 ) -> AppResult<UsageStatsReport> {
     let today = Local::now().format("%Y-%m-%d").to_string();
     let mut files = Vec::new();
@@ -206,6 +227,7 @@ pub fn collect_usage_stats_from_dir(
     let mut counted_sessions: HashSet<String> = HashSet::new();
     let mut breakdown = UsageTokenBreakdown::default();
     let mut total_tokens = 0u64;
+    let mut total_cost_usd = 0.0f64;
     let mut total_turns = 0u32;
 
     for path in files {
@@ -259,7 +281,8 @@ pub fn collect_usage_stats_from_dir(
                         ctx_tool_w += (command.chars().count() + output.chars().count()) as u64;
                     }
                 }
-                SessionPayload::Message { message } | SessionPayload::SubagentMessage { message, .. } => {
+                SessionPayload::Message { message }
+                | SessionPayload::SubagentMessage { message, .. } => {
                     match message {
                         AgentMessage::User { content, .. } => {
                             for part in content {
@@ -277,9 +300,7 @@ pub fn collect_usage_stats_from_dir(
                             }
                         }
                         AgentMessage::ToolResult {
-                            tool_name,
-                            content,
-                            ..
+                            tool_name, content, ..
                         } => {
                             let mut chars = 0u64;
                             let mut looks_like_skill = false;
@@ -328,9 +349,12 @@ pub fn collect_usage_stats_from_dir(
                                     AssistantContentPart::Thinking { thinking, .. } => {
                                         thinking_w += thinking.chars().count() as u64;
                                     }
-                                    AssistantContentPart::ToolCall { name, arguments, .. } => {
-                                        tool_call_w +=
-                                            (name.chars().count() + arguments.to_string().chars().count()) as u64;
+                                    AssistantContentPart::ToolCall {
+                                        name, arguments, ..
+                                    } => {
+                                        tool_call_w += (name.chars().count()
+                                            + arguments.to_string().chars().count())
+                                            as u64;
                                     }
                                     AssistantContentPart::Text { text } => {
                                         reply_w += text.chars().count() as u64;
@@ -375,8 +399,23 @@ pub fn collect_usage_stats_from_dir(
                                 .get(&lookup_key)
                                 .cloned()
                                 .unwrap_or_else(|| model.clone());
+                            let turn_cost_usd = model_costs
+                                .get(&lookup_key)
+                                .cloned()
+                                .or_else(|| lookup_builtin_model_cost(&model))
+                                .map(|cost| {
+                                    calculate_cost_usd(
+                                        u.input,
+                                        u.output,
+                                        u.cache_read,
+                                        u.cache_write,
+                                        &cost,
+                                    )
+                                })
+                                .unwrap_or(0.0);
 
                             total_tokens += turn_total;
+                            total_cost_usd += turn_cost_usd;
                             total_turns += 1;
                             counted_sessions.insert(session_id.clone());
 
@@ -385,6 +424,7 @@ pub fn collect_usage_stats_from_dir(
                             d_acc.input_tokens += prompt_tokens;
                             d_acc.output_tokens += out_tokens;
                             d_acc.cache_read_tokens += u.cache_read;
+                            d_acc.cost_usd += turn_cost_usd;
                             d_acc.turns += 1;
                             d_acc.sessions.insert(session_id.clone());
 
@@ -394,6 +434,7 @@ pub fn collect_usage_stats_from_dir(
                             md_acc.model_name = display_name.clone();
                             md_acc.provider = provider.clone();
                             md_acc.total_tokens += turn_total;
+                            md_acc.cost_usd += turn_cost_usd;
 
                             let m_acc = model_map.entry(model_key.clone()).or_default();
                             m_acc.model_name = display_name;
@@ -401,6 +442,7 @@ pub fn collect_usage_stats_from_dir(
                             m_acc.total_tokens += turn_total;
                             m_acc.input_tokens += prompt_tokens;
                             m_acc.output_tokens += out_tokens;
+                            m_acc.cost_usd += turn_cost_usd;
                             m_acc.turns += 1;
                         }
                         AgentMessage::Assistant { usage: None, .. } => {}
@@ -419,6 +461,7 @@ pub fn collect_usage_stats_from_dir(
             input_tokens: acc.input_tokens,
             output_tokens: acc.output_tokens,
             cache_read_tokens: acc.cache_read_tokens,
+            cost_usd: acc.cost_usd,
             sessions: acc.sessions.len() as u32,
             turns: acc.turns,
         })
@@ -432,6 +475,7 @@ pub fn collect_usage_stats_from_dir(
             model_name: acc.model_name,
             provider: acc.provider,
             total_tokens: acc.total_tokens,
+            cost_usd: acc.cost_usd,
         })
         .collect();
 
@@ -444,16 +488,18 @@ pub fn collect_usage_stats_from_dir(
             total_tokens: acc.total_tokens,
             input_tokens: acc.input_tokens,
             output_tokens: acc.output_tokens,
+            cost_usd: acc.cost_usd,
             turns: acc.turns,
         })
         .collect();
-    models.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens));
+    models.sort_by_key(|a| std::cmp::Reverse(a.total_tokens));
 
     let active_days = daily.len() as u32;
 
     Ok(UsageStatsReport {
         today,
         total_tokens,
+        total_cost_usd,
         total_sessions: counted_sessions.len() as u32,
         total_turns,
         active_days,
@@ -474,7 +520,7 @@ mod tests {
         let ws_dir = dir.join("--repo--");
         std::fs::create_dir_all(&ws_dir).unwrap();
         let file = ws_dir.join("2026-11-27T10-00-00-000Z_sess1.jsonl");
-        let lines = vec![
+        let lines = [
             serde_json::json!({
                 "type": "session",
                 "version": 3,
@@ -525,7 +571,10 @@ mod tests {
         std::fs::write(&file, lines.join("\n")).unwrap();
 
         let mut names = HashMap::new();
-        names.insert("magpie/glm-5.3-flash".to_string(), "GLM-5.3-Flash".to_string());
+        names.insert(
+            "magpie/glm-5.3-flash".to_string(),
+            "GLM-5.3-Flash".to_string(),
+        );
 
         let report = collect_usage_stats_from_dir(&dir, &names).unwrap();
         assert_eq!(report.total_tokens, 1900);
@@ -533,6 +582,8 @@ mod tests {
         assert_eq!(report.total_turns, 1);
         assert_eq!(report.models.len(), 1);
         assert_eq!(report.models[0].model_name, "GLM-5.3-Flash");
+        assert!((report.total_cost_usd - 0.000365).abs() < 1e-9);
+        assert!((report.models[0].cost_usd - 0.000365).abs() < 1e-9);
 
         let sum = report.breakdown.system_prompt
             + report.breakdown.tool_definitions

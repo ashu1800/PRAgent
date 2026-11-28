@@ -6,6 +6,7 @@ import {
   Code2,
   Download,
   ExternalLink,
+  FileText,
   GitBranch,
   Key,
   Keyboard,
@@ -38,6 +39,7 @@ import { BrandLogo } from "@/components/ui/BrandLogo";
 import { api } from "@/lib/tauri";
 import { ModelsSettings } from "./ModelsSettings";
 import { McpSettings } from "./McpSettings";
+import { InstructionsSettings } from "./InstructionsSettings";
 import { SkillsSettings } from "./SkillsSettings";
 import { UsageSettings } from "./UsageSettings";
 import { ArchivedSessionsSettings } from "./ArchivedSessionsSettings";
@@ -52,6 +54,7 @@ interface NavItem {
     | "settings.nav.timeline"
     | "settings.nav.models"
     | "settings.nav.usage"
+    | "settings.nav.instructions"
     | "settings.nav.skills"
     | "settings.nav.hotkeys"
     | "settings.nav.mcp"
@@ -102,6 +105,12 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
   {
     groupKey: "settings.group.system",
     items: [
+      {
+        id: "instructions",
+        labelKey: "settings.nav.instructions",
+        keywords: "instructions custom agents.md override codex claude.md guidance rules prompt 自定义指令 全局指令 覆盖",
+        icon: FileText,
+      },
       {
         id: "skills",
         labelKey: "settings.nav.skills",
@@ -1157,6 +1166,11 @@ export const SettingsModal: React.FC = () => {
             {section === "models" && (
               <div className="max-w-[680px]">
                 <ModelsSettings />
+              </div>
+            )}
+            {section === "instructions" && (
+              <div className="max-w-[700px]">
+                <InstructionsSettings />
               </div>
             )}
             {section === "skills" && (

@@ -128,7 +128,7 @@ impl TimelineSettings {
 
     pub fn effective_interval_ms(&self) -> u64 {
         self.interval_ms
-            .unwrap_or(crate::session::timeline::DEFAULT_INTERVAL_MS as u64)
+            .unwrap_or(crate::session::timeline::DEFAULT_INTERVAL_MS)
             .clamp(60_000, 86_400_000)
     }
 
@@ -163,6 +163,8 @@ impl TimelineSettings {
         self.report_max_tokens.unwrap_or(4096).clamp(256, 32768)
     }
 }
+
+pub const DEFAULT_PROJECT_DOC_MAX_BYTES: usize = 32 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -201,9 +203,52 @@ pub struct PiSettings {
     pub default_max_goal_rounds: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>, // "full" | "confirm" | "readOnly"
+    /// Maximum combined byte size (in bytes) of discovered AGENTS.md instruction files (0 disables discovery).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_doc_max_bytes: Option<usize>,
+    /// Additional fallback instruction filenames checked after AGENTS.override.md / AGENTS.md (default: ["CLAUDE.md"]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_doc_fallback_filenames: Option<Vec<String>>,
+    /// Whether to also load Codex global instructions from $CODEX_HOME / ~/.codex (default: true).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enable_codex_global_guidance: Option<bool>,
     /// Preserves unknown fields from native Pi (extensions, packages, etc.)
     #[serde(flatten)]
     pub unknown_fields: HashMap<String, serde_json::Value>,
+}
+
+impl PiSettings {
+    pub fn effective_project_doc_max_bytes(&self) -> usize {
+        self.project_doc_max_bytes
+            .unwrap_or(DEFAULT_PROJECT_DOC_MAX_BYTES)
+    }
+
+    pub fn effective_project_doc_fallback_filenames(&self) -> Vec<String> {
+        match &self.project_doc_fallback_filenames {
+            Some(list) => {
+                let mut seen = std::collections::HashSet::new();
+                let mut out = Vec::new();
+                for item in list {
+                    let trimmed = item.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if trimmed == "AGENTS.md" || trimmed == "AGENTS.override.md" {
+                        continue;
+                    }
+                    if seen.insert(trimmed.to_string()) {
+                        out.push(trimmed.to_string());
+                    }
+                }
+                out
+            }
+            None => vec!["CLAUDE.md".to_string()],
+        }
+    }
+
+    pub fn effective_enable_codex_global_guidance(&self) -> bool {
+        self.enable_codex_global_guidance.unwrap_or(true)
+    }
 }
 
 pub fn load_settings(path: &Path) -> AppResult<PiSettings> {
@@ -268,7 +313,9 @@ pub fn merge_settings(global: &PiSettings, project: Option<&PiSettings>) -> PiSe
         }
     }
     // Security invariant: untrusted project `.pragent/settings.json` must NOT override
-    // `default_tools`, `permission_mode`, `shell_path`, or `subagent` delegation limits.
+    // `default_tools`, `permission_mode`, `shell_path`, `subagent` delegation limits,
+    // or custom instruction discovery caps (`project_doc_max_bytes`,
+    // `project_doc_fallback_filenames`, `enable_codex_global_guidance`).
     // Those policies remain governed by global user settings and explicit CLI/runtime flags.
     if proj.default_max_goal_rounds.is_some() {
         merged.default_max_goal_rounds = proj.default_max_goal_rounds;

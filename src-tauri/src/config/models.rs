@@ -595,7 +595,10 @@ fn to_resolved_model(
         context_window: def.context_window.unwrap_or(128_000),
         max_tokens: def.max_tokens.unwrap_or(8_192),
         headers,
-        cost: def.cost.clone(),
+        cost: def
+            .cost
+            .clone()
+            .or_else(|| crate::config::pricing::lookup_builtin_model_cost(&def.id)),
         auth_header,
         compat,
     }
@@ -626,7 +629,7 @@ pub fn find_resolved_model(
             context_window: 128_000,
             max_tokens: 8_192,
             headers: p.headers.clone(),
-            cost: None,
+            cost: crate::config::pricing::lookup_builtin_model_cost(model_id),
             auth_header: p.auth_header,
             compat: p.compat.clone(),
         });

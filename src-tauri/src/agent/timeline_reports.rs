@@ -177,6 +177,7 @@ fn report_ranges(report: &IntervalReport, activity: &TimelineActivity) -> Option
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_text_only_summary_call(
     provider: &dyn LlmProvider,
     model: &ResolvedModel,
@@ -215,8 +216,7 @@ async fn run_text_only_summary_call(
                     }
                     out.push_str(&delta);
                 }
-                LlmStreamEvent::ToolCallStart { .. }
-                | LlmStreamEvent::ToolCallEnd { .. } => {
+                LlmStreamEvent::ToolCallStart { .. } | LlmStreamEvent::ToolCallEnd { .. } => {
                     err = Some("Timeline summaries cannot call tools".to_string());
                     break;
                 }
@@ -246,6 +246,7 @@ async fn run_text_only_summary_call(
     collected
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn summarize_report(
     provider: &dyn LlmProvider,
     model: &ResolvedModel,
@@ -282,7 +283,10 @@ async fn summarize_report(
     } else {
         question.push_str("Use the completed child reports as evidence for this period.\n\n");
     }
-    question.push_str(&format!("Reporting focus:\n{}", tl_cfg.effective_summary_prompt()));
+    question.push_str(&format!(
+        "Reporting focus:\n{}",
+        tl_cfg.effective_summary_prompt()
+    ));
     if let Some(ex) = extra {
         question.push_str(&format!("\n\nLevel guidance:\n{ex}"));
     }
@@ -371,6 +375,7 @@ async fn summarize_report(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn check_and_emit_due_reports(
     session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
     settings: &crate::config::settings::PiSettings,
@@ -602,7 +607,8 @@ pub async fn check_and_emit_due_reports(
                     Ok(s) => draft.summary = s,
                     Err(msg) => {
                         if !cancel.is_cancelled() {
-                            retry_at.insert(level as i32, Utc::now().timestamp_millis() + MINUTE_MS);
+                            retry_at
+                                .insert(level as i32, Utc::now().timestamp_millis() + MINUTE_MS);
                             let mut mgr = session_arc.lock().await;
                             let _ = mgr.append_payload(SessionPayload::TimelineFailure {
                                 id: report_id,

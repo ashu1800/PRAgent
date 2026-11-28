@@ -378,23 +378,24 @@ pub fn measure_all(tasks: &[TimelineTask]) -> HashMap<Option<String>, TaskMeasur
         let rows = children.get(&id)?;
         let mut values = Vec::with_capacity(rows.len());
         for task in rows {
-            let measure = visit(Some(task.id.clone()), task.mode, children, result).unwrap_or_else(|| {
-                let progress = if task.status == TaskStatus::Done {
-                    1.0
-                } else {
-                    (task.done[0] / task.done[1]).clamp(0.0, 1.0)
-                };
-                let remaining = if task.status == TaskStatus::Done {
-                    Some(0.0)
-                } else {
-                    task.remaining
-                };
-                TaskMeasure {
-                    progress,
-                    remaining,
-                    status: task.status,
-                }
-            });
+            let measure =
+                visit(Some(task.id.clone()), task.mode, children, result).unwrap_or_else(|| {
+                    let progress = if task.status == TaskStatus::Done {
+                        1.0
+                    } else {
+                        (task.done[0] / task.done[1]).clamp(0.0, 1.0)
+                    };
+                    let remaining = if task.status == TaskStatus::Done {
+                        Some(0.0)
+                    } else {
+                        task.remaining
+                    };
+                    TaskMeasure {
+                        progress,
+                        remaining,
+                        status: task.status,
+                    }
+                });
             result.insert(Some(task.id.clone()), measure.clone());
             values.push((*task, measure));
         }
@@ -457,8 +458,7 @@ pub fn measure_all(tasks: &[TimelineTask]) -> HashMap<Option<String>, TaskMeasur
 }
 
 pub fn priorities_of(tasks: &[TimelineTask]) -> HashMap<String, Option<Priority>> {
-    let by_id: HashMap<&str, &TimelineTask> =
-        tasks.iter().map(|t| (t.id.as_str(), t)).collect();
+    let by_id: HashMap<&str, &TimelineTask> = tasks.iter().map(|t| (t.id.as_str(), t)).collect();
     let mut result: HashMap<String, Option<Priority>> = HashMap::new();
 
     fn visit(
@@ -587,7 +587,10 @@ pub fn patch_tasks(
             Some(s) => s,
             None => {
                 if patch.done.is_none() {
-                    before.as_ref().map(|b| b.status).unwrap_or(TaskStatus::Pending)
+                    before
+                        .as_ref()
+                        .map(|b| b.status)
+                        .unwrap_or(TaskStatus::Pending)
                 } else if (done[0] - done[1]).abs() < f64::EPSILON || done[0] >= done[1] {
                     TaskStatus::Done
                 } else if done[0] > 0.0 {
@@ -625,7 +628,9 @@ pub fn patch_tasks(
             return Err(format!("Task {id} needs a reason."));
         }
 
-        if before.as_ref().is_some_and(|b| b.status == TaskStatus::Retired)
+        if before
+            .as_ref()
+            .is_some_and(|b| b.status == TaskStatus::Retired)
             && patch.status.is_none()
         {
             return Err("Restoring a task needs an explicit status.".to_string());
@@ -719,7 +724,10 @@ pub fn patch_tasks(
                 }
                 d.to_string()
             }
-            None => before.as_ref().map(|b| b.details.clone()).unwrap_or_default(),
+            None => before
+                .as_ref()
+                .map(|b| b.details.clone())
+                .unwrap_or_default(),
         };
 
         let mode = patch
@@ -746,7 +754,10 @@ pub fn patch_tasks(
                 note,
                 details,
                 priority: before.as_ref().and_then(|b| b.priority),
-                history: before.as_ref().map(|b| b.history.clone()).unwrap_or_default(),
+                history: before
+                    .as_ref()
+                    .map(|b| b.history.clone())
+                    .unwrap_or_default(),
                 created_at: before.as_ref().map(|b| b.created_at).unwrap_or(at),
                 updated_at: at,
             },
@@ -808,7 +819,10 @@ pub fn patch_tasks(
             continue;
         }
         if let Some(pid) = &task.parent {
-            if tasks.get(pid).is_some_and(|p| p.status == TaskStatus::Retired) {
+            if tasks
+                .get(pid)
+                .is_some_and(|p| p.status == TaskStatus::Retired)
+            {
                 return Err("Retire the subtree or move its children.".to_string());
             }
         }
@@ -831,7 +845,10 @@ pub fn patch_tasks(
         }
     }
 
-    let result: Vec<TimelineTask> = order.into_iter().filter_map(|id| tasks.remove(&id)).collect();
+    let result: Vec<TimelineTask> = order
+        .into_iter()
+        .filter_map(|id| tasks.remove(&id))
+        .collect();
     let measures = measure_all(&result);
     Ok(result
         .into_iter()
@@ -867,10 +884,7 @@ pub fn record_task_history(
     let old_measures = measure_all(previous);
     let measures = measure_all(tasks);
 
-    fn snapshot_task<'a>(
-        task: &'a TimelineTask,
-        m: Option<&TaskMeasure>,
-    ) -> TaskSnapshot<'a> {
+    fn snapshot_task<'a>(task: &'a TimelineTask, m: Option<&TaskMeasure>) -> TaskSnapshot<'a> {
         let status = if task.status == TaskStatus::Retired {
             TaskStatus::Retired
         } else {
@@ -1074,15 +1088,16 @@ pub fn pending_control_exists(
     now: i64,
 ) -> bool {
     annotations.iter().any(|item| {
-        item.control
-            .as_ref()
-            .is_some_and(|c| c.outcome.is_none())
+        item.control.as_ref().is_some_and(|c| c.outcome.is_none())
             && now - item.created_at < CONTROL_WAIT_MS
             && control_targets_overlap(&item.target, target, trees)
     })
 }
 
-fn scoped_leaves<'a>(tree: &'a TimelineTree, target: &AnnotationTarget) -> Option<Vec<&'a TimelineTask>> {
+fn scoped_leaves<'a>(
+    tree: &'a TimelineTree,
+    target: &AnnotationTarget,
+) -> Option<Vec<&'a TimelineTask>> {
     let mut ids = HashSet::new();
     match target {
         AnnotationTarget::Report { .. } => return None,
@@ -1125,7 +1140,8 @@ fn scoped_leaves<'a>(tree: &'a TimelineTree, target: &AnnotationTarget) -> Optio
             .filter(|t| {
                 t.status != TaskStatus::Retired
                     && !parents.contains(t.id.as_str())
-                    && (matches!(target, AnnotationTarget::Tree { .. }) || ids.contains(t.id.as_str()))
+                    && (matches!(target, AnnotationTarget::Tree { .. })
+                        || ids.contains(t.id.as_str()))
             })
             .collect(),
     )
@@ -1160,8 +1176,10 @@ pub fn reconcile_control(
         None => Some(ControlOutcomeStatus::Unavailable),
         Some(ref ls) if ls.is_empty() => Some(ControlOutcomeStatus::Unavailable),
         Some(ls) => {
-            let unfinished: Vec<&TimelineTask> =
-                ls.into_iter().filter(|t| t.status != TaskStatus::Done).collect();
+            let unfinished: Vec<&TimelineTask> = ls
+                .into_iter()
+                .filter(|t| t.status != TaskStatus::Done)
+                .collect();
             if unfinished.is_empty() {
                 Some(ControlOutcomeStatus::Completed)
             } else {
@@ -1211,15 +1229,18 @@ pub fn readable_tree_json(tree: &TimelineTree) -> serde_json::Value {
         .tasks
         .iter()
         .map(|task| {
-            let is_group = tree
-                .tasks
-                .iter()
-                .any(|c| c.parent.as_deref() == Some(task.id.as_str()) && c.status != TaskStatus::Retired);
+            let is_group = tree.tasks.iter().any(|c| {
+                c.parent.as_deref() == Some(task.id.as_str()) && c.status != TaskStatus::Retired
+            });
             let m = measures.get(&Some(task.id.clone()));
             let status = m.map(|x| x.status).unwrap_or(task.status);
-            let progress = m
-                .map(|x| x.progress)
-                .unwrap_or_else(|| if task.status == TaskStatus::Done { 1.0 } else { task.done[0] / task.done[1] });
+            let progress = m.map(|x| x.progress).unwrap_or_else(|| {
+                if task.status == TaskStatus::Done {
+                    1.0
+                } else {
+                    task.done[0] / task.done[1]
+                }
+            });
             let eff_prio = prios.get(&task.id).copied().flatten();
             let mut obj = serde_json::json!({
                 "id": task.id,
@@ -1292,7 +1313,11 @@ pub fn retain_activity(
     base_saved: bool,
 ) -> TimelineActivity {
     let start = activity.start.max(time - HISTORY_MS);
-    let mut older_work_ms = if base_saved { 0 } else { activity.older_work_ms };
+    let mut older_work_ms = if base_saved {
+        0
+    } else {
+        activity.older_work_ms
+    };
     let mut ranges = Vec::new();
     for &[from, to] in &activity.ranges {
         let clipped_older = to.min(start) - from.max(covered_until);
@@ -1330,7 +1355,7 @@ pub fn valid_report_periods(periods: &[i64]) -> bool {
     }
     for (idx, &p) in periods.iter().enumerate() {
         let prev = if idx == 0 { 0 } else { periods[idx - 1] };
-        if p < MINUTE_MS || p > HISTORY_MS || p <= prev {
+        if !(MINUTE_MS..=HISTORY_MS).contains(&p) || p <= prev {
             return false;
         }
     }
@@ -1376,7 +1401,9 @@ pub fn parse_summary(text: &str, language: Option<&str>) -> Result<ReportSummary
                 return Err(format!("{name} items cannot be empty."));
             }
             if t.contains('\n') || t.contains('`') {
-                return Err(format!("{name} items must be plain text without newlines or code."));
+                return Err(format!(
+                    "{name} items must be plain text without newlines or code."
+                ));
             }
             let len = t.chars().count();
             let max_len = if compact { 160 } else { 320 };
@@ -1398,7 +1425,11 @@ pub fn parse_summary(text: &str, language: Option<&str>) -> Result<ReportSummary
     validate_lines(&parsed.user_actions, "userActions")?;
 
     Ok(ReportSummary {
-        progress: parsed.progress.into_iter().map(|s| s.trim().to_string()).collect(),
+        progress: parsed
+            .progress
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .collect(),
         uncertainties: parsed
             .uncertainties
             .into_iter()
@@ -1641,36 +1672,34 @@ impl TimelineState {
 
     pub fn apply_payload(&mut self, payload: &SessionPayload, at: i64) {
         match payload {
-            SessionPayload::Message { message } | SessionPayload::SubagentMessage { message, .. } => {
-                match message {
-                    crate::llm::AgentMessage::User { .. } => {
-                        self.has_turn = true;
-                        if self.activity.open.is_none() {
-                            self.activity.open = Some(at);
-                        }
+            SessionPayload::Message { message }
+            | SessionPayload::SubagentMessage { message, .. } => match message {
+                crate::llm::AgentMessage::User { .. } => {
+                    self.has_turn = true;
+                    if self.activity.open.is_none() {
+                        self.activity.open = Some(at);
                     }
-                    crate::llm::AgentMessage::Assistant { content, .. } => {
-                        let tool_calls = content
-                            .iter()
-                            .filter(|p| matches!(p, crate::llm::AssistantContentPart::ToolCall { .. }))
-                            .count() as u64;
-                        self.tool_count += tool_calls;
-                        if tool_calls == 0 {
-                            if let Some(open) = self.activity.open.take() {
-                                let merged = merge_ranges(&[
-                                    self.activity.ranges.as_slice(),
-                                    &[[open, at.max(open + 1)]],
-                                ]
-                                .concat());
-                                self.activity.ranges = merged;
-                                self.activity =
-                                    retain_activity(&self.activity, at, self.last_report_end, false);
-                            }
-                        }
-                    }
-                    crate::llm::AgentMessage::ToolResult { .. } => {}
                 }
-            }
+                crate::llm::AgentMessage::Assistant { content, .. } => {
+                    let tool_calls = content
+                        .iter()
+                        .filter(|p| matches!(p, crate::llm::AssistantContentPart::ToolCall { .. }))
+                        .count() as u64;
+                    self.tool_count += tool_calls;
+                    if tool_calls == 0 {
+                        if let Some(open) = self.activity.open.take() {
+                            let merged = merge_ranges(
+                                &[self.activity.ranges.as_slice(), &[[open, at.max(open + 1)]]]
+                                    .concat(),
+                            );
+                            self.activity.ranges = merged;
+                            self.activity =
+                                retain_activity(&self.activity, at, self.last_report_end, false);
+                        }
+                    }
+                }
+                crate::llm::AgentMessage::ToolResult { .. } => {}
+            },
             SessionPayload::TimelineTreeUpdate { tree, .. } => {
                 self.apply_tree(tree.clone());
             }
@@ -1703,8 +1732,12 @@ impl TimelineState {
                 tree, annotations, ..
             } => {
                 if self.view.annotations.len() + annotations.len() <= MAX_ANNOTATIONS {
-                    let existing_ids: HashSet<&str> =
-                        self.view.annotations.iter().map(|a| a.id.as_str()).collect();
+                    let existing_ids: HashSet<&str> = self
+                        .view
+                        .annotations
+                        .iter()
+                        .map(|a| a.id.as_str())
+                        .collect();
                     let valid = annotations.iter().all(|a| {
                         !existing_ids.contains(a.id.as_str())
                             && a.control.is_none()
@@ -1750,15 +1783,12 @@ impl TimelineState {
                     for item in &mut self.view.annotations {
                         if reconciled.control.is_some()
                             && item.control.is_some()
-                            && item
-                                .control
-                                .as_ref()
-                                .is_some_and(|c| {
-                                    c.outcome.is_none()
-                                        || c.outcome
-                                            .as_ref()
-                                            .is_some_and(|o| o.status == ControlOutcomeStatus::Answered)
-                                })
+                            && item.control.as_ref().is_some_and(|c| {
+                                c.outcome.is_none()
+                                    || c.outcome
+                                        .as_ref()
+                                        .is_some_and(|o| o.status == ControlOutcomeStatus::Answered)
+                            })
                             && control_targets_overlap(
                                 &item.target,
                                 &reconciled.target,
@@ -1962,13 +1992,22 @@ mod tests {
             created_at: 1000,
             last_task_update: Some(1000),
         };
-        let mut retire_patch = TimelineTaskPatch::default();
-        retire_patch.id = "root".to_string();
-        retire_patch.status = Some(TaskStatus::Retired);
-        retire_patch.subtree = Some(true);
-        retire_patch.note = Some("No longer needed".to_string());
+        let retire_patch = TimelineTaskPatch {
+            id: "root".to_string(),
+            status: Some(TaskStatus::Retired),
+            subtree: Some(true),
+            note: Some("No longer needed".to_string()),
+            ..Default::default()
+        };
 
-        let retired = patch_tasks(&with_hist, &[retire_patch.clone()], 2000, 100, false).unwrap();
+        let retired = patch_tasks(
+            &with_hist,
+            std::slice::from_ref(&retire_patch),
+            2000,
+            100,
+            false,
+        )
+        .unwrap();
         assert!(retired.iter().all(|t| t.status == TaskStatus::Retired));
         let receipt = build_task_receipt(&tree, &retired, &[retire_patch], 2000).unwrap();
         assert_eq!(receipt.tasks.len(), 3);
@@ -1981,12 +2020,17 @@ mod tests {
         p2.parent = Some(Some("a".to_string()));
         let base = patch_tasks(&[], &[p1, p2], 1000, 100, false).unwrap();
 
-        let mut cyc = TimelineTaskPatch::default();
-        cyc.id = "a".to_string();
-        cyc.parent = Some(Some("b".to_string()));
-        cyc.note = Some("Move under child".to_string());
+        let cyc = TimelineTaskPatch {
+            id: "a".to_string(),
+            parent: Some(Some("b".to_string())),
+            note: Some("Move under child".to_string()),
+            ..Default::default()
+        };
         let err = patch_tasks(&base, &[cyc], 2000, 100, false).unwrap_err();
-        assert!(err.to_lowercase().contains("cycle"), "unexpected err: {err}");
+        assert!(
+            err.to_lowercase().contains("cycle"),
+            "unexpected err: {err}"
+        );
     }
 
     #[test]

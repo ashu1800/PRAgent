@@ -1,6 +1,6 @@
 import type { AppLocale, UsageDailyPoint, UsageStatsReport, UsageTokenBreakdown } from "@/types/ipc";
 
-export type UsageChartMode = "usage" | "share";
+export type UsageChartMode = "usage" | "cost" | "share";
 export type UsageGranularity = "day" | "week" | "month";
 
 export const USAGE_MODEL_PALETTE = [
@@ -65,6 +65,7 @@ function formatMonthShort(d: Date, locale: AppLocale): string {
 export interface HeatmapCell {
   date: string;
   tokens: number;
+  costUsd: number;
   sessions: number;
   turns: number;
   level: 0 | 1 | 2 | 3 | 4;
@@ -143,6 +144,7 @@ export function buildHeatmapGrid(
       col.push({
         date: ymd,
         tokens,
+        costUsd: hit?.costUsd ?? 0,
         sessions: hit?.sessions ?? 0,
         turns: hit?.turns ?? 0,
         level: isFuture ? 0 : toLevel(tokens),
@@ -162,18 +164,22 @@ export interface ModelSeriesMeta {
   label: string;
   color: string;
   totalTokens: number;
+  totalCostUsd: number;
 }
 
 export interface ModelChartBucket {
   bucketKey: string;
   label: string;
   totalTokens: number;
+  totalCostUsd: number;
   segments: Array<{
     key: string;
     label: string;
     color: string;
     tokens: number;
+    costUsd: number;
     pct: number;
+    costPct: number;
   }>;
 }
 
@@ -181,6 +187,7 @@ export interface ModelChartData {
   series: ModelSeriesMeta[];
   buckets: ModelChartBucket[];
   maxBucketTokens: number;
+  maxBucketCostUsd: number;
 }
 
 function isoWeekStartYmd(ymd: string): string {
@@ -208,15 +215,18 @@ export function buildModelChartData(
     label: m.modelName || m.modelKey,
     color: USAGE_MODEL_PALETTE[i % USAGE_MODEL_PALETTE.length],
     totalTokens: m.totalTokens,
+    totalCostUsd: m.costUsd ?? 0,
   }));
 
   if (otherModels.length > 0) {
     const otherTokens = otherModels.reduce((acc, m) => acc + m.totalTokens, 0);
+    const otherCostUsd = otherModels.reduce((acc, m) => acc + (m.costUsd ?? 0), 0);
     series.push({
       key: "__other__",
       label: formatOtherLabel(otherModels.length),
       color: USAGE_OTHER_COLOR,
       totalTokens: otherTokens,
+      totalCostUsd: otherCostUsd,
     });
   }
 
@@ -255,7 +265,7 @@ export function buildModelChartData(
     }
   }
 
-  const bucketMap = new Map<string, Map<string, number>>();
+  const bucketMap = new Map<string, Map<string, { tokens: number; costUsd: number }>>();
   for (const b of bucketKeys) {
     bucketMap.set(b.key, new Map());
   }
@@ -270,33 +280,46 @@ export function buildModelChartData(
     const map = bucketMap.get(bKey);
     if (!map) continue;
     const sKey = topKeys.has(pt.modelKey) ? pt.modelKey : "__other__";
-    map.set(sKey, (map.get(sKey) ?? 0) + pt.totalTokens);
+    const prev = map.get(sKey) ?? { tokens: 0, costUsd: 0 };
+    map.set(sKey, {
+      tokens: prev.tokens + pt.totalTokens,
+      costUsd: prev.costUsd + (pt.costUsd ?? 0),
+    });
   }
 
   let maxBucketTokens = 0;
+  let maxBucketCostUsd = 0;
   const buckets: ModelChartBucket[] = bucketKeys.map(({ key, label }) => {
-    const map = bucketMap.get(key) ?? new Map<string, number>();
+    const map = bucketMap.get(key) ?? new Map<string, { tokens: number; costUsd: number }>();
     let total = 0;
+    let totalCost = 0;
     for (const s of series) {
-      total += map.get(s.key) ?? 0;
+      const item = map.get(s.key);
+      if (item) {
+        total += item.tokens;
+        totalCost += item.costUsd;
+      }
     }
     if (total > maxBucketTokens) maxBucketTokens = total;
+    if (totalCost > maxBucketCostUsd) maxBucketCostUsd = totalCost;
     const segments = series
       .map((s) => {
-        const tokens = map.get(s.key) ?? 0;
+        const item = map.get(s.key) ?? { tokens: 0, costUsd: 0 };
         return {
           key: s.key,
           label: s.label,
           color: s.color,
-          tokens,
-          pct: total > 0 ? (tokens / total) * 100 : 0,
+          tokens: item.tokens,
+          costUsd: item.costUsd,
+          pct: total > 0 ? (item.tokens / total) * 100 : 0,
+          costPct: totalCost > 0 ? (item.costUsd / totalCost) * 100 : 0,
         };
       })
-      .filter((seg) => seg.tokens > 0);
-    return { bucketKey: key, label, totalTokens: total, segments };
+      .filter((seg) => seg.tokens > 0 || seg.costUsd > 0);
+    return { bucketKey: key, label, totalTokens: total, totalCostUsd: totalCost, segments };
   });
 
-  return { series, buckets, maxBucketTokens };
+  return { series, buckets, maxBucketTokens, maxBucketCostUsd };
 }
 
 export interface BreakdownItem {

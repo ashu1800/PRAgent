@@ -10,6 +10,7 @@ import {
   formatElapsedDuration,
   formatTtftDuration,
 } from "@/lib/agentHelpers";
+import { calculateTokenCostUsd, formatUsd, lookupBuiltinModelCost } from "@/lib/modelPricing";
 import type { ModelCost } from "@/types/ipc";
 
 function formatCompactTokens(n: number): string {
@@ -134,15 +135,12 @@ export const StatsPills: React.FC = () => {
             tpsOutputTokens += u.output;
             tpsDecodeMs += decodeWindow;
           }
-          const c = costMap.get(`${entry.message.provider}/${entry.message.model}`);
+          const c =
+            costMap.get(`${entry.message.provider}/${entry.message.model}`) ??
+            lookupBuiltinModelCost(entry.message.model);
           if (c) {
             hasCost = true;
-            totalCostUsd +=
-              (u.input * (c.input || 0) +
-                u.output * (c.output || 0) +
-                u.cacheRead * (c.cacheRead || 0) +
-                u.cacheWrite * (c.cacheWrite || 0)) /
-              1_000_000;
+            totalCostUsd += calculateTokenCostUsd(u, c);
           }
         }
       } else if (entry.message.role === "toolResult") {
@@ -404,7 +402,7 @@ export const StatsPills: React.FC = () => {
         <Tooltip content={t("stats.costTip")}>
           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md">
             <Coins className="w-3.5 h-3.5 text-tx-muted" />
-            <span>${metrics.totalCostUsd.toFixed(metrics.totalCostUsd >= 0.1 ? 2 : 4)}</span>
+            <span>{formatUsd(metrics.totalCostUsd)}</span>
           </span>
         </Tooltip>
       )}

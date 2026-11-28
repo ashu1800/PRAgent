@@ -8,6 +8,7 @@ import type {
   GitWorkspaceDiff,
   GoalState,
   ImageAttachment,
+  InstructionsOverview,
   McpServerConfig,
   McpState,
   ModelDefinition,
@@ -330,6 +331,26 @@ export const api = {
 
   resourcesList(cwd: string): Promise<ResourcesBundle> {
     return invoke("resources_list", { cwd });
+  },
+
+  // Custom Instructions (AGENTS.md / AGENTS.override.md)
+  instructionsGetOverview(cwd?: string): Promise<InstructionsOverview> {
+    return invoke("instructions_get_overview", { cwd });
+  },
+
+  instructionsSaveGlobalFile(
+    target: "pragent" | "codex",
+    kind: "base" | "override",
+    content: string
+  ): Promise<string> {
+    return invoke("instructions_save_global_file", { target, kind, content });
+  },
+
+  instructionsDeleteGlobalFile(
+    target: "pragent" | "codex",
+    kind: "base" | "override"
+  ): Promise<void> {
+    return invoke("instructions_delete_global_file", { target, kind });
   },
 
   // Skills Management

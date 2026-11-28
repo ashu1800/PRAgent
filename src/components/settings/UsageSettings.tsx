@@ -10,6 +10,8 @@ import {
   type UsageChartMode,
   type UsageGranularity,
 } from "@/lib/usageStats";
+import { formatUsd } from "@/lib/modelPricing";
+import { Tooltip } from "@/components/ui/Tooltip";
 import type { UsageStatsReport } from "@/types/ipc";
 
 const HEATMAP_CELL_COLORS = [
@@ -30,6 +32,7 @@ export const UsageSettings: React.FC = () => {
   const [hoveredCell, setHoveredCell] = useState<{
     date: string;
     tokens: number;
+    costUsd: number;
     sessions: number;
     turns: number;
   } | null>(null);
@@ -99,14 +102,21 @@ export const UsageSettings: React.FC = () => {
 
   if (!report || !heatmap || !modelChart) return null;
 
-  // Nice rounded Y-axis ceiling for bar chart
+  // Nice rounded Y-axis ceiling for bar chart (tokens or USD cost)
   const rawMax = Math.max(1, modelChart.maxBucketTokens);
   const pow = Math.pow(10, Math.floor(Math.log10(rawMax)));
   const niceMax = Math.ceil(rawMax / pow) * pow;
+
+  const rawMaxCost = Math.max(0.01, modelChart.maxBucketCostUsd);
+  const costPow = Math.pow(10, Math.floor(Math.log10(rawMaxCost)));
+  const niceMaxCost = Math.ceil((rawMaxCost / costPow) * 2) / 2 * costPow;
+
   const yTicks =
     chartMode === "share"
       ? [100, 75, 50, 25, 0]
-      : [niceMax, Math.round(niceMax * 0.75), Math.round(niceMax * 0.5), Math.round(niceMax * 0.25), 0];
+      : chartMode === "cost"
+        ? [niceMaxCost, niceMaxCost * 0.75, niceMaxCost * 0.5, niceMaxCost * 0.25, 0]
+        : [niceMax, Math.round(niceMax * 0.75), Math.round(niceMax * 0.5), Math.round(niceMax * 0.25), 0];
 
   // SVG Donut ring arc segments
   const radius = 38;
@@ -126,6 +136,8 @@ export const UsageSettings: React.FC = () => {
               sessions: String(report.totalSessions),
               turns: String(report.totalTurns),
             })}
+            {" · "}
+            {t("usage.costTotalLabel", { cost: formatUsd(report.totalCostUsd ?? 0) })}
           </span>
         </div>
         <button
@@ -145,7 +157,7 @@ export const UsageSettings: React.FC = () => {
           <span className="font-medium text-tx-primary">{t("usage.heatmapTitle")}</span>
           <span className="min-h-[16px] font-mono text-[11px] text-tx-muted tabular-nums">
             {hoveredCell
-              ? `${hoveredCell.date} · ${formatUsageTokens(hoveredCell.tokens, locale)} tokens (${hoveredCell.turns} ${t("usage.turnsUnit")})`
+              ? `${hoveredCell.date} · ${formatUsageTokens(hoveredCell.tokens, locale)} tokens · ${formatUsd(hoveredCell.costUsd)} (${hoveredCell.turns} ${t("usage.turnsUnit")})`
               : ""}
           </span>
         </div>
@@ -171,29 +183,31 @@ export const UsageSettings: React.FC = () => {
               {heatmap.weeks.map((col, wIdx) => (
                 <div key={wIdx} className="grid grid-rows-7 gap-[2px]">
                   {col.map((cell) => (
-                    <div
+                    <Tooltip
                       key={cell.date}
-                      onMouseEnter={() =>
-                        !cell.isFuture &&
-                        setHoveredCell({
-                          date: cell.date,
-                          tokens: cell.tokens,
-                          sessions: cell.sessions,
-                          turns: cell.turns,
-                        })
-                      }
-                      onMouseLeave={() => setHoveredCell(null)}
-                      title={
-                        cell.isFuture
-                          ? undefined
-                          : `${cell.date}: ${formatUsageTokens(cell.tokens, locale)} tokens`
-                      }
-                      className={`w-full aspect-square rounded-[2px] transition-opacity ${
-                        cell.isFuture
-                          ? "opacity-25 " + HEATMAP_CELL_COLORS[0]
-                          : HEATMAP_CELL_COLORS[cell.level]
-                      } ${cell.isToday ? "outline outline-1 outline-offset-1 outline-tx-primary" : ""}`}
-                    />
+                      disabled={cell.isFuture}
+                      delayMs={180}
+                      content={`${cell.date}: ${formatUsageTokens(cell.tokens, locale)} tokens · ${formatUsd(cell.costUsd)}`}
+                    >
+                      <div
+                        onMouseEnter={() =>
+                          !cell.isFuture &&
+                          setHoveredCell({
+                            date: cell.date,
+                            tokens: cell.tokens,
+                            costUsd: cell.costUsd,
+                            sessions: cell.sessions,
+                            turns: cell.turns,
+                          })
+                        }
+                        onMouseLeave={() => setHoveredCell(null)}
+                        className={`w-full aspect-square rounded-[2px] transition-opacity ${
+                          cell.isFuture
+                            ? "opacity-25 " + HEATMAP_CELL_COLORS[0]
+                            : HEATMAP_CELL_COLORS[cell.level]
+                        } ${cell.isToday ? "outline outline-1 outline-offset-1 outline-tx-primary" : ""}`}
+                      />
+                    </Tooltip>
                   ))}
                 </div>
               ))}
@@ -232,7 +246,9 @@ export const UsageSettings: React.FC = () => {
               {t("usage.modelDistTitle")}
             </span>
             <span className="text-[12px] text-tx-muted tabular-nums">
-              {t("usage.totalLabel")} {formatUsageTokens(report.totalTokens, locale)}
+              {chartMode === "cost"
+                ? `${t("usage.totalLabel")} ${formatUsd(report.totalCostUsd ?? 0)}`
+                : `${t("usage.totalLabel")} ${formatUsageTokens(report.totalTokens, locale)} · ${formatUsd(report.totalCostUsd ?? 0)}`}
             </span>
           </div>
 
@@ -244,6 +260,13 @@ export const UsageSettings: React.FC = () => {
                 className={segBtn(chartMode === "usage")}
               >
                 {t("usage.mode.usage")}
+              </button>
+              <button
+                type="button"
+                onClick={() => setChartMode("cost")}
+                className={segBtn(chartMode === "cost")}
+              >
+                {t("usage.mode.cost")}
               </button>
               <button
                 type="button"
@@ -286,7 +309,13 @@ export const UsageSettings: React.FC = () => {
           <div className="flex h-[180px] flex-col justify-between pb-5 text-right font-mono text-[10.5px] text-tx-muted tabular-nums select-none">
             {yTicks.map((tick, idx) => (
               <span key={idx} className="leading-none">
-                {chartMode === "share" ? `${tick}%` : formatUsageTokens(tick, locale)}
+                {chartMode === "share"
+                  ? `${tick}%`
+                  : chartMode === "cost"
+                    ? tick === 0
+                      ? "$0"
+                      : formatUsd(tick)
+                    : formatUsageTokens(tick, locale)}
               </span>
             ))}
           </div>
@@ -304,12 +333,15 @@ export const UsageSettings: React.FC = () => {
 
               <div className="relative z-10 flex h-full items-end justify-around gap-1.5 px-2">
                 {modelChart.buckets.map((bucket) => {
+                  const totalMetric =
+                    chartMode === "cost" ? bucket.totalCostUsd : bucket.totalTokens;
+                  const maxMetric = chartMode === "cost" ? niceMaxCost : niceMax;
                   const totalHeightPct =
-                    bucket.totalTokens <= 0
+                    totalMetric <= 0
                       ? 0
                       : chartMode === "share"
                         ? 100
-                        : Math.max(2, (bucket.totalTokens / niceMax) * 100);
+                        : Math.max(2, (totalMetric / maxMetric) * 100);
                   const isHovered = hoveredBucketKey === bucket.bucketKey;
 
                   return (
@@ -319,11 +351,11 @@ export const UsageSettings: React.FC = () => {
                       onMouseLeave={() => setHoveredBucketKey(null)}
                       className="relative flex h-full flex-1 flex-col items-center justify-end"
                     >
-                      {isHovered && bucket.totalTokens > 0 && (
+                      {isHovered && (bucket.totalTokens > 0 || bucket.totalCostUsd > 0) && (
                         <div className="pointer-events-none absolute -top-2 z-20 -translate-y-full whitespace-nowrap rounded-[var(--ui-radius-pill)] border border-bd-strong bg-elevated px-2.5 py-1 text-[10.5px] text-tx-primary dsw-shadow-popover">
                           <span className="font-medium">{bucket.label}:</span>{" "}
                           <span className="font-mono tabular-nums">
-                            {formatUsageTokens(bucket.totalTokens, locale)}
+                            {formatUsageTokens(bucket.totalTokens, locale)} · {formatUsd(bucket.totalCostUsd)}
                           </span>
                         </div>
                       )}
@@ -336,17 +368,28 @@ export const UsageSettings: React.FC = () => {
                       >
                         {bucket.segments.map((seg) => {
                           const segRatio =
-                            bucket.totalTokens > 0 ? (seg.tokens / bucket.totalTokens) * 100 : 0;
+                            chartMode === "cost"
+                              ? bucket.totalCostUsd > 0
+                                ? (seg.costUsd / bucket.totalCostUsd) * 100
+                                : 0
+                              : bucket.totalTokens > 0
+                                ? (seg.tokens / bucket.totalTokens) * 100
+                                : 0;
+                          const displayPct = chartMode === "cost" ? seg.costPct : seg.pct;
                           return (
-                            <div
+                            <Tooltip
                               key={seg.key}
-                              style={{
-                                height: `${segRatio}%`,
-                                backgroundColor: seg.color,
-                              }}
-                              title={`${seg.label}: ${formatUsageTokens(seg.tokens, locale)} (${seg.pct.toFixed(1)}%)`}
-                              className="w-full border-t border-canvas/40 first:border-t-0"
-                            />
+                              delayMs={180}
+                              content={`${seg.label}: ${formatUsageTokens(seg.tokens, locale)} · ${formatUsd(seg.costUsd)} (${displayPct.toFixed(1)}%)`}
+                            >
+                              <div
+                                style={{
+                                  height: `${segRatio}%`,
+                                  backgroundColor: seg.color,
+                                }}
+                                className="w-full border-t border-canvas/40 first:border-t-0"
+                              />
+                            </Tooltip>
                           );
                         })}
                       </div>
@@ -378,7 +421,7 @@ export const UsageSettings: React.FC = () => {
                 />
                 <span className="text-tx-secondary">{s.label}</span>
                 <span className="font-medium text-tx-primary tabular-nums">
-                  {formatUsageTokens(s.totalTokens, locale)}
+                  {formatUsageTokens(s.totalTokens, locale)} · {formatUsd(s.totalCostUsd)}
                 </span>
               </div>
             ))}

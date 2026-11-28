@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Download,
   FileText,
   FolderOpen,
@@ -73,6 +75,7 @@ export const SkillsSettings: React.FC = () => {
   const [scanningExternal, setScanningExternal] = useState(false);
   const [externalGroups, setExternalGroups] = useState<ExternalAgentSkillsGroup[]>([]);
   const [selectedSources, setSelectedSources] = useState<Record<string, boolean>>({});
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [localImportPath, setLocalImportPath] = useState("");
   const [importing, setImporting] = useState(false);
 
@@ -699,58 +702,81 @@ export const SkillsSettings: React.FC = () => {
                 </div>
               ) : (
                 <div className="max-h-[260px] space-y-2.5 overflow-y-auto pr-1">
-                  {nonEmptyExternalGroups.map((group) => (
-                    <div
-                      key={group.agentId}
-                      className="rounded-lg border border-bd-subtle bg-elevated/60 p-2.5 space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[12px] font-semibold text-tx-primary">
-                          {group.agentName}
-                        </span>
-                        <span className="rounded bg-active px-1.5 py-0.5 font-mono text-[10px] text-tx-muted">
-                          {group.skills.length}
-                        </span>
-                      </div>
+                  {nonEmptyExternalGroups.map((group) => {
+                    const isCollapsed = Boolean(collapsedGroups[group.agentId]);
+                    const selectedInGroup = group.skills.filter((c) => selectedSources[c.location]).length;
+                    return (
+                      <div
+                        key={group.agentId}
+                        className="rounded-lg border border-bd-subtle bg-elevated/60 p-2.5 space-y-1.5"
+                      >
+                        <button
+                          type="button"
+                          aria-expanded={!isCollapsed}
+                          onClick={() =>
+                            setCollapsedGroups((prev) => ({
+                              ...prev,
+                              [group.agentId]: !prev[group.agentId],
+                            }))
+                          }
+                          className="flex w-full items-center justify-between gap-2 rounded-md px-1 py-0.5 text-left hover:bg-hover/60 transition-colors cursor-pointer"
+                        >
+                          <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-tx-primary">
+                            {isCollapsed ? (
+                              <ChevronRight className="w-3.5 h-3.5 text-tx-muted" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5 text-tx-muted" />
+                            )}
+                            <span>{group.agentName}</span>
+                          </span>
+                          <span className="rounded bg-active px-1.5 py-0.5 font-mono text-[10px] text-tx-muted tabular-nums">
+                            {selectedInGroup > 0
+                              ? `${selectedInGroup}/${group.skills.length}`
+                              : group.skills.length}
+                          </span>
+                        </button>
 
-                      <div className="space-y-1">
-                        {group.skills.map((cand) => {
-                          const checked = Boolean(selectedSources[cand.location]);
-                          return (
-                            <label
-                              key={cand.location}
-                              className="flex items-start gap-2 rounded-md px-2 py-1.5 hover:bg-hover cursor-pointer"
-                            >
-                              <Checkbox
-                                checked={checked}
-                                onChange={(val) =>
-                                  setSelectedSources((prev) => ({
-                                    ...prev,
-                                    [cand.location]: val,
-                                  }))
-                                }
-                              />
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="font-mono text-[11.5px] font-medium text-tx-primary">
-                                    {cand.name}
-                                  </span>
-                                  {cand.alreadyInstalled && (
-                                    <span className="rounded bg-warning-bg px-1.5 py-0 text-[10px] text-warning">
-                                      {t("skills.importModal.alreadyInstalled")}
-                                    </span>
-                                  )}
-                                </div>
-                                <p className="mt-0.5 line-clamp-2 text-[11px] text-tx-muted">
-                                  {cand.description}
-                                </p>
-                              </div>
-                            </label>
-                          );
-                        })}
+                        {!isCollapsed && (
+                          <div className="space-y-1">
+                            {group.skills.map((cand) => {
+                              const checked = Boolean(selectedSources[cand.location]);
+                              return (
+                                <label
+                                  key={cand.location}
+                                  className="flex items-start gap-2 rounded-md px-2 py-1.5 hover:bg-hover cursor-pointer"
+                                >
+                                  <Checkbox
+                                    checked={checked}
+                                    onChange={(val) =>
+                                      setSelectedSources((prev) => ({
+                                        ...prev,
+                                        [cand.location]: val,
+                                      }))
+                                    }
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="font-mono text-[11.5px] font-medium text-tx-primary">
+                                        {cand.name}
+                                      </span>
+                                      {cand.alreadyInstalled && (
+                                        <span className="rounded bg-warning-bg px-1.5 py-0 text-[10px] text-warning">
+                                          {t("skills.importModal.alreadyInstalled")}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="mt-0.5 line-clamp-2 text-[11px] text-tx-muted">
+                                      {cand.description}
+                                    </p>
+                                  </div>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
 

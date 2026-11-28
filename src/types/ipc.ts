@@ -275,7 +275,53 @@ export interface PiSettings {
   subagent?: SubagentSettings;
   timeline?: TimelineSettings;
   defaultMaxGoalRounds?: number;
+  projectDocMaxBytes?: number;
+  projectDocFallbackFilenames?: string[];
+  enableCodexGlobalGuidance?: boolean;
   [key: string]: unknown;
+}
+
+export type AgentsMdScope = "codexGlobal" | "global" | "project";
+
+export interface AgentsMdFile {
+  path: string;
+  filename: string;
+  scope: AgentsMdScope;
+  isOverride: boolean;
+  isFallback: boolean;
+  bytes: number;
+  truncated: boolean;
+  content: string;
+}
+
+export interface AgentsMdDiscoveryResult {
+  files: AgentsMdFile[];
+  totalBytes: number;
+  maxBytes: number;
+  truncated: boolean;
+  skippedFiles: string[];
+}
+
+export interface GlobalInstructionSlot {
+  target: "pragent" | "codex";
+  kind: "base" | "override";
+  filename: string;
+  path: string;
+  exists: boolean;
+  bytes: number;
+  isActive: boolean;
+  content: string;
+}
+
+export interface InstructionsOverview {
+  pragentDir: string;
+  codexHomeDir: string;
+  codexGlobalEnabled: boolean;
+  maxBytes: number;
+  fallbackFilenames: string[];
+  globalSlots: GlobalInstructionSlot[];
+  discovery: AgentsMdDiscoveryResult;
+  projectDirectories: string[];
 }
 
 export interface ReasoningLevelOption {
@@ -482,6 +528,7 @@ export interface UsageDailyPoint {
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
+  costUsd: number;
   sessions: number;
   turns: number;
 }
@@ -492,6 +539,7 @@ export interface UsageModelDailyPoint {
   modelName: string;
   provider: string;
   totalTokens: number;
+  costUsd: number;
 }
 
 export interface UsageModelSummary {
@@ -501,6 +549,7 @@ export interface UsageModelSummary {
   totalTokens: number;
   inputTokens: number;
   outputTokens: number;
+  costUsd: number;
   turns: number;
 }
 
@@ -518,6 +567,7 @@ export interface UsageTokenBreakdown {
 export interface UsageStatsReport {
   today: string;
   totalTokens: number;
+  totalCostUsd: number;
   totalSessions: number;
   totalTurns: number;
   activeDays: number;

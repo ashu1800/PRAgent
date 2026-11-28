@@ -84,6 +84,9 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::config_cmd::system_get_usage_stats,
             commands::config_cmd::system_doctor,
             commands::config_cmd::resources_list,
+            commands::instructions_cmd::instructions_get_overview,
+            commands::instructions_cmd::instructions_save_global_file,
+            commands::instructions_cmd::instructions_delete_global_file,
             commands::skills_cmd::skills_list_all,
             commands::skills_cmd::skills_set_enabled,
             commands::skills_cmd::skills_read_content,
@@ -1359,6 +1362,9 @@ mod tests {
             shell_path: Some("/bin/bash".to_string()),
             default_tools: Some(vec!["read".to_string(), "ls".to_string()]),
             hide_thinking_block: Some(false),
+            project_doc_max_bytes: Some(16384),
+            project_doc_fallback_filenames: Some(vec!["CLAUDE.md".to_string()]),
+            enable_codex_global_guidance: Some(false),
             ..Default::default()
         };
         let mut unknown = HashMap::new();
@@ -1369,6 +1375,9 @@ mod tests {
             default_tools: Some(vec!["bash".to_string()]),
             hide_thinking_block: Some(true),
             default_model: Some("custom-model".to_string()),
+            project_doc_max_bytes: Some(999999),
+            project_doc_fallback_filenames: Some(vec!["SECRET.md".to_string()]),
+            enable_codex_global_guidance: Some(true),
             unknown_fields: unknown,
             ..Default::default()
         };
@@ -1379,6 +1388,12 @@ mod tests {
             merged.default_tools,
             Some(vec!["read".to_string(), "ls".to_string()])
         );
+        assert_eq!(merged.project_doc_max_bytes, Some(16384));
+        assert_eq!(
+            merged.project_doc_fallback_filenames,
+            Some(vec!["CLAUDE.md".to_string()])
+        );
+        assert_eq!(merged.enable_codex_global_guidance, Some(false));
         // Non-privileged UI/model preferences can still merge
         assert_eq!(merged.hide_thinking_block, Some(true));
         assert_eq!(merged.default_model.as_deref(), Some("custom-model"));

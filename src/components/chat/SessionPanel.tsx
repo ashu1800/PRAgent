@@ -23,7 +23,8 @@ import {
   toRelativeDisplayPath,
 } from "@/lib/agentHelpers";
 import { formatContextTokens, getContextBreakdown } from "@/lib/contextStats";
-import type { DisplayEntry } from "@/types/ipc";
+import { calculateTokenCostUsd, formatUsd, lookupBuiltinModelCost } from "@/lib/modelPricing";
+import type { DisplayEntry, ModelCost } from "@/types/ipc";
 
 interface BackgroundTask {
   id: string;
@@ -69,7 +70,7 @@ const SessionPanelBody: React.FC = () => {
   const subagentTree = useSessionStore((s) => s.subagentTrees[current.sessionId]);
   const openSubagentInspector = useSessionStore((s) => s.openSubagentInspector);
   const interruptSubagent = useSessionStore((s) => s.interruptSubagent);
-  const resources = useConfigStore((s) => s.resources);
+  const bundle = useConfigStore((s) => s.bundle);
   const cwd = useWorkspaceStore((s) => s.cwd);
   const gitDiff = useWorkspaceStore((s) => s.gitDiff);
   const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
@@ -80,6 +81,18 @@ const SessionPanelBody: React.FC = () => {
   const [outputsOpen, setOutputsOpen] = useState(true);
   const [tasksOpen, setTasksOpen] = useState(true);
 
+  const costMap = useMemo(() => {
+    const map = new Map<string, ModelCost>();
+    for (const p of bundle?.resolvedProviders ?? []) {
+      for (const m of p.models) {
+        if (m.cost) {
+          map.set(`${m.provider}/${m.id}`.toLowerCase(), m.cost);
+        }
+      }
+    }
+    return map;
+  }, [bundle?.resolvedProviders]);
+
   const metrics = useMemo(() => {
     let turns = 0;
     let steps = 0;
@@ -87,6 +100,7 @@ const SessionPanelBody: React.FC = () => {
     let totalOut = 0;
     let cacheRead = 0;
     let cacheWrite = 0;
+    let totalCostUsd = 0;
     for (const entry of current?.linearEntries ?? []) {
       if (entry.kind !== "message") continue;
       if (entry.message.role === "user") {
@@ -99,6 +113,12 @@ const SessionPanelBody: React.FC = () => {
           totalOut += usage.output;
           cacheRead += usage.cacheRead;
           cacheWrite += usage.cacheWrite;
+          const cost =
+            costMap.get(`${entry.message.provider}/${entry.message.model}`.toLowerCase()) ??
+            lookupBuiltinModelCost(entry.message.model);
+          if (cost) {
+            totalCostUsd += calculateTokenCostUsd(usage, cost);
+          }
         }
       } else if (entry.message.role === "toolResult") {
         steps += 1;
@@ -106,8 +126,8 @@ const SessionPanelBody: React.FC = () => {
     }
     const totalTokens = totalIn + totalOut + cacheRead + cacheWrite;
     const cachePct = totalIn + cacheRead > 0 ? (cacheRead / (totalIn + cacheRead)) * 100 : 0;
-    return { turns, steps, totalTokens, cachePct };
-  }, [current?.linearEntries]);
+    return { turns, steps, totalTokens, cachePct, totalCostUsd };
+  }, [current?.linearEntries, costMap]);
 
   const backgroundTasks = useMemo(() => {
     const tasks: BackgroundTask[] = [];
@@ -383,9 +403,9 @@ const SessionPanelBody: React.FC = () => {
                       </span>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span>AGENTS.md / Skills</span>
+                      <span>{t("session.panel.spentLabel")}</span>
                       <span className="font-mono tabular-nums text-tx-secondary">
-                        {resources.agentsMdFiles.length} / {resources.skills.length}
+                        {formatUsd(metrics.totalCostUsd)}
                       </span>
                     </div>
                     <div className="flex items-center justify-between">

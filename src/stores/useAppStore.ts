@@ -9,6 +9,7 @@ export type SettingsSection =
   | "timeline"
   | "models"
   | "usage"
+  | "instructions"
   | "skills"
   | "hotkeys"
   | "mcp"

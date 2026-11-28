@@ -11,13 +11,13 @@ use crate::agent::state::{AppRuntimeState, QueuedInput};
 use crate::config::paths::PiPaths;
 use crate::config::settings::{load_settings, merge_settings, PiSettings};
 use crate::error::{AppError, AppResult};
+use crate::session::schema::SessionPayload;
 use crate::session::timeline::{
     measure_all, new_id, pending_control_exists, priorities_of, prioritized_tasks,
-    restore_checkpoint_from_str, AnnotationControl, AnnotationTarget, ControlAction, ControlDelivery,
-    Priority, TimelineAnnotation, TimelineView, CHECKPOINT_BYTES, DEFAULT_MAX_TREES,
-    MAX_ANNOTATIONS,
+    restore_checkpoint_from_str, AnnotationControl, AnnotationTarget, ControlAction,
+    ControlDelivery, Priority, TimelineAnnotation, TimelineView, CHECKPOINT_BYTES,
+    DEFAULT_MAX_TREES, MAX_ANNOTATIONS,
 };
-use crate::session::schema::SessionPayload;
 use crate::tools::resolve_workspace_read_path;
 
 fn load_effective_settings(cwd: &std::path::Path) -> PiSettings {
@@ -43,34 +43,35 @@ pub struct TimelineActionResult {
     pub prompt_to_send: Option<String>,
 }
 
-fn format_annotation_prompt(
-    view: &TimelineView,
-    ann: &TimelineAnnotation,
-) -> String {
+fn format_annotation_prompt(view: &TimelineView, ann: &TimelineAnnotation) -> String {
     let context_json = match &ann.target {
         AnnotationTarget::Report { report } => view
             .reports
             .iter()
             .find(|r| r.id == *report)
-            .map(|r| json!({
-                "kind": "report",
-                "report": r.id,
-                "level": r.level,
-                "start": r.start,
-                "end": r.end,
-                "summary": r.summary,
-            }))
+            .map(|r| {
+                json!({
+                    "kind": "report",
+                    "report": r.id,
+                    "level": r.level,
+                    "start": r.start,
+                    "end": r.end,
+                    "summary": r.summary,
+                })
+            })
             .unwrap_or_else(|| json!({ "kind": "report", "report": report })),
         AnnotationTarget::Tree { tree } => view
             .trees
             .iter()
             .find(|t| t.id == *tree)
-            .map(|t| json!({
-                "kind": "tree",
-                "tree": t.id,
-                "treeTitle": t.title,
-                "description": t.description,
-            }))
+            .map(|t| {
+                json!({
+                    "kind": "tree",
+                    "tree": t.id,
+                    "treeTitle": t.title,
+                    "description": t.description,
+                })
+            })
             .unwrap_or_else(|| json!({ "kind": "tree", "tree": tree })),
         AnnotationTarget::Task { tree, task } => view
             .trees
@@ -119,11 +120,7 @@ fn format_annotation_prompt(
     }
 }
 
-fn try_enqueue_steering(
-    state: &AppRuntimeState,
-    session_id: &str,
-    prompt_text: String,
-) -> bool {
+fn try_enqueue_steering(state: &AppRuntimeState, session_id: &str, prompt_text: String) -> bool {
     let Some(active) = state.active_runs.get(session_id) else {
         return false;
     };
@@ -203,15 +200,14 @@ pub async fn timeline_annotate(
                 ));
             }
             let target_ok = match &target {
-                AnnotationTarget::Report { report } => {
-                    view.reports.iter().any(|r| r.id == *report)
-                }
+                AnnotationTarget::Report { report } => view.reports.iter().any(|r| r.id == *report),
                 AnnotationTarget::Tree { tree } => view.trees.iter().any(|t| t.id == *tree),
                 AnnotationTarget::Task { tree, task } => view.trees.iter().any(|t| {
                     t.id == *tree
-                        && t.tasks
-                            .iter()
-                            .any(|tk| tk.id == *task && tk.status != crate::session::timeline::TaskStatus::Retired)
+                        && t.tasks.iter().any(|tk| {
+                            tk.id == *task
+                                && tk.status != crate::session::timeline::TaskStatus::Retired
+                        })
                 }),
             };
             if !target_ok {
@@ -417,9 +413,7 @@ pub async fn timeline_set_priority(
         let prev_task = prev_tree
             .tasks
             .iter()
-            .find(|t| {
-                t.id == task_id && t.status != crate::session::timeline::TaskStatus::Retired
-            })
+            .find(|t| t.id == task_id && t.status != crate::session::timeline::TaskStatus::Retired)
             .ok_or_else(|| AppError::NotFound("Unknown available Timeline task.".to_string()))?;
 
         if prev_task.priority == priority {
@@ -445,9 +439,8 @@ pub async fn timeline_set_priority(
             .find(|t| t.id == tree_id)
             .and_then(|t| priorities_of(&t.tasks).get(&task_id).copied().flatten())
             == Some(Priority::P0);
-        let changed = priority == Some(Priority::P0)
-            || was_p0_explicit
-            || (was_p0_eff != now_p0_eff);
+        let changed =
+            priority == Some(Priority::P0) || was_p0_explicit || (was_p0_eff != now_p0_eff);
         (next_view, changed)
     };
 
@@ -567,7 +560,14 @@ pub async fn timeline_import_tree(
     let (view, tree_id, reused, prompt) = {
         let mut mgr = session_arc.lock().await;
         let settings = load_effective_settings(&PathBuf::from(&mgr.header.cwd));
-        import_checkpoint_into_session(&mut mgr, &settings, &call_id, &content, copy, should_continue)?
+        import_checkpoint_into_session(
+            &mut mgr,
+            &settings,
+            &call_id,
+            &content,
+            copy,
+            should_continue,
+        )?
     };
 
     Ok(TimelineActionResult {
@@ -617,7 +617,14 @@ pub async fn timeline_import_from_path(
     let (view, tree_id, reused, prompt) = {
         let mut mgr = session_arc.lock().await;
         let settings = load_effective_settings(&cwd);
-        import_checkpoint_into_session(&mut mgr, &settings, &call_id, &content, copy, should_continue)?
+        import_checkpoint_into_session(
+            &mut mgr,
+            &settings,
+            &call_id,
+            &content,
+            copy,
+            should_continue,
+        )?
     };
 
     Ok(TimelineActionResult {

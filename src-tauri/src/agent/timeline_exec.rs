@@ -242,7 +242,8 @@ pub async fn handle_timeline_tool(
             };
 
             let readable = tree.map(readable_tree_json);
-            let mut counts = json!({ "active": 0, "pending": 0, "blocked": 0, "paused": 0, "done": 0 });
+            let mut counts =
+                json!({ "active": 0, "pending": 0, "blocked": 0, "paused": 0, "done": 0 });
             let mut work_rows: Vec<(String, i32, Value)> = Vec::new();
             let mut blocked_rows: Vec<(String, i32, Value)> = Vec::new();
             let mut leaf_count = 0usize;
@@ -306,7 +307,11 @@ pub async fn handle_timeline_tool(
             candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
             let total = candidates.len();
             let has_more = total > limit;
-            let tasks: Vec<Value> = candidates.into_iter().take(limit).map(|(_, _, r)| r).collect();
+            let tasks: Vec<Value> = candidates
+                .into_iter()
+                .take(limit)
+                .map(|(_, _, r)| r)
+                .collect();
 
             let mut payload = json!({
                 "tree": readable.as_ref().map(|r| json!({
@@ -328,12 +333,18 @@ pub async fn handle_timeline_tool(
         "timeline_read" => {
             let tree_arg = tc_args.get("tree").and_then(|v| v.as_str()).map(str::trim);
             let task_arg = tc_args.get("task").and_then(|v| v.as_str()).map(str::trim);
-            let report_arg = tc_args.get("report").and_then(|v| v.as_str()).map(str::trim);
+            let report_arg = tc_args
+                .get("report")
+                .and_then(|v| v.as_str())
+                .map(str::trim);
             let annotation_arg = tc_args
                 .get("annotation")
                 .and_then(|v| v.as_str())
                 .map(str::trim);
-            let status_arg = tc_args.get("status").and_then(|v| v.as_str()).map(str::trim);
+            let status_arg = tc_args
+                .get("status")
+                .and_then(|v| v.as_str())
+                .map(str::trim);
             let limit_val = tc_args.get("limit").and_then(|v| v.as_i64());
 
             if annotation_arg.is_some() || report_arg.is_some() {
@@ -352,25 +363,25 @@ pub async fn handle_timeline_tool(
                         return Ok(err_text("Unknown user annotation."));
                     };
                     let ctx_val = match &ann.target {
-                        AnnotationTarget::Report { report } => {
-                            view.reports.iter().find(|r| r.id == *report).and_then(|r| serde_json::to_value(r).ok())
-                        }
+                        AnnotationTarget::Report { report } => view
+                            .reports
+                            .iter()
+                            .find(|r| r.id == *report)
+                            .and_then(|r| serde_json::to_value(r).ok()),
                         AnnotationTarget::Tree { tree } => view
                             .trees
                             .iter()
                             .find(|t| t.id == *tree)
                             .map(readable_tree_json),
-                        AnnotationTarget::Task { tree, task } => view
-                            .trees
-                            .iter()
-                            .find(|t| t.id == *tree)
-                            .and_then(|t| {
+                        AnnotationTarget::Task { tree, task } => {
+                            view.trees.iter().find(|t| t.id == *tree).and_then(|t| {
                                 let rt = readable_tree_json(t);
                                 rt["tasks"]
                                     .as_array()
                                     .and_then(|arr| arr.iter().find(|item| item["id"] == *task))
                                     .cloned()
-                            }),
+                            })
+                        }
                     };
                     return Ok(ok_json(
                         json!({ "annotation": ann, "context": ctx_val }),
@@ -439,7 +450,10 @@ pub async fn handle_timeline_tool(
                                         && matches!(&a.target, AnnotationTarget::Task { tree: tr, task: tk } if tr == &t.id && tk == id_str)
                                 })
                                 .count();
-                            let eff = item["effectivePriority"].as_str().unwrap_or("P4").to_string();
+                            let eff = item["effectivePriority"]
+                                .as_str()
+                                .unwrap_or("P4")
+                                .to_string();
                             matched.push((
                                 eff,
                                 json!({
@@ -576,8 +590,7 @@ pub async fn handle_timeline_tool(
                 let state_str = ctrl
                     .outcome
                     .as_ref()
-                    .map(|o| serde_json::to_value(o.status).ok())
-                    .flatten()
+                    .and_then(|o| serde_json::to_value(o.status).ok())
                     .and_then(|v| v.as_str().map(|s| s.to_string()))
                     .unwrap_or_else(|| "unconfirmed".to_string());
                 json!({
@@ -627,8 +640,18 @@ pub fn build_timeline_turn_reminder(
             })
             .collect();
         unfinished.sort_by(|a, b| {
-            let pa = prios.get(&a.id).copied().flatten().map(|p| p.as_str()).unwrap_or("P4");
-            let pb = prios.get(&b.id).copied().flatten().map(|p| p.as_str()).unwrap_or("P4");
+            let pa = prios
+                .get(&a.id)
+                .copied()
+                .flatten()
+                .map(|p| p.as_str())
+                .unwrap_or("P4");
+            let pb = prios
+                .get(&b.id)
+                .copied()
+                .flatten()
+                .map(|p| p.as_str())
+                .unwrap_or("P4");
             pa.cmp(pb)
         });
         let unfinished_count = unfinished.len();
@@ -688,7 +711,8 @@ pub fn build_timeline_turn_reminder(
                         item["done"] = json!(t.done);
                     }
                     if !t.note.is_empty() {
-                        let note_preview: String = t.note.chars().take(CONTEXT_NOTE_LIMIT).collect();
+                        let note_preview: String =
+                            t.note.chars().take(CONTEXT_NOTE_LIMIT).collect();
                         item["note"] = json!(note_preview);
                     }
                     if let Some(Some(p)) = prios.get(&t.id) {
@@ -705,12 +729,7 @@ pub fn build_timeline_turn_reminder(
     let open_anns: Vec<_> = view
         .annotations
         .iter()
-        .filter(|a| {
-            a.reply.is_none()
-                && a.control
-                    .as_ref()
-                    .is_none_or(|c| c.outcome.is_none())
-        })
+        .filter(|a| a.reply.is_none() && a.control.as_ref().is_none_or(|c| c.outcome.is_none()))
         .collect();
 
     if !tree_summaries.is_empty() || !open_anns.is_empty() {

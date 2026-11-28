@@ -1,86 +1,427 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use crate::config::paths::PiPaths;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone)]
+use crate::config::paths::PiPaths;
+use crate::config::settings::{load_settings, DEFAULT_PROJECT_DOC_MAX_BYTES};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentsMdScope {
+    CodexGlobal,
+    Global,
+    Project,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AgentsMdFile {
     pub path: String,
+    pub filename: String,
+    pub scope: AgentsMdScope,
+    pub is_override: bool,
+    pub is_fallback: bool,
+    pub bytes: usize,
+    pub truncated: bool,
     pub content: String,
 }
 
-pub fn discover_agents_md(cwd: &Path) -> Vec<AgentsMdFile> {
-    let paths = PiPaths::resolve();
-    let mut results = Vec::new();
-    let mut seen = HashSet::new();
-
-    // 1. Global agent dir AGENTS.md or CLAUDE.md
-    for candidate in [paths.global_agents_md_path(), paths.global_claude_md_path()] {
-        if candidate.is_file() {
-            if let Ok(content) = std::fs::read_to_string(&candidate) {
-                let canonical = candidate.to_string_lossy().to_string();
-                if seen.insert(canonical.clone()) {
-                    results.push(AgentsMdFile {
-                        path: canonical,
-                        content,
-                    });
-                }
-            }
-            break;
-        }
-    }
-
-    // 2. Ancestors from enclosing git repo root (or cwd alone if no repo root) down to cwd
-    let mut ancestors: Vec<PathBuf> = Vec::new();
-    for p in cwd.ancestors() {
-        ancestors.push(p.to_path_buf());
-        if p.join(".git").exists() {
-            break;
-        }
-    }
-    // If no `.git` boundary was found anywhere above cwd, do not walk into untrusted parents.
-    if !ancestors.iter().any(|p| p.join(".git").exists()) {
-        ancestors.truncate(1);
-    }
-    ancestors.reverse();
-    for dir in ancestors {
-        for name in ["AGENTS.md", "CLAUDE.md"] {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                if let Ok(content) = std::fs::read_to_string(&candidate) {
-                    let canonical = candidate.to_string_lossy().to_string();
-                    if seen.insert(canonical.clone()) {
-                        results.push(AgentsMdFile {
-                            path: canonical,
-                            content,
-                        });
-                    }
-                }
-                break;
-            }
-        }
-    }
-
-    results
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentsMdDiscoveryResult {
+    pub files: Vec<AgentsMdFile>,
+    pub total_bytes: usize,
+    pub max_bytes: usize,
+    pub truncated: bool,
+    pub skipped_files: Vec<String>,
 }
 
-/// Security invariant: load system prompt overrides from trusted global agent directory only.
-/// Untrusted repository `.pragent/SYSTEM.md` files must not silently replace core safety/tool instructions.
+#[derive(Debug, Clone)]
+pub struct AgentsMdDiscoveryOptions {
+    pub global_dir: PathBuf,
+    pub codex_home_dir: Option<PathBuf>,
+    pub max_bytes: usize,
+    pub fallback_filenames: Vec<String>,
+}
+
+impl Default for AgentsMdDiscoveryOptions {
+    fn default() -> Self {
+        let paths = PiPaths::resolve();
+        let global_settings = load_settings(&paths.global_settings_path()).unwrap_or_default();
+        let codex_home_dir = if global_settings.effective_enable_codex_global_guidance() {
+            Some(paths.codex_home_dir())
+        } else {
+            None
+        };
+        Self {
+            global_dir: paths.agent_dir,
+            codex_home_dir,
+            max_bytes: global_settings.effective_project_doc_max_bytes(),
+            fallback_filenames: global_settings.effective_project_doc_fallback_filenames(),
+        }
+    }
+}
+
+/// Discovers AGENTS.md (and AGENTS.override.md / fallback) files using Codex-compatible
+/// hierarchical precedence: Codex Global -> PRAgent Global -> Git root down to `cwd`.
+pub fn discover_agents_md(cwd: &Path) -> Vec<AgentsMdFile> {
+    discover_agents_md_detailed(cwd).files
+}
+
+/// Discovers AGENTS.md files with full metadata, byte totals, and truncation reporting.
+pub fn discover_agents_md_detailed(cwd: &Path) -> AgentsMdDiscoveryResult {
+    let opts = AgentsMdDiscoveryOptions::default();
+    discover_agents_md_with_options(cwd, &opts)
+}
+
+/// Discovers AGENTS.md files using explicit options (useful for testing and previews).
+pub fn discover_agents_md_with_options(
+    cwd: &Path,
+    opts: &AgentsMdDiscoveryOptions,
+) -> AgentsMdDiscoveryResult {
+    if opts.max_bytes == 0 {
+        return AgentsMdDiscoveryResult {
+            files: Vec::new(),
+            total_bytes: 0,
+            max_bytes: 0,
+            truncated: false,
+            skipped_files: Vec::new(),
+        };
+    }
+
+    let mut raw_candidates: Vec<(PathBuf, String, AgentsMdScope, bool, bool, String)> = Vec::new();
+    let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
+
+    // 1. Optional Codex global scope ($CODEX_HOME or ~/.codex): AGENTS.override.md -> AGENTS.md
+    if let Some(ref codex_dir) = opts.codex_home_dir {
+        let norm_codex = normalize_dir_key(codex_dir);
+        if norm_codex != normalize_dir_key(&opts.global_dir) && seen_dirs.insert(norm_codex) {
+            if let Some(found) =
+                pick_first_non_empty_in_dir(codex_dir, AgentsMdScope::CodexGlobal, &[])
+            {
+                raw_candidates.push(found);
+            }
+        }
+    }
+
+    // 2. PRAgent global scope (~/.pragent): AGENTS.override.md -> AGENTS.md -> fallback_filenames
+    let norm_global = normalize_dir_key(&opts.global_dir);
+    if seen_dirs.insert(norm_global) {
+        if let Some(found) = pick_first_non_empty_in_dir(
+            &opts.global_dir,
+            AgentsMdScope::Global,
+            &opts.fallback_filenames,
+        ) {
+            raw_candidates.push(found);
+        }
+    }
+
+    // 3. Project hierarchy: Git repository root (if any) down to `cwd`.
+    // Each directory contributes at most one non-empty file: AGENTS.override.md -> AGENTS.md -> fallback_filenames.
+    let project_dirs = collect_project_directories(cwd);
+    for dir in project_dirs {
+        let norm_dir = normalize_dir_key(&dir);
+        if !seen_dirs.insert(norm_dir) {
+            continue;
+        }
+        if let Some(found) =
+            pick_first_non_empty_in_dir(&dir, AgentsMdScope::Project, &opts.fallback_filenames)
+        {
+            raw_candidates.push(found);
+        }
+    }
+
+    // Apply shared byte budget (project_doc_max_bytes, default 32 KiB)
+    let mut files = Vec::new();
+    let mut skipped_files = Vec::new();
+    let mut remaining = opts.max_bytes;
+    let mut total_bytes = 0usize;
+    let mut any_truncated = false;
+
+    for (path, filename, scope, is_override, is_fallback, content) in raw_candidates {
+        let path_str = path.to_string_lossy().to_string();
+        if remaining == 0 {
+            any_truncated = true;
+            skipped_files.push(path_str);
+            continue;
+        }
+
+        let len = content.len();
+        if len <= remaining {
+            remaining -= len;
+            total_bytes += len;
+            files.push(AgentsMdFile {
+                path: path_str,
+                filename,
+                scope,
+                is_override,
+                is_fallback,
+                bytes: len,
+                truncated: false,
+                content,
+            });
+        } else {
+            let sliced = truncate_utf8_prefix(&content, remaining)
+                .trim_end()
+                .to_string();
+            let used = sliced.len();
+            remaining = 0;
+            any_truncated = true;
+            if used > 0 {
+                total_bytes += used;
+                files.push(AgentsMdFile {
+                    path: path_str,
+                    filename,
+                    scope,
+                    is_override,
+                    is_fallback,
+                    bytes: used,
+                    truncated: true,
+                    content: sliced,
+                });
+            } else {
+                skipped_files.push(path_str);
+            }
+        }
+    }
+
+    AgentsMdDiscoveryResult {
+        files,
+        total_bytes,
+        max_bytes: opts.max_bytes,
+        truncated: any_truncated,
+        skipped_files,
+    }
+}
+
+/// Finds directories from the enclosing Git root down to `cwd` (inclusive).
+/// If no `.git` directory/file is found in `cwd` or its ancestors, returns `[cwd]`.
+pub fn collect_project_directories(cwd: &Path) -> Vec<PathBuf> {
+    let mut chain = Vec::new();
+    let mut cur = Some(cwd);
+    let mut found_git_root = false;
+
+    while let Some(dir) = cur {
+        chain.push(dir.to_path_buf());
+        if dir.join(".git").exists() {
+            found_git_root = true;
+            break;
+        }
+        cur = dir.parent();
+    }
+
+    if !found_git_root {
+        return if cwd.as_os_str().is_empty() {
+            Vec::new()
+        } else {
+            vec![cwd.to_path_buf()]
+        };
+    }
+
+    chain.reverse();
+    chain
+}
+
+fn pick_first_non_empty_in_dir(
+    dir: &Path,
+    scope: AgentsMdScope,
+    fallback_filenames: &[String],
+) -> Option<(PathBuf, String, AgentsMdScope, bool, bool, String)> {
+    if !dir.is_dir() {
+        return None;
+    }
+
+    let mut ordered_candidates: Vec<(String, bool, bool)> = vec![
+        ("AGENTS.override.md".to_string(), true, false),
+        ("AGENTS.md".to_string(), false, false),
+    ];
+
+    for fb in fallback_filenames {
+        let trimmed = fb.trim();
+        if trimmed.is_empty() || trimmed == "AGENTS.override.md" || trimmed == "AGENTS.md" {
+            continue;
+        }
+        if !ordered_candidates
+            .iter()
+            .any(|(existing, _, _)| existing == trimmed)
+        {
+            ordered_candidates.push((trimmed.to_string(), false, true));
+        }
+    }
+
+    for (filename, is_override, is_fallback) in ordered_candidates {
+        let candidate_path = dir.join(&filename);
+        if !candidate_path.is_file() {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&candidate_path) else {
+            continue;
+        };
+        let normalized = raw.trim_end();
+        if normalized.trim().is_empty() {
+            // Codex rule: empty files are ignored so fallback/base files can still match
+            continue;
+        }
+        return Some((
+            candidate_path,
+            filename,
+            scope,
+            is_override,
+            is_fallback,
+            normalized.to_string(),
+        ));
+    }
+
+    None
+}
+
+fn normalize_dir_key(dir: &Path) -> PathBuf {
+    std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
+}
+
+fn truncate_utf8_prefix(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Checks for global SYSTEM.md and APPEND_SYSTEM.md overrides (~/.pragent/).
+/// Security invariant: untrusted project directories must NOT override or replace
+/// the base system prompt via SYSTEM.md / APPEND_SYSTEM.md; project-level guidance
+/// uses AGENTS.md / AGENTS.override.md inside the delimited # Project Context section.
 pub fn load_system_override(_cwd: &Path) -> (Option<String>, Option<String>) {
     let paths = PiPaths::resolve();
-    let global_sys = paths.global_system_md_path();
-    let sys_override = if global_sys.is_file() {
-        std::fs::read_to_string(global_sys).ok()
-    } else {
-        None
+
+    let read_global = |p: PathBuf| -> Option<String> {
+        if p.is_file() {
+            std::fs::read_to_string(&p)
+                .ok()
+                .filter(|c| !c.trim().is_empty())
+        } else {
+            None
+        }
     };
 
-    let global_append = paths.global_append_system_md_path();
-    let append_override = if global_append.is_file() {
-        std::fs::read_to_string(global_append).ok()
-    } else {
-        None
-    };
+    let sys_override = read_global(paths.global_system_md_path());
+    let append_override = read_global(paths.global_append_system_md_path());
 
     (sys_override, append_override)
+}
+
+pub fn default_max_bytes() -> usize {
+    DEFAULT_PROJECT_DOC_MAX_BYTES
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            static COUNTER: AtomicUsize = AtomicUsize::new(0);
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "pragent_agents_md_test_{}_{}",
+                std::process::id(),
+                n
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn mk_opts(global: &Path, codex: Option<&Path>) -> AgentsMdDiscoveryOptions {
+        AgentsMdDiscoveryOptions {
+            global_dir: global.to_path_buf(),
+            codex_home_dir: codex.map(|p| p.to_path_buf()),
+            max_bytes: DEFAULT_PROJECT_DOC_MAX_BYTES,
+            fallback_filenames: vec!["CLAUDE.md".to_string()],
+        }
+    }
+
+    #[test]
+    fn override_precedence_and_empty_file_skipping() {
+        let tmp = TestDir::new();
+        let global = tmp.path().join("global");
+        let repo = tmp.path().join("repo");
+        let sub = repo.join("packages/app");
+        std::fs::create_dir_all(&global).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(&sub).unwrap();
+
+        std::fs::write(global.join("AGENTS.md"), "Global base instructions").unwrap();
+        // Empty override in repo root must be ignored, falling back to AGENTS.md
+        std::fs::write(repo.join("AGENTS.override.md"), "   \n  ").unwrap();
+        std::fs::write(repo.join("AGENTS.md"), "Repo root guidance").unwrap();
+        std::fs::write(
+            repo.join("CLAUDE.md"),
+            "Should not be loaded alongside AGENTS.md",
+        )
+        .unwrap();
+        // Subdirectory has non-empty AGENTS.override.md which wins over sub/AGENTS.md
+        std::fs::write(sub.join("AGENTS.md"), "Sub base guidance").unwrap();
+        std::fs::write(sub.join("AGENTS.override.md"), "Sub override guidance").unwrap();
+
+        let res = discover_agents_md_with_options(&sub, &mk_opts(&global, None));
+        assert_eq!(res.files.len(), 3);
+        assert_eq!(res.files[0].scope, AgentsMdScope::Global);
+        assert_eq!(res.files[0].content, "Global base instructions");
+        assert_eq!(res.files[1].scope, AgentsMdScope::Project);
+        assert_eq!(res.files[1].filename, "AGENTS.md");
+        assert_eq!(res.files[1].content, "Repo root guidance");
+        assert_eq!(res.files[2].scope, AgentsMdScope::Project);
+        assert_eq!(res.files[2].filename, "AGENTS.override.md");
+        assert!(res.files[2].is_override);
+        assert_eq!(res.files[2].content, "Sub override guidance");
+        assert!(!res.truncated);
+    }
+
+    #[test]
+    fn codex_global_and_project_doc_budget_truncation() {
+        let tmp = TestDir::new();
+        let global = tmp.path().join("pragent");
+        let codex = tmp.path().join("codex");
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&global).unwrap();
+        std::fs::create_dir_all(&codex).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+
+        std::fs::write(codex.join("AGENTS.md"), "Codex global guidance").unwrap();
+        std::fs::write(repo.join("AGENTS.md"), "A".repeat(40)).unwrap();
+
+        let mut opts = mk_opts(&global, Some(&codex));
+        opts.max_bytes = 30;
+        let res = discover_agents_md_with_options(&repo, &opts);
+        assert!(res.truncated);
+        assert!(res.total_bytes <= 30);
+        assert_eq!(res.files.len(), 2);
+        assert_eq!(res.files[0].scope, AgentsMdScope::CodexGlobal);
+        assert!(res.files[1].truncated);
+
+        // max_bytes == 0 disables discovery completely
+        opts.max_bytes = 0;
+        let disabled = discover_agents_md_with_options(&repo, &opts);
+        assert!(disabled.files.is_empty());
+        assert_eq!(disabled.total_bytes, 0);
+    }
 }

@@ -101,8 +101,32 @@ impl PiPaths {
         self.agent_dir.join("AGENTS.md")
     }
 
+    pub fn global_agents_override_md_path(&self) -> PathBuf {
+        self.agent_dir.join("AGENTS.override.md")
+    }
+
     pub fn global_claude_md_path(&self) -> PathBuf {
         self.agent_dir.join("CLAUDE.md")
+    }
+
+    pub fn codex_home_dir(&self) -> PathBuf {
+        if let Ok(custom) = std::env::var("CODEX_HOME") {
+            let trimmed = custom.trim();
+            if !trimmed.is_empty() {
+                return expand_tilde(trimmed);
+            }
+        }
+        dirs::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".codex")
+    }
+
+    pub fn codex_agents_md_path(&self) -> PathBuf {
+        self.codex_home_dir().join("AGENTS.md")
+    }
+
+    pub fn codex_agents_override_md_path(&self) -> PathBuf {
+        self.codex_home_dir().join("AGENTS.override.md")
     }
 
     pub fn global_system_md_path(&self) -> PathBuf {

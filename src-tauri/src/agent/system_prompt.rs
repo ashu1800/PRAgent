@@ -2,7 +2,7 @@ use std::path::Path;
 
 use chrono::Local;
 
-use crate::resources::agents_md::{discover_agents_md, load_system_override};
+use crate::resources::agents_md::{discover_agents_md_detailed, load_system_override};
 use crate::resources::skills::{discover_skills, format_skills_xml};
 use crate::session::goal::{GoalPhase, GoalState};
 use crate::tools::bash::detect_shell;
@@ -95,11 +95,17 @@ pub fn build_system_prompt_with_options(cwd: &Path, opts: SystemPromptOptions<'_
         parts.push(cli_append.to_string());
     }
 
-    let agents_files = discover_agents_md(cwd);
-    if !agents_files.is_empty() {
+    let agents_result = discover_agents_md_detailed(cwd);
+    if !agents_result.files.is_empty() {
         let mut ctx_buf = String::from("# Project Context\n");
-        for af in agents_files {
+        for af in &agents_result.files {
             ctx_buf.push_str(&format!("\n## {}\n{}\n", af.path, af.content));
+        }
+        if agents_result.truncated {
+            ctx_buf.push_str(&format!(
+                "\n[Note: Custom instruction discovery reached the {} byte limit ({} bytes loaded); remaining instructions were truncated or omitted.]\n",
+                agents_result.max_bytes, agents_result.total_bytes
+            ));
         }
         parts.push(ctx_buf);
     }

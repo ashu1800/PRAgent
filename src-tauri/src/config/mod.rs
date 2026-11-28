@@ -3,6 +3,7 @@ pub mod logging;
 pub mod models;
 pub mod oauth;
 pub mod paths;
+pub mod pricing;
 pub mod settings;
 pub mod ui_prefs;
 

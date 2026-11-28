@@ -138,6 +138,11 @@ export function useComposerCommands({
         openSettings("models");
         return;
       }
+      if (raw === "/instructions") {
+        setText("");
+        openSettings("instructions");
+        return;
+      }
       if (raw === "/settings") {
         setText("");
         openSettings("general");

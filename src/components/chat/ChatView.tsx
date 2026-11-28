@@ -552,12 +552,11 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
           // tick must not drop auto-stick and flash the "jump to bottom" button.
           if (e.deltaY < 0 && el.scrollHeight > el.clientHeight) releaseAutoStick();
         }}
-        className={`relative flex-1 overflow-y-auto flex flex-col ${
+        className={`no-scrollbar relative flex-1 overflow-y-auto flex flex-col ${
           sessionStatusOpen
             ? "pl-4 max-lg:pr-[var(--ui-details-reserve)] lg:px-4 xl:pl-3"
             : "px-4 xl:pl-3"
         }`}
-        style={{ scrollbarGutter: "stable" }}
       >
         {/* Left-edge DSH TurnNavigator rail */}
         {current && (

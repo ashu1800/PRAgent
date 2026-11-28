@@ -529,17 +529,15 @@ async fn run_loop(
     let mut stale_timeline_steps: u32 = 0;
     let report_snapshot_slot: Arc<tokio::sync::RwLock<Option<ReportSnapshot>>> =
         Arc::new(tokio::sync::RwLock::new(None));
-    let report_route_slot: Arc<
-        tokio::sync::RwLock<
-            Option<(
-                Arc<dyn crate::llm::LlmProvider>,
-                ResolvedModel,
-                Option<String>,
-                PiSettings,
-                Option<String>,
-            )>,
-        >,
-    > = Arc::new(tokio::sync::RwLock::new(None));
+    type ReportRoute = (
+        Arc<dyn crate::llm::LlmProvider>,
+        ResolvedModel,
+        Option<String>,
+        PiSettings,
+        Option<String>,
+    );
+    let report_route_slot: Arc<tokio::sync::RwLock<Option<ReportRoute>>> =
+        Arc::new(tokio::sync::RwLock::new(None));
     let report_cancel = handle.cancel.child_token();
     let report_task = if options.subagent_meta.is_none() {
         let sess_arc = Arc::clone(session_arc);
@@ -691,9 +689,7 @@ async fn run_loop(
         let subagent_enabled = sub_cfg.is_enabled();
         let tl_cfg = settings.timeline.clone().unwrap_or_default();
         let timeline_enabled = options.include_timeline_tools && tl_cfg.is_enabled();
-        let app_locale = load_ui_prefs(&paths.ui_prefs_path())
-            .ok()
-            .map(|p| p.locale);
+        let app_locale = load_ui_prefs(&paths.ui_prefs_path()).ok().map(|p| p.locale);
         let include_goal_tools = options.include_goal_tools && allow_special_tools;
         let include_subagent_tools = subagent_enabled && allow_special_tools;
         let mut turn_tools = tool_definitions_for_run(
