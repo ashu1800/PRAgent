@@ -752,34 +752,44 @@ impl SubagentRuntime {
         let m_opt = req_model.map(str::trim).filter(|s| !s.is_empty());
         let e_opt = req_effort.map(str::trim).filter(|s| !s.is_empty());
 
-        if e_opt.is_some() && (p_opt.is_none() || m_opt.is_none()) {
-            return Err(
-                "ToolArgsError: `reasoning_effort` requires both `provider` and `model`"
-                    .to_string(),
-            );
-        }
         if p_opt.is_some() != m_opt.is_some() {
             return Err(
                 "ToolArgsError: `provider` and `model` must be supplied together".to_string(),
             );
         }
 
-        let has_override = p_opt.is_some();
-        if has_override && (mode == SubagentMode::Fork || !sub_cfg.allows_model_selection()) {
+        let has_model_override = p_opt.is_some();
+        if has_model_override && (mode == SubagentMode::Fork || !sub_cfg.allows_model_selection()) {
             return Err(
                 "MODEL_SELECTION_DISABLED: model selection is disabled for this delegation tool"
                     .to_string(),
             );
         }
+        if e_opt.is_some() && !sub_cfg.allows_model_selection() {
+            return Err(
+                "MODEL_SELECTION_DISABLED: reasoning effort selection is disabled when model selection is off"
+                    .to_string(),
+            );
+        }
+
+        let configured_model = if mode == SubagentMode::Fork {
+            None
+        } else {
+            sub_cfg.configured_model()
+        };
+        let needs_route_validation = has_model_override || configured_model.is_some();
 
         let (chosen_provider, chosen_model) = match (p_opt, m_opt) {
             (Some(p), Some(m)) => (p.to_string(), m.to_string()),
-            _ => (parent_provider.to_string(), parent_model.to_string()),
+            _ => match configured_model {
+                Some((p, m)) => (p.to_string(), m.to_string()),
+                None => (parent_provider.to_string(), parent_model.to_string()),
+            },
         };
 
         let models_cfg = load_models_config(&paths.models_path()).map_err(|e| e.to_string())?;
         let resolved = build_resolved_providers(&models_cfg);
-        if has_override {
+        if needs_route_validation {
             if !is_model_enabled(
                 settings.enabled_models.as_deref(),
                 &chosen_provider,
@@ -794,19 +804,24 @@ impl SubagentRuntime {
                     "LLM_PROVIDER_NOT_FOUND: model \"{chosen_provider}/{chosen_model}\" is not configured; call `list_subagent_models` to inspect available routes"
                 ));
             }
-        } else if let Some(found) = find_resolved_model(&resolved, &chosen_provider, &chosen_model)
-        {
-            let _ = found;
         }
 
         let chosen_thinking = if let Some(effort_str) = e_opt {
             parse_thinking_level(effort_str).ok_or_else(|| {
                 format!(
-                    "INVALID_REASONING_EFFORT: unknown reasoning_effort {effort_str:?}; expected one of off, minimal, low, medium, high, xhigh"
+                    "INVALID_REASONING_EFFORT: unknown reasoning_effort {effort_str:?}; expected one of off, minimal, low, medium, high, xhigh, max"
                 )
             })?
+        } else if let Some(default_effort) = sub_cfg.default_thinking_level {
+            default_effort
         } else if chosen_provider != parent_provider || chosen_model != parent_model {
-            ThinkingLevel::Medium
+            let route_key = format!("{chosen_provider}/{chosen_model}");
+            settings
+                .model_thinking_levels
+                .get(&route_key)
+                .copied()
+                .or(settings.default_thinking_level)
+                .unwrap_or(ThinkingLevel::Medium)
         } else {
             parent_thinking
         };
@@ -1854,7 +1869,8 @@ fn parse_thinking_level(raw: &str) -> Option<ThinkingLevel> {
         "low" => Some(ThinkingLevel::Low),
         "medium" | "med" => Some(ThinkingLevel::Medium),
         "high" => Some(ThinkingLevel::High),
-        "xhigh" | "max" => Some(ThinkingLevel::Xhigh),
+        "xhigh" => Some(ThinkingLevel::Xhigh),
+        "max" => Some(ThinkingLevel::Max),
         _ => None,
     }
 }

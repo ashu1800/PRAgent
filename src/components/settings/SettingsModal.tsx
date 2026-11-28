@@ -44,7 +44,7 @@ import { SkillsSettings } from "./SkillsSettings";
 import { UsageSettings } from "./UsageSettings";
 import { ArchivedSessionsSettings } from "./ArchivedSessionsSettings";
 import { TimelineSettings } from "./TimelineSettings";
-import type { PiSettings, ShellOption } from "@/types/ipc";
+import type { PiSettings, ShellOption, ThinkingLevel } from "@/types/ipc";
 
 interface NavItem {
   id: SettingsSection;
@@ -1026,6 +1026,104 @@ export const SettingsModal: React.FC = () => {
                         })
                       }
                     />
+                  </SettingRow>
+
+                  <SettingRow
+                    title={t("settings.subagentDefaultModel")}
+                    description={t("settings.subagentDefaultModelDesc")}
+                  >
+                    {(() => {
+                      const providers = bundle?.resolvedProviders ?? [];
+                      const curP = globalSettings.subagent?.defaultProvider?.trim() || "";
+                      const curM = globalSettings.subagent?.defaultModel?.trim() || "";
+                      const curVal = curP && curM ? `${curP}\t${curM}` : "";
+                      const hasMatch =
+                        !curVal ||
+                        providers.some((p) =>
+                          p.models.some((m) => m.provider === curP && m.id === curM)
+                        );
+                      return (
+                        <select
+                          aria-label={t("settings.subagentDefaultModel")}
+                          disabled={saving}
+                          value={curVal}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            if (!raw) {
+                              void updateGlobal((latest) => ({
+                                subagent: {
+                                  ...(latest.subagent ?? {}),
+                                  defaultProvider: undefined,
+                                  defaultModel: undefined,
+                                },
+                              }));
+                              return;
+                            }
+                            const sep = raw.indexOf("\t");
+                            if (sep <= 0) return;
+                            const nextProvider = raw.slice(0, sep);
+                            const nextModel = raw.slice(sep + 1);
+                            void updateGlobal((latest) => ({
+                              subagent: {
+                                ...(latest.subagent ?? {}),
+                                defaultProvider: nextProvider,
+                                defaultModel: nextModel,
+                              },
+                            }));
+                          }}
+                          className="w-60 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-[12px] text-tx-primary outline-none focus:border-accent"
+                        >
+                          <option value="">{t("settings.subagentInheritModel")}</option>
+                          {!hasMatch && curVal && (
+                            <option value={curVal}>
+                              {curP}/{curM}
+                            </option>
+                          )}
+                          {providers.map((provider) => (
+                            <optgroup key={provider.id} label={provider.name}>
+                              {provider.models.map((m) => (
+                                <option
+                                  key={`${m.provider}/${m.id}`}
+                                  value={`${m.provider}\t${m.id}`}
+                                >
+                                  {m.name || m.id}
+                                </option>
+                              ))}
+                            </optgroup>
+                          ))}
+                        </select>
+                      );
+                    })()}
+                  </SettingRow>
+
+                  <SettingRow
+                    title={t("settings.subagentDefaultThinking")}
+                    description={t("settings.subagentDefaultThinkingDesc")}
+                  >
+                    <select
+                      aria-label={t("settings.subagentDefaultThinking")}
+                      disabled={saving}
+                      value={globalSettings.subagent?.defaultThinkingLevel ?? ""}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        void updateGlobal((latest) => ({
+                          subagent: {
+                            ...(latest.subagent ?? {}),
+                            defaultThinkingLevel: raw ? (raw as ThinkingLevel) : undefined,
+                          },
+                        }));
+                      }}
+                      className="w-60 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-[12px] text-tx-primary outline-none focus:border-accent"
+                    >
+                      <option value="">{t("settings.subagentInheritThinking")}</option>
+                      <option value="off">{t("settings.thinkingLevel.off")}</option>
+                      <option value="minimal">{t("settings.thinkingLevel.minimal")}</option>
+                      <option value="low">{t("settings.thinkingLevel.low")}</option>
+                      <option value="medium">{t("settings.thinkingLevel.medium")}</option>
+                      <option value="high">{t("settings.thinkingLevel.high")}</option>
+                      <option value="xhigh">{t("settings.thinkingLevel.xhigh")}</option>
+                      <option value="max">{t("settings.thinkingLevel.max")}</option>
+                    </select>
                   </SettingRow>
 
                   <SettingRow asLabel title={t("settings.subagentModelSelection")}>

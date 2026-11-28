@@ -1806,6 +1806,7 @@ mod tests {
                 max_depth: Some(1),
                 max_active_subagents: Some(4),
                 model_selection: Some(false),
+                ..Default::default()
             }),
             ..Default::default()
         };
@@ -1815,6 +1816,7 @@ mod tests {
                 max_depth: Some(99),
                 max_active_subagents: Some(999),
                 model_selection: Some(true),
+                ..Default::default()
             }),
             ..Default::default()
         };

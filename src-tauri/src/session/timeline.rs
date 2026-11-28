@@ -614,7 +614,9 @@ pub fn patch_tasks(
                 || patch.remaining.is_some())
             && note_empty
         {
-            return Err(format!("Task {id} needs a note explaining its change."));
+            return Err(format!(
+                "Updating task '{id}' (status/done/parent/weight) requires a non-empty `note` field explaining what changed (`details` alone does not replace `note`)."
+            ));
         }
 
         if !is_checkpoint
@@ -625,7 +627,10 @@ pub fn patch_tasks(
             && note_empty
             && before.as_ref().map(|b| b.status) != Some(status)
         {
-            return Err(format!("Task {id} needs a reason."));
+            return Err(format!(
+                "Setting task '{id}' to `{}` requires a non-empty `note` explaining the reason.",
+                status.as_str()
+            ));
         }
 
         if before
@@ -633,21 +638,30 @@ pub fn patch_tasks(
             .is_some_and(|b| b.status == TaskStatus::Retired)
             && patch.status.is_none()
         {
-            return Err("Restoring a task needs an explicit status.".to_string());
+            return Err(
+                "Restoring a retired task requires an explicit `status` field (e.g. `pending` or `active`)."
+                    .to_string(),
+            );
         }
 
         let title = match patch.title.as_deref() {
             Some(t) => {
                 let trimmed = t.trim();
                 if trimmed.is_empty() || trimmed.chars().count() > 120 {
-                    return Err(format!("Task {id} title must be 1–120 characters."));
+                    return Err(format!(
+                        "Task '{id}' `title` must be non-empty and at most 120 characters."
+                    ));
                 }
                 trimmed.to_string()
             }
             None => before
                 .as_ref()
                 .map(|b| b.title.clone())
-                .ok_or_else(|| format!("New task {id} requires a title."))?,
+                .ok_or_else(|| {
+                    format!(
+                        "New task '{id}' is missing required `title` field (1–120 chars; `description` alone does not replace `title`)."
+                    )
+                })?,
         };
 
         let description = match patch.description.as_deref() {
@@ -2030,6 +2044,44 @@ mod tests {
         assert!(
             err.to_lowercase().contains("cycle"),
             "unexpected err: {err}"
+        );
+    }
+
+    #[test]
+    fn test_patch_tasks_validation_hints_name_required_fields() {
+        let missing_title = TimelineTaskPatch {
+            id: "review-core".to_string(),
+            description: Some("inspect core agent loop".to_string()),
+            ..Default::default()
+        };
+        let err_title = patch_tasks(&[], &[missing_title], 1000, 100, false).unwrap_err();
+        assert!(
+            err_title.contains("review-core")
+                && err_title.contains("`title`")
+                && err_title.contains("`description`"),
+            "unexpected title err: {err_title}"
+        );
+
+        let base = patch_tasks(
+            &[],
+            &[sample_patch("verify-high", "Verify P1")],
+            1000,
+            100,
+            false,
+        )
+        .unwrap();
+        let missing_note = TimelineTaskPatch {
+            id: "verify-high".to_string(),
+            status: Some(TaskStatus::Done),
+            details: Some("All checks passed locally.".to_string()),
+            ..Default::default()
+        };
+        let err_note = patch_tasks(&base, &[missing_note], 2000, 100, false).unwrap_err();
+        assert!(
+            err_note.contains("verify-high")
+                && err_note.contains("`note`")
+                && err_note.contains("`details`"),
+            "unexpected note err: {err_note}"
         );
     }
 

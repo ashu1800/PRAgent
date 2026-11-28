@@ -165,21 +165,53 @@ pub fn subagent_tool_definitions(
             "provider".to_string(),
             serde_json::json!({
                 "type": "string",
-                "description": "LLM provider id for the subagent; requires `model`. Set only when the task needs a different model; omit `provider`, `model`, and `reasoning_effort` to run the subagent on your current model and reasoning effort. Use a provider id listed by `list_subagent_models`."
+                "description": "Optional LLM provider id for the subagent (must be passed together with `model`). Omit both `provider` and `model` to inherit the main agent's model (or the configured subagent default). Use a provider id listed by `list_subagent_models`."
             }),
         );
         spawn_props.insert(
             "model".to_string(),
             serde_json::json!({
                 "type": "string",
-                "description": "Model id within that provider; requires `provider`."
+                "description": "Optional model id within that provider (must be passed together with `provider`)."
             }),
         );
         spawn_props.insert(
             "reasoning_effort".to_string(),
             serde_json::json!({
                 "type": "string",
-                "description": "Reasoning effort id (e.g. off, minimal, low, medium, high, xhigh); requires `provider` and `model`. Omit to use that model's default effort."
+                "description": "Optional reasoning effort (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`). Can be set together with `provider`+`model`, or set alone while inheriting the main agent's (or configured default) model. Omit to inherit the main agent's reasoning effort (or configured default)."
+            }),
+        );
+    }
+
+    let mut fork_props = serde_json::Map::new();
+    fork_props.insert(
+        "description".to_string(),
+        serde_json::json!({
+            "type": "string",
+            "description": "A short (3-5 word) description of the delegated task, for display. Use the language of the user's current request."
+        }),
+    );
+    fork_props.insert(
+        "name".to_string(),
+        serde_json::json!({
+            "type": "string",
+            "description": "Optional short name for the subagent, unique among the subagents you create: lower-case letters, digits, and hyphens, starting with a letter, at most 32 characters; lead is reserved for the root agent. Omitted names default to agent-1, agent-2, and so on."
+        }),
+    );
+    fork_props.insert(
+        "prompt".to_string(),
+        serde_json::json!({
+            "type": "string",
+            "description": "The task for the subagent. It already sees this conversation's completed turns, so build on them freely and state only what is new."
+        }),
+    );
+    if model_selection {
+        fork_props.insert(
+            "reasoning_effort".to_string(),
+            serde_json::json!({
+                "type": "string",
+                "description": "Optional reasoning effort (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) while keeping the main agent's model. Omit to inherit."
             }),
         );
     }
@@ -199,20 +231,7 @@ pub fn subagent_tool_definitions(
             description: "Delegate a task to a subagent that inherits this conversation: a child agent seeded with all completed turns so far (it does not see the current in-flight turn). Use this when the subtask builds on this conversation's context — a follow-up analysis, a review, a continuation — without consuming this conversation's context for the work itself. You receive its result, not its intermediate steps. This tool starts an independently managed subagent and immediately returns its name. Use `send_message` to steer it while running or continue its conversation after it finishes.".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
-                "properties": {
-                    "description": {
-                        "type": "string",
-                        "description": "A short (3-5 word) description of the delegated task, for display. Use the language of the user's current request."
-                    },
-                    "name": {
-                        "type": "string",
-                        "description": "Optional short name for the subagent, unique among the subagents you create: lower-case letters, digits, and hyphens, starting with a letter, at most 32 characters; lead is reserved for the root agent. Omitted names default to agent-1, agent-2, and so on."
-                    },
-                    "prompt": {
-                        "type": "string",
-                        "description": "The task for the subagent. It already sees this conversation's completed turns, so build on them freely and state only what is new."
-                    }
-                },
+                "properties": fork_props,
                 "required": ["description", "prompt"]
             }),
         },
@@ -372,7 +391,7 @@ pub fn timeline_tool_definitions(task_prompt: &str, max_tasks: usize) -> Vec<Too
                     },
                     "tasks": {
                         "type": "array",
-                        "description": "Nonempty batch. New tasks need id and title; updates need id and changed fields.",
+                        "description": "Nonempty batch. Every new task MUST provide both `id` and `title` (`description` is optional and cannot replace `title`). Every update to an existing task's `status`, `done`, `parent`, or `weight` MUST include a non-empty `note` summarizing what changed (`details` cannot replace `note`).",
                         "items": {
                             "type": "object",
                             "additionalProperties": false,
@@ -387,11 +406,11 @@ pub fn timeline_tool_definitions(task_prompt: &str, max_tasks: usize) -> Vec<Too
                                 },
                                 "title": {
                                     "type": "string",
-                                    "description": "Required for new tasks: 1–120 characters. Optional for updates."
+                                    "description": "REQUIRED for every new task (1–120 non-empty characters). Do not omit `title` or put it only in `description`. Optional when updating an existing task."
                                 },
                                 "description": {
                                     "type": "string",
-                                    "description": "Task scope, at most 320 characters."
+                                    "description": "Optional task scope (at most 320 characters), separate from `title`."
                                 },
                                 "status": {
                                     "type": "string",
@@ -409,11 +428,11 @@ pub fn timeline_tool_definitions(task_prompt: &str, max_tasks: usize) -> Vec<Too
                                 },
                                 "note": {
                                     "type": "string",
-                                    "description": "Brief result or reason, at most 400 characters. Name what changed. Required when updating status, done, parent, or weight on an existing task, or entering paused, blocked, or retired."
+                                    "description": "Brief result or change summary (1–400 non-empty characters). REQUIRED whenever updating `status`, `done`, `parent`, or `weight` on an existing task, or setting status to `paused`, `blocked`, or `retired`. Use `note` even if you also pass `details`."
                                 },
                                 "details": {
                                     "type": "string",
-                                    "description": "Explain the result, evidence, limits, and impact on the goal in 2–4 self-contained sentences, at most 4000 characters."
+                                    "description": "Optional detailed evidence, limits, and impact on the goal in 2–4 self-contained sentences (at most 4000 characters). Does NOT replace `note`."
                                 },
                                 "subtree": {
                                     "type": "boolean",

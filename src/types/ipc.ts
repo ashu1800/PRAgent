@@ -43,6 +43,9 @@ export interface SubagentSettings {
   maxDepth?: number;
   maxActiveSubagents?: number;
   modelSelection?: boolean;
+  defaultProvider?: string;
+  defaultModel?: string;
+  defaultThinkingLevel?: ThinkingLevel;
 }
 
 export type TimelineLanguage =

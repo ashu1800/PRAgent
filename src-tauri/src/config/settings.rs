@@ -79,6 +79,9 @@ pub struct SubagentSettings {
     pub max_depth: Option<u32>,
     pub max_active_subagents: Option<u32>,
     pub model_selection: Option<bool>,
+    pub default_provider: Option<String>,
+    pub default_model: Option<String>,
+    pub default_thinking_level: Option<ThinkingLevel>,
 }
 
 impl SubagentSettings {
@@ -96,6 +99,20 @@ impl SubagentSettings {
 
     pub fn allows_model_selection(&self) -> bool {
         self.model_selection.unwrap_or(true)
+    }
+
+    pub fn configured_model(&self) -> Option<(&str, &str)> {
+        let provider = self
+            .default_provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        let model = self
+            .default_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        Some((provider, model))
     }
 }
 

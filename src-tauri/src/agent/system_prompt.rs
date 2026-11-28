@@ -156,6 +156,8 @@ pub const TIMELINE_PLANNING_INSTRUCTIONS: &str = r#"## Task planning with Timeli
 
 Before substantive multi-step work, reuse the goal's tree or start one with timeline_tree. Group work by deliverable and split large steps into checkable child tasks. Use timeline_tasks at meaningful checkpoints to update leaves and revise the tree as scope changes. Preserve completed work.
 
+When calling timeline_tasks, every new task MUST provide both `id` and `title` (`description` alone cannot replace `title`), and any update changing `status`, `done`, `parent`, or `weight` on an existing task MUST include a non-empty `note` summarizing what changed (`details` alone does not replace `note`).
+
 Before a final answer on planned work, save progress and call timeline_pull for that goal. Continue eligible work in scope and repeat the check. Recheck blocked dependencies once and record remaining blockers. Resume paused work only at the user's request.
 
 Own the shared tree. Save tasks before delegating. Include "Timeline: tree=<id>; tasks=<ids>", scope, and completion criteria in assignments and reassignments. Relay relevant discussions and pause/continue requests. Save worker progress and blockers, verify results before marking tasks done, and save shared replies yourself. Save progress and yield when waiting for workers.

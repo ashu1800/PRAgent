@@ -2137,6 +2137,7 @@ async fn e2e_subagent_parallel_spawn_settlement_wait_and_cold_resume() {
                 max_depth: Some(1),
                 max_active_subagents: Some(4),
                 model_selection: Some(true),
+                ..Default::default()
             }),
             ..Default::default()
         },
@@ -2305,6 +2306,7 @@ async fn e2e_subagent_fork_prefix_isolation_depth_cap_and_permissions() {
                 max_depth: Some(1),
                 max_active_subagents: Some(4),
                 model_selection: Some(true),
+                ..Default::default()
             }),
             ..Default::default()
         },
@@ -2420,6 +2422,7 @@ async fn e2e_subagent_abort_tree_drain_capacity_and_interrupt_auth() {
                 max_depth: Some(1),
                 max_active_subagents: Some(1),
                 model_selection: Some(true),
+                ..Default::default()
             }),
             ..Default::default()
         },
@@ -2491,6 +2494,266 @@ async fn e2e_subagent_abort_tree_drain_capacity_and_interrupt_auth() {
     assert!(
         !state.subagents.has_active_children(&sid),
         "root abort must drain all live child subagents before RunFinished"
+    );
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
+async fn e2e_subagent_model_and_thinking_inheritance_and_overrides() {
+    use pragent_lib::config::models::{ModelDefinition, ModelsConfig, ProviderConfig};
+    use pragent_lib::config::settings::{save_settings, SubagentSettings};
+    use std::sync::{Arc, Mutex as StdMutex};
+
+    let (base, agent_dir, ws) = new_temp_env("subagent_route_inherit_override");
+    let recorded: Arc<StdMutex<Vec<(String, String)>>> = Arc::new(StdMutex::new(Vec::new()));
+    let recorded_hook = Arc::clone(&recorded);
+
+    let srv = RoutedMockServer::start(move |req, _| {
+        let model = req
+            .get("model")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let effort = req
+            .get("reasoning_effort")
+            .and_then(|v| v.as_str())
+            .unwrap_or("none")
+            .to_string();
+        let s = req.to_string();
+        if s.contains("<subagent_delegation_context>") {
+            recorded_hook
+                .lock()
+                .unwrap()
+                .push((model.clone(), effort.clone()));
+            return openai_chat_text_sse(&format!("ran {model}:{effort}"));
+        }
+        if count_subagent_notices(req, "Background subagent") == 0
+            && !s.contains("started subagent")
+        {
+            return openai_chat_tool_sse(vec![
+                (
+                    "tc_inherit",
+                    "subagent",
+                    json!({ "name": "inherit-both", "description": "d1", "prompt": "p1" }),
+                ),
+                (
+                    "tc_effort_only",
+                    "subagent",
+                    json!({
+                        "name": "effort-only",
+                        "description": "d2",
+                        "prompt": "p2",
+                        "reasoning_effort": "low"
+                    }),
+                ),
+                (
+                    "tc_custom",
+                    "subagent",
+                    json!({
+                        "name": "custom-both",
+                        "description": "d3",
+                        "prompt": "p3",
+                        "provider": "p-sub",
+                        "model": "m-sub",
+                        "reasoning_effort": "medium"
+                    }),
+                ),
+            ]);
+        }
+        if count_subagent_notices(req, "Background subagent") < 3 {
+            return openai_chat_text_sse("Waiting for children...");
+        }
+        openai_chat_text_sse("All child routes checked")
+    })
+    .await;
+
+    let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
+    std::fs::create_dir_all(paths.sessions_dir()).unwrap();
+    let mut cfg = ModelsConfig::default();
+    for (pid, mid) in [("p-lead", "m-lead"), ("p-sub", "m-sub")] {
+        cfg.providers.insert(
+            pid.to_string(),
+            ProviderConfig {
+                name: Some(pid.to_string()),
+                base_url: srv.base_url.clone(),
+                api: Some(ApiProtocol::OpenaiCompletions),
+                api_key: Some("test-key".to_string()),
+                models: vec![ModelDefinition {
+                    id: mid.to_string(),
+                    name: Some(mid.to_string()),
+                    reasoning: true,
+                    context_window: Some(128_000),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+    }
+    save_models_config(&paths.models_path(), &cfg).unwrap();
+    save_settings(
+        &paths.global_settings_path(),
+        &PiSettings {
+            subagent: Some(SubagentSettings {
+                enabled: Some(true),
+                max_depth: Some(1),
+                max_active_subagents: Some(4),
+                model_selection: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Phase 1: Inherit parent model+thinking, override only reasoning_effort, and override full route.
+    let mgr = SessionManager::create_in_memory(&ws, "p-lead", "m-lead", ThinkingLevel::High, None)
+        .unwrap();
+    let sid = mgr.header.id.clone();
+    let state = Arc::new(AppRuntimeState::new());
+    let session_arc = Arc::new(tokio::sync::Mutex::new(mgr));
+    state.sessions.insert(sid.clone(), Arc::clone(&session_arc));
+    let handle = ActiveRunHandle::new("r_route_1".to_string());
+    state.active_runs.insert(sid.clone(), handle.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    tokio::spawn(start_agent_run_with_sink(
+        Arc::clone(&state),
+        Arc::clone(&session_arc),
+        sid.clone(),
+        "r_route_1".to_string(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "Check subagent routes".to_string(),
+            }],
+            timestamp: 1,
+        },
+        handle,
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir.clone()),
+            non_interactive: true,
+            ..Default::default()
+        },
+        EventSink::Channel(tx),
+    ));
+
+    while let Some(ev) = recv_ev(&mut rx).await {
+        if let AgentStreamEvent::RunFinished { .. } = ev {
+            break;
+        }
+    }
+
+    let seen_phase1 = recorded.lock().unwrap().clone();
+    assert!(
+        seen_phase1.contains(&("m-lead".to_string(), "high".to_string())),
+        "default subagent should inherit parent model and thinking level: {seen_phase1:?}"
+    );
+    assert!(
+        seen_phase1.contains(&("m-lead".to_string(), "low".to_string())),
+        "effort-only subagent should inherit parent model with overridden reasoning_effort: {seen_phase1:?}"
+    );
+    assert!(
+        seen_phase1.contains(&("m-sub".to_string(), "medium".to_string())),
+        "explicit provider+model+effort should apply cleanly: {seen_phase1:?}"
+    );
+
+    // Phase 2: Configured default subagent model & thinking level in SubagentSettings (even with model_selection=false).
+    let mgr2 = SessionManager::create_in_memory(&ws, "p-lead", "m-lead", ThinkingLevel::High, None)
+        .unwrap();
+    let sid2 = mgr2.header.id.clone();
+    let session_arc2 = Arc::new(tokio::sync::Mutex::new(mgr2));
+    state
+        .sessions
+        .insert(sid2.clone(), Arc::clone(&session_arc2));
+    let handle3 = ActiveRunHandle::new("r_route_2".to_string());
+    state.active_runs.insert(sid2.clone(), handle3.clone());
+    let (tx3, mut rx3) = mpsc::unbounded_channel();
+    let agent_dir2 = base.join("agent2");
+    std::fs::create_dir_all(&agent_dir2).unwrap();
+    let paths2 = PiPaths::resolve_with_dir(Some(&agent_dir2));
+    std::fs::create_dir_all(paths2.sessions_dir()).unwrap();
+    let recorded2: Arc<StdMutex<Vec<(String, String)>>> = Arc::new(StdMutex::new(Vec::new()));
+    let hook2 = Arc::clone(&recorded2);
+    let srv2 = RoutedMockServer::start(move |req, _| {
+        let model = req
+            .get("model")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let effort = req
+            .get("reasoning_effort")
+            .and_then(|v| v.as_str())
+            .unwrap_or("none")
+            .to_string();
+        let s = req.to_string();
+        if s.contains("<subagent_delegation_context>") {
+            hook2.lock().unwrap().push((model, effort));
+            return openai_chat_text_sse("done");
+        }
+        if count_subagent_notices(req, "Background subagent") == 0
+            && !s.contains("started subagent")
+        {
+            return openai_chat_tool_sse(vec![(
+                "tc_cfg",
+                "subagent",
+                json!({ "name": "cfg-child", "description": "d", "prompt": "p" }),
+            )]);
+        }
+        if count_subagent_notices(req, "Background subagent") == 0 {
+            return openai_chat_text_sse("Waiting for cfg-child...");
+        }
+        openai_chat_text_sse("finished")
+    })
+    .await;
+    cfg.providers.get_mut("p-lead").unwrap().base_url = srv2.base_url.clone();
+    cfg.providers.get_mut("p-sub").unwrap().base_url = srv2.base_url.clone();
+    save_models_config(&paths2.models_path(), &cfg).unwrap();
+    save_settings(
+        &paths2.global_settings_path(),
+        &PiSettings {
+            subagent: Some(SubagentSettings {
+                enabled: Some(true),
+                max_depth: Some(1),
+                max_active_subagents: Some(4),
+                model_selection: Some(false),
+                default_provider: Some("p-sub".to_string()),
+                default_model: Some("m-sub".to_string()),
+                default_thinking_level: Some(ThinkingLevel::Low),
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    tokio::spawn(start_agent_run_with_sink(
+        Arc::clone(&state),
+        Arc::clone(&session_arc2),
+        sid2,
+        "r_route_2".to_string(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "Use configured subagent route".to_string(),
+            }],
+            timestamp: 2,
+        },
+        handle3,
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir2),
+            non_interactive: true,
+            ..Default::default()
+        },
+        EventSink::Channel(tx3),
+    ));
+
+    while let Some(ev) = recv_ev(&mut rx3).await {
+        if let AgentStreamEvent::RunFinished { .. } = ev {
+            break;
+        }
+    }
+
+    let seen_phase2 = recorded2.lock().unwrap().clone();
+    assert!(
+        seen_phase2.contains(&("m-sub".to_string(), "low".to_string())),
+        "configured SubagentSettings defaults should apply even when modelSelection is false: {seen_phase2:?}"
     );
     let _ = std::fs::remove_dir_all(base);
 }
