@@ -119,6 +119,63 @@ export function installMockIpc() {
   window.__PRAGENT_MOCK__ = probe;
   const session = buildSession(scenario);
   const terminals = new Map<string, (ev: TerminalEvent) => void>();
+  const mockSkills = [
+    {
+      name: "code-review",
+      description: "Inspect pull requests and uncommitted diffs for security & logic bugs",
+      location: "C:/Users/demo/.pragent/skills/code-review/SKILL.md",
+      source: "global",
+      enabled: true,
+      body: "## Checklist\n1. Check auth & input validation.\n2. Verify tests cover edge cases.",
+    },
+    {
+      name: "format-helper",
+      description: "Conventions for date and duration helpers in src/lib",
+      location: `${MOCK_CWD}/.pi/skills/format-helper/SKILL.md`,
+      source: "project",
+      enabled: true,
+      body: "Always return `—` for negative or NaN values.",
+    },
+  ];
+  const mockExternalAgents = [
+    {
+      agentId: "claude-code",
+      agentName: "Claude Code",
+      searchedPaths: ["C:/Users/demo/.claude/skills"],
+      skills: [
+        {
+          name: "claude-commit",
+          description: "Generate concise conventional commits from staged diffs",
+          location: "C:/Users/demo/.claude/skills/claude-commit/SKILL.md",
+          sourceDir: "C:/Users/demo/.claude/skills/claude-commit",
+          alreadyInstalled: false,
+          body: "Inspect `git diff --cached` before writing commit subject.",
+        },
+      ],
+    },
+    {
+      agentId: "codex",
+      agentName: "Codex",
+      searchedPaths: ["C:/Users/demo/.codex/skills"],
+      skills: [
+        {
+          name: "rust-audit",
+          description: "Audit Rust crates for unsafe blocks and error propagation",
+          location: "C:/Users/demo/.codex/skills/rust-audit/SKILL.md",
+          sourceDir: "C:/Users/demo/.codex/skills/rust-audit",
+          alreadyInstalled: false,
+          body: "Check unwrap() calls in production code.",
+        },
+      ],
+    },
+  ];
+  const currentSkillsOverview = (cwdArg?: unknown) => ({
+    globalDir: "C:/Users/demo/.pragent/skills",
+    projectDir: typeof cwdArg === "string" && cwdArg ? `${cwdArg}/.pi/skills` : `${MOCK_CWD}/.pi/skills`,
+    skills: mockSkills.map(({ body: _body, ...rest }) => rest),
+  });
+
+  let mockConfig = buildConfig(theme);
 
   mockWindows("main");
   mockIPC(
@@ -128,10 +185,18 @@ export function installMockIpc() {
       switch (cmd) {
         // Config / startup
         case "config_get_state":
-          return buildConfig(theme);
+          return mockConfig;
         case "config_get_startup_options":
           return { cwd: MOCK_CWD, continueLatest: false, planMode: false };
         case "config_save_settings":
+          if (p.settings && typeof p.settings === "object") {
+            mockConfig = {
+              ...mockConfig,
+              globalSettings: { ...p.settings },
+              effectiveSettings: { ...mockConfig.effectiveSettings, ...p.settings },
+            };
+          }
+          return null;
         case "config_save_models":
         case "config_save_auth_key":
         case "config_save_ui_prefs":
@@ -139,8 +204,204 @@ export function installMockIpc() {
           return null;
         case "config_fetch_models":
           return buildConfig(theme).resolvedProviders[0].models;
+        case "system_list_shells":
+          return [
+            {
+              id: "pwsh",
+              label: "PowerShell 7 (pwsh)",
+              program: "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+              installed: true,
+              isDefault: true,
+            },
+            {
+              id: "git-bash",
+              label: "Git Bash",
+              program: "C:\\Program Files\\Git\\bin\\bash.exe",
+              installed: true,
+              isDefault: false,
+            },
+            {
+              id: "powershell",
+              label: "Windows PowerShell",
+              program: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+              installed: true,
+              isDefault: false,
+            },
+            {
+              id: "cmd",
+              label: "Command Prompt (cmd.exe)",
+              program: "C:\\Windows\\System32\\cmd.exe",
+              installed: true,
+              isDefault: false,
+            },
+          ];
+        case "system_pick_shell":
+          return "D:\\tools\\custom-shell.exe";
+        case "system_get_usage_stats":
+          return {
+            today: "2026-11-28",
+            totalTokens: 4_190_000_000,
+            totalSessions: 48,
+            totalTurns: 620,
+            activeDays: 19,
+            daily: [
+              { date: "2026-10-12", totalTokens: 420_000_000, inputTokens: 340_000_000, outputTokens: 80_000_000, cacheReadTokens: 280_000_000, sessions: 5, turns: 64 },
+              { date: "2026-10-20", totalTokens: 570_000_000, inputTokens: 460_000_000, outputTokens: 110_000_000, cacheReadTokens: 390_000_000, sessions: 6, turns: 82 },
+              { date: "2026-11-10", totalTokens: 780_000_000, inputTokens: 610_000_000, outputTokens: 170_000_000, cacheReadTokens: 510_000_000, sessions: 9, turns: 110 },
+              { date: "2026-11-18", totalTokens: 1_120_000_000, inputTokens: 900_000_000, outputTokens: 220_000_000, cacheReadTokens: 750_000_000, sessions: 12, turns: 176 },
+              { date: "2026-11-27", totalTokens: 820_000_000, inputTokens: 650_000_000, outputTokens: 170_000_000, cacheReadTokens: 540_000_000, sessions: 9, turns: 118 },
+              { date: "2026-11-28", totalTokens: 480_000_000, inputTokens: 380_000_000, outputTokens: 100_000_000, cacheReadTokens: 310_000_000, sessions: 7, turns: 70 },
+            ],
+            modelDaily: [
+              { date: "2026-10-12", modelKey: "magpie/deepseek-v4.1-flash", modelName: "DeepSeek-V4.1-Flash", provider: "magpie", totalTokens: 420_000_000 },
+              { date: "2026-10-20", modelKey: "magpie/deepseek-v4.1-flash", modelName: "DeepSeek-V4.1-Flash", provider: "magpie", totalTokens: 570_000_000 },
+              { date: "2026-11-10", modelKey: "magpie/deepseek-v4.1-flash", modelName: "DeepSeek-V4.1-Flash", provider: "magpie", totalTokens: 720_000_000 },
+              { date: "2026-11-10", modelKey: "magpie/glm-5.3-flash", modelName: "GLM-5.3-Flash", provider: "magpie", totalTokens: 60_000_000 },
+              { date: "2026-11-18", modelKey: "magpie/deepseek-v4.1-flash", modelName: "DeepSeek-V4.1-Flash", provider: "magpie", totalTokens: 980_000_000 },
+              { date: "2026-11-18", modelKey: "magpie/gpt-6.1-sol", modelName: "GPT-6.1-Sol", provider: "magpie", totalTokens: 140_000_000 },
+              { date: "2026-11-27", modelKey: "magpie/deepseek-v4.1-flash", modelName: "DeepSeek-V4.1-Flash", provider: "magpie", totalTokens: 740_000_000 },
+              { date: "2026-11-27", modelKey: "magpie/glm-5.4", modelName: "GLM-5.4", provider: "magpie", totalTokens: 80_000_000 },
+              { date: "2026-11-28", modelKey: "magpie/deepseek-v4.1-flash", modelName: "DeepSeek-V4.1-Flash", provider: "magpie", totalTokens: 440_000_000 },
+              { date: "2026-11-28", modelKey: "magpie/glm-5.3-flash", modelName: "GLM-5.3-Flash", provider: "magpie", totalTokens: 40_000_000 },
+            ],
+            models: [
+              { modelKey: "magpie/deepseek-v4.1-flash", modelName: "DeepSeek-V4.1-Flash", provider: "magpie", totalTokens: 3_870_000_000, inputTokens: 3_100_000_000, outputTokens: 770_000_000, turns: 540 },
+              { modelKey: "magpie/gpt-6.1-sol", modelName: "GPT-6.1-Sol", provider: "magpie", totalTokens: 140_000_000, inputTokens: 110_000_000, outputTokens: 30_000_000, turns: 32 },
+              { modelKey: "magpie/glm-5.3-flash", modelName: "GLM-5.3-Flash", provider: "magpie", totalTokens: 100_000_000, inputTokens: 80_000_000, outputTokens: 20_000_000, turns: 28 },
+              { modelKey: "magpie/glm-5.4", modelName: "GLM-5.4", provider: "magpie", totalTokens: 80_000_000, inputTokens: 64_000_000, outputTokens: 16_000_000, turns: 20 },
+            ],
+            breakdown: {
+              systemPrompt: 62_363_000,
+              toolDefinitions: 222_070_000,
+              userMessages: 6_357_000,
+              injectedContent: 48_395_000,
+              skillInjections: 100_560_000,
+              toolCalls: 2_371_540_000,
+              modelThinking: 1_343_152_000,
+              modelReply: 35_563_000,
+            },
+          };
+        case "system_doctor":
+          return {
+            agentDir: "C:/Users/demo/.pragent",
+            settingsOk: true,
+            modelsOk: true,
+            authOk: true,
+            providerCount: 1,
+            modelCount: 4,
+            shellName: "PowerShell 7 (pwsh)",
+            shellProgram: "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+            gitVersion: "git version 2.47.0",
+            ripgrepAvailable: true,
+            cwdExists: true,
+            issues: [],
+          };
         case "resources_list":
-          return { skills: [], promptTemplates: [], agentsMdFiles: ["AGENTS.md"] };
+          return {
+            skills: mockSkills.filter((s) => s.enabled).map(({ body: _b, ...rest }) => rest),
+            promptTemplates: [],
+            agentsMdFiles: ["AGENTS.md"],
+          };
+        case "skills_list_all":
+          return currentSkillsOverview(p.cwd);
+        case "skills_set_enabled": {
+          const target = mockSkills.find((s) => s.name === String(p.name ?? ""));
+          if (target) target.enabled = Boolean(p.enabled);
+          return currentSkillsOverview(p.cwd);
+        }
+        case "skills_read_content": {
+          const loc = String(p.location ?? "");
+          const found =
+            mockSkills.find((s) => s.location === loc) ??
+            mockExternalAgents.flatMap((g) => g.skills).find((s) => s.location === loc);
+          return found
+            ? {
+                name: found.name,
+                description: found.description,
+                body: found.body,
+                location: found.location,
+                source: "source" in found ? found.source : "external",
+                enabled: "enabled" in found ? found.enabled : true,
+              }
+            : { name: "unknown", description: "", body: "", location: loc, source: "global", enabled: true };
+        }
+        case "skills_save": {
+          const params = (p.params ?? {}) as Record<string, any>;
+          const name = String(params.name ?? "").trim();
+          const description = String(params.description ?? "").trim();
+          const body = String(params.body ?? "");
+          const scope = params.scope === "project" ? "project" : "global";
+          const orig = params.originalLocation ? String(params.originalLocation) : "";
+          const existing = orig ? mockSkills.find((s) => s.location === orig) : undefined;
+          if (existing) {
+            existing.name = name;
+            existing.description = description;
+            existing.body = body;
+            return { ...existing };
+          }
+          const base = scope === "project" ? `${MOCK_CWD}/.pi/skills` : "C:/Users/demo/.pragent/skills";
+          const created = {
+            name,
+            description,
+            location: `${base}/${name}/SKILL.md`,
+            source: scope,
+            enabled: true,
+            body,
+          };
+          mockSkills.push(created);
+          return created;
+        }
+        case "skills_delete": {
+          const loc = String(p.location ?? "");
+          const idx = mockSkills.findIndex((s) => s.location === loc);
+          if (idx >= 0) mockSkills.splice(idx, 1);
+          return null;
+        }
+        case "skills_scan_external_agents":
+          return mockExternalAgents.map((g) => ({
+            ...g,
+            skills: g.skills.map(({ body: _b, ...s }) => ({
+              ...s,
+              alreadyInstalled: mockSkills.some((m) => m.name === s.name),
+            })),
+          }));
+        case "skills_import": {
+          const params = (p.params ?? {}) as Record<string, any>;
+          const sources = Array.isArray(params.sources) ? params.sources.map(String) : [];
+          const scope = params.scope === "project" ? "project" : "global";
+          const overwrite = Boolean(params.overwrite);
+          const imported: string[] = [];
+          const skipped: string[] = [];
+          const errors: string[] = [];
+          for (const src of sources) {
+            const candidate = mockExternalAgents
+              .flatMap((g) => g.skills)
+              .find((s) => s.location === src || s.sourceDir === src);
+            const name = candidate?.name ?? (src.split(/[\\/]/).filter(Boolean).pop() || "imported-skill").replace(/\.md$/i, "");
+            const existsIdx = mockSkills.findIndex((s) => s.name === name);
+            if (existsIdx >= 0 && !overwrite) {
+              skipped.push(name);
+              continue;
+            }
+            const base = scope === "project" ? `${MOCK_CWD}/.pi/skills` : "C:/Users/demo/.pragent/skills";
+            const item = {
+              name,
+              description: candidate?.description ?? `Imported skill (${name})`,
+              location: `${base}/${name}/SKILL.md`,
+              source: scope,
+              enabled: true,
+              body: candidate?.body ?? "Imported instructions.",
+            };
+            if (existsIdx >= 0) mockSkills[existsIdx] = item;
+            else mockSkills.push(item);
+            imported.push(name);
+          }
+          return { imported, skipped, errors };
+        }
+        case "skills_pick_source":
+          return p.mode === "file"
+            ? "C:/Users/demo/downloads/custom-skill/SKILL.md"
+            : "C:/Users/demo/downloads/custom-skill";
         case "mcp_get_state":
         case "mcp_restart_all":
           return { configPath: "C:/Users/demo/.pragent/mcp.json", config: { mcpServers: {} }, servers: [] };

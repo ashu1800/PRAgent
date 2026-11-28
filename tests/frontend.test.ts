@@ -26,6 +26,21 @@ import { planProcessSegments } from "../src/lib/processSegments.ts";
 import { getContextBreakdown } from "../src/lib/contextStats.ts";
 import { advanceSmoothCursor, computeReasoningStep } from "../src/lib/streamSmoothing.ts";
 import { splitStreamingMarkdownBlocks } from "../src/lib/markdownBlocks.ts";
+import { resolveProviderIconKey } from "../src/lib/providerBrand.ts";
+import {
+  extractFileName,
+  getFileTypeTone,
+  isLocalFileHref,
+  isProbableInlineFileCode,
+  parseFileHrefPath,
+  stripFileLocationSuffix,
+} from "../src/lib/filePresentation.ts";
+import {
+  buildHeatmapGrid,
+  buildModelChartData,
+  buildTokenBreakdownItems,
+  formatUsageTokens,
+} from "../src/lib/usageStats.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -540,5 +555,169 @@ describe("markdownBlocks", () => {
 
     const refDoc = `${p1}\n\n[link][id]\n\n[id]: https://example.com`;
     assert.deepEqual(splitStreamingMarkdownBlocks(refDoc), { settled: [], tail: refDoc });
+  });
+});
+
+describe("providerBrand", () => {
+  it("resolves official vendor icon keys from model names, providers, hosts, and protocols", () => {
+    assert.equal(resolveProviderIconKey({ id: "GLM-5.3-Flash", provider: "custom" }), "zhipu");
+    assert.equal(resolveProviderIconKey({ id: "glm-5.4", provider: "openai-compat" }), "zhipu");
+    assert.equal(resolveProviderIconKey({ id: "GPT-6.1-Sol", provider: "custom" }), "openai");
+    assert.equal(resolveProviderIconKey({ id: "DeepSeek-V4.1-Flash", provider: "custom" }), "deepseek");
+    assert.equal(resolveProviderIconKey({ id: "claude-sonnet-4-5", provider: "openrouter" }), "claude");
+    assert.equal(resolveProviderIconKey({ id: "gemini-2.5-pro", provider: "vertex" }), "gemini");
+    assert.equal(resolveProviderIconKey({ id: "qwen3-coder-plus", provider: "bailian" }), "qwen");
+    assert.equal(resolveProviderIconKey({ id: "kimi-k2", provider: "moonshot" }), "kimi");
+    assert.equal(resolveProviderIconKey({ id: "MiniMax-M2", provider: "minimax" }), "minimax");
+    assert.equal(resolveProviderIconKey({ id: "grok-4", provider: "xai" }), "grok");
+    assert.equal(resolveProviderIconKey({ id: "mistral-large", provider: "mistral" }), "mistral");
+    assert.equal(
+      resolveProviderIconKey({ id: "custom-model", provider: "siliconflow", baseUrl: "https://api.siliconflow.cn/v1" }),
+      "siliconcloud"
+    );
+    assert.equal(
+      resolveProviderIconKey({ id: "local-7b", provider: "ollama", baseUrl: "http://localhost:11434/v1" }),
+      "ollama"
+    );
+  });
+});
+
+describe("filePresentation", () => {
+  it("strips line anchors and maps file extensions and special names to visual tones", () => {
+    assert.equal(stripFileLocationSuffix("src/components/ui/ProviderIcon.tsx#L12-L40"), "src/components/ui/ProviderIcon.tsx");
+    assert.equal(stripFileLocationSuffix("src/main.rs:48:3"), "src/main.rs");
+    assert.equal(extractFileName("file:///e:/PRAgent/src/App.tsx#L10"), "App.tsx");
+
+    assert.equal(getFileTypeTone("ProviderIcon.tsx"), "react");
+    assert.equal(getFileTypeTone("frontend.test.ts"), "typescript");
+    assert.equal(getFileTypeTone("vite.config.d.ts"), "typescript");
+    assert.equal(getFileTypeTone("skills.rs"), "rust");
+    assert.equal(getFileTypeTone("Cargo.toml"), "rust");
+    assert.equal(getFileTypeTone("server.go"), "go");
+    assert.equal(getFileTypeTone("train.py"), "python");
+    assert.equal(getFileTypeTone("global.css"), "style");
+    assert.equal(getFileTypeTone("package.json"), "config");
+    assert.equal(getFileTypeTone("README.md"), "markdown");
+    assert.equal(getFileTypeTone("Dockerfile"), "shell");
+    assert.equal(getFileTypeTone("model_menu_dark.png"), "media");
+    assert.equal(getFileTypeTone("zhipu-color.svg"), "media");
+  });
+
+  it("identifies probable inline file tokens while rejecting domains, versions, and identifiers", () => {
+    assert.equal(isProbableInlineFileCode("ProviderIcon.tsx"), true);
+    assert.equal(isProbableInlineFileCode("src/lib/filePresentation.ts#L10-L25"), true);
+    assert.equal(isProbableInlineFileCode("zhipu-color.svg"), true);
+    assert.equal(isProbableInlineFileCode("Cargo.toml"), true);
+    assert.equal(isProbableInlineFileCode("Dockerfile"), true);
+    assert.equal(isProbableInlineFileCode(".gitignore"), true);
+
+    assert.equal(isProbableInlineFileCode("openai.com"), false);
+    assert.equal(isProbableInlineFileCode("v0.2.0"), false);
+    assert.equal(isProbableInlineFileCode("s.enabled"), false);
+    assert.equal(isProbableInlineFileCode("https://example.com/a.ts"), false);
+    assert.equal(isProbableInlineFileCode("pnpm test"), false);
+    assert.equal(isProbableInlineFileCode("console.log"), false);
+    assert.equal(isProbableInlineFileCode("process.env"), false);
+    assert.equal(isProbableInlineFileCode("res.json"), false);
+    assert.equal(isProbableInlineFileCode("logs/app.log"), true);
+    assert.equal(isProbableInlineFileCode("settings.json"), true);
+  });
+
+  it("recognizes file:// and local file links cleanly and normalizes Windows paths", () => {
+    assert.equal(isLocalFileHref("file:///e:/PRAgent/src/App.tsx#L10-L20"), true);
+    assert.equal(isLocalFileHref("src/lib/filePresentation.ts"), true);
+    assert.equal(isLocalFileHref("https://example.com/index.ts"), false);
+    assert.equal(isLocalFileHref("#section"), false);
+    assert.equal(isLocalFileHref("data.csv"), true);
+    assert.equal(isLocalFileHref("src/telemetry.rs"), true);
+    assert.equal(isLocalFileHref("blob_store.ts"), true);
+    assert.equal(isLocalFileHref("data:text/plain,hi"), false);
+
+    assert.equal(parseFileHrefPath("file:///e:/PRAgent/src/App.tsx#L10-L20"), "e:/PRAgent/src/App.tsx");
+    assert.equal(parseFileHrefPath("file:///e%3A/PRAgent/docs/README.md"), "e:/PRAgent/docs/README.md");
+  });
+});
+
+describe("usageStats", () => {
+  it("formats token magnitudes cleanly across zh-CN and en locales", () => {
+    assert.equal(formatUsageTokens(4_190_000_000, "zh-CN"), "41.9 亿");
+    assert.equal(formatUsageTokens(86_773_000, "zh-CN"), "8677.3 万");
+    assert.equal(formatUsageTokens(5_400, "zh-CN"), "5.4k");
+    assert.equal(formatUsageTokens(420, "en"), "420");
+    assert.equal(formatUsageTokens(1_500_000, "en"), "1.5M");
+  });
+
+  it("builds 52-week heatmap grid, day/month model buckets with Other rollup, and breakdown percentages", () => {
+    const heatmap = buildHeatmapGrid(
+      [
+        {
+          date: "2026-11-28",
+          totalTokens: 12000,
+          inputTokens: 10000,
+          outputTokens: 2000,
+          cacheReadTokens: 4000,
+          sessions: 2,
+          turns: 4,
+        },
+      ],
+      "2026-11-28",
+      "zh-CN",
+      52
+    );
+    assert.equal(heatmap.weeks.length, 52);
+    assert.equal(heatmap.weeks[51][6].date, "2026-11-28");
+    assert.equal(heatmap.weeks[51][6].isToday, true);
+    assert.equal(heatmap.weeks[51][6].level, 1);
+
+    const chart = buildModelChartData(
+      {
+        today: "2026-11-28",
+        totalTokens: 700,
+        totalSessions: 2,
+        totalTurns: 7,
+        activeDays: 1,
+        daily: [],
+        modelDaily: [
+          { date: "2026-11-28", modelKey: "p/m1", modelName: "M1", provider: "p", totalTokens: 200 },
+          { date: "2026-11-28", modelKey: "p/m2", modelName: "M2", provider: "p", totalTokens: 100 },
+          { date: "2026-11-28", modelKey: "p/m3", modelName: "M3", provider: "p", totalTokens: 50 },
+        ],
+        models: [
+          { modelKey: "p/m1", modelName: "M1", provider: "p", totalTokens: 200, inputTokens: 150, outputTokens: 50, turns: 2 },
+          { modelKey: "p/m2", modelName: "M2", provider: "p", totalTokens: 100, inputTokens: 80, outputTokens: 20, turns: 1 },
+          { modelKey: "p/m3", modelName: "M3", provider: "p", totalTokens: 50, inputTokens: 40, outputTokens: 10, turns: 1 },
+        ],
+        breakdown: {
+          systemPrompt: 10,
+          toolDefinitions: 20,
+          userMessages: 5,
+          injectedContent: 5,
+          skillInjections: 10,
+          toolCalls: 30,
+          modelThinking: 15,
+          modelReply: 5,
+        },
+      },
+      "month",
+      "zh-CN",
+      2,
+      (count) => `其他模型 (${count})`
+    );
+    assert.equal(chart.series.length, 3);
+    assert.equal(chart.series[2].key, "__other__");
+    assert.equal(chart.series[2].label, "其他模型 (1)");
+
+    const items = buildTokenBreakdownItems({
+      systemPrompt: 10,
+      toolDefinitions: 20,
+      userMessages: 5,
+      injectedContent: 5,
+      skillInjections: 10,
+      toolCalls: 30,
+      modelThinking: 15,
+      modelReply: 5,
+    });
+    assert.equal(items.length, 8);
+    assert.equal(items.reduce((a, b) => a + b.pct, 0), 100);
   });
 });

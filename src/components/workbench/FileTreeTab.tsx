@@ -4,7 +4,6 @@ import {
   ChevronRight,
   Folder,
   FolderOpen,
-  File,
   RefreshCw,
   Copy,
   Eye,
@@ -16,6 +15,7 @@ import { useI18n } from "@/lib/i18n";
 import { highlightCodeHtml, inferLangFromPath } from "@/lib/shiki";
 import { safeCopyText } from "@/lib/clipboard";
 import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer";
+import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
 import type { FileTreeNode } from "@/types/ipc";
 
 export const FileTreeTab: React.FC = () => {
@@ -231,7 +231,7 @@ const TreeNodeRow: React.FC<{
         ) : (
           <>
             <span className="w-3 shrink-0" />
-            <File className="w-3.5 h-3.5 shrink-0 text-tx-muted" />
+            <FileTypeIcon filename={node.name} size={14} />
           </>
         )}
         <span className="truncate">{node.name}</span>

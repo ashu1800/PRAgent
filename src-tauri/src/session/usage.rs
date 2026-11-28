@@ -1,0 +1,551 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Local, TimeZone};
+use serde::Serialize;
+
+use crate::config::models::{build_resolved_providers, load_models_config};
+use crate::config::paths::PiPaths;
+use crate::error::AppResult;
+use crate::llm::{AgentMessage, AssistantContentPart, ToolResultContentPart, UserContentPart};
+use crate::session::schema::{SessionHeader, SessionLine, SessionPayload};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageDailyPoint {
+    pub date: String,
+    pub total_tokens: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub sessions: u32,
+    pub turns: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageModelDailyPoint {
+    pub date: String,
+    pub model_key: String,
+    pub model_name: String,
+    pub provider: String,
+    pub total_tokens: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageModelSummary {
+    pub model_key: String,
+    pub model_name: String,
+    pub provider: String,
+    pub total_tokens: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub turns: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageTokenBreakdown {
+    pub system_prompt: u64,
+    pub tool_definitions: u64,
+    pub user_messages: u64,
+    pub injected_content: u64,
+    pub skill_injections: u64,
+    pub tool_calls: u64,
+    pub model_thinking: u64,
+    pub model_reply: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageStatsReport {
+    pub today: String,
+    pub total_tokens: u64,
+    pub total_sessions: u32,
+    pub total_turns: u32,
+    pub active_days: u32,
+    pub daily: Vec<UsageDailyPoint>,
+    pub model_daily: Vec<UsageModelDailyPoint>,
+    pub models: Vec<UsageModelSummary>,
+    pub breakdown: UsageTokenBreakdown,
+}
+
+#[derive(Default)]
+struct DailyAcc {
+    total_tokens: u64,
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_read_tokens: u64,
+    turns: u32,
+    sessions: HashSet<String>,
+}
+
+#[derive(Default)]
+struct ModelAcc {
+    model_name: String,
+    provider: String,
+    total_tokens: u64,
+    input_tokens: u64,
+    output_tokens: u64,
+    turns: u32,
+}
+
+fn collect_jsonl_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_jsonl_files(&p, out);
+        } else if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+            out.push(p);
+        }
+    }
+}
+
+fn parse_local_date(ts_str: &str, epoch_ms: i64) -> String {
+    if let Ok(dt) = DateTime::parse_from_rfc3339(ts_str.trim()) {
+        return dt.with_timezone(&Local).format("%Y-%m-%d").to_string();
+    }
+    if epoch_ms > 0 {
+        if let Some(dt) = Local.timestamp_millis_opt(epoch_ms).single() {
+            return dt.format("%Y-%m-%d").to_string();
+        }
+    }
+    if ts_str.len() >= 10 && ts_str.as_bytes()[4] == b'-' && ts_str.as_bytes()[7] == b'-' {
+        return ts_str[..10].to_string();
+    }
+    Local::now().format("%Y-%m-%d").to_string()
+}
+
+fn classify_user_text_weights(text: &str) -> (u64, u64, u64) {
+    // Splits plain user prompt text from injected skill blocks or @file/context tags
+    let total = text.chars().count() as u64;
+    if total == 0 {
+        return (0, 0, 0);
+    }
+    let mut skill_w = 0u64;
+    let mut injected_w = 0u64;
+    let mut rest = text;
+
+    while let Some(start) = rest.find("<skill") {
+        if let Some(end_rel) = rest[start..].find("</skill>") {
+            let block_len = rest[start..start + end_rel + 8].chars().count() as u64;
+            skill_w += block_len;
+            rest = &rest[start + end_rel + 8..];
+        } else {
+            break;
+        }
+    }
+
+    if text.contains("<injected_") || text.contains("<file ") || text.contains("AGENTS.md") {
+        let est_injected = (total / 3).max(120).min(total.saturating_sub(skill_w));
+        injected_w += est_injected;
+    }
+
+    let user_w = total.saturating_sub(skill_w + injected_w);
+    (user_w, injected_w, skill_w)
+}
+
+fn distribute_proportional(total: u64, weights: &[u64]) -> Vec<u64> {
+    let n = weights.len();
+    let mut out = vec![0u64; n];
+    if total == 0 || n == 0 {
+        return out;
+    }
+    let sum: u64 = weights.iter().sum();
+    if sum == 0 {
+        out[n - 1] = total;
+        return out;
+    }
+    let mut assigned = 0u64;
+    let mut max_idx = 0usize;
+    for i in 0..n {
+        if weights[i] >= weights[max_idx] {
+            max_idx = i;
+        }
+        let share = ((total as u128) * (weights[i] as u128) / (sum as u128)) as u64;
+        out[i] = share;
+        assigned += share;
+    }
+    out[max_idx] += total.saturating_sub(assigned);
+    out
+}
+
+pub fn collect_usage_stats() -> AppResult<UsageStatsReport> {
+    let paths = PiPaths::resolve();
+    let mut model_names: HashMap<String, String> = HashMap::new();
+    if let Ok(cfg) = load_models_config(&paths.models_path()) {
+        for p in build_resolved_providers(&cfg) {
+            for m in p.models {
+                model_names.insert(
+                    format!("{}/{}", m.provider.to_ascii_lowercase(), m.id.to_ascii_lowercase()),
+                    m.name,
+                );
+            }
+        }
+    }
+    collect_usage_stats_from_dir(&paths.sessions_dir(), &model_names)
+}
+
+pub fn collect_usage_stats_from_dir(
+    sessions_root: &Path,
+    model_names: &HashMap<String, String>,
+) -> AppResult<UsageStatsReport> {
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let mut files = Vec::new();
+    if sessions_root.exists() {
+        collect_jsonl_files(sessions_root, &mut files);
+    }
+
+    let mut daily_map: BTreeMap<String, DailyAcc> = BTreeMap::new();
+    let mut model_daily_map: BTreeMap<(String, String), ModelAcc> = BTreeMap::new();
+    let mut model_map: HashMap<String, ModelAcc> = HashMap::new();
+    let mut counted_sessions: HashSet<String> = HashSet::new();
+    let mut breakdown = UsageTokenBreakdown::default();
+    let mut total_tokens = 0u64;
+    let mut total_turns = 0u32;
+
+    for path in files {
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let mut lines = content.lines();
+        let Some(raw_first) = lines.next() else {
+            continue;
+        };
+        let first = raw_first.trim_start_matches('\u{FEFF}');
+        let Ok(header) = serde_json::from_str::<SessionHeader>(first) else {
+            continue;
+        };
+        if header.record_type != "session" {
+            continue;
+        }
+        let session_id = header.id;
+
+        // Track cumulative context byte weights within this session
+        let mut ctx_user_w = 0u64;
+        let mut ctx_injected_w = 0u64;
+        let mut ctx_skill_w = 0u64;
+        let mut ctx_tool_w = 0u64;
+
+        for line in lines {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let Ok(parsed) = serde_json::from_str::<SessionLine>(line) else {
+                continue;
+            };
+
+            match parsed.payload {
+                SessionPayload::Compaction { summary, .. } => {
+                    ctx_user_w = 0;
+                    ctx_skill_w = 0;
+                    ctx_tool_w = 0;
+                    ctx_injected_w = summary.chars().count() as u64;
+                }
+                SessionPayload::BranchSummary { summary, .. } => {
+                    ctx_injected_w += summary.chars().count() as u64;
+                }
+                SessionPayload::BashExecution {
+                    command,
+                    output,
+                    exclude_from_context,
+                    ..
+                } => {
+                    if !exclude_from_context {
+                        ctx_tool_w += (command.chars().count() + output.chars().count()) as u64;
+                    }
+                }
+                SessionPayload::Message { message } | SessionPayload::SubagentMessage { message, .. } => {
+                    match message {
+                        AgentMessage::User { content, .. } => {
+                            for part in content {
+                                match part {
+                                    UserContentPart::Text { text } => {
+                                        let (u, inj, sk) = classify_user_text_weights(&text);
+                                        ctx_user_w += u;
+                                        ctx_injected_w += inj;
+                                        ctx_skill_w += sk;
+                                    }
+                                    UserContentPart::Image { .. } => {
+                                        ctx_user_w += 1024;
+                                    }
+                                }
+                            }
+                        }
+                        AgentMessage::ToolResult {
+                            tool_name,
+                            content,
+                            ..
+                        } => {
+                            let mut chars = 0u64;
+                            let mut looks_like_skill = false;
+                            for part in content {
+                                if let ToolResultContentPart::Text { text } = part {
+                                    let len = text.chars().count() as u64;
+                                    chars += len;
+                                    if tool_name == "read" && text.contains("SKILL.md") {
+                                        looks_like_skill = true;
+                                    }
+                                }
+                            }
+                            if looks_like_skill {
+                                ctx_skill_w += chars;
+                            } else {
+                                ctx_tool_w += chars;
+                            }
+                        }
+                        AgentMessage::Assistant {
+                            content,
+                            provider,
+                            model,
+                            usage: Some(u),
+                            timestamp,
+                            ..
+                        } => {
+                            let turn_total = if u.total_tokens > 0 {
+                                u.total_tokens
+                            } else {
+                                u.input + u.output + u.cache_read + u.cache_write
+                            };
+                            if turn_total == 0 {
+                                continue;
+                            }
+
+                            let date = parse_local_date(&parsed.timestamp, timestamp);
+                            let prompt_in = u.input + u.cache_read + u.cache_write;
+                            let out_tokens = turn_total.saturating_sub(prompt_in).max(u.output);
+                            let prompt_tokens = turn_total.saturating_sub(out_tokens);
+
+                            let mut thinking_w = 0u64;
+                            let mut tool_call_w = 0u64;
+                            let mut reply_w = 0u64;
+                            for part in &content {
+                                match part {
+                                    AssistantContentPart::Thinking { thinking, .. } => {
+                                        thinking_w += thinking.chars().count() as u64;
+                                    }
+                                    AssistantContentPart::ToolCall { name, arguments, .. } => {
+                                        tool_call_w +=
+                                            (name.chars().count() + arguments.to_string().chars().count()) as u64;
+                                    }
+                                    AssistantContentPart::Text { text } => {
+                                        reply_w += text.chars().count() as u64;
+                                    }
+                                }
+                            }
+
+                            // Distribute prompt tokens across system prompt, tool defs, skills, injected, user, and tool I/O
+                            let in_parts = distribute_proportional(
+                                prompt_tokens,
+                                &[
+                                    3200,           // System prompt base weight
+                                    11000,          // Tool definitions JSON weight
+                                    ctx_user_w,     // User messages
+                                    ctx_injected_w, // Injected content (AGENTS.md / compaction / subagent)
+                                    ctx_skill_w,    // Skill injections
+                                    ctx_tool_w,     // Historical tool results & calls
+                                ],
+                            );
+                            breakdown.system_prompt += in_parts[0];
+                            breakdown.tool_definitions += in_parts[1];
+                            breakdown.user_messages += in_parts[2];
+                            breakdown.injected_content += in_parts[3];
+                            breakdown.skill_injections += in_parts[4];
+                            breakdown.tool_calls += in_parts[5];
+
+                            // Distribute output tokens across thinking, tool calls, and assistant reply
+                            let out_parts = distribute_proportional(
+                                out_tokens,
+                                &[thinking_w, tool_call_w, reply_w.max(1)],
+                            );
+                            breakdown.model_thinking += out_parts[0];
+                            breakdown.tool_calls += out_parts[1];
+                            breakdown.model_reply += out_parts[2];
+
+                            // Add assistant's generated tool calls/reply to subsequent turn history weight
+                            ctx_tool_w += tool_call_w;
+
+                            let model_key = format!("{provider}/{model}");
+                            let lookup_key = model_key.to_ascii_lowercase();
+                            let display_name = model_names
+                                .get(&lookup_key)
+                                .cloned()
+                                .unwrap_or_else(|| model.clone());
+
+                            total_tokens += turn_total;
+                            total_turns += 1;
+                            counted_sessions.insert(session_id.clone());
+
+                            let d_acc = daily_map.entry(date.clone()).or_default();
+                            d_acc.total_tokens += turn_total;
+                            d_acc.input_tokens += prompt_tokens;
+                            d_acc.output_tokens += out_tokens;
+                            d_acc.cache_read_tokens += u.cache_read;
+                            d_acc.turns += 1;
+                            d_acc.sessions.insert(session_id.clone());
+
+                            let md_acc = model_daily_map
+                                .entry((date.clone(), model_key.clone()))
+                                .or_default();
+                            md_acc.model_name = display_name.clone();
+                            md_acc.provider = provider.clone();
+                            md_acc.total_tokens += turn_total;
+
+                            let m_acc = model_map.entry(model_key.clone()).or_default();
+                            m_acc.model_name = display_name;
+                            m_acc.provider = provider;
+                            m_acc.total_tokens += turn_total;
+                            m_acc.input_tokens += prompt_tokens;
+                            m_acc.output_tokens += out_tokens;
+                            m_acc.turns += 1;
+                        }
+                        AgentMessage::Assistant { usage: None, .. } => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let daily: Vec<UsageDailyPoint> = daily_map
+        .into_iter()
+        .map(|(date, acc)| UsageDailyPoint {
+            date,
+            total_tokens: acc.total_tokens,
+            input_tokens: acc.input_tokens,
+            output_tokens: acc.output_tokens,
+            cache_read_tokens: acc.cache_read_tokens,
+            sessions: acc.sessions.len() as u32,
+            turns: acc.turns,
+        })
+        .collect();
+
+    let model_daily: Vec<UsageModelDailyPoint> = model_daily_map
+        .into_iter()
+        .map(|((date, model_key), acc)| UsageModelDailyPoint {
+            date,
+            model_key,
+            model_name: acc.model_name,
+            provider: acc.provider,
+            total_tokens: acc.total_tokens,
+        })
+        .collect();
+
+    let mut models: Vec<UsageModelSummary> = model_map
+        .into_iter()
+        .map(|(model_key, acc)| UsageModelSummary {
+            model_key,
+            model_name: acc.model_name,
+            provider: acc.provider,
+            total_tokens: acc.total_tokens,
+            input_tokens: acc.input_tokens,
+            output_tokens: acc.output_tokens,
+            turns: acc.turns,
+        })
+        .collect();
+    models.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens));
+
+    let active_days = daily.len() as u32;
+
+    Ok(UsageStatsReport {
+        today,
+        total_tokens,
+        total_sessions: counted_sessions.len() as u32,
+        total_turns,
+        active_days,
+        daily,
+        model_daily,
+        models,
+        breakdown,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collects_usage_with_conservation_and_multi_model_rollup() {
+        let dir = std::env::temp_dir().join(format!("pragent-usage-{}", uuid::Uuid::new_v4()));
+        let ws_dir = dir.join("--repo--");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let file = ws_dir.join("2026-11-27T10-00-00-000Z_sess1.jsonl");
+        let lines = vec![
+            serde_json::json!({
+                "type": "session",
+                "version": 3,
+                "id": "sess-1",
+                "timestamp": "2026-11-27T10:00:00Z",
+                "cwd": "E:/PRAgent"
+            })
+            .to_string(),
+            serde_json::json!({
+                "id": "u1",
+                "parentId": null,
+                "timestamp": "2026-11-27T10:00:01Z",
+                "type": "message",
+                "message": {
+                    "role": "user",
+                    "content": [{ "type": "text", "text": "Inspect repo" }],
+                    "timestamp": 1764237601000i64
+                }
+            })
+            .to_string(),
+            serde_json::json!({
+                "id": "a1",
+                "parentId": "u1",
+                "timestamp": "2026-11-27T10:00:05Z",
+                "type": "message",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        { "type": "thinking", "thinking": "Checking files now..." },
+                        { "type": "toolCall", "id": "tc1", "name": "read", "arguments": { "path": "Cargo.toml" } },
+                        { "type": "text", "text": "Done reading." }
+                    ],
+                    "api": "openai-completions",
+                    "provider": "magpie",
+                    "model": "glm-5.3-flash",
+                    "usage": {
+                        "input": 1000,
+                        "output": 400,
+                        "cacheRead": 500,
+                        "cacheWrite": 0,
+                        "totalTokens": 1900
+                    },
+                    "timestamp": 1764237605000i64
+                }
+            })
+            .to_string(),
+        ];
+        std::fs::write(&file, lines.join("\n")).unwrap();
+
+        let mut names = HashMap::new();
+        names.insert("magpie/glm-5.3-flash".to_string(), "GLM-5.3-Flash".to_string());
+
+        let report = collect_usage_stats_from_dir(&dir, &names).unwrap();
+        assert_eq!(report.total_tokens, 1900);
+        assert_eq!(report.total_sessions, 1);
+        assert_eq!(report.total_turns, 1);
+        assert_eq!(report.models.len(), 1);
+        assert_eq!(report.models[0].model_name, "GLM-5.3-Flash");
+
+        let sum = report.breakdown.system_prompt
+            + report.breakdown.tool_definitions
+            + report.breakdown.user_messages
+            + report.breakdown.injected_content
+            + report.breakdown.skill_injections
+            + report.breakdown.tool_calls
+            + report.breakdown.model_thinking
+            + report.breakdown.model_reply;
+        assert_eq!(sum, report.total_tokens);
+        assert!(report.breakdown.model_thinking > 0);
+        assert!(report.breakdown.tool_calls > 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

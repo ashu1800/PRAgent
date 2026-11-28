@@ -253,32 +253,16 @@ impl Default for TerminalManager {
 
 fn resolve_interactive_shell(override_path: Option<&str>) -> (String, String) {
     if let Some(p) = override_path {
-        if !p.trim().is_empty() {
-            return (p.trim().to_string(), p.trim().to_string());
+        let trimmed = p.trim();
+        if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto") {
+            let resolved = detect_shell(Some(trimmed));
+            return (resolved.program, resolved.display_name);
         }
     }
     #[cfg(windows)]
     {
-        let resolved = detect_shell(None);
-        if resolved.is_powershell {
-            return (resolved.program, resolved.display_name);
-        }
-        // In interactive terminal on Windows, prefer pwsh/powershell unless user overrode
-        #[allow(unused_imports)]
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        if std::process::Command::new("where.exe")
-            .arg("pwsh.exe")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-        {
-            return ("pwsh.exe".to_string(), "PowerShell 7".to_string());
-        }
-        ("powershell.exe".to_string(), "PowerShell".to_string())
+        let resolved = crate::tools::bash::detect_interactive_windows_shell();
+        (resolved.program, resolved.display_name)
     }
     #[cfg(not(windows))]
     {

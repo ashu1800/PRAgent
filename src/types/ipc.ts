@@ -94,6 +94,7 @@ export interface PiSettings {
   modelThinkingLevels?: Record<string, ThinkingLevel>;
   thinkingBudgets?: ThinkingBudgets;
   enabledModels?: string[];
+  disabledSkills?: string[];
   defaultTools?: string[];
   hideThinkingBlock?: boolean;
   permissionMode?: "full" | "confirm" | "readOnly";
@@ -254,6 +255,7 @@ export interface UiPreferences {
   lastModelId?: string;
   lastThinkingLevel?: ThinkingLevel;
   autoCheckUpdates?: boolean;
+  enableContextMenu?: boolean;
 }
 
 export interface ConfigBundle {
@@ -292,6 +294,65 @@ export interface DoctorReport {
   ripgrepAvailable: boolean;
   cwdExists: boolean;
   issues: string[];
+}
+
+export interface ShellOption {
+  id: string;
+  label: string;
+  program: string;
+  installed: boolean;
+  isDefault: boolean;
+}
+
+export interface UsageDailyPoint {
+  date: string;
+  totalTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  sessions: number;
+  turns: number;
+}
+
+export interface UsageModelDailyPoint {
+  date: string;
+  modelKey: string;
+  modelName: string;
+  provider: string;
+  totalTokens: number;
+}
+
+export interface UsageModelSummary {
+  modelKey: string;
+  modelName: string;
+  provider: string;
+  totalTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  turns: number;
+}
+
+export interface UsageTokenBreakdown {
+  systemPrompt: number;
+  toolDefinitions: number;
+  userMessages: number;
+  injectedContent: number;
+  skillInjections: number;
+  toolCalls: number;
+  modelThinking: number;
+  modelReply: number;
+}
+
+export interface UsageStatsReport {
+  today: string;
+  totalTokens: number;
+  totalSessions: number;
+  totalTurns: number;
+  activeDays: number;
+  daily: UsageDailyPoint[];
+  modelDaily: UsageModelDailyPoint[];
+  models: UsageModelSummary[];
+  breakdown: UsageTokenBreakdown;
 }
 
 export interface CliStartupOptions {
@@ -511,7 +572,60 @@ export interface SkillInfo {
   name: string;
   description: string;
   location: string;
-  source: "global" | "project";
+  source: "global" | "project" | string;
+  enabled: boolean;
+}
+
+export interface SkillsOverview {
+  globalDir: string;
+  projectDir?: string | null;
+  skills: SkillInfo[];
+}
+
+export interface SkillDocument {
+  name: string;
+  description: string;
+  body: string;
+  location: string;
+  source: string;
+  enabled: boolean;
+}
+
+export interface SaveSkillParams {
+  name: string;
+  description: string;
+  body: string;
+  scope: "global" | "project";
+  cwd?: string;
+  originalLocation?: string;
+}
+
+export interface ExternalSkillCandidate {
+  name: string;
+  description: string;
+  location: string;
+  sourceDir: string;
+  alreadyInstalled: boolean;
+}
+
+export interface ExternalAgentSkillsGroup {
+  agentId: string;
+  agentName: string;
+  searchedPaths: string[];
+  skills: ExternalSkillCandidate[];
+}
+
+export interface ImportSkillsParams {
+  sources: string[];
+  scope: "global" | "project";
+  cwd?: string;
+  overwrite: boolean;
+}
+
+export interface ImportSkillsResult {
+  imported: string[];
+  skipped: string[];
+  errors: string[];
 }
 
 export interface PromptTemplateInfo {

@@ -5,11 +5,11 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
-  FileText,
   GitBranch,
   Loader2,
   OctagonX,
 } from "lucide-react";
+import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
 import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -240,12 +240,22 @@ const SessionPanelBody: React.FC = () => {
     });
   }, [isGitRepo, gitFiles, sessionModifiedFiles, sessionDiffStats, cwd]);
 
+  const totalAddedLines = useMemo(
+    () => rawDiffRows.reduce((acc, r) => acc + r.addedLines, 0),
+    [rawDiffRows]
+  );
+  const totalRemovedLines = useMemo(
+    () => rawDiffRows.reduce((acc, r) => acc + r.removedLines, 0),
+    [rawDiffRows]
+  );
+
   const visibleDiffRows = useMemo(() => {
     const slice = rawDiffRows.slice(0, 6);
     const labels = compactDiffFileLabels(slice.map((r) => r.relPath));
     return slice.map((r, i) => ({ ...r, label: labels[i] ?? r.relPath }));
   }, [rawDiffRows]);
   const outputCount = rawDiffRows.length;
+  const runningTaskCount = backgroundTasks.length + runningSubagents;
   const totalTasks = backgroundTasks.length + (subagentTree?.subagents.length ?? 0);
 
   return (
@@ -410,8 +420,9 @@ const SessionPanelBody: React.FC = () => {
                 )}
               </span>
               {outputCount > 0 && (
-                <span className="font-mono text-[11px] text-tx-muted tabular-nums">
-                  {outputCount}
+                <span className="flex shrink-0 items-center gap-1.5 font-mono text-[11px] tabular-nums">
+                  <span className="text-success">+{totalAddedLines}</span>
+                  <span className="text-danger">-{totalRemovedLines}</span>
                 </span>
               )}
             </button>
@@ -432,7 +443,7 @@ const SessionPanelBody: React.FC = () => {
                         onClick={() => setActiveWorkbenchTab("changes")}
                         className="flex w-full min-w-0 items-center gap-2 rounded-[var(--ui-radius-pill)] px-1 py-0.5 text-left hover:bg-hover transition-colors cursor-pointer"
                       >
-                        <FileText className="h-3.5 w-3.5 shrink-0 text-tx-tertiary" strokeWidth={1.5} />
+                        <FileTypeIcon filename={row.label} size={14} />
                         <span
                           className="min-w-0 flex-1 truncate font-mono text-[11px] text-tx-secondary"
                           title={row.relPath}
@@ -458,125 +469,118 @@ const SessionPanelBody: React.FC = () => {
         )}
 
         {/* Background Tasks & Subagents Card */}
-        <section className={CARD_CLASS}>
-          <button
-            type="button"
-            onClick={() => setTasksOpen((v) => !v)}
-            aria-expanded={tasksOpen}
-            className="flex w-full items-center justify-between gap-2 text-left cursor-pointer"
-          >
-            <span className="flex items-center gap-1 font-medium text-tx-primary">
-              <span>{t("session.panel.background")}</span>
-              {tasksOpen ? (
-                <ChevronDown className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.5} />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.5} />
-              )}
-            </span>
-            {totalTasks > 0 && (
-              <span className="font-mono text-[11px] text-tx-muted tabular-nums">
-                {totalTasks}
+        {runningTaskCount > 0 && (
+          <section className={CARD_CLASS}>
+            <button
+              type="button"
+              onClick={() => setTasksOpen((v) => !v)}
+              aria-expanded={tasksOpen}
+              className="flex w-full items-center justify-between gap-2 text-left cursor-pointer"
+            >
+              <span className="flex items-center gap-1 font-medium text-tx-primary">
+                <span>{t("session.panel.background")}</span>
+                {tasksOpen ? (
+                  <ChevronDown className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.5} />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.5} />
+                )}
               </span>
-            )}
-          </button>
-
-          {tasksOpen && (
-            <div className="mt-2 space-y-1.5">
-              {totalTasks === 0 ? (
-                <div className="flex items-center gap-2 text-[11px] text-tx-muted">
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" strokeWidth={1.5} />
-                  <span>{t("session.panel.noBackground")}</span>
-                </div>
-              ) : (
-                <>
-                  {backgroundTasks.map((task) => {
-                    const elapsed =
-                      task.startedAt !== undefined
-                        ? formatElapsedDuration(Math.max(0, nowMs - task.startedAt), locale)
-                        : "";
-                    return (
-                      <div key={task.id} className="flex items-center gap-2 rounded-[var(--ui-radius-pill)] bg-surface/60 px-2 py-1.5">
-                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
-                        <span
-                          className="min-w-0 flex-1 truncate font-mono text-[11px] text-tx-secondary"
-                          title={task.command}
-                        >
-                          {task.command}
-                        </span>
-                        {elapsed && (
-                          <span className="shrink-0 font-mono text-[10px] text-tx-muted tabular-nums">
-                            {elapsed}
-                          </span>
-                        )}
-                      </div>
-                    );
-                  })}
-
-                  {subagentTree?.subagents.map((sub) => {
-                    const isChildRunning = sub.status === "running";
-                    const epochStart = sub.startedAt || sub.createdAt;
-                    const elapsedLabel = isChildRunning
-                      ? formatElapsedDuration(Math.max(0, nowMs - epochStart), locale)
-                      : sub.finishedAt !== undefined
-                        ? formatElapsedDuration(Math.max(0, sub.finishedAt - epochStart), locale)
-                        : "";
-                    return (
-                      <div
-                        key={sub.childId}
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => openSubagentInspector(sub.rootSessionId, sub.childId)}
-                        onKeyDown={(e) => {
-                          if (e.target !== e.currentTarget) return;
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            openSubagentInspector(sub.rootSessionId, sub.childId);
-                          }
-                        }}
-                        className="group flex items-center gap-2 rounded-[var(--ui-radius-pill)] bg-surface/60 px-2 py-1.5 hover:bg-hover transition-colors cursor-pointer"
-                      >
-                        {isChildRunning ? (
-                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
-                        ) : (
-                          <Bot className="h-3.5 w-3.5 shrink-0 text-tx-tertiary" strokeWidth={1.5} />
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-[11.5px] font-medium text-tx-primary">
-                            {sub.name}
-                          </div>
-                          <div className="truncate text-[10px] text-tx-muted" title={sub.label}>
-                            {sub.label}
-                          </div>
-                        </div>
-                        {elapsedLabel && (
-                          <span className="shrink-0 font-mono text-[10px] text-tx-muted tabular-nums">
-                            {elapsedLabel}
-                          </span>
-                        )}
-                        {isChildRunning ? (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void interruptSubagent(sub.rootSessionId, sub.childId);
-                            }}
-                            title={t("subagent.panel.interrupt")}
-                            aria-label={t("subagent.panel.interrupt")}
-                            className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-danger hover:bg-danger-bg transition-colors cursor-pointer"
-                          >
-                            <OctagonX className="h-3.5 w-3.5" />
-                          </button>
-                        ) : (
-                          <ExternalLink className="h-3 w-3 shrink-0 text-tx-muted opacity-0 group-hover:opacity-100 transition-opacity" />
-                        )}
-                      </div>
-                    );
-                  })}
-                </>
+              {totalTasks > 0 && (
+                <span className="font-mono text-[11px] text-tx-muted tabular-nums">
+                  {totalTasks}
+                </span>
               )}
-            </div>
-          )}
-        </section>
+            </button>
+
+            {tasksOpen && (
+              <div className="mt-2 space-y-1.5">
+                {backgroundTasks.map((task) => {
+                  const elapsed =
+                    task.startedAt !== undefined
+                      ? formatElapsedDuration(Math.max(0, nowMs - task.startedAt), locale)
+                      : "";
+                  return (
+                    <div key={task.id} className="flex items-center gap-2 rounded-[var(--ui-radius-pill)] bg-surface/60 px-2 py-1.5">
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
+                      <span
+                        className="min-w-0 flex-1 truncate font-mono text-[11px] text-tx-secondary"
+                        title={task.command}
+                      >
+                        {task.command}
+                      </span>
+                      {elapsed && (
+                        <span className="shrink-0 font-mono text-[10px] text-tx-muted tabular-nums">
+                          {elapsed}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {subagentTree?.subagents.map((sub) => {
+                  const isChildRunning = sub.status === "running";
+                  const epochStart = sub.startedAt || sub.createdAt;
+                  const elapsedLabel = isChildRunning
+                    ? formatElapsedDuration(Math.max(0, nowMs - epochStart), locale)
+                    : sub.finishedAt !== undefined
+                      ? formatElapsedDuration(Math.max(0, sub.finishedAt - epochStart), locale)
+                      : "";
+                  return (
+                    <div
+                      key={sub.childId}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => openSubagentInspector(sub.rootSessionId, sub.childId)}
+                      onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          openSubagentInspector(sub.rootSessionId, sub.childId);
+                        }
+                      }}
+                      className="group flex items-center gap-2 rounded-[var(--ui-radius-pill)] bg-surface/60 px-2 py-1.5 hover:bg-hover transition-colors cursor-pointer"
+                    >
+                      {isChildRunning ? (
+                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
+                      ) : (
+                        <Bot className="h-3.5 w-3.5 shrink-0 text-tx-tertiary" strokeWidth={1.5} />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[11.5px] font-medium text-tx-primary">
+                          {sub.name}
+                        </div>
+                        <div className="truncate text-[10px] text-tx-muted" title={sub.label}>
+                          {sub.label}
+                        </div>
+                      </div>
+                      {elapsedLabel && (
+                        <span className="shrink-0 font-mono text-[10px] text-tx-muted tabular-nums">
+                          {elapsedLabel}
+                        </span>
+                      )}
+                      {isChildRunning ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void interruptSubagent(sub.rootSessionId, sub.childId);
+                          }}
+                          title={t("subagent.panel.interrupt")}
+                          aria-label={t("subagent.panel.interrupt")}
+                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-danger hover:bg-danger-bg transition-colors cursor-pointer"
+                        >
+                          <OctagonX className="h-3.5 w-3.5" />
+                        </button>
+                      ) : (
+                        <ExternalLink className="h-3 w-3 shrink-0 text-tx-muted opacity-0 group-hover:opacity-100 transition-opacity" />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
       </div>
     </aside>
   );

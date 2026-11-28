@@ -240,11 +240,6 @@ export function useComposerCommands({
         }
         return;
       }
-      if (raw === "/scoped-models") {
-        setText("");
-        openSettings("agent");
-        return;
-      }
       if (raw === "/hotkeys") {
         setText("");
         openSettings("hotkeys");

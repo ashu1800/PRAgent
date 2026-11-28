@@ -12,6 +12,7 @@ import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
 import { appConfirm } from "@/components/ui/AppDialog";
+import { ProviderIcon } from "@/components/ui/ProviderIcon";
 import { ModelCatalogEditor } from "./ModelCatalogEditor";
 import type {
   ApiProtocol,
@@ -528,6 +529,15 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
       {/* Top Row matching Screenshot 1 */}
       <div className="flex items-center justify-between gap-3 px-4 py-3">
         <div className="flex items-center gap-2 min-w-0">
+          <ProviderIcon
+            model={{
+              provider: provider.id,
+              name: provider.name,
+              baseUrl: provider.baseUrl,
+              api: provider.api,
+            }}
+            size={16}
+          />
           <span className="truncate text-[13.5px] font-medium text-tx-primary">
             {provider.name}
           </span>

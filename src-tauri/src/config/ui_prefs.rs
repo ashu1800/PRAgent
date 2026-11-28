@@ -66,6 +66,8 @@ pub struct UiPreferences {
     pub last_thinking_level: Option<String>,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default)]
+    pub enable_context_menu: bool,
 }
 
 impl Default for UiPreferences {
@@ -96,6 +98,7 @@ impl Default for UiPreferences {
             last_model_id: None,
             last_thinking_level: None,
             auto_check_updates: true,
+            enable_context_menu: false,
         }
     }
 }

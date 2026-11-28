@@ -4,6 +4,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use tauri_plugin_dialog::DialogExt;
+
 use crate::config::auth::{AuthCredential, AuthStore};
 use crate::config::models::{
     build_resolved_providers, load_models_config, save_models_config, ApiProtocol, ModelDefinition,
@@ -15,7 +17,7 @@ use crate::config::ui_prefs::{save_ui_prefs, UiPreferences};
 use crate::config::{load_config_bundle, ConfigBundle};
 use crate::error::{AppError, AppResult};
 use crate::resources::{load_resources, ResourcesBundle};
-use crate::tools::bash::detect_shell;
+use crate::tools::bash::{detect_available_shells, detect_shell, ShellOption};
 
 #[tauri::command]
 pub async fn config_get_state(cwd: Option<String>) -> AppResult<ConfigBundle> {
@@ -403,6 +405,31 @@ pub struct DoctorReport {
     pub ripgrep_available: bool,
     pub cwd_exists: bool,
     pub issues: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn system_list_shells() -> AppResult<Vec<ShellOption>> {
+    Ok(detect_available_shells())
+}
+
+#[tauri::command]
+pub async fn system_pick_shell(app: tauri::AppHandle) -> AppResult<Option<String>> {
+    #[cfg(windows)]
+    let picked = app
+        .dialog()
+        .file()
+        .add_filter("Shell Executable", &["exe"])
+        .blocking_pick_file();
+    #[cfg(not(windows))]
+    let picked = app.dialog().file().blocking_pick_file();
+    Ok(picked.map(|fp| fp.to_string()))
+}
+
+#[tauri::command]
+pub async fn system_get_usage_stats() -> AppResult<crate::session::usage::UsageStatsReport> {
+    tokio::task::spawn_blocking(crate::session::usage::collect_usage_stats)
+        .await
+        .map_err(|e| AppError::Session(format!("usage task failed: {e}")))?
 }
 
 #[tauri::command]

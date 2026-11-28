@@ -79,8 +79,19 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::config_cmd::config_save_ui_prefs,
             commands::config_cmd::config_fetch_models,
             commands::config_cmd::config_test_provider,
+            commands::config_cmd::system_list_shells,
+            commands::config_cmd::system_pick_shell,
+            commands::config_cmd::system_get_usage_stats,
             commands::config_cmd::system_doctor,
             commands::config_cmd::resources_list,
+            commands::skills_cmd::skills_list_all,
+            commands::skills_cmd::skills_set_enabled,
+            commands::skills_cmd::skills_read_content,
+            commands::skills_cmd::skills_save,
+            commands::skills_cmd::skills_delete,
+            commands::skills_cmd::skills_scan_external_agents,
+            commands::skills_cmd::skills_import,
+            commands::skills_cmd::skills_pick_source,
             commands::mcp_cmd::mcp_get_state,
             commands::mcp_cmd::mcp_save_server,
             commands::mcp_cmd::mcp_delete_server,
@@ -114,7 +125,10 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    static TEST_ENV_LOCK: Mutex<()> = Mutex::new(());
 
     use tokio_util::sync::CancellationToken;
 
@@ -253,6 +267,7 @@ mod tests {
 
     #[test]
     fn test_session_tree_branching_and_context_rebuild() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap();
         let dir = std::env::temp_dir().join(format!("pragent-sess-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -2048,5 +2063,100 @@ mod tests {
 
         let _ = std::fs::remove_file(&bash_log);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_skills_management_crud_enable_disable_and_import() {
+        let root =
+            std::env::temp_dir().join(format!("pragent_skills_test_{}", uuid::Uuid::new_v4()));
+        let agent_dir = root.join("agent_home");
+        let work_dir = root.join("workspace");
+        let ext_dir = root.join("external_claude").join("my-review-skill");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&work_dir).unwrap();
+        std::fs::create_dir_all(&ext_dir).unwrap();
+
+        std::fs::write(
+            ext_dir.join("SKILL.md"),
+            "---\nname: claude-reviewer\ndescription: Review diffs from Claude Code\n---\n\nAlways inspect edge cases.\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(ext_dir.join("scripts")).unwrap();
+        std::fs::write(ext_dir.join("scripts").join("check.sh"), "echo ok\n").unwrap();
+
+        let paths = crate::config::paths::PiPaths::resolve_with_dir(Some(&agent_dir));
+
+        // 1. Create a global skill
+        let created = crate::commands::skills_cmd::save_skill_with_paths(
+            &paths,
+            crate::commands::skills_cmd::SaveSkillParams {
+                name: "git-helper".to_string(),
+                description: "Generate concise git commits".to_string(),
+                body: "Inspect staged diff first.".to_string(),
+                scope: "global".to_string(),
+                cwd: Some(work_dir.to_string_lossy().to_string()),
+                original_location: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(created.name, "git-helper");
+        assert!(PathBuf::from(&created.location).exists());
+
+        // 2. Import from external directory (including companion scripts/)
+        let import_res = crate::commands::skills_cmd::import_skills_with_paths(
+            &paths,
+            crate::commands::skills_cmd::ImportSkillsParams {
+                sources: vec![ext_dir.to_string_lossy().to_string()],
+                scope: "global".to_string(),
+                cwd: Some(work_dir.to_string_lossy().to_string()),
+                overwrite: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(import_res.imported, vec!["claude-reviewer".to_string()]);
+        assert!(agent_dir
+            .join("skills")
+            .join("claude-reviewer")
+            .join("scripts")
+            .join("check.sh")
+            .exists());
+
+        // 3. Disable one skill and verify active discovery excludes it while overview keeps it
+        let overview = crate::commands::skills_cmd::set_skill_enabled_with_paths(
+            &paths,
+            "git-helper",
+            false,
+            Some(&work_dir.to_string_lossy()),
+        )
+        .unwrap();
+        assert_eq!(overview.skills.len(), 2);
+        assert!(overview
+            .skills
+            .iter()
+            .any(|s| s.name == "git-helper" && !s.enabled));
+        let active_skills = crate::resources::skills::discover_skills_with_paths(&paths, &work_dir);
+        assert_eq!(active_skills.len(), 1);
+        assert_eq!(active_skills[0].name, "claude-reviewer");
+
+        // 4. Reject deleting arbitrary files outside managed skill directories
+        let outside = work_dir.join("SKILL.md");
+        std::fs::write(&outside, "---\nname: bad\ndescription: x\n---\n").unwrap();
+        assert!(crate::commands::skills_cmd::delete_skill_with_paths(
+            &paths,
+            &outside.to_string_lossy(),
+            Some(&work_dir.to_string_lossy())
+        )
+        .is_err());
+
+        // 5. Delete managed skill cleanly & clear disabled list
+        crate::commands::skills_cmd::delete_skill_with_paths(
+            &paths,
+            &created.location,
+            Some(&work_dir.to_string_lossy()),
+        )
+        .unwrap();
+        assert!(!PathBuf::from(&created.location).exists());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

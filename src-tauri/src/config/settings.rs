@@ -116,6 +116,8 @@ pub struct PiSettings {
     pub thinking_budgets: Option<ThinkingBudgets>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled_models: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_skills: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_tools: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -188,6 +190,15 @@ pub fn merge_settings(global: &PiSettings, project: Option<&PiSettings>) -> PiSe
     }
     if proj.enabled_models.is_some() {
         merged.enabled_models = proj.enabled_models.clone();
+    }
+    if !proj.disabled_skills.is_empty() {
+        let mut seen: std::collections::HashSet<String> =
+            merged.disabled_skills.iter().cloned().collect();
+        for name in &proj.disabled_skills {
+            if seen.insert(name.clone()) {
+                merged.disabled_skills.push(name.clone());
+            }
+        }
     }
     // Security invariant: untrusted project `.pragent/settings.json` must NOT override
     // `default_tools`, `permission_mode`, `shell_path`, or `subagent` delegation limits.
