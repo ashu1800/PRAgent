@@ -340,6 +340,11 @@ body,
   transition: transform var(--dsh-reason-step-ms, 280ms) cubic-bezier(0.22, 0.61, 0.36, 1);
 }
 
+.dsh-thinking-scroll[data-scrolled-top="true"] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 22px, #000 100%);
+  mask-image: linear-gradient(to bottom, transparent, #000 22px, #000 100%);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .dsh-reason-window,
   .dsh-reason-text {

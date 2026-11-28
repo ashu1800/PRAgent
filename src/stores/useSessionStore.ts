@@ -255,6 +255,7 @@ interface SessionStoreState {
   steeringQueue: QueuedInput[];
   followUpQueue: QueuedInput[];
   streaming: StreamingAssistantState | null;
+  thinkingDurationsByEntryId: Record<string, Record<number, number>>;
   liveTools: Record<string, LiveToolExec>;
   liveInlineBash: LiveInlineBash | null;
   draftPlanMode: boolean;
@@ -399,6 +400,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   steeringQueue: [],
   followUpQueue: [],
   streaming: null,
+  thinkingDurationsByEntryId: {},
   liveTools: {},
   liveInlineBash: null,
   draftPlanMode: false,
@@ -1241,6 +1243,23 @@ interface PendingDeltaBucket {
 const pendingDeltaBuckets = new Map<string, PendingDeltaBucket>();
 let pendingDeltaRaf: number | null = null;
 
+function finalizeOpenThinking(
+  streaming: StreamingAssistantState,
+  now: number
+): Record<number, number> {
+  let nextDurations = streaming.thinkingDurationMs;
+  for (const [rawIdx, started] of Object.entries(streaming.thinkingStartedAt)) {
+    const idx = Number(rawIdx);
+    if (nextDurations[idx] === undefined) {
+      if (nextDurations === streaming.thinkingDurationMs) {
+        nextDurations = { ...streaming.thinkingDurationMs };
+      }
+      nextDurations[idx] = Math.max(0, now - started);
+    }
+  }
+  return nextDurations;
+}
+
 function flushSessionDeltas(sessionId?: string) {
   const keys = sessionId ? [sessionId] : Array.from(pendingDeltaBuckets.keys());
   for (const sid of keys) {
@@ -1263,8 +1282,12 @@ function flushSessionDeltas(sessionId?: string) {
         const hasStreamDeltas =
           bucket.text.size > 0 || bucket.thinking.size > 0 || bucket.toolArgs.size > 0;
         if (hasStreamDeltas && rs.streaming) {
+          const now = Date.now();
           const parts = [...rs.streaming.parts];
+          let nextThinkingStartedAt = rs.streaming.thinkingStartedAt;
+          let hasNonEmptyTextDelta = false;
           for (const [idx, delta] of bucket.text) {
+            if (delta.length > 0) hasNonEmptyTextDelta = true;
             const existing = parts[idx];
             if (existing && existing.type === "text") {
               parts[idx] = { type: "text", text: existing.text + delta };
@@ -1273,6 +1296,12 @@ function flushSessionDeltas(sessionId?: string) {
             }
           }
           for (const [idx, delta] of bucket.thinking) {
+            if (nextThinkingStartedAt[idx] === undefined) {
+              if (nextThinkingStartedAt === rs.streaming.thinkingStartedAt) {
+                nextThinkingStartedAt = { ...rs.streaming.thinkingStartedAt };
+              }
+              nextThinkingStartedAt[idx] = bucket.firstTokenAt || now;
+            }
             const existing = parts[idx];
             if (existing && existing.type === "thinking") {
               parts[idx] = { ...existing, thinking: existing.thinking + delta };
@@ -1316,11 +1345,19 @@ function flushSessionDeltas(sessionId?: string) {
               }
             }
           }
-          nextStreaming = {
+          const baseStreaming: StreamingAssistantState = {
             ...rs.streaming,
             parts,
+            thinkingStartedAt: nextThinkingStartedAt,
             firstTokenAt: rs.streaming.firstTokenAt ?? bucket.firstTokenAt,
             toolArgsBuffers,
+          };
+          const thinkingDurationMs = hasNonEmptyTextDelta
+            ? finalizeOpenThinking(baseStreaming, now)
+            : baseStreaming.thinkingDurationMs;
+          nextStreaming = {
+            ...baseStreaming,
+            thinkingDurationMs,
           };
         }
 
@@ -1535,13 +1572,15 @@ function handleStreamEvent(
             name: ev.toolName,
             arguments: {},
           };
+          const now = Date.now();
           return {
             ...rs,
             waitingForModel: false,
             streaming: {
               ...rs.streaming,
               parts,
-              firstTokenAt: rs.streaming.firstTokenAt ?? Date.now(),
+              thinkingDurationMs: finalizeOpenThinking(rs.streaming, now),
+              firstTokenAt: rs.streaming.firstTokenAt ?? now,
               toolArgsBuffers: { ...rs.streaming.toolArgsBuffers, [ev.contentIndex]: "" },
             },
             liveTools: {
@@ -1552,7 +1591,7 @@ function handleStreamEvent(
                 arguments: {},
                 status: "streamingArgs",
                 output: "",
-                startedAt: Date.now(),
+                startedAt: now,
               },
             },
           };
@@ -1669,8 +1708,14 @@ function handleStreamEvent(
     }
 
     case "messageEnd":
-      set((s) =>
-        updateSessionRun(
+      set((s) => {
+        const rsStream = s.runStates[originSessionId]?.streaming;
+        const finalizedThinking = rsStream
+          ? finalizeOpenThinking(rsStream, Date.now())
+          : undefined;
+        const hasThinkingDurations =
+          finalizedThinking && Object.keys(finalizedThinking).length > 0;
+        const basePatch = updateSessionRun(
           s,
           originSessionId,
           (rs) => {
@@ -1743,8 +1788,17 @@ function handleStreamEvent(
               contextStats: stats,
             };
           }
-        )
-      );
+        );
+        return hasThinkingDurations
+          ? {
+              ...basePatch,
+              thinkingDurationsByEntryId: {
+                ...s.thinkingDurationsByEntryId,
+                [ev.entryId]: finalizedThinking,
+              },
+            }
+          : basePatch;
+      });
       break;
 
     case "queueUpdated":

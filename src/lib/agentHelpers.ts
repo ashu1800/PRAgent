@@ -279,3 +279,30 @@ export function compactDiffFileLabels(relPaths: string[]): string[] {
     return `${parts[parts.length - 2]}/${base}`;
   });
 }
+
+/**
+ * Extracts the latest non-empty single-line preview snippet from thinking text.
+ */
+export function extractThinkingPreview(thinking: string): string {
+  const lines = thinking.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const trimmed = lines[i].trim().replace(/\s+/g, " ");
+    if (trimmed) return trimmed;
+  }
+  return "";
+}
+
+/**
+ * Formats thinking elapsed duration in seconds or minutes + seconds matching the deep-thinking bar.
+ */
+export function formatThinkingDuration(ms: number, locale: string): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  if (locale === "zh-CN") {
+    if (mins === 0) return `${secs} 秒`;
+    return secs > 0 ? `${mins} 分 ${secs} 秒` : `${mins} 分`;
+  }
+  if (mins === 0) return `${secs}s`;
+  return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+}

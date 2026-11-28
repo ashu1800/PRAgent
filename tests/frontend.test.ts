@@ -11,10 +11,12 @@ import {
   deriveFallbackSessionTitle,
   expandPromptTemplateSinglePass,
   extractPartialToolArgs,
+  extractThinkingPreview,
   extractUserPromptText,
   filterScopedModels,
   formatCacheHitRate,
   formatElapsedDuration,
+  formatThinkingDuration,
   formatTtftDuration,
   isGoalContinuePrompt,
   nextPermissionPolicy,
@@ -343,6 +345,17 @@ describe("agentHelpers", () => {
     assert.equal(formatElapsedDuration(82_000, "en"), "1m 22s");
     assert.equal(formatTtftDuration(2340, "zh-CN"), "2.3秒");
     assert.equal(formatTtftDuration(2340, "en"), "2.3s");
+
+    assert.equal(formatThinkingDuration(0, "zh-CN"), "0 秒");
+    assert.equal(formatThinkingDuration(48_500, "zh-CN"), "48 秒");
+    assert.equal(formatThinkingDuration(91_000, "zh-CN"), "1 分 31 秒");
+    assert.equal(formatThinkingDuration(60_000, "zh-CN"), "1 分");
+    assert.equal(formatThinkingDuration(91_000, "en"), "1m 31s");
+    assert.equal(
+      extractThinkingPreview("First line\n\n  Latest   thought line  \n\n"),
+      "Latest thought line"
+    );
+    assert.equal(extractThinkingPreview("   \n  "), "");
   });
 
   it("extracts user prompt text without goal continuations or attached_files XML", () => {

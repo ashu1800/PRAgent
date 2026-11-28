@@ -89,6 +89,7 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = ({
   const mainRunActive = useSessionStore(
     (s) => s.isRunning && s.runningSessionId === s.current?.sessionId
   );
+  const thinkingDurationsByEntryId = useSessionStore((s) => s.thinkingDurationsByEntryId);
   const activeRun = runActiveOverride ?? mainRunActive;
 
   const calls: ToolCardProps[] = [];
@@ -96,7 +97,11 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = ({
   const items = segment.refs.map((ref) => {
     if (ref.part.type === "thinking") {
       thinkingChars += ref.part.thinking.length;
-      return { key: `${ref.entryId}-${ref.partIdx}`, thinking: ref.part.thinking };
+      return {
+        key: `${ref.entryId}-${ref.partIdx}`,
+        thinking: ref.part.thinking,
+        durationMs: thinkingDurationsByEntryId[ref.entryId]?.[ref.partIdx],
+      };
     }
     const call = toolCardPropsFor(
       ref.part,
@@ -172,7 +177,11 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = ({
             item.call ? (
               <ToolCard key={item.key} {...item.call} />
             ) : (
-              <ThinkingBlock key={item.key} thinking={item.thinking ?? ""} />
+              <ThinkingBlock
+                key={item.key}
+                thinking={item.thinking ?? ""}
+                durationMs={item.durationMs}
+              />
             )
           )}
         </div>

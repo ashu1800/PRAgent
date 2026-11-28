@@ -65,6 +65,7 @@ function findActiveThinkingIndex(
 const StreamingTurnSection: React.FC<{ hideThinking: boolean }> = memo(
   ({ hideThinking }) => {
     const parts = useSessionStore(useShallow((s) => s.streaming?.parts ?? EMPTY_STREAM_PARTS));
+    const thinkingDurationMs = useSessionStore((s) => s.streaming?.thinkingDurationMs);
     const liveTools = useSessionStore((s) => s.liveTools);
     const activeThinkingIdx = findActiveThinkingIndex(parts);
 
@@ -84,7 +85,14 @@ const StreamingTurnSection: React.FC<{ hideThinking: boolean }> = memo(
           return;
         }
         flushTools();
-        out.push(<ThinkingBlock key={`st-th-${idx}`} thinking={part.thinking} isStreaming={false} />);
+        out.push(
+          <ThinkingBlock
+            key={`st-th-${idx}`}
+            thinking={part.thinking}
+            durationMs={thinkingDurationMs?.[idx]}
+            isStreaming={false}
+          />
+        );
         return;
       }
       if (part.type === "toolCall" && part.id && part.name) {
@@ -122,20 +130,34 @@ interface StreamingThinkingStatusProps {
 
 const StreamingThinkingStatus: React.FC<StreamingThinkingStatusProps> = memo(
   ({ hideThinking }) => {
-    const activeThinking = useSessionStore((s) => {
-      if (hideThinking) return "";
-      const parts = s.streaming?.parts;
-      const activeIdx = findActiveThinkingIndex(parts);
-      if (activeIdx < 0 || !parts) return "";
-      const p = parts[activeIdx];
-      return p?.type === "thinking" ? p.thinking : "";
-    });
+    const activeThinking = useSessionStore(
+      useShallow((s) => {
+        if (hideThinking) return { text: "", startedAt: undefined as number | undefined };
+        const parts = s.streaming?.parts;
+        const activeIdx = findActiveThinkingIndex(parts);
+        if (activeIdx < 0 || !parts) {
+          return { text: "", startedAt: undefined as number | undefined };
+        }
+        const p = parts[activeIdx];
+        const text = p?.type === "thinking" ? p.thinking : "";
+        const startedAt =
+          s.streaming?.thinkingStartedAt[activeIdx] ??
+          s.streaming?.startedAt ??
+          s.runStartedAt ??
+          undefined;
+        return { text, startedAt };
+      })
+    );
 
-    if (hideThinking || !activeThinking) return null;
+    if (hideThinking || !activeThinking.text) return null;
 
     return (
-      <div className="px-1 pb-1">
-        <ThinkingBlock thinking={activeThinking} isStreaming />
+      <div className="px-2 pb-1.5">
+        <ThinkingBlock
+          thinking={activeThinking.text}
+          startedAt={activeThinking.startedAt}
+          isStreaming
+        />
       </div>
     );
   }
@@ -688,10 +710,10 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         {/* Sticky Docked Composer */}
         <div ref={footerRef} className="sticky bottom-0 z-10 mt-auto dsw-composer-mask pt-7 pb-2.5">
           <div className="mx-auto w-full max-w-[772px]">
-            <StreamingThinkingStatus hideThinking={hideThinking} />
             <GoalBanner />
             <QueueBanner />
             <TaskDock />
+            <StreamingThinkingStatus hideThinking={hideThinking} />
             <Composer />
           </div>
         </div>

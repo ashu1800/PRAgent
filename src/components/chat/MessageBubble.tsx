@@ -152,6 +152,9 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   const isRunning = useSessionStore((s) => s.isRunning);
   const runningSessionId = useSessionStore((s) => s.runningSessionId);
   const currentSessionId = useSessionStore((s) => s.current?.sessionId);
+  const thinkingDurations = useSessionStore((s) =>
+    entry.kind === "message" ? s.thinkingDurationsByEntryId[entry.id] : undefined
+  );
   const hasUnpairedToolCall =
     entry.kind === "message" &&
     entry.message.role === "assistant" &&
@@ -573,7 +576,13 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
         flush(String(idx));
         if (part.type === "thinking") {
           if (!hideThinking && !compactProcess) {
-            nodes.push(<ThinkingBlock key={`th-${idx}`} thinking={part.thinking} />);
+            nodes.push(
+              <ThinkingBlock
+                key={`th-${idx}`}
+                thinking={part.thinking}
+                durationMs={thinkingDurations?.[idx]}
+              />
+            );
           }
         } else if (part.type === "text") {
           nodes.push(<MarkdownRenderer key={`tx-${idx}`} content={part.text} />);
