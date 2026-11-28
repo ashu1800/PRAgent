@@ -273,7 +273,7 @@ export const AppShell: React.FC = () => {
       {/* Main Body */}
       <div className="relative flex flex-1 min-h-0 overflow-hidden">
         {/* Desktop Left Sidebar */}
-        <div className="hidden md:flex shrink-0">
+        <div className="relative z-10 hidden md:flex shrink-0">
           <LeftSidebar />
         </div>
 

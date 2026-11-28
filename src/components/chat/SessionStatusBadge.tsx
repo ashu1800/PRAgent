@@ -232,11 +232,11 @@ export const LiveSessionStatusBar: React.FC = () => {
   }
 
   return (
-    <div className="mb-1 ml-1 inline-flex items-center gap-2 rounded-full border-[0.5px] border-bd-subtle bg-surface px-3 py-1 text-[12px] text-tx-secondary tabular-nums">
+    <div className="my-1 flex items-center gap-1.5 py-0.5 text-[13px] leading-[24px] text-tx-tertiary tabular-nums">
       <Loader2 className="w-3.5 h-3.5 animate-spin text-accent shrink-0" />
-      <span className="font-medium text-tx-primary">{status.label}</span>
+      <span>{status.label}</span>
       {status.elapsedMs !== undefined && (
-        <span className="font-mono text-[11px] text-tx-muted">
+        <span className="font-mono text-[12px] text-tx-muted">
           {formatShortElapsed(status.elapsedMs)}
         </span>
       )}

@@ -473,8 +473,15 @@ pub async fn system_doctor(cwd: Option<String>) -> AppResult<DoctorReport> {
     }
 
     let shell = detect_shell(settings.shell_path.as_deref());
-    let git_version = std::process::Command::new("git")
-        .arg("--version")
+    let mut git_cmd = std::process::Command::new("git");
+    git_cmd.arg("--version");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        git_cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let git_version = git_cmd
         .output()
         .ok()
         .filter(|o| o.status.success())
@@ -482,11 +489,15 @@ pub async fn system_doctor(cwd: Option<String>) -> AppResult<DoctorReport> {
     if git_version.is_none() {
         issues.push("git CLI not found in PATH.".to_string());
     }
-    let ripgrep_available = std::process::Command::new("rg")
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
+    let mut rg_cmd = std::process::Command::new("rg");
+    rg_cmd.arg("--version");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        rg_cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let ripgrep_available = rg_cmd.output().map(|o| o.status.success()).unwrap_or(false);
 
     let cwd_exists = cwd
         .as_deref()

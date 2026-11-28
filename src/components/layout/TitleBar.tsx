@@ -220,7 +220,9 @@ export const TitleBar: React.FC = () => {
       {/* Left segment matches sidebar width & surface */}
       <div
         className={`flex h-full shrink-0 items-center gap-0.5 pl-3 pr-2 ${
-          sidebarCollapsed ? "bg-canvas" : "bg-sidebar md:w-[var(--ui-sidebar-w)]"
+          sidebarCollapsed
+            ? "bg-canvas"
+            : "bg-sidebar md:w-[var(--ui-sidebar-w)] dsw-shadow-sidebar-md z-10"
         }`}
       >
         <div className="relative">

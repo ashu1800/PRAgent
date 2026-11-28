@@ -154,6 +154,50 @@ body,
   box-shadow: var(--dsw-shadow-popover);
 }
 
+.dsw-shadow-sidebar {
+  position: relative;
+}
+
+.dsw-shadow-sidebar::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 100%;
+  width: 12px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    var(--ui-shadow-sidebar-edge) 0px,
+    var(--ui-shadow-sidebar-glow) 1px,
+    transparent 12px
+  );
+  z-index: 15;
+}
+
+@media (min-width: 768px) {
+  .dsw-shadow-sidebar-md {
+    position: relative;
+  }
+
+  .dsw-shadow-sidebar-md::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 100%;
+    width: 12px;
+    pointer-events: none;
+    background: linear-gradient(
+      90deg,
+      var(--ui-shadow-sidebar-edge) 0px,
+      var(--ui-shadow-sidebar-glow) 1px,
+      transparent 12px
+    );
+    z-index: 15;
+  }
+}
+
 .dsw-composer-mask {
   background: linear-gradient(
     180deg,

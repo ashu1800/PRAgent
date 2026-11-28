@@ -682,9 +682,11 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
             )}
           </div>
         </div>
-      ) : !isPending ? (
-        <div className="-mt-1.5 max-h-0 overflow-hidden opacity-0 group-hover:mt-0 group-hover:max-h-8 group-hover:opacity-100 group-focus-within:mt-0 group-focus-within:max-h-8 group-focus-within:opacity-100 transition-all duration-150 flex items-center">
-          {ActionBar}
+      ) : !isPending && ActionBar ? (
+        <div className="pointer-events-none relative h-0">
+          <div className="pointer-events-auto absolute right-0 -top-2 z-10 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 flex items-center rounded-full border-[0.5px] border-bd-subtle bg-elevated/95 px-1 py-0.5 dsw-shadow-card">
+            {ActionBar}
+          </div>
         </div>
       ) : null}
     </div>

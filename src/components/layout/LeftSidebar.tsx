@@ -440,16 +440,17 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   return (
     <aside
       style={{ width: forceExpanded ? 288 : "var(--ui-sidebar-w)" }}
-      className="relative flex h-full shrink-0 flex-col bg-sidebar px-2.5 pb-2 select-none"
+      className="relative flex h-full shrink-0 flex-col bg-sidebar px-2.5 pb-2 select-none dsw-shadow-sidebar"
     >
       {!forceExpanded && (
-        <div
-          onMouseDown={onResizeMouseDown}
-          className="absolute -right-1 top-0 bottom-0 w-2 cursor-col-resize z-20 group"
-          title={t("sidebar.resizeTip")}
-        >
-          <div className="mx-auto h-full w-[2px] bg-transparent group-hover:bg-accent/50 transition-colors" />
-        </div>
+        <Tooltip content={t("sidebar.resizeTip")} side="top">
+          <div
+            onMouseDown={onResizeMouseDown}
+            className="absolute -right-1 top-0 bottom-0 w-2 cursor-col-resize z-20 group"
+          >
+            <div className="mx-auto h-full w-[2px] bg-transparent group-hover:bg-accent/50 transition-colors" />
+          </div>
+        </Tooltip>
       )}
       {/* Top Action Rows (New / Workspace / Settings) */}
       <div className="pt-1 pb-1.5 space-y-[2px] shrink-0">

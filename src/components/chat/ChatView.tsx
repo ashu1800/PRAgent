@@ -40,37 +40,59 @@ interface ChatViewProps {
   isHeroPhase: boolean;
 }
 
-const StreamingTurnSection: React.FC = memo(
-  () => {
-    const nonThinkingParts = useSessionStore(
-      useShallow((s) =>
-        (s.streaming?.parts ?? []).filter(
-          (p): p is { type: "text"; text: string } | { type: "toolCall"; id: string; name: string; arguments: Record<string, unknown> } =>
-            Boolean(p && p.type !== "thinking")
-        )
-      )
-    );
-    const liveTools = useSessionStore((s) => s.liveTools);
+const EMPTY_STREAM_PARTS: readonly ({ type: string; thinking?: string; text?: string; id?: string; name?: string; arguments?: Record<string, unknown> } | undefined)[] = [];
 
-    // Sticking to the bottom is handled once, by ChatView's ResizeObserver.
-    if (nonThinkingParts.length === 0) return null;
+function findActiveThinkingIndex(
+  parts: readonly ({ type: string; thinking?: string; text?: string } | null | undefined)[] | undefined
+): number {
+  if (!parts) return -1;
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    const p = parts[i];
+    if (!p) continue;
+    if (p.type === "thinking") {
+      if (p.thinking?.trim()) return i;
+      continue;
+    }
+    if (p.type === "text") {
+      if (p.text && p.text.length > 0) return -1;
+      continue;
+    }
+    return -1;
+  }
+  return -1;
+}
+
+const StreamingTurnSection: React.FC<{ hideThinking: boolean }> = memo(
+  ({ hideThinking }) => {
+    const parts = useSessionStore(useShallow((s) => s.streaming?.parts ?? EMPTY_STREAM_PARTS));
+    const liveTools = useSessionStore((s) => s.liveTools);
+    const activeThinkingIdx = findActiveThinkingIndex(parts);
 
     const out: React.ReactNode[] = [];
     let toolBuf: ToolCardProps[] = [];
 
-    const flushTools = (_keySuffix?: string) => {
+    const flushTools = () => {
       if (toolBuf.length === 0) return;
       out.push(<ToolCallGroup key={`st-grp-${toolBuf[0].toolCallId}`} calls={toolBuf} />);
       toolBuf = [];
     };
 
-    nonThinkingParts.forEach((part, idx) => {
-      if (part.type === "toolCall") {
+    parts.forEach((part, idx) => {
+      if (!part) return;
+      if (part.type === "thinking") {
+        if (hideThinking || idx === activeThinkingIdx || !part.thinking?.trim()) {
+          return;
+        }
+        flushTools();
+        out.push(<ThinkingBlock key={`st-th-${idx}`} thinking={part.thinking} isStreaming={false} />);
+        return;
+      }
+      if (part.type === "toolCall" && part.id && part.name) {
         const lt = liveTools[part.id];
         toolBuf.push({
           toolCallId: part.id,
           toolName: part.name,
-          argumentsObj: lt?.arguments || part.arguments,
+          argumentsObj: lt?.arguments || part.arguments || {},
           status: lt?.status || "streamingArgs",
           startedAt: lt?.startedAt,
           durationMs: lt?.durationMs,
@@ -78,12 +100,15 @@ const StreamingTurnSection: React.FC = memo(
           resultContent: lt?.resultContent,
           details: lt?.details,
         });
-      } else {
-        flushTools(String(idx));
+      } else if (part.type === "text" && part.text) {
+        flushTools();
         out.push(<MarkdownRenderer key={`st-tx-${idx}`} content={part.text} streaming />);
       }
     });
-    flushTools("end");
+    flushTools();
+
+    // Sticking to the bottom is handled once, by ChatView's ResizeObserver.
+    if (out.length === 0) return null;
 
     return <div className="my-4 flex flex-col gap-1.5">{out}</div>;
   }
@@ -100,14 +125,10 @@ const StreamingThinkingStatus: React.FC<StreamingThinkingStatusProps> = memo(
     const activeThinking = useSessionStore((s) => {
       if (hideThinking) return "";
       const parts = s.streaming?.parts;
-      if (!parts) return "";
-      for (let i = parts.length - 1; i >= 0; i -= 1) {
-        const p = parts[i];
-        if (p?.type === "thinking" && p.thinking.trim()) {
-          return p.thinking;
-        }
-      }
-      return "";
+      const activeIdx = findActiveThinkingIndex(parts);
+      if (activeIdx < 0 || !parts) return "";
+      const p = parts[activeIdx];
+      return p?.type === "thinking" ? p.thinking : "";
     });
 
     if (hideThinking || !activeThinking) return null;
@@ -605,7 +626,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
             );
           })}
 
-          <StreamingTurnSection />
+          <StreamingTurnSection hideThinking={hideThinking} />
+          <LiveSessionStatusBar />
 
           {liveInlineBash && (
             <div className="my-4 rounded-2xl border-[0.5px] border-bd-strong bg-surface overflow-hidden">
@@ -666,11 +688,10 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         {/* Sticky Docked Composer */}
         <div ref={footerRef} className="sticky bottom-0 z-10 mt-auto dsw-composer-mask pt-7 pb-2.5">
           <div className="mx-auto w-full max-w-[772px]">
-            <TaskDock />
+            <StreamingThinkingStatus hideThinking={hideThinking} />
             <GoalBanner />
             <QueueBanner />
-            <StreamingThinkingStatus hideThinking={hideThinking} />
-            <LiveSessionStatusBar />
+            <TaskDock />
             <Composer />
           </div>
         </div>

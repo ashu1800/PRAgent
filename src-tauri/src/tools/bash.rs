@@ -756,8 +756,10 @@ async fn kill_process_tree(pid: Option<u32>, child: &mut tokio::process::Child) 
     if let Some(p) = pid {
         #[cfg(windows)]
         {
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
             let _ = Command::new("taskkill")
                 .args(["/F", "/T", "/PID", &p.to_string()])
+                .creation_flags(CREATE_NO_WINDOW)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status()

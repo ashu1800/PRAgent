@@ -40,7 +40,7 @@ const DEFAULT_RELEASES_URL = "https://github.com/ashu1800/PRAgent/releases";
 
 export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
   status: "idle",
-  currentVersion: "0.3.0",
+  currentVersion: "0.3.1",
   releaseUrl: DEFAULT_RELEASES_URL,
   availableUpdate: null,
   downloadedBytes: 0,
