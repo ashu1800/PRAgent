@@ -170,6 +170,10 @@ export function buildSession(scenario: MockScenario): SessionLoadedState {
       reports: [],
       error: null,
     },
+    teamView: {
+      enabled: true,
+      tasks: [],
+    },
     linearEntries,
     totalEntries: linearEntries.length,
     contextStats: contextStats(linearEntries.length),

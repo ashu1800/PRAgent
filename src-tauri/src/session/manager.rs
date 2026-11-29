@@ -14,6 +14,7 @@ use crate::session::path::new_session_file_path;
 use crate::session::schema::{
     CompactionDetails, DisplayEntry, SessionHeader, SessionLine, SessionPayload, SessionTreeNode,
 };
+use crate::session::team::{TeamState, TeamView};
 use crate::session::timeline::{TimelineState, TimelineView};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,6 +48,7 @@ pub struct SessionLoadedState {
     pub plan_mode: bool,
     pub goal_state: Option<GoalState>,
     pub timeline_view: TimelineView,
+    pub team_view: TeamView,
     pub linear_entries: Vec<DisplayEntry>,
     pub total_entries: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -63,6 +65,7 @@ pub struct SessionContextBuild {
     pub plan_mode: bool,
     pub goal_state: Option<GoalState>,
     pub timeline_state: TimelineState,
+    pub team_state: TeamState,
     pub compaction_count: usize,
     pub estimated_tokens: u32,
     /// Index in `llm_messages` where messages after the latest compaction boundary start.
@@ -369,6 +372,11 @@ impl SessionManager {
         })
     }
 
+    pub fn rebuild_team_state(&self, default_enabled: bool) -> TeamState {
+        let path = self.active_path_entries();
+        TeamState::rebuild(path.iter().map(|e| &e.payload), default_enabled)
+    }
+
     pub fn build_context(&self, settings: &PiSettings) -> SessionContextBuild {
         let path = self.active_path_entries();
         let labels = self.build_labels_map();
@@ -382,6 +390,11 @@ impl SessionManager {
             .map(|dt| dt.timestamp_millis())
             .unwrap_or(0);
         let mut timeline_state = TimelineState::new(self.header.id.clone(), header_created_ms);
+        let team_default_enabled = settings
+            .subagent
+            .as_ref()
+            .is_none_or(|s| s.is_enabled() && s.is_team_enabled());
+        let mut team_state = TeamState::new(team_default_enabled);
 
         let mut last_compaction_idx: Option<usize> = None;
         let mut compaction_count = 0usize;
@@ -391,6 +404,7 @@ impl SessionManager {
                 .map(|dt| dt.timestamp_millis())
                 .unwrap_or(header_created_ms);
             timeline_state.apply_payload(&entry.payload, entry_ms);
+            team_state.apply_payload(&entry.payload);
             match &entry.payload {
                 SessionPayload::ModelChange { provider, model_id } => {
                     active_provider = provider.clone();
@@ -547,6 +561,7 @@ impl SessionManager {
             plan_mode,
             goal_state,
             timeline_state,
+            team_state,
             compaction_count,
             estimated_tokens,
             post_compaction_msg_start,
@@ -617,6 +632,7 @@ impl SessionManager {
             plan_mode: built.plan_mode,
             goal_state: built.goal_state,
             timeline_view: built.timeline_state.view,
+            team_view: built.team_state.to_view(),
             linear_entries: built.display_entries,
             total_entries: self.entries.len(),
             load_warnings: self.load_warnings.clone(),

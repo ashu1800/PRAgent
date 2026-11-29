@@ -2712,6 +2712,7 @@ async fn e2e_subagent_model_and_thinking_inheritance_and_overrides() {
         &PiSettings {
             subagent: Some(SubagentSettings {
                 enabled: Some(true),
+                team_enabled: None,
                 max_depth: Some(1),
                 max_active_subagents: Some(4),
                 model_selection: Some(false),
@@ -2831,5 +2832,211 @@ async fn e2e_auto_session_title_summarization() {
     );
     drop(mgr_after);
     assert_eq!(srv.requests.lock().await.len(), 2);
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
+async fn e2e_agent_team_collaboration() {
+    let (base, agent_dir, ws) = new_temp_env("agent_team_collab");
+    let srv = RoutedMockServer::start(|req, _| {
+        let s = req.to_string();
+        let msgs = req
+            .get("messages")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let tool_msgs: Vec<String> = msgs
+            .iter()
+            .filter(|m| m.get("role").and_then(|r| r.as_str()) == Some("tool"))
+            .filter_map(|m| m.get("content").and_then(|c| c.as_str()).map(str::to_string))
+            .collect();
+        let last_tool = tool_msgs.last().map(String::as_str).unwrap_or("");
+
+        if s.contains("Your name is \\\"worker-a\\\"") || s.contains("Your name is \"worker-a\"") {
+            return match tool_msgs.len() {
+                0 => openai_chat_tool_sse(vec![(
+                    "tw_list",
+                    "team_task_list",
+                    serde_json::json!({ "ready": true }),
+                )]),
+                1 => {
+                    assert!(
+                        last_tool.contains("task-1") && last_tool.contains("\"ready\":true"),
+                        "expected ready task-1 in team_task_list: {last_tool}"
+                    );
+                    openai_chat_tool_sse(vec![(
+                        "tw_claim",
+                        "team_task_update",
+                        serde_json::json!({
+                            "task_id": "task-1",
+                            "expected_revision": 1,
+                            "action": "claim"
+                        }),
+                    )])
+                }
+                2 => {
+                    assert!(
+                        last_tool.contains("\"status\":\"in_progress\""),
+                        "expected in_progress after claim: {last_tool}"
+                    );
+                    openai_chat_tool_sse(vec![(
+                        "tw_done",
+                        "team_task_update",
+                        serde_json::json!({
+                            "task_id": "task-1",
+                            "expected_revision": 2,
+                            "action": "complete"
+                        }),
+                    )])
+                }
+                3 => {
+                    assert!(
+                        last_tool.contains("\"status\":\"completed\""),
+                        "expected completed after complete: {last_tool}"
+                    );
+                    openai_chat_tool_sse(vec![(
+                        "tw_get",
+                        "team_task_get",
+                        serde_json::json!({ "task_id": "task-2" }),
+                    )])
+                }
+                _ => {
+                    assert!(
+                        last_tool.contains("task-2") && last_tool.contains("\"ready\":true"),
+                        "expected task-2 to unlock and become ready: {last_tool}"
+                    );
+                    openai_chat_text_sse("Completed task-1; task-2 is now ready.")
+                }
+            };
+        }
+
+        // Root agent ("lead") turn sequence
+        if s.contains("Completed task-1; task-2 is now ready.") {
+            return openai_chat_text_sse("Team task-1 completed by worker-a and task-2 is ready.");
+        }
+        match tool_msgs.len() {
+            0 => openai_chat_tool_sse(vec![(
+                "tl_t1",
+                "team_task_create",
+                serde_json::json!({
+                    "subject": "Build task-1",
+                    "description": "Initial shared task",
+                    "write_scopes": ["src/a"]
+                }),
+            )]),
+            1 => openai_chat_tool_sse(vec![(
+                "tl_t2",
+                "team_task_create",
+                serde_json::json!({
+                    "subject": "Wire task-2",
+                    "description": "Depends on task-1",
+                    "blocked_by": ["task-1"],
+                    "write_scopes": ["src/b"]
+                }),
+            )]),
+            2 => openai_chat_tool_sse(vec![(
+                "tl_spawn",
+                "subagent",
+                serde_json::json!({
+                    "name": "worker-a",
+                    "description": "Claim and complete task-1",
+                    "prompt": "Check ready team tasks, claim task-1, complete it, and inspect task-2."
+                }),
+            )]),
+            _ => openai_chat_tool_sse(vec![(
+                "tl_wait",
+                "wait_agent",
+                serde_json::json!({ "timeout_ms": 15000 }),
+            )]),
+        }
+    })
+    .await;
+
+    let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
+    std::fs::create_dir_all(paths.sessions_dir()).unwrap();
+    write_mock_provider_config(
+        &agent_dir,
+        "mock",
+        &srv.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "mock-model",
+        128_000,
+    );
+
+    let mgr = SessionManager::create_with_options(
+        &ws,
+        Some(&paths.sessions_dir()),
+        true,
+        "mock",
+        "mock-model",
+        ThinkingLevel::Off,
+        None,
+    )
+    .unwrap();
+    let sid = mgr.header.id.clone();
+    let sess_path = mgr.file_path.clone();
+    let state = Arc::new(AppRuntimeState::new());
+    let session_arc = Arc::new(tokio::sync::Mutex::new(mgr));
+    state.sessions.insert(sid.clone(), Arc::clone(&session_arc));
+    let handle = ActiveRunHandle::new("r_team_1".to_string());
+    state.active_runs.insert(sid.clone(), handle.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    tokio::spawn(start_agent_run_with_sink(
+        Arc::clone(&state),
+        Arc::clone(&session_arc),
+        sid.clone(),
+        "r_team_1".to_string(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "Coordinate task-1 and task-2 with worker-a".to_string(),
+            }],
+            timestamp: 1,
+        },
+        handle,
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir),
+            non_interactive: true,
+            auto_title: false,
+            ..Default::default()
+        },
+        EventSink::Channel(tx),
+    ));
+
+    let mut team_updates = 0usize;
+    while let Some(ev) = recv_ev(&mut rx).await {
+        match ev {
+            AgentStreamEvent::TeamUpdated { team, .. } => {
+                team_updates += 1;
+                assert!(team.enabled);
+            }
+            AgentStreamEvent::RunFinished { status, error, .. } => {
+                assert_eq!(status, "completed", "run failed: {error:?}");
+                break;
+            }
+            _ => {}
+        }
+    }
+
+    assert!(
+        team_updates >= 4,
+        "expected create*2 + claim + complete TeamUpdated events"
+    );
+    let reloaded = SessionManager::open(&sess_path).unwrap();
+    let loaded = reloaded.to_loaded_state(&PiSettings::default(), 128_000);
+    assert!(loaded.team_view.enabled);
+    assert_eq!(loaded.team_view.tasks.len(), 2);
+    assert_eq!(loaded.team_view.tasks[0].id, "task-1");
+    assert_eq!(
+        loaded.team_view.tasks[0].status,
+        pragent_lib::session::team::TeamTaskStatus::Completed
+    );
+    assert_eq!(
+        loaded.team_view.tasks[0].owner_name.as_deref(),
+        Some("worker-a")
+    );
+    assert_eq!(loaded.team_view.tasks[1].id, "task-2");
+    assert!(loaded.team_view.tasks[1].ready);
+
     let _ = std::fs::remove_dir_all(base);
 }

@@ -108,3 +108,41 @@ pub async fn subagent_send_message(
         .await
         .map_err(AppError::Session)
 }
+
+#[tauri::command]
+pub async fn team_set_enabled(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+    enabled: bool,
+) -> AppResult<crate::session::team::TeamView> {
+    let arc = state
+        .sessions
+        .get(&session_id)
+        .map(|e| Arc::clone(e.value()))
+        .ok_or_else(|| AppError::NotFound(format!("Session not loaded: {session_id}")))?;
+    let mut mgr = arc.lock().await;
+    let cwd_path = PathBuf::from(&mgr.header.cwd);
+    let settings = effective_settings_for_cwd(&cwd_path);
+    let sub_cfg = settings.subagent.clone().unwrap_or_default();
+    let default_enabled = sub_cfg.is_enabled() && sub_cfg.is_team_enabled();
+    // Idempotent: re-toggling to the current mode must not grow the session event log.
+    let current = mgr.rebuild_team_state(default_enabled);
+    if current.is_enabled() == enabled {
+        return Ok(current.to_view());
+    }
+    mgr.append_payload(crate::session::schema::SessionPayload::TeamModeChange { enabled })?;
+    let view = mgr.rebuild_team_state(default_enabled).to_view();
+    drop(mgr);
+
+    if let Some(active) = state
+        .active_runs
+        .get(&session_id)
+        .map(|e| e.value().clone())
+    {
+        active.emit_event(crate::agent::runner::AgentStreamEvent::TeamUpdated {
+            session_id,
+            team: view.clone(),
+        });
+    }
+    Ok(view)
+}

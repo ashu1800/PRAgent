@@ -60,6 +60,7 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::subagent_cmd::subagent_get_transcript,
             commands::subagent_cmd::subagent_interrupt,
             commands::subagent_cmd::subagent_send_message,
+            commands::subagent_cmd::team_set_enabled,
             commands::session_cmd::session_get_tree,
             commands::session_cmd::session_switch_branch,
             commands::session_cmd::session_fork,

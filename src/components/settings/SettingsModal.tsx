@@ -1094,6 +1094,25 @@ export const SettingsModal: React.FC = () => {
                   </SettingRow>
 
                   <SettingRow
+                    asLabel
+                    title={t("settings.subagentTeamEnabled")}
+                    description={t("settings.subagentTeamEnabledDesc")}
+                  >
+                    <ToggleSwitch
+                      checked={globalSettings.subagent?.teamEnabled ?? true}
+                      disabled={saving || !(globalSettings.subagent?.enabled ?? true)}
+                      onChange={(checked) =>
+                        void updateGlobal((latest) => ({
+                          subagent: {
+                            ...(latest.subagent ?? {}),
+                            teamEnabled: checked,
+                          },
+                        }))
+                      }
+                    />
+                  </SettingRow>
+
+                  <SettingRow
                     title={t("settings.subagentDefaultModel")}
                     description={t("settings.subagentDefaultModelDesc")}
                   >

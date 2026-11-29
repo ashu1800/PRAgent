@@ -40,6 +40,7 @@ export interface RetrySettings {
 
 export interface SubagentSettings {
   enabled?: boolean;
+  teamEnabled?: boolean;
   maxDepth?: number;
   maxActiveSubagents?: number;
   modelSelection?: boolean;
@@ -258,6 +259,27 @@ export interface SubagentTreeSnapshot {
   running: number;
   limit: number;
   subagents: SubagentInfo[];
+}
+
+export type TeamTaskStatus = "pending" | "in_progress" | "completed" | "deleted";
+
+export interface TeamTaskView {
+  id: string;
+  revision: number;
+  subject: string;
+  description: string;
+  status: TeamTaskStatus;
+  ownerId?: string | null;
+  ownerName?: string | null;
+  blockedBy: string[];
+  writeScopes: string[];
+  ready: boolean;
+  writeScopeWarnings: string[];
+}
+
+export interface TeamView {
+  enabled: boolean;
+  tasks: TeamTaskView[];
 }
 
 export interface PiSettings {
@@ -782,6 +804,7 @@ export interface SessionLoadedState {
   planMode: boolean;
   goalState?: GoalState | null;
   timelineView?: TimelineView;
+  teamView?: TeamView;
   linearEntries: DisplayEntry[];
   totalEntries: number;
   loadWarnings?: string[];
@@ -940,6 +963,7 @@ export type AgentStreamEvent =
   | { type: "toolApprovalResolved"; approvalId: string; approved: boolean }
   | { type: "goalUpdated"; goal?: GoalState | null }
   | { type: "timelineUpdated"; sessionId: string; timeline: TimelineView }
+  | { type: "teamUpdated"; sessionId: string; team: TeamView }
   | {
       type: "subagentUpdated";
       rootSessionId: string;

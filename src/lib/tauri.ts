@@ -32,6 +32,7 @@ import type {
   ImportSkillsParams,
   ImportSkillsResult,
   SubagentTreeSnapshot,
+  TeamView,
   TerminalEvent,
   ThinkingLevel,
   TimelineActionResult,
@@ -264,6 +265,10 @@ export const api = {
     message: string
   ): Promise<string> {
     return invoke("subagent_send_message", { rootSessionId, targetId, message });
+  },
+
+  teamSetEnabled(sessionId: string, enabled: boolean): Promise<TeamView> {
+    return invoke("team_set_enabled", { sessionId, enabled });
   },
 
   // Config & Resources

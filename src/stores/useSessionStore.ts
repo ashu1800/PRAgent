@@ -16,6 +16,7 @@ import type {
   SessionLoadedState,
   SessionSummary,
   SubagentTreeSnapshot,
+  TeamView,
   ThinkingLevel,
   TimelineAnnotationTarget,
   TimelineControlAction,
@@ -299,6 +300,7 @@ interface SessionStoreState {
     shouldContinue: boolean
   ) => Promise<{ treeId?: string | null; notified: boolean; reused: boolean }>;
   removeTimelineTree: (treeId: string) => Promise<{ notified: boolean }>;
+  setTeamEnabled: (enabled: boolean) => Promise<TeamView | null>;
 }
 
 let openSessionSeq = 0;
@@ -573,6 +575,21 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     const id = await api.subagentSendMessage(rootSessionId, childId, message);
     void get().refreshSubagentTree(rootSessionId);
     return id;
+  },
+
+  async setTeamEnabled(enabled) {
+    const cur = get().current;
+    if (!cur) return null;
+    const view = await api.teamSetEnabled(cur.sessionId, enabled);
+    set((s) =>
+      updateSessionRun(
+        s,
+        cur.sessionId,
+        (rs) => rs,
+        (c) => ({ ...c, teamView: view })
+      )
+    );
+    return view;
   },
 
   setComposerDraft(text) {
@@ -1897,6 +1914,31 @@ function handleStreamEvent(
         typeof window !== "undefined" &&
         window.innerWidth > 768 &&
         (useConfigStore.getState().bundle?.effectiveSettings.timeline?.autoOpenSidebar ?? true)
+      ) {
+        const app = useAppStore.getState();
+        app.setActiveWorkbenchTab("tasks");
+        app.setWorkbenchOpen(true);
+      }
+      break;
+    }
+
+    case "teamUpdated": {
+      const prevCount = get().current?.sessionId === originSessionId
+        ? (get().current?.teamView?.tasks.length ?? 0)
+        : 0;
+      const nextCount = ev.team.tasks.length;
+      set((s) =>
+        updateSessionRun(s, originSessionId, (rs) => rs, (c) => ({
+          ...c,
+          teamView: ev.team,
+        }))
+      );
+      if (
+        prevCount === 0 &&
+        nextCount > 0 &&
+        get().current?.sessionId === originSessionId &&
+        typeof window !== "undefined" &&
+        window.innerWidth > 768
       ) {
         const app = useAppStore.getState();
         app.setActiveWorkbenchTab("tasks");

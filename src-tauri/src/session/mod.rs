@@ -4,5 +4,6 @@ pub mod goal;
 pub mod manager;
 pub mod path;
 pub mod schema;
+pub mod team;
 pub mod timeline;
 pub mod usage;

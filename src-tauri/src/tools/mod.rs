@@ -331,6 +331,144 @@ pub fn is_timeline_tool_name(name: &str) -> bool {
     )
 }
 
+pub fn is_team_tool_name(name: &str) -> bool {
+    matches!(
+        name,
+        "team_task_create" | "team_task_list" | "team_task_get" | "team_task_update"
+    )
+}
+
+/// Shared Agent Team task DAG tools (modeled after DeepSeek Harness `@deepseek-ai/dsh-tool-agent-team`).
+pub fn team_tool_definitions() -> Vec<ToolDefinition> {
+    vec![
+        ToolDefinition {
+            name: "team_task_create".to_string(),
+            description: "Create one unowned pending task on the shared Agent Team task board.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "subject": {
+                        "type": "string",
+                        "description": "Concise task title."
+                    },
+                    "description": {
+                        "type": "string",
+                        "description": "Complete task details and acceptance criteria."
+                    },
+                    "blocked_by": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Task ids (e.g. task-1) that must complete first."
+                    },
+                    "write_scopes": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Advisory file or directory prefixes relative to workspace root (no absolute paths or '..')."
+                    }
+                },
+                "required": ["subject", "description"]
+            }),
+        },
+        ToolDefinition {
+            name: "team_task_list".to_string(),
+            description: "List shared Agent Team tasks with readiness, owner, revision, blockers, and write-scope overlap warnings.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "status": {
+                        "type": "string",
+                        "enum": ["pending", "in_progress", "completed"],
+                        "description": "Optional exact status filter."
+                    },
+                    "owner": {
+                        "type": "string",
+                        "description": "Optional owner agent name filter; cannot be combined with unowned."
+                    },
+                    "unowned": {
+                        "type": "boolean",
+                        "description": "Filter tasks by whether they have no owner; cannot be combined with owner."
+                    },
+                    "ready": {
+                        "type": "boolean",
+                        "description": "Optional readiness filter."
+                    },
+                    "cursor": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Zero-based result offset. Defaults to 0."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100,
+                        "description": "Number of rows, 1 through 100. Defaults to 50."
+                    }
+                }
+            }),
+        },
+        ToolDefinition {
+            name: "team_task_get".to_string(),
+            description: "Read the latest value and revision of one shared team task before modifying or executing it.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "task_id": {
+                        "type": "string",
+                        "description": "Shared task id (e.g. task-1)."
+                    }
+                },
+                "required": ["task_id"]
+            }),
+        },
+        ToolDefinition {
+            name: "team_task_update".to_string(),
+            description: "Compare-and-set a shared team task transition using the latest expected_revision from team_task_get or team_task_list.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "task_id": {
+                        "type": "string",
+                        "description": "Shared task id."
+                    },
+                    "expected_revision": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Current task revision used as the CAS precondition."
+                    },
+                    "action": {
+                        "type": "string",
+                        "enum": ["claim", "release", "edit", "set_dependencies", "complete", "reopen", "reassign", "delete"],
+                        "description": "Task transition to apply."
+                    },
+                    "subject": {
+                        "type": "string",
+                        "description": "Replacement title for edit."
+                    },
+                    "description": {
+                        "type": "string",
+                        "description": "Replacement details for edit."
+                    },
+                    "blocked_by": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Complete blocker list for set_dependencies."
+                    },
+                    "write_scopes": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Replacement workspace-relative write scopes for edit."
+                    },
+                    "owner": {
+                        "type": "string",
+                        "description": "Agent name (e.g. 'lead', 'backend', 'reviewer/checker') for root-only reassign; omit to unassign."
+                    }
+                },
+                "required": ["task_id", "expected_revision", "action"]
+            }),
+        },
+    ]
+}
+
 /// Persistent task tree, progress tracking, and discussion tools modeled after
 /// DeepSeek Harness `@deepseek-ai/dsh-timeline`.
 pub fn timeline_tool_definitions(task_prompt: &str, max_tasks: usize) -> Vec<ToolDefinition> {

@@ -25,6 +25,7 @@ use crate::llm::{AgentMessage, AssistantContentPart, UserContentPart};
 use crate::session::manager::SessionManager;
 use crate::session::path::session_dir_for_cwd;
 use crate::session::schema::{MessageSource, SessionPayload};
+use crate::session::team::TeamActor;
 
 use super::messages::{
     create_settlement_notice, format_agent_message_text, with_result_delivery_guidance,
@@ -1070,6 +1071,117 @@ impl SubagentRuntime {
 
         // Single-token fallback: return as session ID candidate (mirrors DSH `resolveName`).
         Ok(trimmed.to_string())
+    }
+
+    /// Resolves caller identity, root session lock, and root live handle for shared Team task mutations.
+    #[allow(clippy::type_complexity)]
+    pub fn resolve_team_context(
+        &self,
+        caller_id: &str,
+    ) -> Result<
+        (
+            String,
+            TeamActor,
+            Arc<tokio::sync::Mutex<SessionManager>>,
+            Option<ActiveRunHandle>,
+        ),
+        String,
+    > {
+        let caller = self
+            .live_agents
+            .get(caller_id)
+            .map(|e| Arc::clone(e.value()))
+            .ok_or_else(|| "UNAUTHORIZED: caller is not an active agent".to_string())?;
+        let root_id = caller.root_id.clone();
+        let actor = TeamActor {
+            session_id: caller_id.to_string(),
+            name: agent_address(Some(caller.path.as_str()), caller_id),
+            is_lead: caller.is_root,
+        };
+        let root_live = self
+            .live_agents
+            .get(&root_id)
+            .map(|e| Arc::clone(e.value()))
+            .ok_or_else(|| "TEAM_ROOT_UNAVAILABLE: team root session is not active".to_string())?;
+        Ok((
+            root_id,
+            actor,
+            Arc::clone(&root_live.session_arc),
+            Some(root_live.handle.clone()),
+        ))
+    }
+
+    /// Checks whether Team mode is effectively enabled on the caller's root session tree.
+    pub async fn is_team_enabled_for_caller(
+        &self,
+        caller_id: &str,
+        default_enabled: bool,
+    ) -> Option<bool> {
+        let root_id = self
+            .live_agents
+            .get(caller_id)
+            .map(|e| e.value().root_id.clone())?;
+        let root_arc = self
+            .live_agents
+            .get(&root_id)
+            .map(|e| Arc::clone(&e.value().session_arc))?;
+        let mgr = root_arc.lock().await;
+        Some(mgr.rebuild_team_state(default_enabled).is_enabled())
+    }
+
+    /// Resolves a `reassign` target to `(session_id, display_name)` verified within `root_id`'s tree.
+    pub async fn resolve_team_assignee(
+        &self,
+        root_id: &str,
+        target_ref: &str,
+    ) -> Result<(String, String), String> {
+        let trimmed = target_ref.trim();
+        if trimmed.is_empty() {
+            return Err("TEAM_INVALID_ARGUMENT: assignee name must not be empty".to_string());
+        }
+        if trimmed == ROOT_AGENT_NAME || trimmed == root_id {
+            return Ok((root_id.to_string(), ROOT_AGENT_NAME.to_string()));
+        }
+
+        let target_id = self.resolve_name(root_id, trimmed)?;
+        if target_id == root_id {
+            return Ok((root_id.to_string(), ROOT_AGENT_NAME.to_string()));
+        }
+
+        if let Some(found) = self
+            .live_agents
+            .get(&target_id)
+            .filter(|e| e.value().root_id == root_id)
+        {
+            let name = agent_address(Some(found.value().path.as_str()), &target_id);
+            return Ok((target_id, name));
+        }
+
+        if let Some(found) = self
+            .settled_children
+            .get(&target_id)
+            .filter(|e| e.value().info.root_session_id == root_id)
+        {
+            let name = agent_address(Some(found.value().path.as_str()), &target_id);
+            return Ok((target_id, name));
+        }
+
+        if let Some(root_live) = self.live_agents.get(root_id).map(|e| Arc::clone(e.value())) {
+            let snap = self
+                .build_tree_snapshot(root_id, root_live.agent_dir_override.as_deref())
+                .await;
+            if let Some(info) = snap
+                .subagents
+                .into_iter()
+                .find(|s| s.name == trimmed || s.child_id == target_id)
+            {
+                return Ok((info.child_id, info.name));
+            }
+        }
+
+        Err(format!(
+            "TEAM_MEMBER_NOT_FOUND: agent {target_ref:?} is not a reachable member of this team"
+        ))
     }
 
     /// Sends a message to another agent in the same tree (steers if running, cold-resumes if inactive).

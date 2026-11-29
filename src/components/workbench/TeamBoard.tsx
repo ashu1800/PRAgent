@@ -1,0 +1,201 @@
+import React, { useMemo, useState } from "react";
+import { AlertTriangle, CheckCircle2, Clock, FolderLock, Link2, Users } from "lucide-react";
+import { useI18n } from "@/lib/i18n";
+import { useSessionStore } from "@/stores/useSessionStore";
+import { Tooltip } from "@/components/ui/Tooltip";
+import type { TeamTaskView } from "@/types/ipc";
+
+function statusOrder(task: TeamTaskView): number {
+  if (task.status === "in_progress") return 0;
+  if (task.ready) return 1;
+  if (task.status === "pending") return 2;
+  return 3;
+}
+
+export const TeamBoard: React.FC = () => {
+  const current = useSessionStore((s) => s.current);
+  const setTeamEnabled = useSessionStore((s) => s.setTeamEnabled);
+  const subagentTree = useSessionStore((s) =>
+    s.current?.sessionId ? s.subagentTrees[s.current.sessionId] : undefined
+  );
+  const openSubagentInspector = useSessionStore((s) => s.openSubagentInspector);
+  const { t } = useI18n();
+  const [toggling, setToggling] = useState(false);
+
+  // The backend always projects a teamView (enabled reflects the session mode override or the
+  // settings default), so it is the single source of truth for the toggle.
+  const enabled = current?.teamView?.enabled ?? false;
+  const tasks = useMemo(
+    () =>
+      [...(current?.teamView?.tasks ?? [])].sort((a, b) => {
+        const diff = statusOrder(a) - statusOrder(b);
+        return diff !== 0 ? diff : a.id.localeCompare(b.id, undefined, { numeric: true });
+      }),
+    [current?.teamView?.tasks]
+  );
+
+  const childByNameOrId = useMemo(() => {
+    const map = new Map<string, { rootSessionId: string; childId: string }>();
+    for (const sub of subagentTree?.subagents ?? []) {
+      map.set(sub.childId, { rootSessionId: sub.rootSessionId, childId: sub.childId });
+      map.set(sub.name, { rootSessionId: sub.rootSessionId, childId: sub.childId });
+    }
+    return map;
+  }, [subagentTree?.subagents]);
+
+  if (!current) return null;
+
+  const handleToggle = async () => {
+    if (toggling) return;
+    setToggling(true);
+    try {
+      await setTeamEnabled(!enabled);
+    } finally {
+      setToggling(false);
+    }
+  };
+
+  return (
+    <div className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] px-3 py-2.5 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <Users className="h-3.5 w-3.5 shrink-0 text-accent" strokeWidth={1.6} />
+          <span className="font-medium text-tx-primary truncate">{t("team.board.title")}</span>
+          {tasks.length > 0 && (
+            <span className="font-mono text-[11px] text-tx-muted tabular-nums">
+              {tasks.filter((item) => item.status === "completed").length}/{tasks.length}
+            </span>
+          )}
+        </div>
+
+        <Tooltip content={t("team.board.toggleTip")}>
+          <button
+            type="button"
+            disabled={toggling}
+            onClick={() => void handleToggle()}
+            className={`shrink-0 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors cursor-pointer ${
+              enabled
+                ? "border-accent/40 bg-accent-subtle text-accent hover:bg-accent/15"
+                : "border-bd-subtle bg-surface text-tx-muted hover:text-tx-secondary"
+            }`}
+          >
+            {enabled ? t("team.board.modeOn") : t("team.board.modeOff")}
+          </button>
+        </Tooltip>
+      </div>
+
+      {tasks.length === 0 ? (
+        <p className="text-[11px] leading-relaxed text-tx-muted">{t("team.board.empty")}</p>
+      ) : (
+        <div className="space-y-1.5">
+          {tasks.map((task) => {
+            const ownerLabel = task.ownerName || task.ownerId || "";
+            const subRef = ownerLabel ? childByNameOrId.get(ownerLabel) : undefined;
+            const statusLabel =
+              task.status === "completed"
+                ? t("team.board.status.completed")
+                : task.status === "in_progress"
+                  ? t("team.board.status.in_progress")
+                  : task.ready
+                    ? t("team.board.status.ready")
+                    : t("team.board.status.blocked");
+            const statusBadgeClass =
+              task.status === "completed"
+                ? "bg-success-bg text-success"
+                : task.status === "in_progress"
+                  ? "bg-accent-subtle text-accent"
+                  : task.ready
+                    ? "bg-surface text-tx-primary border border-bd-subtle"
+                    : "bg-warning-bg text-warning";
+
+            return (
+              <div
+                key={task.id}
+                className="rounded-xl border-[0.5px] border-bd-subtle bg-surface/60 px-2.5 py-2 space-y-1"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-mono text-[10px] text-tx-muted">
+                        {task.id} · r{task.revision}
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0 text-[10px] leading-4 font-medium ${statusBadgeClass}`}
+                      >
+                        {task.status === "completed" ? (
+                          <CheckCircle2 className="h-2.5 w-2.5" />
+                        ) : (
+                          <Clock className="h-2.5 w-2.5" />
+                        )}
+                        {statusLabel}
+                      </span>
+                      {ownerLabel && (
+                        <button
+                          type="button"
+                          disabled={!subRef}
+                          onClick={() => {
+                            if (subRef) {
+                              openSubagentInspector(subRef.rootSessionId, subRef.childId);
+                            }
+                          }}
+                          className={`rounded-md bg-elevated px-1.5 py-0 text-[10px] font-mono text-tx-secondary ${
+                            subRef
+                              ? "hover:text-accent hover:bg-hover cursor-pointer"
+                              : "cursor-default"
+                          }`}
+                        >
+                          @{ownerLabel}
+                        </button>
+                      )}
+                    </div>
+                    <div className="mt-0.5 text-[12px] font-medium text-tx-primary break-words">
+                      {task.subject}
+                    </div>
+                  </div>
+                </div>
+
+                {task.blockedBy.length > 0 && (
+                  <div className="flex items-center gap-1 flex-wrap text-[10.5px] text-tx-muted">
+                    <Link2 className="h-3 w-3 shrink-0" />
+                    <span>{t("team.board.blockedBy")}:</span>
+                    {task.blockedBy.map((dep) => (
+                      <span
+                        key={dep}
+                        className="rounded bg-elevated px-1 py-0 font-mono text-[10px] text-tx-secondary"
+                      >
+                        {dep}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {task.writeScopes.length > 0 && (
+                  <div className="flex items-center gap-1 flex-wrap text-[10.5px] text-tx-muted">
+                    <FolderLock className="h-3 w-3 shrink-0" />
+                    {task.writeScopes.map((scope) => (
+                      <span
+                        key={scope}
+                        className="rounded bg-code px-1 py-0 font-mono text-[10px] text-tx-secondary"
+                      >
+                        {scope}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {task.writeScopeWarnings.length > 0 && (
+                  <div className="flex items-start gap-1 text-[10.5px] text-warning">
+                    <AlertTriangle className="h-3 w-3 mt-0.5 shrink-0" />
+                    <span className="break-words">
+                      {t("team.board.scopeOverlap")}: {task.writeScopeWarnings.join("; ")}
+                    </span>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};

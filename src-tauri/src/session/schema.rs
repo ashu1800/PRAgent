@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::settings::ThinkingLevel;
 use crate::llm::AgentMessage;
 use crate::session::goal::GoalState;
+use crate::session::team::TeamTaskSnapshot;
 use crate::session::timeline::{
     ControlDelivery, IntervalReport, Priority, TaskReceipt, TimelineAnnotation, TimelineTree,
 };
@@ -219,6 +220,12 @@ pub enum SessionPayload {
     TimelineFailure {
         id: String,
         message: String,
+    },
+    TeamModeChange {
+        enabled: bool,
+    },
+    TeamTaskUpdate {
+        task: TeamTaskSnapshot,
     },
     /// Preserves unknown custom/extension JSONL entries without breaking the parentId chain
     #[serde(other)]

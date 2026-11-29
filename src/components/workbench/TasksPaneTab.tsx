@@ -5,6 +5,7 @@ import { useI18n } from "@/lib/i18n";
 import { formatElapsedDuration } from "@/lib/agentHelpers";
 import { GoalBanner } from "@/components/chat/GoalBanner";
 import { TimelinePanel } from "@/components/timeline/TimelinePanel";
+import { TeamBoard } from "./TeamBoard";
 import { Tooltip } from "@/components/ui/Tooltip";
 
 export const TasksPaneTab: React.FC = () => {
@@ -61,6 +62,7 @@ export const TasksPaneTab: React.FC = () => {
     <div className="flex h-full flex-col overflow-y-auto p-3 space-y-3 text-xs">
       <GoalBanner />
       <TimelinePanel />
+      <TeamBoard />
 
       <div className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] px-3 py-2.5 space-y-2">
         <div className="flex items-center justify-between">

@@ -76,6 +76,7 @@ pub struct RetrySettings {
 #[serde(rename_all = "camelCase", default)]
 pub struct SubagentSettings {
     pub enabled: Option<bool>,
+    pub team_enabled: Option<bool>,
     pub max_depth: Option<u32>,
     pub max_active_subagents: Option<u32>,
     pub model_selection: Option<bool>,
@@ -87,6 +88,10 @@ pub struct SubagentSettings {
 impl SubagentSettings {
     pub fn is_enabled(&self) -> bool {
         self.enabled.unwrap_or(true)
+    }
+
+    pub fn is_team_enabled(&self) -> bool {
+        self.team_enabled.unwrap_or(true)
     }
 
     pub fn effective_max_depth(&self) -> u32 {

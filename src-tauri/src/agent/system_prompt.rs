@@ -167,6 +167,14 @@ Interval reports run independently when enabled. Never announce, quote, or narra
 pub const TIMELINE_WORKER_INSTRUCTIONS: &str = r#"## Shared task planning
 The manager owns the shared Timeline tree. At milestones, blockers, and completion, report the assigned tree/task IDs, verified results, and remaining work to your parent through normal agent messages. Ask for missing IDs at the first checkpoint. Follow the latest assignment and pause/continue requests at safe checkpoints. Send discussion findings to your parent for a saved reply. Pass the same references if you delegate further."#;
 
+pub const TEAM_POLICY_INSTRUCTIONS: &str = r#"# Agent Teams (Shared Task Board)
+Agent Teams is active in this session.
+- The Team Lead (`lead`) and all teammates share the workspace filesystem; edits are immediately visible across members.
+- Split concurrent write work into disjoint `write_scopes` on shared tasks and model ordering constraints via `blocked_by` dependencies (`writeScopeWarnings` are advisory overlap alerts, not locks).
+- Use names returned by `subagent`, `subagent_fork`, or `list_agents` as `owner` when filtering or reassigning tasks. Only `lead` can `reassign`; teammates claim `ready` tasks themselves.
+- Standard workflow: `team_task_list` / `team_task_get` -> `team_task_update(..., expected_revision, action="claim")` -> perform work -> `team_task_update(..., action="complete")`.
+- Task updates never wake idle agents or end `wait_agent`. Use `send_message` whenever another agent needs to act on a newly ready or reassigned task."#;
+
 pub fn timeline_task_language_instruction(lang: Option<&str>) -> Option<String> {
     let label = match lang? {
         "en" => "English",

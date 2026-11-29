@@ -15,9 +15,10 @@ use crate::agent::state::{
 use crate::agent::system_prompt::{
     apply_subagent_turn_guidance, build_system_prompt_with_options,
     build_transient_mode_reminder_with_timeline, timeline_task_language_instruction,
-    SubagentTurnGuidance, SystemPromptOptions, TIMELINE_PLANNING_INSTRUCTIONS,
-    TIMELINE_WORKER_INSTRUCTIONS,
+    SubagentTurnGuidance, SystemPromptOptions, TEAM_POLICY_INSTRUCTIONS,
+    TIMELINE_PLANNING_INSTRUCTIONS, TIMELINE_WORKER_INSTRUCTIONS,
 };
+use crate::agent::team_exec::{handle_team_tool, TeamToolExecCtx};
 use crate::agent::timeline_exec::{build_timeline_turn_reminder, handle_timeline_tool};
 use crate::agent::timeline_reports::{
     check_and_emit_due_reports, resolve_report_language, ReportSnapshot,
@@ -46,14 +47,16 @@ use crate::session::goal::{
 };
 use crate::session::manager::SessionManager;
 use crate::session::schema::{DisplayEntry, MessageSource, SessionPayload};
+use crate::session::team::TeamView;
 use crate::session::timeline::{TimelineView, DEFAULT_MAX_TASKS};
 use crate::subagent::executor::execute_subagent_tool;
 use crate::subagent::names::ROOT_AGENT_NAME;
 use crate::subagent::RootSessionSpec;
 use crate::tools::{
-    exit_plan_mode_tool_definition, is_subagent_tool_name, is_timeline_tool_name,
-    timeline_tool_definitions, tool_definitions_for_run, tools_for_selection, truncate_utf8_prefix,
-    ToolContext, ToolExecutionOutput, MAX_TOOL_BYTES,
+    exit_plan_mode_tool_definition, is_subagent_tool_name, is_team_tool_name,
+    is_timeline_tool_name, team_tool_definitions, timeline_tool_definitions,
+    tool_definitions_for_run, tools_for_selection, truncate_utf8_prefix, ToolContext,
+    ToolExecutionOutput, MAX_TOOL_BYTES,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -212,6 +215,11 @@ pub enum AgentStreamEvent {
         #[serde(rename = "sessionId")]
         session_id: String,
         timeline: TimelineView,
+    },
+    TeamUpdated {
+        #[serde(rename = "sessionId")]
+        session_id: String,
+        team: TeamView,
     },
     SubagentUpdated {
         #[serde(rename = "rootSessionId")]
@@ -917,6 +925,18 @@ async fn run_loop(
             .is_none_or(|s| !s.is_empty());
         let sub_cfg = settings.subagent.clone().unwrap_or_default();
         let subagent_enabled = sub_cfg.is_enabled();
+        let team_default_enabled = subagent_enabled && sub_cfg.is_team_enabled();
+        let team_enabled = if !allow_special_tools || !subagent_enabled {
+            false
+        } else if options.subagent_meta.is_some() {
+            state
+                .subagents
+                .is_team_enabled_for_caller(&session_id, team_default_enabled)
+                .await
+                .unwrap_or(team_default_enabled)
+        } else {
+            context_build.team_state.is_enabled()
+        };
         let tl_cfg = settings.timeline.clone().unwrap_or_default();
         let timeline_enabled = options.include_timeline_tools && tl_cfg.is_enabled();
         let app_locale = load_ui_prefs(&paths.ui_prefs_path()).ok().map(|p| p.locale);
@@ -942,6 +962,9 @@ async fn run_loop(
                         DEFAULT_MAX_TASKS,
                     ));
                 }
+            }
+            if team_enabled {
+                turn_tools.extend(team_tool_definitions());
             }
         }
 
@@ -1007,6 +1030,10 @@ async fn run_loop(
                     system_prompt.push_str(&lang_inst);
                 }
             }
+        }
+        if team_enabled {
+            system_prompt.push_str("\n\n");
+            system_prompt.push_str(TEAM_POLICY_INSTRUCTIONS);
         }
 
         // 2. Check Auto-Compaction before LLM call
@@ -1824,6 +1851,24 @@ async fn run_loop(
                         }
                     }
                     res
+                }
+            } else if is_team_tool_name(tc_name) {
+                if !team_enabled {
+                    Ok(error_tool_output(
+                        "Agent Team tools are disabled in this session or settings.".to_string(),
+                    ))
+                } else {
+                    handle_team_tool(
+                        TeamToolExecCtx {
+                            state,
+                            caller_session_id: &session_id,
+                            settings: &settings,
+                            channel,
+                        },
+                        tc_name,
+                        tc_args,
+                    )
+                    .await
                 }
             } else if is_subagent_tool_name(tc_name) {
                 if !include_subagent_tools {
