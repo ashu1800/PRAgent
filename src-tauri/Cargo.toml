@@ -1,6 +1,6 @@
 [package]
 name = "pragent"
-version = "0.4.0"
+version = "0.4.1"
 description = "Pi-compatible native coding agent with DSH-inspired workbench UI"
 authors = ["PRAgent"]
 edition = "2021"
