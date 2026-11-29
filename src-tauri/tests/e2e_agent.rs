@@ -1086,6 +1086,7 @@ async fn enterprise_tools_security_atomic_and_cli_parser() {
         supports_image: false,
         shell_path_override: None,
         output_tx: None,
+        allow_outside_workspace: false,
     };
 
     // grep respects .gitignore + context lines + glob

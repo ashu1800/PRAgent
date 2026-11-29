@@ -247,6 +247,7 @@ mod tests {
             supports_image: false,
             shell_path_override: None,
             output_tx: None,
+            allow_outside_workspace: false,
         };
         let tool = EditTool;
         let out = tool
@@ -351,6 +352,7 @@ mod tests {
             supports_image: false,
             shell_path_override: None,
             output_tx: None,
+            allow_outside_workspace: false,
         };
         let out = ReadTool
             .execute(
@@ -392,6 +394,7 @@ mod tests {
             supports_image: false,
             shell_path_override: None,
             output_tx: None,
+            allow_outside_workspace: false,
         };
         let out = crate::tools::bash::BashTool
             .execute(
@@ -1359,10 +1362,26 @@ mod tests {
         std::fs::create_dir_all(&ws).unwrap();
 
         // 1. Write/read traversal attempts outside workspace must be rejected
-        assert!(resolve_workspace_read_path(&ws, "../outside_secret.txt").is_err());
-        assert!(resolve_workspace_write_path(&ws, "../outside_write.txt").is_err());
+        let ctx = ToolContext {
+            cwd: ws.clone(),
+            ..Default::default()
+        };
+        assert!(resolve_workspace_read_path(&ctx, "../outside_secret.txt").is_err());
+        assert!(resolve_workspace_write_path(&ctx, "../outside_write.txt").is_err());
         assert!(ensure_write_path_within_workspace(&ws, &ws.join("../escape.txt")).is_err());
-        assert!(resolve_workspace_write_path(&ws, "nested/new_file.txt").is_ok());
+        assert!(resolve_workspace_write_path(&ctx, "nested/new_file.txt").is_ok());
+
+        // Full Access permission lifts the boundary for every built-in tool, matching `bash`:
+        // an existing outside file becomes readable, and an outside write target resolves.
+        let full_ctx = ToolContext {
+            allow_outside_workspace: true,
+            ..ctx.clone()
+        };
+        let outside_file = dir.join("outside_secret.txt");
+        std::fs::write(&outside_file, "secret").unwrap();
+        assert!(resolve_workspace_read_path(&full_ctx, outside_file.to_str().unwrap()).is_ok());
+        assert!(resolve_workspace_read_path(&full_ctx, "missing/nope.txt").is_err());
+        assert!(resolve_workspace_write_path(&full_ctx, "../outside_write.txt").is_ok());
 
         // 2. Untrusted project settings cannot override permission_mode, shell_path, default_tools,
         //    subagent limits, or the goal round cap
@@ -2012,8 +2031,12 @@ mod tests {
             let outside = dir.join("secret.txt");
             std::fs::write(&outside, "secret").unwrap();
 
-            assert!(resolve_workspace_read_path(&ws, bash_log.to_str().unwrap()).is_ok());
-            assert!(resolve_workspace_read_path(&ws, outside.to_str().unwrap()).is_err());
+            let ctx = ToolContext {
+                cwd: ws.clone(),
+                ..Default::default()
+            };
+            assert!(resolve_workspace_read_path(&ctx, bash_log.to_str().unwrap()).is_ok());
+            assert!(resolve_workspace_read_path(&ctx, outside.to_str().unwrap()).is_err());
             let _ = std::fs::remove_file(&bash_log);
         }
 
@@ -2041,6 +2064,7 @@ mod tests {
             supports_image: false,
             shell_path_override: None,
             output_tx: None,
+            allow_outside_workspace: false,
         };
 
         let read_out = ReadTool

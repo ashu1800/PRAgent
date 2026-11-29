@@ -1773,6 +1773,7 @@ where
                         supports_image: false,
                         shell_path_override: settings.shell_path,
                         output_tx: None,
+                        allow_outside_workspace: false,
                     };
                     let res = BashTool
                         .execute(json!({ "command": command }), &ctx, cancel.clone())

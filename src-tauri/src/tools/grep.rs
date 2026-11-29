@@ -12,8 +12,8 @@ use tokio_util::sync::CancellationToken;
 use crate::error::AppResult;
 use crate::llm::{ToolDefinition, ToolResultContentPart};
 use crate::tools::{
-    resolve_workspace_path_existing, truncate_utf8_prefix, AgentTool, ToolContext,
-    ToolExecutionOutput, MAX_TOOL_BYTES, MAX_TOOL_LINES,
+    resolve_workspace_read_path, truncate_utf8_prefix, AgentTool, ToolContext, ToolExecutionOutput,
+    MAX_TOOL_BYTES, MAX_TOOL_LINES,
 };
 
 const DEFAULT_GREP_LIMIT: usize = 100;
@@ -119,7 +119,7 @@ impl AgentTool for GrepTool {
             _ => None,
         };
 
-        let target = match resolve_workspace_path_existing(&ctx.cwd, raw_path) {
+        let target = match resolve_workspace_read_path(ctx, raw_path) {
             Ok(p) => p,
             Err(e) => return Ok(err_output(&e.to_string())),
         };

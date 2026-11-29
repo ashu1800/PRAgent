@@ -43,8 +43,10 @@ pub fn ensure_within_workspace(cwd: &Path, target: &Path) -> AppResult<PathBuf> 
         .map_err(|_| AppError::NotFound(format!("Path not found: {}", target.display())))?;
     if !canon_target.starts_with(&canon_cwd) {
         return Err(AppError::InvalidArg(format!(
-            "Access denied: path escapes workspace root ({})",
-            target.display()
+            "Access denied: {} is outside the workspace root {}. Use a path inside the workspace, \
+             or switch the session to Full Access permission to reach other directories.",
+            target.display(),
+            canon_cwd.display()
         )));
     }
     Ok(canon_target)
@@ -96,8 +98,10 @@ pub fn ensure_write_path_within_workspace(cwd: &Path, target: &Path) -> AppResul
     })?;
     if !canon_ancestor.starts_with(&canon_cwd) {
         return Err(AppError::InvalidArg(format!(
-            "Access denied: write path escapes workspace root ({})",
-            target.display()
+            "Access denied: {} is outside the workspace root {}. Use a path inside the workspace, \
+             or switch the session to Full Access permission to reach other directories.",
+            target.display(),
+            canon_cwd.display()
         )));
     }
 

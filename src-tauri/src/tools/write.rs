@@ -58,7 +58,7 @@ impl AgentTool for WriteTool {
             });
         }
 
-        let resolved = match resolve_workspace_write_path(&ctx.cwd, raw_path) {
+        let resolved = match resolve_workspace_write_path(ctx, raw_path) {
             Ok(p) => p,
             Err(e) => {
                 return Ok(ToolExecutionOutput {

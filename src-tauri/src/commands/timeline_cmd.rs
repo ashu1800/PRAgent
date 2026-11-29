@@ -604,7 +604,14 @@ pub async fn timeline_import_from_path(
         let mgr = session_arc.lock().await;
         PathBuf::from(&mgr.header.cwd)
     };
-    let resolved = resolve_workspace_read_path(&cwd, &path)?;
+    // User-initiated import from the UI, not an agent tool call: keep the workspace boundary.
+    let resolved = resolve_workspace_read_path(
+        &crate::tools::ToolContext {
+            cwd: cwd.clone(),
+            ..Default::default()
+        },
+        &path,
+    )?;
     let meta = std::fs::metadata(&resolved)?;
     if meta.len() as usize > CHECKPOINT_BYTES {
         return Err(AppError::InvalidArg(

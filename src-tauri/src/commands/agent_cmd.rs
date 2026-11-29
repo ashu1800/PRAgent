@@ -492,6 +492,7 @@ pub async fn agent_run_inline_bash(
         supports_image: false,
         shell_path_override: effective.shell_path,
         output_tx: Some(out_tx),
+        allow_outside_workspace: false,
     };
     let exec_res = BashTool
         .execute(

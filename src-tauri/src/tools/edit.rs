@@ -61,7 +61,7 @@ impl AgentTool for EditTool {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
 
-        let resolved = match resolve_workspace_write_path(&ctx.cwd, raw_path) {
+        let resolved = match resolve_workspace_write_path(ctx, raw_path) {
             Ok(p) => p,
             Err(e) => return Ok(err_output(&e.to_string())),
         };
@@ -424,6 +424,7 @@ mod tests {
             supports_image: false,
             shell_path_override: None,
             output_tx: None,
+            allow_outside_workspace: false,
         };
         let out = EditTool
             .execute(

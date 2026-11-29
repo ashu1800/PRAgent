@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 use crate::error::AppResult;
 use crate::llm::{ToolDefinition, ToolResultContentPart};
 use crate::tools::{
-    resolve_workspace_path_existing, AgentTool, ToolContext, ToolExecutionOutput, MAX_TOOL_BYTES,
+    resolve_workspace_read_path, AgentTool, ToolContext, ToolExecutionOutput, MAX_TOOL_BYTES,
 };
 
 const DEFAULT_LS_LIMIT: usize = 500;
@@ -43,7 +43,7 @@ impl AgentTool for LsTool {
             .map(|n| n.clamp(1, 5000) as usize)
             .unwrap_or(DEFAULT_LS_LIMIT);
 
-        let target = match resolve_workspace_path_existing(&ctx.cwd, raw_path) {
+        let target = match resolve_workspace_read_path(ctx, raw_path) {
             Ok(p) => p,
             Err(e) => return Ok(err_output(&e.to_string())),
         };
@@ -54,6 +54,9 @@ impl AgentTool for LsTool {
             )));
         }
 
+        // Symlinks are only followed when they stay inside the workspace; outside of it (full
+        // access mode, global skills dir) there is no boundary to enforce, so list them as-is.
+        let bound = !ctx.allow_outside_workspace;
         let canon_cwd = std::fs::canonicalize(&ctx.cwd).unwrap_or_else(|_| ctx.cwd.clone());
         let mut entries: Vec<(bool, String)> = Vec::new();
         let mut rd = tokio::fs::read_dir(&target).await?;
@@ -64,7 +67,7 @@ impl AgentTool for LsTool {
             let Ok(ft) = entry.file_type().await else {
                 continue;
             };
-            if ft.is_symlink() {
+            if ft.is_symlink() && bound {
                 let Ok(canon) = std::fs::canonicalize(entry.path()) else {
                     continue;
                 };

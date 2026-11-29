@@ -1602,6 +1602,17 @@ async fn run_loop(
             return Ok(false);
         }
 
+        // Permission mode is turn-wide; compute it once for both the parallel and serial
+        // tool-execution paths below.
+        let perm_mode = options
+            .permission_mode_override
+            .as_deref()
+            .or(settings.permission_mode.as_deref())
+            .unwrap_or("full")
+            .trim()
+            .to_ascii_lowercase();
+        let allow_outside_workspace = perm_mode == "full";
+
         let mut steered = false;
         let mut tc_idx = 0usize;
         while tc_idx < tool_calls.len() {
@@ -1644,6 +1655,7 @@ async fn run_loop(
                         supports_image: model.supports_image,
                         shell_path_override: settings.shell_path.clone(),
                         output_tx: Some(out_tx),
+                        allow_outside_workspace,
                     };
                     let tc_id = tc_id.clone();
                     let tc_name = tc_name.clone();
@@ -1739,15 +1751,9 @@ async fn run_loop(
                 supports_image: model.supports_image,
                 shell_path_override: settings.shell_path.clone(),
                 output_tx: Some(out_tx),
+                allow_outside_workspace,
             };
 
-            let perm_mode = options
-                .permission_mode_override
-                .as_deref()
-                .or(settings.permission_mode.as_deref())
-                .unwrap_or("full")
-                .trim()
-                .to_ascii_lowercase();
             let is_mcp_tool = tc_name.starts_with("mcp__");
             // MCP annotations are untrusted hints from the server; treat every MCP
             // tool as mutating for local permission policy.

@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::paths::expand_tilde;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::llm::{ToolDefinition, ToolResultContentPart};
 
 pub const MAX_TOOL_LINES: usize = 2000;
@@ -49,12 +49,15 @@ pub struct ToolExecutionOutput {
     pub details: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ToolContext {
     pub cwd: PathBuf,
     pub supports_image: bool,
     pub shell_path_override: Option<String>,
     pub output_tx: Option<mpsc::UnboundedSender<(String, String)>>, // (stream, chunk)
+    /// `full` permission mode: the user has granted unrestricted access, so built-in tools
+    /// skip the workspace boundary exactly like `bash` already does.
+    pub allow_outside_workspace: bool,
 }
 
 #[async_trait]
@@ -760,16 +763,16 @@ pub fn resolve_tool_path(cwd: &Path, raw_path: &str) -> PathBuf {
     }
 }
 
-/// Resolves an existing file or directory path strictly within canonical `cwd`.
-pub fn resolve_workspace_path_existing(cwd: &Path, raw_path: &str) -> AppResult<PathBuf> {
-    let candidate = resolve_tool_path(cwd, raw_path);
-    crate::workspace::ensure_within_workspace(cwd, &candidate)
-}
-
 /// Resolves a read target: permits files inside canonical `cwd`, plus read-only access
 /// to global Pi skill directories (`~/.pragent/skills`) and overflow `bash` log files.
-pub fn resolve_workspace_read_path(cwd: &Path, raw_path: &str) -> AppResult<PathBuf> {
+/// In `full` permission mode any existing path is accepted.
+pub fn resolve_workspace_read_path(ctx: &ToolContext, raw_path: &str) -> AppResult<PathBuf> {
+    let cwd = &ctx.cwd;
     let candidate = resolve_tool_path(cwd, raw_path);
+    if ctx.allow_outside_workspace {
+        return std::fs::canonicalize(&candidate)
+            .map_err(|_| AppError::NotFound(format!("Path not found: {}", candidate.display())));
+    }
     match crate::workspace::ensure_within_workspace(cwd, &candidate) {
         Ok(canon) => Ok(canon),
         Err(orig_err) => {
@@ -800,10 +803,14 @@ pub fn resolve_workspace_read_path(cwd: &Path, raw_path: &str) -> AppResult<Path
     }
 }
 
-/// Resolves a write/edit target path strictly within canonical `cwd` (even if not created yet).
-pub fn resolve_workspace_write_path(cwd: &Path, raw_path: &str) -> AppResult<PathBuf> {
-    let candidate = resolve_tool_path(cwd, raw_path);
-    crate::workspace::ensure_write_path_within_workspace(cwd, &candidate)
+/// Resolves a write/edit target path (even if not created yet). In `full` permission mode
+/// any path is accepted; otherwise it must resolve strictly inside canonical `cwd`.
+pub fn resolve_workspace_write_path(ctx: &ToolContext, raw_path: &str) -> AppResult<PathBuf> {
+    let candidate = resolve_tool_path(&ctx.cwd, raw_path);
+    if ctx.allow_outside_workspace {
+        return Ok(candidate);
+    }
+    crate::workspace::ensure_write_path_within_workspace(&ctx.cwd, &candidate)
 }
 
 pub fn build_structured_diff(

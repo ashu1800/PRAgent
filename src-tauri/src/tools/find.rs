@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 use crate::error::AppResult;
 use crate::llm::{ToolDefinition, ToolResultContentPart};
 use crate::tools::{
-    resolve_workspace_path_existing, AgentTool, ToolContext, ToolExecutionOutput, MAX_TOOL_BYTES,
+    resolve_workspace_read_path, AgentTool, ToolContext, ToolExecutionOutput, MAX_TOOL_BYTES,
 };
 
 const DEFAULT_FIND_LIMIT: usize = 1000;
@@ -61,7 +61,7 @@ impl AgentTool for FindTool {
             Err(msg) => return Ok(err_output(&msg)),
         };
 
-        let target = match resolve_workspace_path_existing(&ctx.cwd, raw_path) {
+        let target = match resolve_workspace_read_path(ctx, raw_path) {
             Ok(p) => p,
             Err(e) => return Ok(err_output(&e.to_string())),
         };

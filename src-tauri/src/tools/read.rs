@@ -169,7 +169,7 @@ impl AgentTool for ReadTool {
             return Ok(err_output("Missing required parameter: path"));
         }
 
-        let resolved = match resolve_workspace_read_path(&ctx.cwd, raw_path) {
+        let resolved = match resolve_workspace_read_path(ctx, raw_path) {
             Ok(p) => p,
             Err(e) => return Ok(err_output(&e.to_string())),
         };
