@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::{Deserialize, Serialize};
 
 use crate::config::models::{ModelsConfig, ResolvedProvider};
@@ -12,6 +11,7 @@ const DPAPI_PREFIX: &str = "dpapi:v1:";
 #[cfg(windows)]
 mod dpapi {
     use super::*;
+    use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
     use core::ffi::c_void;
     use std::ptr;
 

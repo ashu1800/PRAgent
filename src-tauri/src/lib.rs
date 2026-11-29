@@ -1992,7 +1992,7 @@ mod tests {
     async fn test_bash_overflow_log_whitelist_and_upgraded_read_edit_grep() {
         use crate::tools::bash::bash_logs_dir;
         use crate::tools::grep::GrepTool;
-        use crate::tools::{resolve_tool_path, resolve_workspace_read_path};
+        use crate::tools::resolve_workspace_read_path;
 
         // bash_logs_dir() is %TEMP%/pragent-bash-logs (no env), but the read whitelist in
         // resolve_workspace_read_path calls PiPaths::resolve() for the global skills dir.
@@ -2019,6 +2019,8 @@ mod tests {
         // MSYS drive path translation check on Windows
         #[cfg(windows)]
         {
+            use crate::tools::resolve_tool_path;
+
             let translated = resolve_tool_path(&ws, "/e/PRAgent/Cargo.toml");
             assert_eq!(
                 translated,
