@@ -606,7 +606,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   return (
     <div
       className={`group flex flex-col gap-1.5 ${
-        isLatestAssistant || turnDiffSummary ? "mt-2 mb-3" : "mt-1.5 mb-1"
+        isLatestAssistant || turnDiffSummary ? "mt-2 mb-1" : "mt-1.5 mb-0.5"
       }`}
     >
       {label && (
@@ -633,8 +633,8 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
           {ActionBar}
         </div>
       ) : !isPending && ActionBar ? (
-        <div className="pointer-events-none relative h-0">
-          <div className="pointer-events-auto absolute right-0 -top-2 z-10 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 flex items-center rounded-full border-[0.5px] border-bd-subtle bg-elevated/95 px-1 py-0.5 dsw-shadow-card">
+        <div className="pointer-events-none relative h-[34px]">
+          <div className="pointer-events-auto absolute right-0 top-0 z-10 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 flex items-center rounded-full border-[0.5px] border-bd-subtle bg-elevated/95 px-1 py-0.5 dsw-shadow-card">
             {ActionBar}
           </div>
         </div>

@@ -68,8 +68,16 @@ async function streamReply(sessionId: string, text: string, ch: ChannelRef) {
   emit({ type: "turnStarted", turnIndex: 0 });
   emit({ type: "messageStart", entryId, role: "assistant" });
   emit({ type: "thinkingStart", contentIndex: 0 });
-  for (const piece of ["分析请求，", "决定先看文件。"]) {
-    await sleep(60);
+  // Long enough to observe the live block expanded in place, then auto-collapse when done.
+  for (const piece of [
+    "先确认用户的真实意图，再决定要不要动代码。",
+    "阅读现有实现，理清从输入到渲染的完整数据流。",
+    "对照截图逐项核对：默认展开、完成后收起、位置随消息流而不是固定在输入框上方。",
+    "检查 store 里 thinkingStartedAt 与 thinkingDurationMs 的写入时机是否与 parts 同步。",
+    "还要确认 hideThinking 设置下整个块不渲染，以及长文本时滚动区的高度上限生效。",
+    "最后跑一遍 tsc 和单测，确保没有悬空引用。",
+  ]) {
+    await sleep(220);
     emit({ type: "thinkingDelta", contentIndex: 0, delta: piece });
   }
   const reply = `收到：「${text.slice(0, 40)}」。这是浏览器 mock 的流式回复，用来检查滚动贴底和渲染。`;
@@ -541,6 +549,12 @@ export function installMockIpc() {
           return null;
         case "subagent_list_tree":
           return { rootSessionId: session.sessionId, running: 0, limit: 4, subagents: [] };
+        case "team_set_enabled": {
+          const nextEnabled = Boolean(p.enabled);
+          const nextTeam = { ...(session.teamView ?? { tasks: [] }), enabled: nextEnabled };
+          session.teamView = nextTeam;
+          return nextTeam;
+        }
 
         // Agent
         case "agent_prompt":

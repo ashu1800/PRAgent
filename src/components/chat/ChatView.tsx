@@ -71,6 +71,7 @@ StreamText.displayName = "StreamText";
 const StreamingTurnSection: React.FC<{ hideThinking: boolean }> = memo(
   ({ hideThinking }) => {
     const parts = useSessionStore(useShallow((s) => s.streaming?.parts ?? EMPTY_STREAM_PARTS));
+    const thinkingStartedAt = useSessionStore((s) => s.streaming?.thinkingStartedAt);
     const thinkingDurationMs = useSessionStore((s) => s.streaming?.thinkingDurationMs);
     const liveTools = useSessionStore((s) => s.liveTools);
     const activeThinkingIdx = findActiveThinkingIndex(parts);
@@ -87,16 +88,20 @@ const StreamingTurnSection: React.FC<{ hideThinking: boolean }> = memo(
     parts.forEach((part, idx) => {
       if (!part) return;
       if (part.type === "thinking") {
-        if (hideThinking || idx === activeThinkingIdx || !part.thinking?.trim()) {
+        if (hideThinking || !part.thinking?.trim()) {
           return;
         }
         flushTools();
+        // The live block renders in place, at the position it was produced in the turn, so it
+        // scrolls with the conversation instead of being pinned above the composer.
+        const isLive = idx === activeThinkingIdx;
         out.push(
           <ThinkingBlock
             key={`st-th-${idx}`}
             thinking={part.thinking}
+            startedAt={isLive ? thinkingStartedAt?.[idx] : undefined}
             durationMs={thinkingDurationMs?.[idx]}
-            isStreaming={false}
+            isStreaming={isLive}
           />
         );
         return;
@@ -129,47 +134,6 @@ const StreamingTurnSection: React.FC<{ hideThinking: boolean }> = memo(
 );
 
 StreamingTurnSection.displayName = "StreamingTurnSection";
-
-interface StreamingThinkingStatusProps {
-  hideThinking: boolean;
-}
-
-const StreamingThinkingStatus: React.FC<StreamingThinkingStatusProps> = memo(
-  ({ hideThinking }) => {
-    const activeThinking = useSessionStore(
-      useShallow((s) => {
-        if (hideThinking) return { text: "", startedAt: undefined as number | undefined };
-        const parts = s.streaming?.parts;
-        const activeIdx = findActiveThinkingIndex(parts);
-        if (activeIdx < 0 || !parts) {
-          return { text: "", startedAt: undefined as number | undefined };
-        }
-        const p = parts[activeIdx];
-        const text = p?.type === "thinking" ? p.thinking : "";
-        const startedAt =
-          s.streaming?.thinkingStartedAt[activeIdx] ??
-          s.streaming?.startedAt ??
-          s.runStartedAt ??
-          undefined;
-        return { text, startedAt };
-      })
-    );
-
-    if (hideThinking || !activeThinking.text) return null;
-
-    return (
-      <div className="px-2 pb-1.5">
-        <ThinkingBlock
-          thinking={activeThinking.text}
-          startedAt={activeThinking.startedAt}
-          isStreaming
-        />
-      </div>
-    );
-  }
-);
-
-StreamingThinkingStatus.displayName = "StreamingThinkingStatus";
 
 export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const sessionId = useSessionStore((s) => s.current?.sessionId);
@@ -720,7 +684,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
             <GoalBanner />
             <QueueBanner />
             <TaskDock />
-            <StreamingThinkingStatus hideThinking={hideThinking} />
             <Composer />
           </div>
         </div>
