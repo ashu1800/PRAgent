@@ -1,6 +1,6 @@
 [package]
 name = "pragent"
-version = "0.4.5"
+version = "0.4.6"
 description = "Pi-compatible native coding agent with DSH-inspired workbench UI"
 authors = ["PRAgent"]
 edition = "2021"
@@ -23,11 +23,6 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
-
-[target.'cfg(windows)'.dependencies]
-# Job Objects let us terminate the *whole* process tree of a `bash` call on
-# Windows, including MSYS2 children whose ParentProcessId chain is broken.
-windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-clipboard-manager = "2"
@@ -62,3 +57,8 @@ thiserror = "2"
 dirs = "5"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(windows)'.dependencies]
+# Job Objects let us terminate the *whole* process tree of a `bash` call on
+# Windows, including MSYS2 children whose ParentProcessId chain is broken.
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
