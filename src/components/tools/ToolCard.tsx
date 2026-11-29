@@ -34,6 +34,10 @@ import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
 
+/** Both task-writing tools return the same `details.timeline` receipt payload. */
+export const isTimelineTaskTool = (name: string): boolean =>
+  name === "timeline_task_create" || name === "timeline_task_update";
+
 export interface ToolCardProps {
   toolCallId: string;
   toolName: string;
@@ -180,8 +184,10 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
           return t("tool.subagent.interrupt");
         case "timeline_tree":
           return t("tl.tool.running.tree");
-        case "timeline_tasks":
-          return t("tl.tool.running.tasks");
+        case "timeline_task_create":
+          return t("tl.tool.running.taskCreate");
+        case "timeline_task_update":
+          return t("tl.tool.running.taskUpdate");
         case "timeline_pull":
           return t("tl.tool.running.pull");
         case "timeline_read":
@@ -230,8 +236,10 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
           return t("tool.subagent.interrupt");
         case "timeline_tree":
           return t("tl.tool.verb.tree");
-        case "timeline_tasks":
-          return t("tl.tool.verb.tasks");
+        case "timeline_task_create":
+          return t("tl.tool.verb.taskCreate");
+        case "timeline_task_update":
+          return t("tl.tool.verb.taskUpdate");
         case "timeline_pull":
           return t("tl.tool.verb.pull");
         case "timeline_read":
@@ -274,9 +282,11 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                                   ? t("tool.subagent.interrupt")
                                   : toolName === "timeline_tree"
                                     ? t("tl.tool.verb.tree")
-                                    : toolName === "timeline_tasks"
-                                      ? t("tl.tool.verb.tasks")
-                                      : toolName === "timeline_pull"
+                                    : toolName === "timeline_task_create"
+                                      ? t("tl.tool.verb.taskCreate")
+                                      : toolName === "timeline_task_update"
+                                        ? t("tl.tool.verb.taskUpdate")
+                                        : toolName === "timeline_pull"
                                         ? t("tl.tool.verb.pull")
                                         : toolName === "timeline_read"
                                           ? t("tl.tool.verb.read")
@@ -340,7 +350,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
       }
       return "tree";
     }
-    if (toolName === "timeline_tasks" && details?.timeline) {
+    if (isTimelineTaskTool(toolName) && details?.timeline) {
       const rec = details.timeline;
       const before = `${formatProgress(rec.before)}%`;
       const after = `${formatProgress(rec.after)}%`;
@@ -561,7 +571,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
       {/* DSH Expanded Card (16px radius, 0.5px border, --dsw-bg-code) */}
       {expanded && (
         <div className="my-1 ml-1 overflow-hidden rounded-2xl border-[0.5px] border-bd-strong bg-code">
-          {toolName === "timeline_tasks" && details?.timeline && !isError ? (
+          {isTimelineTaskTool(toolName) && details?.timeline && !isError ? (
             <div className="p-2 bg-canvas">
               <TaskReceiptCard receipt={details.timeline} onOpenTask={openTimelineTask} />
             </div>

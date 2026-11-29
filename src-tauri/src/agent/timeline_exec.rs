@@ -137,7 +137,8 @@ pub async fn handle_timeline_tool(
                 None,
             ))
         }
-        "timeline_tasks" => {
+        "timeline_task_create" | "timeline_task_update" => {
+            let is_create = tool_name == "timeline_task_create";
             let requested = match tc_args.get("tree") {
                 None | Some(Value::Null) => None,
                 Some(Value::String(s)) => match validate_id(s, "tree") {
@@ -166,6 +167,38 @@ pub async fn handle_timeline_tool(
                 Ok(p) => p,
                 Err(e) => return Ok(err_text(format!("Invalid tasks argument: {e}"))),
             };
+
+            // The two tools are mutually exclusive on purpose: a create batch that reuses an
+            // existing id would silently turn into an update (and vice-versa a typo in an update
+            // would spawn a title-less task), so reject the mismatch up front.
+            let existing: HashSet<&str> = tree.tasks.iter().map(|t| t.id.as_str()).collect();
+            if let Some(bad) = patches
+                .iter()
+                .find(|p| existing.contains(p.id.as_str()) == is_create)
+            {
+                return Ok(err_text(if is_create {
+                    format!(
+                        "Task id '{}' already exists; update it with timeline_task_update instead.",
+                        bad.id
+                    )
+                } else {
+                    format!(
+                        "Task id '{}' does not exist in this tree; create it with timeline_task_create (with a `title`).",
+                        bad.id
+                    )
+                }));
+            }
+            if is_create {
+                if let Some(bad) = patches
+                    .iter()
+                    .find(|p| p.title.as_deref().is_none_or(|t| t.trim().is_empty()))
+                {
+                    return Ok(err_text(format!(
+                        "New task '{}' is missing required `title` (1–120 chars).",
+                        bad.id
+                    )));
+                }
+            }
 
             let at = Utc::now().timestamp_millis();
             let patched_tasks = match patch_tasks(&tree.tasks, &patches, at, max_tasks, false) {
@@ -775,5 +808,120 @@ pub fn build_timeline_turn_reminder(
         None
     } else {
         Some(sections.join("\n\n"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn tree_with_one_task() -> (Arc<tokio::sync::Mutex<SessionManager>>, EventSink) {
+        let dir = std::env::temp_dir().join(format!("pragent_tl_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mgr = SessionManager::create_with_options(
+            &dir,
+            Some(&dir),
+            false,
+            "mock",
+            "m1",
+            crate::config::settings::ThinkingLevel::Off,
+            None,
+        )
+        .unwrap();
+        let arc = Arc::new(tokio::sync::Mutex::new(mgr));
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = EventSink::Channel(tx);
+        let settings = PiSettings::default();
+
+        handle_timeline_tool(
+            "timeline_tree",
+            "c1",
+            &json!({ "action": "start", "title": "T" }),
+            &arc,
+            &settings,
+            &sink,
+        )
+        .await
+        .unwrap();
+        handle_timeline_tool(
+            "timeline_task_create",
+            "c2",
+            &json!({ "tasks": [{ "id": "a", "title": "First" }] }),
+            &arc,
+            &settings,
+            &sink,
+        )
+        .await
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        (arc, sink)
+    }
+
+    fn text_of(out: &ToolExecutionOutput) -> String {
+        match &out.content[0] {
+            ToolResultContentPart::Text { text } => text.clone(),
+            other => panic!("expected text part, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn create_and_update_are_mutually_exclusive() {
+        let (arc, sink) = tree_with_one_task().await;
+        let settings = PiSettings::default();
+
+        // Reusing an existing id through create must not silently become an update.
+        let dup = handle_timeline_tool(
+            "timeline_task_create",
+            "c3",
+            &json!({ "tasks": [{ "id": "a", "title": "Renamed" }] }),
+            &arc,
+            &settings,
+            &sink,
+        )
+        .await
+        .unwrap();
+        assert!(dup.is_error);
+        assert!(text_of(&dup).contains("already exists"));
+
+        // A typo in update must not spawn a title-less task (the original bug).
+        let ghost = handle_timeline_tool(
+            "timeline_task_update",
+            "c4",
+            &json!({ "tasks": [{ "id": "baseline", "description": "go build" }] }),
+            &arc,
+            &settings,
+            &sink,
+        )
+        .await
+        .unwrap();
+        assert!(ghost.is_error);
+        assert!(text_of(&ghost).contains("does not exist"));
+
+        // Create without title is rejected even though the patch type makes title optional.
+        let no_title = handle_timeline_tool(
+            "timeline_task_create",
+            "c5",
+            &json!({ "tasks": [{ "id": "b", "description": "only description" }] }),
+            &arc,
+            &settings,
+            &sink,
+        )
+        .await
+        .unwrap();
+        assert!(no_title.is_error);
+        assert!(text_of(&no_title).contains("missing required `title`"));
+
+        // A legitimate update may omit title and must succeed.
+        let ok = handle_timeline_tool(
+            "timeline_task_update",
+            "c6",
+            &json!({ "tasks": [{ "id": "a", "status": "done", "done": [1, 1], "note": "finished" }] }),
+            &arc,
+            &settings,
+            &sink,
+        )
+        .await
+        .unwrap();
+        assert!(!ok.is_error);
     }
 }

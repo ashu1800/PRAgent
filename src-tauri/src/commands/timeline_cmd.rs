@@ -99,7 +99,7 @@ fn format_annotation_prompt(view: &TimelineView, ann: &TimelineAnnotation) -> St
 
     if let Some(ctrl) = &ann.control {
         format!(
-            "Timeline work control request ({}):\nReply reference: {}\nContext: {}\nUser request: {}\n\nRecord any task state changes with timeline_tasks, then use timeline_reply with id=\"{}\" to report the outcome or blocker.",
+            "Timeline work control request ({}):\nReply reference: {}\nContext: {}\nUser request: {}\n\nRecord new tasks with timeline_task_create and task state changes with timeline_task_update, then use timeline_reply with id=\"{}\" to report the outcome or blocker.",
             match ctrl.action {
                 ControlAction::Pause => "pause",
                 ControlAction::Resume => "resume",

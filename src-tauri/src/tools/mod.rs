@@ -330,7 +330,12 @@ pub fn is_subagent_tool_name(name: &str) -> bool {
 pub fn is_timeline_tool_name(name: &str) -> bool {
     matches!(
         name,
-        "timeline_tree" | "timeline_tasks" | "timeline_pull" | "timeline_read" | "timeline_reply"
+        "timeline_tree"
+            | "timeline_task_create"
+            | "timeline_task_update"
+            | "timeline_pull"
+            | "timeline_read"
+            | "timeline_reply"
     )
 }
 
@@ -475,20 +480,23 @@ pub fn team_tool_definitions() -> Vec<ToolDefinition> {
 /// Persistent task tree, progress tracking, and discussion tools modeled after
 /// DeepSeek Harness `@deepseek-ai/dsh-timeline`.
 pub fn timeline_tool_definitions(task_prompt: &str, max_tasks: usize) -> Vec<ToolDefinition> {
-    let tasks_desc = if task_prompt.trim().is_empty() {
-        "Patch tasks in one tree. Send parents and children in the same batch when adding a branch. Groups derive status and progress from their leaves. The batch is atomic and omitted tasks and fields stay unchanged.".to_string()
+    let guidance = if task_prompt.trim().is_empty() {
+        String::new()
     } else {
-        format!(
-            "Patch tasks in one tree. Send parents and children in the same batch when adding a branch. Groups derive status and progress from their leaves. The batch is atomic and omitted tasks and fields stay unchanged.\n\nTask writing guidance:\n{}",
-            task_prompt.trim()
-        )
+        format!("\n\nTask writing guidance:\n{}", task_prompt.trim())
     };
+    let create_desc = format!(
+        "Create one unowned pending task on the shared task tree. Send parents and children in the same batch when adding a branch. Every item MUST include both `id` and `title`; existing ids are rejected (use timeline_task_update for those). The batch is atomic.{guidance}"
+    );
+    let update_desc = format!(
+        "Patch existing tasks in one tree. Omitted tasks and fields stay unchanged; the batch is atomic. Every item MUST reference an existing `id` (use timeline_task_create for new tasks). Any change to `status`, `done`, `parent`, or `weight` MUST include a non-empty `note` summarizing what changed (`details` cannot replace `note`). Groups derive status and progress from their leaves.{guidance}"
+    );
     let pull_default = max_tasks.min(12);
 
     vec![
         ToolDefinition {
             name: "timeline_tree".to_string(),
-            description: "Start and select a new task tree, or select an existing tree for the goal. Add or edit tasks with timeline_tasks.".to_string(),
+            description: "Start and select a new task tree, or select an existing tree for the goal. Add tasks with timeline_task_create and edit them with timeline_task_update.".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -514,8 +522,8 @@ pub fn timeline_tool_definitions(task_prompt: &str, max_tasks: usize) -> Vec<Too
             }),
         },
         ToolDefinition {
-            name: "timeline_tasks".to_string(),
-            description: tasks_desc,
+            name: "timeline_task_create".to_string(),
+            description: create_desc,
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -525,22 +533,67 @@ pub fn timeline_tool_definitions(task_prompt: &str, max_tasks: usize) -> Vec<Too
                     },
                     "tasks": {
                         "type": "array",
-                        "description": "Nonempty batch. Every new task MUST provide both `id` and `title` (`description` is optional and cannot replace `title`). Every update to an existing task's `status`, `done`, `parent`, or `weight` MUST include a non-empty `note` summarizing what changed (`details` cannot replace `note`).",
+                        "description": "Nonempty batch of NEW tasks. Every item requires `id` and `title`.",
                         "items": {
                             "type": "object",
                             "additionalProperties": false,
                             "properties": {
                                 "id": {
                                     "type": "string",
-                                    "description": "Stable task ID within this tree, 1–80 characters. Example: check-save. Reuse it for updates."
+                                    "description": "Stable task ID within this tree, 1–80 characters, not used by any existing task. Example: check-save."
                                 },
                                 "parent": {
                                     "oneOf": [{ "type": "string" }, { "type": "null" }],
-                                    "description": "Parent task ID in this tree. Omit for a new root or to keep the parent on update. Use null to move to the root."
+                                    "description": "Parent task ID in this tree. Omit for a new root."
                                 },
                                 "title": {
                                     "type": "string",
-                                    "description": "REQUIRED for every new task (1–120 non-empty characters). Do not omit `title` or put it only in `description`. Optional when updating an existing task."
+                                    "description": "REQUIRED. Short outcome-based title, 1–120 characters."
+                                },
+                                "description": {
+                                    "type": "string",
+                                    "description": "Optional task scope, at most 320 characters."
+                                },
+                                "weight": {
+                                    "type": "number",
+                                    "description": "Relative effort among siblings. Use positive numbers, including fractions. Defaults to 1."
+                                }
+                            },
+                            "required": ["id", "title"]
+                        }
+                    }
+                },
+                "required": ["tasks"]
+            }),
+        },
+        ToolDefinition {
+            name: "timeline_task_update".to_string(),
+            description: update_desc,
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "tree": {
+                        "type": "string",
+                        "description": "Existing tree ID. Defaults to the selected tree. The write selects this tree."
+                    },
+                    "tasks": {
+                        "type": "array",
+                        "description": "Nonempty batch of EXISTING tasks. Every item requires `id`; new ids are rejected.",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                                "id": {
+                                    "type": "string",
+                                    "description": "Existing task ID within this tree."
+                                },
+                                "parent": {
+                                    "oneOf": [{ "type": "string" }, { "type": "null" }],
+                                    "description": "Parent task ID in this tree. Omit to keep the current parent. Use null to move to the root."
+                                },
+                                "title": {
+                                    "type": "string",
+                                    "description": "Replacement title, 1–120 characters. Omit to keep the current title."
                                 },
                                 "description": {
                                     "type": "string",

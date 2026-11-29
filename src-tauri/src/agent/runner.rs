@@ -1852,7 +1852,11 @@ async fn run_loop(
                     )
                     .await;
                     if let Ok(ref out) = res {
-                        if tc_name == "timeline_tasks" && !out.is_error {
+                        if matches!(
+                            tc_name.as_str(),
+                            "timeline_task_create" | "timeline_task_update"
+                        ) && !out.is_error
+                        {
                             stale_timeline_steps = 0;
                         }
                     }

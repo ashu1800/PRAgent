@@ -58,8 +58,11 @@ export function summarizeCompletedCalls(
       case "timeline_tree":
         pushUnique(t("tl.tool.verb.tree"));
         break;
-      case "timeline_tasks":
-        pushUnique(t("tl.tool.verb.tasks"));
+      case "timeline_task_create":
+        pushUnique(t("tl.tool.verb.taskCreate"));
+        break;
+      case "timeline_task_update":
+        pushUnique(t("tl.tool.verb.taskUpdate"));
         break;
       case "timeline_pull":
         pushUnique(t("tl.tool.verb.pull"));
@@ -122,8 +125,10 @@ export function describeRunningCall(c: ToolCardProps, t: TranslateFn): string {
         return t("tool.running.goal");
       case "timeline_tree":
         return t("tl.tool.running.tree");
-      case "timeline_tasks":
-        return t("tl.tool.running.tasks");
+      case "timeline_task_create":
+        return t("tl.tool.running.taskCreate");
+      case "timeline_task_update":
+        return t("tl.tool.running.taskUpdate");
       case "timeline_pull":
         return t("tl.tool.running.pull");
       case "timeline_read":
