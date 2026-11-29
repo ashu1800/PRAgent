@@ -15,18 +15,20 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 ## Releasing a New Version
 
+**Release notes language: always write `--message` in Simplified Chinese (简体中文).** The message becomes the release commit title (`Release vX.Y.Z: <summary>`), the annotated tag message, and the user-facing summary on the GitHub Release page, so it must be readable by Chinese-speaking users. Keep code identifiers, tool names, and version numbers in their original form.
+
 Use the unified cross-platform release script [`scripts/release.mjs`](scripts/release.mjs):
 
 ```bash
 # Default patch bump (e.g. 0.3.7 -> 0.3.8), waits for CI build and promotes Draft -> Latest:
-pnpm release -- --message "Short release summary"
+pnpm release -- --message "修复会话切换后思考块不收起的问题"
 
 # Explicit bump type or version:
-pnpm release minor -- --message "Short summary"
-pnpm release 0.4.0 -- --message "Short summary"
+pnpm release minor -- --message "新增 Agent Team 共享任务看板"
+pnpm release 0.4.0 -- --message "新增 Agent Team 共享任务看板"
 
 # Push without blocking locally (release.yml still promotes Draft -> Latest automatically once all builds pass):
-pnpm release -- --no-wait --message "Short summary"
+pnpm release -- --no-wait --message "完全权限模式下内置工具不再受工作区边界限制"
 
 # Promote an already-built Draft release to Latest (verifies latest.json + assets first):
 pnpm release -- --promote v0.3.7
@@ -49,5 +51,6 @@ pnpm release -- --dry-run
 
 ### Important CI / GitHub Release Notes
 
+- The `--message` text (Chinese, see above) is the single source for the release summary: it lands in the commit title, the tag annotation, and the GitHub Release. Do not rewrite it into English at any of those steps.
 - Pushing tag `v*` automatically triggers `.github/workflows/release.yml`, which builds signed desktop bundles for Windows, macOS (`aarch64` & `x86_64`), and Linux into a Draft Release (`latest.json` updater artifacts), then runs `publish-release` to promote Draft → `Latest` once all targets pass.
 - **Do not** manually pre-create an empty Draft Release with the same `vX.Y.Z` tag on GitHub before pushing the tag; let `tauri-action` create and populate the draft release.
