@@ -224,7 +224,7 @@ function runInherit(cmd, args, cwd) {
   const res = spawnSync(cmd, args, {
     cwd,
     stdio: "inherit",
-    shell: process.platform === "win32" && (cmd === "pnpm" || cmd === "gh"),
+    shell: process.platform === "win32" && cmd === "pnpm",
   });
   if (res.status !== 0) {
     throw new Error(`Command failed (${res.status ?? "signal"}): ${cmd} ${args.join(" ")}`);
@@ -236,7 +236,7 @@ function runCapture(cmd, args, cwd) {
     cwd,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
-    shell: process.platform === "win32" && (cmd === "pnpm" || cmd === "gh"),
+    shell: process.platform === "win32" && cmd === "pnpm",
   }).trim();
 }
 
@@ -269,10 +269,19 @@ function findReleaseWorkflowRun(rootDir, tag) {
   return null;
 }
 
+function getLatestReleaseTag(rootDir) {
+  try {
+    const raw = runCapture("gh", ["release", "view", "--json", "tagName"], rootDir);
+    return JSON.parse(raw).tagName ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function promoteDraftToLatest(rootDir, tag, { force = false } = {}) {
   const raw = runCapture(
     "gh",
-    ["release", "view", tag, "--json", "isDraft,isLatest,url,assets"],
+    ["release", "view", tag, "--json", "isDraft,url,assets"],
     rootDir
   );
   const rel = JSON.parse(raw);
@@ -291,7 +300,7 @@ function promoteDraftToLatest(rootDir, tag, { force = false } = {}) {
     }
   }
 
-  if (!rel.isDraft && rel.isLatest) {
+  if (!rel.isDraft && getLatestReleaseTag(rootDir) === tag) {
     console.log(`\nRelease ${tag} is already published as Latest: ${rel.url}`);
     return;
   }
@@ -299,12 +308,13 @@ function promoteDraftToLatest(rootDir, tag, { force = false } = {}) {
   runInherit("gh", ["release", "edit", tag, "--draft=false", "--latest"], rootDir);
   const afterRaw = runCapture(
     "gh",
-    ["release", "view", tag, "--json", "isDraft,isLatest,url,assets"],
+    ["release", "view", tag, "--json", "isDraft,url,assets"],
     rootDir
   );
   const after = JSON.parse(afterRaw);
+  const isLatestNow = getLatestReleaseTag(rootDir) === tag;
   console.log(
-    `\nPromoted ${tag} -> published=${!after.isDraft}, latest=${after.isLatest}, assets=${after.assets?.length ?? 0}`
+    `\nPromoted ${tag} -> published=${!after.isDraft}, latest=${isLatestNow}, assets=${after.assets?.length ?? 0}`
   );
   console.log(`Release URL: ${after.url}`);
 }
