@@ -15,6 +15,7 @@ import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
 import { isGoalContinuePrompt } from "@/lib/agentHelpers";
 import { groupEntriesIntoTurns, isUserTurnBoundary, windowTurnGroups } from "@/lib/chatTurns";
+import { wheelTargetsNestedScroller } from "@/lib/scroll";
 import { useShallow } from "zustand/react/shallow";
 import type { PairedToolResult } from "./MessageBubble";
 import { TaskTurn, type TurnUsage } from "./TaskTurn";
@@ -323,6 +324,19 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     setAutoStick(false);
   };
 
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    // Only a real scroll-up counts; on short (non-scrollable) chats a wheel
+    // tick must not drop auto-stick and flash the "jump to bottom" button.
+    if (e.deltaY >= 0 || el.scrollHeight <= el.clientHeight) return;
+    // A wheel tick that a nested scroller can consume (streaming thinking area, code blocks,
+    // tool output) scrolls that element only: overscroll containment keeps the chat still.
+    // Releasing auto-stick here would leave the chat parked while new content keeps growing
+    // underneath the composer, so only a tick aimed at the conversation itself counts.
+    if (wheelTargetsNestedScroller(e.target, el, e.deltaY)) return;
+    releaseAutoStick();
+  };
+
   const handleScroll = () => {
     if (scrollRafRef.current !== null) return;
     scrollRafRef.current = requestAnimationFrame(() => {
@@ -560,12 +574,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       <div
         ref={scrollRef}
         onScroll={handleScroll}
-        onWheel={(e) => {
-          const el = e.currentTarget;
-          // Only a real scroll-up counts; on short (non-scrollable) chats a wheel
-          // tick must not drop auto-stick and flash the "jump to bottom" button.
-          if (e.deltaY < 0 && el.scrollHeight > el.clientHeight) releaseAutoStick();
-        }}
+        onWheel={handleWheel}
         className={`no-scrollbar relative flex-1 overflow-y-auto flex flex-col ${
           sessionStatusOpen
             ? "pl-4 max-lg:pr-[var(--ui-details-reserve)] lg:px-4 xl:pl-3"

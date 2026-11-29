@@ -552,6 +552,61 @@ mod tests {
         let ds = build_openai_chat_body(&ds_req);
         // Active turn assistant keeps reasoning_content for DeepSeek
         assert_eq!(ds["messages"][2]["reasoning_content"], "ponder");
+
+        // Other OpenAI-compatible reasoning vendors (e.g. GLM through a relay) need the same
+        // passthrough: without it the model writes its reasoning into `content` after tool calls.
+        let mut glm_req = ds_req;
+        glm_req.model.provider = "magpie".to_string();
+        glm_req.model.id = "glm-5.4".to_string();
+        glm_req.model.base_url = "https://relay.example.com/v1".to_string();
+        let glm_parts: Vec<AssistantContentPart> = match &glm_req.messages[1] {
+            AgentMessage::Assistant { content, .. } => content
+                .iter()
+                .map(|p| match p {
+                    AssistantContentPart::Thinking { thinking, .. } => {
+                        AssistantContentPart::Thinking {
+                            thinking: thinking.clone(),
+                            thinking_signature: None,
+                        }
+                    }
+                    other => other.clone(),
+                })
+                .collect(),
+            _ => unreachable!("messages[1] is the assistant message built above"),
+        };
+        glm_req.messages[1] = AgentMessage::Assistant {
+            content: glm_parts,
+            api: ApiProtocol::OpenaiCompletions,
+            provider: "magpie".to_string(),
+            model: "glm-5.4".to_string(),
+            usage: None,
+            stop_reason: None,
+            error_message: None,
+            timestamp: 2,
+        };
+        let glm = build_openai_chat_body(&glm_req);
+        assert_eq!(glm["messages"][2]["reasoning_content"], "ponder");
+
+        // OpenAI itself rejects unknown message fields, so it must never be sent there.
+        let mut oai_req = glm_req.clone();
+        oai_req.model.provider = "openai".to_string();
+        oai_req.model.base_url = "https://api.openai.com/v1".to_string();
+        let oai = build_openai_chat_body(&oai_req);
+        assert!(oai["messages"][2].get("reasoning_content").is_none());
+
+        // Reasoning from a finished (earlier) turn is dropped for every vendor.
+        let mut earlier_req = glm_req.clone();
+        earlier_req.messages.insert(
+            2,
+            AgentMessage::User {
+                content: vec![UserContentPart::Text {
+                    text: "next turn".to_string(),
+                }],
+                timestamp: 3,
+            },
+        );
+        let earlier = build_openai_chat_body(&earlier_req);
+        assert!(earlier["messages"][2].get("reasoning_content").is_none());
     }
 
     #[test]

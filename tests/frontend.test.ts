@@ -30,6 +30,7 @@ import { getContextBreakdown } from "../src/lib/contextStats.ts";
 import { advanceSmoothCursor } from "../src/lib/streamSmoothing.ts";
 import { splitStreamingMarkdownBlocks } from "../src/lib/markdownBlocks.ts";
 import { resolveProviderIconKey } from "../src/lib/providerBrand.ts";
+import { wheelTargetsNestedScroller } from "../src/lib/scroll.ts";
 import {
   extractFileName,
   getFileTypeTone,
@@ -1063,5 +1064,94 @@ describe("release script helpers", () => {
 
     const sampleJson = `{\n  "name": "pragent",\n  "version": "0.3.7"\n}\n`;
     assert.match(bumpJsonVersion(sampleJson, "0.3.8"), /"version": "0\.3\.8"/);
+  });
+});
+
+describe("nested scroller wheel chaining", () => {
+  type FakeEl = {
+    parentElement: FakeEl | null;
+    overflowY: string;
+    overscrollBehaviorY: string;
+    scrollHeight: number;
+    clientHeight: number;
+    scrollTop: number;
+  };
+  const el = (parent: FakeEl | null, style: Partial<FakeEl> = {}): FakeEl => ({
+    parentElement: parent,
+    overflowY: "visible",
+    overscrollBehaviorY: "auto",
+    scrollHeight: 0,
+    clientHeight: 0,
+    scrollTop: 0,
+    ...style,
+  });
+  const styles = new Map<object, FakeEl>();
+  const originalGetComputedStyle = globalThis.getComputedStyle;
+  const withDom = (run: () => void) => {
+    globalThis.getComputedStyle = ((node: object) => {
+      const s = styles.get(node);
+      if (!s) throw new Error("unstyled fake element");
+      return { overflowY: s.overflowY, overscrollBehaviorY: s.overscrollBehaviorY } as CSSStyleDeclaration;
+    }) as typeof getComputedStyle;
+    try {
+      run();
+    } finally {
+      globalThis.getComputedStyle = originalGetComputedStyle;
+    }
+  };
+
+  it("keeps a tick inside a thinking area that can still scroll", () => {
+    const chat = el(null, { overflowY: "auto", scrollHeight: 900, clientHeight: 500, scrollTop: 400 });
+    const inner = el(chat, { overflowY: "auto", overscrollBehaviorY: "contain", scrollHeight: 340, clientHeight: 260, scrollTop: 80 });
+    const text = el(inner);
+    styles.set(chat, chat);
+    styles.set(inner, inner);
+    styles.set(text, text);
+    withDom(() => {
+      assert.equal(wheelTargetsNestedScroller(text, chat, -120), true);
+      assert.equal(wheelTargetsNestedScroller(inner, chat, 120), true);
+    });
+  });
+
+  it("keeps a tick on an overscroll-contained area even with nothing to scroll", () => {
+    const chat = el(null, { overflowY: "auto", scrollHeight: 900, clientHeight: 500, scrollTop: 400 });
+    const inner = el(chat, { overflowY: "auto", overscrollBehaviorY: "contain", scrollHeight: 21, clientHeight: 21, scrollTop: 0 });
+    const text = el(inner);
+    styles.set(chat, chat);
+    styles.set(inner, inner);
+    styles.set(text, text);
+    withDom(() => {
+      assert.equal(wheelTargetsNestedScroller(text, chat, -120), true);
+      assert.equal(wheelTargetsNestedScroller(inner, chat, -120), true);
+    });
+  });
+
+  it("lets a tick aimed at the conversation release auto-stick", () => {
+    const chat = el(null, { overflowY: "auto", scrollHeight: 900, clientHeight: 500, scrollTop: 400 });
+    const bubble = el(chat);
+    const text = el(bubble);
+    styles.set(chat, chat);
+    styles.set(bubble, bubble);
+    styles.set(text, text);
+    withDom(() => {
+      assert.equal(wheelTargetsNestedScroller(text, chat, -120), false);
+      assert.equal(wheelTargetsNestedScroller(chat, chat, -120), false);
+      assert.equal(wheelTargetsNestedScroller(null, chat, -120), false);
+    });
+  });
+
+  it("chains past an un-contained scroller that is already at its edge", () => {
+    const chat = el(null, { overflowY: "auto", scrollHeight: 900, clientHeight: 500, scrollTop: 400 });
+    const code = el(chat, { overflowY: "auto", scrollHeight: 300, clientHeight: 120, scrollTop: 0 });
+    const line = el(code);
+    styles.set(chat, chat);
+    styles.set(code, code);
+    styles.set(line, line);
+    withDom(() => {
+      // Scrolling up at the top edge of a plain code block chains to the chat.
+      assert.equal(wheelTargetsNestedScroller(line, chat, -120), false);
+      // Scrolling down is still consumed by the code block itself.
+      assert.equal(wheelTargetsNestedScroller(line, chat, 120), true);
+    });
   });
 });

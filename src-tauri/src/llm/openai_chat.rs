@@ -395,7 +395,16 @@ pub fn build_openai_chat_body(req: &LlmRequest) -> Value {
 
     let is_deepseek =
         req.model.provider == "deepseek" || req.model.base_url.contains("deepseek.com");
-    // Find index of last User message so DeepSeek only keeps reasoning_content inside active turn
+    let is_openai_endpoint = req.model.provider == "openai"
+        || req.model.base_url.contains("api.openai.com")
+        || req.model.base_url.contains("openai.com");
+    // OpenAI's own API rejects unknown message fields, but every other OpenAI-compatible
+    // reasoning vendor (DeepSeek, Zhipu GLM, Qwen, Kimi, …) expects the assistant messages of
+    // the active turn to carry their `reasoning_content` back. Without it the model loses its
+    // chain of thought across tool calls and falls back to writing its reasoning into `content`,
+    // which then shows up in the transcript as if it were the reply.
+    let passthrough_reasoning = req.model.reasoning && !is_openai_endpoint;
+    // Find index of last User message so reasoning_content is only kept inside the active turn
     let last_user_idx = req
         .messages
         .iter()
@@ -473,7 +482,7 @@ pub fn build_openai_chat_body(req: &LlmRequest) -> Value {
                 if !tool_calls.is_empty() {
                     obj.insert("tool_calls".to_string(), Value::Array(tool_calls));
                 }
-                if is_deepseek && idx > last_user_idx && !reasoning_buf.is_empty() {
+                if passthrough_reasoning && idx > last_user_idx && !reasoning_buf.is_empty() {
                     obj.insert("reasoning_content".to_string(), json!(reasoning_buf));
                 }
                 messages.push(Value::Object(obj));
@@ -583,9 +592,6 @@ pub fn build_openai_chat_body(req: &LlmRequest) -> Value {
         }
     }
 
-    let is_openai_endpoint = req.model.provider == "openai"
-        || req.model.base_url.contains("api.openai.com")
-        || req.model.base_url.contains("openai.com");
     if is_openai_endpoint {
         if let Some(ref sid) = req.session_id {
             if !sid.is_empty() {

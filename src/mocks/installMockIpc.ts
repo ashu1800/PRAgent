@@ -69,14 +69,24 @@ async function streamReply(sessionId: string, text: string, ch: ChannelRef) {
   emit({ type: "messageStart", entryId, role: "assistant" });
   emit({ type: "thinkingStart", contentIndex: 0 });
   // Long enough to observe the live block expanded in place, then auto-collapse when done.
-  for (const piece of [
-    "先确认用户的真实意图，再决定要不要动代码。",
-    "阅读现有实现，理清从输入到渲染的完整数据流。",
-    "对照截图逐项核对：默认展开、完成后收起、位置随消息流而不是固定在输入框上方。",
-    "检查 store 里 thinkingStartedAt 与 thinkingDurationMs 的写入时机是否与 parts 同步。",
-    "还要确认 hideThinking 设置下整个块不渲染，以及长文本时滚动区的高度上限生效。",
-    "最后跑一遍 tsc 和单测，确保没有悬空引用。",
-  ]) {
+  // `长思考` makes the block exceed its 260px scroll cap, so nested-scroll regressions can be reproduced.
+  const longThinking = /长思考/.test(text);
+  const thinkingPieces = longThinking
+    ? Array.from({ length: 10 }, (_, i) =>
+        Array.from(
+          { length: 4 },
+          (_, j) => `第 ${i + 1} 段推理 ${j + 1}：检查嵌套滚动区的 wheel 冒泡是否会误释放外层贴底，并核对输入框遮挡情况。`
+        ).join("")
+      )
+    : [
+        "先确认用户的真实意图，再决定要不要动代码。",
+        "阅读现有实现，理清从输入到渲染的完整数据流。",
+        "对照截图逐项核对：默认展开、完成后收起、位置随消息流而不是固定在输入框上方。",
+        "检查 store 里 thinkingStartedAt 与 thinkingDurationMs 的写入时机是否与 parts 同步。",
+        "还要确认 hideThinking 设置下整个块不渲染，以及长文本时滚动区的高度上限生效。",
+        "最后跑一遍 tsc 和单测，确保没有悬空引用。",
+      ];
+  for (const piece of thinkingPieces) {
     await sleep(220);
     emit({ type: "thinkingDelta", contentIndex: 0, delta: piece });
   }

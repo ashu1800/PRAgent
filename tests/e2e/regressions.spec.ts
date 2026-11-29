@@ -76,6 +76,74 @@ test("scrolling up mid-stream is respected, and reaching the bottom re-pins", as
   await expect.poll(() => distanceFromBottom(page)).toBeLessThan(4);
 });
 
+test("wheeling inside the streaming thinking block does not drop auto-stick or hide it under the composer", async ({
+  page,
+}) => {
+  await open(page, "scenario=session&theme=dark&speed=slow");
+  await composer(page).fill("长思考：在思考块内部滚动，对话要保持贴底");
+  await composer(page).press("Enter");
+  await expect.poll(async () => (await probe(page)).activeRuns).toBe(1);
+
+  // Geometry of the live thinking area relative to the sticky composer (`ready` is false until
+  // the first reasoning delta has rendered the block).
+  const thinkingVsComposer = async () =>
+    page.evaluate(() => {
+      const inner = document.querySelector<HTMLElement>(".dsh-thinking-scroll");
+      const composerBox = document.querySelector("textarea")?.closest(".dsw-shadow-composer");
+      if (!inner || !composerBox) return { ready: false } as const;
+      return {
+        ready: true as const,
+        innerScrollTop: inner.scrollTop,
+        innerOverflow: inner.scrollHeight - inner.clientHeight,
+        thinkingBottom: inner.getBoundingClientRect().bottom,
+        composerTop: composerBox.getBoundingClientRect().top,
+        jumpButton: Boolean(
+          document.querySelector('button[aria-label*="底部"], button[aria-label*="bottom" i]')
+        ),
+      };
+    });
+  const readyGeometry = async () => {
+    const g = await thinkingVsComposer(page);
+    if (!g.ready) throw new Error("thinking area or composer not found");
+    return g;
+  };
+  // Inside expect.poll an exception aborts the poll, so report "not yet" as a number instead.
+  const innerOverflow = async () => {
+    const g = await thinkingVsComposer(page);
+    return g.ready ? g.innerOverflow : -1;
+  };
+
+  // Wait until the block exceeds its 260px scroll cap, so a wheel tick really scrolls it.
+  await expect.poll(innerOverflow, { timeout: 60_000 }).toBeGreaterThan(60);
+  await expect.poll(() => distanceFromBottom(page)).toBeLessThan(4);
+  const before = await readyGeometry();
+  expect(before.jumpButton).toBe(false);
+  expect(before.innerScrollTop).toBeGreaterThan(0);
+
+  // Scroll up inside the block (reading earlier reasoning), then keep going past its top edge.
+  const inner = page.locator(".dsh-thinking-scroll");
+  await inner.hover();
+  await page.mouse.wheel(0, -120);
+  await page.waitForTimeout(300);
+  await page.mouse.wheel(0, -600);
+  await page.waitForTimeout(300);
+  const afterWheel = await readyGeometry();
+  expect(afterWheel.innerScrollTop).toBe(0);
+  expect(afterWheel.jumpButton).toBe(false);
+  expect(await distanceFromBottom(page)).toBeLessThan(4);
+
+  // More reasoning keeps streaming: the chat must keep following, with the block fully above
+  // the composer instead of growing underneath it.
+  await page.waitForTimeout(3000);
+  const later = await readyGeometry();
+  expect(later.jumpButton).toBe(false);
+  expect(await distanceFromBottom(page)).toBeLessThan(4);
+  expect(later.thinkingBottom).toBeLessThan(later.composerTop);
+  await page.screenshot({ path: "test-results/thinking-above-composer.png" });
+
+  await waitForRunsToFinish(page);
+});
+
 test("long sessions render a window, not every entry", async ({ page }) => {
   await open(page, "scenario=long&theme=dark");
   // 160 turns × 4 entries = 640 entries, above the 300-entry window.
