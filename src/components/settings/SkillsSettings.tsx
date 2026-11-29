@@ -500,6 +500,7 @@ export const SkillsSettings: React.FC = () => {
             <button
               type="button"
               onClick={() => setFormOpen(false)}
+              aria-label={t("chat.dismiss")}
               className="rounded-md p-1 text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
             >
               <X className="w-4 h-4" />
@@ -605,6 +606,7 @@ export const SkillsSettings: React.FC = () => {
             <button
               type="button"
               onClick={() => setImportOpen(false)}
+              aria-label={t("chat.dismiss")}
               className="rounded-md p-1 text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
             >
               <X className="w-4 h-4" />
@@ -646,7 +648,7 @@ export const SkillsSettings: React.FC = () => {
                   onChange={(e) =>
                     setImportScope(e.target.value === "project" ? "project" : "global")
                   }
-                  className="rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2 py-1 text-[11.5px] text-tx-primary outline-none"
+                  className="rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2 py-1 text-[11.5px] text-tx-primary"
                 >
                   <option value="global">{t("skills.scope.global")}</option>
                   {cwd && <option value="project">{t("skills.scope.project")}</option>}

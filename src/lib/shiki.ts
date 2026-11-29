@@ -1,25 +1,66 @@
-import { createHighlighter, type Highlighter } from "shiki";
+import { createHighlighterCore, type HighlighterCore } from "shiki/core";
+import { createOnigurumaEngine } from "shiki/engine/oniguruma";
 
-let highlighterPromise: Promise<Highlighter> | null = null;
+// `shiki/core` + explicit theme/lang imports: the root `shiki` entry is `bundle-full`, which
+// emits all 70 themes as chunks and inlines the 466 KB oniguruma wasm as base64.
+// Here only the two themes we use are emitted, and the wasm loads on first highlight.
+const getEngine = (() => {
+  let engine: ReturnType<typeof createOnigurumaEngine> | null = null;
+  return () => {
+    if (!engine) engine = createOnigurumaEngine(import("shiki/wasm"));
+    return engine;
+  };
+})();
 
-const PRELOADED_LANGS = [
-  "typescript",
-  "tsx",
-  "javascript",
-  "jsx",
-  "rust",
-  "json",
-  "css",
-  "html",
-  "markdown",
-  "bash",
-  "powershell",
-  "python",
-  "toml",
-  "yaml",
-  "sql",
-  "diff",
-];
+let highlighterPromise: Promise<HighlighterCore> | null = null;
+
+// Only the languages a coding agent sees most; everything else loads on demand via
+// `loadLanguage` (first use costs one local chunk fetch, ~15-180 KB).
+const PRELOADED_LANGS = ["typescript", "tsx", "javascript", "json", "bash", "markdown"] as const;
+
+// `createHighlighterCore` has no bundled-language table, so on-demand loads must map a
+// name to its chunk explicitly. Covers every language `inferLangFromPath` can produce plus
+// the common fenced-block languages; anything else falls back to plain text.
+// ponytail: explicit ~30-language allowlist; upgrade = `import.meta.glob` over shiki/langs.
+const ON_DEMAND_LANGS: Record<string, () => Promise<{ default: unknown }>> = {
+  jsx: () => import("shiki/langs/jsx.mjs"),
+  rust: () => import("shiki/langs/rust.mjs"),
+  css: () => import("shiki/langs/css.mjs"),
+  html: () => import("shiki/langs/html.mjs"),
+  powershell: () => import("shiki/langs/powershell.mjs"),
+  python: () => import("shiki/langs/python.mjs"),
+  toml: () => import("shiki/langs/toml.mjs"),
+  yaml: () => import("shiki/langs/yaml.mjs"),
+  sql: () => import("shiki/langs/sql.mjs"),
+  diff: () => import("shiki/langs/diff.mjs"),
+  go: () => import("shiki/langs/go.mjs"),
+  java: () => import("shiki/langs/java.mjs"),
+  cpp: () => import("shiki/langs/cpp.mjs"),
+  c: () => import("shiki/langs/c.mjs"),
+  csharp: () => import("shiki/langs/csharp.mjs"),
+  ruby: () => import("shiki/langs/ruby.mjs"),
+  php: () => import("shiki/langs/php.mjs"),
+  swift: () => import("shiki/langs/swift.mjs"),
+  kotlin: () => import("shiki/langs/kotlin.mjs"),
+  scala: () => import("shiki/langs/scala.mjs"),
+  vue: () => import("shiki/langs/vue.mjs"),
+  svelte: () => import("shiki/langs/svelte.mjs"),
+  vuehtml: () => import("shiki/langs/vue.mjs"),
+  dockerfile: () => import("shiki/langs/docker.mjs"),
+  docker: () => import("shiki/langs/docker.mjs"),
+  ini: () => import("shiki/langs/ini.mjs"),
+  lua: () => import("shiki/langs/lua.mjs"),
+  perl: () => import("shiki/langs/perl.mjs"),
+  shellscript: () => import("shiki/langs/shellscript.mjs"),
+  sh: () => import("shiki/langs/bash.mjs"),
+  zsh: () => import("shiki/langs/bash.mjs"),
+  make: () => import("shiki/langs/make.mjs"),
+  cmake: () => import("shiki/langs/cmake.mjs"),
+  graphql: () => import("shiki/langs/graphql.mjs"),
+  nginx: () => import("shiki/langs/nginx.mjs"),
+  latex: () => import("shiki/langs/latex.mjs"),
+  tex: () => import("shiki/langs/latex.mjs"),
+};
 
 const MAX_HIGHLIGHT_CACHE = 120;
 const MAX_HIGHLIGHT_CACHE_BYTES = 4 * 1024 * 1024;
@@ -47,11 +88,12 @@ function evictOldestHighlight() {
   highlightCacheBytes = Math.max(0, highlightCacheBytes - entry.bytes);
 }
 
-function getHighlighter(): Promise<Highlighter> {
+function getHighlighter(): Promise<HighlighterCore> {
   if (!highlighterPromise) {
-    highlighterPromise = createHighlighter({
-      themes: ["github-light", "github-dark"],
-      langs: PRELOADED_LANGS,
+    highlighterPromise = createHighlighterCore({
+      themes: [import("shiki/themes/github-light.mjs"), import("shiki/themes/github-dark.mjs")],
+      langs: PRELOADED_LANGS.map((l) => import(`shiki/langs/${l}.mjs`)),
+      engine: getEngine(),
     }).catch((err) => {
       highlighterPromise = null;
       throw err;
@@ -92,6 +134,43 @@ export function inferLangFromPath(path: string): string {
   return map[ext] || "text";
 }
 
+// `codeToHtml` is synchronous CPU work (10-15 ms per 60-line block). Multiple CodeBlocks
+// settle in the same macro-task and would run back-to-back without yielding; a message
+// with 10 blocks blocked the main thread for 120 ms. Serialize them with a yield between
+// jobs so the browser can paint in between.
+type HighlightJob = () => void;
+let jobQueue: HighlightJob[] = [];
+let drainScheduled = false;
+
+function scheduleDrain() {
+  if (drainScheduled) return;
+  drainScheduled = true;
+  const runNext = () => {
+    const job = jobQueue.shift();
+    if (!job) {
+      drainScheduled = false;
+      return;
+    }
+    job();
+    const idle = typeof requestIdleCallback === "function" ? requestIdleCallback : (cb: () => void) => setTimeout(cb, 0);
+    idle(runNext);
+  };
+  setTimeout(runNext, 0);
+}
+
+function enqueueHighlight<T>(work: () => T): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    jobQueue.push(() => {
+      try {
+        resolve(work());
+      } catch (err) {
+        reject(err);
+      }
+    });
+    scheduleDrain();
+  });
+}
+
 export async function highlightCodeHtml(
   code: string,
   lang: string,
@@ -113,16 +192,21 @@ export async function highlightCodeHtml(
     const hl = await getHighlighter();
     const loaded = hl.getLoadedLanguages();
     if (!loaded.includes(normalized)) {
+      const loader = ON_DEMAND_LANGS[normalized];
+      if (!loader) return null;
       try {
-        await hl.loadLanguage(normalized as never);
+        const mod = await loader();
+        await hl.loadLanguage(mod.default as never);
       } catch {
         return null;
       }
     }
-    const html = hl.codeToHtml(code, {
-      lang: normalized,
-      theme: themeMode === "dark" ? "github-dark" : "github-light",
-    });
+    const html = await enqueueHighlight(() =>
+      hl.codeToHtml(code, {
+        lang: normalized,
+        theme: themeMode === "dark" ? "github-dark" : "github-light",
+      })
+    );
     const entryBytes = html.length * 2;
     while (
       highlightCache.size >= MAX_HIGHLIGHT_CACHE ||

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { memo, useState } from "react";
 import {
   AlertCircle,
   ChevronDown,
@@ -172,7 +172,7 @@ export const CallsDiffStat: React.FC<{
   );
 };
 
-export const ToolCallGroup: React.FC<ToolCallGroupProps> = ({ calls }) => {
+export const ToolCallGroup: React.FC<ToolCallGroupProps> = memo(({ calls }) => {
   const groupToolCalls = useAppStore((s) => s.groupToolCalls);
 
   if (!groupToolCalls) {
@@ -186,7 +186,7 @@ export const ToolCallGroup: React.FC<ToolCallGroupProps> = ({ calls }) => {
   }
 
   if (calls.length === 1) {
-    return <ToolCard {...calls[0]} />;
+    return <ToolCard key={calls[0].toolCallId} {...calls[0]} />;
   }
 
   const runningCall = calls.find(
@@ -201,7 +201,8 @@ export const ToolCallGroup: React.FC<ToolCallGroupProps> = ({ calls }) => {
       errorCount={errorCount}
     />
   );
-};
+});
+ToolCallGroup.displayName = "ToolCallGroup";
 
 const GroupedCallsInner: React.FC<{
   calls: ToolCardProps[];

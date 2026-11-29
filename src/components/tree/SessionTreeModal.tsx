@@ -17,7 +17,8 @@ interface PositionedNode {
 export const SessionTreeModal: React.FC = () => {
   const open = useAppStore((s) => s.treeModalOpen);
   const setOpen = useAppStore((s) => s.setTreeModalOpen);
-  const current = useSessionStore((s) => s.current);
+  const sessionId = useSessionStore((s) => s.current?.sessionId ?? null);
+  const activeLeafId = useSessionStore((s) => s.current?.activeLeafId ?? null);
   const isRunning = useSessionStore((s) => s.isRunning);
   const switchBranch = useSessionStore((s) => s.switchBranch);
   const forkFrom = useSessionStore((s) => s.forkFrom);
@@ -31,9 +32,6 @@ export const SessionTreeModal: React.FC = () => {
   const [summarizeAbandoned, setSummarizeAbandoned] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const dialogRef = useFocusTrap<HTMLDivElement>(open);
-
-  const sessionId = current?.sessionId ?? null;
-  const activeLeafId = current?.activeLeafId ?? null;
 
   useEffect(() => {
     if (!open || !sessionId) return;
@@ -89,7 +87,7 @@ export const SessionTreeModal: React.FC = () => {
     });
   }, [nodes, filterMode, searchQuery]);
 
-  if (!open || !current) return null;
+  if (!open || !sessionId) return null;
 
   const selectedNode = nodes.find((n) => n.id === selectedId) || null;
 
@@ -125,7 +123,7 @@ export const SessionTreeModal: React.FC = () => {
     setActionError(null);
     try {
       await setLabel(selectedNode.id, next.trim() || null);
-      const refreshed = await api.sessionGetTree(current.sessionId);
+      const refreshed = await api.sessionGetTree(sessionId);
       setNodes(refreshed);
     } catch (err) {
       setActionError(String(err));
@@ -139,7 +137,7 @@ export const SessionTreeModal: React.FC = () => {
         role="dialog"
         aria-modal="true"
         aria-labelledby="session-tree-dialog-title"
-        className="flex h-[80vh] w-full max-w-3xl flex-col rounded-[20px] bg-elevated dsw-shadow-popover overflow-hidden"
+        className="flex h-[80vh] w-full max-w-3xl flex-col rounded-[var(--ui-radius-dialog)] bg-elevated dsw-shadow-popover overflow-hidden"
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b-[0.5px] border-bd-divider px-5 py-3.5">

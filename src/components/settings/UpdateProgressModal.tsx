@@ -62,7 +62,7 @@ export const UpdateProgressModal: React.FC = () => {
         aria-modal="true"
         aria-label={t("updater.modal.title")}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[440px] rounded-2xl border border-bd-subtle bg-elevated dsw-shadow-popover overflow-hidden"
+        className="w-full max-w-[440px] rounded-[var(--ui-radius-dialog)] border border-bd-subtle bg-elevated dsw-shadow-popover overflow-hidden"
       >
         <div className="flex items-center justify-between gap-3 border-b border-bd-subtle px-5 py-3.5">
           <div className="flex items-center gap-2.5 min-w-0">

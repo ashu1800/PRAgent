@@ -72,7 +72,7 @@ export const ShortcutCheatsheetModal: React.FC = () => {
         aria-modal="true"
         aria-labelledby="cheatsheet-dialog-title"
         onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[82vh] w-full max-w-3xl flex-col rounded-[var(--ui-radius-composer)] border border-bd-strong bg-elevated dsw-shadow-popover overflow-hidden"
+        className="flex max-h-[82vh] w-full max-w-3xl flex-col rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-elevated dsw-shadow-popover overflow-hidden"
       >
         <div className="flex items-center justify-between border-b-[0.5px] border-bd-divider px-5 py-3.5">
           <div className="flex items-center gap-2">

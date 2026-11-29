@@ -14,7 +14,8 @@ import { ReportsScheduleView, type ScheduleState } from "./ReportsScheduleView";
 import { ReportDetailView } from "./ReportDetailView";
 
 export const TimelinePanel: React.FC = () => {
-  const current = useSessionStore((s) => s.current);
+  const timelineView = useSessionStore((s) => s.current?.timelineView);
+  const sessionId = useSessionStore((s) => s.current?.sessionId);
   const isRunning = useSessionStore((s) => s.isRunning);
   const timelineUi = useSessionStore((s) => s.timelineUi);
   const setTimelineUi = useSessionStore((s) => s.setTimelineUi);
@@ -37,14 +38,17 @@ export const TimelinePanel: React.FC = () => {
     historyReport: undefined,
   });
 
+  // The clock only matters while the panel is actually rendered; skip the idle timer otherwise.
+  const timelineActive = Boolean(sessionId) && tlSettings?.enabled !== false;
   useEffect(() => {
+    if (!timelineActive) return;
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [timelineActive]);
 
-  if (!current || tlSettings?.enabled === false) return null;
+  if (!timelineActive) return null;
 
-  const view = current.timelineView ?? {
+  const view = timelineView ?? {
     trees: [],
     annotations: [],
     activeTreeId: null,
@@ -135,7 +139,7 @@ export const TimelinePanel: React.FC = () => {
         )
       ) : timelineUi.tab === "tasks" ? (
         <TaskTreeView
-          sessionId={current.sessionId}
+          sessionId={sessionId!}
           view={view}
           selectedTreeId={timelineUi.treeId}
           collapsedMap={timelineUi.collapsed}

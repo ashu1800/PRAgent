@@ -9,7 +9,8 @@ import { formatProgress, measureAll } from "@/lib/timeline";
 import { SegmentedProgress } from "./SegmentedProgress";
 
 export const TaskDock: React.FC = () => {
-  const current = useSessionStore((s) => s.current);
+  const view = useSessionStore((s) => s.current?.timelineView);
+  const linearEntries = useSessionStore((s) => s.current?.linearEntries);
   const isRunning = useSessionStore((s) => s.isRunning);
   const timelineUi = useSessionStore((s) => s.timelineUi);
   const setTimelineUi = useSessionStore((s) => s.setTimelineUi);
@@ -22,7 +23,6 @@ export const TaskDock: React.FC = () => {
   const tlSettings = useConfigStore((s) => s.bundle?.effectiveSettings.timeline);
   const { t } = useI18n();
 
-  const view = current?.timelineView;
   const activeTree = view?.trees.find((tr) => tr.id === view.activeTreeId);
 
   const decimals = (tlSettings?.progressDecimals ?? 2) as 0 | 1 | 2 | 3;
@@ -84,7 +84,7 @@ export const TaskDock: React.FC = () => {
 
   const isBlankDraft =
     !isRunning &&
-    !(current?.linearEntries ?? []).some(
+    !(linearEntries ?? []).some(
       (e) => e.kind === "message" && e.message.role === "user"
     );
 

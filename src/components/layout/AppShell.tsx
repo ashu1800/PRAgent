@@ -40,16 +40,18 @@ export const AppShell: React.FC = () => {
   const setTreeModalOpen = useAppStore((s) => s.setTreeModalOpen);
   const openSettings = useAppStore((s) => s.openSettings);
 
-  const current = useSessionStore((s) => s.current);
-  const hasStreaming = useSessionStore((s) => Boolean(s.streaming));
+  const sessionPath = useSessionStore((s) => s.current?.sessionPath);
+  const isEmptySession = useSessionStore(
+    (s) => !s.current || (s.current.linearEntries.length === 0 && !s.streaming)
+  );
   const hotkeys = useAppStore((s) => s.hotkeys);
   const recordSessionVisit = useAppStore((s) => s.recordSessionVisit);
 
   useEffect(() => {
-    if (current?.sessionPath) {
-      recordSessionVisit(current.sessionPath);
+    if (sessionPath) {
+      recordSessionVisit(sessionPath);
     }
-  }, [current?.sessionPath, recordSessionVisit]);
+  }, [sessionPath, recordSessionVisit]);
 
   useEffect(() => {
     const resolved: Record<HotkeyAction, string> = {
@@ -262,8 +264,7 @@ export const AppShell: React.FC = () => {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [hotkeys, setWorkbenchOpen, setTreeModalOpen, openSettings]);
 
-  const isHeroPhase =
-    !current || (current.linearEntries.length === 0 && !hasStreaming);
+  const isHeroPhase = isEmptySession;
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-sidebar text-tx-primary">

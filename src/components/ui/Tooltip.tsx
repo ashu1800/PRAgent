@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 export type TooltipSide = "top" | "bottom";
 
 interface TriggerElementProps {
+  "aria-describedby"?: string;
   onMouseEnter?: React.MouseEventHandler<HTMLElement>;
   onMouseLeave?: React.MouseEventHandler<HTMLElement>;
   onFocus?: React.FocusEventHandler<HTMLElement>;
@@ -49,6 +50,7 @@ export const Tooltip: React.FC<TooltipProps> = ({
   });
   const timerRef = useRef<number | null>(null);
   const tooltipRef = useRef<HTMLDivElement>(null);
+  const tooltipId = useId();
 
   const clearTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -130,13 +132,16 @@ export const Tooltip: React.FC<TooltipProps> = ({
   }, [anchor, content, open, side]);
 
   const childProps = children.props;
+  // Both branches gate on the element that actually holds keyboard focus matching :focus-visible.
+  const focusShowsTooltip = (target: EventTarget | null) =>
+    target instanceof Element && target.matches(":focus-visible");
   const trigger = wrapperClassName ? (
     <span
       className={wrapperClassName}
       onMouseEnter={(e) => scheduleShow(e.currentTarget)}
       onMouseLeave={() => hide()}
       onFocus={(e) => {
-        if (e.currentTarget.matches(":focus-within")) {
+        if (focusShowsTooltip(e.target)) {
           scheduleShow(e.currentTarget);
         }
       }}
@@ -147,6 +152,7 @@ export const Tooltip: React.FC<TooltipProps> = ({
     </span>
   ) : (
     React.cloneElement(children, {
+      "aria-describedby": childProps["aria-describedby"] || tooltipId,
       onMouseEnter: (e) => {
         childProps.onMouseEnter?.(e);
         scheduleShow(e.currentTarget);
@@ -157,7 +163,7 @@ export const Tooltip: React.FC<TooltipProps> = ({
       },
       onFocus: (e) => {
         childProps.onFocus?.(e);
-        if (e.currentTarget.matches(":focus-visible")) {
+        if (focusShowsTooltip(e.target)) {
           scheduleShow(e.currentTarget);
         }
       },
@@ -184,6 +190,7 @@ export const Tooltip: React.FC<TooltipProps> = ({
         createPortal(
           <div
             ref={tooltipRef}
+            id={tooltipId}
             role="tooltip"
             style={{ left: coords.left, top: coords.top }}
             className={`pointer-events-none fixed z-[100] max-w-[260px] rounded-[8px] border-[0.5px] border-bd-strong bg-elevated px-2 py-1 text-[11px] leading-[1.35] font-medium text-tx-primary dsw-shadow-popover transition-opacity duration-100 ${

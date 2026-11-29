@@ -80,6 +80,7 @@ const zhCN = {
   "hero.recent": "最近使用",
   "chat.compacting": "正在压缩较早上下文...",
   "chat.dismiss": "关闭",
+  "chat.renderFailed": "此消息渲染失败",
   "chat.scrollToBottom": "回到底部",
   "chat.showEarlier": "显示更早的 {count} 条消息",
   "chat.taskCompleted": "已完成",
@@ -347,6 +348,7 @@ const zhCN = {
   // Settings & Models
   "settings.title": "设置",
   "settings.searchPlaceholder": "搜索设置...",
+  "settings.clearSearch": "清除搜索",
   "settings.group.settings": "设置",
   "settings.group.system": "系统与扩展",
   "settings.group.data": "数据",
@@ -1104,6 +1106,7 @@ const en: Record<I18nKey, string> = {
   "hero.recent": "Recent",
   "chat.compacting": "Compacting conversation context...",
   "chat.dismiss": "Dismiss",
+  "chat.renderFailed": "This message failed to render.",
   "chat.scrollToBottom": "Scroll to bottom",
   "chat.showEarlier": "Show {count} earlier messages",
   "chat.taskCompleted": "Completed",
@@ -1274,6 +1277,7 @@ const en: Record<I18nKey, string> = {
 
   "settings.title": "Settings",
   "settings.searchPlaceholder": "Search",
+  "settings.clearSearch": "Clear search",
   "settings.group.settings": "Settings",
   "settings.group.system": "System & Customize",
   "settings.group.data": "Data",

@@ -10,6 +10,11 @@ const MATH_FENCE_RE = /^\s*\$\$\s*$/;
 const REF_DEF_RE = /^ {0,3}\[[^\]]+\]:/m;
 const TABLE_OR_QUOTE_OR_LIST_RE = /^\s*(?:\||>|(?:[-*+]|\d+[.)])\s)/;
 const SETEXT_OR_INDENT_RE = /^(?:\s*(?:=+|-+)\s*$|(?:\t|  )\S)/;
+// Top-level bullet items only (no indent): these can be split at the blank line between two
+// items because the continuation renders as a sibling <ul> (spacing is flattened in CSS).
+// Ordered lists are excluded: a split <ol> would restart numbering in the tail chunk.
+// ponytail: ordered lists still stay unsplit; upgrade = carry a `start` counter per chunk.
+const BULLET_ITEM_RE = /^[-*+]\s/;
 
 /**
  * Splits a long streaming Markdown document at safe top-level block boundaries so previously
@@ -44,7 +49,12 @@ export function splitStreamingMarkdownBlocks(markdown: string): StreamingMarkdow
       const prevUnsafe = TABLE_OR_QUOTE_OR_LIST_RE.test(lastNonBlankLine);
       const nextUnsafe =
         TABLE_OR_QUOTE_OR_LIST_RE.test(line) || SETEXT_OR_INDENT_RE.test(line);
-      if (!prevUnsafe && !nextUnsafe && pendingBlankCut - lastCut >= TARGET_CHUNK_CHARS) {
+      // Blank line between two top-level bullet items is a safe cut: each side is a
+      // self-contained list, so memoizing the prefix does not change how either renders.
+      const bulletToBullet =
+        BULLET_ITEM_RE.test(lastNonBlankLine) && BULLET_ITEM_RE.test(line);
+      const safeCut = (!prevUnsafe && !nextUnsafe) || bulletToBullet;
+      if (safeCut && pendingBlankCut - lastCut >= TARGET_CHUNK_CHARS) {
         settled.push(markdown.slice(lastCut, pendingBlankCut));
         lastCut = pendingBlankCut;
       }

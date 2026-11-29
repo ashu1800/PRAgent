@@ -300,7 +300,7 @@ export const McpSettings: React.FC = () => {
       {error && (
         <div className="flex items-start justify-between gap-2 rounded-xl bg-danger-bg px-3 py-2 text-[11px] text-danger">
           <span className="break-words">{error}</span>
-          <button type="button" onClick={() => setError(null)} className="shrink-0">
+          <button type="button" onClick={() => setError(null)} aria-label={t("chat.dismiss")} className="shrink-0">
             <X className="h-3.5 w-3.5" />
           </button>
         </div>

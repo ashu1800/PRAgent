@@ -6,7 +6,7 @@ import { useI18n } from "@/lib/i18n";
 import { computeCacheHitRatePct, formatCacheHitRate } from "@/lib/agentHelpers";
 
 export const ContextStatsTab: React.FC = () => {
-  const current = useSessionStore((s) => s.current);
+  const contextStats = useSessionStore((s) => s.current?.contextStats);
   const isRunning = useSessionStore((s) => s.isRunning);
   const isCompacting = useSessionStore((s) => s.isCompacting);
   const compactNow = useSessionStore((s) => s.compactNow);
@@ -15,7 +15,7 @@ export const ContextStatsTab: React.FC = () => {
 
   const [instructions, setInstructions] = useState("");
 
-  if (!current) {
+  if (!contextStats) {
     return (
       <div className="flex h-full items-center justify-center p-4 text-xs text-tx-muted">
         {t("ctx.noSession")}
@@ -23,8 +23,8 @@ export const ContextStatsTab: React.FC = () => {
     );
   }
 
-  const pct = Math.min(100, Math.round(current.contextStats.usageRatio * 100));
-  const cs = current.contextStats;
+  const pct = Math.min(100, Math.round(contextStats.usageRatio * 100));
+  const cs = contextStats;
   const uncachedIn = cs.uncachedInputTokens ?? 0;
   const cacheRead = cs.cacheReadTokens ?? 0;
   const cacheWrite = cs.cacheWriteTokens ?? 0;

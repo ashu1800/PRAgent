@@ -8,7 +8,7 @@ import { TimelinePanel } from "@/components/timeline/TimelinePanel";
 import { Tooltip } from "@/components/ui/Tooltip";
 
 export const TasksPaneTab: React.FC = () => {
-  const current = useSessionStore((s) => s.current);
+  const goalState = useSessionStore((s) => s.current?.goalState);
   const liveTools = useSessionStore((s) => s.liveTools);
   const liveInlineBash = useSessionStore((s) => s.liveInlineBash);
   const subagentTree = useSessionStore((s) =>
@@ -55,7 +55,7 @@ export const TasksPaneTab: React.FC = () => {
   }, [tickActive]);
 
   const subagents = subagentTree?.subagents ?? [];
-  const hasGoal = Boolean(current?.goalState);
+  const hasGoal = Boolean(goalState);
 
   return (
     <div className="flex h-full flex-col overflow-y-auto p-3 space-y-3 text-xs">

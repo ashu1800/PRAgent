@@ -62,6 +62,12 @@ function findActiveThinkingIndex(
   return -1;
 }
 
+// Isolated so a per-frame smoothed-text update re-renders only this leaf, not StreamingTurnSection.
+const StreamText = memo<{ text: string; idx: number }>(({ text, idx }) => (
+  <MarkdownRenderer key={`st-tx-${idx}`} content={text} streaming />
+));
+StreamText.displayName = "StreamText";
+
 const StreamingTurnSection: React.FC<{ hideThinking: boolean }> = memo(
   ({ hideThinking }) => {
     const parts = useSessionStore(useShallow((s) => s.streaming?.parts ?? EMPTY_STREAM_PARTS));
@@ -110,7 +116,7 @@ const StreamingTurnSection: React.FC<{ hideThinking: boolean }> = memo(
         });
       } else if (part.type === "text" && part.text) {
         flushTools();
-        out.push(<MarkdownRenderer key={`st-tx-${idx}`} content={part.text} streaming />);
+        out.push(<StreamText key={`st-tx-${idx}`} text={part.text} idx={idx} />);
       }
     });
     flushTools();
@@ -166,7 +172,9 @@ const StreamingThinkingStatus: React.FC<StreamingThinkingStatusProps> = memo(
 StreamingThinkingStatus.displayName = "StreamingThinkingStatus";
 
 export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
-  const current = useSessionStore((s) => s.current);
+  const sessionId = useSessionStore((s) => s.current?.sessionId);
+  const linearEntries = useSessionStore((s) => s.current?.linearEntries);
+  const loadWarnings = useSessionStore((s) => s.current?.loadWarnings);
   const isRunningInSession = useSessionStore((s) =>
     Boolean(s.isRunning && s.runningSessionId === s.current?.sessionId)
   );
@@ -219,7 +227,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     setShowAllEntries(false);
     userScrolledUpRef.current = false;
     pendingJumpRef.current = null;
-  }, [current?.sessionId, isHeroPhase]);
+  }, [sessionId, isHeroPhase]);
 
   useEffect(() => {
     if (!wsMenuOpen) return;
@@ -241,8 +249,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
 
   const toolResultMap = useMemo(() => {
     const map: Record<string, PairedToolResult> = {};
-    if (!current) return map;
-    for (const entry of current.linearEntries) {
+    for (const entry of linearEntries ?? []) {
       if (entry.kind === "message" && entry.message.role === "toolResult") {
         map[entry.message.toolCallId] = {
           isError: entry.message.isError,
@@ -252,10 +259,10 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       }
     }
     return map;
-  }, [current?.linearEntries]);
+  }, [linearEntries]);
 
   const { entries, lastAssistantIdx, turnUsageByEntryId } = useMemo(() => {
-    const list = current?.linearEntries || [];
+    const list = linearEntries || [];
     let lastIdx = -1;
     const usageMap: Record<string, TurnUsage> = {};
 
@@ -312,7 +319,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     }
 
     return { entries: list, lastAssistantIdx: lastIdx, turnUsageByEntryId: usageMap };
-  }, [current?.linearEntries, isRunningInSession]);
+  }, [linearEntries, isRunningInSession]);
 
   useEffect(() => {
     return () => {
@@ -426,8 +433,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   }, [
     isHeroPhase,
     autoStick,
-    current?.sessionId,
-    current?.linearEntries.length,
+    sessionId,
+    linearEntries?.length,
     liveInlineBash,
     isCompacting,
     latestUserTurnId,
@@ -602,7 +609,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         }`}
       >
         {/* Left-edge DSH TurnNavigator rail */}
-        {current && (
+        {sessionId && (
           <TurnNavigator
             entries={entries}
             activeTurnId={activeTurnId}
@@ -614,12 +621,12 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
           ref={contentRef}
           className="mx-auto w-full max-w-[740px] xl:max-w-[780px] xl:pl-10 pt-4 pb-6 flex-1"
         >
-          {current?.loadWarnings && current.loadWarnings.length > 0 && (
+          {loadWarnings && loadWarnings.length > 0 && (
             <div className="mb-3 rounded-xl border-[0.5px] border-warning/35 bg-warning-bg px-3 py-2 text-[11px] text-warning">
               <div className="font-medium">
-                {t("chat.loadWarning", { count: current.loadWarnings.length })}
+                {t("chat.loadWarning", { count: loadWarnings.length })}
               </div>
-              <div className="mt-0.5 break-all text-tx-muted">{current.loadWarnings[0]}</div>
+              <div className="mt-0.5 break-all text-tx-muted">{loadWarnings[0]}</div>
             </div>
           )}
           {hiddenEntryCount > 0 && (

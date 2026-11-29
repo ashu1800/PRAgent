@@ -1,14 +1,18 @@
-import React, { useEffect, useRef } from "react";
+import React, { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { useAppStore, type WorkbenchTab } from "@/stores/useAppStore";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { useI18n } from "@/lib/i18n";
 import { FileTreeTab } from "@/components/workbench/FileTreeTab";
 import { ChangesDiffTab } from "@/components/workbench/ChangesDiffTab";
-import { TerminalTab } from "@/components/workbench/TerminalTab";
 import { PlanPaneTab } from "@/components/workbench/PlanPaneTab";
 import { TasksPaneTab } from "@/components/workbench/TasksPaneTab";
 import { ContextStatsTab } from "@/components/workbench/ContextStatsTab";
+
+// xterm + addons (~290 KB) only matter once a terminal is opened; most sessions never do.
+const TerminalTab = lazy(() =>
+  import("@/components/workbench/TerminalTab").then((m) => ({ default: m.TerminalTab }))
+);
 
 const PANE_TABS: ReadonlyArray<{
   id: WorkbenchTab;
@@ -39,6 +43,12 @@ export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
 
   const dragging = useRef(false);
   const dragCleanupRef = useRef<(() => void) | null>(null);
+  // Latch: once the terminal has been opened it stays mounted (PTY + scrollback) for the
+  // life of the workbench, but it is never loaded before the first time it is needed.
+  const [terminalMounted, setTerminalMounted] = useState(false);
+  useEffect(() => {
+    if (activeWorkbenchTab === "terminal") setTerminalMounted(true);
+  }, [activeWorkbenchTab]);
 
   useEffect(() => {
     return () => {
@@ -129,26 +139,41 @@ export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
         </Tooltip>
       </div>
 
-      {/* Pane Body: Terminal stays mounted to preserve PTY & scrollback */}
+      {/* Pane Body: only Terminal stays mounted (to preserve PTY & scrollback); other tabs mount on demand */}
       <div className="relative flex-1 min-h-0 overflow-hidden">
-        <div className={activeWorkbenchTab === "files" ? "h-full" : "hidden"}>
-          <FileTreeTab />
-        </div>
-        <div className={activeWorkbenchTab === "changes" ? "h-full" : "hidden"}>
-          <ChangesDiffTab />
-        </div>
-        <div className={activeWorkbenchTab === "terminal" ? "h-full" : "hidden"}>
-          <TerminalTab visible={visible && activeWorkbenchTab === "terminal"} />
-        </div>
-        <div className={activeWorkbenchTab === "plan" ? "h-full" : "hidden"}>
-          <PlanPaneTab />
-        </div>
-        <div className={activeWorkbenchTab === "tasks" ? "h-full" : "hidden"}>
-          <TasksPaneTab />
-        </div>
-        <div className={activeWorkbenchTab === "context" ? "h-full" : "hidden"}>
-          <ContextStatsTab />
-        </div>
+        {/* ponytail: FileTreeTab 展开状态随 tab 卸载丢失，需保留时提到 useWorkspaceStore */}
+        {activeWorkbenchTab === "files" && (
+          <div className="h-full">
+            <FileTreeTab />
+          </div>
+        )}
+        {activeWorkbenchTab === "changes" && (
+          <div className="h-full">
+            <ChangesDiffTab />
+          </div>
+        )}
+        {terminalMounted && (
+          <div className={activeWorkbenchTab === "terminal" ? "h-full" : "hidden"}>
+            <Suspense fallback={null}>
+              <TerminalTab visible={visible && activeWorkbenchTab === "terminal"} />
+            </Suspense>
+          </div>
+        )}
+        {activeWorkbenchTab === "plan" && (
+          <div className="h-full">
+            <PlanPaneTab />
+          </div>
+        )}
+        {activeWorkbenchTab === "tasks" && (
+          <div className="h-full">
+            <TasksPaneTab />
+          </div>
+        )}
+        {activeWorkbenchTab === "context" && (
+          <div className="h-full">
+            <ContextStatsTab />
+          </div>
+        )}
       </div>
     </aside>
   );

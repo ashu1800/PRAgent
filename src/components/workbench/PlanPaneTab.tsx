@@ -5,13 +5,13 @@ import { useI18n } from "@/lib/i18n";
 import { PlanReviewCard } from "@/components/chat/PlanReviewCard";
 
 export const PlanPaneTab: React.FC = () => {
-  const current = useSessionStore((s) => s.current);
+  const currentPlanMode = useSessionStore((s) => s.current?.planMode);
   const draftPlanMode = useSessionStore((s) => s.draftPlanMode);
   const togglePlanMode = useSessionStore((s) => s.togglePlanMode);
   const pendingPlanReview = useSessionStore((s) => s.pendingPlanReview);
   const { t } = useI18n();
 
-  const planMode = current ? current.planMode : draftPlanMode;
+  const planMode = currentPlanMode ?? draftPlanMode;
 
   return (
     <div className="flex h-full flex-col overflow-y-auto p-3 text-xs">

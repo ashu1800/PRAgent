@@ -421,7 +421,7 @@ export const InstructionsSettings: React.FC = () => {
                 type="button"
                 onClick={() => void handleDeleteSlot()}
                 disabled={savingFile}
-                className="inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] border border-red-500/30 px-2.5 py-1.5 text-[11.5px] text-red-400 hover:bg-red-500/10 disabled:opacity-50 cursor-pointer"
+                className="inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] border border-danger/30 px-2.5 py-1.5 text-[11.5px] text-danger hover:bg-danger-bg disabled:opacity-50 cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>{t("instructions.deleteBtn")}</span>

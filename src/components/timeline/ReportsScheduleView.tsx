@@ -252,22 +252,29 @@ export const ReportsScheduleView: React.FC<ReportsScheduleViewProps> = ({
     });
   };
 
+  // The handler closes over many render-scoped values (zoomAt → scale/anchor/schedule/...), so
+  // keep the latest closure in a ref and bind the listener once instead of every render.
+  const wheelHandlerRef = useRef<(event: WheelEvent) => void>(() => {});
+  wheelHandlerRef.current = (event: WheelEvent) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if ((!event.ctrlKey && !event.metaKey) || event.deltaY === 0) return;
+    event.preventDefault();
+    const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport : 1);
+    zoomAt(
+      zoom - Math.max(-240, Math.min(240, delta)) / 300,
+      Math.max(0, Math.min(viewport, event.clientY - el.getBoundingClientRect().top)),
+      el.scrollTop
+    );
+  };
+
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const onWheel = (event: WheelEvent) => {
-      if ((!event.ctrlKey && !event.metaKey) || event.deltaY === 0) return;
-      event.preventDefault();
-      const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport : 1);
-      zoomAt(
-        zoom - Math.max(-240, Math.min(240, delta)) / 300,
-        Math.max(0, Math.min(viewport, event.clientY - el.getBoundingClientRect().top)),
-        el.scrollTop
-      );
-    };
+    const onWheel = (event: WheelEvent) => wheelHandlerRef.current(event);
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  });
+  }, []);
 
   const formatTick = (ms: number) =>
     new Date(ms).toLocaleString(locale, {
@@ -355,7 +362,7 @@ export const ReportsScheduleView: React.FC<ReportsScheduleViewProps> = ({
               className="relative h-[340px] overflow-y-auto focus:outline-none"
             >
               <div className="relative w-full" style={{ height }}>
-                <div className="sticky top-0 z-10 border-b border-accent/30 bg-elevated/90 px-2 py-0.5 text-[10px] font-medium text-accent backdrop-blur-xs">
+                <div className="sticky top-0 z-10 border-b border-accent/30 bg-elevated px-2 py-0.5 text-[10px] font-medium text-accent">
                   {schedule.anchor === null ? t("tl.now") : t("tl.history")} ·{" "}
                   {new Date(anchor).toLocaleString(locale, {
                     month: "short",

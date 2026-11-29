@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Atom, ChevronUp } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { extractThinkingPreview, formatThinkingDuration } from "@/lib/agentHelpers";
@@ -84,10 +84,13 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
       }
     };
 
+    // The preview only needs the last line; derive it from the 45 ms-level `thinking` rather than
+    // the per-frame smoothed text so a long block isn't re-split on every animation frame.
+    const previewText = useMemo(() => extractThinkingPreview(thinking), [thinking]);
+
     if (!thinking.trim() && !isStreaming) return null;
 
     const visibleText = isStreaming ? renderedThinking : thinking;
-    const previewText = extractThinkingPreview(visibleText);
     const displayedCount = visibleText.length;
     const liveElapsedMs = isStreaming
       ? startedAt !== undefined

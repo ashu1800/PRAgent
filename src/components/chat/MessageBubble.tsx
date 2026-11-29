@@ -19,6 +19,7 @@ import type { DisplayEntry, ToolResultContentPart, ToolResultDetails } from "@/t
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { ToolCallGroup } from "@/components/tools/ToolCallGroup";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import type { ToolCardProps } from "@/components/tools/ToolCard";
 import type { EntryProcessPlan } from "@/lib/processSegments";
 import type { TurnDiffSummary } from "@/lib/chatTurns";
@@ -615,7 +616,8 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
         </span>
       )}
 
-      {renderedParts}
+      {/* Local boundary: one bad ToolCard/Markdown subtree must not take down the whole app. */}
+      <ErrorBoundary compact>{renderedParts}</ErrorBoundary>
 
       {showAbortedBadge && (
         <div className="inline-flex items-center gap-1.5 self-start rounded-full border-[0.5px] border-bd-subtle bg-surface/75 px-2.5 py-0.5 text-[11px] leading-4 text-tx-muted select-none">

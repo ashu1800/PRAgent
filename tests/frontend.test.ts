@@ -591,6 +591,28 @@ describe("markdownBlocks", () => {
     const refDoc = `${p1}\n\n[link][id]\n\n[id]: https://example.com`;
     assert.deepEqual(splitStreamingMarkdownBlocks(refDoc), { settled: [], tail: refDoc });
   });
+
+  it("cuts a loose bullet list between items so the tail stays bounded while streaming", () => {
+    const item = (i: number) => `- 第 ${i} 项：这是一个列表条目，用来验证列表切分的问题，包含 **粗体** 和 \`code\`。`;
+    const doc = Array.from({ length: 80 }, (_, i) => item(i)).join("\n\n");
+    const res = splitStreamingMarkdownBlocks(doc);
+    assert.equal(res.settled.join("") + res.tail, doc);
+    assert.ok(res.settled.length >= 3, `expected several settled chunks, got ${res.settled.length}`);
+    assert.ok(res.tail.length < 2000, `tail should stay bounded, got ${res.tail.length}`);
+    // Every settled chunk ends with a complete bullet item; tail starts with one.
+    for (const chunk of res.settled) assert.match(chunk.trimEnd(), /^- /m);
+    assert.match(res.tail, /^- /);
+    // Extending the tail keeps settled chunks byte-identical (memo stability).
+    const extended = splitStreamingMarkdownBlocks(`${doc}\n\n${item(80)}`);
+    assert.deepEqual(extended.settled.slice(0, res.settled.length), res.settled);
+  });
+
+  it("still refuses to cut inside an ordered list (numbering would restart)", () => {
+    const doc = Array.from({ length: 80 }, (_, i) => `${i + 1}. 第 ${i} 项`).join("\n\n");
+    const res = splitStreamingMarkdownBlocks(doc);
+    assert.equal(res.settled.length, 0);
+    assert.equal(res.tail, doc);
+  });
 });
 
 describe("providerBrand", () => {

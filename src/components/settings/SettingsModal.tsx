@@ -395,7 +395,7 @@ export const SettingsModal: React.FC = () => {
         aria-modal="true"
         aria-label={t("settings.title")}
         onClick={(e) => e.stopPropagation()}
-        className="flex h-[84vh] w-full max-w-[940px] overflow-hidden rounded-[var(--ui-radius-composer)] border border-bd-strong bg-canvas dsw-shadow-popover"
+        className="flex h-[84vh] w-full max-w-[940px] overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-canvas dsw-shadow-popover"
       >
         {/* Left Navigation Sidebar */}
         <aside className="flex w-[224px] shrink-0 flex-col border-r border-bd-subtle bg-sidebar p-3 select-none">
@@ -417,6 +417,7 @@ export const SettingsModal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setNavSearch("")}
+                aria-label={t("settings.clearSearch")}
                 className="text-tx-muted hover:text-tx-primary"
               >
                 <X className="h-3 w-3" />

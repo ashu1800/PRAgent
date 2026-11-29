@@ -64,11 +64,14 @@ export const SessionPanel: React.FC = () => {
 };
 
 const SessionPanelBody: React.FC = () => {
-  const current = useSessionStore((s) => s.current)!;
+  // SessionPanelBody only mounts while a session is open, so these are non-null in practice.
+  const sessionId = useSessionStore((s) => s.current?.sessionId)!;
+  const linearEntries = useSessionStore((s) => s.current?.linearEntries);
+  const contextStats = useSessionStore((s) => s.current?.contextStats);
   const liveTools = useSessionStore((s) => s.liveTools);
   const liveInlineBash = useSessionStore((s) => s.liveInlineBash);
   const sessionModifiedFiles = useSessionStore((s) => s.sessionModifiedFiles);
-  const subagentTree = useSessionStore((s) => s.subagentTrees[current.sessionId]);
+  const subagentTree = useSessionStore((s) => s.subagentTrees[sessionId]);
   const openSubagentInspector = useSessionStore((s) => s.openSubagentInspector);
   const interruptSubagent = useSessionStore((s) => s.interruptSubagent);
   const bundle = useConfigStore((s) => s.bundle);
@@ -114,7 +117,7 @@ const SessionPanelBody: React.FC = () => {
     let cacheRead = 0;
     let cacheWrite = 0;
     let totalCostUsd = 0;
-    for (const entry of current?.linearEntries ?? []) {
+    for (const entry of linearEntries ?? []) {
       if (entry.kind !== "message") continue;
       if (entry.message.role === "user") {
         if (!isGoalContinueEntry(entry)) turns += 1;
@@ -140,7 +143,7 @@ const SessionPanelBody: React.FC = () => {
     const totalTokens = totalIn + totalOut + cacheRead + cacheWrite;
     const cachePct = totalIn + cacheRead > 0 ? (cacheRead / (totalIn + cacheRead)) * 100 : 0;
     return { turns, steps, totalTokens, cachePct, totalCostUsd };
-  }, [current?.linearEntries, costMap]);
+  }, [linearEntries, costMap]);
 
   const backgroundTasks = useMemo(() => {
     const tasks: BackgroundTask[] = [];
@@ -177,7 +180,6 @@ const SessionPanelBody: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [tickActive]);
 
-  const contextStats = current.contextStats;
   const contextPct = contextStats
     ? Math.min(100, Math.round(contextStats.usageRatio * 100))
     : 0;
@@ -237,7 +239,7 @@ const SessionPanelBody: React.FC = () => {
   const branch = gitDiff?.branch;
   const sessionDiffStats = useMemo(() => {
     const map = new Map<string, { added: number; removed: number }>();
-    for (const entry of current?.linearEntries ?? []) {
+    for (const entry of linearEntries ?? []) {
       if (entry.kind !== "message" || entry.message.role !== "toolResult") continue;
       const { toolName, isError, details } = entry.message;
       if (isError || (toolName !== "edit" && toolName !== "write")) continue;
@@ -250,7 +252,7 @@ const SessionPanelBody: React.FC = () => {
       map.set(key, { added: prev.added + added, removed: prev.removed + removed });
     }
     return map;
-  }, [current?.linearEntries, cwd]);
+  }, [linearEntries, cwd]);
 
   const rawDiffRows = useMemo(() => {
     if (!isGitRepo) return [];

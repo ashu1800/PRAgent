@@ -213,74 +213,6 @@ body,
   background-size: 32px 32px;
 }
 
-/* Thinking-level slider */
-.thinking-slider {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 100%;
-  height: 6px;
-  border-radius: 9999px;
-  outline: none;
-  cursor: pointer;
-  background: linear-gradient(
-    to right,
-    var(--dsw-accent) 0%,
-    var(--dsw-accent) var(--thinking-progress, 0%),
-    var(--dsw-bg-sidebar) var(--thinking-progress, 0%),
-    var(--dsw-bg-sidebar) 100%
-  );
-}
-
-.thinking-slider::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 17px;
-  height: 17px;
-  border-radius: 9999px;
-  border: 3px solid var(--dsw-accent);
-  background: var(--dsw-bg-elevated);
-  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.28);
-  cursor: grab;
-}
-
-.thinking-slider::-moz-range-thumb {
-  width: 13px;
-  height: 13px;
-  border-radius: 9999px;
-  border: 3px solid var(--dsw-accent);
-  background: var(--dsw-bg-elevated);
-  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.28);
-  cursor: grab;
-}
-
-.thinking-slider-max {
-  animation: thinking-slider-glow 1.5s ease-in-out infinite;
-}
-
-.thinking-slider-max::-webkit-slider-thumb {
-  animation: thinking-thumb-glow 1.5s ease-in-out infinite;
-}
-
-@keyframes thinking-slider-glow {
-  0%,
-  100% {
-    filter: drop-shadow(0 0 1px color-mix(in srgb, var(--dsw-accent) 45%, transparent));
-  }
-  50% {
-    filter: drop-shadow(0 0 7px color-mix(in srgb, var(--dsw-accent) 80%, transparent));
-  }
-}
-
-@keyframes thinking-thumb-glow {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--dsw-accent) 35%, transparent);
-  }
-  50% {
-    box-shadow: 0 0 0 5px color-mix(in srgb, var(--dsw-accent) 15%, transparent);
-  }
-}
-
 /* DSH scrollbar styling */
 ::-webkit-scrollbar {
   width: 6px;
@@ -329,9 +261,7 @@ body,
 }
 
 [data-motion="reduced"] .animate-spin,
-[data-motion="reduced"] .animate-pulse,
-[data-motion="reduced"] .thinking-slider-max,
-[data-motion="reduced"] .thinking-slider-max::-webkit-slider-thumb {
+[data-motion="reduced"] .animate-pulse {
   animation-duration: 0.001ms !important;
   animation-iteration-count: 1 !important;
 }
@@ -495,13 +425,3 @@ a.pragent-file-chip code.pragent-file-chip {
 a.pragent-file-chip code.pragent-file-chip > svg {
   display: none;
 }
-
-/* 8-step CSS Custom Highlight arrival fade for streaming reasoning characters */
-::highlight(pragent-reveal-0) { color: color-mix(in srgb, var(--dsw-text-secondary) 12%, transparent); }
-::highlight(pragent-reveal-1) { color: color-mix(in srgb, var(--dsw-text-secondary) 28%, transparent); }
-::highlight(pragent-reveal-2) { color: color-mix(in srgb, var(--dsw-text-secondary) 44%, transparent); }
-::highlight(pragent-reveal-3) { color: color-mix(in srgb, var(--dsw-text-secondary) 59%, transparent); }
-::highlight(pragent-reveal-4) { color: color-mix(in srgb, var(--dsw-text-secondary) 73%, transparent); }
-::highlight(pragent-reveal-5) { color: color-mix(in srgb, var(--dsw-text-secondary) 84%, transparent); }
-::highlight(pragent-reveal-6) { color: color-mix(in srgb, var(--dsw-text-secondary) 93%, transparent); }
-::highlight(pragent-reveal-7) { color: color-mix(in srgb, var(--dsw-text-secondary) 98%, transparent); }

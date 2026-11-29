@@ -157,7 +157,7 @@ export const TreeTransferModal: React.FC<TreeTransferModalProps> = ({
         tabIndex={-1}
         aria-label={t(isRemove ? "tl.deleteTree" : "tl.importTree")}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md rounded-2xl border border-bd-strong bg-elevated p-5 text-xs dsw-shadow-popover space-y-4"
+        className="w-full max-w-md rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-elevated p-5 text-xs dsw-shadow-popover space-y-4"
       >
         <div className="flex items-start justify-between gap-2">
           <div>
@@ -174,6 +174,7 @@ export const TreeTransferModal: React.FC<TreeTransferModalProps> = ({
             type="button"
             disabled={busy}
             onClick={onClose}
+            aria-label={t("chat.dismiss")}
             className="rounded-lg p-1 text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
           >
             <X className="h-4 w-4" />

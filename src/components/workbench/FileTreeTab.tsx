@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { memo, useEffect, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -96,7 +96,6 @@ export const FileTreeTab: React.FC = () => {
               key={`${cwd}:${node.relPath}`}
               node={node}
               depth={0}
-              selectedPath={selectedFile?.relPath}
               onSelectFile={openFilePreview}
             />
           ))}
@@ -177,10 +176,13 @@ export const FileTreeTab: React.FC = () => {
 const TreeNodeRow: React.FC<{
   node: FileTreeNode;
   depth: number;
-  selectedPath?: string;
   onSelectFile: (path: string) => void;
-}> = ({ node, depth, selectedPath, onSelectFile }) => {
+}> = memo(({ node, depth, onSelectFile }) => {
   const expandDir = useWorkspaceStore((s) => s.expandDir);
+  // Self-subscribe so a selection change re-renders only the two affected rows, not the whole tree.
+  const isSelected = useWorkspaceStore(
+    (s) => !node.isDir && s.selectedFile?.relPath === node.relPath
+  );
   const [open, setOpen] = useState(false);
   const [children, setChildren] = useState<FileTreeNode[] | undefined>(node.children);
 
@@ -207,8 +209,6 @@ const TreeNodeRow: React.FC<{
       onSelectFile(node.relPath);
     }
   };
-
-  const isSelected = !node.isDir && selectedPath === node.relPath;
 
   return (
     <div>
@@ -250,7 +250,6 @@ const TreeNodeRow: React.FC<{
               key={child.relPath}
               node={child}
               depth={depth + 1}
-              selectedPath={selectedPath}
               onSelectFile={onSelectFile}
             />
           ))}
@@ -258,4 +257,5 @@ const TreeNodeRow: React.FC<{
       )}
     </div>
   );
-};
+});
+TreeNodeRow.displayName = "TreeNodeRow";

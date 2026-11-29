@@ -61,14 +61,21 @@ export const TitleBar: React.FC = () => {
   const { locale, setLocale, t } = useI18n();
   const createNewSession = useSessionStore((s) => s.createNewSession);
   const openSession = useSessionStore((s) => s.openSession);
-  const currentSession = useSessionStore((s) => s.current);
-  const renameSession = useSessionStore((s) => s.renameSession);
-  const deleteSession = useSessionStore((s) => s.deleteSession);
-  const hasActiveConversation = Boolean(
-    currentSession?.linearEntries.some(
-      (entry) => entry.kind === "message" && entry.message.role === "user"
+  const hasSession = useSessionStore((s) => Boolean(s.current));
+  const sessionName = useSessionStore((s) => s.current?.name);
+  const sessionCwd = useSessionStore((s) => s.current?.cwd);
+  const sessionId = useSessionStore((s) => s.current?.sessionId);
+  const sessionPath = useSessionStore((s) => s.current?.sessionPath);
+  const linearEntries = useSessionStore((s) => s.current?.linearEntries);
+  const hasActiveConversation = useSessionStore((s) =>
+    Boolean(
+      s.current?.linearEntries.some(
+        (entry) => entry.kind === "message" && entry.message.role === "user"
+      )
     )
   );
+  const renameSession = useSessionStore((s) => s.renameSession);
+  const deleteSession = useSessionStore((s) => s.deleteSession);
   const cwd = useWorkspaceStore((s) => s.cwd);
   const setCwd = useWorkspaceStore((s) => s.setCwd);
   const updateStatus = useUpdateStore((s) => s.status);
@@ -143,15 +150,15 @@ export const TitleBar: React.FC = () => {
   };
 
   const displayedTitle =
-    currentSession?.name ||
-    (currentSession ? deriveFallbackSessionTitle(currentSession.linearEntries) : "") ||
+    sessionName ||
+    (hasSession ? deriveFallbackSessionTitle(linearEntries ?? []) : "") ||
     t("header.untitledSession");
 
   const handleRenameSession = async () => {
-    if (!currentSession) return;
+    if (!hasSession) return;
     closeTitleMenu();
     setRenameValue(
-      currentSession.name || deriveFallbackSessionTitle(currentSession.linearEntries)
+      sessionName || deriveFallbackSessionTitle(linearEntries ?? [])
     );
     setRenaming(true);
   };
@@ -160,7 +167,7 @@ export const TitleBar: React.FC = () => {
     if (!renaming) return;
     const next = renameValue.trim();
     setRenaming(false);
-    if (!next || next === (currentSession?.name || "")) return;
+    if (!next || next === (sessionName || "")) return;
     try {
       await renameSession(next);
     } catch (err) {
@@ -174,7 +181,7 @@ export const TitleBar: React.FC = () => {
   };
 
   const handleDeleteSession = async () => {
-    if (!currentSession) return;
+    if (!sessionPath) return;
     closeTitleMenu();
     const ok = await appConfirm({
       title: t("sidebar.deleteSession"),
@@ -183,21 +190,21 @@ export const TitleBar: React.FC = () => {
     });
     if (!ok) return;
     try {
-      await deleteSession(currentSession.sessionPath);
+      await deleteSession(sessionPath);
     } catch (err) {
       console.error("Failed to delete session:", err);
     }
   };
 
   const handleOpenSessionPath = async (target: "explorer" | "vscode") => {
-    const sessionPath = currentSession?.cwd || cwd;
+    const targetPath = sessionCwd || cwd;
     closeTitleMenu();
-    if (!sessionPath) return;
+    if (!targetPath) return;
     try {
       if (target === "explorer") {
-        await api.workspaceOpenDir(sessionPath);
+        await api.workspaceOpenDir(targetPath);
       } else {
-        await openUrl(`vscode://file/${encodeURI(sessionPath.replace(/\\/g, "/"))}`);
+        await openUrl(`vscode://file/${encodeURI(targetPath.replace(/\\/g, "/"))}`);
       }
     } catch (err) {
       console.error(`Failed to open session in ${target}:`, err);
@@ -414,7 +421,7 @@ export const TitleBar: React.FC = () => {
 
       {/* Right segment matches main canvas surface */}
       <div className="flex h-full min-w-0 flex-1 items-center justify-between bg-canvas pl-3 pr-0">
-      {currentSession && (
+      {hasSession && (
         <div className="relative min-w-0">
           {renaming ? (
             <input
@@ -467,10 +474,10 @@ export const TitleBar: React.FC = () => {
               >
                 <div className="flex items-center justify-between gap-2 px-2.5 py-1 text-[11px] text-tx-muted">
                   <span className="truncate">
-                    {(currentSession.cwd || cwd).split(/[\\/]/).filter(Boolean).pop() || currentSession.cwd || cwd}
+                    {(sessionCwd || cwd).split(/[\\/]/).filter(Boolean).pop() || sessionCwd || cwd}
                   </span>
                   <span className="shrink-0 font-mono text-[10px]">
-                    {currentSession.sessionId.slice(0, 8)}
+                    {sessionId?.slice(0, 8)}
                   </span>
                 </div>
                 <div className="my-1 border-t-[0.5px] border-bd-subtle" />

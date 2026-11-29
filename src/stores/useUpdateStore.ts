@@ -60,6 +60,11 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
     if (curStatus === "checking" || curStatus === "downloading" || curStatus === "installed") {
       return null;
     }
+    // Background polling is throttled; an explicit user check always goes through.
+    const lastCheckedAt = get().lastCheckedAt;
+    if (silent && lastCheckedAt !== null && Date.now() - lastCheckedAt < 60_000) {
+      return null;
+    }
     if (!silent) {
       set({ status: "checking", error: null });
     }
@@ -96,6 +101,8 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
       const msg = err instanceof Error ? err.message : String(err);
       if (silent) {
         // Keep silent background checks non-intrusive on offline/unreleased environments.
+        // Still record the attempt so the throttle also covers repeated offline failures.
+        set({ lastCheckedAt: Date.now() });
         return null;
       }
       set({

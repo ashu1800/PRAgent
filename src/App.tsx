@@ -1,11 +1,6 @@
-import React, { useEffect, useState } from "react";
+import React, { Suspense, lazy, useEffect, useState } from "react";
 import { AlertTriangle, RotateCcw, X } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
-import { SettingsModal } from "@/components/settings/SettingsModal";
-import { ShortcutCheatsheetModal } from "@/components/settings/ShortcutCheatsheetModal";
-import { SessionTreeModal } from "@/components/tree/SessionTreeModal";
-import { SubagentInspectorModal } from "@/components/chat/SubagentInspectorModal";
-import { UpdateProgressModal } from "@/components/settings/UpdateProgressModal";
 import { AppDialogHost } from "@/components/ui/AppDialog";
 import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
@@ -16,6 +11,30 @@ import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import type { CliStartupOptions } from "@/types/ipc";
+
+// Low-frequency surfaces (~190 KB source, 36 lucide icons): load on first open, not at
+// startup. Each is gated by its own open flag below so a closed modal never triggers a load.
+const SettingsModal = lazy(() =>
+  import("@/components/settings/SettingsModal").then((m) => ({ default: m.SettingsModal }))
+);
+const ShortcutCheatsheetModal = lazy(() =>
+  import("@/components/settings/ShortcutCheatsheetModal").then((m) => ({
+    default: m.ShortcutCheatsheetModal,
+  }))
+);
+const SessionTreeModal = lazy(() =>
+  import("@/components/tree/SessionTreeModal").then((m) => ({ default: m.SessionTreeModal }))
+);
+const SubagentInspectorModal = lazy(() =>
+  import("@/components/chat/SubagentInspectorModal").then((m) => ({
+    default: m.SubagentInspectorModal,
+  }))
+);
+const UpdateProgressModal = lazy(() =>
+  import("@/components/settings/UpdateProgressModal").then((m) => ({
+    default: m.UpdateProgressModal,
+  }))
+);
 
 // Cache initial CLI startup flags across React StrictMode remounts & retries
 let cachedStartupPromise: Promise<CliStartupOptions | null> | null = null;
@@ -36,20 +55,36 @@ export const App: React.FC = () => {
   const openSession = useSessionStore((s) => s.openSession);
   const createNewSession = useSessionStore((s) => s.createNewSession);
   const setCwd = useWorkspaceStore((s) => s.setCwd);
+  const settingsOpen = useAppStore((s) => s.settingsOpen);
+  const shortcutsOpen = useAppStore((s) => s.shortcutsOpen);
+  const treeModalOpen = useAppStore((s) => s.treeModalOpen);
+  const subagentInspectorOpen = useSessionStore((s) => s.subagentInspectorTarget !== null);
+  const updateModalOpen = useUpdateStore((s) => s.modalOpen);
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
 
   useEffect(() => {
     if (!autoCheckUpdates) return;
-    const initialTimer = window.setTimeout(() => {
-      void useUpdateStore.getState().checkForUpdates(true);
-    }, 2000);
-    const intervalId = window.setInterval(() => {
-      void useUpdateStore.getState().checkForUpdates(true);
-    }, 120_000);
+    const runVisibleCheck = () => {
+      if (document.visibilityState === "visible") {
+        void useUpdateStore.getState().checkForUpdates(true);
+      }
+    };
+    const initialTimer = window.setTimeout(runVisibleCheck, 2000);
+    const intervalId = window.setInterval(runVisibleCheck, 120_000);
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      const last = useUpdateStore.getState().lastCheckedAt;
+      // Coming back to the foreground after a long absence: catch up once.
+      if (last === null || Date.now() - last > 10 * 60_000) {
+        void useUpdateStore.getState().checkForUpdates(true);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       window.clearTimeout(initialTimer);
       window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [autoCheckUpdates]);
 
@@ -73,10 +108,13 @@ export const App: React.FC = () => {
     setBootstrapError(null);
     (async () => {
       try {
-        // Load config, CLI startup options, and session list concurrently
-        const [initialBundle, startupOpts] = await Promise.all([
-          refreshConfig(),
-          fetchStartupOptionsOnce(),
+        // Startup options come first (no args, fastest) so config is fetched once, already
+        // scoped to the target cwd: the old order fired a global fetch whose result the
+        // project fetch inside setCwd would then discard via refreshSeq, leaving bundle=null.
+        const startupOpts = await fetchStartupOptionsOnce();
+        if (cancelled) return;
+        const [initialBundle] = await Promise.all([
+          refreshConfig(startupOpts?.cwd),
           loadSessionList(),
         ]);
         if (cancelled) return;
@@ -86,10 +124,9 @@ export const App: React.FC = () => {
         const targetCwd = startupOpts?.cwd || initialBundle.uiPrefs.lastCwd;
 
         if (targetCwd) {
-          await setCwd(targetCwd).catch(() => {});
-          if (cancelled) return;
+          // Don't block session load on the tree/git/config fan-out; openSession only needs `cwd`.
+          void setCwd(targetCwd).catch(() => {});
         }
-        const effectiveBundle = useConfigStore.getState().bundle || initialBundle;
 
         let loadedAny = false;
         if (startupOpts?.sessionPath) {
@@ -151,6 +188,8 @@ export const App: React.FC = () => {
           const latest = useSessionStore.getState();
           if (latest.current) {
             if (startupOpts.model || startupOpts.provider) {
+              // Read as late as possible so setCwd's project-config refresh has had a chance to land.
+              const effectiveBundle = useConfigStore.getState().bundle || initialBundle;
               const allModels = effectiveBundle.resolvedProviders.flatMap((p) => p.models);
               const wanted = (startupOpts.model || "").split(":")[0];
               const found = allModels.find((m) => {
@@ -213,11 +252,14 @@ export const App: React.FC = () => {
         </div>
       )}
       <AppShell />
-      <SettingsModal />
-      <ShortcutCheatsheetModal />
-      <SessionTreeModal />
-      <SubagentInspectorModal />
-      <UpdateProgressModal />
+      {/* Closed modals return null anyway; gating here is what keeps their chunks unloaded. */}
+      <Suspense fallback={null}>
+        {settingsOpen && <SettingsModal />}
+        {shortcutsOpen && <ShortcutCheatsheetModal />}
+        {treeModalOpen && <SessionTreeModal />}
+        {subagentInspectorOpen && <SubagentInspectorModal />}
+        {updateModalOpen && <UpdateProgressModal />}
+      </Suspense>
       <AppDialogHost />
     </>
   );

@@ -60,7 +60,14 @@ export const Composer: React.FC<ComposerProps> = ({
   heroMode = false,
   onPickWorkspace,
 }) => {
-  const current = useSessionStore((s) => s.current);
+  const hasSession = useSessionStore((s) => Boolean(s.current));
+  const activeProvider = useSessionStore((s) => s.current?.activeProvider);
+  const activeModelId = useSessionStore((s) => s.current?.activeModelId);
+  const sessionId = useSessionStore((s) => s.current?.sessionId);
+  const currentPlanMode = useSessionStore((s) => s.current?.planMode);
+  const thinkingLevel = useSessionStore((s) => s.current?.thinkingLevel);
+  const goalState = useSessionStore((s) => s.current?.goalState);
+  const contextStats = useSessionStore((s) => s.current?.contextStats);
   const isRunning = useSessionStore((s) => s.isRunning);
   const text = useSessionStore((s) => s.composerDraft);
   const setText = useSessionStore((s) => s.setComposerDraft);
@@ -232,13 +239,13 @@ export const Composer: React.FC<ComposerProps> = ({
   );
 
   const activeModelObj = useMemo(() => {
-    if (!current || !current.activeProvider || !current.activeModelId) return null;
+    if (!activeProvider || !activeModelId) return null;
     return (
       allConfiguredModels.find(
-        (m) => m.provider === current.activeProvider && m.id === current.activeModelId
+        (m) => m.provider === activeProvider && m.id === activeModelId
       ) || null
     );
-  }, [allConfiguredModels, current]);
+  }, [allConfiguredModels, activeProvider, activeModelId]);
 
   const hasMultipleProviders = useMemo(
     () => new Set(allModels.map((model) => model.provider)).size > 1,
@@ -246,10 +253,10 @@ export const Composer: React.FC<ComposerProps> = ({
   );
 
   useEffect(() => {
-    if (current && !activeModelObj && allModels.length > 0) {
+    if (hasSession && !activeModelObj && allModels.length > 0) {
       void setModel(allModels[0].provider, allModels[0].id);
     }
-  }, [current?.sessionId, activeModelObj, allModels, setModel]);
+  }, [sessionId, hasSession, activeModelObj, allModels, setModel]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -267,11 +274,11 @@ export const Composer: React.FC<ComposerProps> = ({
         : null
     : null;
 
-  const planMode = current ? current.planMode : draftPlanMode;
+  const planMode = currentPlanMode ?? draftPlanMode;
   const isWorkspaceTrigger = !cwd;
   const hasDraft = Boolean(text.trim()) || images.length > 0;
   const showStopButton = isRunning && !hasDraft;
-  const heroFallbackModel = !current
+  const heroFallbackModel = !hasSession
     ? (lastProvider && lastModelId
         ? allModels.find((m) => m.provider === lastProvider && m.id === lastModelId)
         : undefined) ??
@@ -280,7 +287,7 @@ export const Composer: React.FC<ComposerProps> = ({
     : null;
   const displayModelObj = activeModelObj || heroFallbackModel;
   const effectiveThinkingLevel: ThinkingLevel =
-    current?.thinkingLevel ??
+    thinkingLevel ??
     lastThinkingLevel ??
     bundle?.effectiveSettings.defaultThinkingLevel ??
     "off";
@@ -624,26 +631,26 @@ export const Composer: React.FC<ComposerProps> = ({
             </Tooltip>
           )}
 
-          {current?.goalState && current.goalState.phase !== "complete" && (
+          {goalState && goalState.phase !== "complete" && (
             <Tooltip content={t("goal.toggleTip")}>
               <button
                 type="button"
                 disabled={isWorkspaceTrigger}
                 onClick={() => {
-                  const g = current.goalState!;
+                  const g = goalState!;
                   flashNotice(
                     `${t("goal.statusPrefix")}: ${g.objective} (${g.roundsUsed}/${g.maxGoalRounds})`
                   );
                 }}
                 className={`inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] px-1.5 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-40 cursor-pointer ${
-                  current.goalState.phase === "active"
+                  goalState.phase === "active"
                     ? "bg-accent-subtle text-accent"
                     : "bg-surface text-tx-secondary hover:bg-hover hover:text-tx-primary"
                 }`}
               >
                 <Target className="w-3 h-3" strokeWidth={1.5} />
                 <span>
-                  {`${t("goal.badge")} ${current.goalState.roundsUsed}/${current.goalState.maxGoalRounds}`}
+                  {`${t("goal.badge")} ${goalState.roundsUsed}/${goalState.maxGoalRounds}`}
                 </span>
               </button>
             </Tooltip>
@@ -651,7 +658,7 @@ export const Composer: React.FC<ComposerProps> = ({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          {(current || cwd) && (
+          {(hasSession || cwd) && (
             <ModelEffortSelector
               models={allModels}
               selected={displayModelObj}
@@ -660,14 +667,14 @@ export const Composer: React.FC<ComposerProps> = ({
               thinkingLevel={effectiveThinkingLevel}
               thinkingOptions={visibleThinkingOptions}
               onSelectModel={async (model) => {
-                if (!current && cwd) {
+                if (!hasSession && cwd) {
                   await createNewSession(cwd, model.provider, model.id, effectiveThinkingLevel);
                 } else {
                   await setModel(model.provider, model.id);
                 }
               }}
               onSelectThinking={async (level) => {
-                if (!current && cwd && displayModelObj) {
+                if (!hasSession && cwd && displayModelObj) {
                   await createNewSession(
                     cwd,
                     displayModelObj.provider,
@@ -681,7 +688,7 @@ export const Composer: React.FC<ComposerProps> = ({
               onError={(message) => flashNotice(message, true)}
             />
           )}
-          {current && <ContextMeter stats={current.contextStats} />}
+          {contextStats && <ContextMeter stats={contextStats} />}
         </div>
       </div>
 

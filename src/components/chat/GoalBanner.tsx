@@ -6,7 +6,7 @@ import { Tooltip } from "@/components/ui/Tooltip";
 import { useI18n } from "@/lib/i18n";
 
 export const GoalBanner: React.FC = () => {
-  const current = useSessionStore((s) => s.current);
+  const goal = useSessionStore((s) => s.current?.goalState ?? null);
   const draftGoalObjective = useSessionStore((s) => s.draftGoalObjective);
   const isRunning = useSessionStore((s) => s.isRunning);
   const runGoalAction = useSessionStore((s) => s.runGoalAction);
@@ -36,7 +36,6 @@ export const GoalBanner: React.FC = () => {
     }
   };
 
-  const goal = current?.goalState ?? null;
   if (!goal && !draftGoalObjective) return null;
 
   if (!goal && draftGoalObjective) {

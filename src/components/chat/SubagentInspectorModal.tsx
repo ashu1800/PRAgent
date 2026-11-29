@@ -69,7 +69,6 @@ export const SubagentInspectorModal: React.FC = () => {
   const { t, locale } = useI18n();
   const target = useSessionStore((s) => s.subagentInspectorTarget);
   const subagentTrees = useSessionStore((s) => s.subagentTrees);
-  const runStates = useSessionStore((s) => s.runStates);
   const closeSubagentInspector = useSessionStore((s) => s.closeSubagentInspector);
   const interruptSubagent = useSessionStore((s) => s.interruptSubagent);
   const sendSubagentMessage = useSessionStore((s) => s.sendSubagentMessage);
@@ -89,13 +88,16 @@ export const SubagentInspectorModal: React.FC = () => {
 
   const rootSessionId = target?.rootSessionId ?? "";
   const childId = target?.childId ?? "";
+  // Narrow selector: `runStates` is replaced on every streaming flush, this boolean is not.
+  const isRootRunning = useSessionStore((s) =>
+    Boolean(rootSessionId && s.runStates[rootSessionId]?.isRunning)
+  );
 
   const treeSnap = rootSessionId ? subagentTrees[rootSessionId] : undefined;
   const subagentInfo: SubagentInfo | undefined = treeSnap?.subagents.find(
     (item) => item.childId === childId
   );
   const isChildRunning = subagentInfo?.status === "running";
-  const isRootRunning = Boolean(rootSessionId && runStates[rootSessionId]?.isRunning);
 
   // Only the latest request may write state: a slow response for a previous child
   // (or an older poll) must not overwrite a newer transcript.
@@ -315,7 +317,7 @@ export const SubagentInspectorModal: React.FC = () => {
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className="flex flex-col w-full max-w-4xl h-[85vh] rounded-2xl border border-bd-strong bg-surface shadow-2xl overflow-hidden outline-none"
+        className="flex flex-col w-full max-w-4xl h-[85vh] rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-surface shadow-2xl overflow-hidden outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -528,7 +530,7 @@ export const SubagentInspectorModal: React.FC = () => {
                     }}
                     placeholder={t("subagent.inspector.sendPlaceholder")}
                     disabled={sending}
-                    className="flex-1 resize-none bg-transparent py-1 text-[13px] leading-5 max-h-32 text-tx-primary placeholder:text-tx-muted outline-none"
+                    className="flex-1 resize-none bg-transparent py-1 text-[13px] leading-5 max-h-32 text-tx-primary placeholder:text-tx-muted"
                   />
                   <Tooltip content={t("subagent.inspector.sendBtn")} wrapperClassName="inline-flex shrink-0">
                     <button

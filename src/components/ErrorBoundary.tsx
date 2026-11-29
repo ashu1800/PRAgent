@@ -1,5 +1,7 @@
 import React from "react";
 import { AlertTriangle, Copy, RotateCcw } from "lucide-react";
+import { useAppStore } from "@/stores/useAppStore";
+import { translate } from "@/lib/i18n";
 
 interface ErrorBoundaryState {
   error: Error | null;
@@ -7,8 +9,20 @@ interface ErrorBoundaryState {
   copied: boolean;
 }
 
+interface ErrorBoundaryProps {
+  children: React.ReactNode;
+  /**
+   * Render a small inline placeholder instead of the full-screen error page. Use this for local
+   * boundaries (e.g. around a single message) so one bad subtree doesn't replace the whole app.
+   * Error state is sticky: the boundary only recovers when it remounts.
+   */
+  compact?: boolean;
+  /** Custom content for the compact placeholder; defaults to a short fixed message. */
+  fallback?: React.ReactNode;
+}
+
 export class ErrorBoundary extends React.Component<
-  { children: React.ReactNode },
+  ErrorBoundaryProps,
   ErrorBoundaryState
 > {
   state: ErrorBoundaryState = {
@@ -59,6 +73,15 @@ export class ErrorBoundary extends React.Component<
   render(): React.ReactNode {
     if (!this.state.error) {
       return this.props.children;
+    }
+
+    if (this.props.compact) {
+      // Class component: read the locale sync from the store instead of a hook.
+      return this.props.fallback ?? (
+        <div className="rounded-lg border border-bd-subtle bg-surface p-2 text-xs text-tx-muted">
+          {translate(useAppStore.getState().locale, "chat.renderFailed")}
+        </div>
+      );
     }
 
     return (

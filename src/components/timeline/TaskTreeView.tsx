@@ -38,6 +38,7 @@ export const STATUS_TAG_CLASS: Record<TimelineTaskStatus, string> = {
   pending: "bg-surface text-tx-muted",
   retired: "bg-surface text-tx-muted line-through",
 };
+const EMPTY_IDS: string[] = [];
 
 interface TaskTreeViewProps {
   sessionId: string;
@@ -99,14 +100,25 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
 
   const measures = useMemo(() => measureAll(tree?.tasks ?? [], segmented), [tree, segmented]);
   const priorities = useMemo(() => prioritiesOf(tree?.tasks ?? []), [tree]);
-  const parents = useMemo(() => {
-    const set = new Set<string>();
+  // One pass: the set of ids that are a parent, plus children grouped by parent (original order
+  // preserved) so `renderRows` doesn't re-filter the whole task list at every nesting level.
+  const { parents, childrenOf } = useMemo(() => {
+    const parentSet = new Set<string>();
+    const byParent = new Map<string | null, TimelineTask[]>();
     for (const task of tree?.tasks ?? []) {
-      if (task.status !== "retired" && task.parent !== null) {
-        set.add(task.parent);
+      if (task.status === "retired") continue;
+      if (task.parent !== null) {
+        parentSet.add(task.parent);
+        const siblings = byParent.get(task.parent);
+        if (siblings) siblings.push(task);
+        else byParent.set(task.parent, [task]);
+      } else {
+        const siblings = byParent.get(null);
+        if (siblings) siblings.push(task);
+        else byParent.set(null, [task]);
       }
     }
-    return set;
+    return { parents: parentSet, childrenOf: byParent };
   }, [tree]);
 
   const overall = measures.get(null);
@@ -129,12 +141,13 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
       ? t("tl.unknown")
       : `≈${formatMinutesCompact(Math.max(1, Math.round(remaining / TIMELINE_MINUTE_MS)))}`;
   const estimateHint = `${t("tl.estimateCalculated")}: ${remainingText}\n\n${t("tl.estimateHint")}`;
-  const collapsedIds = tree ? (collapsedMap[tree.id] ?? []) : [];
+  const collapsedIds = tree ? (collapsedMap[tree.id] ?? EMPTY_IDS) : [];
+  const collapsedSet = useMemo(() => new Set(collapsedIds), [collapsedIds]);
 
   const renderRows = (parent: string | null, depth = 0): React.ReactNode => {
     if (!tree) return null;
-    const items = tree.tasks.filter((item) => item.parent === parent && item.status !== "retired");
-    if (items.length === 0) return null;
+    const items = childrenOf.get(parent);
+    if (!items || items.length === 0) return null;
 
     return (
       <ul className={depth > 0 ? "mt-1 ml-3.5 border-l border-bd-subtle pl-2 space-y-1" : "space-y-1"}>
@@ -143,7 +156,7 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
           const status = m?.status ?? item.status;
           const progress = m?.progress ?? 0;
           const isGroup = parents.has(item.id);
-          const expanded = !collapsedIds.includes(item.id);
+          const expanded = !collapsedSet.has(item.id);
           const prio = priorities.get(item.id) ?? null;
 
           return (

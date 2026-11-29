@@ -62,7 +62,7 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(({
                   e.stopPropagation();
                   onSelectTurn(turn.id);
                 }}
-                className="group relative flex h-[8px] w-7 shrink-0 items-center focus:outline-none cursor-pointer"
+                className="group relative flex h-[8px] w-7 shrink-0 items-center cursor-pointer"
                 aria-label={t("turn.jumpTo", { index: turn.index })}
               >
                 <span

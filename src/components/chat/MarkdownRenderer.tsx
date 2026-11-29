@@ -162,6 +162,21 @@ const ALERT_STYLES: Record<GithubAlertKind, { border: string; label: string }> =
 // react-markdown remount every CodeBlock (and re-run Shiki) on each render.
 const REMARK_PLUGINS = [remarkGfm, remarkGithubAlerts, remarkMath];
 const REHYPE_PLUGINS = [rehypeKatex];
+
+// KaTeX ships ~19 KB of rules + 20 @font-face entries; only messages with math need it.
+// Load once, lazily, on the first chunk that actually contains a math delimiter.
+// ponytail: substring sniff; upgrade = let rehype-katex report whether it emitted anything.
+const MATH_HINT_RE = /\$\$|\\\(|\\\[|\\\begin\{/;
+let katexCssPromise: Promise<void> | null = null;
+function ensureKatexCss(markdown: string): void {
+  if (katexCssPromise || !MATH_HINT_RE.test(markdown)) return;
+  katexCssPromise = import("katex/dist/katex.min.css").then(
+    () => {},
+    () => {
+      katexCssPromise = null;
+    }
+  );
+}
 const MARKDOWN_COMPONENTS: Components = {
           h1: ({ children }) => (
             <h1 className="text-lg font-semibold text-tx-primary mt-3 mb-1">{children}</h1>
@@ -316,8 +331,14 @@ SettledMarkdownChunk.displayName = "SettledMarkdownChunk";
 
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ content, streaming = false }) => {
   const pacedContent = useSmoothStreamText(content, streaming);
-  const renderedContent = useThrottledText(pacedContent, streaming ? 45 : 0);
-
+  useEffect(() => ensureKatexCss(pacedContent), [pacedContent]);
+  // Tail-adaptive throttle: a long unsplit tail (ordered list, single paragraph, ref-links doc)
+  // costs ~3ms per 1k chars to re-parse, so trade refresh rate for headroom instead of
+  // dropping frames. 45ms unchanged up to 4k chars, then ramps to 120ms by ~20k.
+  const throttleMs = streaming
+    ? Math.min(120, 45 + Math.max(0, pacedContent.length - 4000) / 230)
+    : 0;
+  const renderedContent = useThrottledText(pacedContent, throttleMs);
   const { settled, tail } = useMemo(
     () =>
       streaming
@@ -344,7 +365,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ content
 
   return (
     <StreamingContext.Provider value={streaming}>
-      <div className="prose-dsh text-tx-primary leading-relaxed break-words space-y-2.5 text-[14px] [&>:first-child]:!mt-0">
+      <div className="prose-dsh text-tx-primary leading-relaxed break-words space-y-2.5 text-[14px] [&>:first-child]:!mt-0 [&>ul+ul]:!mt-0">
         {settled.map((chunk, idx) => (
           <SettledMarkdownChunk key={idx} content={chunk} />
         ))}

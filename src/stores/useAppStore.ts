@@ -125,12 +125,18 @@ interface AppStoreState {
   persistPrefs: () => void;
 }
 
-const BASE_FONT_SANS =
+// Last-resort copy of tokens.css --ui-font-fallback-* (read at runtime below); keep the mono stack monospace-only.
+const FALLBACK_FONT_SANS =
   '"Noto Sans SC", "Source Han Sans SC", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif';
-const BASE_FONT_SERIF =
+const FALLBACK_FONT_SERIF =
   'Georgia, "Times New Roman", "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", serif';
-const BASE_FONT_MONO =
-  '"Source Han Sans SC", ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", "Cascadia Mono", Consolas, Menlo, "Microsoft YaHei", monospace';
+const FALLBACK_FONT_MONO =
+  'ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", "Cascadia Mono", Consolas, Menlo, monospace';
+
+function readCssFontFallback(name: string, hardCoded: string): string {
+  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return value || hardCoded;
+}
 
 export function buildFontStack(
   custom: string,
@@ -154,15 +160,23 @@ function applyDomFonts(
     const root = document.documentElement.style;
     root.setProperty(
       "--ui-font-sans",
-      buildFontStack(customSans, preferLocal ? "Anthropic Sans Web Text" : null, BASE_FONT_SANS)
+      buildFontStack(
+        customSans,
+        preferLocal ? "Anthropic Sans Web Text" : null,
+        readCssFontFallback("--ui-font-fallback-sans", FALLBACK_FONT_SANS)
+      )
     );
     root.setProperty(
       "--ui-font-serif",
-      buildFontStack("", preferLocal ? "Anthropic Serif Web Text" : null, BASE_FONT_SERIF)
+      buildFontStack("", preferLocal ? "Anthropic Serif Web Text" : null, readCssFontFallback("--ui-font-fallback-serif", FALLBACK_FONT_SERIF))
     );
     root.setProperty(
       "--ui-font-mono",
-      buildFontStack(customMono, preferLocal ? "Anthropic Mono Variable" : null, BASE_FONT_MONO)
+      buildFontStack(
+        customMono,
+        preferLocal ? "Anthropic Mono Variable" : null,
+        readCssFontFallback("--ui-font-fallback-mono", FALLBACK_FONT_MONO)
+      )
     );
   }
   if (typeof localStorage !== "undefined") {

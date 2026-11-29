@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronRight,
   ChevronDown,
@@ -54,7 +54,20 @@ function formatToolElapsed(ms: number): string {
   return `${m}m${String(s).padStart(2, "0")}s`;
 }
 
-export const ToolCard: React.FC<ToolCardProps> = ({
+/** Leaf component owning the 250 ms tick, so the running timer never re-renders the whole card. */
+const ElapsedText: React.FC<{ startedAt: number }> = memo(({ startedAt }) => {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 250);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  return <>{formatToolElapsed(Math.max(0, nowMs - startedAt))}</>;
+});
+ElapsedText.displayName = "ElapsedText";
+
+export const ToolCard: React.FC<ToolCardProps> = memo(({
   toolName,
   argumentsObj,
   status,
@@ -72,18 +85,6 @@ export const ToolCard: React.FC<ToolCardProps> = ({
 
   const isRunning = status === "running" || status === "streamingArgs";
   const isError = status === "error";
-  const [nowMs, setNowMs] = useState(() => Date.now());
-
-  useEffect(() => {
-    if (!isRunning) return;
-    setNowMs(Date.now());
-    const timer = window.setInterval(() => setNowMs(Date.now()), 250);
-    return () => window.clearInterval(timer);
-  }, [isRunning]);
-
-  const runningElapsedMs = isRunning
-    ? Math.max(0, nowMs - (startedAt ?? fallbackStartRef.current))
-    : undefined;
 
   const openFilePreview = useWorkspaceStore((s) => s.openFilePreview);
   const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
@@ -286,7 +287,7 @@ export const ToolCard: React.FC<ToolCardProps> = ({
                                               : toolName;
   })();
 
-  const summaryText = (() => {
+  const summaryText = useMemo(() => {
     if (toolName === "bash") return cmdArg || "...";
     if (toolName === "grep") {
       const pat = typeof argumentsObj?.pattern === "string" ? argumentsObj.pattern : "";
@@ -362,7 +363,7 @@ export const ToolCard: React.FC<ToolCardProps> = ({
     // `write` carries whole file bodies in `content`; a multi-MB title attribute is unusable.
     const json = JSON.stringify(argumentsObj);
     return json.length > 200 ? `${json.slice(0, 200)}…` : json;
-  })();
+  }, [toolName, argumentsObj, details, t]);
 
   const MAX_RENDERED_OUTPUT_CHARS = 50_000;
   const rawResultText =
@@ -514,7 +515,8 @@ export const ToolCard: React.FC<ToolCardProps> = ({
               {status === "streamingArgs"
                 ? t("tool.status.preparing")
                 : t("tool.status.running")}
-              {runningElapsedMs !== undefined ? ` · ${formatToolElapsed(runningElapsedMs)}` : ""}
+              {` · `}
+              <ElapsedText startedAt={startedAt ?? fallbackStartRef.current} />
             </span>
           ) : null}
 
@@ -609,4 +611,5 @@ export const ToolCard: React.FC<ToolCardProps> = ({
       )}
     </div>
   );
-};
+});
+ToolCard.displayName = "ToolCard";
