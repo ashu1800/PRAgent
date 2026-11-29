@@ -1,0 +1,271 @@
+//! End-to-end checks for the built-in `bash` tool behaviours that the audit
+//! flagged: stderr interleaving, long-line folding, partial output on timeout,
+//! `cwd`, and background jobs.
+
+use std::time::Duration;
+
+use serde_json::json;
+use tokio_util::sync::CancellationToken;
+
+use pragent_lib::tools::bash::BashTool;
+use pragent_lib::tools::{AgentTool, ToolContext};
+
+fn ctx() -> ToolContext {
+    let dir = std::env::temp_dir().join(format!("pragent-bash-e2e-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    ToolContext {
+        cwd: dir,
+        ..ToolContext::default()
+    }
+}
+
+fn text_of(out: &pragent_lib::tools::ToolExecutionOutput) -> String {
+    out.content
+        .iter()
+        .filter_map(|p| match p {
+            pragent_lib::llm::ToolResultContentPart::Text { text } => Some(text.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Commands below are POSIX; the tool picks Git Bash on Windows by default.
+fn posix(cmd: &str) -> String {
+    cmd.to_string()
+}
+
+#[tokio::test]
+async fn stderr_is_interleaved_in_arrival_order() {
+    let ctx = ctx();
+    let out = BashTool
+        .execute(
+            json!({ "command": posix("echo out1; echo err1 1>&2; echo out2; echo err2 1>&2; echo out3") }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let text = text_of(&out);
+    let p = |s: &str| {
+        text.find(s)
+            .unwrap_or_else(|| panic!("missing {s:?} in:\n{text}"))
+    };
+    assert!(p("out1") < p("err1"), "{text}");
+    assert!(p("err1") < p("out2"), "{text}");
+    assert!(p("out2") < p("err2"), "{text}");
+    assert!(p("err2") < p("out3"), "{text}");
+    assert!(!out.is_error);
+}
+
+#[tokio::test]
+async fn long_single_line_is_folded() {
+    let ctx = ctx();
+    let cmd = posix(r#"printf 'start\n'; printf 'x%.0s' $(seq 1 5000); printf '\nend\n'"#);
+    let out = BashTool
+        .execute(json!({ "command": cmd }), &ctx, CancellationToken::new())
+        .await
+        .unwrap();
+    let text = text_of(&out);
+    assert!(text.contains("chars folded]"), "{text}");
+    assert!(text.starts_with("start"), "{text}");
+    assert!(text.contains("\nend"), "{text}");
+    assert!(
+        text.len() < 4000,
+        "folded output should be short, got {} bytes",
+        text.len()
+    );
+}
+
+#[tokio::test]
+async fn timeout_keeps_partial_output() {
+    let ctx = ctx();
+    let out = BashTool
+        .execute(
+            json!({ "command": posix("echo before-sleep; sleep 3; echo after"), "timeout": 1 }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let text = text_of(&out);
+    assert!(out.is_error);
+    assert!(
+        text.contains("before-sleep"),
+        "partial output lost:\n{text}"
+    );
+    assert!(text.contains("timed out after 1"), "{text}");
+    assert!(
+        !text.contains(
+            "
+after"
+        ),
+        "command kept running past timeout:
+{text}"
+    );
+    let details = out.details.unwrap();
+    assert_eq!(details["timedOut"], json!(true));
+    assert!(details["durationMs"].as_u64().unwrap() >= 900);
+}
+
+#[tokio::test]
+async fn details_report_exit_code_and_duration() {
+    let ctx = ctx();
+    let out = BashTool
+        .execute(
+            json!({ "command": posix("exit 7") }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(out.is_error);
+    let details = out.details.unwrap();
+    assert_eq!(details["exitCode"], json!(7));
+    assert!(details["durationMs"].is_u64());
+}
+
+#[tokio::test]
+async fn cwd_parameter_changes_working_directory() {
+    let ctx = ctx();
+    let sub = ctx.cwd.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let out = BashTool
+        .execute(
+            json!({ "command": posix("pwd"), "cwd": "sub" }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(!out.is_error, "{:?}", text_of(&out));
+    let text = text_of(&out);
+    // Compare on the final path component to be robust to /c/... vs C:\... spelling.
+    assert!(text.replace('\\', "/").contains("/sub"), "{text}");
+
+    let bad = BashTool
+        .execute(
+            json!({ "command": posix("pwd"), "cwd": "does-not-exist" }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(bad.is_error);
+    assert!(
+        text_of(&bad).contains("`cwd` does not exist"),
+        "{}",
+        text_of(&bad)
+    );
+}
+
+#[tokio::test]
+async fn background_job_lifecycle() {
+    let ctx = ctx();
+    let started = BashTool
+        .execute(
+            json!({ "command": posix("echo bg-start; sleep 2; echo bg-end"), "run_in_background": true }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(!started.is_error);
+    let details = started.details.unwrap();
+    assert_eq!(details["background"], json!(true));
+    let job_id = details["jobId"].as_str().unwrap().to_string();
+    assert!(job_id.starts_with("bash-"), "{job_id}");
+
+    // Immediate poll: still running, with partial output visible.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let running = BashTool
+        .execute(json!({ "job_id": job_id }), &ctx, CancellationToken::new())
+        .await
+        .unwrap();
+    let running_text = text_of(&running);
+    assert!(running_text.contains("status=running"), "{running_text}");
+    assert!(running_text.contains("bg-start"), "{running_text}");
+
+    // Blocking poll waits for completion.
+    let done = BashTool
+        .execute(
+            json!({ "command": null, "job_id": job_id, "wait_secs": 10 }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let done_text = text_of(&done);
+    assert!(done_text.contains("status=finished"), "{done_text}");
+    assert!(done_text.contains("exit_code=0"), "{done_text}");
+    assert!(done_text.contains("bg-end"), "{done_text}");
+    assert!(!done.is_error);
+
+    // Unknown job is rejected with a hint.
+    let unknown = BashTool
+        .execute(
+            json!({ "job_id": "bash-424242" }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(unknown.is_error);
+    assert!(
+        text_of(&unknown).contains("Unknown background job"),
+        "{}",
+        text_of(&unknown)
+    );
+}
+
+#[tokio::test]
+async fn background_job_can_be_killed() {
+    let ctx = ctx();
+    let started = BashTool
+        .execute(
+            json!({ "command": posix("echo k; sleep 30"), "run_in_background": true }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let job_id = started.details.unwrap()["jobId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let kill = BashTool
+        .execute(
+            json!({ "job_id": job_id, "kill": true }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(!kill.is_error);
+    let done = BashTool
+        .execute(
+            json!({ "job_id": job_id, "wait_secs": 10 }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let text = text_of(&done);
+    assert!(text.contains("status=cancelled"), "{text}");
+}
+
+#[tokio::test]
+async fn rejects_command_and_job_id_together() {
+    let ctx = ctx();
+    let out = BashTool
+        .execute(
+            json!({ "command": "echo hi", "job_id": "bash-1" }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(out.is_error);
+    assert!(text_of(&out).contains("not both"));
+}

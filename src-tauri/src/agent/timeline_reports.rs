@@ -7,9 +7,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::runner::{AgentStreamEvent, EventSink};
 use crate::config::models::ResolvedModel;
-use crate::config::settings::TimelineSettings;
+use crate::config::settings::{ThinkingBudgets, ThinkingLevel, TimelineSettings};
 use crate::llm::{
-    AgentMessage, LlmProvider, LlmRequest, LlmStreamEvent, StopReason, UserContentPart,
+    AgentMessage, LlmProvider, LlmRequest, LlmStreamEvent, StopReason, ToolDefinition,
+    UserContentPart,
 };
 use crate::session::manager::SessionManager;
 use crate::session::schema::SessionPayload;
@@ -22,9 +23,28 @@ use crate::session::timeline::{
 pub struct ReportSnapshot {
     pub messages: Vec<AgentMessage>,
     pub system_prompt: String,
+    pub tools: Vec<ToolDefinition>,
+    pub thinking_level: ThinkingLevel,
+    pub thinking_budgets: ThinkingBudgets,
     pub tool_count: u64,
     pub seq: u64,
     pub time: i64,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ReportRetryEntry {
+    pub retry_at: i64,
+    pub consecutive_failures: u32,
+}
+
+fn next_retry_entry(now: i64, prev: Option<ReportRetryEntry>) -> ReportRetryEntry {
+    let failures = prev.map_or(0, |e| e.consecutive_failures).saturating_add(1);
+    let shift = failures.saturating_sub(1).min(4);
+    let delay_ms = MINUTE_MS.saturating_mul(1i64 << shift).min(15 * MINUTE_MS);
+    ReportRetryEntry {
+        retry_at: now + delay_ms,
+        consecutive_failures: failures,
+    }
 }
 
 fn no_activity_text(lang: Option<&str>) -> &'static str {
@@ -177,32 +197,39 @@ fn report_ranges(report: &IntervalReport, activity: &TimelineActivity) -> Option
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone)]
+struct SummaryCallParams {
+    system_prompt: String,
+    messages: Vec<AgentMessage>,
+    tools: Vec<ToolDefinition>,
+    thinking_level: ThinkingLevel,
+    thinking_budgets: ThinkingBudgets,
+    max_tokens_override: Option<u32>,
+    session_id: Option<String>,
+}
+
 async fn run_text_only_summary_call(
     provider: &dyn LlmProvider,
     model: &ResolvedModel,
     api_key: Option<String>,
-    system_prompt: String,
-    messages: Vec<AgentMessage>,
-    max_tokens: u32,
-    session_id: String,
+    params: SummaryCallParams,
     cancel: CancellationToken,
 ) -> Result<String, String> {
     let req = LlmRequest {
         model: model.clone(),
         api_key,
-        system_prompt,
-        messages,
-        tools: Vec::new(),
-        thinking_level: crate::config::settings::ThinkingLevel::Off,
-        thinking_budgets: Default::default(),
-        max_tokens_override: Some(max_tokens),
+        system_prompt: params.system_prompt,
+        messages: params.messages,
+        tools: params.tools,
+        thinking_level: params.thinking_level,
+        thinking_budgets: params.thinking_budgets,
+        max_tokens_override: params.max_tokens_override,
         extra_headers: HashMap::new(),
-        session_id: Some(session_id),
+        session_id: params.session_id,
     };
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let cancel_clone = cancel.clone();
-    let stream_fut = provider.stream(req, tx, cancel_clone);
+    let call_cancel = cancel.child_token();
+    let stream_fut = provider.stream(req, tx, call_cancel.clone());
     let collect_fut = async move {
         let mut out = String::new();
         let mut err: Option<String> = None;
@@ -212,12 +239,14 @@ async fn run_text_only_summary_call(
                 LlmStreamEvent::TextDelta { delta, .. } => {
                     if out.len() + delta.len() > 65_536 {
                         err = Some("Timeline response exceeded maxResponseBytes".to_string());
+                        call_cancel.cancel();
                         break;
                     }
                     out.push_str(&delta);
                 }
                 LlmStreamEvent::ToolCallStart { .. } | LlmStreamEvent::ToolCallEnd { .. } => {
                     err = Some("Timeline summaries cannot call tools".to_string());
+                    call_cancel.cancel();
                     break;
                 }
                 LlmStreamEvent::Done { stop_reason: sr } => {
@@ -240,10 +269,39 @@ async fn run_text_only_summary_call(
         Ok(out)
     };
     let (stream_res, collected) = tokio::join!(stream_fut, collect_fut);
-    if let Err(e) = stream_res {
-        return Err(e.to_string());
+    let text = collected?;
+    stream_res.map_err(|e| e.to_string())?;
+    Ok(text)
+}
+
+fn build_level0_report_call_params(
+    snapshot: &ReportSnapshot,
+    question: String,
+    max_tokens: u32,
+    session_id: &str,
+) -> SummaryCallParams {
+    let mut messages = snapshot.messages.clone();
+    messages.push(AgentMessage::User {
+        content: vec![UserContentPart::Text { text: question }],
+        timestamp: Utc::now().timestamp_millis(),
+    });
+    // Preserve tools, thinking settings, system prompt, and session_id from the active
+    // run so the provider reuses the main conversation's KV prefix cache instead of
+    // paying an uncached full-context prefill on every interval report.
+    let max_tokens_override = if snapshot.thinking_level == ThinkingLevel::Off {
+        Some(max_tokens)
+    } else {
+        None
+    };
+    SummaryCallParams {
+        system_prompt: snapshot.system_prompt.clone(),
+        messages,
+        tools: snapshot.tools.clone(),
+        thinking_level: snapshot.thinking_level,
+        thinking_budgets: snapshot.thinking_budgets.clone(),
+        max_tokens_override,
+        session_id: Some(session_id.to_string()),
     }
-    collected
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -279,7 +337,7 @@ async fn summarize_report(
         iso_ms(draft.end)
     );
     if children.is_empty() {
-        question.push_str("Report changes supported by the available record for this period. Use earlier work as background.\n\n");
+        question.push_str("Report changes supported by the available record for this period. Use earlier work as background.\nDo not call any tools. Output ONLY the raw JSON object.\n\n");
     } else {
         question.push_str("Use the completed child reports as evidence for this period.\n\n");
     }
@@ -316,32 +374,29 @@ async fn summarize_report(
         ));
     }
 
-    let (sys_prompt, msgs) = if children.is_empty() {
-        let mut m = snapshot.messages.clone();
-        m.push(AgentMessage::User {
-            content: vec![UserContentPart::Text { text: question }],
-            timestamp: Utc::now().timestamp_millis(),
-        });
-        (snapshot.system_prompt.clone(), m)
+    let max_tokens = tl_cfg.effective_report_max_tokens();
+    let call_params = if children.is_empty() {
+        build_level0_report_call_params(snapshot, question, max_tokens, session_id)
     } else {
-        (
-            style.clone(),
-            vec![AgentMessage::User {
+        SummaryCallParams {
+            system_prompt: style.clone(),
+            messages: vec![AgentMessage::User {
                 content: vec![UserContentPart::Text { text: question }],
                 timestamp: Utc::now().timestamp_millis(),
             }],
-        )
+            tools: Vec::new(),
+            thinking_level: ThinkingLevel::Off,
+            thinking_budgets: ThinkingBudgets::default(),
+            max_tokens_override: Some(max_tokens),
+            session_id: None,
+        }
     };
 
-    let max_tokens = tl_cfg.effective_report_max_tokens();
     let raw = run_text_only_summary_call(
         provider,
         model,
         api_key.clone(),
-        sys_prompt,
-        msgs,
-        max_tokens,
-        session_id.to_string(),
+        call_params,
         cancel.clone(),
     )
     .await?;
@@ -357,15 +412,20 @@ async fn summarize_report(
                 provider,
                 model,
                 api_key,
-                style,
-                vec![AgentMessage::User {
-                    content: vec![UserContentPart::Text {
-                        text: repair_prompt,
+                SummaryCallParams {
+                    system_prompt: style,
+                    messages: vec![AgentMessage::User {
+                        content: vec![UserContentPart::Text {
+                            text: repair_prompt,
+                        }],
+                        timestamp: Utc::now().timestamp_millis(),
                     }],
-                    timestamp: Utc::now().timestamp_millis(),
-                }],
-                max_tokens,
-                session_id.to_string(),
+                    tools: Vec::new(),
+                    thinking_level: ThinkingLevel::Off,
+                    thinking_budgets: ThinkingBudgets::default(),
+                    max_tokens_override: Some(max_tokens),
+                    session_id: None,
+                },
                 cancel,
             )
             .await?;
@@ -384,7 +444,7 @@ pub async fn check_and_emit_due_reports(
     api_key: Option<String>,
     snapshot: Option<&ReportSnapshot>,
     channel: &EventSink,
-    retry_at: &mut HashMap<i32, i64>,
+    retry_at: &mut HashMap<i32, ReportRetryEntry>,
     app_locale: Option<&str>,
     cancel: CancellationToken,
 ) {
@@ -412,7 +472,7 @@ pub async fn check_and_emit_due_reports(
     };
 
     let now = Utc::now().timestamp_millis();
-    if now >= retry_at.get(&0).copied().unwrap_or(0)
+    if now >= retry_at.get(&0).map_or(0, |e| e.retry_at)
         && base_due(&state, session_created_ms, now, periods[0])
     {
         if let Some(end) = base_end(&state, snapshot, now) {
@@ -510,7 +570,8 @@ pub async fn check_and_emit_due_reports(
                     }
                 }
                 Err(msg) if !cancel.is_cancelled() => {
-                    retry_at.insert(0, Utc::now().timestamp_millis() + MINUTE_MS);
+                    let prev = retry_at.get(&0).copied();
+                    retry_at.insert(0, next_retry_entry(Utc::now().timestamp_millis(), prev));
                     let mut mgr = session_arc.lock().await;
                     let _ = mgr.append_payload(SessionPayload::TimelineFailure {
                         id: report_id,
@@ -532,7 +593,7 @@ pub async fn check_and_emit_due_reports(
     for (idx, &period) in periods.iter().enumerate().skip(1) {
         let now = Utc::now().timestamp_millis();
         let level = idx as u8;
-        if now < retry_at.get(&(level as i32)).copied().unwrap_or(0) {
+        if now < retry_at.get(&(level as i32)).map_or(0, |e| e.retry_at) {
             continue;
         }
         let fresh_state = {
@@ -607,8 +668,11 @@ pub async fn check_and_emit_due_reports(
                     Ok(s) => draft.summary = s,
                     Err(msg) => {
                         if !cancel.is_cancelled() {
-                            retry_at
-                                .insert(level as i32, Utc::now().timestamp_millis() + MINUTE_MS);
+                            let prev = retry_at.get(&(level as i32)).copied();
+                            retry_at.insert(
+                                level as i32,
+                                next_retry_entry(Utc::now().timestamp_millis(), prev),
+                            );
                             let mut mgr = session_arc.lock().await;
                             let _ = mgr.append_payload(SessionPayload::TimelineFailure {
                                 id: report_id,
@@ -642,5 +706,106 @@ pub async fn check_and_emit_due_reports(
             });
             retry_at.remove(&(level as i32));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::models::ApiProtocol;
+    use crate::llm::{AssistantContentPart, ToolResultContentPart};
+
+    #[test]
+    fn level0_report_preserves_prefix_fields_for_kv_cache_reuse() {
+        let tools = vec![ToolDefinition {
+            name: "read".to_string(),
+            description: "Read file".to_string(),
+            parameters: serde_json::json!({ "type": "object" }),
+        }];
+        let budgets = ThinkingBudgets {
+            high: Some(16384),
+            ..Default::default()
+        };
+        let snapshot = ReportSnapshot {
+            messages: vec![
+                AgentMessage::User {
+                    content: vec![UserContentPart::Text {
+                        text: "Inspect cache".to_string(),
+                    }],
+                    timestamp: 10,
+                },
+                AgentMessage::Assistant {
+                    content: vec![
+                        AssistantContentPart::Thinking {
+                            thinking: "ponder".to_string(),
+                            thinking_signature: None,
+                        },
+                        AssistantContentPart::ToolCall {
+                            id: "call_1".to_string(),
+                            name: "read".to_string(),
+                            arguments: serde_json::json!({}),
+                        },
+                    ],
+                    api: ApiProtocol::OpenaiCompletions,
+                    provider: "magpie".to_string(),
+                    model: "glm-5.4".to_string(),
+                    usage: None,
+                    stop_reason: None,
+                    error_message: None,
+                    timestamp: 11,
+                },
+                AgentMessage::ToolResult {
+                    tool_call_id: "call_1".to_string(),
+                    tool_name: "read".to_string(),
+                    content: vec![ToolResultContentPart::Text {
+                        text: "ok".to_string(),
+                    }],
+                    is_error: false,
+                    details: None,
+                    timestamp: 12,
+                },
+            ],
+            system_prompt: "system prompt".to_string(),
+            tools: tools.clone(),
+            thinking_level: ThinkingLevel::Max,
+            thinking_budgets: budgets.clone(),
+            tool_count: 1,
+            seq: 1,
+            time: 100,
+        };
+
+        let params =
+            build_level0_report_call_params(&snapshot, "report?".to_string(), 4096, "sess-1");
+        assert_eq!(params.system_prompt, "system prompt");
+        assert_eq!(params.tools.len(), 1);
+        assert_eq!(params.tools[0].name, "read");
+        assert_eq!(params.thinking_level, ThinkingLevel::Max);
+        assert_eq!(params.thinking_budgets.high, Some(16384));
+        assert_eq!(params.max_tokens_override, None);
+        assert_eq!(params.session_id.as_deref(), Some("sess-1"));
+        assert_eq!(params.messages.len(), 4);
+
+        let mut off_snapshot = snapshot;
+        off_snapshot.thinking_level = ThinkingLevel::Off;
+        let off_params =
+            build_level0_report_call_params(&off_snapshot, "report?".to_string(), 4096, "sess-1");
+        assert_eq!(off_params.thinking_level, ThinkingLevel::Off);
+        assert_eq!(off_params.max_tokens_override, Some(4096));
+    }
+
+    #[test]
+    fn retry_backoff_scales_and_caps_at_fifteen_minutes() {
+        let now = 1_000_000;
+        let e1 = next_retry_entry(now, None);
+        assert_eq!(e1.consecutive_failures, 1);
+        assert_eq!(e1.retry_at, now + MINUTE_MS);
+
+        let e2 = next_retry_entry(now, Some(e1));
+        assert_eq!(e2.consecutive_failures, 2);
+        assert_eq!(e2.retry_at, now + 2 * MINUTE_MS);
+
+        let e5 = (0..3).fold(e2, |acc, _| next_retry_entry(now, Some(acc)));
+        assert_eq!(e5.consecutive_failures, 5);
+        assert_eq!(e5.retry_at, now + 15 * MINUTE_MS);
     }
 }

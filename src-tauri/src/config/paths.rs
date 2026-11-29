@@ -208,7 +208,158 @@ fn copy_dir_if_missing(source: &Path, target: &Path) {
         if source_path.is_dir() {
             copy_dir_if_missing(&source_path, &target_path);
         } else if !target_path.exists() {
+            // A plain file whose whole content is a short relative path that
+            // resolves to something that exists is a symlink that git checked
+            // out as text on Windows (core.symlinks=false). Follow it so the
+            // migrated skill keeps its `scripts/` / `data/` directories.
+            if let Some(resolved) = resolve_link_as_text(&source_path) {
+                if resolved.is_dir() {
+                    copy_dir_if_missing(&resolved, &target_path);
+                    continue;
+                }
+                if resolved.is_file() {
+                    let _ = fs::copy(&resolved, &target_path);
+                    continue;
+                }
+            }
             let _ = fs::copy(&source_path, &target_path);
         }
+    }
+}
+
+/// If `path` is a small text file whose entire content is a relative path
+/// (how git checks out a symlink when `core.symlinks=false`), returns that
+/// path. Does not check whether the target exists.
+pub fn link_as_text_target(path: &Path) -> Option<PathBuf> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > 1024 {
+        return None;
+    }
+    let raw = fs::read_to_string(path).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains(['\n', '\r']) {
+        return None;
+    }
+    // Only relative link targets are portable; absolute ones are machine specific
+    // and almost never what a skill ships.
+    let candidate = Path::new(trimmed);
+    if candidate.is_absolute() || candidate.components().count() == 0 {
+        return None;
+    }
+    let base = path.parent()?;
+    Some(base.join(candidate))
+}
+
+/// Like [`link_as_text_target`] but only returns a value when the target exists
+/// and is different from the link file itself.
+pub fn resolve_link_as_text(path: &Path) -> Option<PathBuf> {
+    let resolved = fs::canonicalize(link_as_text_target(path)?).ok()?;
+    if resolved == fs::canonicalize(path).ok()? {
+        return None;
+    }
+    Some(resolved)
+}
+
+#[cfg(test)]
+mod link_as_text_tests {
+    use super::*;
+
+    fn tmp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("pragent-paths-{tag}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn detects_text_file_holding_relative_path() {
+        let d = tmp_dir("detect");
+        std::fs::create_dir_all(d.join("src").join("x")).unwrap();
+        std::fs::write(d.join("src").join("x").join("search.py"), "print(1)").unwrap();
+        let skill = d.join("skills").join("x");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: x\ndescription: d\n---\n",
+        )
+        .unwrap();
+        // <d>/skills/x/scripts -> <d>/src/x  (two levels up from the skill folder)
+        std::fs::write(skill.join("scripts"), "../../src/x").unwrap();
+
+        let target = link_as_text_target(&skill.join("scripts")).unwrap();
+        let target_norm = target.to_string_lossy().replace('\\', "/");
+        assert!(target_norm.ends_with("/src/x"), "{target:?}");
+        let resolved = resolve_link_as_text(&skill.join("scripts")).unwrap();
+        assert!(resolved.is_dir());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn copy_dir_if_missing_follows_link_as_text() {
+        let d = tmp_dir("copy");
+        std::fs::create_dir_all(d.join("repo").join("src").join("x").join("scripts")).unwrap();
+        std::fs::write(
+            d.join("repo")
+                .join("src")
+                .join("x")
+                .join("scripts")
+                .join("search.py"),
+            "print(1)",
+        )
+        .unwrap();
+        std::fs::create_dir_all(d.join("repo").join("src").join("x").join("data")).unwrap();
+        std::fs::write(
+            d.join("repo")
+                .join("src")
+                .join("x")
+                .join("data")
+                .join("db.csv"),
+            "a,b",
+        )
+        .unwrap();
+        let skills = d.join("repo").join("skills");
+        std::fs::create_dir_all(skills.join("x")).unwrap();
+        std::fs::write(
+            skills.join("x").join("SKILL.md"),
+            "---\nname: x\ndescription: d\n---\n",
+        )
+        .unwrap();
+        // <repo>/skills/x/scripts -> <repo>/src/x/scripts
+        std::fs::write(skills.join("x").join("scripts"), "../../src/x/scripts").unwrap();
+        std::fs::write(skills.join("x").join("data"), "../../src/x/data").unwrap();
+
+        let migrated = d.join("migrated").join("skills");
+        copy_dir_if_missing(&skills, &migrated);
+
+        assert!(
+            migrated.join("x").join("scripts").is_dir(),
+            "scripts should be a real directory"
+        );
+        assert!(migrated
+            .join("x")
+            .join("scripts")
+            .join("search.py")
+            .is_file());
+        assert!(migrated.join("x").join("data").join("db.csv").is_file());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn ordinary_short_text_file_is_not_treated_as_link() {
+        let d = tmp_dir("plain");
+        std::fs::create_dir_all(d.join("sub").join("deeper")).unwrap();
+        // A normal one-line file that is not a path (contains spaces / no slash).
+        std::fs::write(d.join("sub").join("deeper").join("README"), "just a note").unwrap();
+        // A one-line relative path that does NOT resolve to anything.
+        std::fs::write(
+            d.join("sub").join("deeper").join("orphan"),
+            "../../nope/zzz",
+        )
+        .unwrap();
+
+        assert!(resolve_link_as_text(&d.join("sub").join("deeper").join("README")).is_none());
+        assert!(resolve_link_as_text(&d.join("sub").join("deeper").join("orphan")).is_none());
+        // But the orphan IS detected as a (broken) link target so callers can warn.
+        assert!(link_as_text_target(&d.join("sub").join("deeper").join("orphan")).is_some());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

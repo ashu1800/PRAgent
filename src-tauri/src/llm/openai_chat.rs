@@ -100,6 +100,7 @@ impl LlmProvider for OpenAiChatProvider {
         let mut thinking_idx: Option<usize> = None;
         let mut text_idx: Option<usize> = None;
         let mut next_block_idx: usize = 0;
+        let mut think_splitter = ThinkTagStreamSplitter::new();
         let mut tool_idx_map: HashMap<usize, usize> = HashMap::new();
         let mut tool_key_map: HashMap<String, usize> = HashMap::new();
         let mut fallback_tool_pos: usize = 1000;
@@ -211,37 +212,27 @@ impl LlmProvider for OpenAiChatProvider {
                 continue;
             };
 
-            // DeepSeek / OpenRouter reasoning delta
-            let reasoning_str = delta
-                .get("reasoning_content")
-                .or_else(|| delta.get("reasoning"))
-                .and_then(|v| v.as_str());
-            if let Some(r) = reasoning_str {
+            // Reasoning delta across OpenAI-compatible vendors & proxies:
+            // `reasoning_content` (DeepSeek/GLM/Kimi), `reasoning` (OpenRouter/Groq),
+            // `thinking`/`thought` (string or `{text/thinking}`), or `reasoning_details` array.
+            if let Some(r) = extract_delta_reasoning(delta) {
                 if !r.is_empty() {
-                    let idx = *thinking_idx.get_or_insert_with(|| {
-                        let i = next_block_idx;
-                        next_block_idx += 1;
-                        let _ = tx.send(LlmStreamEvent::ThinkingStart { content_index: i });
-                        i
-                    });
-                    let _ = tx.send(LlmStreamEvent::ThinkingDelta {
-                        content_index: idx,
-                        delta: r.to_string(),
-                    });
+                    emit_thinking_delta(&tx, &mut thinking_idx, &mut next_block_idx, r);
                 }
             }
 
             if let Some(text) = delta.get("content").and_then(|v| v.as_str()) {
                 if !text.is_empty() {
-                    let idx = *text_idx.get_or_insert_with(|| {
-                        let i = next_block_idx;
-                        next_block_idx += 1;
-                        i
-                    });
-                    let _ = tx.send(LlmStreamEvent::TextDelta {
-                        content_index: idx,
-                        delta: text.to_string(),
-                    });
+                    for chunk in think_splitter.push(text) {
+                        match chunk {
+                            ThinkChunk::Thinking(t) => {
+                                emit_thinking_delta(&tx, &mut thinking_idx, &mut next_block_idx, t);
+                            }
+                            ThinkChunk::Text(t) => {
+                                emit_text_delta(&tx, &mut text_idx, &mut next_block_idx, t);
+                            }
+                        }
+                    }
                 }
             }
 
@@ -317,6 +308,17 @@ impl LlmProvider for OpenAiChatProvider {
             }
         }
 
+        for chunk in think_splitter.finish() {
+            match chunk {
+                ThinkChunk::Thinking(t) => {
+                    emit_thinking_delta(&tx, &mut thinking_idx, &mut next_block_idx, t);
+                }
+                ThinkChunk::Text(t) => {
+                    emit_text_delta(&tx, &mut text_idx, &mut next_block_idx, t);
+                }
+            }
+        }
+
         if !saw_terminal_frame {
             let _ = tx.send(LlmStreamEvent::Error {
                 message: "OpenAI-Compat stream terminated unexpectedly before completion"
@@ -381,6 +383,231 @@ fn resolve_tool_pos(
     pos
 }
 
+fn emit_thinking_delta(
+    tx: &mpsc::UnboundedSender<LlmStreamEvent>,
+    thinking_idx: &mut Option<usize>,
+    next_block_idx: &mut usize,
+    delta: String,
+) {
+    if delta.is_empty() {
+        return;
+    }
+    let idx = *thinking_idx.get_or_insert_with(|| {
+        let i = *next_block_idx;
+        *next_block_idx += 1;
+        let _ = tx.send(LlmStreamEvent::ThinkingStart { content_index: i });
+        i
+    });
+    let _ = tx.send(LlmStreamEvent::ThinkingDelta {
+        content_index: idx,
+        delta,
+    });
+}
+
+fn emit_text_delta(
+    tx: &mpsc::UnboundedSender<LlmStreamEvent>,
+    text_idx: &mut Option<usize>,
+    next_block_idx: &mut usize,
+    delta: String,
+) {
+    if delta.is_empty() {
+        return;
+    }
+    let idx = *text_idx.get_or_insert_with(|| {
+        let i = *next_block_idx;
+        *next_block_idx += 1;
+        i
+    });
+    let _ = tx.send(LlmStreamEvent::TextDelta {
+        content_index: idx,
+        delta,
+    });
+}
+
+fn extract_delta_reasoning(delta: &Value) -> Option<String> {
+    for key in ["reasoning_content", "reasoning", "thinking", "thought"] {
+        if let Some(val) = delta.get(key) {
+            if let Some(s) = val.as_str() {
+                if !s.is_empty() {
+                    return Some(s.to_string());
+                }
+            } else if let Some(obj) = val.as_object() {
+                for nested in ["text", "thinking", "content", "summary"] {
+                    if let Some(s) = obj.get(nested).and_then(|v| v.as_str()) {
+                        if !s.is_empty() {
+                            return Some(s.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(details) = delta.get("reasoning_details").and_then(|v| v.as_array()) {
+        let mut combined = String::new();
+        for item in details {
+            let kind = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            if kind == "reasoning.encrypted" {
+                continue;
+            }
+            if let Some(text) = item
+                .get("text")
+                .or_else(|| item.get("summary"))
+                .and_then(|v| v.as_str())
+            {
+                combined.push_str(text);
+            }
+        }
+        if !combined.is_empty() {
+            return Some(combined);
+        }
+    }
+    None
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ThinkChunk {
+    Thinking(String),
+    Text(String),
+}
+
+enum ThinkParseState {
+    AtStart {
+        buf: String,
+    },
+    InThink {
+        close_tag: &'static str,
+        buf: String,
+    },
+    TrimAfterClose,
+    Plain,
+}
+
+/// Splits an initial `<think>...</think>` or `<thought>...</thought>` block out of
+/// OpenAI-compatible `delta.content` streams across arbitrary SSE chunk boundaries.
+struct ThinkTagStreamSplitter {
+    state: ThinkParseState,
+}
+
+impl ThinkTagStreamSplitter {
+    fn new() -> Self {
+        Self {
+            state: ThinkParseState::AtStart { buf: String::new() },
+        }
+    }
+
+    fn push(&mut self, chunk: &str) -> Vec<ThinkChunk> {
+        let mut out = Vec::new();
+        if chunk.is_empty() {
+            return out;
+        }
+        match &mut self.state {
+            ThinkParseState::Plain => {
+                out.push(ThinkChunk::Text(chunk.to_string()));
+            }
+            ThinkParseState::TrimAfterClose => {
+                let trimmed = chunk.trim_start_matches(['\r', '\n']);
+                if !trimmed.is_empty() {
+                    self.state = ThinkParseState::Plain;
+                    out.push(ThinkChunk::Text(trimmed.to_string()));
+                }
+            }
+            ThinkParseState::AtStart { buf } => {
+                buf.push_str(chunk);
+                let leading_ws = buf.len() - buf.trim_start().len();
+                let after_ws = &buf[leading_ws..];
+                if after_ws.is_empty() {
+                    return out;
+                }
+                let open_tags = [("<think>", "</think>"), ("<thought>", "</thought>")];
+                if let Some(&(open, close)) = open_tags
+                    .iter()
+                    .find(|(open, _)| after_ws.starts_with(open))
+                {
+                    let remainder = after_ws[open.len()..].to_string();
+                    self.state = ThinkParseState::InThink {
+                        close_tag: close,
+                        buf: String::new(),
+                    };
+                    if !remainder.is_empty() {
+                        out.extend(self.push(&remainder));
+                    }
+                    return out;
+                }
+                if open_tags.iter().any(|(open, _)| open.starts_with(after_ws)) {
+                    // Wait for more bytes to see if this forms `<think>` / `<thought>`.
+                    return out;
+                }
+                let flushed = std::mem::take(buf);
+                self.state = ThinkParseState::Plain;
+                out.push(ThinkChunk::Text(flushed));
+            }
+            ThinkParseState::InThink { close_tag, buf } => {
+                buf.push_str(chunk);
+                if let Some(pos) = buf.find(*close_tag) {
+                    let thinking_part = buf[..pos].to_string();
+                    let after = buf[pos + close_tag.len()..].to_string();
+                    if !thinking_part.is_empty() {
+                        out.push(ThinkChunk::Thinking(thinking_part));
+                    }
+                    self.state = ThinkParseState::TrimAfterClose;
+                    if !after.is_empty() {
+                        out.extend(self.push(&after));
+                    }
+                    return out;
+                }
+                // Keep at most `close_tag.len() - 1` trailing bytes that could start `close_tag`.
+                let keep_tail = longest_suffix_prefix_len(buf, close_tag);
+                let emit_end = buf.len().saturating_sub(keep_tail);
+                if emit_end > 0 {
+                    let emit = buf[..emit_end].to_string();
+                    buf.drain(..emit_end);
+                    out.push(ThinkChunk::Thinking(emit));
+                }
+            }
+        }
+        out
+    }
+
+    fn finish(&mut self) -> Vec<ThinkChunk> {
+        let mut out = Vec::new();
+        match &mut self.state {
+            ThinkParseState::AtStart { buf } => {
+                if !buf.is_empty() {
+                    out.push(ThinkChunk::Text(std::mem::take(buf)));
+                }
+            }
+            ThinkParseState::InThink { buf, .. } => {
+                if !buf.is_empty() {
+                    out.push(ThinkChunk::Thinking(std::mem::take(buf)));
+                }
+            }
+            ThinkParseState::TrimAfterClose | ThinkParseState::Plain => {}
+        }
+        self.state = ThinkParseState::Plain;
+        out
+    }
+}
+
+fn longest_suffix_prefix_len(haystack: &str, needle: &str) -> usize {
+    let max_check = haystack.len().min(needle.len().saturating_sub(1));
+    for len in (1..=max_check).rev() {
+        let start = haystack.len() - len;
+        if haystack.is_char_boundary(start) && needle.starts_with(&haystack[start..]) {
+            return len;
+        }
+    }
+    0
+}
+
+fn is_transient_system_reminder(msg: &AgentMessage) -> bool {
+    matches!(
+        msg,
+        AgentMessage::User { content, timestamp: 0 }
+            if content.len() == 1
+                && matches!(&content[0], UserContentPart::Text { text } if text.starts_with("<system-reminder>"))
+    )
+}
+
 pub fn build_openai_chat_body(req: &LlmRequest) -> Value {
     let compat = req.model.compat.as_ref();
     let system_role = if compat.and_then(|c| c.supports_developer_role) == Some(true) {
@@ -404,11 +631,12 @@ pub fn build_openai_chat_body(req: &LlmRequest) -> Value {
     // chain of thought across tool calls and falls back to writing its reasoning into `content`,
     // which then shows up in the transcript as if it were the reply.
     let passthrough_reasoning = req.model.reasoning && !is_openai_endpoint;
-    // Find index of last User message so reasoning_content is only kept inside the active turn
+    // Find index of last real User message so reasoning_content stays intact inside the
+    // active turn even when a trailing transient `<system-reminder>` is appended after tools.
     let last_user_idx = req
         .messages
         .iter()
-        .rposition(|m| matches!(m, AgentMessage::User { .. }))
+        .rposition(|m| matches!(m, AgentMessage::User { .. }) && !is_transient_system_reminder(m))
         .unwrap_or(0);
 
     for (idx, msg) in req.messages.iter().enumerate() {
@@ -661,5 +889,96 @@ mod tool_pos_tests {
             resolve_tool_pos(None, "", "", None, &mut last, &mut keys, &mut next),
             one
         );
+    }
+}
+
+#[cfg(test)]
+mod reasoning_tests {
+    use super::{extract_delta_reasoning, ThinkChunk, ThinkTagStreamSplitter};
+    use serde_json::json;
+
+    #[test]
+    fn extracts_reasoning_across_vendor_fields() {
+        assert_eq!(
+            extract_delta_reasoning(&json!({ "reasoning_content": "step 1" })).as_deref(),
+            Some("step 1")
+        );
+        assert_eq!(
+            extract_delta_reasoning(&json!({ "reasoning": "step 2" })).as_deref(),
+            Some("step 2")
+        );
+        assert_eq!(
+            extract_delta_reasoning(&json!({ "thinking": "step 3" })).as_deref(),
+            Some("step 3")
+        );
+        assert_eq!(
+            extract_delta_reasoning(&json!({ "thought": { "text": "step 4" } })).as_deref(),
+            Some("step 4")
+        );
+        // OpenRouter `reasoning_details` array when top-level `reasoning` is absent
+        assert_eq!(
+            extract_delta_reasoning(&json!({
+                "reasoning_details": [
+                    { "type": "reasoning.encrypted", "data": "opaque" },
+                    { "type": "reasoning.summary", "summary": "part A " },
+                    { "type": "reasoning.text", "text": "part B" }
+                ]
+            }))
+            .as_deref(),
+            Some("part A part B")
+        );
+        // Avoid double-counting when both `reasoning` and `reasoning_details` exist
+        assert_eq!(
+            extract_delta_reasoning(&json!({
+                "reasoning": "once",
+                "reasoning_details": [{ "type": "reasoning.text", "text": "once" }]
+            }))
+            .as_deref(),
+            Some("once")
+        );
+    }
+
+    #[test]
+    fn splits_think_tags_across_chunk_boundaries() {
+        let mut splitter = ThinkTagStreamSplitter::new();
+        let mut thinking = String::new();
+        let mut text = String::new();
+        for piece in [
+            "  <thi",
+            "nk>first ",
+            "reason</th",
+            "ink>\n\nFinal <think>literal</think> answer",
+        ] {
+            for c in splitter.push(piece) {
+                match c {
+                    ThinkChunk::Thinking(t) => thinking.push_str(&t),
+                    ThinkChunk::Text(t) => text.push_str(&t),
+                }
+            }
+        }
+        for c in splitter.finish() {
+            match c {
+                ThinkChunk::Thinking(t) => thinking.push_str(&t),
+                ThinkChunk::Text(t) => text.push_str(&t),
+            }
+        }
+        assert_eq!(thinking, "first reason");
+        assert_eq!(text, "Final <think>literal</think> answer");
+    }
+
+    #[test]
+    fn does_not_swallow_non_think_prefix() {
+        let mut splitter = ThinkTagStreamSplitter::new();
+        let mut chunks = splitter.push("<this is plain");
+        chunks.extend(splitter.push(" text"));
+        chunks.extend(splitter.finish());
+        let text: String = chunks
+            .into_iter()
+            .map(|c| match c {
+                ThinkChunk::Text(t) => t,
+                ThinkChunk::Thinking(t) => panic!("unexpected thinking: {t}"),
+            })
+            .collect();
+        assert_eq!(text, "<this is plain text");
     }
 }

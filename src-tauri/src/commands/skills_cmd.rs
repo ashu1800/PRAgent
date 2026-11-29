@@ -310,6 +310,7 @@ pub fn save_skill_with_paths(paths: &PiPaths, params: SaveSkillParams) -> AppRes
             location: target_file.to_string_lossy().to_string(),
             source,
             enabled: true,
+            warning: String::new(),
         }),
     )
 }
@@ -537,6 +538,20 @@ fn copy_dir_filtered(src: &Path, dst: &Path, depth: usize) -> AppResult<()> {
         if file_type.is_dir() {
             copy_dir_filtered(&from, &to, depth + 1)?;
         } else if file_type.is_file() {
+            // Git on Windows (core.symlinks=false) checks symlinks out as tiny text
+            // files holding the link target. Follow those so a skill's `scripts/`
+            // or `data/` directory survives the import instead of arriving as a
+            // 30-byte file containing "../../src/foo/scripts".
+            if let Some(resolved) = crate::config::paths::resolve_link_as_text(&from) {
+                if resolved.is_dir() {
+                    copy_dir_filtered(&resolved, &to, depth + 1)?;
+                    continue;
+                }
+                if resolved.is_file() {
+                    std::fs::copy(&resolved, &to)?;
+                    continue;
+                }
+            }
             std::fs::copy(&from, &to)?;
         }
     }

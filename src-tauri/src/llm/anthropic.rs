@@ -172,6 +172,14 @@ impl LlmProvider for AnthropicProvider {
                             "thinking" => {
                                 let _ =
                                     tx.send(LlmStreamEvent::ThinkingStart { content_index: idx });
+                                if let Some(initial) = cb.get("thinking").and_then(|v| v.as_str()) {
+                                    if !initial.is_empty() {
+                                        let _ = tx.send(LlmStreamEvent::ThinkingDelta {
+                                            content_index: idx,
+                                            delta: initial.to_string(),
+                                        });
+                                    }
+                                }
                             }
                             "tool_use" => {
                                 let id = cb
@@ -197,18 +205,29 @@ impl LlmProvider for AnthropicProvider {
                 "content_block_delta" => {
                     let idx = val.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
                     if let Some(delta) = val.get("delta") {
+                        let is_thinking_block =
+                            active_block_types.get(&idx).map(|s| s.as_str()) == Some("thinking");
                         match delta.get("type").and_then(|v| v.as_str()).unwrap_or("") {
                             "text_delta" => {
                                 if let Some(text) = delta.get("text").and_then(|v| v.as_str()) {
-                                    let _ = tx.send(LlmStreamEvent::TextDelta {
-                                        content_index: idx,
-                                        delta: text.to_string(),
-                                    });
+                                    if is_thinking_block {
+                                        let _ = tx.send(LlmStreamEvent::ThinkingDelta {
+                                            content_index: idx,
+                                            delta: text.to_string(),
+                                        });
+                                    } else {
+                                        let _ = tx.send(LlmStreamEvent::TextDelta {
+                                            content_index: idx,
+                                            delta: text.to_string(),
+                                        });
+                                    }
                                 }
                             }
                             "thinking_delta" => {
-                                if let Some(thinking) =
-                                    delta.get("thinking").and_then(|v| v.as_str())
+                                if let Some(thinking) = delta
+                                    .get("thinking")
+                                    .or_else(|| delta.get("text"))
+                                    .and_then(|v| v.as_str())
                                 {
                                     let _ = tx.send(LlmStreamEvent::ThinkingDelta {
                                         content_index: idx,

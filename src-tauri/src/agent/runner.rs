@@ -846,7 +846,8 @@ async fn run_loop(
         let sink_clone = channel.clone();
         let cancel_clone = report_cancel.clone();
         Some(tokio::spawn(async move {
-            let mut retry_at = HashMap::new();
+            let mut retry_at: HashMap<i32, crate::agent::timeline_reports::ReportRetryEntry> =
+                HashMap::new();
             let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             // Skip immediate first tick; check starts after 60s or on demand
@@ -1153,6 +1154,9 @@ async fn run_loop(
                     *report_snapshot_slot.write().await = Some(ReportSnapshot {
                         messages: req_messages.clone(),
                         system_prompt: system_prompt.clone(),
+                        tools: turn_tools.clone(),
+                        thinking_level: context_build.thinking_level,
+                        thinking_budgets: settings.thinking_budgets.clone().unwrap_or_default(),
                         tool_count: context_build.timeline_state.tool_count,
                         seq: context_build.timeline_state.tool_count,
                         time: chrono::Utc::now().timestamp_millis(),
@@ -2564,10 +2568,21 @@ async fn collect_stream_events(
                     first_token_ms = Some(stream_started.elapsed().as_millis() as u64);
                 }
                 max_idx = max_idx.max(content_index + 1);
-                if let Some(PartialBlock::Thinking { thinking, .. }) =
-                    blocks.get_mut(&content_index)
-                {
-                    thinking.push_str(&delta);
+                match blocks.entry(content_index) {
+                    std::collections::hash_map::Entry::Occupied(mut e) => {
+                        if let PartialBlock::Thinking {
+                            ref mut thinking, ..
+                        } = e.get_mut()
+                        {
+                            thinking.push_str(&delta);
+                        }
+                    }
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        e.insert(PartialBlock::Thinking {
+                            thinking: delta.clone(),
+                            signature: None,
+                        });
+                    }
                 }
                 channel.send(AgentStreamEvent::ThinkingDelta {
                     content_index,

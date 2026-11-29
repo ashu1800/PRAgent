@@ -305,6 +305,7 @@ interface SessionStoreState {
 
 let openSessionSeq = 0;
 let sessionListSeq = 0;
+let modelConfigSeq = 0;
 
 function updateSessionRun(
   s: SessionStoreState,
@@ -828,10 +829,12 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   async setModel(provider, modelId) {
     const cur = get().current;
     if (!cur) return;
+    const seq = ++modelConfigSeq;
     const thinkingLevel = await api.agentSetModel(cur.sessionId, provider, modelId);
     useAppStore.getState().setLastModelChoice(provider, modelId, thinkingLevel);
-    set((s) =>
-      s.current && s.current.sessionId === cur.sessionId
+    set((s) => {
+      if (seq !== modelConfigSeq) return {};
+      return s.current && s.current.sessionId === cur.sessionId
         ? {
             current: {
               ...s.current,
@@ -840,20 +843,22 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
               thinkingLevel,
             },
           }
-        : {}
-    );
+        : {};
+    });
   },
 
   async setThinkingLevel(level) {
     const cur = get().current;
     if (!cur) return;
+    const seq = ++modelConfigSeq;
     await api.agentSetThinking(cur.sessionId, level);
     useAppStore.getState().setLastModelChoice(cur.activeProvider, cur.activeModelId, level);
-    set((s) =>
-      s.current && s.current.sessionId === cur.sessionId
+    set((s) => {
+      if (seq !== modelConfigSeq) return {};
+      return s.current && s.current.sessionId === cur.sessionId
         ? { current: { ...s.current, thinkingLevel: level } }
-        : {}
-    );
+        : {};
+    });
   },
 
   async setPlanMode(enabled) {
@@ -2027,14 +2032,25 @@ function handleStreamEvent(
       });
       if (get().current?.sessionId === originSessionId) {
         const reqSeq = openSessionSeq;
+        const modelSeq = modelConfigSeq;
         api
           .sessionLoad(originSessionPath)
           .then((loaded) => {
             if (reqSeq !== openSessionSeq) return;
-            if (get().current?.sessionId === originSessionId && !get().runStates[originSessionId]?.isRunning) {
+            const cur = get().current;
+            if (cur?.sessionId === originSessionId && !get().runStates[originSessionId]?.isRunning) {
+              const patched =
+                modelSeq !== modelConfigSeq
+                  ? {
+                      ...loaded,
+                      activeProvider: cur.activeProvider,
+                      activeModelId: cur.activeModelId,
+                      thinkingLevel: cur.thinkingLevel,
+                    }
+                  : loaded;
               set({
-                current: loaded,
-                sessionModifiedFiles: extractModifiedFiles(loaded.linearEntries),
+                current: patched,
+                sessionModifiedFiles: extractModifiedFiles(patched.linearEntries),
               });
             }
           })

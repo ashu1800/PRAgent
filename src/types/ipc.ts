@@ -827,6 +827,9 @@ export interface SkillInfo {
   location: string;
   source: "global" | "project" | string;
   enabled: boolean;
+  /** Non-empty when the skill folder contains broken "symlink checked out as text"
+   *  entries (git on Windows without symlink privileges); scripts/data are missing. */
+  warning?: string;
 }
 
 export interface SkillsOverview {

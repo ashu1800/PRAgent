@@ -1,7 +1,8 @@
+use std::collections::BTreeMap;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use serde_json::json;
@@ -20,9 +21,103 @@ use crate::tools::{
 const MAX_IN_MEMORY_BYTES: usize = 10 * 1024 * 1024; // 10MB cap
 const MAX_STREAM_BYTES: usize = 2 * 1024 * 1024; // live UI stream cap
 const DEFAULT_TIMEOUT_SECS: u64 = 300;
+/// Default cap for a single output line before it is folded with an ellipsis marker.
+const DEFAULT_MAX_LINE_CHARS: usize = 2000;
+/// Hard cap for `max_line_chars` so a caller cannot disable folding entirely.
+const MAX_LINE_CHARS_LIMIT: usize = 20_000;
+/// How long to keep draining stdout/stderr after a timeout/abort before giving up.
+const DRAIN_GRACE: Duration = Duration::from_millis(1500);
+/// Background jobs are kept in memory for this long after they finish.
+const BACKGROUND_JOB_TTL: Duration = Duration::from_secs(3600);
 
 pub fn bash_logs_dir() -> std::path::PathBuf {
     std::env::temp_dir().join("pragent-bash-logs")
+}
+
+// ---------------------------------------------------------------------------
+// Background jobs
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JobPhase {
+    Running,
+    Finished,
+}
+
+#[derive(Debug, Clone)]
+struct BackgroundJob {
+    job_id: String,
+    command: String,
+    started_at: Instant,
+    finished_at: Option<Instant>,
+    phase: JobPhase,
+    exit_code: Option<i32>,
+    timed_out: bool,
+    cancelled: bool,
+    /// Tail of the output, kept bounded so polling never explodes.
+    output_tail: Arc<Mutex<String>>,
+    cancel: CancellationToken,
+    child_pid: Option<u32>,
+    #[allow(dead_code)]
+    tree: Option<TreeKill>,
+}
+
+#[derive(Default)]
+struct JobRegistry {
+    jobs: Mutex<BTreeMap<String, Arc<BackgroundJob>>>,
+    counter: AtomicU64,
+}
+
+impl JobRegistry {
+    fn next_id(&self) -> String {
+        let n = self.counter.fetch_add(1, Ordering::Relaxed) + 1;
+        format!("bash-{n}")
+    }
+
+    fn insert(&self, job: Arc<BackgroundJob>) {
+        let mut jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        // Garbage-collect finished jobs past TTL before inserting.
+        let now = Instant::now();
+        jobs.retain(|_, j| {
+            !(j.phase == JobPhase::Finished
+                && j.finished_at
+                    .is_some_and(|f| now.duration_since(f) > BACKGROUND_JOB_TTL))
+        });
+        jobs.insert(job.job_id.clone(), job);
+    }
+
+    fn get(&self, job_id: &str) -> Option<Arc<BackgroundJob>> {
+        self.jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(job_id)
+            .cloned()
+    }
+
+    fn list(&self) -> Vec<Arc<BackgroundJob>> {
+        self.jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect()
+    }
+}
+
+fn job_registry() -> &'static JobRegistry {
+    static REGISTRY: std::sync::OnceLock<JobRegistry> = std::sync::OnceLock::new();
+    REGISTRY.get_or_init(JobRegistry::default)
+}
+
+const JOB_ID_CHARS: &str = "bash-0123456789";
+
+fn is_valid_job_id(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 32
+        && raw
+            .strip_prefix("bash-")
+            .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
+        && raw.chars().all(|c| JOB_ID_CHARS.contains(c))
 }
 
 pub struct BashTool;
@@ -464,14 +559,20 @@ impl AgentTool for BashTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "bash".to_string(),
-            description: "Execute a shell command in the workspace directory. Output is tail-truncated to 2000 lines or 50KB (full output is saved to a temp file if truncated).".to_string(),
+            description: "Execute a shell command. Output is tail-truncated to 2000 lines or 50KB (full output is saved to a temp file if truncated) and single lines longer than 2000 characters are folded. stdout and stderr are interleaved in arrival order. Use `run_in_background` for long-running commands (builds, installs, watchers) and poll with `job_id`.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "command": { "type": "string", "description": "Shell command to execute" },
-                    "timeout": { "type": "integer", "minimum": 1, "description": "Optional timeout in seconds (defaults to 300)" }
+                    "timeout": { "type": "integer", "minimum": 1, "description": "Optional timeout in seconds (defaults to 300). Ignored for background jobs." },
+                    "cwd": { "type": "string", "description": "Optional working directory for this command (absolute, or relative to the workspace root). Defaults to the workspace root." },
+                    "max_line_chars": { "type": "integer", "minimum": 100, "maximum": 20000, "description": "Fold any output line longer than this many characters (default 2000). The middle of the line is replaced with an ellipsis marker." },
+                    "run_in_background": { "type": "boolean", "description": "Start the command detached and return a job_id immediately instead of waiting. Poll status with `job_id`; the job keeps running even if this tool call's turn ends." },
+                    "job_id": { "type": "string", "description": "Query a background job started with run_in_background. Returns its status, exit code, duration and output tail. Cannot be combined with `command`." },
+                    "kill": { "type": "boolean", "description": "With `job_id`: terminate the background job (and its process tree) instead of just polling it." },
+                    "wait_secs": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "With `job_id`: block up to this many seconds waiting for the job to finish before returning its current status. 0 (default) returns immediately." }
                 },
-                "required": ["command"]
+                "required": []
             }),
         }
     }
@@ -482,34 +583,93 @@ impl AgentTool for BashTool {
         ctx: &ToolContext,
         cancel: CancellationToken,
     ) -> AppResult<ToolExecutionOutput> {
+        cleanup_old_bash_logs();
+
+        // ---- background job management -----------------------------------
+        if let Some(raw_job) = args.get("job_id").and_then(|v| v.as_str()).map(str::trim) {
+            if args
+                .get("command")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty())
+            {
+                return Ok(bash_err("Pass either `job_id` or `command`, not both."));
+            }
+            if !is_valid_job_id(raw_job) {
+                return Ok(bash_err(
+                    "Invalid `job_id` (expected the id returned by a previous run_in_background call, e.g. bash-1).",
+                ));
+            }
+            let kill = args.get("kill").and_then(|v| v.as_bool()).unwrap_or(false);
+            let wait_secs = args
+                .get("wait_secs")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+                .min(3600);
+            return handle_job_query(raw_job, kill, wait_secs).await;
+        }
+
+        // ---- foreground / new job -----------------------------------------
         let command_str = args
             .get("command")
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .trim();
         if command_str.is_empty() {
-            return Ok(ToolExecutionOutput {
-                content: vec![ToolResultContentPart::Text {
-                    text: "Missing required parameter: command".to_string(),
-                }],
-                is_error: true,
-                details: None,
-            });
+            return Ok(bash_err(
+                "Missing required parameter: command (or `job_id` to poll a background job).",
+            ));
         }
-        cleanup_old_bash_logs();
-
         let timeout_secs = args
             .get("timeout")
             .and_then(|v| v.as_u64())
             .map(|n| n.max(1))
             .unwrap_or(DEFAULT_TIMEOUT_SECS);
-        let shell = detect_shell(ctx.shell_path_override.as_deref());
+        let max_line_chars = args
+            .get("max_line_chars")
+            .and_then(|v| v.as_u64())
+            .map(|n| (n as usize).clamp(100, MAX_LINE_CHARS_LIMIT))
+            .unwrap_or(DEFAULT_MAX_LINE_CHARS);
+        let run_in_background = args
+            .get("run_in_background")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
 
-        let mut cmd = Command::new(&shell.program);
-        cmd.current_dir(&ctx.cwd)
+        let cwd = match args.get("cwd").and_then(|v| v.as_str()).map(str::trim) {
+            None | Some("") => ctx.cwd.clone(),
+            Some(raw) => {
+                let candidate = crate::tools::resolve_tool_path(&ctx.cwd, raw);
+                match std::fs::canonicalize(&candidate) {
+                    Ok(c) if c.is_dir() => c,
+                    Ok(_) => {
+                        return Ok(bash_err(&format!(
+                            "`cwd` is not a directory: {}",
+                            candidate.display()
+                        )))
+                    }
+                    Err(e) => {
+                        return Ok(bash_err(&format!(
+                            "`cwd` does not exist: {} ({e})",
+                            candidate.display()
+                        )))
+                    }
+                }
+            }
+        };
+
+        let shell = detect_shell(ctx.shell_path_override.as_deref());
+        let (program, argv) = build_shell_invocation(&shell, command_str);
+
+        // stderr is merged into stdout by the shell (`2>&1`) so the kernel
+        // serialises both into ONE pipe. Two separate pipes cannot guarantee
+        // that a line written to stderr arrives before a later stdout line,
+        // which is what made stderr drift behind stdout (audit B6). The UI
+        // ignores the stream tag anyway (useSessionStore merges deltas).
+        let mut cmd = Command::new(&program);
+        cmd.current_dir(&cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::null());
+        cmd.args(&argv);
 
         #[cfg(windows)]
         {
@@ -521,155 +681,126 @@ impl AgentTool for BashTool {
             cmd.process_group(0);
         }
 
-        match shell.flavor {
-            ShellFlavor::PowerShell => {
-                let wrapped = format!(
-                    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; {command_str}"
-                );
-                cmd.args(["-NoProfile", "-NonInteractive", "-Command", &wrapped]);
-            }
-            ShellFlavor::Cmd => {
-                // cmd.exe does not understand MSVC-style `\"` escaping, so pass the command
-                // verbatim; with `/s` cmd strips exactly the outer pair of quotes.
-                cmd.args(["/d", "/s", "/c"]);
-                #[cfg(windows)]
-                cmd.raw_arg(format!("\"{command_str}\""));
-                #[cfg(not(windows))]
-                cmd.arg(command_str);
-            }
-            ShellFlavor::Posix => {
-                cmd.args(["-c", command_str]);
-            }
-        }
-
-        let mut child = cmd.spawn()?;
-        let pid = child.id();
-
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-        let buffer = Arc::new(Mutex::new(Vec::<u8>::new()));
-        let stream_budget = Arc::new(AtomicUsize::new(0));
-        let total_output_bytes = Arc::new(AtomicUsize::new(0));
         let log_dir = bash_logs_dir();
         let _ = std::fs::create_dir_all(&log_dir);
         let full_log_path = log_dir.join(format!("pi-bash-{}.log", uuid::Uuid::new_v4()));
-        let full_log_file = Arc::new(Mutex::new({
-            use std::io::Write;
-            let mut opts = std::fs::OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
-            }
-            let mut file = opts.open(&full_log_path)?;
-            let _ = file.flush();
-            file
-        }));
+        let full_log_file = Arc::new(Mutex::new(open_log_file(&full_log_path)?));
 
-        let out_handle = stdout.map(|mut s| {
-            let buf = Arc::clone(&buffer);
+        let started_at = Instant::now();
+        let mut child = cmd.spawn()?;
+        let pid = child.id();
+        let tree_kill = TreeKill::for_child(&child);
+
+        // ---- ordered interleaving of stdout/stderr ------------------------
+        // ONE task polls both pipes with `select!` and forwards chunks to the
+        // writer in the order `read()` returned them. With two independent
+        // reader tasks the scheduling between "bytes arrived" and "chunk sent"
+        // is a race, which is what made stderr drift behind stdout.
+        let (chunk_tx, mut chunk_rx) = mpsc::unbounded_channel::<(&'static str, Vec<u8>)>();
+
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let reader_handle = spawn_multiplexed_reader(stdout, stderr, chunk_tx);
+
+        let buffer = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let stream_budget = Arc::new(AtomicUsize::new(0));
+        let total_output_bytes = Arc::new(AtomicUsize::new(0));
+
+        let writer = tokio::spawn({
+            let buffer = Arc::clone(&buffer);
             let tx = ctx.output_tx.clone();
-            let budget = Arc::clone(&stream_budget);
-            let total = Arc::clone(&total_output_bytes);
+            let budget = stream_budget;
+            let total = total_output_bytes.clone();
             let log_file = Arc::clone(&full_log_file);
-            tokio::spawn(async move {
-                let mut tmp = [0u8; 4096];
-                while let Ok(n) = s.read(&mut tmp).await {
-                    if n == 0 {
-                        break;
-                    }
-                    let slice = &tmp[..n];
-                    total.fetch_add(n, Ordering::Relaxed);
+            async move {
+                while let Some((kind, slice)) = chunk_rx.recv().await {
+                    total.fetch_add(slice.len(), Ordering::Relaxed);
                     if let Ok(mut f) = log_file.lock() {
                         use std::io::Write;
-                        let _ = f.write_all(slice);
+                        let _ = f.write_all(&slice);
                     }
                     {
-                        let mut guard = buf.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.extend_from_slice(slice);
-                        // Trim only past 2x cap: amortized O(1) per byte instead of a 10MB memmove per read.
+                        let mut guard = buffer.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.extend_from_slice(&slice);
+                        // Trim only past 2x cap: amortized O(1) per byte instead of a
+                        // 10MB memmove per read.
                         if guard.len() > 2 * MAX_IN_MEMORY_BYTES {
                             let excess = guard.len() - MAX_IN_MEMORY_BYTES;
                             guard.drain(..excess);
                         }
                     }
-                    emit_stream_chunk(&tx, &budget, "stdout", slice);
+                    emit_stream_chunk(&tx, &budget, kind, &slice);
                 }
-            })
+            }
         });
 
-        let err_handle = stderr.map(|mut s| {
-            let buf = Arc::clone(&buffer);
-            let tx = ctx.output_tx.clone();
-            let budget = Arc::clone(&stream_budget);
-            let total = Arc::clone(&total_output_bytes);
-            let log_file = Arc::clone(&full_log_file);
+        if run_in_background {
+            let job = Arc::new(BackgroundJob {
+                job_id: job_registry().next_id(),
+                command: command_str.to_string(),
+                started_at,
+                finished_at: None,
+                phase: JobPhase::Running,
+                exit_code: None,
+                timed_out: false,
+                cancelled: false,
+                output_tail: Arc::new(Mutex::new(String::new())),
+                cancel: cancel.clone(),
+                child_pid: pid,
+                tree: tree_kill.clone(),
+            });
+            let job_id = job.job_id.clone();
+            job_registry().insert(job.clone());
+            let log_path_for_bg = full_log_path.clone();
             tokio::spawn(async move {
-                let mut tmp = [0u8; 4096];
-                while let Ok(n) = s.read(&mut tmp).await {
-                    if n == 0 {
-                        break;
-                    }
-                    let slice = &tmp[..n];
-                    total.fetch_add(n, Ordering::Relaxed);
-                    if let Ok(mut f) = log_file.lock() {
-                        use std::io::Write;
-                        let _ = f.write_all(slice);
-                    }
-                    {
-                        let mut guard = buf.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.extend_from_slice(slice);
-                        // Trim only past 2x cap: amortized O(1) per byte instead of a 10MB memmove per read.
-                        if guard.len() > 2 * MAX_IN_MEMORY_BYTES {
-                            let excess = guard.len() - MAX_IN_MEMORY_BYTES;
-                            guard.drain(..excess);
-                        }
-                    }
-                    emit_stream_chunk(&tx, &budget, "stderr", slice);
-                }
-            })
-        });
-
-        let mut timed_out = false;
-        let mut aborted = false;
-
-        let exit_status = tokio::select! {
-            _ = cancel.cancelled() => {
-                aborted = true;
-                kill_process_tree(pid, &mut child).await;
-                None
-            }
-            _ = tokio::time::sleep(Duration::from_secs(timeout_secs)) => {
-                timed_out = true;
-                kill_process_tree(pid, &mut child).await;
-                None
-            }
-            status = child.wait() => Some(status?),
-        };
-
-        if let Some(h) = out_handle {
-            let abort_handle = h.abort_handle();
-            if tokio::time::timeout(Duration::from_millis(500), h)
-                .await
-                .is_err()
-            {
-                abort_handle.abort();
-            }
+                let _ = run_to_completion(
+                    &mut child,
+                    pid,
+                    writer,
+                    reader_handle,
+                    buffer,
+                    total_output_bytes,
+                    &log_path_for_bg,
+                    full_log_file,
+                    cancel,
+                    timeout_secs,
+                    Some(job),
+                    tree_kill,
+                )
+                .await;
+            });
+            let cwd_display = cwd.display().to_string();
+            return Ok(ToolExecutionOutput {
+                content: vec![ToolResultContentPart::Text {
+                    text: format!(
+                        "Started background job {job_id} in {cwd_display}.\nPoll it with bash(job_id=\"{job_id}\"); add wait_secs=<n> to block until it finishes, or kill=true to stop it.\nTimeout: {timeout_secs}s."
+                    ),
+                }],
+                is_error: false,
+                details: Some(json!({
+                    "jobId": job_id,
+                    "background": true,
+                    "cwd": cwd_display,
+                    "fullOutputPath": full_log_path.to_string_lossy(),
+                })),
+            });
         }
-        if let Some(h) = err_handle {
-            let abort_handle = h.abort_handle();
-            if tokio::time::timeout(Duration::from_millis(500), h)
-                .await
-                .is_err()
-            {
-                abort_handle.abort();
-            }
-        }
-        if let Ok(f) = full_log_file.lock() {
-            let _ = f.sync_all();
-        }
-        drop(full_log_file);
+
+        let outcome = run_to_completion(
+            &mut child,
+            pid,
+            writer,
+            reader_handle,
+            buffer.clone(),
+            total_output_bytes.clone(),
+            &full_log_path,
+            full_log_file,
+            cancel,
+            timeout_secs,
+            None,
+            tree_kill,
+        )
+        .await?;
 
         let raw_bytes = {
             let guard = buffer.lock().unwrap_or_else(|e| e.into_inner());
@@ -678,39 +809,376 @@ impl AgentTool for BashTool {
         let full_text = String::from_utf8_lossy(&raw_bytes).replace("\r\n", "\n");
         let total_bytes = total_output_bytes.load(Ordering::Relaxed);
         let (mut output_text, truncated, full_path) =
-            tail_truncate_and_spill(&full_text, total_bytes, &full_log_path)?;
+            tail_truncate_and_spill(&full_text, total_bytes, &full_log_path, max_line_chars)?;
 
-        if aborted {
-            output_text.push_str("\n\n[Command aborted by user]");
-        } else if timed_out {
-            output_text.push_str(&format!(
-                "\n\n[Command timed out after {} seconds]",
-                timeout_secs
-            ));
-        }
-
-        let exit_code = exit_status.and_then(|s| s.code());
-        let is_error = aborted || timed_out || exit_code.map(|c| c != 0).unwrap_or(true);
-
-        if let Some(code) = exit_code {
-            if code != 0 {
-                output_text.push_str(&format!("\n\nCommand exited with code {code}"));
-            }
-        }
+        append_outcome_notes(&mut output_text, &outcome, timeout_secs);
+        let is_error = outcome.aborted
+            || outcome.timed_out
+            || outcome.exit_code.map(|c| c != 0).unwrap_or(true);
         if output_text.trim().is_empty() {
             output_text = "(no output)".to_string();
         }
 
+        let duration_ms = started_at.elapsed().as_millis() as u64;
         Ok(ToolExecutionOutput {
             content: vec![ToolResultContentPart::Text { text: output_text }],
             is_error,
             details: Some(json!({
                 "truncated": truncated,
                 "fullOutputPath": full_path,
-                "exitCode": exit_code
+                "exitCode": outcome.exit_code,
+                "durationMs": duration_ms,
+                "timedOut": outcome.timed_out,
+                "aborted": outcome.aborted,
+                "cwd": cwd.to_string_lossy(),
             })),
         })
     }
+}
+
+fn open_log_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path)?;
+    file.flush()?;
+    Ok(file)
+}
+
+/// Polls stdout and stderr from a single task so chunks are forwarded in the
+/// exact order they were read, with no cross-task scheduling race.
+fn spawn_multiplexed_reader<S1, S2>(
+    stdout: Option<S1>,
+    stderr: Option<S2>,
+    tx: mpsc::UnboundedSender<(&'static str, Vec<u8>)>,
+) -> Option<tokio::task::JoinHandle<()>>
+where
+    S1: tokio::io::AsyncRead + Unpin + Send + 'static,
+    S2: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    if stdout.is_none() && stderr.is_none() {
+        return None;
+    }
+    let mut stdout = stdout.map(Box::pin);
+    let mut stderr = stderr.map(Box::pin);
+    Some(tokio::spawn(async move {
+        let mut out_buf = [0u8; 4096];
+        let mut err_buf = [0u8; 4096];
+        let mut out_open = stdout.is_some();
+        let mut err_open = stderr.is_some();
+        while out_open || err_open {
+            tokio::select! {
+                // Branches are disabled once their pipe hits EOF, so a closed
+                // stream never busy-loops.
+                r = async {
+                    match stdout.as_mut() {
+                        Some(s) => s.as_mut().read(&mut out_buf).await,
+                        None => Ok(0),
+                    }
+                }, if out_open => {
+                    match r {
+                        Ok(0) | Err(_) => out_open = false,
+                        Ok(n) => {
+                            if tx.send(("stdout", out_buf[..n].to_vec())).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                r = async {
+                    match stderr.as_mut() {
+                        Some(s) => s.as_mut().read(&mut err_buf).await,
+                        None => Ok(0),
+                    }
+                }, if err_open => {
+                    match r {
+                        Ok(0) | Err(_) => err_open = false,
+                        Ok(n) => {
+                            if tx.send(("stderr", err_buf[..n].to_vec())).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                else => break,
+            }
+        }
+    }))
+}
+
+fn build_shell_invocation(shell: &ResolvedShell, command_str: &str) -> (String, Vec<String>) {
+    match shell.flavor {
+        ShellFlavor::PowerShell => {
+            // `2>&1` inside PowerShell merges native stderr into the success
+            // stream so ordering is preserved on a single pipe.
+            let wrapped = format!(
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; & {{ {command_str} }} 2>&1"
+            );
+            (
+                shell.program.clone(),
+                vec![
+                    "-NoProfile".to_string(),
+                    "-NonInteractive".to_string(),
+                    "-Command".to_string(),
+                    wrapped,
+                ],
+            )
+        }
+        ShellFlavor::Cmd => (
+            shell.program.clone(),
+            vec![
+                "/d".to_string(),
+                "/s".to_string(),
+                "/c".to_string(),
+                format!("{command_str} 2>&1"),
+            ],
+        ),
+        ShellFlavor::Posix => (
+            shell.program.clone(),
+            vec!["-c".to_string(), format!("{{ {command_str} ; }} 2>&1")],
+        ),
+    }
+}
+
+struct RunOutcome {
+    timed_out: bool,
+    aborted: bool,
+    exit_code: Option<i32>,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_to_completion(
+    child: &mut tokio::process::Child,
+    _pid: Option<u32>,
+    writer: tokio::task::JoinHandle<()>,
+    reader_handle: Option<tokio::task::JoinHandle<()>>,
+    buffer: Arc<Mutex<Vec<u8>>>,
+    total_output_bytes: Arc<AtomicUsize>,
+    full_log_path: &std::path::Path,
+    full_log_file: Arc<Mutex<std::fs::File>>,
+    cancel: CancellationToken,
+    timeout_secs: u64,
+    job: Option<Arc<BackgroundJob>>,
+    tree_kill: Option<TreeKill>,
+) -> AppResult<RunOutcome> {
+    let mut timed_out = false;
+    let mut aborted = false;
+
+    let exit_status = tokio::select! {
+        _ = cancel.cancelled() => {
+            aborted = true;
+            kill_tree(&tree_kill, child).await;
+            None
+        }
+        _ = tokio::time::sleep(Duration::from_secs(timeout_secs)) => {
+            timed_out = true;
+            kill_tree(&tree_kill, child).await;
+            None
+        }
+        status = child.wait() => Some(status?),
+    };
+
+    // The process is gone (or was killed), but its pipes may still hold data the
+    // reader has not flushed yet. Drain it before touching the buffer so a
+    // timeout/abort still returns everything that was produced.
+    drain_reader(reader_handle).await;
+    // `writer` exits once both readers have dropped their sender.
+    let _ = tokio::time::timeout(DRAIN_GRACE, writer).await;
+
+    if let Ok(f) = full_log_file.lock() {
+        let _ = f.sync_all();
+    }
+    drop(full_log_file);
+
+    let exit_code = exit_status.and_then(|s| s.code());
+    if let Some(job) = job {
+        let raw_bytes = {
+            let guard = buffer.lock().unwrap_or_else(|e| e.into_inner());
+            guard[guard.len().saturating_sub(MAX_IN_MEMORY_BYTES)..].to_vec()
+        };
+        let text = String::from_utf8_lossy(&raw_bytes).replace("\r\n", "\n");
+        let total = total_output_bytes.load(Ordering::Relaxed);
+        let (mut tail, truncated, _) =
+            tail_truncate_and_spill(&text, total, full_log_path, DEFAULT_MAX_LINE_CHARS)?;
+        append_outcome_notes(
+            &mut tail,
+            &RunOutcome {
+                timed_out,
+                aborted,
+                exit_code,
+            },
+            timeout_secs,
+        );
+        if tail.trim().is_empty() {
+            tail = "(no output)".to_string();
+        }
+        if truncated {
+            tail.push_str(&format!(
+                "\n\n[Full output saved to: {}]",
+                full_log_path.display()
+            ));
+        }
+        {
+            let mut out = job.output_tail.lock().unwrap_or_else(|e| e.into_inner());
+            *out = tail;
+        }
+        let updated = Arc::new(BackgroundJob {
+            job_id: job.job_id.clone(),
+            command: job.command.clone(),
+            started_at: job.started_at,
+            finished_at: Some(Instant::now()),
+            phase: JobPhase::Finished,
+            exit_code,
+            timed_out,
+            cancelled: aborted,
+            output_tail: job.output_tail.clone(),
+            cancel: job.cancel.clone(),
+            child_pid: job.child_pid,
+            tree: job.tree.clone(),
+        });
+        job_registry().insert(updated);
+    }
+
+    Ok(RunOutcome {
+        timed_out,
+        aborted,
+        exit_code,
+    })
+}
+
+async fn drain_reader(reader_handle: Option<tokio::task::JoinHandle<()>>) {
+    if let Some(h) = reader_handle {
+        let abort_handle = h.abort_handle();
+        if tokio::time::timeout(DRAIN_GRACE, h).await.is_err() {
+            abort_handle.abort();
+        }
+    }
+}
+
+fn append_outcome_notes(out: &mut String, outcome: &RunOutcome, timeout_secs: u64) {
+    if outcome.aborted {
+        out.push_str("\n\n[Command aborted by user]");
+    } else if outcome.timed_out {
+        out.push_str(&format!(
+            "\n\n[Command timed out after {timeout_secs} seconds; partial output above is everything produced before the limit.]"
+        ));
+    }
+    if let Some(code) = outcome.exit_code {
+        if code != 0 {
+            out.push_str(&format!("\n\nCommand exited with code {code}"));
+        }
+    }
+}
+
+fn bash_err(msg: &str) -> ToolExecutionOutput {
+    ToolExecutionOutput {
+        content: vec![ToolResultContentPart::Text {
+            text: msg.to_string(),
+        }],
+        is_error: true,
+        details: None,
+    }
+}
+
+async fn handle_job_query(
+    job_id: &str,
+    kill: bool,
+    wait_secs: u64,
+) -> AppResult<ToolExecutionOutput> {
+    let Some(job) = job_registry().get(job_id) else {
+        let known: Vec<String> = job_registry()
+            .list()
+            .into_iter()
+            .map(|j| j.job_id.clone())
+            .collect();
+        let hint = if known.is_empty() {
+            String::new()
+        } else {
+            format!(" Known jobs: {}.", known.join(", "))
+        };
+        return Ok(bash_err(&format!(
+            "Unknown background job `{job_id}`.{hint}"
+        )));
+    };
+
+    if kill {
+        job.cancel.cancel();
+        // The owning `run_to_completion` observes the token and kills the tree;
+        // no direct pid handling is needed here.
+        return Ok(ToolExecutionOutput {
+            content: vec![ToolResultContentPart::Text {
+                text: format!("Sent kill to background job {job_id}."),
+            }],
+            is_error: false,
+            details: Some(json!({ "jobId": job_id, "killed": true })),
+        });
+    }
+
+    if wait_secs > 0 {
+        let deadline = Instant::now() + Duration::from_secs(wait_secs);
+        loop {
+            let current_phase = job_registry()
+                .get(job_id)
+                .map(|j| j.phase)
+                .unwrap_or(JobPhase::Finished);
+            if current_phase == JobPhase::Finished || Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    let current = job_registry().get(job_id).unwrap_or(job);
+
+    let elapsed_ms = current
+        .finished_at
+        .map(|f| f.duration_since(current.started_at).as_millis())
+        .unwrap_or_else(|| current.started_at.elapsed().as_millis()) as u64;
+    let status = match current.phase {
+        JobPhase::Running => "running",
+        JobPhase::Finished if current.cancelled => "cancelled",
+        JobPhase::Finished if current.timed_out => "timed_out",
+        JobPhase::Finished => "finished",
+    };
+    let tail = current
+        .output_tail
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let exit_display = current
+        .exit_code
+        .map(|c| c.to_string())
+        .unwrap_or_else(|| "-".to_string());
+    let body = if tail.trim().is_empty() {
+        "(no output yet)"
+    } else {
+        tail.as_str()
+    };
+    let text = format!(
+        "[job {job_id}] status={status} elapsed={elapsed_ms}ms exit_code={exit_display}\n$ {}\n\n{}",
+        current.command, body
+    );
+    let is_error = current.phase == JobPhase::Finished
+        && (current.cancelled
+            || current.timed_out
+            || current.exit_code.map(|c| c != 0).unwrap_or(true));
+
+    Ok(ToolExecutionOutput {
+        content: vec![ToolResultContentPart::Text { text }],
+        is_error,
+        details: Some(json!({
+            "jobId": job_id,
+            "status": status,
+            "exitCode": current.exit_code,
+            "elapsedMs": elapsed_ms,
+            "cancelled": current.cancelled,
+            "timedOut": current.timed_out,
+        })),
+    })
 }
 
 fn cleanup_old_bash_logs() {
@@ -767,6 +1235,134 @@ fn emit_stream_chunk(
     }
 }
 
+#[cfg(windows)]
+mod win_job {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+    };
+
+    /// Owns a Windows Job Object. `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` means
+    /// dropping the last `Arc<Job>` kills every process still in the job, so a
+    /// crashed or cancelled run can never leak `sleep.exe`/`node.exe` orphans.
+    /// This is the only reliable tree-kill for MSYS2 (Git Bash) children, whose
+    /// `ParentProcessId` chain is broken and therefore invisible to `taskkill /T`.
+    pub struct Job(HANDLE);
+    impl std::fmt::Debug for Job {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("Job").finish_non_exhaustive()
+        }
+    }
+    // HANDLE is an opaque kernel id, safe to move across threads.
+    unsafe impl Send for Job {}
+    unsafe impl Sync for Job {}
+
+    impl Job {
+        pub fn new() -> Option<Self> {
+            // SAFETY: plain Win32 calls; every failure path returns null/0.
+            unsafe {
+                let handle: HANDLE = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                // HANDLE is a raw isize in windows-sys; 0 == INVALID/NULL handle.
+                if handle == 0 {
+                    return None;
+                }
+                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let ok = SetInformationJobObject(
+                    handle,
+                    JobObjectExtendedLimitInformation,
+                    &info as *const _ as *const _,
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                );
+                if ok == 0 {
+                    CloseHandle(handle);
+                    return None;
+                }
+                Some(Job(handle))
+            }
+        }
+
+        /// Puts an already-spawned process (by pid) into this job. Returns false
+        /// when the process could not be opened or assigned (e.g. already exited).
+        pub fn assign(&self, pid: u32) -> bool {
+            // SAFETY: OpenProcess yields a handle we own and close right away.
+            unsafe {
+                let proc: HANDLE = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+                if proc == 0 {
+                    return false;
+                }
+                let ok = AssignProcessToJobObject(self.0, proc);
+                CloseHandle(proc);
+                ok != 0
+            }
+        }
+
+        pub fn terminate(&self) {
+            // SAFETY: self.0 is valid for the lifetime of self.
+            unsafe {
+                TerminateJobObject(self.0, 1);
+            }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: we own the handle and this runs exactly once.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+/// Handle to the process tree of one `bash` invocation. On Windows this is a
+/// Job Object (kills MSYS2 children too); elsewhere the process group is used.
+#[derive(Clone, Debug)]
+enum TreeKill {
+    #[cfg(windows)]
+    Job(Arc<win_job::Job>),
+    Pid(u32),
+}
+
+impl TreeKill {
+    #[cfg(windows)]
+    fn for_child(child: &tokio::process::Child) -> Option<Self> {
+        let pid = child.id()?;
+        let job = win_job::Job::new()?;
+        if !job.assign(pid) {
+            // Could not put it in a job (very short-lived process or no rights);
+            // fall back to pid-based kill so we still try something.
+            return Some(TreeKill::Pid(pid));
+        }
+        Some(TreeKill::Job(Arc::new(job)))
+    }
+
+    #[cfg(not(windows))]
+    fn for_child(child: &tokio::process::Child) -> Option<Self> {
+        child.id().map(TreeKill::Pid)
+    }
+}
+
+/// Kills the whole tree. Falls back to `child.kill()` which only reaches the
+/// direct child; callers that need the tree should prefer `TreeKill`.
+async fn kill_tree(tree: &Option<TreeKill>, child: &mut tokio::process::Child) {
+    match tree {
+        #[cfg(windows)]
+        Some(TreeKill::Job(job)) => job.terminate(),
+        Some(TreeKill::Pid(pid)) => kill_process_tree(Some(*pid), child).await,
+        None => {
+            let _ = child.kill().await;
+        }
+    }
+    // Always also try the direct child so a Job assignment failure is not fatal.
+    let _ = child.kill().await;
+}
+
 async fn kill_process_tree(pid: Option<u32>, child: &mut tokio::process::Child) {
     if let Some(p) = pid {
         #[cfg(windows)]
@@ -791,25 +1387,50 @@ async fn kill_process_tree(pid: Option<u32>, child: &mut tokio::process::Child) 
     let _ = child.kill().await;
 }
 
+/// Folds a single line that exceeds `max_chars` by keeping the head and tail and
+/// replacing the middle with a marker that states how many chars were dropped.
+/// Operates on `char` boundaries so multi-byte text is never split.
+fn fold_long_line(line: &str, max_chars: usize) -> String {
+    let count = line.chars().count();
+    if count <= max_chars {
+        return line.to_string();
+    }
+    let keep_head = max_chars / 2;
+    let keep_tail = max_chars - keep_head;
+    let head: String = line.chars().take(keep_head).collect();
+    let tail: String = line.chars().skip(count - keep_tail).collect();
+    format!("{head} …[{} chars folded]… {tail}", count - max_chars)
+}
+
+/// Returns `(text, truncated, full_output_path)`.
+#[allow(clippy::too_many_arguments)]
 fn tail_truncate_and_spill(
     full_text: &str,
     total_bytes: usize,
     full_log_path: &std::path::Path,
+    max_line_chars: usize,
 ) -> AppResult<(String, bool, Option<String>)> {
-    let lines: Vec<&str> = full_text.split('\n').collect();
-    let total_lines = lines.len();
+    let total_lines = full_text.split('\n').count();
+    let has_long_line = full_text
+        .split('\n')
+        .any(|l| l.chars().count() > max_line_chars);
 
-    if total_bytes <= MAX_TOOL_BYTES && total_lines <= MAX_TOOL_LINES {
+    if total_bytes <= MAX_TOOL_BYTES && total_lines <= MAX_TOOL_LINES && !has_long_line {
         let _ = std::fs::remove_file(full_log_path);
         return Ok((full_text.to_string(), false, None));
     }
 
-    // Keep last MAX_TOOL_LINES lines, then cap to last MAX_TOOL_BYTES
+    // Keep last MAX_TOOL_LINES lines, fold long ones, then cap to last MAX_TOOL_BYTES.
+    let lines: Vec<&str> = full_text.split('\n').collect();
     let start_line = total_lines.saturating_sub(MAX_TOOL_LINES);
-    let tail_lines_str = lines[start_line..].join("\n");
+    let folded: Vec<String> = lines[start_line..]
+        .iter()
+        .map(|l| fold_long_line(l, max_line_chars))
+        .collect();
+    let tail_lines_str = folded.join("\n");
     let kept = truncate_utf8_suffix(&tail_lines_str, MAX_TOOL_BYTES).to_string();
-    let kept_lines = kept.split('\n').count();
     let kept_bytes = kept.len();
+    let kept_lines = kept.split('\n').count();
     let temp_str = full_log_path.to_string_lossy().to_string();
 
     let result = format!(
@@ -878,5 +1499,63 @@ mod tests {
         assert_eq!(custom_win_ps.flavor, ShellFlavor::PowerShell);
         assert!(custom_win_ps.is_windows_powershell());
         assert!(!pwsh.is_windows_powershell());
+    }
+
+    #[test]
+    fn fold_long_line_keeps_short_lines_intact() {
+        assert_eq!(fold_long_line("hello", 2000), "hello");
+        assert_eq!(fold_long_line("", 2000), "");
+    }
+
+    #[test]
+    fn fold_long_line_folds_middle_and_reports_dropped_chars() {
+        let line = "a".repeat(5000);
+        let folded = fold_long_line(&line, 2000);
+        assert!(folded.contains("…[3000 chars folded]…"), "{folded}");
+        assert!(folded.starts_with(&"a".repeat(1000)));
+        assert!(folded.ends_with(&"a".repeat(1000)));
+        // Head + marker + tail must be far shorter than the original.
+        assert!(folded.len() < 2200, "folded len = {}", folded.len());
+    }
+
+    #[test]
+    fn fold_long_line_respects_char_boundaries() {
+        // 3000 CJK chars (3 bytes each). Folding must not split a code point.
+        let line = "中".repeat(3000);
+        let folded = fold_long_line(&line, 2000);
+        assert!(folded.contains("…[1000 chars folded]…"));
+        assert!(folded.chars().count() < 2100);
+    }
+
+    #[test]
+    fn spill_folds_long_single_line_even_when_under_byte_cap() {
+        // One line of 50k chars is under MAX_TOOL_BYTES? No — 50k bytes > 50KB cap,
+        // so use a line that is long by char count but the whole output is small
+        // enough that only the fold rule triggers truncation.
+        let long_line = "x".repeat(3000);
+        let text = format!("start\n{long_line}\nend");
+        assert!(text.len() < MAX_TOOL_BYTES);
+        let dir = std::env::temp_dir().join(format!("pragent-bash-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("x.log");
+        std::fs::write(&log, b"").unwrap();
+        let (out, truncated, path) =
+            tail_truncate_and_spill(&text, text.len(), &log, 1000).unwrap();
+        assert!(truncated);
+        assert!(path.is_some());
+        assert!(out.contains("…[2000 chars folded]…"), "{out}");
+        assert!(out.starts_with("start\nxxx"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn job_id_validation() {
+        assert!(is_valid_job_id("bash-1"));
+        assert!(is_valid_job_id("bash-99999"));
+        assert!(!is_valid_job_id(""));
+        assert!(!is_valid_job_id("bash-"));
+        assert!(!is_valid_job_id("bash-abc"));
+        assert!(!is_valid_job_id("job-1"));
+        assert!(!is_valid_job_id("bash-1; rm -rf /"));
     }
 }

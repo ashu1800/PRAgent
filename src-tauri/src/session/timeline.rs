@@ -583,7 +583,9 @@ pub fn patch_tasks(
             );
         }
         if !seen.insert(id.clone()) {
-            return Err(format!("Duplicate task {id}"));
+            return Err(format!(
+                "Batch rejected, no tasks were modified: task '{id}' appears more than once in this batch. Merge the changes into a single entry for '{id}' and retry."
+            ));
         }
 
         let before = tasks.get(&id).cloned();
@@ -593,12 +595,15 @@ pub fn patch_tasks(
             .unwrap_or([0.0, 1.0]);
         if !done[0].is_finite() || !done[1].is_finite() || done[0] < 0.0 || done[1] <= 0.0 {
             return Err(format!(
-                "Task {id} has invalid done units [{}, {}].",
+                "Batch rejected, no tasks were modified: task '{id}' has invalid done units [{}, {}].",
                 done[0], done[1]
             ));
         }
         if done[0] > done[1] {
-            return Err("Completed units cannot exceed total units.".to_string());
+            return Err(format!(
+                "Batch rejected, no tasks were modified: task '{id}' completed units ({}) cannot exceed total units ({}).",
+                done[0], done[1]
+            ));
         }
 
         let status = match patch.status {
@@ -642,7 +647,7 @@ pub fn patch_tasks(
             && note_empty
         {
             return Err(format!(
-                "Updating task '{id}' (status/done/parent/weight) requires a non-empty `note` field explaining what changed (`details` alone does not replace `note`)."
+                "Batch rejected, no tasks were modified: updating task '{id}' (status/done/parent/weight) requires a non-empty `note` field explaining what changed (`details` alone does not replace `note`)."
             ));
         }
 
@@ -655,7 +660,7 @@ pub fn patch_tasks(
             && before.as_ref().map(|b| b.status) != Some(status)
         {
             return Err(format!(
-                "Setting task '{id}' to `{}` requires a non-empty `note` explaining the reason.",
+                "Batch rejected, no tasks were modified: setting task '{id}' to `{}` requires a non-empty `note` explaining the reason.",
                 status.as_str()
             ));
         }
@@ -817,11 +822,13 @@ pub fn patch_tasks(
         let mut cur_parent = task.parent.clone();
         while let Some(pid) = cur_parent {
             if !ancestors.insert(pid.clone()) {
-                return Err("Task tree contains a cycle.".to_string());
+                return Err(format!(
+                    "Batch rejected, no tasks were modified: setting parent of '{id}' to '{pid}' would create a cycle (a task cannot be nested under its own descendant)."
+                ));
             }
-            let parent_task = tasks
-                .get(&pid)
-                .ok_or_else(|| format!("Unknown parent {pid}"))?;
+            let parent_task = tasks.get(&pid).ok_or_else(|| {
+                format!("Batch rejected, no tasks were modified: task '{id}' references unknown parent '{pid}'.")
+            })?;
             cur_parent = parent_task.parent.clone();
         }
     }
@@ -2267,5 +2274,97 @@ mod tests {
         )
         .unwrap();
         assert_eq!(summary.progress, vec!["Compiled backend".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod audit_regression_tests {
+    use super::{patch_tasks, TaskStatus, TimelineTaskPatch};
+
+    fn sample_patch(id: &str, title: &str) -> TimelineTaskPatch {
+        TimelineTaskPatch {
+            id: id.to_string(),
+            title: Some(title.to_string()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn done_full_units_without_status_should_mark_task_done() {
+        let base = patch_tasks(&[], &[sample_patch("a", "A")], 1000, 100, false).unwrap();
+        let p = TimelineTaskPatch {
+            id: "a".to_string(),
+            done: Some([1.0, 1.0]),
+            note: Some("finished".to_string()),
+            ..Default::default()
+        };
+        let out = patch_tasks(&base, &[p], 2000, 100, false).unwrap();
+        assert_eq!(
+            out[0].status,
+            TaskStatus::Done,
+            "done:[1,1] alone must derive status=done"
+        );
+        assert_eq!(out[0].done, [1.0, 1.0]);
+    }
+
+    #[test]
+    fn done_partial_without_status_should_mark_task_active() {
+        let base = patch_tasks(&[], &[sample_patch("a", "A")], 1000, 100, false).unwrap();
+        let p = TimelineTaskPatch {
+            id: "a".to_string(),
+            done: Some([1.0, 3.0]),
+            note: Some("in progress".to_string()),
+            ..Default::default()
+        };
+        let out = patch_tasks(&base, &[p], 2000, 100, false).unwrap();
+        assert_eq!(out[0].status, TaskStatus::Active);
+    }
+
+    #[test]
+    fn duplicate_id_in_batch_rejects_whole_batch() {
+        let base = patch_tasks(
+            &[],
+            &[sample_patch("a", "A"), sample_patch("b", "B")],
+            1000,
+            100,
+            false,
+        )
+        .unwrap();
+        let pa = TimelineTaskPatch {
+            id: "a".to_string(),
+            done: Some([1.0, 1.0]),
+            note: Some("x".to_string()),
+            ..Default::default()
+        };
+        let pb = TimelineTaskPatch {
+            id: "a".to_string(),
+            note: Some("y".to_string()),
+            status: Some(TaskStatus::Active),
+            ..Default::default()
+        };
+        let err = patch_tasks(&base, &[pa, pb], 2000, 100, false).unwrap_err();
+        assert!(
+            err.contains("appears more than once") && err.contains("no tasks were modified"),
+            "unexpected: {err}"
+        );
+    }
+
+    #[test]
+    fn parent_cannot_be_own_descendant() {
+        // a -> b -> c (c is child of b, b child of a)
+        let mut pb = sample_patch("b", "B");
+        pb.parent = Some(Some("a".to_string()));
+        let mut pc = sample_patch("c", "C");
+        pc.parent = Some(Some("b".to_string()));
+        let base = patch_tasks(&[], &[sample_patch("a", "A"), pb, pc], 1000, 100, false).unwrap();
+        // Move a under its own grandchild c -> must be rejected as a cycle
+        let p = TimelineTaskPatch {
+            id: "a".to_string(),
+            parent: Some(Some("c".to_string())),
+            note: Some("move".to_string()),
+            ..Default::default()
+        };
+        let err = patch_tasks(&base, &[p], 2000, 100, false).unwrap_err();
+        assert!(err.to_lowercase().contains("cycle"), "unexpected: {err}");
     }
 }

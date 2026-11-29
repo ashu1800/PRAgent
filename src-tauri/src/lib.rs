@@ -607,6 +607,18 @@ mod tests {
         );
         let earlier = build_openai_chat_body(&earlier_req);
         assert!(earlier["messages"][2].get("reasoning_content").is_none());
+
+        // A trailing transient `<system-reminder>` injected after tool results must not
+        // strip active-turn `reasoning_content` or thrash the KV prefix cache mid-turn.
+        let mut reminder_req = glm_req;
+        reminder_req.messages.push(AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "<system-reminder>\nCheckpoint\n</system-reminder>".to_string(),
+            }],
+            timestamp: 0,
+        });
+        let with_reminder = build_openai_chat_body(&reminder_req);
+        assert_eq!(with_reminder["messages"][2]["reasoning_content"], "ponder");
     }
 
     #[test]

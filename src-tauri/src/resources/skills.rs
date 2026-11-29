@@ -19,6 +19,11 @@ pub struct SkillInfo {
     pub source: String, // "global" | "project" | external agent id
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// Non-empty when the skill folder contains a broken "symlink checked out as
+    /// text" entry (git on Windows without symlink privileges). The skill's
+    /// SKILL.md still loads, but its scripts/data are missing.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub warning: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -168,6 +173,7 @@ pub fn parse_skill_file(path: &Path, source: &str, allow_missing_desc: bool) -> 
             location: path.to_string_lossy().to_string(),
             source: source.to_string(),
             enabled: true,
+            warning: broken_link_warning(path),
         });
     }
 
@@ -182,7 +188,46 @@ pub fn parse_skill_file(path: &Path, source: &str, allow_missing_desc: bool) -> 
         location: path.to_string_lossy().to_string(),
         source: source.to_string(),
         enabled: true,
+        warning: broken_link_warning(path),
     })
+}
+
+/// Scans a skill folder for entries that look like a symlink git checked out as
+/// text but whose target no longer exists (the skill was copied without the
+/// sibling directory the link pointed at). Returns a human-readable warning, or
+/// an empty string when everything resolves.
+pub fn broken_link_warning(skill_md: &Path) -> String {
+    let Some(dir) = skill_md.parent() else {
+        return String::new();
+    };
+    let mut broken: Vec<String> = Vec::new();
+    let walker = ignore::WalkBuilder::new(dir)
+        .hidden(false)
+        .max_depth(Some(3))
+        .build();
+    for entry in walker.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        if let Some(target) = crate::config::paths::link_as_text_target(p) {
+            broken.push(format!(
+                "{} -> {}",
+                p.strip_prefix(dir)
+                    .unwrap_or(p)
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+                target.display()
+            ));
+        }
+    }
+    if broken.is_empty() {
+        return String::new();
+    }
+    format!(
+        "Skill folder has broken symlink(s) checked out as text (scripts/data may be missing): {}",
+        broken.join("; ")
+    )
 }
 
 fn first_nonempty_line(text: &str) -> Option<String> {
@@ -224,10 +269,15 @@ pub fn format_skills_xml(skills: &[SkillInfo]) -> String {
     let mut out = String::from("<available_skills>\n");
     for s in skills {
         out.push_str(&format!(
-            "  <skill>\n    <name>{}</name>\n    <description>{}</description>\n    <location>{}</location>\n  </skill>\n",
+            "  <skill>\n    <name>{}</name>\n    <description>{}</description>\n    <location>{}</location>{}\n  </skill>\n",
             escape_xml(&s.name),
             escape_xml(&s.description),
-            escape_xml(&s.location)
+            escape_xml(&s.location),
+            if s.warning.is_empty() {
+                String::new()
+            } else {
+                format!("\n    <warning>{}</warning>", escape_xml(&s.warning))
+            }
         ));
     }
     out.push_str("</available_skills>");
@@ -238,4 +288,55 @@ fn escape_xml(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+}
+
+#[cfg(test)]
+mod warning_tests {
+    use super::*;
+
+    #[test]
+    fn skill_with_broken_link_as_text_gets_warning() {
+        let d = std::env::temp_dir().join(format!("pragent-skills-{}", uuid::Uuid::new_v4()));
+        let skill = d.join("skills").join("ui");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: ui\ndescription: UI skill\n---\nbody\n",
+        )
+        .unwrap();
+        std::fs::write(skill.join("scripts"), "../../src/ui/scripts").unwrap();
+
+        let infos = discover_skills_in_dir(&d.join("skills"), "global", false);
+        assert_eq!(infos.len(), 1);
+        assert!(
+            infos[0].warning.contains("broken symlink"),
+            "{warning}",
+            warning = infos[0].warning
+        );
+        assert!(
+            infos[0].warning.contains("scripts"),
+            "{warning}",
+            warning = infos[0].warning
+        );
+
+        let xml = format_skills_xml(&infos);
+        assert!(xml.contains("<warning>"), "{xml}");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn healthy_skill_has_no_warning_element() {
+        let d = std::env::temp_dir().join(format!("pragent-skills-{}", uuid::Uuid::new_v4()));
+        let skill = d.join("skills").join("ok");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: ok\ndescription: fine\n---\nbody\n",
+        )
+        .unwrap();
+        let infos = discover_skills_in_dir(&d.join("skills"), "global", false);
+        assert!(infos[0].warning.is_empty());
+        assert!(!format_skills_xml(&infos).contains("<warning>"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }

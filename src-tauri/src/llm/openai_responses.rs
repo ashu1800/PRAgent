@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
 use eventsource_stream::Eventsource;
@@ -97,6 +97,8 @@ impl LlmProvider for OpenAiResponsesProvider {
         let mut unnamed_call_args: HashMap<String, String> = HashMap::new();
         let mut unnamed_text_idx: Option<usize> = None;
         let mut unnamed_thinking_idx: Option<usize> = None;
+        let mut thinking_stream_kind: HashMap<usize, &'static str> = HashMap::new();
+        let mut emitted_thinking_delta: HashSet<usize> = HashSet::new();
         let mut next_idx: usize = 0;
         let mut saw_tool_call = false;
 
@@ -201,28 +203,58 @@ impl LlmProvider for OpenAiResponsesProvider {
                         });
                     }
                 }
-                "response.reasoning_summary_text.delta" => {
+                "response.reasoning_summary_text.delta"
+                | "response.reasoning_text.delta"
+                | "response.reasoning.delta" => {
                     let item_id = val.get("item_id").and_then(|v| v.as_str()).unwrap_or("");
-                    let idx = if !item_id.is_empty() {
-                        *item_to_idx.entry(item_id.to_string()).or_insert_with(|| {
-                            let i = next_idx;
-                            next_idx += 1;
-                            let _ = tx.send(LlmStreamEvent::ThinkingStart { content_index: i });
-                            i
-                        })
-                    } else {
-                        *unnamed_thinking_idx.get_or_insert_with(|| {
-                            let i = next_idx;
-                            next_idx += 1;
-                            let _ = tx.send(LlmStreamEvent::ThinkingStart { content_index: i });
-                            i
-                        })
+                    let idx = resolve_thinking_idx(
+                        item_id,
+                        &mut item_to_idx,
+                        &mut unnamed_thinking_idx,
+                        &mut next_idx,
+                        &tx,
+                    );
+                    let stream_kind = match ev_type {
+                        "response.reasoning_summary_text.delta" => "summary",
+                        "response.reasoning_text.delta" => "text",
+                        _ => "raw",
                     };
-                    if let Some(delta) = val.get("delta").and_then(|v| v.as_str()) {
-                        let _ = tx.send(LlmStreamEvent::ThinkingDelta {
-                            content_index: idx,
-                            delta: delta.to_string(),
-                        });
+                    let primary = *thinking_stream_kind.entry(idx).or_insert(stream_kind);
+                    if primary == stream_kind {
+                        if let Some(delta) = val.get("delta").and_then(|v| v.as_str()) {
+                            if !delta.is_empty() {
+                                emitted_thinking_delta.insert(idx);
+                                let _ = tx.send(LlmStreamEvent::ThinkingDelta {
+                                    content_index: idx,
+                                    delta: delta.to_string(),
+                                });
+                            }
+                        }
+                    }
+                }
+                "response.reasoning_summary_text.done" | "response.reasoning_text.done" => {
+                    let item_id = val.get("item_id").and_then(|v| v.as_str()).unwrap_or("");
+                    let idx = resolve_thinking_idx(
+                        item_id,
+                        &mut item_to_idx,
+                        &mut unnamed_thinking_idx,
+                        &mut next_idx,
+                        &tx,
+                    );
+                    if !emitted_thinking_delta.contains(&idx) {
+                        if let Some(text) = val
+                            .get("text")
+                            .or_else(|| val.get("delta"))
+                            .and_then(|v| v.as_str())
+                        {
+                            if !text.is_empty() {
+                                emitted_thinking_delta.insert(idx);
+                                let _ = tx.send(LlmStreamEvent::ThinkingDelta {
+                                    content_index: idx,
+                                    delta: text.to_string(),
+                                });
+                            }
+                        }
                     }
                 }
                 "response.function_call_arguments.delta" => {
@@ -288,6 +320,15 @@ impl LlmProvider for OpenAiResponsesProvider {
                                 unnamed_thinking_idx
                             };
                             if let Some(idx) = idx {
+                                if !emitted_thinking_delta.contains(&idx) {
+                                    if let Some(fallback) = extract_reasoning_item_text(item_obj) {
+                                        emitted_thinking_delta.insert(idx);
+                                        let _ = tx.send(LlmStreamEvent::ThinkingDelta {
+                                            content_index: idx,
+                                            delta: fallback,
+                                        });
+                                    }
+                                }
                                 if let Ok(signature) = serde_json::to_string(item_obj) {
                                     let _ = tx.send(LlmStreamEvent::ThinkingSignature {
                                         content_index: idx,
@@ -366,6 +407,49 @@ impl LlmProvider for OpenAiResponsesProvider {
         });
         Ok(())
     }
+}
+
+fn resolve_thinking_idx(
+    item_id: &str,
+    item_to_idx: &mut HashMap<String, usize>,
+    unnamed_thinking_idx: &mut Option<usize>,
+    next_idx: &mut usize,
+    tx: &mpsc::UnboundedSender<LlmStreamEvent>,
+) -> usize {
+    if !item_id.is_empty() {
+        *item_to_idx.entry(item_id.to_string()).or_insert_with(|| {
+            let i = *next_idx;
+            *next_idx += 1;
+            let _ = tx.send(LlmStreamEvent::ThinkingStart { content_index: i });
+            i
+        })
+    } else {
+        *unnamed_thinking_idx.get_or_insert_with(|| {
+            let i = *next_idx;
+            *next_idx += 1;
+            let _ = tx.send(LlmStreamEvent::ThinkingStart { content_index: i });
+            i
+        })
+    }
+}
+
+fn extract_reasoning_item_text(item: &Value) -> Option<String> {
+    let mut parts = Vec::new();
+    for field in ["content", "summary"] {
+        if let Some(arr) = item.get(field).and_then(|v| v.as_array()) {
+            for entry in arr {
+                if let Some(text) = entry.get("text").and_then(|v| v.as_str()) {
+                    if !text.is_empty() {
+                        parts.push(text);
+                    }
+                }
+            }
+            if !parts.is_empty() {
+                return Some(parts.join("\n"));
+            }
+        }
+    }
+    None
 }
 
 pub fn build_responses_body(req: &LlmRequest) -> Value {
@@ -569,5 +653,35 @@ fn resolve_prompt_cache_retention(req: &LlmRequest) -> Option<String> {
         Some("24h".to_string())
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_reasoning_item_text;
+    use serde_json::json;
+
+    #[test]
+    fn extracts_reasoning_text_from_done_item_content_or_summary() {
+        let with_content = json!({
+            "type": "reasoning",
+            "content": [
+                { "type": "reasoning_text", "text": "line 1" },
+                { "type": "reasoning_text", "text": "line 2" }
+            ]
+        });
+        assert_eq!(
+            extract_reasoning_item_text(&with_content).as_deref(),
+            Some("line 1\nline 2")
+        );
+
+        let with_summary = json!({
+            "type": "reasoning",
+            "summary": [{ "type": "summary_text", "text": "summary step" }]
+        });
+        assert_eq!(
+            extract_reasoning_item_text(&with_summary).as_deref(),
+            Some("summary step")
+        );
     }
 }
