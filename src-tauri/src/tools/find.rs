@@ -10,7 +10,8 @@ use tokio_util::sync::CancellationToken;
 use crate::error::AppResult;
 use crate::llm::{ToolDefinition, ToolResultContentPart};
 use crate::tools::{
-    resolve_workspace_read_path, AgentTool, ToolContext, ToolExecutionOutput, MAX_TOOL_BYTES,
+    format_display_path, resolve_workspace_read_path, AgentTool, ToolContext, ToolExecutionOutput,
+    MAX_TOOL_BYTES,
 };
 
 const DEFAULT_FIND_LIMIT: usize = 1000;
@@ -22,11 +23,11 @@ impl AgentTool for FindTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "find".to_string(),
-            description: "Search for files and directories by glob pattern. Respects .gitignore and returns relative paths.".to_string(),
+            description: "Search for files and directories by glob pattern. Respects .gitignore, returns workspace-relative paths (directories end with '/') sorted newest-modified first.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "pattern": { "type": "string", "description": "Glob pattern to match files (e.g. '*.ts', '**/*.json', 'src/**/test*')" },
+                    "pattern": { "type": "string", "description": "Glob pattern to match files or directories (e.g. '*.ts', '**/*.json', 'src/**/test*')" },
                     "path": { "type": "string", "description": "Directory to search in (defaults to workspace root)" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 5000, "description": "Maximum number of results to return (default: 1000)" }
                 },
@@ -67,8 +68,8 @@ impl AgentTool for FindTool {
         };
         if !target.is_dir() {
             return Ok(err_output(&format!(
-                "Directory not found: {}",
-                target.display()
+                "Not a directory: {}",
+                format_display_path(&target)
             )));
         }
 
@@ -144,8 +145,9 @@ impl AgentTool for FindTool {
 
 fn compile_find_glob(pattern: &str) -> Result<GlobSet, String> {
     let mut builder = GlobSetBuilder::new();
-    let normalized = pattern.replace('\\', "/");
-    let primary = Glob::new(&normalized).map_err(|e| format!("Invalid glob pattern: {e}"))?;
+    let replaced = pattern.replace('\\', "/");
+    let normalized = replaced.trim_start_matches("./");
+    let primary = Glob::new(normalized).map_err(|e| format!("Invalid glob pattern: {e}"))?;
     builder.add(primary);
     if !normalized.contains('/') && !normalized.contains("**") {
         let nested = Glob::new(&format!("**/{normalized}"))
@@ -199,11 +201,11 @@ fn run_find_blocking(
         }
         let is_dir = path.is_dir();
         let rel = path
-            .strip_prefix(target)
-            .or_else(|_| path.strip_prefix(&canon_cwd))
+            .strip_prefix(&canon_cwd)
             .or_else(|_| path.strip_prefix(cwd))
-            .unwrap_or(path)
-            .to_string_lossy()
+            .or_else(|_| path.strip_prefix(target))
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| format_display_path(path))
             .replace('\\', "/");
         let name = entry.file_name().to_string_lossy();
         if globset.is_match(rel.as_str()) || globset.is_match(name.as_ref()) {

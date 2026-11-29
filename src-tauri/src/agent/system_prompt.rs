@@ -10,12 +10,12 @@ use crate::tools::ALL_BUILTIN_TOOL_NAMES;
 
 fn tool_description_bullet(name: &str) -> Option<&'static str> {
     match name {
-        "read" => Some("- `read`: Read file contents (supports line offset/limit and images). Always read files before modifying them."),
-        "edit" => Some("- `edit`: Replace exact text in an existing file. Prefer `edit` over `write` for targeted changes."),
+        "read" => Some("- `read`: Read file contents (1-indexed `<line>| <text>`, supports line offset/limit and images). Always read files before modifying them."),
+        "edit" => Some("- `edit`: Replace exact text in an existing file (omit `<line>| ` prefixes from `read`; supports `replaceAll`). Prefer `edit` over `write` for targeted changes."),
         "write" => Some("- `write`: Create new files or completely overwrite existing files."),
-        "bash" => Some("- `bash`: Execute shell commands in the workspace directory (tests, builds, git, commands)."),
+        "bash" => Some("- `bash`: Execute shell commands in the workspace directory (tests, builds, git). For long-running commands, pass `run_in_background: true` to get a `job_id` immediately, then inspect with `job_id` (`wait_secs`) or stop with `job_id` + `kill: true`."),
         "grep" => Some("- `grep`: Search file contents with regex or literal pattern (respects .gitignore). Prefer `grep` over shelling out to ripgrep/grep."),
-        "find" => Some("- `find`: Find files and directories by glob pattern (respects .gitignore). Prefer `find` over shelling out to find."),
+        "find" => Some("- `find`: Find files and directories by glob pattern (respects .gitignore, returns workspace-relative paths newest-first). Prefer `find` over shelling out to find."),
         "ls" => Some("- `ls`: List directory contents sorted alphabetically (includes hidden dotfiles)."),
         _ => None,
     }

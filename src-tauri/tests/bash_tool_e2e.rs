@@ -269,3 +269,145 @@ async fn rejects_command_and_job_id_together() {
     assert!(out.is_error);
     assert!(text_of(&out).contains("not both"));
 }
+
+#[tokio::test]
+async fn background_job_releases_output_tx_shows_live_output_and_respects_wait_secs() {
+    let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<(String, String)>();
+    let mut ctx = ctx();
+    ctx.output_tx = Some(out_tx);
+
+    let t0 = std::time::Instant::now();
+    let started = BashTool
+        .execute(
+            json!({ "command": posix("echo live-alpha; sleep 20"), "run_in_background": true }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    drop(ctx);
+
+    // Must close `out_tx` immediately after start returns (otherwise runner blocks until exit).
+    let closed = tokio::time::timeout(Duration::from_secs(2), async {
+        while out_rx.recv().await.is_some() {}
+    })
+    .await;
+    assert!(
+        closed.is_ok(),
+        "run_in_background kept output_tx open past return"
+    );
+    assert!(
+        t0.elapsed() < Duration::from_secs(3),
+        "start took too long: {:?}",
+        t0.elapsed()
+    );
+
+    let job_id = started.details.unwrap()["jobId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // `wait_secs=1` must return near 1s with live output visible even though sleep runs 20s.
+    let poll_t0 = std::time::Instant::now();
+    let polled = BashTool
+        .execute(
+            json!({ "job_id": job_id, "wait_secs": 1 }),
+            &ToolContext::default(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(!polled.is_error);
+    assert!(
+        poll_t0.elapsed() < Duration::from_secs(4),
+        "wait_secs=1 blocked too long: {:?}",
+        poll_t0.elapsed()
+    );
+    let ptext = text_of(&polled);
+    assert!(ptext.contains("status=running"), "{ptext}");
+    let body = ptext.split("\n\n").nth(1).unwrap_or("");
+    assert!(
+        body.contains("live-alpha"),
+        "expected live output in body, got:\n{ptext}"
+    );
+
+    // Clean up background process.
+    let killed = BashTool
+        .execute(
+            json!({ "job_id": job_id, "kill": true }),
+            &ToolContext::default(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(!killed.is_error);
+}
+
+#[tokio::test]
+async fn kill_is_idempotent_on_finished_job_and_does_not_cancel_caller_token() {
+    let ctx = ctx();
+    let turn_cancel = CancellationToken::new();
+    let started = BashTool
+        .execute(
+            json!({ "command": posix("echo tick; sleep 20"), "run_in_background": true }),
+            &ctx,
+            turn_cancel.clone(),
+        )
+        .await
+        .unwrap();
+    let job_id = started.details.unwrap()["jobId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let first_kill = BashTool
+        .execute(
+            json!({ "job_id": job_id, "kill": true }),
+            &ctx,
+            turn_cancel.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(!first_kill.is_error);
+    assert!(
+        !turn_cancel.is_cancelled(),
+        "killing a background job must never cancel the caller turn token"
+    );
+    let d1 = first_kill.details.as_ref().unwrap();
+    assert_eq!(d1["killed"], json!(true));
+    assert_eq!(d1["alreadyFinished"], json!(false));
+    assert_eq!(d1["status"], json!("cancelled"));
+
+    // Second kill on already finished/cancelled job must report alreadyFinished cleanly.
+    let second_kill = BashTool
+        .execute(
+            json!({ "job_id": job_id, "kill": true }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(!second_kill.is_error);
+    let t2 = text_of(&second_kill);
+    assert!(t2.contains("already finished"), "{t2}");
+    assert!(!t2.contains("Sent kill"), "{t2}");
+    let d2 = second_kill.details.as_ref().unwrap();
+    assert_eq!(d2["killed"], json!(false));
+    assert_eq!(d2["alreadyFinished"], json!(true));
+}
+
+#[tokio::test]
+async fn trailing_hash_comment_in_command_succeeds() {
+    let ctx = ctx();
+    let out = BashTool
+        .execute(
+            json!({ "command": posix("echo comment-ok # trailing comment") }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(!out.is_error, "{}", text_of(&out));
+    assert!(text_of(&out).contains("comment-ok"), "{}", text_of(&out));
+}

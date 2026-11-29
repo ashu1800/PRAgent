@@ -5,8 +5,8 @@ use tokio_util::sync::CancellationToken;
 use crate::error::AppResult;
 use crate::llm::{ToolDefinition, ToolResultContentPart};
 use crate::tools::{
-    build_structured_diff, resolve_workspace_write_path, AgentTool, ToolContext,
-    ToolExecutionOutput,
+    build_structured_diff, format_display_path, resolve_workspace_write_path, AgentTool,
+    ToolContext, ToolExecutionOutput,
 };
 
 const MAX_EDIT_FILE_BYTES: u64 = 10 * 1024 * 1024; // 10 MB
@@ -18,11 +18,11 @@ impl AgentTool for EditTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "edit".to_string(),
-            description: "Edit a file by replacing exact text (do not include line-number prefixes from `read`). oldText must match uniquely unless replaceAll=true. Prefer this over write for modifying existing files.".to_string(),
+            description: "Edit a file by replacing exact text (omit `<line>| ` prefixes from `read`). Fails unless `oldText` matches uniquely or `replaceAll=true`. Preserves BOM and CRLF/LF line endings. Prefer `edit` over `write` for modifying parts of an existing file.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Path to the file to edit (relative or absolute)" },
+                    "path": { "type": "string", "description": "Path to the file to edit (relative to workspace root, or absolute)" },
                     "oldText": { "type": "string", "description": "Exact text to find and replace (without line-number prefixes)" },
                     "newText": { "type": "string", "description": "New text to replace the matched text with" },
                     "replaceAll": { "type": "boolean", "description": "Replace all occurrences of oldText in the file instead of requiring a unique match (default: false)" }
@@ -68,7 +68,13 @@ impl AgentTool for EditTool {
         if !resolved.exists() {
             return Ok(err_output(&format!(
                 "File not found: {}",
-                resolved.display()
+                format_display_path(&resolved)
+            )));
+        }
+        if resolved.is_dir() {
+            return Ok(err_output(&format!(
+                "Path is a directory, not a file: {}",
+                format_display_path(&resolved)
             )));
         }
         let meta = tokio::fs::metadata(&resolved).await?;

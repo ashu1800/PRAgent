@@ -1533,9 +1533,16 @@ mod tests {
     fn mid_run_model_change_is_not_reverted_by_inflight_assistant_message() {
         let dir = std::env::temp_dir().join(format!("pragent_model_sw_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut mgr =
-            SessionManager::create(&dir, "prov-a", "model-old", ThinkingLevel::Medium, None)
-                .unwrap();
+        let mut mgr = SessionManager::create_with_options(
+            &dir,
+            Some(&dir),
+            true,
+            "prov-a",
+            "model-old",
+            ThinkingLevel::Medium,
+            None,
+        )
+        .unwrap();
         let path = mgr.file_path.clone();
 
         mgr.append_payload(SessionPayload::Message {

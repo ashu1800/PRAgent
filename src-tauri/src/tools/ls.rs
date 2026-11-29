@@ -7,7 +7,8 @@ use tokio_util::sync::CancellationToken;
 use crate::error::AppResult;
 use crate::llm::{ToolDefinition, ToolResultContentPart};
 use crate::tools::{
-    resolve_workspace_read_path, AgentTool, ToolContext, ToolExecutionOutput, MAX_TOOL_BYTES,
+    format_display_path, resolve_workspace_read_path, AgentTool, ToolContext, ToolExecutionOutput,
+    MAX_TOOL_BYTES,
 };
 
 const DEFAULT_LS_LIMIT: usize = 500;
@@ -50,7 +51,7 @@ impl AgentTool for LsTool {
         if !target.is_dir() {
             return Ok(err_output(&format!(
                 "Not a directory: {}",
-                target.display()
+                format_display_path(&target)
             )));
         }
 

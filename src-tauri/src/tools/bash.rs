@@ -8,14 +8,14 @@ use async_trait::async_trait;
 use serde_json::json;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::AppResult;
 use crate::llm::{ToolDefinition, ToolResultContentPart};
 use crate::tools::{
-    truncate_utf8_prefix, truncate_utf8_suffix, AgentTool, ToolContext, ToolExecutionOutput,
-    MAX_TOOL_BYTES, MAX_TOOL_LINES,
+    format_display_path, truncate_utf8_prefix, truncate_utf8_suffix, AgentTool, ToolContext,
+    ToolExecutionOutput, MAX_TOOL_BYTES, MAX_TOOL_LINES,
 };
 
 const MAX_IN_MEMORY_BYTES: usize = 10 * 1024 * 1024; // 10MB cap
@@ -54,9 +54,14 @@ struct BackgroundJob {
     exit_code: Option<i32>,
     timed_out: bool,
     cancelled: bool,
-    /// Tail of the output, kept bounded so polling never explodes.
+    /// Shared raw output buffer updated live while the command runs.
+    live_buffer: Arc<Mutex<Vec<u8>>>,
+    /// Final formatted output tail once finished.
     output_tail: Arc<Mutex<String>>,
+    /// Dedicated cancel token for this job (isolated from the caller turn token).
     cancel: CancellationToken,
+    /// Notifies waiters immediately when the job transitions to `Finished`.
+    done_notify: Arc<Notify>,
     child_pid: Option<u32>,
     #[allow(dead_code)]
     tree: Option<TreeKill>,
@@ -559,18 +564,18 @@ impl AgentTool for BashTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "bash".to_string(),
-            description: "Execute a shell command. Output is tail-truncated to 2000 lines or 50KB (full output is saved to a temp file if truncated) and single lines longer than 2000 characters are folded. stdout and stderr are interleaved in arrival order. Use `run_in_background` for long-running commands (builds, installs, watchers) and poll with `job_id`.".to_string(),
+            description: "Execute a shell command. Output is tail-truncated to 2000 lines or 50KB (full output is saved to a temp file if truncated) and single lines longer than 2000 characters are folded. stdout and stderr are interleaved in arrival order. Use `run_in_background: true` for long-running commands (builds, servers, watchers) to receive a `job_id` immediately, then inspect with `job_id` (optionally with `wait_secs`) or stop with `job_id` + `kill: true`.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "command": { "type": "string", "description": "Shell command to execute" },
-                    "timeout": { "type": "integer", "minimum": 1, "description": "Optional timeout in seconds (defaults to 300). Ignored for background jobs." },
+                    "command": { "type": "string", "description": "Shell command to execute. Cannot be combined with `job_id`." },
+                    "timeout": { "type": "integer", "minimum": 1, "description": "Optional timeout in seconds (defaults to 300). Applies to both foreground commands and background jobs." },
                     "cwd": { "type": "string", "description": "Optional working directory for this command (absolute, or relative to the workspace root). Defaults to the workspace root." },
                     "max_line_chars": { "type": "integer", "minimum": 100, "maximum": 20000, "description": "Fold any output line longer than this many characters (default 2000). The middle of the line is replaced with an ellipsis marker." },
-                    "run_in_background": { "type": "boolean", "description": "Start the command detached and return a job_id immediately instead of waiting. Poll status with `job_id`; the job keeps running even if this tool call's turn ends." },
-                    "job_id": { "type": "string", "description": "Query a background job started with run_in_background. Returns its status, exit code, duration and output tail. Cannot be combined with `command`." },
-                    "kill": { "type": "boolean", "description": "With `job_id`: terminate the background job (and its process tree) instead of just polling it." },
-                    "wait_secs": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "With `job_id`: block up to this many seconds waiting for the job to finish before returning its current status. 0 (default) returns immediately." }
+                    "run_in_background": { "type": "boolean", "description": "Start the command in the background and return its `job_id` immediately without blocking. Poll status and live output tail with `job_id`; the job keeps running even after the current turn ends." },
+                    "job_id": { "type": "string", "description": "Query or manage a background job started with `run_in_background`. Returns its status, exit code, duration, and live/final output tail. Cannot be combined with `command`." },
+                    "kill": { "type": "boolean", "description": "With `job_id`: terminate a running background job (and its entire process tree) and return its final status and output tail. Idempotent if the job has already finished." },
+                    "wait_secs": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "With `job_id` (and without `kill`): wait up to this many seconds for the job to finish before returning its current status and output tail. 0 (default) returns immediately." }
                 },
                 "required": []
             }),
@@ -605,7 +610,7 @@ impl AgentTool for BashTool {
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0)
                 .min(3600);
-            return handle_job_query(raw_job, kill, wait_secs).await;
+            return handle_job_query(raw_job, kill, wait_secs, cancel).await;
         }
 
         // ---- foreground / new job -----------------------------------------
@@ -643,13 +648,13 @@ impl AgentTool for BashTool {
                     Ok(_) => {
                         return Ok(bash_err(&format!(
                             "`cwd` is not a directory: {}",
-                            candidate.display()
+                            format_display_path(&candidate)
                         )))
                     }
                     Err(e) => {
                         return Ok(bash_err(&format!(
                             "`cwd` does not exist: {} ({e})",
-                            candidate.display()
+                            format_display_path(&candidate)
                         )))
                     }
                 }
@@ -708,7 +713,13 @@ impl AgentTool for BashTool {
 
         let writer = tokio::spawn({
             let buffer = Arc::clone(&buffer);
-            let tx = ctx.output_tx.clone();
+            // Background calls return immediately, so they must not hold `output_tx` open;
+            // otherwise the agent runner's stream forwarder blocks until the child exits.
+            let tx = if run_in_background {
+                None
+            } else {
+                ctx.output_tx.clone()
+            };
             let budget = stream_budget;
             let total = total_output_bytes.clone();
             let log_file = Arc::clone(&full_log_file);
@@ -735,6 +746,10 @@ impl AgentTool for BashTool {
         });
 
         if run_in_background {
+            // Child token guarantees `kill=true` never cancels the caller turn's token,
+            // while an explicit user abort still cleans up background child trees.
+            let job_cancel = cancel.child_token();
+            let done_notify = Arc::new(Notify::new());
             let job = Arc::new(BackgroundJob {
                 job_id: job_registry().next_id(),
                 command: command_str.to_string(),
@@ -744,8 +759,10 @@ impl AgentTool for BashTool {
                 exit_code: None,
                 timed_out: false,
                 cancelled: false,
+                live_buffer: buffer.clone(),
                 output_tail: Arc::new(Mutex::new(String::new())),
-                cancel: cancel.clone(),
+                cancel: job_cancel.clone(),
+                done_notify: done_notify.clone(),
                 child_pid: pid,
                 tree: tree_kill.clone(),
             });
@@ -762,18 +779,19 @@ impl AgentTool for BashTool {
                     total_output_bytes,
                     &log_path_for_bg,
                     full_log_file,
-                    cancel,
+                    job_cancel,
                     timeout_secs,
                     Some(job),
                     tree_kill,
                 )
                 .await;
             });
-            let cwd_display = cwd.display().to_string();
+            let cwd_display = format_display_path(&cwd);
+            let log_display = format_display_path(&full_log_path);
             return Ok(ToolExecutionOutput {
                 content: vec![ToolResultContentPart::Text {
                     text: format!(
-                        "Started background job {job_id} in {cwd_display}.\nPoll it with bash(job_id=\"{job_id}\"); add wait_secs=<n> to block until it finishes, or kill=true to stop it.\nTimeout: {timeout_secs}s."
+                        "Started background job {job_id} in {cwd_display}.\nPoll it with bash(job_id=\"{job_id}\"); add wait_secs=<n> to wait up to <n>s, or kill=true to terminate it.\nTimeout: {timeout_secs}s."
                     ),
                 }],
                 is_error: false,
@@ -781,7 +799,7 @@ impl AgentTool for BashTool {
                     "jobId": job_id,
                     "background": true,
                     "cwd": cwd_display,
-                    "fullOutputPath": full_log_path.to_string_lossy(),
+                    "fullOutputPath": log_display,
                 })),
             });
         }
@@ -830,7 +848,7 @@ impl AgentTool for BashTool {
                 "durationMs": duration_ms,
                 "timedOut": outcome.timed_out,
                 "aborted": outcome.aborted,
-                "cwd": cwd.to_string_lossy(),
+                "cwd": format_display_path(&cwd),
             })),
         })
     }
@@ -915,9 +933,10 @@ fn build_shell_invocation(shell: &ResolvedShell, command_str: &str) -> (String, 
     match shell.flavor {
         ShellFlavor::PowerShell => {
             // `2>&1` inside PowerShell merges native stderr into the success
-            // stream so ordering is preserved on a single pipe.
+            // stream so ordering is preserved on a single pipe. Newlines around
+            // the body ensure trailing `#` comments cannot swallow the closing `}`.
             let wrapped = format!(
-                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; & {{ {command_str} }} 2>&1"
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; & {{\n{command_str}\n}} 2>&1"
             );
             (
                 shell.program.clone(),
@@ -940,7 +959,7 @@ fn build_shell_invocation(shell: &ResolvedShell, command_str: &str) -> (String, 
         ),
         ShellFlavor::Posix => (
             shell.program.clone(),
-            vec!["-c".to_string(), format!("{{ {command_str} ; }} 2>&1")],
+            vec!["-c".to_string(), format!("{{\n{command_str}\n}} 2>&1")],
         ),
     }
 }
@@ -1003,7 +1022,7 @@ async fn run_to_completion(
         };
         let text = String::from_utf8_lossy(&raw_bytes).replace("\r\n", "\n");
         let total = total_output_bytes.load(Ordering::Relaxed);
-        let (mut tail, truncated, _) =
+        let (mut tail, _truncated, _) =
             tail_truncate_and_spill(&text, total, full_log_path, DEFAULT_MAX_LINE_CHARS)?;
         append_outcome_notes(
             &mut tail,
@@ -1016,12 +1035,6 @@ async fn run_to_completion(
         );
         if tail.trim().is_empty() {
             tail = "(no output)".to_string();
-        }
-        if truncated {
-            tail.push_str(&format!(
-                "\n\n[Full output saved to: {}]",
-                full_log_path.display()
-            ));
         }
         {
             let mut out = job.output_tail.lock().unwrap_or_else(|e| e.into_inner());
@@ -1036,12 +1049,15 @@ async fn run_to_completion(
             exit_code,
             timed_out,
             cancelled: aborted,
+            live_buffer: job.live_buffer.clone(),
             output_tail: job.output_tail.clone(),
             cancel: job.cancel.clone(),
+            done_notify: job.done_notify.clone(),
             child_pid: job.child_pid,
             tree: job.tree.clone(),
         });
-        job_registry().insert(updated);
+        job_registry().insert(updated.clone());
+        updated.done_notify.notify_waiters();
     }
 
     Ok(RunOutcome {
@@ -1085,10 +1101,88 @@ fn bash_err(msg: &str) -> ToolExecutionOutput {
     }
 }
 
+fn job_status_label(job: &BackgroundJob) -> &'static str {
+    match job.phase {
+        JobPhase::Running => "running",
+        JobPhase::Finished if job.cancelled => "cancelled",
+        JobPhase::Finished if job.timed_out => "timed_out",
+        JobPhase::Finished => "finished",
+    }
+}
+
+fn job_elapsed_ms(job: &BackgroundJob) -> u64 {
+    job.finished_at
+        .map(|f| f.duration_since(job.started_at).as_millis())
+        .unwrap_or_else(|| job.started_at.elapsed().as_millis()) as u64
+}
+
+fn job_exit_display(job: &BackgroundJob) -> String {
+    job.exit_code
+        .map(|c| c.to_string())
+        .unwrap_or_else(|| "-".to_string())
+}
+
+fn job_body_text(job: &BackgroundJob) -> String {
+    if job.phase == JobPhase::Finished {
+        let tail = job
+            .output_tail
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        return if tail.trim().is_empty() {
+            "(no output)".to_string()
+        } else {
+            tail
+        };
+    }
+
+    let raw_bytes = {
+        let guard = job.live_buffer.lock().unwrap_or_else(|e| e.into_inner());
+        guard[guard.len().saturating_sub(MAX_IN_MEMORY_BYTES)..].to_vec()
+    };
+    let text = String::from_utf8_lossy(&raw_bytes).replace("\r\n", "\n");
+    if text.trim().is_empty() {
+        return "(no output yet)".to_string();
+    }
+    let (kept, kept_lines, kept_bytes, was_trimmed) =
+        fold_tail_preview(&text, DEFAULT_MAX_LINE_CHARS);
+    if was_trimmed {
+        format!("{kept}\n\n[Live tail while running: last {kept_lines} lines ({kept_bytes} bytes)]")
+    } else {
+        kept
+    }
+}
+
+async fn wait_until_finished(
+    job_id: &str,
+    job: &BackgroundJob,
+    deadline: Instant,
+    caller_cancel: &CancellationToken,
+) -> AppResult<()> {
+    loop {
+        let notified = job.done_notify.notified();
+        tokio::pin!(notified);
+        let current_phase = job_registry()
+            .get(job_id)
+            .map(|j| j.phase)
+            .unwrap_or(JobPhase::Finished);
+        let now = Instant::now();
+        if current_phase == JobPhase::Finished || now >= deadline {
+            return Ok(());
+        }
+        tokio::select! {
+            _ = caller_cancel.cancelled() => return Err(crate::error::AppError::Aborted),
+            _ = notified => {}
+            _ = tokio::time::sleep(deadline.saturating_duration_since(now).min(Duration::from_millis(250))) => {}
+        }
+    }
+}
+
 async fn handle_job_query(
     job_id: &str,
     kill: bool,
     wait_secs: u64,
+    caller_cancel: CancellationToken,
 ) -> AppResult<ToolExecutionOutput> {
     let Some(job) = job_registry().get(job_id) else {
         let known: Vec<String> = job_registry()
@@ -1107,60 +1201,110 @@ async fn handle_job_query(
     };
 
     if kill {
+        if job.phase == JobPhase::Finished {
+            let status = job_status_label(&job);
+            let elapsed_ms = job_elapsed_ms(&job);
+            let exit_display = job_exit_display(&job);
+            let body = job_body_text(&job);
+            let text = format!(
+                "Background job {job_id} already finished (status={status}, exit_code={exit_display}, elapsed={elapsed_ms}ms); nothing to kill.\n$ {}\n\n{body}",
+                job.command
+            );
+            return Ok(ToolExecutionOutput {
+                content: vec![ToolResultContentPart::Text { text }],
+                is_error: false,
+                details: Some(json!({
+                    "jobId": job_id,
+                    "killed": false,
+                    "alreadyFinished": true,
+                    "status": status,
+                    "exitCode": job.exit_code,
+                    "elapsedMs": elapsed_ms,
+                })),
+            });
+        }
+
         job.cancel.cancel();
-        // The owning `run_to_completion` observes the token and kills the tree;
-        // no direct pid handling is needed here.
+        let grace_secs = if wait_secs > 0 {
+            wait_secs.clamp(2, 30)
+        } else {
+            2
+        };
+        let deadline = Instant::now() + Duration::from_secs(grace_secs);
+        wait_until_finished(job_id, &job, deadline, &caller_cancel).await?;
+
+        let latest = job_registry().get(job_id).unwrap_or(job);
+        let elapsed_ms = job_elapsed_ms(&latest);
+        let exit_display = job_exit_display(&latest);
+        let body = job_body_text(&latest);
+        if latest.phase == JobPhase::Finished {
+            let status = job_status_label(&latest);
+            if !latest.cancelled {
+                let text = format!(
+                    "Background job {job_id} finished before kill took effect (status={status}, exit_code={exit_display}, elapsed={elapsed_ms}ms).\n$ {}\n\n{body}",
+                    latest.command
+                );
+                return Ok(ToolExecutionOutput {
+                    content: vec![ToolResultContentPart::Text { text }],
+                    is_error: false,
+                    details: Some(json!({
+                        "jobId": job_id,
+                        "killed": false,
+                        "alreadyFinished": true,
+                        "status": status,
+                        "exitCode": latest.exit_code,
+                        "elapsedMs": elapsed_ms,
+                    })),
+                });
+            }
+            let text = format!(
+                "Killed background job {job_id} (status={status}, elapsed={elapsed_ms}ms).\n$ {}\n\n{body}",
+                latest.command
+            );
+            return Ok(ToolExecutionOutput {
+                content: vec![ToolResultContentPart::Text { text }],
+                is_error: false,
+                details: Some(json!({
+                    "jobId": job_id,
+                    "killed": true,
+                    "alreadyFinished": false,
+                    "status": status,
+                    "exitCode": latest.exit_code,
+                    "elapsedMs": elapsed_ms,
+                })),
+            });
+        }
+
+        let text = format!(
+            "Sent kill signal to background job {job_id}; process tree termination is in progress (elapsed={elapsed_ms}ms).\n$ {}\n\n{body}",
+            latest.command
+        );
         return Ok(ToolExecutionOutput {
-            content: vec![ToolResultContentPart::Text {
-                text: format!("Sent kill to background job {job_id}."),
-            }],
+            content: vec![ToolResultContentPart::Text { text }],
             is_error: false,
-            details: Some(json!({ "jobId": job_id, "killed": true })),
+            details: Some(json!({
+                "jobId": job_id,
+                "killed": true,
+                "alreadyFinished": false,
+                "status": "stopping",
+                "elapsedMs": elapsed_ms,
+            })),
         });
     }
 
-    if wait_secs > 0 {
+    if wait_secs > 0 && job.phase != JobPhase::Finished {
         let deadline = Instant::now() + Duration::from_secs(wait_secs);
-        loop {
-            let current_phase = job_registry()
-                .get(job_id)
-                .map(|j| j.phase)
-                .unwrap_or(JobPhase::Finished);
-            if current_phase == JobPhase::Finished || Instant::now() >= deadline {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        wait_until_finished(job_id, &job, deadline, &caller_cancel).await?;
     }
     let current = job_registry().get(job_id).unwrap_or(job);
 
-    let elapsed_ms = current
-        .finished_at
-        .map(|f| f.duration_since(current.started_at).as_millis())
-        .unwrap_or_else(|| current.started_at.elapsed().as_millis()) as u64;
-    let status = match current.phase {
-        JobPhase::Running => "running",
-        JobPhase::Finished if current.cancelled => "cancelled",
-        JobPhase::Finished if current.timed_out => "timed_out",
-        JobPhase::Finished => "finished",
-    };
-    let tail = current
-        .output_tail
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    let exit_display = current
-        .exit_code
-        .map(|c| c.to_string())
-        .unwrap_or_else(|| "-".to_string());
-    let body = if tail.trim().is_empty() {
-        "(no output yet)"
-    } else {
-        tail.as_str()
-    };
+    let elapsed_ms = job_elapsed_ms(&current);
+    let status = job_status_label(&current);
+    let exit_display = job_exit_display(&current);
+    let body = job_body_text(&current);
     let text = format!(
-        "[job {job_id}] status={status} elapsed={elapsed_ms}ms exit_code={exit_display}\n$ {}\n\n{}",
-        current.command, body
+        "[job {job_id}] status={status} elapsed={elapsed_ms}ms exit_code={exit_display}\n$ {}\n\n{body}",
+        current.command
     );
     let is_error = current.phase == JobPhase::Finished
         && (current.cancelled
@@ -1402,24 +1546,14 @@ fn fold_long_line(line: &str, max_chars: usize) -> String {
     format!("{head} …[{} chars folded]… {tail}", count - max_chars)
 }
 
-/// Returns `(text, truncated, full_output_path)`.
-#[allow(clippy::too_many_arguments)]
-fn tail_truncate_and_spill(
-    full_text: &str,
-    total_bytes: usize,
-    full_log_path: &std::path::Path,
-    max_line_chars: usize,
-) -> AppResult<(String, bool, Option<String>)> {
+fn fold_tail_preview(full_text: &str, max_line_chars: usize) -> (String, usize, usize, bool) {
     let total_lines = full_text.split('\n').count();
     let has_long_line = full_text
         .split('\n')
         .any(|l| l.chars().count() > max_line_chars);
-
-    if total_bytes <= MAX_TOOL_BYTES && total_lines <= MAX_TOOL_LINES && !has_long_line {
-        let _ = std::fs::remove_file(full_log_path);
-        return Ok((full_text.to_string(), false, None));
+    if full_text.len() <= MAX_TOOL_BYTES && total_lines <= MAX_TOOL_LINES && !has_long_line {
+        return (full_text.to_string(), total_lines, full_text.len(), false);
     }
-
     // Keep last MAX_TOOL_LINES lines, fold long ones, then cap to last MAX_TOOL_BYTES.
     let lines: Vec<&str> = full_text.split('\n').collect();
     let start_line = total_lines.saturating_sub(MAX_TOOL_LINES);
@@ -1431,8 +1565,24 @@ fn tail_truncate_and_spill(
     let kept = truncate_utf8_suffix(&tail_lines_str, MAX_TOOL_BYTES).to_string();
     let kept_bytes = kept.len();
     let kept_lines = kept.split('\n').count();
-    let temp_str = full_log_path.to_string_lossy().to_string();
+    (kept, kept_lines, kept_bytes, true)
+}
 
+/// Returns `(text, truncated, full_output_path)`.
+#[allow(clippy::too_many_arguments)]
+fn tail_truncate_and_spill(
+    full_text: &str,
+    total_bytes: usize,
+    full_log_path: &std::path::Path,
+    max_line_chars: usize,
+) -> AppResult<(String, bool, Option<String>)> {
+    let (kept, kept_lines, kept_bytes, trimmed) = fold_tail_preview(full_text, max_line_chars);
+    if !trimmed && total_bytes <= MAX_TOOL_BYTES {
+        let _ = std::fs::remove_file(full_log_path);
+        return Ok((kept, false, None));
+    }
+
+    let temp_str = format_display_path(full_log_path);
     let result = format!(
         "{kept}\n\n[Output truncated: showing last {kept_lines} lines ({kept_bytes} bytes); full output ({total_bytes} bytes) saved to: {temp_str}]"
     );

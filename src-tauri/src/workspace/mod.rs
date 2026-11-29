@@ -34,19 +34,39 @@ pub struct FilePreviewPayload {
     pub truncated: bool,
 }
 
+/// Formats a filesystem path for display in tool/UI errors, removing Windows
+/// verbatim `\\?\` / `\\?\UNC\` prefixes produced by `std::fs::canonicalize`.
+pub fn format_display_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{unc}");
+        }
+        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+            return stripped.to_string();
+        }
+    }
+    raw.into_owned()
+}
+
 /// Canonicalizes `target` and verifies it resides strictly inside canonical `cwd`.
 pub fn ensure_within_workspace(cwd: &Path, target: &Path) -> AppResult<PathBuf> {
     let canon_cwd = std::fs::canonicalize(cwd).map_err(|_| {
-        AppError::NotFound(format!("Workspace directory not found: {}", cwd.display()))
+        AppError::NotFound(format!(
+            "Workspace directory not found: {}",
+            format_display_path(cwd)
+        ))
     })?;
-    let canon_target = std::fs::canonicalize(target)
-        .map_err(|_| AppError::NotFound(format!("Path not found: {}", target.display())))?;
+    let canon_target = std::fs::canonicalize(target).map_err(|_| {
+        AppError::NotFound(format!("Path not found: {}", format_display_path(target)))
+    })?;
     if !canon_target.starts_with(&canon_cwd) {
         return Err(AppError::InvalidArg(format!(
             "Access denied: {} is outside the workspace root {}. Use a path inside the workspace, \
              or switch the session to Full Access permission to reach other directories.",
-            target.display(),
-            canon_cwd.display()
+            format_display_path(target),
+            format_display_path(&canon_cwd)
         )));
     }
     Ok(canon_target)
@@ -60,7 +80,10 @@ pub fn ensure_write_path_within_workspace(cwd: &Path, target: &Path) -> AppResul
     }
 
     let canon_cwd = std::fs::canonicalize(cwd).map_err(|_| {
-        AppError::NotFound(format!("Workspace directory not found: {}", cwd.display()))
+        AppError::NotFound(format!(
+            "Workspace directory not found: {}",
+            format_display_path(cwd)
+        ))
     })?;
 
     let mut existing = target.to_path_buf();
@@ -69,13 +92,13 @@ pub fn ensure_write_path_within_workspace(cwd: &Path, target: &Path) -> AppResul
         let Some(name) = existing.file_name() else {
             return Err(AppError::InvalidArg(format!(
                 "Access denied: invalid write path ({})",
-                target.display()
+                format_display_path(target)
             )));
         };
         if name == ".." {
             return Err(AppError::InvalidArg(format!(
                 "Access denied: parent traversal in non-existent path ({})",
-                target.display()
+                format_display_path(target)
             )));
         }
         if name != "." {
@@ -84,7 +107,7 @@ pub fn ensure_write_path_within_workspace(cwd: &Path, target: &Path) -> AppResul
         let Some(parent) = existing.parent() else {
             return Err(AppError::InvalidArg(format!(
                 "Access denied: write path escapes workspace root ({})",
-                target.display()
+                format_display_path(target)
             )));
         };
         existing = parent.to_path_buf();
@@ -93,15 +116,15 @@ pub fn ensure_write_path_within_workspace(cwd: &Path, target: &Path) -> AppResul
     let canon_ancestor = std::fs::canonicalize(&existing).map_err(|_| {
         AppError::NotFound(format!(
             "Ancestor directory not found: {}",
-            existing.display()
+            format_display_path(&existing)
         ))
     })?;
     if !canon_ancestor.starts_with(&canon_cwd) {
         return Err(AppError::InvalidArg(format!(
             "Access denied: {} is outside the workspace root {}. Use a path inside the workspace, \
              or switch the session to Full Access permission to reach other directories.",
-            target.display(),
-            canon_cwd.display()
+            format_display_path(target),
+            format_display_path(&canon_cwd)
         )));
     }
 
@@ -282,7 +305,7 @@ pub fn read_file_preview(cwd: &Path, rel_path: &str) -> AppResult<FilePreviewPay
     if !full.is_file() {
         return Err(AppError::NotFound(format!(
             "File not found: {}",
-            full.display()
+            format_display_path(&full)
         )));
     }
     let meta = std::fs::metadata(&full)?;

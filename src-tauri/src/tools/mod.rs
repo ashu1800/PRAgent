@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 use crate::config::paths::expand_tilde;
 use crate::error::{AppError, AppResult};
 use crate::llm::{ToolDefinition, ToolResultContentPart};
+pub use crate::workspace::format_display_path;
 
 pub const MAX_TOOL_LINES: usize = 2000;
 pub const MAX_TOOL_BYTES: usize = 50 * 1024; // 50 KB
@@ -823,8 +824,12 @@ pub fn resolve_workspace_read_path(ctx: &ToolContext, raw_path: &str) -> AppResu
     let cwd = &ctx.cwd;
     let candidate = resolve_tool_path(cwd, raw_path);
     if ctx.allow_outside_workspace {
-        return std::fs::canonicalize(&candidate)
-            .map_err(|_| AppError::NotFound(format!("Path not found: {}", candidate.display())));
+        return std::fs::canonicalize(&candidate).map_err(|_| {
+            AppError::NotFound(format!(
+                "Path not found: {}",
+                format_display_path(&candidate)
+            ))
+        });
     }
     match crate::workspace::ensure_within_workspace(cwd, &candidate) {
         Ok(canon) => Ok(canon),

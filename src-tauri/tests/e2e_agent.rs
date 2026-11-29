@@ -29,9 +29,13 @@ use pragent_lib::llm::{AgentMessage, StopReason, UserContentPart};
 use pragent_lib::session::goal::{human_goal_action, GoalPhase};
 use pragent_lib::session::manager::SessionManager;
 use pragent_lib::session::schema::SessionPayload;
+use pragent_lib::tools::bash::BashTool;
+use pragent_lib::tools::edit::EditTool;
 use pragent_lib::tools::find::FindTool;
 use pragent_lib::tools::grep::GrepTool;
 use pragent_lib::tools::ls::LsTool;
+use pragent_lib::tools::read::ReadTool;
+use pragent_lib::tools::write::WriteTool;
 use pragent_lib::tools::{AgentTool, ToolContext};
 use pragent_lib::workspace::{ensure_within_workspace, list_workspace_tree, read_file_preview};
 
@@ -1175,6 +1179,229 @@ async fn enterprise_tools_security_atomic_and_cli_parser() {
     );
     assert_eq!(cli.files, vec!["sub/a.rs"]);
     assert_eq!(cli.messages, vec!["Explain this file"]);
+
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
+async fn e2e_file_tools_ergonomics_and_clean_paths() {
+    let (base, _agent_dir, ws) = new_temp_env("file_tools");
+    std::fs::create_dir_all(ws.join("sub")).unwrap();
+    std::fs::write(
+        ws.join("sub/a.rs"),
+        "one\nmatch1\nthree\nfour\nfive\nsix\nmatch2\n",
+    )
+    .unwrap();
+    std::fs::write(ws.join("empty.txt"), "").unwrap();
+
+    let outside_file = base.join("outside.rs");
+    std::fs::write(&outside_file, "hit outside\n").unwrap();
+
+    let ctx = ToolContext {
+        cwd: ws.clone(),
+        supports_image: false,
+        shell_path_override: None,
+        output_tx: None,
+        allow_outside_workspace: false,
+    };
+
+    // 1. Reading a directory omits `\\?\` prefix and hints `ls`/`find`.
+    let read_dir = ReadTool
+        .execute(json!({ "path": "sub" }), &ctx, CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(read_dir.is_error);
+    let rdir_txt = format!("{:?}", read_dir.content);
+    assert!(!rdir_txt.contains(r"\\?\"), "{rdir_txt}");
+    assert!(rdir_txt.contains("ls"), "{rdir_txt}");
+
+    // 2. Reading an empty file succeeds cleanly without bogus `1| `.
+    let read_empty = ReadTool
+        .execute(
+            json!({ "path": "empty.txt" }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(!read_empty.is_error);
+    let empty_txt = format!("{:?}", read_empty.content);
+    assert!(empty_txt.contains("empty file"), "{empty_txt}");
+
+    // 3. `edit` and `write` on directory reject gracefully without panics or `\\?\`.
+    let edit_dir = EditTool
+        .execute(
+            json!({ "path": "sub", "oldText": "x", "newText": "y" }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(edit_dir.is_error);
+    assert!(format!("{:?}", edit_dir.content).contains("directory"));
+
+    let write_dir = WriteTool
+        .execute(
+            json!({ "path": "sub", "content": "hi" }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(write_dir.is_error);
+    assert!(format!("{:?}", write_dir.content).contains("directory"));
+
+    // 4. `find` inside subdirectory returns workspace-relative `sub/a.rs` directly usable by `read`.
+    let find_sub = FindTool
+        .execute(
+            json!({ "pattern": "./*.rs", "path": "sub" }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(!find_sub.is_error);
+    let fsub_txt = format!("{:?}", find_sub.content);
+    assert!(fsub_txt.contains("sub/a.rs"), "{fsub_txt}");
+
+    // 5. `grep` with context separates non-adjacent hunks with `--`.
+    let grep_ctx = GrepTool
+        .execute(
+            json!({ "pattern": "match", "context": 1 }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(!grep_ctx.is_error);
+    let gctx_txt = format!("{:?}", grep_ctx.content);
+    assert!(gctx_txt.contains("--"), "{gctx_txt}");
+
+    // 6. `grep` on a single outside file (Full Access) retains its file path and strips `\\?\`.
+    let mut full_ctx = ctx.clone();
+    full_ctx.allow_outside_workspace = true;
+    let grep_out_file = GrepTool
+        .execute(
+            json!({ "pattern": "outside", "path": outside_file.to_string_lossy() }),
+            &full_ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(!grep_out_file.is_error);
+    let gof_txt = format!("{:?}", grep_out_file.content);
+    assert!(gof_txt.contains("outside.rs:1:"), "{gof_txt}");
+    assert!(!gof_txt.contains(r"\\?\"), "{gof_txt}");
+
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
+async fn e2e_runner_background_bash_does_not_block_turn() {
+    let (base, agent_dir, ws) = new_temp_env("bg_runner");
+    let server = MockServer::start(vec![
+        openai_chat_tool_sse(vec![(
+            "tc_bg",
+            "bash",
+            json!({ "command": "echo runner-bg-started; sleep 25", "run_in_background": true }),
+        )]),
+        openai_chat_text_sse("Background job launched without blocking."),
+    ])
+    .await;
+
+    write_mock_provider_config(
+        &agent_dir,
+        "mock-oai",
+        &server.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "gpt-mock",
+        128_000,
+    );
+
+    let mgr =
+        SessionManager::create_in_memory(&ws, "mock-oai", "gpt-mock", ThinkingLevel::Off, None)
+            .unwrap();
+    let sid = mgr.header.id.clone();
+    let state = Arc::new(AppRuntimeState::new());
+    let session_arc = Arc::new(tokio::sync::Mutex::new(mgr));
+    state.sessions.insert(sid.clone(), Arc::clone(&session_arc));
+
+    let handle = ActiveRunHandle::new("r_bg".to_string());
+    state.active_runs.insert(sid.clone(), handle.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    let t0 = std::time::Instant::now();
+    tokio::spawn(start_agent_run_with_sink(
+        Arc::clone(&state),
+        Arc::clone(&session_arc),
+        sid,
+        "r_bg".to_string(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "Start background command".to_string(),
+            }],
+            timestamp: Utc::now().timestamp_millis(),
+        },
+        handle,
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir),
+            non_interactive: true,
+            ..Default::default()
+        },
+        EventSink::Channel(tx),
+    ));
+
+    let mut launched_job_id = None;
+    let mut final_status = String::new();
+    while let Some(ev) = recv_ev(&mut rx).await {
+        match ev {
+            AgentStreamEvent::ToolExecEnd {
+                tool_name, result, ..
+            } if tool_name == "bash" => {
+                launched_job_id = result
+                    .details
+                    .as_ref()
+                    .and_then(|d| d.get("jobId"))
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string);
+            }
+            AgentStreamEvent::RunFinished { status, .. } => {
+                final_status = status;
+                break;
+            }
+            _ => {}
+        }
+    }
+
+    assert_eq!(final_status, "completed");
+    assert!(
+        t0.elapsed() < std::time::Duration::from_secs(5),
+        "agent turn blocked waiting for 25s background bash job: {:?}",
+        t0.elapsed()
+    );
+    let job_id = launched_job_id.expect("expected jobId in bash ToolExecEnd details");
+
+    // Verify job is still running cleanly after the turn completed, then kill it.
+    let status_out = BashTool
+        .execute(
+            json!({ "job_id": job_id }),
+            &ToolContext::default(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        format!("{:?}", status_out.content).contains("status=running"),
+        "{:?}",
+        status_out.content
+    );
+    let _ = BashTool
+        .execute(
+            json!({ "job_id": job_id, "kill": true }),
+            &ToolContext::default(),
+            CancellationToken::new(),
+        )
+        .await;
 
     let _ = std::fs::remove_dir_all(base);
 }

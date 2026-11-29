@@ -30,6 +30,7 @@ import { useSessionStore, type LiveToolExec } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
 import { appPrompt } from "@/components/ui/AppDialog";
+import { ImagePreviewModal, type PreviewImageData } from "@/components/ui/ImagePreviewModal";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { safeCopyText } from "@/lib/clipboard";
 import { stripAttachedFilesXml, toRelativeDisplayPath } from "@/lib/agentHelpers";
@@ -174,6 +175,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [bashOpen, setBashOpen] = useState(true);
   const [openAttachmentIdx, setOpenAttachmentIdx] = useState<number | null>(null);
+  const [previewImage, setPreviewImage] = useState<PreviewImageData | null>(null);
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
   const { t } = useI18n();
@@ -476,12 +478,22 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
           {message.content.map((part, idx) => {
             if (part.type !== "text") {
               return (
-                <img
-                  key={idx}
-                  src={`data:${part.mimeType};base64,${part.data}`}
-                  alt="attachment"
-                  className="mt-2 max-h-60 rounded-xl border-[0.5px] border-bd-strong"
-                />
+                <Tooltip key={idx} content={t("composer.previewImage")}>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPreviewImage({ data: part.data, mimeType: part.mimeType })
+                    }
+                    aria-label={t("composer.previewImage")}
+                    className="mt-2 block cursor-zoom-in"
+                  >
+                    <img
+                      src={`data:${part.mimeType};base64,${part.data}`}
+                      alt="attachment"
+                      className="max-h-60 rounded-xl border-[0.5px] border-bd-strong"
+                    />
+                  </button>
+                </Tooltip>
               );
             }
             const parsed = splitAttachedFiles(part.text);
@@ -522,6 +534,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
           })}
         </div>
         <div className="mt-0.5">{ActionBar}</div>
+        <ImagePreviewModal
+          image={previewImage}
+          onClose={() => setPreviewImage(null)}
+        />
       </div>
     );
   }

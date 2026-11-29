@@ -127,8 +127,8 @@ pub fn normalize_image_for_llm(bytes: &[u8], mime_type: &str) -> NormalizedImage
 use crate::error::AppResult;
 use crate::llm::{ToolDefinition, ToolResultContentPart};
 use crate::tools::{
-    resolve_workspace_read_path, truncate_utf8_prefix, AgentTool, ToolContext, ToolExecutionOutput,
-    MAX_TOOL_BYTES, MAX_TOOL_LINES,
+    format_display_path, resolve_workspace_read_path, truncate_utf8_prefix, AgentTool, ToolContext,
+    ToolExecutionOutput, MAX_TOOL_BYTES, MAX_TOOL_LINES,
 };
 
 const MAX_READ_TEXT_BYTES: u64 = 20 * 1024 * 1024;
@@ -141,13 +141,13 @@ impl AgentTool for ReadTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "read".to_string(),
-            description: "Read the contents of a file (lines are prefixed with 1-indexed line numbers `<line>| <text>`; omit line prefixes when calling `edit`). Output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset and limit to read large files in chunks. Supports image files (png, jpg, jpeg, gif, webp).".to_string(),
+            description: "Read the contents of a file (lines are prefixed with 1-indexed `<line>| <text>`; omit `<line>| ` prefixes when passing `oldText` to `edit`). Output is capped at 2000 lines or 50KB (whichever is hit first); use `offset` and `limit` to paginate large files. Supports image files (png, jpg, jpeg, gif, webp).".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Path to the file to read (relative or absolute)" },
+                    "path": { "type": "string", "description": "Path to the file to read (relative to workspace root, or absolute)" },
                     "offset": { "type": "integer", "minimum": 1, "description": "Line number to start reading from (1-indexed)" },
-                    "limit": { "type": "integer", "minimum": 1, "description": "Maximum number of lines to read" }
+                    "limit": { "type": "integer", "minimum": 1, "description": "Maximum number of lines to read (up to 2000)" }
                 },
                 "required": ["path"]
             }),
@@ -176,13 +176,13 @@ impl AgentTool for ReadTool {
         if !resolved.exists() {
             return Ok(err_output(&format!(
                 "File not found: {}",
-                resolved.display()
+                format_display_path(&resolved)
             )));
         }
         if resolved.is_dir() {
             return Ok(err_output(&format!(
-                "Path is a directory, not a file: {}",
-                resolved.display()
+                "Path is a directory, not a file: {} (use `ls` or `find` to inspect directory contents).",
+                format_display_path(&resolved)
             )));
         }
         let file_meta = tokio::fs::metadata(&resolved).await?;
@@ -263,13 +263,11 @@ impl AgentTool for ReadTool {
             Err(_) => {
                 return Ok(err_output(&format!(
                     "Cannot read binary file as UTF-8 text: {}",
-                    resolved.display()
+                    format_display_path(&resolved)
                 )));
             }
         };
 
-        let lines: Vec<&str> = text.split('\n').collect();
-        let total_lines = lines.len();
         let offset = args
             .get("offset")
             .and_then(|v| v.as_i64())
@@ -280,6 +278,29 @@ impl AgentTool for ReadTool {
             .and_then(|v| v.as_i64())
             .map(|n| (n.max(1) as u64 as usize).min(MAX_TOOL_LINES))
             .unwrap_or(MAX_TOOL_LINES);
+
+        if text.is_empty() {
+            if offset > 1 {
+                return Ok(err_output(&format!(
+                    "Offset {offset} is beyond end of file (0 lines total)."
+                )));
+            }
+            return Ok(ToolExecutionOutput {
+                content: vec![ToolResultContentPart::Text {
+                    text: "(empty file — 0 bytes)".to_string(),
+                }],
+                is_error: false,
+                details: Some(json!({
+                    "path": raw_path,
+                    "truncated": false,
+                    "totalLines": 0,
+                    "shownLines": "0-0"
+                })),
+            });
+        }
+
+        let lines: Vec<&str> = text.split('\n').collect();
+        let total_lines = lines.len();
 
         if offset > total_lines {
             return Ok(err_output(&format!(
@@ -312,14 +333,18 @@ impl AgentTool for ReadTool {
         }
 
         let truncated = end_line < total_lines || hit_byte_limit;
-        if truncated && end_line < total_lines {
+        if hit_byte_limit && end_line < total_lines {
             out.push_str(&format!(
-                "\n\n[Showing lines {offset}-{end_line} of {total_lines}. Use offset={} to continue.]",
+                "\n\n[Output truncated at 50KB limit (lines {offset}-{end_line} of {total_lines}). Use offset={} to continue.]",
                 end_line + 1
             ));
         } else if hit_byte_limit {
             out.push_str(&format!(
-                "\n\n[Output truncated at 50KB limit (lines {offset}-{end_line} of {total_lines}). Use offset={} to continue.]",
+                "\n\n[Output truncated at 50KB limit on line {end_line} of {total_lines}.]"
+            ));
+        } else if end_line < total_lines {
+            out.push_str(&format!(
+                "\n\n[Showing lines {offset}-{end_line} of {total_lines}. Use offset={} to continue.]",
                 end_line + 1
             ));
         }

@@ -84,9 +84,11 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
       }
     };
 
-    // The preview only needs the last line; derive it from the 45 ms-level `thinking` rather than
-    // the per-frame smoothed text so a long block isn't re-split on every animation frame.
-    const previewText = useMemo(() => extractThinkingPreview(thinking), [thinking]);
+    // The preview only needs the last line when collapsed; skip extracting it while expanded.
+    const previewText = useMemo(
+      () => (expanded ? "" : extractThinkingPreview(thinking)),
+      [thinking, expanded]
+    );
 
     if (!thinking.trim() && !isStreaming) return null;
 
@@ -130,7 +132,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
             <Atom className="w-3.5 h-3.5 shrink-0 text-tx-muted" />
           )}
           <span className="shrink-0">{headerTitle}</span>
-          {previewText && (
+          {!expanded && previewText && (
             <>
               <span className="text-tx-muted shrink-0">·</span>
               <span className="truncate text-tx-tertiary">{previewText}</span>

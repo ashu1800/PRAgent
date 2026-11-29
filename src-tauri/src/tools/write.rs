@@ -5,8 +5,8 @@ use tokio_util::sync::CancellationToken;
 use crate::error::AppResult;
 use crate::llm::{ToolDefinition, ToolResultContentPart};
 use crate::tools::{
-    build_structured_diff, resolve_workspace_write_path, AgentTool, ToolContext,
-    ToolExecutionOutput,
+    build_structured_diff, format_display_path, resolve_workspace_write_path, AgentTool,
+    ToolContext, ToolExecutionOutput,
 };
 
 pub struct WriteTool;
@@ -16,12 +16,12 @@ impl AgentTool for WriteTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "write".to_string(),
-            description: "Write content to a file. Creates parent directories automatically and overwrites the file if it exists.".to_string(),
+            description: "Create a new file or completely overwrite an existing file (creating parent directories automatically). Prefer `edit` when modifying parts of an existing file.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Path to the file to write (relative or absolute)" },
-                    "content": { "type": "string", "description": "Content to write to the file" }
+                    "path": { "type": "string", "description": "Path to the file to write (relative to workspace root, or absolute)" },
+                    "content": { "type": "string", "description": "Full content to write to the file" }
                 },
                 "required": ["path", "content"]
             }),
@@ -70,6 +70,18 @@ impl AgentTool for WriteTool {
                 });
             }
         };
+        if resolved.exists() && resolved.is_dir() {
+            return Ok(ToolExecutionOutput {
+                content: vec![ToolResultContentPart::Text {
+                    text: format!(
+                        "Path is a directory, not a file: {}",
+                        format_display_path(&resolved)
+                    ),
+                }],
+                is_error: true,
+                details: None,
+            });
+        }
         if let Some(parent) = resolved.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }

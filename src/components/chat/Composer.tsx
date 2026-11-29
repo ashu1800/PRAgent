@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
+import { ImagePreviewModal } from "@/components/ui/ImagePreviewModal";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useConfigStore } from "@/stores/useConfigStore";
@@ -692,36 +693,10 @@ export const Composer: React.FC<ComposerProps> = ({
         </div>
       </div>
 
-      {previewImage && (
-        <div
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-6 backdrop-blur-sm"
-          onClick={() => setPreviewImage(null)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={t("composer.previewImage")}
-            className="relative max-h-full max-w-full"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <img
-              src={`data:${previewImage.mimeType};base64,${previewImage.data}`}
-              alt={previewImage.name || "image"}
-              className="max-h-[85vh] max-w-[90vw] rounded-xl object-contain shadow-2xl"
-            />
-            <Tooltip content={t("composer.closePreview")}>
-              <button
-                type="button"
-                onClick={() => setPreviewImage(null)}
-                className="absolute -right-2 -top-2 grid h-7 w-7 place-items-center rounded-full bg-elevated text-tx-primary shadow-lg hover:bg-hover-solid"
-                aria-label={t("composer.closePreview")}
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </Tooltip>
-          </div>
-        </div>
-      )}
+      <ImagePreviewModal
+        image={previewImage}
+        onClose={() => setPreviewImage(null)}
+      />
     </div>
   );
 };

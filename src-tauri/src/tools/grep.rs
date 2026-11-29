@@ -12,8 +12,8 @@ use tokio_util::sync::CancellationToken;
 use crate::error::AppResult;
 use crate::llm::{ToolDefinition, ToolResultContentPart};
 use crate::tools::{
-    resolve_workspace_read_path, truncate_utf8_prefix, AgentTool, ToolContext, ToolExecutionOutput,
-    MAX_TOOL_BYTES, MAX_TOOL_LINES,
+    format_display_path, resolve_workspace_read_path, truncate_utf8_prefix, AgentTool, ToolContext,
+    ToolExecutionOutput, MAX_TOOL_BYTES, MAX_TOOL_LINES,
 };
 
 const DEFAULT_GREP_LIMIT: usize = 100;
@@ -26,13 +26,13 @@ impl AgentTool for GrepTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "grep".to_string(),
-            description: "Search file contents for a regex or literal pattern. Respects .gitignore and returns matching lines (mode='content'), file paths (mode='files'), or per-file counts (mode='count').".to_string(),
+            description: "Search file contents for a regex or literal pattern. Respects .gitignore and returns matching lines (`mode='content'`), file paths (`mode='files'`), or per-file counts (`mode='count'`).".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "pattern": { "type": "string", "description": "Search pattern (regex by default, or literal if literal=true)" },
+                    "pattern": { "type": "string", "description": "Search pattern (regex by default, or literal string when literal=true)" },
                     "path": { "type": "string", "description": "Directory or file to search (defaults to workspace root)" },
-                    "glob": { "type": "string", "description": "Filter files by glob pattern, e.g. '*.ts' or 'src/**/*.rs'" },
+                    "glob": { "type": "string", "description": "Filter files by glob or comma-separated globs, e.g. '*.ts,*.tsx' or 'src/**/*.rs'" },
                     "mode": { "type": "string", "enum": ["content", "files", "count"], "description": "Output mode: 'content' (matching lines, default), 'files' (matching file paths only), or 'count' (match count per file)" },
                     "ignoreCase": { "type": "boolean", "description": "Case-insensitive search (default: false)" },
                     "literal": { "type": "boolean", "description": "Treat pattern as literal string instead of regex (default: false)" },
@@ -124,7 +124,10 @@ impl AgentTool for GrepTool {
             Err(e) => return Ok(err_output(&e.to_string())),
         };
         if !target.exists() {
-            return Ok(err_output(&format!("Path not found: {}", target.display())));
+            return Ok(err_output(&format!(
+                "Path not found: {}",
+                format_display_path(&target)
+            )));
         }
 
         let canon_cwd = std::fs::canonicalize(&ctx.cwd).unwrap_or_else(|_| ctx.cwd.clone());
@@ -216,13 +219,18 @@ struct GrepOutcome {
 
 fn compile_glob_filter(raw: &str) -> Result<GlobSet, String> {
     let mut builder = GlobSetBuilder::new();
-    for token in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+    for raw_token in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let replaced = raw_token.replace('\\', "/");
+        let token = replaced.trim_start_matches("./");
+        if token.is_empty() {
+            continue;
+        }
         let pattern = if !token.contains('/') && !token.contains("**") {
             format!("**/{token}")
         } else {
             token.to_string()
         };
-        let glob = Glob::new(&pattern).map_err(|e| format!("Invalid glob '{token}': {e}"))?;
+        let glob = Glob::new(&pattern).map_err(|e| format!("Invalid glob '{raw_token}': {e}"))?;
         builder.add(glob);
         if let Ok(direct) = Glob::new(token) {
             builder.add(direct);
@@ -440,8 +448,6 @@ fn run_grep_blocking(
             continue;
         }
 
-        file_count += 1;
-
         // Emit lines cleanly with optional context while tracking line ranges to avoid duplicate context lines
         let mut emitted = vec![false; all_lines.len()];
         let is_match = {
@@ -452,6 +458,8 @@ fn run_grep_blocking(
             flags
         };
 
+        let mut file_emitted = false;
+        let mut prev_emitted_idx: Option<usize> = None;
         let mut stop_now = false;
         for &m_idx in &matching_indices {
             if match_count >= match_limit {
@@ -460,8 +468,26 @@ fn run_grep_blocking(
                 break;
             }
             match_count += 1;
+            if !file_emitted {
+                file_count += 1;
+                file_emitted = true;
+            }
             let start = m_idx.saturating_sub(context_lines);
             let end = (m_idx + context_lines).min(all_lines.len().saturating_sub(1));
+            if let Some(prev_idx) = prev_emitted_idx {
+                if start > prev_idx + 1 {
+                    let sep_line = "--".to_string();
+                    if total_bytes + sep_line.len() + 1 > MAX_TOOL_BYTES
+                        || out_lines.len() >= MAX_TOOL_LINES
+                    {
+                        byte_truncated = true;
+                        stop_now = true;
+                        break;
+                    }
+                    total_bytes += sep_line.len() + 1;
+                    out_lines.push(sep_line);
+                }
+            }
             for i in start..=end {
                 if emitted[i] {
                     continue;
@@ -482,6 +508,7 @@ fn run_grep_blocking(
                 }
                 total_bytes += formatted.len() + 1;
                 out_lines.push(formatted);
+                prev_emitted_idx = Some(i);
             }
             if stop_now {
                 break;
@@ -513,12 +540,19 @@ fn format_line_snippet(line: &str) -> (String, bool) {
 
 fn display_rel_path(cwd: &Path, target: &Path, file: &Path) -> String {
     if let Ok(rel) = file.strip_prefix(cwd) {
-        return rel.to_string_lossy().replace('\\', "/");
+        if !rel.as_os_str().is_empty() {
+            return rel.to_string_lossy().replace('\\', "/");
+        }
     }
-    if let Ok(rel) = file.strip_prefix(target) {
-        return rel.to_string_lossy().replace('\\', "/");
+    if target.is_dir() {
+        if let Ok(rel) = file.strip_prefix(target) {
+            if !rel.as_os_str().is_empty() {
+                return rel.to_string_lossy().replace('\\', "/");
+            }
+        }
     }
-    truncate_utf8_prefix(&file.to_string_lossy(), 400).replace('\\', "/")
+    let clean = format_display_path(file);
+    truncate_utf8_prefix(&clean, 400).replace('\\', "/")
 }
 
 fn is_likely_binary(path: &Path) -> bool {
