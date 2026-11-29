@@ -615,7 +615,7 @@ pub fn timeline_tool_definitions(task_prompt: &str, max_tasks: usize) -> Vec<Too
                                 },
                                 "note": {
                                     "type": "string",
-                                    "description": "Brief result or change summary (1–400 non-empty characters). REQUIRED whenever updating `status`, `done`, `parent`, or `weight` on an existing task, or setting status to `paused`, `blocked`, or `retired`. Use `note` even if you also pass `details`."
+                                    "description": "Brief result or change summary (1–400 non-empty characters). REQUIRED whenever updating `status`, `done`, `parent`, or `weight` on an existing task, or setting status to `paused`, `blocked`, or `retired`. Prefer writing `note` explicitly; if you only pass `details`, its first sentence is used as the note."
                                 },
                                 "details": {
                                     "type": "string",

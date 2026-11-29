@@ -352,6 +352,24 @@ pub fn truncate_chars(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
 }
 
+/// First sentence of `details`: cut at the first `.`/`!`/`?`/`。`/`！`/`？` or line break.
+/// Returns `None` when nothing but punctuation precedes the cut, so an accidental fallback
+/// never produces a `note` that is empty or punctuation-only.
+pub fn first_sentence(s: &str) -> Option<&str> {
+    let trimmed = s.trim();
+    let cut = trimmed
+        .char_indices()
+        .find(|(_, c)| matches!(c, '.' | '!' | '?' | '。' | '！' | '？' | '\n' | ';'))
+        .map(|(i, _)| i)
+        .unwrap_or(trimmed.len());
+    let head = trimmed[..cut].trim();
+    if head.is_empty() {
+        None
+    } else {
+        Some(head)
+    }
+}
+
 pub fn validate_id(raw: &str, label: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().count() > 80 {
@@ -601,11 +619,20 @@ pub fn patch_tasks(
             }
         };
 
-        let note_empty = patch
-            .note
-            .as_deref()
-            .map(str::trim)
-            .is_none_or(|s| s.is_empty());
+        // `note` is the short summary every state change must carry. Models routinely put that
+        // summary in `details` instead, so when `note` is missing fall back to the first sentence
+        // of `details` (capped at the note limit) rather than rejecting the write.
+        let derived_note: Option<String> = match patch.note.as_deref().map(str::trim) {
+            Some(n) if !n.is_empty() => None,
+            _ => patch
+                .details
+                .as_deref()
+                .and_then(first_sentence)
+                .map(|s| truncate_chars(s, 400)),
+        };
+        let effective_note = patch.note.as_deref().or(derived_note.as_deref());
+
+        let note_empty = effective_note.map(str::trim).is_none_or(|s| s.is_empty());
         if before.is_some()
             && (patch.status.is_some()
                 || patch.done.is_some()
@@ -721,7 +748,7 @@ pub fn patch_tasks(
             return Err("Pending tasks cannot have completed units.".to_string());
         }
 
-        let note = match patch.note.as_deref() {
+        let note = match effective_note {
             Some(n) => {
                 if n.chars().count() > 400 {
                     return Err(format!("Task {id} note exceeds 400 characters."));
@@ -2070,10 +2097,10 @@ mod tests {
             false,
         )
         .unwrap();
+        // No `note` and no `details`: still rejected with a hint that names both fields.
         let missing_note = TimelineTaskPatch {
             id: "verify-high".to_string(),
             status: Some(TaskStatus::Done),
-            details: Some("All checks passed locally.".to_string()),
             ..Default::default()
         };
         let err_note = patch_tasks(&base, &[missing_note], 2000, 100, false).unwrap_err();
@@ -2083,6 +2110,27 @@ mod tests {
                 && err_note.contains("`details`"),
             "unexpected note err: {err_note}"
         );
+
+        // `details` without `note`: the first sentence becomes the note instead of an error.
+        let details_only = TimelineTaskPatch {
+            id: "verify-high".to_string(),
+            status: Some(TaskStatus::Done),
+            details: Some("All checks passed locally. Remaining work is unrelated.".to_string()),
+            ..Default::default()
+        };
+        let patched = patch_tasks(&base, &[details_only], 2000, 100, false).unwrap();
+        let task = patched.iter().find(|t| t.id == "verify-high").unwrap();
+        assert_eq!(task.status, TaskStatus::Done);
+        assert_eq!(task.note, "All checks passed locally");
+        assert_eq!(
+            task.details,
+            "All checks passed locally. Remaining work is unrelated."
+        );
+
+        // `first_sentence` never yields an empty or punctuation-only note.
+        assert_eq!(first_sentence("  。只有标点"), None);
+        assert_eq!(first_sentence("多句。第二句"), Some("多句"));
+        assert_eq!(first_sentence("no terminator"), Some("no terminator"));
     }
 
     #[test]

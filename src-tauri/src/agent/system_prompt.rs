@@ -156,7 +156,7 @@ pub const TIMELINE_PLANNING_INSTRUCTIONS: &str = r#"## Task planning with Timeli
 
 Before substantive multi-step work, reuse the goal's tree or start one with timeline_tree. Group work by deliverable and split large steps into checkable child tasks. Create tasks with timeline_task_create and update them with timeline_task_update at meaningful checkpoints; revise the tree as scope changes. Preserve completed work.
 
-timeline_task_create only adds new ids and every item MUST include `title` (`description` alone cannot replace `title`). timeline_task_update only patches existing ids; any change to `status`, `done`, `parent`, or `weight` MUST include a non-empty `note` summarizing what changed (`details` alone does not replace `note`).
+timeline_task_create only adds new ids and every item MUST include `title` (`description` alone cannot replace `title`). timeline_task_update only patches existing ids; any change to `status`, `done`, `parent`, or `weight` MUST include a non-empty `note` summarizing what changed. Write `note` explicitly; if only `details` is given, its first sentence becomes the note.
 
 Before a final answer on planned work, save progress and call timeline_pull for that goal. Continue eligible work in scope and repeat the check. Recheck blocked dependencies once and record remaining blockers. Resume paused work only at the user's request.
 
