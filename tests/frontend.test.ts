@@ -59,6 +59,12 @@ import {
 import type { TimelineAnnotation, TimelineTask, TimelineTree } from "../src/types/ipc.ts";
 import { applyGithubAlertsAst, parseAlertMarker, type MdastNode } from "../src/lib/markdownAlerts.ts";
 import { calculateTokenCostUsd, formatUsd, lookupBuiltinModelCost } from "../src/lib/modelPricing.ts";
+import {
+  bumpCargoTomlVersion,
+  bumpJsonVersion,
+  computeNextVersion,
+  parseReleaseArgs,
+} from "../scripts/release.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -1009,5 +1015,53 @@ describe("modelPricing", () => {
     assert.equal(formatUsd(0), "$0.00");
     assert.equal(formatUsd(0.01234), "$0.0123");
     assert.equal(formatUsd(1.5), "$1.50");
+  });
+});
+
+describe("release script helpers", () => {
+  it("computes patch, minor, major, and explicit semver versions and rejects invalid targets", () => {
+    assert.equal(computeNextVersion("0.3.7", "patch"), "0.3.8");
+    assert.equal(computeNextVersion("0.3.7", "minor"), "0.4.0");
+    assert.equal(computeNextVersion("0.3.7", "major"), "1.0.0");
+    assert.equal(computeNextVersion("0.3.7", "v0.5.0"), "0.5.0");
+    assert.throws(() => computeNextVersion("0.3.7", "0.3.7"));
+    assert.throws(() => computeNextVersion("0.3.7", "bad-target"));
+  });
+
+  it("parses release CLI flags and updates only [package] version in Cargo.toml", () => {
+    const parsed = parseReleaseArgs([
+      "--",
+      "minor",
+      "--dry-run",
+      "--no-push",
+      "--no-wait",
+      "--no-publish",
+      "-m",
+      "Add release automation",
+    ]);
+    assert.deepEqual(parsed, {
+      target: "minor",
+      dryRun: true,
+      skipChecks: false,
+      noPush: true,
+      noWait: true,
+      noPublish: true,
+      promoteTag: "",
+      force: false,
+      message: "Add release automation",
+      help: false,
+    });
+
+    const promoted = parseReleaseArgs(["--promote", "0.3.7", "--force"]);
+    assert.equal(promoted.promoteTag, "v0.3.7");
+    assert.equal(promoted.force, true);
+
+    const sampleToml = `[package]\nname = "pragent"\nversion = "0.3.7"\n\n[dependencies]\ngetrandom = { version = "0.3.7" }\n`;
+    const bumpedToml = bumpCargoTomlVersion(sampleToml, "0.3.8");
+    assert.match(bumpedToml, /\[package\]\nname = "pragent"\nversion = "0\.3\.8"/);
+    assert.match(bumpedToml, /getrandom = \{ version = "0\.3\.7" \}/);
+
+    const sampleJson = `{\n  "name": "pragent",\n  "version": "0.3.7"\n}\n`;
+    assert.match(bumpJsonVersion(sampleJson, "0.3.8"), /"version": "0\.3\.8"/);
   });
 });
