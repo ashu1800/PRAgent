@@ -1,3 +1,4 @@
+mod app_protocol;
 mod apps;
 pub mod client;
 pub mod config;

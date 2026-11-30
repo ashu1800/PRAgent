@@ -11,7 +11,6 @@ use crate::error::{AppError, AppResult};
 use crate::llm::ToolDefinition;
 use crate::tools::ToolExecutionOutput;
 
-use super::apps;
 use super::client::{
     advertises_app, safe_tool_name, sanitize_mcp_segment, tool_definition, McpServerConnection,
     McpToolInfo,
@@ -25,6 +24,7 @@ use super::oauth::{
 };
 use super::project::{ProjectMcpScope, ProjectRequestGuard};
 use super::resources::{self, McpResourcePage, McpResourceRead};
+use super::{app_protocol::AppProtocol, apps};
 
 const MCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const MCP_RESOURCE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -57,6 +57,7 @@ pub struct McpAppPage {
     uri: String,
     connection: Weak<McpServerConnection>,
     closed: CancellationToken,
+    protocol: tokio::sync::Mutex<AppProtocol>,
 }
 
 impl McpAppPage {
@@ -687,6 +688,7 @@ impl McpManager {
                 uri: uri.into(),
                 connection: Arc::downgrade(&connection),
                 closed,
+                protocol: tokio::sync::Mutex::new(AppProtocol::default()),
             },
             html,
         ))
@@ -765,6 +767,24 @@ impl McpManager {
             return Err(unavailable());
         }
         Ok(())
+    }
+
+    pub async fn handle_app_page_message(
+        &self,
+        binding: &McpAppPage,
+        source_page: uuid::Uuid,
+        message: &[u8],
+    ) -> Result<Option<serde_json::Value>, String> {
+        if binding.id != source_page || binding.closed.is_cancelled() {
+            return Err("MCP App page is closed or its route changed".into());
+        }
+        let mut protocol = binding.protocol.lock().await;
+        self.check_app_page(binding, source_page).await?;
+        let response = protocol.handle(message).map_err(str::to_owned)?;
+        if binding.closed.is_cancelled() {
+            return Err("MCP App page is closed or its route changed".into());
+        }
+        Ok(response)
     }
 
     pub(crate) async fn list_advertised_resources(

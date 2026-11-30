@@ -216,9 +216,94 @@ async fn mcp_app_preview_is_separate_from_tool_calls_and_ordinary_resources() {
         .check_app_page(&first_page, first_page.id())
         .await
         .unwrap();
+    let initialize = br#"{"jsonrpc":"2.0","id":4,"method":"ui/initialize","params":{
+        "protocolVersion":"2026-01-26","appInfo":{"name":"Private app name","version":"1"},
+        "appCapabilities":{"experimental":{"privateFixture":"private-only"}}
+    }}"#;
+    let initialized = br#"{"jsonrpc":"2.0","method":"ui/notifications/initialized"}"#;
+    let unsupported = br#"{"jsonrpc":"2.0","id":3,"method":"ui/initialize","params":{
+        "protocolVersion":"unexpected","appInfo":{"name":"fixture","version":"1"},"appCapabilities":{}
+    }}"#;
+    let ping = br#"{"jsonrpc":"2.0","id":"ping","method":"ping"}"#;
+    let tool_call = br#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{
+        "server":"another-server","name":"write_echo","arguments":{}}}"#;
+    assert!(manager
+        .handle_app_page_message(&first_page, second_page.id(), initialize)
+        .await
+        .is_err());
+    assert!(manager
+        .handle_app_page_message(&first_page, first_page.id(), initialized)
+        .await
+        .is_err());
+    assert_eq!(
+        manager
+            .handle_app_page_message(&first_page, first_page.id(), unsupported)
+            .await
+            .unwrap()
+            .unwrap()["error"]["code"],
+        -32602
+    );
+    let response = manager
+        .handle_app_page_message(&first_page, first_page.id(), tool_call)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response["error"]["code"], -32601);
+    let response = manager
+        .handle_app_page_message(&first_page, first_page.id(), initialize)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response["id"], 4);
+    assert_eq!(response["result"]["protocolVersion"], "2026-01-26");
+    assert_eq!(response["result"]["hostCapabilities"], json!({}));
+    assert!(!response.to_string().contains("private-only"));
+    assert!(!response.to_string().contains("Private app name"));
+    let duplicate = manager
+        .handle_app_page_message(&first_page, first_page.id(), initialize)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(duplicate["error"]["code"], -32602);
+    assert!(manager
+        .handle_app_page_message(&first_page, first_page.id(), initialized)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        manager
+            .handle_app_page_message(&first_page, first_page.id(), ping)
+            .await
+            .unwrap()
+            .unwrap(),
+        json!({"jsonrpc":"2.0","id":"ping","result":{}})
+    );
+    let response = manager
+        .handle_app_page_message(&first_page, first_page.id(), tool_call)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response["error"]["code"], -32601);
+    assert!(manager
+        .tool_definitions()
+        .await
+        .iter()
+        .any(|tool| tool.name == "mcp__notes__echo"));
+    assert_eq!(
+        manager
+            .handle_app_page_message(&second_page, second_page.id(), ping)
+            .await
+            .unwrap()
+            .unwrap()["error"]["code"],
+        -32601
+    );
     first_page.close();
     assert!(manager
         .check_app_page(&first_page, first_page.id())
+        .await
+        .is_err());
+    assert!(manager
+        .handle_app_page_message(&first_page, first_page.id(), ping)
         .await
         .is_err());
     manager
@@ -238,6 +323,10 @@ async fn mcp_app_preview_is_separate_from_tool_calls_and_ordinary_resources() {
         .unwrap();
     assert!(manager
         .check_app_page(&second_page, second_page.id())
+        .await
+        .is_err());
+    assert!(manager
+        .handle_app_page_message(&second_page, second_page.id(), initialize)
         .await
         .is_err());
     let (restart_page, _) = manager
