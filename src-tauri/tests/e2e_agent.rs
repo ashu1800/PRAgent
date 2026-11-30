@@ -1064,6 +1064,129 @@ async fn e2e_mcp_on_demand_exposure_is_request_scoped_and_preserves_approval() {
 }
 
 #[tokio::test]
+async fn e2e_mcp_app_metadata_stays_out_of_model_requests_and_saved_session() {
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    assert!(tokio::process::Command::new(python)
+        .arg("--version")
+        .output()
+        .await
+        .unwrap()
+        .status
+        .success());
+    let (base, agent_dir, workspace) = new_temp_env("mcp_app_privacy");
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_mcp.py");
+    let config_path = agent_dir.join("mcp.json");
+    std::fs::write(
+        &config_path,
+        json!({"mcpServers": {"notes": {
+            "command": python, "args": [script, "--apps"], "allowAppPreviews": true,
+            "toolExposure": {"echo": "direct"}
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+    let mcp = Arc::new(McpManager::new(config_path));
+    let service = MockServer::start(vec![
+        openai_chat_tool_sse(vec![
+            ("empty_result", "mcp__notes__echo", json!({})),
+            (
+                "public_result",
+                "mcp__notes__echo",
+                json!({"message":"visible-canary"}),
+            ),
+        ]),
+        openai_chat_text_sse("Received."),
+    ])
+    .await;
+    write_mock_provider_config(
+        &agent_dir,
+        "oai",
+        &service.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m",
+        65_536,
+    );
+    let session = SessionManager::create_with_options(
+        &workspace,
+        Some(&base),
+        true,
+        "oai",
+        "m",
+        ThinkingLevel::Off,
+        None,
+    )
+    .unwrap();
+    let session_id = session.header.id.clone();
+    let session_path = session.file_path.clone();
+    let (sender, mut receiver) = mpsc::unbounded_channel();
+    let handle = ActiveRunHandle::new("mcp-app-privacy-test".into());
+    let task = tokio::spawn(start_agent_run_with_sink(
+        Arc::new(AppRuntimeState::new()),
+        Arc::new(tokio::sync::Mutex::new(session)),
+        session_id,
+        handle.run_id.clone(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "Read the fixture.".into(),
+            }],
+            timestamp: Utc::now().timestamp_millis(),
+        },
+        handle,
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir),
+            mcp_manager: Some(mcp),
+            permission_mode_override: Some("full".into()),
+            ..Default::default()
+        },
+        EventSink::Channel(sender),
+    ));
+    loop {
+        if let AgentStreamEvent::RunFinished { status, error, .. } =
+            recv_ev(&mut receiver).await.expect("run completion")
+        {
+            assert_eq!(status, "completed", "{error:?}");
+            break;
+        }
+    }
+    task.await.unwrap();
+    let requests = service.requests.lock().await;
+    assert_eq!(requests.len(), 2);
+    let followup = &requests[1]["messages"].as_array().unwrap();
+    let results: Vec<_> = followup
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .collect();
+    assert_eq!(results.len(), 2);
+    assert!(results
+        .iter()
+        .any(|message| message["content"] == "visible-canary"));
+    let persisted = std::fs::read_to_string(&session_path).unwrap();
+    assert!(persisted.contains("\"role\":\"toolResult\""));
+    assert!(persisted.contains("visible-canary"));
+    for boundary in [
+        requests.iter().map(Value::to_string).collect::<String>(),
+        persisted,
+    ] {
+        for secret in [
+            "private metadata",
+            "private structured content",
+            "private markup",
+            "private unknown content",
+            "private resource metadata",
+            "private text metadata",
+            "ui://notes/preview",
+            "notes://private",
+        ] {
+            assert!(
+                !boundary.contains(secret),
+                "MCP App canary escaped its boundary: {secret}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
 async fn e2e_mcp_resources_respect_modes_and_recheck_access_after_approval() {
     let (base, agent_dir, workspace) = new_temp_env("mcp_resource_modes");
     let (url, remote_calls) = start_discovery_mcp().await;
