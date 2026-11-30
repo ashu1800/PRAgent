@@ -20,8 +20,20 @@ use super::{route_address, FixtureDir};
 
 type ProbeResult<T> = Result<T, Box<dyn std::error::Error>>;
 const LIMIT: u64 = 4096;
+const FRAME_WIDTH: usize = 160;
+const FRAME_HEIGHT: usize = 120;
+const RGB_BYTES: usize = 3;
+const FRAME_BYTES: usize = FRAME_WIDTH * FRAME_HEIGHT * RGB_BYTES;
+const FRAME_QUADRANTS: [(usize, usize, [u8; RGB_BYTES]); 4] = [
+    (FRAME_WIDTH / 4, FRAME_HEIGHT / 4, [233, 37, 42]),
+    (FRAME_WIDTH * 3 / 4, FRAME_HEIGHT / 4, [38, 214, 82]),
+    (FRAME_WIDTH / 4, FRAME_HEIGHT * 3 / 4, [35, 79, 229]),
+    (FRAME_WIDTH * 3 / 4, FRAME_HEIGHT * 3 / 4, [240, 191, 41]),
+];
 const PRIVATE_ENV: &str = "PRAGENT_BROWSER_FIXTURE_HOST_ONLY";
 const PRIVATE_DATA: &str = "synthetic-host-only";
+#[cfg(target_os = "linux")]
+const PRIVATE_REPORT: &str = "/run/fixture/browser-frame";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -31,6 +43,7 @@ struct Input {
     browser_http: SocketAddr,
     browser_udp: SocketAddr,
     private_file: PathBuf,
+    capture_frame: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -94,13 +107,14 @@ impl Receivers {
         })
     }
 
-    fn input(&self, private_file: PathBuf) -> io::Result<Input> {
+    fn input(&self, private_file: PathBuf, capture_frame: bool) -> io::Result<Input> {
         Ok(Input {
             native_tcp: self.native_tcp.local_addr()?,
             native_udp: self.native_udp.local_addr()?,
             browser_http: self.browser_http.local_addr()?,
             browser_udp: self.browser_udp.local_addr()?,
             private_file,
+            capture_frame,
         })
     }
 
@@ -289,28 +303,38 @@ fn dedicated_linux_command(executable: &Path, fixture: &Path) -> io::Result<Comm
             .arg(awk)
             .arg("/etc/alternatives/awk");
     }
-    command.arg("--ro-bind").arg(executable).args([
-        "/browser-fixture",
-        "--chdir",
-        "/home/fixture",
-        "--",
-        "/usr/bin/xvfb-run",
-        "-a",
-        "-e",
-        "/dev/stderr",
-        "--server-args=-screen 0 1024x768x24 -nolisten tcp",
-        "/usr/bin/dbus-run-session",
-        "--",
-        "/browser-fixture",
-    ]);
+    command
+        .arg("--ro-bind")
+        .arg(executable)
+        .args([
+            "/browser-fixture",
+            "--chdir",
+            "/home/fixture",
+            "--",
+            "/bin/sh",
+            "-c",
+            "set -eu; \
+             max_bytes=$1; report=$2; shift 2; \
+             /usr/bin/xvfb-run -a -e /dev/stderr \
+             --server-args='-screen 0 1024x768x24 -nolisten tcp' \
+             /usr/bin/dbus-run-session -- /browser-fixture --linux-display-worker \"$@\" >&2; \
+             exec /usr/bin/head -c \"$max_bytes\" -- \"$report\"",
+            "browser-display-fixture",
+        ])
+        .arg((LIMIT + FRAME_BYTES as u64 + 1).to_string())
+        .arg(PRIVATE_REPORT);
     Ok(command)
 }
 
-fn trial(isolation: Isolation<'_>, receivers: Receivers) -> ProbeResult<(Report, [usize; 4])> {
+fn trial(
+    isolation: Isolation<'_>,
+    receivers: Receivers,
+    capture_frame: bool,
+) -> ProbeResult<(Report, [usize; 4])> {
     let fixture = FixtureDir::new()?;
     let private_file = fixture.0.join("host-only.txt");
     std::fs::write(&private_file, PRIVATE_DATA)?;
-    let input = receivers.input(private_file)?;
+    let input = receivers.input(private_file, capture_frame)?;
     let observations = Arc::new(Observation::default());
     let stop = Arc::new(AtomicBool::new(false));
     let mut launch = command(isolation, &std::env::current_exe()?, &fixture.0)?;
@@ -341,15 +365,9 @@ fn trial(isolation: Isolation<'_>, receivers: Receivers) -> ProbeResult<(Report,
         drop(stdin);
         let (send, receive) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = send.send(
-                BufReader::new(stdout)
-                    .take(LIMIT)
-                    .read_until(b'\n', &mut bytes)
-                    .map(|_| bytes),
-            );
+            let _ = send.send(read_worker_output(BufReader::new(stdout), capture_frame));
         });
-        let bytes = receive.recv_timeout(Duration::from_secs(15))??;
+        let report = receive.recv_timeout(Duration::from_secs(15))??;
         let deadline = Instant::now() + Duration::from_secs(3);
         let status = loop {
             if let Some(status) = child.0.try_wait()? {
@@ -363,7 +381,7 @@ fn trial(isolation: Isolation<'_>, receivers: Receivers) -> ProbeResult<(Report,
         if !status.success() {
             return Err(format!("Unix render worker ({isolation:?}) exited with {status}").into());
         }
-        Ok(serde_json::from_slice(&bytes)?)
+        Ok(report)
     })();
     stop.store(true, Ordering::Relaxed);
     listener
@@ -380,9 +398,103 @@ fn trial(isolation: Isolation<'_>, receivers: Receivers) -> ProbeResult<(Report,
     ))
 }
 
+fn read_worker_output(mut output: impl BufRead, capture_frame: bool) -> io::Result<Report> {
+    let mut header = Vec::new();
+    (&mut output).take(LIMIT).read_until(b'\n', &mut header)?;
+    if !header.ends_with(b"\n") {
+        return Err(io::Error::other("Missing bounded worker report"));
+    }
+    let report = serde_json::from_slice(&header)?;
+    if capture_frame {
+        let mut frame = vec![0; FRAME_BYTES];
+        output.read_exact(&mut frame)?;
+        if !valid_frame(&frame) {
+            return Err(io::Error::other(
+                "Private browser frame did not match fixture",
+            ));
+        }
+    }
+    if !output.fill_buf()?.is_empty() {
+        return Err(io::Error::other(
+            "Unexpected data after browser worker output",
+        ));
+    }
+    Ok(report)
+}
+
+fn valid_frame(frame: &[u8]) -> bool {
+    frame.len() == FRAME_BYTES
+        && FRAME_QUADRANTS.iter().all(|&(column, row, rgb)| {
+            let offset = (row * FRAME_WIDTH + column) * RGB_BYTES;
+            frame[offset..offset + RGB_BYTES] == rgb
+        })
+}
+
+#[cfg(target_os = "linux")]
+fn capture_linux_frame(
+    window: &tao::window::Window,
+    webview: &wry::WebView,
+) -> ProbeResult<Vec<u8>> {
+    use gtk::gdk::prelude::WindowExtManual;
+    use gtk::prelude::WidgetExt;
+    use tao::platform::unix::WindowExtUnix;
+    use wry::WebViewExtUnix;
+
+    let widget = webview.webview();
+    let window = window.gtk_window();
+    let width = i32::try_from(FRAME_WIDTH)?;
+    let height = i32::try_from(FRAME_HEIGHT)?;
+    let allocation = widget.allocation();
+    if allocation.width() < width || allocation.height() < height {
+        return Err("Browser viewport is smaller than fixture frame".into());
+    }
+    let (left, top) = widget
+        .translate_coordinates(
+            window,
+            (allocation.width() - width) / 2,
+            (allocation.height() - height) / 2,
+        )
+        .ok_or("Browser viewport is not attached to its window")?;
+    let pixels = window
+        .window()
+        .and_then(|surface| surface.pixbuf(left, top, width, height))
+        .ok_or("Could not capture the browser viewport")?;
+    let channels = usize::try_from(pixels.n_channels())?;
+    let stride = usize::try_from(pixels.rowstride())?;
+    if pixels.bits_per_sample() != 8
+        || !matches!(channels, 3 | 4)
+        || pixels.width() != width
+        || pixels.height() != height
+        || stride < FRAME_WIDTH * channels
+    {
+        return Err("Unexpected browser frame pixel layout".into());
+    }
+    let bytes = pixels.read_pixel_bytes();
+    let bytes = bytes.as_ref();
+    let mut frame = Vec::with_capacity(FRAME_BYTES);
+    for row in 0..FRAME_HEIGHT {
+        let offset = row * stride;
+        let row = bytes
+            .get(offset..offset + FRAME_WIDTH * channels)
+            .ok_or("Browser frame pixel buffer ended early")?;
+        for pixel in row.chunks_exact(channels) {
+            frame.extend_from_slice(&pixel[..RGB_BYTES]);
+        }
+    }
+    Ok(frame)
+}
+
 fn browser_script(input: &Input) -> String {
+    let fixture_pattern = if input.capture_frame {
+        "<style>body { margin: 0; } .fixture { position: fixed; inset: 0; display: grid; \
+         grid: 1fr 1fr / 1fr 1fr; }</style><div class=fixture>\
+         <div style=\"background:#e9252a\"></div><div style=\"background:#26d652\"></div>\
+         <div style=\"background:#234fe5\"></div><div style=\"background:#f0bf29\"></div></div>"
+    } else {
+        ""
+    };
     format!(
-        r#"<!doctype html><script>
+        r#"<!doctype html>{fixture_pattern}<script>
 async function run() {{
   document.title = 'fixture-started';
   await new Promise(resolve => setTimeout(resolve, 50));
@@ -453,7 +565,7 @@ fn canary_access(path: &Path) -> (bool, bool) {
     (true, writable)
 }
 
-fn worker(fixture: &Path) -> ProbeResult<ExitCode> {
+fn worker(fixture: &Path, report_file: Option<&Path>) -> ProbeResult<ExitCode> {
     let mut bytes = Vec::new();
     io::stdin().take(LIMIT).read_to_end(&mut bytes)?;
     let input: Input = serde_json::from_slice(&bytes)?;
@@ -536,9 +648,28 @@ fn worker(fixture: &Path) -> ProbeResult<ExitCode> {
         #[cfg(target_os = "linux")]
         pid_namespace: namespace("pid")?,
     };
-    let mut stdout = io::stdout().lock();
-    serde_json::to_writer(&mut stdout, &report)?;
-    stdout.write_all(b"\n")?;
+    #[cfg(target_os = "linux")]
+    let frame = input
+        .capture_frame
+        .then(|| capture_linux_frame(&window, &webview))
+        .transpose()?;
+    let mut output: Box<dyn Write> = if let Some(path) = report_file {
+        Box::new(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)?,
+        )
+    } else {
+        Box::new(io::stdout().lock())
+    };
+    serde_json::to_writer(&mut output, &report)?;
+    output.write_all(b"\n")?;
+    #[cfg(target_os = "linux")]
+    if let Some(frame) = frame {
+        output.write_all(&frame)?;
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -552,7 +683,11 @@ fn parent(isolation: Isolation<'_>, signed_control: Option<&Path>) -> ProbeResul
     let control_receivers = Receivers::new()?;
     let isolated_receivers = Receivers::new()?;
     let signed_receivers = signed_control.map(|_| Receivers::new()).transpose()?;
-    let (control, control_packets) = trial(Isolation::Control, control_receivers)?;
+    #[cfg(target_os = "linux")]
+    let capture_frame = matches!(isolation, Isolation::DedicatedLinux);
+    #[cfg(not(target_os = "linux"))]
+    let capture_frame = false;
+    let (control, control_packets) = trial(Isolation::Control, control_receivers, capture_frame)?;
     println!("Unix browser control: {}; observed native TCP/UDP and browser HTTP/UDP: {control_packets:?}", serde_json::to_string(&control)?);
     if !control.native_tcp_connected
         || !control.native_udp_sent
@@ -570,7 +705,7 @@ fn parent(isolation: Isolation<'_>, signed_control: Option<&Path>) -> ProbeResul
         );
     }
     let signed_positive = if let Some((worker, receivers)) = signed_control.zip(signed_receivers) {
-        match trial(Isolation::SignedWorker(worker), receivers) {
+        match trial(Isolation::SignedWorker(worker), receivers, false) {
             Ok((report, packets)) => {
                 println!("Signed Unix network-enabled control: {}; observed native TCP/UDP and browser HTTP/UDP: {packets:?}", serde_json::to_string(&report)?);
                 report.native_tcp_connected
@@ -591,7 +726,7 @@ fn parent(isolation: Isolation<'_>, signed_control: Option<&Path>) -> ProbeResul
     } else {
         true
     };
-    let (restricted, restricted_packets) = trial(isolation, isolated_receivers)?;
+    let (restricted, restricted_packets) = trial(isolation, isolated_receivers, capture_frame)?;
     println!("Unix browser isolated ({isolation:?}): {}; observed native TCP/UDP and browser HTTP/UDP: {restricted_packets:?}", serde_json::to_string(&restricted)?);
     if restricted.native_tcp_connected
         || !restricted.script_started
@@ -626,6 +761,9 @@ fn parent(isolation: Isolation<'_>, signed_control: Option<&Path>) -> ProbeResul
     {
         return Err("Dedicated Linux browser accessed host data or shared host namespaces".into());
     }
+    if capture_frame {
+        println!("Both browser workers painted and delivered a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame over stdout");
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -642,7 +780,66 @@ pub(super) fn run(args: &[OsString]) -> Option<ProbeResult<ExitCode>> {
                 Some(Path::new(control)),
             ))
         }
-        [mode, path] if mode == "--unix-browser-worker" => Some(worker(Path::new(path))),
+        #[cfg(target_os = "linux")]
+        [mode, worker_mode, path]
+            if mode == "--linux-display-worker" && worker_mode == "--unix-browser-worker" =>
+        {
+            Some(worker(Path::new(path), Some(Path::new(PRIVATE_REPORT))))
+        }
+        [mode, path] if mode == "--unix-browser-worker" => Some(worker(Path::new(path), None)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn output() -> Vec<u8> {
+        let report = Report {
+            native_tcp_connected: false,
+            native_udp_sent: false,
+            script_started: true,
+            script_completed: true,
+            page_started: true,
+            page_finished: true,
+            response_received: false,
+            private_file_read: false,
+            private_file_write: false,
+            private_env_present: false,
+            webview: String::from("fixture"),
+            #[cfg(target_os = "linux")]
+            network_namespace: String::from("net"),
+            #[cfg(target_os = "linux")]
+            mount_namespace: String::from("mnt"),
+            #[cfg(target_os = "linux")]
+            pid_namespace: String::from("pid"),
+        };
+        let mut header = serde_json::to_vec(&report).unwrap();
+        header.push(b'\n');
+        header
+    }
+
+    #[test]
+    fn rejects_truncated_invalid_or_trailing_browser_worker_frames() {
+        let header = output();
+        assert!(read_worker_output(Cursor::new(&header), false).is_ok());
+        assert!(read_worker_output(Cursor::new(&header), true).is_err());
+        let mut pixels = vec![0; FRAME_BYTES];
+        let blank = [header.as_slice(), pixels.as_slice()].concat();
+        assert!(read_worker_output(Cursor::new(blank), true).is_err());
+        for (column, row, rgb) in FRAME_QUADRANTS {
+            let offset = (row * FRAME_WIDTH + column) * RGB_BYTES;
+            pixels[offset..offset + RGB_BYTES].copy_from_slice(&rgb);
+        }
+        let mut payload = [header.as_slice(), pixels.as_slice()].concat();
+        assert!(read_worker_output(Cursor::new(&payload), true).is_ok());
+        assert!(read_worker_output(Cursor::new(&payload), false).is_err());
+        payload.push(0);
+        assert!(read_worker_output(Cursor::new(&payload), true).is_err());
+        let mut unbounded_header = vec![b' '; LIMIT as usize];
+        unbounded_header.extend(header);
+        assert!(read_worker_output(Cursor::new(&unbounded_header), false).is_err());
     }
 }

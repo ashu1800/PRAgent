@@ -65,6 +65,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tao = { version = "0.37", default-features = false, features = ["rwh_06"] }
 wry = { version = "0.57", default-features = false, features = ["os-webview"] }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gtk = "0.18"
+
 [target.'cfg(windows)'.dev-dependencies]
 webview2-com = "0.39"
 windows = "0.62"

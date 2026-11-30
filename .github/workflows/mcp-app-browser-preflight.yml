@@ -145,6 +145,9 @@ jobs:
         id: dedicated-linux-browser
         continue-on-error: true
         run: xvfb-run -a dbus-run-session -- src-tauri/target/debug/examples/mcp_app_browser_preflight --linux-dedicated-browser
+      - name: Verify the Unix browser worker output boundaries
+        if: ${{ !cancelled() && steps.build-fixture.outcome == 'success' && runner.os != 'Windows' }}
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --example mcp_app_browser_preflight rejects_truncated_invalid_or_trailing_browser_worker_frames
       - name: Record private Linux browser result
         if: ${{ !cancelled() && steps.build-fixture.outcome == 'success' && runner.os == 'Linux' }}
         env:

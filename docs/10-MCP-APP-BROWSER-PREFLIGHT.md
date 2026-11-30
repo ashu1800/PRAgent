@@ -26,6 +26,8 @@ Linux／macOS 的 `-- --unix-browser-isolation` 是独立的网络实证：Linux
 
 Linux 的 `-- --linux-dedicated-browser` 进一步启动沙箱内的 Xvfb 和 D-Bus 会话，不挂载宿主的显示或总线套接字、`HOME`、工作区和临时目录。只读挂载运行时及夹具可执行文件，清空继承环境，检查网络／挂载／PID 命名空间，以及宿主合成文件的读写和环境变量。非隔离对照必须成功读写同类合成文件；隔离组仍需执行浏览器脚本。该夹具不使用真实用户数据，也不把独立 Xvfb 当作已交付的桌面显示方案。
 
+同一夹具验证隔离侧能够画出页面，并经标准输出返回固定 `160×120` 的 RGB 帧。X11 像素读取只在渲染进程内进行；隔离组把报告和像素暂存在私有 `/run`，诊断单独写入 stderr，父进程不接入沙箱的显示或 D-Bus 套接字。父进程限制 JSON 报告和像素长度，校验四个象限；截断、超限、颜色不匹配和附加数据均拒绝。这里只传一张合成画面，尚无持续帧、输入转发或生产界面。
+
 macOS CI 另用 `codesign` 给两个独立的夹具 `.app` 签名：隔离组只授予 `com.apple.security.app-sandbox`，签名联网对照额外授予 `com.apple.security.network.client`。由未沙箱化的父进程通过 `--macos-app-sandbox <隔离可执行文件> <联网对照可执行文件>` 和匿名管道启动，签名夹具不继承宿主环境。非隔离组与签名联网组须实际送达浏览器 HTTP 和 WebRTC UDP，隔离组须完成脚本并阻止全部观测流量；两个签名组都不能读取宿主合成文件。联网签名仅用于合成对照，不加载第三方内容，也不是产品的签名、安装或启动方案。
 
 夹具只使用编译时内置的合成 HTML、临时配置和本机随机回环端口。App HTML 经本地模拟 stdio MCP 服务器和真实 `McpManager` 的静态预览路由读取；错误服务器或工具不能读取资源。父页面种入假数据，子页面使用无同源权限的 `sandbox` 和拒绝网络的 CSP。预检读取浏览器报告，同时独立统计回环请求、子框架导航和 Windows 原生消息。未得结果、字段缺失、检查失败或计数非零均返回非零。它不读取用户配置、真实凭据或模型会话，也不会安装第三方 MCP。
@@ -56,6 +58,7 @@ App 子文档通过独立 HTTP 响应加载，沙箱和拒绝网络的 CSP 由�
 - **Linux 独立显示夹具初测**：[Ubuntu CI](https://github.com/ashu1800/PRAgent/actions/runs/46519691102/job/142204766978) 的非隔离组正常运行，但独立显示组启动时找不到通过 `/etc/alternatives` 指向的 `awk`，未产生浏览器报告。夹具只补目标可执行文件，不挂载整个宿主 `/etc`。
 - **Linux 独立显示夹具复测**：[补齐 `awk` 后的 CI](https://github.com/ashu1800/PRAgent/actions/runs/46520705578/job/142208375270) 已启动 Xvfb，但 D-Bus 无法解析当前 UID，仍未运行 WebKitGTK。夹具为此生成最小的 `passwd`、`group` 与 `nsswitch.conf`，不读取宿主账户数据库，并在私有 `/tmp` 中建好 X11 套接字目录。
 - **Linux 独立显示夹具通过（CI）**：[Ubuntu WebKitGTK 2.52.6](https://github.com/ashu1800/PRAgent/actions/runs/46522925011/job/142216227357) 在独立网络、挂载及 PID 命名空间中完成页面加载和脚本，无法读取或以写权限打开宿主合成文件，标记环境变量不可见，观察器计数为 `[0, 0, 0, 0]`。非隔离组仍没有送出 WebRTC UDP；该结果未覆盖此路径，也未把 Xvfb 画面接入桌面。
+- **Linux 私有像素通道通过（Debian 13 VM）**：WebKitGTK 2.54.3 的两组均完成页面加载、执行脚本，并通过 RGB 帧的四象限验收。未隔离组计数为 `[1, 1, 1, 0]`，隔离组为 `[0, 0, 0, 0]`；宿主合成标记仍全部不可访问。浏览器 WebRTC UDP 的正对照仍未观察到。
 - **macOS 隔离反证（CI）**：[WKWebView 21624.5.1.11.3](https://github.com/ashu1800/PRAgent/actions/runs/46511767664/job/142176692319) 的 `sandbox-exec` 对照中，未隔离时原生 TCP／UDP、浏览器 HTTP／UDP 的送达数为 `[1, 1, 1, 3]`，隔离后为 `[0, 0, 1, 3]`。启动进程无法建立网络连接，但 WebKit 委派的请求仍送达；实验步骤允许失败，绿色的任务结论不代表通过准入。
 - **macOS 正式 App Sandbox 夹具（CI）**：[独立签名对照](https://github.com/ashu1800/PRAgent/actions/runs/46514311912/job/142185671735) 中，未隔离组送达 `[1, 1, 1, 3]`，隔离组为 `[0, 0, 0, 0]`。[分开记录脚本启动与网络完成的复测](https://github.com/ashu1800/PRAgent/actions/runs/46517292808/job/142196243472) 中，隔离组两者都没有发生，因此不能把无流量解释为可用的浏览器断网。
 - **已有工具结果边界**：已声明 App 的工具只把受支持的公开 `content` 部件转换为普通工具结果，不回退到 `structuredContent`、`_meta` 或原始资源对象。完整运行回归同时检查下游模型请求和落盘 JSONL：保留公开文本，排除 App 私有字段、资源和 MIME 标记；未启用 App 侧通道。

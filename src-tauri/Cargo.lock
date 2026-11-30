@@ -3455,6 +3455,7 @@ dependencies = [
  "eventsource-stream",
  "futures",
  "globset",
+ "gtk",
  "ignore",
  "image",
  "libc",
