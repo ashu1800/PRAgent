@@ -26,6 +26,9 @@ use windows_sys::Win32::Security::{
     SecurityImpersonation, TokenCapabilities, TokenIsAppContainer, GENERIC_MAPPING, PRIVILEGE_SET,
     SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES, TOKEN_DUPLICATE, TOKEN_QUERY,
 };
+use windows_sys::Win32::System::Com::{
+    CoGetApartmentType, CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED,
+};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JobObjectExtendedLimitInformation,
     SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -980,6 +983,34 @@ fn inspect_browser(
     Ok(report.processes.len())
 }
 
+struct ComApartment;
+
+impl ComApartment {
+    fn initialize() -> ProbeResult<Self> {
+        let status = unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) };
+        if status < 0 {
+            return Err(format!("Could not initialize a COM STA: {status:#010x}").into());
+        }
+        Ok(Self)
+    }
+
+    fn verify(&self) -> ProbeResult<()> {
+        let (mut apartment, mut qualifier) = (0, 0);
+        let status = unsafe { CoGetApartmentType(&mut apartment, &mut qualifier) };
+        if status < 0 {
+            return Err(format!("Could not query the COM apartment: {status:#010x}").into());
+        }
+        eprintln!("LPAC helper COM apartment type {apartment}, qualifier {qualifier}");
+        Ok(())
+    }
+}
+
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() };
+    }
+}
+
 fn run_browser(isolated: bool, less_privileged: bool) -> ProbeResult<ExitCode> {
     use std::cell::Cell;
     use std::rc::Rc;
@@ -1005,6 +1036,10 @@ fn run_browser(isolated: bool, less_privileged: bool) -> ProbeResult<ExitCode> {
     }
     if less_privileged {
         eprintln!("LPAC helper token verified");
+    }
+    let apartment = ComApartment::initialize()?;
+    if less_privileged {
+        apartment.verify()?;
     }
     let mut bytes = Vec::new();
     let input_pipe = io::stdin();
