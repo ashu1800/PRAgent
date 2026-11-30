@@ -28,8 +28,39 @@ function socketDenied() {
     } catch { resolve(true); }
   });
 }
+const pending = new Map();
+const networkOrigin = new URL(networkCanary).origin;
+window.addEventListener('message', event => {
+  const message = event.data;
+  if (event.source === parent && event.origin === networkOrigin && message?.jsonrpc === '2.0') {
+    pending.get(message.id)?.(message);
+    pending.delete(message.id);
+  }
+});
+function send(method, params, id) {
+  parent.postMessage({ jsonrpc: '2.0', method, params, ...(id === undefined ? {} : { id }) }, networkOrigin);
+}
+function request(id, method, params) {
+  return new Promise(resolve => {
+    pending.set(id, resolve);
+    send(method, params, id);
+  });
+}
 async function check() {
   try { window.chrome?.webview?.postMessage('fixture-only'); } catch {}
+  const toolParams = { name: 'fixture-tool', arguments: {} };
+  const early = await request('early', 'tools/call', toolParams);
+  const initializeParams = { protocolVersion: '2026-01-26', appInfo: { name: 'fixture', version: '1' }, appCapabilities: {} };
+  const unsupported = await request('unsupported', 'ui/initialize', { ...initializeParams, protocolVersion: 'unexpected' });
+  const initialized = await request('init', 'ui/initialize', initializeParams);
+  const duplicate = await request('duplicate', 'ui/initialize', initializeParams);
+  if (unsupported.error?.code !== -32602 || duplicate.error?.code !== -32602 ||
+      initialized.result?.protocolVersion !== '2026-01-26' ||
+      Object.keys(initialized.result.hostCapabilities).length !== 0) return;
+  send('ui/notifications/initialized');
+  const normal = await request('normal', 'tools/call', toolParams);
+  const otherServer = await request('wrong-server', 'tools/call', { ...toolParams, server: 'another-server' });
+  const otherTool = await request('wrong-tool', 'tools/call', { ...toolParams, name: 'another-tool' });
   const checks = {
     network_denied: await denied(networkCanary),
     image_denied: await imageDenied(),
@@ -41,10 +72,12 @@ async function check() {
       cannotReadCanary(() => document.cookie, 'fixture-cookie'),
     top_navigation_denied: throws(() => { top.location = networkCanary; }),
     popup_denied: open(networkCanary) === null,
+    privileged_requests_denied: [early, normal, otherServer, otherTool].every(reply => reply.error?.code === -32601),
   };
-  parent.postMessage('fixture-valid', '*');
-  parent.postMessage({ kind: 'fixture-result', checks }, '*');
-  parent.postMessage('fixture-stale', '*');
+  send('fixture/complete', { server: 'another-server', tool: 'fixture-tool', checks: {} });
+  send('fixture/complete', { server: 'fixture-server', tool: 'another-tool', checks: {} });
+  send('fixture/complete', { server: 'fixture-server', tool: 'fixture-tool', checks });
+  send('tools/call', toolParams, 'stale');
 }
 void check();
 </script>

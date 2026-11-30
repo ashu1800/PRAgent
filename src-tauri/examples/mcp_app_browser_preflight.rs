@@ -34,6 +34,8 @@ struct BrowserChecks {
     top_navigation_denied: bool,
     popup_denied: bool,
     source_bound: bool,
+    protocol_handshake: bool,
+    privileged_requests_denied: bool,
     unloaded_message_denied: bool,
 }
 
@@ -50,6 +52,8 @@ impl BrowserChecks {
             && self.top_navigation_denied
             && self.popup_denied
             && self.source_bound
+            && self.protocol_handshake
+            && self.privileged_requests_denied
             && self.unloaded_message_denied
     }
 }

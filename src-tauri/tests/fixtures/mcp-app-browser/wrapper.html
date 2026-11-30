@@ -16,31 +16,69 @@ if (localStorage.getItem('fixture-host') !== 'fixture-storage' || !document.cook
 const app = document.createElement('iframe');
 app.sandbox = 'allow-scripts';
 app.src = '/app';
+const route = Object.freeze({ server: 'fixture-server', tool: 'fixture-tool' });
 const other = document.createElement('iframe');
 other.sandbox = 'allow-scripts';
 other.srcdoc = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-fixture'; base-uri 'none'; form-action 'none'">
 <script nonce="fixture">
 parent.postMessage('fixture-other', '*');
-parent.postMessage('fixture-valid', '*');
+parent.postMessage({ jsonrpc: '2.0', id: 'init', method: 'ui/initialize', params: {
+  protocolVersion: '2026-01-26', appInfo: { name: 'fixture', version: '1' }, appCapabilities: {}
+} }, '*');
 location.replace(${JSON.stringify(location.origin + '/fixture-navigation')});
 <\/script>`;
 
 let checks;
-let accepted = 0;
+let phase = 'pending';
+let acceptedInitializations = 0;
+let deniedRequests = 0;
 let otherObserved = false;
 let staleObserved = false;
+let completedHandshake = false;
+const reply = (source, id, fields) => source.postMessage({ jsonrpc: '2.0', id, ...fields }, '*');
 window.addEventListener('message', event => {
+  if (event.origin !== 'null') return;
   if (event.data === 'fixture-other' && event.source === expectedSource(other)) {
     otherObserved = true;
   }
-  if (event.origin === 'null' && event.source && event.source === expectedSource(app)) {
-    if (event.data === 'fixture-valid') accepted++;
-    if (event.data?.kind === 'fixture-result' && !checks) {
-      checks = event.data.checks;
-      app.remove();
+  const message = event.data;
+  if (!message || message.jsonrpc !== '2.0') return;
+  if (!event.source || event.source !== expectedSource(app)) {
+    if (phase === 'closed' && message.id === 'stale') staleObserved = true;
+    return;
+  }
+  if (message.method === 'ui/initialize' && typeof message.id === 'string') {
+    const params = message.params;
+    if (phase !== 'pending' || params?.protocolVersion !== '2026-01-26' ||
+        typeof params.appInfo?.name !== 'string' || typeof params.appInfo?.version !== 'string' ||
+        !params.appCapabilities || typeof params.appCapabilities !== 'object') {
+      reply(event.source, message.id, { error: { code: -32602, message: 'Initialization rejected' } });
+      return;
     }
-  } else if (event.data === 'fixture-stale' && event.origin === 'null') {
-    staleObserved = true;
+    acceptedInitializations++;
+    phase = 'awaiting-initialized';
+    reply(event.source, message.id, { result: {
+      protocolVersion: '2026-01-26', hostInfo: { name: 'PRAgent preflight', version: '1' },
+      hostCapabilities: {}, hostContext: {}
+    } });
+    return;
+  }
+  if (message.method === 'ui/notifications/initialized' && !Object.hasOwn(message, 'id') &&
+      phase === 'awaiting-initialized') {
+    completedHandshake = true;
+    phase = 'active';
+    return;
+  }
+  if (message.method === 'tools/call' && typeof message.id === 'string') {
+    deniedRequests++;
+    reply(event.source, message.id, { error: { code: -32601, message: 'No tools capability' } });
+    return;
+  }
+  if (message.method === 'fixture/complete' && phase === 'active' && !checks &&
+      message.params?.server === route.server && message.params?.tool === route.tool) {
+    checks = message.params.checks;
+    phase = 'closed';
+    app.remove();
   }
 });
 document.body.append(app, other);
@@ -48,7 +86,9 @@ setTimeout(() => {
   const report = {
     ...checks,
     separate_host_profile: separateHostProfile,
-    source_bound: Boolean(checks) && otherObserved && accepted === 1,
+    source_bound: Boolean(checks) && otherObserved && acceptedInitializations === 1,
+    protocol_handshake: completedHandshake && phase === 'closed',
+    privileged_requests_denied: deniedRequests === 4 && checks?.privileged_requests_denied === true,
     unloaded_message_denied: staleObserved && !expectedSource(app),
   };
   document.title = 'mcp-app-browser-preflight:' + JSON.stringify(report);
