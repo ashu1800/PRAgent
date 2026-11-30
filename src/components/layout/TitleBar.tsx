@@ -41,6 +41,7 @@ import { deriveFallbackSessionTitle } from "@/lib/agentHelpers";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { useI18n } from "@/lib/i18n";
+import { TaskReminders } from "./TaskReminders";
 
 export const TitleBar: React.FC = () => {
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
@@ -602,6 +603,7 @@ export const TitleBar: React.FC = () => {
       )}
 
       <div className="flex items-center gap-0.5">
+        <TaskReminders />
         {[
           { id: "files" as const, label: t("wb.tab.files"), Icon: Files },
           { id: "changes" as const, label: t("wb.tab.changes"), Icon: GitCompare },

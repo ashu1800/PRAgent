@@ -31,6 +31,7 @@ import { planProcessSegments } from "../src/lib/processSegments.ts";
 import { applyContextUsage, getContextBreakdown } from "../src/lib/contextStats.ts";
 import { isPresetAvailable, modelThinkingLevels } from "../src/lib/modelPresets.ts";
 import { appendTraceEvent } from "../src/lib/runTrace.ts";
+import { teamBlockers, updateTaskAttention, type TaskReminderItem } from "../src/lib/taskReminders.ts";
 import { advanceSmoothCursor } from "../src/lib/streamSmoothing.ts";
 import { splitStreamingMarkdownBlocks } from "../src/lib/markdownBlocks.ts";
 import { resolveProviderIconKey } from "../src/lib/providerBrand.ts";
@@ -153,6 +154,27 @@ describe("redacted run trace", () => {
     assert.deepEqual(finished.map(({ phase }) => phase), ["start", "waiting", "firstOutput", "mcp", "finish"]);
     assert.doesNotMatch(JSON.stringify(finished), /private/);
   });
+});
+
+it("task reminders deduplicate stable incidents and remove only the resolved category", () => {
+  const blocker: TaskReminderItem = { target: { kind: "timeline", treeId: "plan", taskId: "test", createdAt: 1 }, title: "Blocked" };
+  const approval: TaskReminderItem = { target: { kind: "approval", id: "request" } };
+  const state = updateTaskAttention({}, "first", "first.jsonl", ["timeline", "approval"], [blocker, approval, approval]);
+  assert.equal(state.first.items.length, 2);
+  assert.equal(updateTaskAttention(state, "first", "first.jsonl", ["approval"], [approval]), state);
+  const other = updateTaskAttention(state, "second", "second.jsonl", ["approval"], [approval]);
+  const cleared = updateTaskAttention(other, "first", "first.jsonl", ["approval"], []);
+  assert.deepEqual(cleared.first.items, [blocker]);
+  assert.deepEqual(cleared.second.items, [approval]);
+  assert.equal(updateTaskAttention(cleared, "first", "first.jsonl", ["timeline"], []).first, undefined);
+});
+
+it("does not mistake an assigned Team task for a dependency blocker", () => {
+  const pending = { id: "dependent", revision: 1, subject: "Assigned", description: "", status: "pending" as const,
+    ownerId: "member", ready: false, blockedBy: ["upstream"], writeScopes: [], writeScopeWarnings: [] };
+  const upstream = { ...pending, id: "upstream", status: "completed" as const, blockedBy: [] };
+  assert.deepEqual(teamBlockers({ enabled: true, tasks: [pending, upstream] }), []);
+  assert.equal(teamBlockers({ enabled: true, tasks: [pending] }).length, 1);
 });
 
 describe("windowTurnGroups", () => {

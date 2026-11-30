@@ -113,6 +113,13 @@ async function streamReply(sessionId: string, text: string, ch: ChannelRef, save
   if (initial) emit({ type: "userMessageAppended", entry: initial });
   emit({ type: "turnStarted", turnIndex: 0 });
   emit({ type: "messageStart", entryId, role: "assistant" });
+  if (text === "测试运行失败") {
+    mockRuns.delete(sessionId);
+    emit({ type: "runFinished", sessionId, runId, status: "error", error: "测试运行失败详情", errorKind: "provider" });
+    out.end();
+    probe.activeRuns--;
+    return;
+  }
   if (fallback && text === "测试备用模型") {
     emit({ type: "modelFallback", from: { provider: MOCK_PROVIDER, modelId: MOCK_MODEL }, to: fallback });
     await sleep(450);
@@ -285,6 +292,7 @@ export function installMockIpc() {
     message: { role: "user", content: [{ type: "text", text: "旧版路由记录" }], timestamp: Date.now() },
   };
   const mockTaskEvidence = new URLSearchParams(window.location.search).get("taskEvidence");
+  const mockTaskReminders = new URLSearchParams(window.location.search).has("taskReminders");
   const mockTaskArtifacts = new Map<string, TaskArtifacts>();
   const mockNavigation = new URLSearchParams(window.location.search).get("navigation");
   const mockRust: Record<string, string> = {
@@ -304,6 +312,20 @@ export function installMockIpc() {
     session.teamView = { enabled: true, tasks: [
       { id: "team-failed", revision: 3, subject: "核对编译测试", description: "", status: "completed", ownerName: "previous-owner", blockedBy: [], writeScopes: [], ready: false, writeScopeWarnings: [] },
       { id: "team-missing", revision: 2, subject: "旧版任务", description: "", status: "completed", blockedBy: [], writeScopes: [], ready: false, writeScopeWarnings: [] },
+    ] };
+  }
+  if (mockTaskReminders) {
+    const at = Date.now();
+    session.timelineView = {
+      activeTreeId: "block-tree", annotations: [], reports: [], error: null,
+      trees: [{ id: "block-tree", title: "验收计划", description: "", createdAt: at, tasks: [{
+        id: "blocked-one", parent: null, title: "等待依赖模块", description: "", status: "blocked",
+        done: [0, 1], timeShare: 1, remaining: null, mode: "serial", note: "", details: "", priority: null,
+        history: [], createdAt: at, updatedAt: at,
+      }] }],
+    };
+    session.teamView = { enabled: true, tasks: [
+      { id: "team-blocked", revision: 1, subject: "等待接口确认", description: "", status: "pending", blockedBy: ["upstream"], writeScopes: [], ready: false, writeScopeWarnings: [] },
     ] };
   }
   if (new URLSearchParams(window.location.search).get("queue") === "sample") {
@@ -935,6 +957,7 @@ export function installMockIpc() {
             sessionPath: summary.sessionPath,
             cwd: summary.cwd,
             name: summary.name,
+            ...(mockTaskReminders ? { timelineView: undefined, teamView: undefined } : {}),
           });
         }
         case "session_switch_branch":

@@ -17,6 +17,7 @@ import { isGoalContinuePrompt } from "@/lib/agentHelpers";
 import { groupEntriesIntoTurns, isUserTurnBoundary, windowTurnGroups } from "@/lib/chatTurns";
 import { wheelTargetsNestedScroller } from "@/lib/scroll";
 import { useShallow } from "zustand/react/shallow";
+import { taskReminderKey } from "@/lib/taskReminders";
 import type { PairedToolResult } from "./MessageBubble";
 import { TaskTurn, type TurnUsage } from "./TaskTurn";
 import { ThinkingBlock } from "./ThinkingBlock";
@@ -153,6 +154,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const isCompacting = useSessionStore((s) => s.isCompacting);
   const retryInfo = useSessionStore((s) => s.retryInfo);
   const modelFallback = useSessionStore((s) => s.current ? s.runStates[s.current.sessionId]?.modelFallback : null);
+  const lastRunId = useSessionStore((s) => s.current ? s.runStates[s.current.sessionId]?.runId : null);
   const lastError = useSessionStore((s) => s.lastError);
   const clearError = useSessionStore((s) => s.clearError);
   const createNewSession = useSessionStore((s) => s.createNewSession);
@@ -713,7 +715,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
           )}
 
           {lastError && (
-            <div className="my-2 flex items-center justify-between gap-2 rounded-xl bg-danger-bg px-3 py-2 text-xs text-danger">
+            <div tabIndex={-1} data-task-reminder={lastRunId ? taskReminderKey({ kind: "failure", id: lastRunId }) : undefined} className="my-2 flex items-center justify-between gap-2 rounded-xl bg-danger-bg px-3 py-2 text-xs text-danger">
               <div className="flex items-center gap-2 min-w-0">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
                 <span className="break-words">{lastError}</span>

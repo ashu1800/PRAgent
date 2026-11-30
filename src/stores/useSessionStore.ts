@@ -7,6 +7,7 @@ import { extractPartialToolArgs, normalizeWorkspacePathKey, stripAttachedFilesXm
 import { mergePendingEntries } from "@/lib/chatTurns";
 import { applyContextUsage } from "@/lib/contextStats";
 import { appendTraceEvent, type TraceRow } from "@/lib/runTrace";
+import { goalBlocker, teamBlockers, timelineBlockers, updateTaskAttention, type TaskAttention, type TaskReminderItem, type TaskReminderTarget } from "@/lib/taskReminders";
 import type {
   AgentStreamEvent,
   AssistantContentPart,
@@ -219,6 +220,7 @@ interface SessionStoreState {
   current: SessionLoadedState | null;
   runStates: Record<string, SessionRunState>;
   unreadCounts: Record<string, number>;
+  taskAttention: Record<string, TaskAttention>;
   activeRunSessionIds: Record<string, boolean>;
   draftsBySession: Record<string, DraftState>;
   composerDraft: string;
@@ -383,6 +385,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   current: null,
   runStates: {},
   unreadCounts: {},
+  taskAttention: {},
   activeRunSessionIds: {},
   draftsBySession: {},
   composerDraft: "",
@@ -814,6 +817,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       // Clean per-session state whether or not it was the open session.
       const nextRuns = { ...s.runStates };
       const nextUnread = { ...s.unreadCounts };
+      const nextAttention = { ...s.taskAttention };
       const nextActive = { ...s.activeRunSessionIds };
       const nextDrafts = { ...s.draftsBySession };
       const nextTrees = { ...s.subagentTrees };
@@ -829,6 +833,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       if (sid) {
         delete nextRuns[sid];
         delete nextUnread[sid];
+        delete nextAttention[sid];
         delete nextActive[sid];
         delete nextDrafts[sid];
         delete nextTrees[sid];
@@ -836,6 +841,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       return {
         runStates: nextRuns,
         unreadCounts: nextUnread,
+        taskAttention: nextAttention,
         activeRunSessionIds: nextActive,
         draftsBySession: nextDrafts,
         subagentTrees: nextTrees,
@@ -1370,9 +1376,27 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       set({ lastError: null });
       return;
     }
-    set((s) => updateSessionRun(s, cur.sessionId, (rs) => ({ ...rs, lastError: null })));
+    set((s) => ({
+      ...updateSessionRun(s, cur.sessionId, (rs) => ({ ...rs, lastError: null })),
+      taskAttention: updateTaskAttention(s.taskAttention, cur.sessionId, cur.sessionPath, ["failure"], []),
+    }));
   },
 }));
+
+const CURRENT_TASK_KINDS: TaskReminderTarget["kind"][] = ["timeline", "team", "goal"];
+const RUN_ATTENTION_KINDS: TaskReminderTarget["kind"][] = ["approval", "plan", "question", "failure"];
+
+useSessionStore.subscribe((state, previous) => {
+  const current = state.current;
+  if (!current || (current.sessionId === previous.current?.sessionId
+    && current.timelineView === previous.current.timelineView
+    && current.teamView === previous.current.teamView
+    && current.goalState === previous.current.goalState)) return;
+  const next = updateTaskAttention(state.taskAttention, current.sessionId, current.sessionPath, CURRENT_TASK_KINDS, [
+    ...timelineBlockers(current.timelineView), ...teamBlockers(current.teamView), ...goalBlocker(current.goalState),
+  ]);
+  if (next !== state.taskAttention) useSessionStore.setState({ taskAttention: next });
+});
 
 type StoreSetter = (
   partial: Partial<SessionStoreState> | ((s: SessionStoreState) => Partial<SessionStoreState>)
@@ -1649,6 +1673,10 @@ function handleStreamEvent(
 
   // Synchronously flush buffered deltas before any structural/boundary event to preserve strict ordering.
   flushSessionDeltas(originSessionId);
+
+  const updateAttention = (kinds: TaskReminderTarget["kind"][], items: TaskReminderItem[]) => set((s) => ({
+    taskAttention: updateTaskAttention(s.taskAttention, originSessionId, originSessionPath, kinds, items),
+  }));
 
   switch (ev.type) {
     case "runStarted":
@@ -2065,6 +2093,7 @@ function handleStreamEvent(
           goalState: ev.goal ?? null,
         }))
       );
+      if (get().current?.sessionId !== originSessionId) updateAttention(["goal"], goalBlocker(ev.goal));
       break;
 
     case "timelineUpdated": {
@@ -2078,6 +2107,7 @@ function handleStreamEvent(
           timelineView: ev.timeline,
         }))
       );
+      if (get().current?.sessionId !== originSessionId) updateAttention(["timeline"], timelineBlockers(ev.timeline));
       if (
         prevTreesCount === 0 &&
         nextTreesCount > 0 &&
@@ -2104,6 +2134,7 @@ function handleStreamEvent(
           teamView: ev.team,
         }))
       );
+      if (get().current?.sessionId !== originSessionId) updateAttention(["team"], teamBlockers(ev.team));
       if (
         prevCount === 0 &&
         nextCount > 0 &&
@@ -2238,6 +2269,28 @@ function handleStreamEvent(
       }
       get().loadSessionList().catch(() => {});
       get().refreshSubagentTree(originSessionId).catch(() => {});
+      break;
+    }
+  }
+
+  switch (ev.type) {
+    case "runStarted":
+    case "runFinished":
+    case "planModeChanged":
+    case "planReviewRequested":
+    case "planReviewResolved":
+    case "toolApprovalRequested":
+    case "toolApprovalResolved":
+    case "userQuestionRequested":
+    case "userQuestionResolved": {
+      const run = get().runStates[originSessionId];
+      if (!run) break;
+      const items: TaskReminderItem[] = [];
+      if (run.pendingToolApproval) items.push({ target: { kind: "approval", id: run.pendingToolApproval.approvalId } });
+      if (run.pendingPlanReview) items.push({ target: { kind: "plan", id: run.pendingPlanReview.reviewId } });
+      if (run.pendingUserQuestion) items.push({ target: { kind: "question", id: run.pendingUserQuestion.requestId } });
+      if (run.lastError && run.lastRunStatus === "error" && run.runId) items.push({ target: { kind: "failure", id: run.runId } });
+      updateAttention(RUN_ATTENTION_KINDS, items);
       break;
     }
   }

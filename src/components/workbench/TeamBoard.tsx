@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { AlertTriangle, CheckCircle2, Clock, FolderLock, Link2, Users } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { taskReminderKey } from "@/lib/taskReminders";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { Tooltip } from "@/components/ui/Tooltip";
 import type { TeamTaskView } from "@/types/ipc";
@@ -112,6 +113,8 @@ export const TeamBoard: React.FC = () => {
             return (
               <div
                 key={task.id}
+                tabIndex={-1}
+                data-task-reminder={taskReminderKey({ kind: "team", taskId: task.id })}
                 className="rounded-xl border-[0.5px] border-bd-subtle bg-surface/60 px-2.5 py-2 space-y-1"
               >
                 <div className="flex items-start justify-between gap-2">

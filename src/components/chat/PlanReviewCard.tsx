@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Compass, CheckCircle2, RotateCcw } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
+import { taskReminderKey } from "@/lib/taskReminders";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 
 export const PlanReviewCard: React.FC = () => {
@@ -36,7 +37,7 @@ export const PlanReviewCard: React.FC = () => {
   };
 
   return (
-    <div className="my-4 rounded-2xl border border-warning/40 bg-elevated dsw-shadow-popover overflow-hidden">
+    <div tabIndex={-1} data-task-reminder={taskReminderKey({ kind: "plan", id: review.reviewId })} className="my-4 rounded-2xl border border-warning/40 bg-elevated dsw-shadow-popover overflow-hidden">
       {/* Header */}
       <div className="flex items-center justify-between gap-2 border-b-[0.5px] border-bd-subtle bg-warning/8 px-4 py-2.5">
         <div className="flex items-center gap-2 min-w-0">

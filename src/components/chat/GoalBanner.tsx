@@ -4,6 +4,7 @@ import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { useI18n } from "@/lib/i18n";
+import { taskReminderKey } from "@/lib/taskReminders";
 
 export const GoalBanner: React.FC = () => {
   const goal = useSessionStore((s) => s.current?.goalState ?? null);
@@ -128,7 +129,7 @@ export const GoalBanner: React.FC = () => {
   };
 
   return (
-    <div className="mb-2 rounded-2xl border-[0.5px] border-bd-strong bg-elevated px-3.5 py-2 text-xs dsw-shadow-card">
+    <div tabIndex={-1} data-task-reminder={taskReminderKey({ kind: "goal", id: goal.goalId })} className="mb-2 rounded-2xl border-[0.5px] border-bd-strong bg-elevated px-3.5 py-2 text-xs dsw-shadow-card">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0 flex-1">
           {goal.phase === "complete" ? (

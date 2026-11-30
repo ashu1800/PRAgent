@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { ArrowLeft, ChevronDown, ChevronRight, HelpCircle } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { taskReminderKey } from "@/lib/taskReminders";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer";
 import { TaskEvidenceSection } from "@/components/workbench/TaskEvidenceSection";
@@ -86,7 +87,7 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
   );
 
   return (
-    <article className="flex h-full flex-col space-y-3">
+    <article tabIndex={-1} data-task-reminder={taskReminderKey({ kind: "timeline", treeId, taskId, createdAt: task.createdAt })} className="flex h-full flex-col space-y-3">
       <header className="flex items-center gap-2 border-b border-bd-subtle pb-2">
         <Tooltip content={t("tl.back")} side="bottom">
           <button

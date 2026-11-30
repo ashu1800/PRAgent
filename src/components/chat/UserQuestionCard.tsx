@@ -1,6 +1,7 @@
 import { useId, useRef, useState } from "react";
 import { MessageCircleQuestion } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { taskReminderKey } from "@/lib/taskReminders";
 import { useSessionStore, type PendingUserQuestion } from "@/stores/useSessionStore";
 import type { UserQuestionReply } from "@/types/ipc";
 
@@ -41,6 +42,8 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
   return (
     <form
       aria-labelledby={`${formId}-title`}
+      tabIndex={-1}
+      data-task-reminder={taskReminderKey({ kind: "question", id: request.requestId })}
       onSubmit={(event) => {
         event.preventDefault();
         if (!tooLong && (optionId || answer)) {
