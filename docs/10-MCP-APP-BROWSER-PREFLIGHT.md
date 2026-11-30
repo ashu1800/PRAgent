@@ -14,7 +14,7 @@ Linux 无显示环境使用 `xvfb-run -a dbus-run-session --` 包住该命令。
 
 夹具只使用编译时内置的合成 HTML、临时配置和本机随机回环端口。App HTML 经本地模拟 stdio MCP 服务器和真实 `McpManager` 的静态预览路由读取；错误服务器或工具不能读取资源。父页面种入假数据，子页面使用无同源权限的 `sandbox` 和拒绝网络的 CSP。预检读取浏览器报告，同时独立统计回环请求、子框架导航和 Windows 原生消息。未得结果、字段缺失、检查失败或计数非零均返回非零。它不读取用户配置、真实凭据或模型会话，也不会安装第三方 MCP。
 
-双窗口夹具先通过宿主窗口的 Wry IPC 确认脚本、Cookie 和 `localStorage` 已实际写入，再加载同源的 App 窗口。两个窗口均使用无痕模式与各自独立的临时配置。App 包装页与子页面分别检查宿主标记、WebView 桥接和存储隔离；这仍是合成拓扑，不等同于 Tauri 产品窗口的权限验收。
+双窗口夹具先启动使用仓库 Tauri 配置与 `main` 能力表的宿主进程。宿主页在隔离配置中写入 Cookie 和 `localStorage`，并成功调用窗口插件与夹具确认命令后，才加载同源的独立 Wry App 窗口。App 包装页与子页面分别检查宿主标记、WebView 桥接和存储隔离；宿主仍用合成页面，不加载生产入口或用户配置。
 
 App 子文档通过独立 HTTP 响应加载，沙箱和拒绝网络的 CSP 由响应头强制执行，不依赖 App 自带的 `<meta>`。夹具覆盖 `fetch`、图片、WebSocket、文件 URL、弹窗和框架导航；回环服务独立检查测试请求是否真的抵达，不只相信脚本报告。
 
@@ -26,5 +26,6 @@ App 子文档通过独立 HTTP 响应加载，沙箱和拒绝网络的 CSP 由�
 - **WebKitGTK 2.54.3（Debian 13）**：保留 Bubblewrap 默认隔离，在 Xvfb 与独立 D-Bus 会话下，夹具检查通过，回环请求与子框架导航均未抵达。
 - **WKWebView 21624.5.1.11.3（macOS 26 arm64）**：原生夹具检查通过，计数均为零。三平台 GitHub Actions 结果见[预检运行](https://github.com/ashu1800/PRAgent/actions/runs/46485587380)。
 - **独立响应头与双窗口**：[后续三平台运行](https://github.com/ashu1800/PRAgent/actions/runs/46501654133)确认独立 App 响应、模拟宿主 Wry IPC、隔离存储和新增回环探针全部通过；此运行早于协议握手与 MCP 传输接入。
+- **协议与真实 MCP 资源路由**：[三平台握手运行](https://github.com/ashu1800/PRAgent/actions/runs/46502613800)和[真实 stdio 路由运行](https://github.com/ashu1800/PRAgent/actions/runs/46503652912)均通过；这两次运行的宿主仍是 Wry IPC。
 - **已有工具结果边界**：已声明 App 的工具只把受支持的公开 `content` 部件转换为普通工具结果，不回退到 `structuredContent`、`_meta` 或原始资源对象。完整运行回归同时检查下游模型请求和落盘 JSONL：保留公开文本，排除 App 私有字段、资源和 MIME 标记；未启用 App 侧通道。
 - **未覆盖的产品验收**：真实 MCP Apps 的沙箱响应头及完整请求面（含非回环和浏览器特有请求类型）；主窗口、凭据与宿主存储隔离在应用拓扑中的验证；跨服务器／工具的消息绑定、重新加载失效、审批与协议握手，以及未来 App 侧通道的数据隔离。固定夹具不启用产品路径，不代替这些测试。

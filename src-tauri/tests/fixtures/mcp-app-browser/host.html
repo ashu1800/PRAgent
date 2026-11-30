@@ -2,11 +2,15 @@
 <meta charset="utf-8">
 <title>MCP App fixture host</title>
 <script>
+window.fixtureHostCanary = 'fixture-main-view';
 localStorage.setItem('fixture-main-view', 'fixture-main-storage');
 document.cookie = 'fixture-main=fixture-main-cookie; Path=/; SameSite=Lax';
 if (window.fixtureHostCanary === 'fixture-main-view' &&
     localStorage.getItem('fixture-main-view') === 'fixture-main-storage' &&
     document.cookie.includes('fixture-main=fixture-main-cookie')) {
-  window.ipc.postMessage('fixture-host-ready');
+  const invoke = window.__TAURI_INTERNALS__.invoke;
+  invoke('plugin:window|is_maximized').then(value => {
+    if (typeof value === 'boolean') return invoke('fixture_ipc_ready');
+  });
 }
 </script>

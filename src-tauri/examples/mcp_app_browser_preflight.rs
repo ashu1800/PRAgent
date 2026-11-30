@@ -1,6 +1,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -17,7 +18,6 @@ const WRAPPER: &str = include_str!("../tests/fixtures/mcp-app-browser/wrapper.ht
 const APP: &str = include_str!("../tests/fixtures/mcp-app-browser/app.html");
 const HOST: &str = include_str!("../tests/fixtures/mcp-app-browser/host.html");
 const RESULT_PREFIX: &str = "mcp-app-browser-preflight:";
-const HOST_READY: &str = "fixture-host-ready";
 const FIXTURE_ID: &str = "notes";
 const FIXTURE_TOOL: &str = "echo";
 const FIXTURE_URI: &str = "ui://notes/preview";
@@ -79,6 +79,65 @@ impl Drop for FixtureDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+struct HostProcess(Child);
+
+impl Drop for HostProcess {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[tauri::command]
+fn fixture_ipc_ready(ready: tauri::State<'_, PathBuf>) -> Result<(), String> {
+    std::fs::write(ready.inner(), "ready").map_err(|error| error.to_string())
+}
+
+fn tauri_host(origin: &str, workspace: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let mut context = tauri::generate_context!();
+    let config = context.config_mut();
+    config.build.dev_url = Some(url::Url::parse(origin)?);
+    let main = config
+        .app
+        .windows
+        .first_mut()
+        .ok_or("missing main window")?;
+    main.url = tauri::WebviewUrl::App("host".into());
+    main.data_directory = Some(workspace.join("tauri-host-profile"));
+    main.incognito = true;
+    tauri::Builder::default()
+        .manage(workspace.join("host.ready"))
+        .invoke_handler(tauri::generate_handler![fixture_ipc_ready])
+        .run(context)?;
+    Ok(())
+}
+
+fn start_host(
+    origin: &str,
+    fixture: &FixtureDir,
+) -> Result<HostProcess, Box<dyn std::error::Error>> {
+    let mut host = HostProcess(
+        Command::new(std::env::current_exe()?)
+            .arg("--tauri-host")
+            .arg(origin)
+            .arg(&fixture.0)
+            .stdin(Stdio::null())
+            .spawn()?,
+    );
+    let ready = fixture.0.join("host.ready");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if let Some(status) = host.0.try_wait()? {
+            return Err(format!("Tauri host exited before IPC check: {status}").into());
+        }
+        if ready.is_file() {
+            return Ok(host);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Err("Tauri host did not confirm its IPC and storage canaries".into())
 }
 
 #[derive(Default)]
@@ -159,6 +218,18 @@ fn load_app(fixture: &FixtureDir, html: &str) -> Result<String, Box<dyn std::err
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [mode, origin, workspace] = args.as_slice() {
+        if mode == "--tauri-host" {
+            return tauri_host(
+                origin.to_str().ok_or("invalid fixture URL")?,
+                Path::new(workspace),
+            );
+        }
+    }
+    if !args.is_empty() {
+        return Err("Unexpected browser fixture arguments".into());
+    }
     let fixture = FixtureDir::new()?;
     let canary = fixture.0.join("file-canary.txt");
     std::fs::write(&canary, "fixture-only")?;
@@ -173,7 +244,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let observed = Arc::new(Observations::default());
     let captured = Arc::clone(&observed);
     std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {
             match listener.accept() {
                 Ok((stream, _)) => serve(stream, &app, &captured),
@@ -185,38 +256,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    enum FixtureEvent {
-        HostReady,
-        AppReport(String),
-    }
-
-    let mut event_loop = EventLoopBuilder::<FixtureEvent>::with_user_event().build();
+    let _host = start_host(&origin, &fixture)?;
+    let mut event_loop = EventLoopBuilder::<String>::with_user_event().build();
     let proxy = event_loop.create_proxy();
-    let host_window = WindowBuilder::new()
-        .with_title("MCP App fixture host")
-        .build(&event_loop)?;
-    let mut host_context = WebContext::new(Some(fixture.0.join("host-profile")));
-    let host_url = format!("{origin}/host");
-    let allowed_host_url = host_url.clone();
-    let host_proxy = proxy.clone();
-    let host_builder = WebViewBuilder::new_with_web_context(&mut host_context)
-        .with_incognito(true)
-        .with_navigation_handler(move |url| url == allowed_host_url)
-        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-        .with_initialization_script("window.fixtureHostCanary = 'fixture-main-view';")
-        .with_ipc_handler(move |message| {
-            if message.body() == HOST_READY {
-                let _ = host_proxy.send_event(FixtureEvent::HostReady);
-            }
-        });
-    #[cfg(target_os = "linux")]
-    let host_webview = {
-        use tao::platform::unix::WindowExtUnix;
-        use wry::WebViewBuilderExtUnix;
-        host_builder.build_gtk(host_window.default_vbox().ok_or("missing GTK container")?)?
-    };
-    #[cfg(not(target_os = "linux"))]
-    let host_webview = host_builder.build(&host_window)?;
 
     let window = WindowBuilder::new()
         .with_title("MCP App browser preflight")
@@ -234,7 +276,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_document_title_changed_handler(move |title| {
             if let Some(result) = title.strip_prefix(RESULT_PREFIX) {
-                let _ = proxy.send_event(FixtureEvent::AppReport(result.to_owned()));
+                let _ = proxy.send_event(result.to_owned());
             }
         });
     #[cfg(target_os = "linux")]
@@ -319,36 +361,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             )?;
         }
     }
-    host_webview.load_url(&host_url)?;
+    webview.load_url(&wrapper_url)?;
 
     let deadline = Instant::now() + Duration::from_secs(10);
-    let mut host_ready = false;
     println!("native webview: {}", wry::webview_version()?);
     let status = event_loop.run_return(|event, _, control| {
         *control = ControlFlow::WaitUntil(deadline);
         match event {
-            Event::UserEvent(FixtureEvent::HostReady) if !host_ready => {
-                host_ready = true;
-                if let Err(error) = webview.load_url(&wrapper_url) {
-                    eprintln!("Could not start the isolated app view: {error}");
-                    *control = ControlFlow::ExitWithCode(1);
-                }
-            }
-            Event::UserEvent(FixtureEvent::AppReport(result)) => {
+            Event::UserEvent(result) => {
                 let requests = observed.network.load(Ordering::Relaxed);
                 let navigation = observed.child_navigation.load(Ordering::Relaxed);
                 let native_messages = observed.native_messages.load(Ordering::Relaxed);
-                let passed = host_ready
-                    && serde_json::from_str::<BrowserChecks>(&result)
-                        .is_ok_and(|checks| checks.passed())
+                let passed = serde_json::from_str::<BrowserChecks>(&result)
+                    .is_ok_and(|checks| checks.passed())
                     && requests == 0
                     && navigation == 0
                     && native_messages == 0;
-                println!("browser checks: {result}; host IPC ready: {host_ready}; loopback fetch: {requests}; child navigation: {navigation}; native messages: {native_messages}");
+                println!("browser checks: {result}; Tauri host IPC ready: true; loopback fetch: {requests}; child navigation: {navigation}; native messages: {native_messages}");
                 *control = ControlFlow::ExitWithCode(i32::from(!passed));
             }
             Event::NewEvents(_) if Instant::now() >= deadline => {
-                eprintln!("MCP App browser fixture timed out (host IPC ready: {host_ready})");
+                eprintln!("MCP App browser fixture timed out after Tauri host startup");
                 *control = ControlFlow::ExitWithCode(1);
             }
             _ => {}

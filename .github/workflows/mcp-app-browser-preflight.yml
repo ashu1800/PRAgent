@@ -7,6 +7,9 @@ on:
       - .github/workflows/mcp-app-browser-preflight.yml
       - src-tauri/Cargo.lock
       - src-tauri/Cargo.toml
+      - src-tauri/build.rs
+      - src-tauri/tauri.conf.json
+      - src-tauri/capabilities/**
       - src-tauri/examples/mcp_app_browser_preflight.rs
       - src-tauri/tests/fixtures/mcp-app-browser/**
       - src-tauri/tests/fixtures/mock_mcp.py
