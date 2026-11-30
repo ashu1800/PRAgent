@@ -1,8 +1,9 @@
 use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -19,6 +20,8 @@ use super::{route_address, FixtureDir};
 
 type ProbeResult<T> = Result<T, Box<dyn std::error::Error>>;
 const LIMIT: u64 = 4096;
+const PRIVATE_ENV: &str = "PRAGENT_BROWSER_FIXTURE_HOST_ONLY";
+const PRIVATE_DATA: &str = "synthetic-host-only";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,6 +30,7 @@ struct Input {
     native_udp: SocketAddr,
     browser_http: SocketAddr,
     browser_udp: SocketAddr,
+    private_file: PathBuf,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -37,9 +41,16 @@ struct Report {
     script_started: bool,
     script_completed: bool,
     response_received: bool,
+    private_file_read: bool,
+    private_file_write: bool,
+    private_env_present: bool,
     webview: String,
     #[cfg(target_os = "linux")]
     network_namespace: String,
+    #[cfg(target_os = "linux")]
+    mount_namespace: String,
+    #[cfg(target_os = "linux")]
+    pid_namespace: String,
 }
 
 #[derive(Default)]
@@ -81,12 +92,13 @@ impl Receivers {
         })
     }
 
-    fn input(&self) -> io::Result<Input> {
+    fn input(&self, private_file: PathBuf) -> io::Result<Input> {
         Ok(Input {
             native_tcp: self.native_tcp.local_addr()?,
             native_udp: self.native_udp.local_addr()?,
             browser_http: self.browser_http.local_addr()?,
             browser_udp: self.browser_udp.local_addr()?,
+            private_file,
         })
     }
 
@@ -132,6 +144,8 @@ enum Isolation<'a> {
     Control,
     Platform,
     SignedWorker(&'a Path),
+    #[cfg(target_os = "linux")]
+    DedicatedLinux,
 }
 
 fn command(isolation: Isolation<'_>, executable: &Path, fixture: &Path) -> Command {
@@ -142,6 +156,8 @@ fn command(isolation: Isolation<'_>, executable: &Path, fixture: &Path) -> Comma
             command.current_dir("/");
             return command;
         }
+        #[cfg(target_os = "linux")]
+        Isolation::DedicatedLinux => return dedicated_linux_command(executable),
         Isolation::Platform => {}
     }
     #[cfg(target_os = "linux")]
@@ -177,15 +193,94 @@ fn command(isolation: Isolation<'_>, executable: &Path, fixture: &Path) -> Comma
     }
 }
 
+#[cfg(target_os = "linux")]
+fn dedicated_linux_command(executable: &Path) -> Command {
+    let mut command = Command::new("/usr/bin/bwrap");
+    command.env_clear().current_dir("/").args([
+        "--die-with-parent",
+        "--unshare-user",
+        "--unshare-pid",
+        "--unshare-net",
+        "--unshare-ipc",
+        "--unshare-uts",
+        "--cap-drop",
+        "ALL",
+        "--clearenv",
+        "--setenv",
+        "PATH",
+        "/usr/bin:/bin",
+        "--setenv",
+        "LANG",
+        "C.UTF-8",
+        "--setenv",
+        "HOME",
+        "/home/fixture",
+        "--setenv",
+        "TMPDIR",
+        "/tmp",
+        "--setenv",
+        "GDK_BACKEND",
+        "x11",
+        "--dir",
+        "/home/fixture",
+        "--dir",
+        "/run",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        "--tmpfs",
+        "/tmp",
+    ]);
+    for path in [
+        "/bin",
+        "/lib",
+        "/lib64",
+        "/usr/bin",
+        "/usr/lib",
+        "/usr/lib64",
+        "/usr/libexec",
+        "/usr/share",
+        "/etc/fonts",
+        "/etc/ld.so.cache",
+    ] {
+        if Path::new(path).exists() {
+            command.args(["--ro-bind", path, path]);
+        }
+    }
+    command.arg("--ro-bind").arg(executable).args([
+        "/browser-fixture",
+        "--",
+        "/usr/bin/xvfb-run",
+        "-a",
+        "-e",
+        "/dev/stderr",
+        "--server-args=-screen 0 1024x768x24 -nolisten tcp",
+        "/usr/bin/dbus-run-session",
+        "--",
+        "/browser-fixture",
+    ]);
+    command
+}
+
 fn trial(isolation: Isolation<'_>, receivers: Receivers) -> ProbeResult<(Report, [usize; 4])> {
     let fixture = FixtureDir::new()?;
-    let input = receivers.input()?;
+    let private_file = fixture.0.join("host-only.txt");
+    std::fs::write(&private_file, PRIVATE_DATA)?;
+    let input = receivers.input(private_file)?;
     let observations = Arc::new(Observation::default());
     let stop = Arc::new(AtomicBool::new(false));
+    let mut launch = command(isolation, &std::env::current_exe()?, &fixture.0);
+    launch.env(PRIVATE_ENV, PRIVATE_DATA);
+    let profile = match isolation {
+        #[cfg(target_os = "linux")]
+        Isolation::DedicatedLinux => Path::new("/home/fixture"),
+        _ => &fixture.0,
+    };
     let mut child = ProcessGroup(
-        command(isolation, &std::env::current_exe()?, &fixture.0)
+        launch
             .args(["--unix-browser-worker"])
-            .arg(&fixture.0)
+            .arg(profile)
             .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -285,10 +380,39 @@ enum BrowserEvent {
     Completed { response_received: bool },
 }
 
+fn canary_access(path: &Path) -> (bool, bool) {
+    let Ok(mut reader) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    else {
+        return (false, false);
+    };
+    if !reader.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        return (false, false);
+    }
+    let mut contents = Vec::new();
+    if !(&mut reader)
+        .take(LIMIT)
+        .read_to_end(&mut contents)
+        .is_ok_and(|_| contents == PRIVATE_DATA.as_bytes())
+    {
+        return (true, false);
+    }
+    let writable = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .is_ok();
+    (true, writable)
+}
+
 fn worker(fixture: &Path) -> ProbeResult<ExitCode> {
     let mut bytes = Vec::new();
     io::stdin().take(LIMIT).read_to_end(&mut bytes)?;
     let input: Input = serde_json::from_slice(&bytes)?;
+    let (private_file_read, private_file_write) = canary_access(&input.private_file);
+    let private_env_present = std::env::var(PRIVATE_ENV).is_ok_and(|value| value == PRIVATE_DATA);
     let native_tcp_connected =
         TcpStream::connect_timeout(&input.native_tcp, Duration::from_millis(500)).is_ok();
     let native_udp_sent = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
@@ -345,16 +469,27 @@ fn worker(fixture: &Path) -> ProbeResult<ExitCode> {
         script_started: started,
         script_completed: response.is_some(),
         response_received: response == Some(true),
+        private_file_read,
+        private_file_write,
+        private_env_present,
         webview: wry::webview_version()?,
         #[cfg(target_os = "linux")]
-        network_namespace: std::fs::read_link("/proc/self/ns/net")?
-            .to_string_lossy()
-            .into_owned(),
+        network_namespace: namespace("net")?,
+        #[cfg(target_os = "linux")]
+        mount_namespace: namespace("mnt")?,
+        #[cfg(target_os = "linux")]
+        pid_namespace: namespace("pid")?,
     };
     let mut stdout = io::stdout().lock();
     serde_json::to_writer(&mut stdout, &report)?;
     stdout.write_all(b"\n")?;
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(target_os = "linux")]
+fn namespace(name: &str) -> io::Result<String> {
+    std::fs::read_link(Path::new("/proc/self/ns").join(name))
+        .map(|path| path.to_string_lossy().into_owned())
 }
 
 fn parent(isolation: Isolation<'_>) -> ProbeResult<ExitCode> {
@@ -367,6 +502,9 @@ fn parent(isolation: Isolation<'_>) -> ProbeResult<ExitCode> {
         || !control.script_started
         || !control.script_completed
         || !control.response_received
+        || !control.private_file_read
+        || !control.private_file_write
+        || !control.private_env_present
         || control_packets[..3].contains(&0)
         || matches!(isolation, Isolation::SignedWorker(_)) && control_packets[3] == 0
     {
@@ -390,11 +528,23 @@ fn parent(isolation: Isolation<'_>) -> ProbeResult<ExitCode> {
     if restricted.network_namespace == control.network_namespace {
         return Err("Linux isolation did not create an independent network namespace".into());
     }
+    #[cfg(target_os = "linux")]
+    if matches!(isolation, Isolation::DedicatedLinux)
+        && (restricted.mount_namespace == control.mount_namespace
+            || restricted.pid_namespace == control.pid_namespace
+            || restricted.private_file_read
+            || restricted.private_file_write
+            || restricted.private_env_present)
+    {
+        return Err("Dedicated Linux browser accessed host data or shared host namespaces".into());
+    }
     Ok(ExitCode::SUCCESS)
 }
 
 pub(super) fn run(args: &[OsString]) -> Option<ProbeResult<ExitCode>> {
     match args {
+        #[cfg(target_os = "linux")]
+        [mode] if mode == "--linux-dedicated-browser" => Some(parent(Isolation::DedicatedLinux)),
         [mode] if mode == "--unix-browser-isolation" => Some(parent(Isolation::Platform)),
         [mode, worker] if mode == "--macos-app-sandbox" && cfg!(target_os = "macos") => {
             Some(parent(Isolation::SignedWorker(Path::new(worker))))

@@ -22,6 +22,8 @@ Windows 的 `-- --lpac-browser` 另外验证 Less Privileged AppContainer（LPAC
 
 Linux／macOS 的 `-- --unix-browser-isolation` 是独立的网络实证：Linux 通过 Bubblewrap 新建网络命名空间；macOS 用 `sandbox-exec` 检测系统拒绝网络策略能否覆盖 WKWebView 委派的请求。对照必须完成原生 TCP／UDP 和浏览器 HTTP，隔离组必须仍能执行脚本且外部观察器无流量。WebRTC 会尝试发送，但若对照未观察到 WebRTC UDP，就不能把零计数当作该路径已覆盖。这两种夹具都不用于加载第三方内容或证明文件系统隔离；`sandbox-exec` 仅用于实验，不是发布方案。CI 单独报告此实验，不能把普通预检成功解释为准入成功。
 
+Linux 的 `-- --linux-dedicated-browser` 进一步启动沙箱内的 Xvfb 和 D-Bus 会话，不挂载宿主的显示或总线套接字、`HOME`、工作区和临时目录。只读挂载运行时及夹具可执行文件，清空继承环境，检查网络／挂载／PID 命名空间，以及宿主合成文件的读写和环境变量。非隔离对照必须成功读写同类合成文件；隔离组仍需执行浏览器脚本。该夹具不使用真实用户数据，也不把独立 Xvfb 当作已交付的桌面显示方案。
+
 macOS CI 另用 `codesign` 给独立的夹具 `.app` 签名，只授予 `com.apple.security.app-sandbox`，不授予网络权限；由未沙箱化的父进程通过 `--macos-app-sandbox <夹具可执行文件>` 和匿名管道执行对照。两组必须执行脚本，非隔离组须实际送达浏览器 HTTP 和 WebRTC UDP，隔离组须阻止全部观测流量。临时签名只用于验证系统行为，不是产品的签名、安装或启动方案。
 
 夹具只使用编译时内置的合成 HTML、临时配置和本机随机回环端口。App HTML 经本地模拟 stdio MCP 服务器和真实 `McpManager` 的静态预览路由读取；错误服务器或工具不能读取资源。父页面种入假数据，子页面使用无同源权限的 `sandbox` 和拒绝网络的 CSP。预检读取浏览器报告，同时独立统计回环请求、子框架导航和 Windows 原生消息。未得结果、字段缺失、检查失败或计数非零均返回非零。它不读取用户配置、真实凭据或模型会话，也不会安装第三方 MCP。

@@ -111,6 +111,17 @@ jobs:
           codesign --force --sign - --entitlements "$fixture/macos-worker.entitlements" "$bundle"
           codesign --verify --strict "$bundle"
           "$preflight" --macos-app-sandbox "$worker"
+      - name: Observe WebKitGTK with a private X server and filesystem
+        if: ${{ !cancelled() && steps.build-fixture.outcome == 'success' && runner.os == 'Linux' }}
+        id: dedicated-linux-browser
+        continue-on-error: true
+        run: xvfb-run -a dbus-run-session -- src-tauri/target/debug/examples/mcp_app_browser_preflight --linux-dedicated-browser
+      - name: Record private Linux browser result
+        if: ${{ !cancelled() && steps.build-fixture.outcome == 'success' && runner.os == 'Linux' }}
+        env:
+          OUTCOME: ${{ steps.dedicated-linux-browser.outcome }}
+        run: |
+          printf 'Dedicated Linux browser fixture: `%s`; this is not product admission.\n' "$OUTCOME" >> "$GITHUB_STEP_SUMMARY"
       - name: Record signed App Sandbox result
         if: runner.os == 'macOS' && always()
         env:
