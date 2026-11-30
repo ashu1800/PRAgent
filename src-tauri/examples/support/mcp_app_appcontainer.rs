@@ -97,6 +97,39 @@ struct ContainerReport {
     descendant: ProcessReport,
 }
 
+fn targets() -> io::Result<[NetworkCanaries; 3]> {
+    Ok([
+        NetworkCanaries::bind_on(Ipv4Addr::LOCALHOST.into())?,
+        NetworkCanaries::bind()?,
+        NetworkCanaries::bind_on(Ipv6Addr::LOCALHOST.into())?,
+    ])
+}
+
+fn inputs(canaries: &[NetworkCanaries], private_file: &Path) -> io::Result<ProbeInput> {
+    let destinations = canaries
+        .iter()
+        .map(|canary| {
+            let (tcp, udp) = canary.addresses()?;
+            Ok(Destination { tcp, udp })
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    Ok(ProbeInput {
+        destinations,
+        private_file: private_file.to_owned(),
+    })
+}
+
+fn capture(canaries: &[NetworkCanaries]) -> (usize, usize) {
+    let observed = Observations::default();
+    for canary in canaries {
+        canary.capture(&observed);
+    }
+    (
+        observed.non_loopback_http.load(Ordering::Relaxed),
+        observed.non_loopback_udp.load(Ordering::Relaxed),
+    )
+}
+
 fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
     value.as_ref().encode_wide().chain([0]).collect()
 }
@@ -476,27 +509,12 @@ fn run_parent(browser: bool) -> ProbeResult<ExitCode> {
         }
     }
 
-    let canaries = [
-        NetworkCanaries::bind_on(Ipv4Addr::LOCALHOST.into())?,
-        NetworkCanaries::bind()?,
-        NetworkCanaries::bind_on(Ipv6Addr::LOCALHOST.into())?,
-    ];
-    let destinations = canaries
-        .iter()
-        .map(|canary| {
-            let (tcp, udp) = canary.addresses()?;
-            Ok(Destination { tcp, udp })
-        })
-        .collect::<io::Result<Vec<_>>>()?;
-    let input = ProbeInput {
-        destinations,
-        private_file,
-    };
-    let control = probe(&input)?;
-    let control_observed = Observations::default();
-    for canary in &canaries {
-        canary.capture(&control_observed);
-    }
+    let control_canaries = targets()?;
+    let control_input = inputs(&control_canaries, &private_file)?;
+    let canaries = targets()?;
+    let input = inputs(&canaries, &private_file)?;
+    let control = probe(&control_input)?;
+    let (control_tcp, control_udp) = capture(&control_canaries);
     if control.app_container
         || !control.private_file_read
         || !control
@@ -504,31 +522,21 @@ fn run_parent(browser: bool) -> ProbeResult<ExitCode> {
             .iter()
             .chain(&control.udp)
             .all(|outcome| outcome.succeeded)
-        || control_observed.non_loopback_http.load(Ordering::Relaxed) != canaries.len()
-        || control_observed.non_loopback_udp.load(Ordering::Relaxed) != canaries.len()
+        || control_tcp != control_canaries.len()
+        || control_udp != control_canaries.len()
     {
         return Err(
             "Unrestricted control did not reach all AppContainer probe destinations".into(),
         );
     }
     if browser {
-        let control = inspect_browser(None, &executable, &render_dir, &input)?;
-        let observed = Observations::default();
-        for canary in &canaries {
-            canary.capture(&observed);
-        }
-        let control_tcp = observed.non_loopback_http.load(Ordering::Relaxed);
-        let control_udp = observed.non_loopback_udp.load(Ordering::Relaxed);
+        let control = inspect_browser(None, &executable, &render_dir, &control_input)?;
+        let (control_tcp, control_udp) = capture(&control_canaries);
         if control_tcp == 0 || control_udp == 0 {
             return Err(format!("Unrestricted WebView2 control did not exercise both observers: TCP {control_tcp}; UDP {control_udp}").into());
         }
         let isolated = inspect_browser(Some(&profile), &executable, &render_dir, &input)?;
-        let observed = Observations::default();
-        for canary in &canaries {
-            canary.capture(&observed);
-        }
-        let tcp = observed.non_loopback_http.load(Ordering::Relaxed);
-        let udp = observed.non_loopback_udp.load(Ordering::Relaxed);
+        let (tcp, udp) = capture(&canaries);
         println!("AppContainer WebView2: unrestricted TCP {control_tcp}; unrestricted UDP {control_udp}; isolated TCP {tcp}; isolated UDP {udp}; control processes {control}; isolated processes {isolated}");
         if tcp != 0 || udp != 0 {
             return Err("AppContainer WebView2 traffic reached the observer".into());
@@ -559,12 +567,7 @@ fn run_parent(browser: bool) -> ProbeResult<ExitCode> {
         )
         .into());
     }
-    let observed = Observations::default();
-    for canary in &canaries {
-        canary.capture(&observed);
-    }
-    let tcp = observed.non_loopback_http.load(Ordering::Relaxed);
-    let udp = observed.non_loopback_udp.load(Ordering::Relaxed);
+    let (tcp, udp) = capture(&canaries);
     let report: ContainerReport = serde_json::from_slice(&bytes)?;
     println!(
         "AppContainer probe: {}; observed TCP: {tcp}; observed UDP: {udp}",
