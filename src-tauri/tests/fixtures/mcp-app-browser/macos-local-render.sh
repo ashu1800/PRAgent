@@ -26,7 +26,8 @@ for variant in plain signed-network signed-offline; do
   codesign --verify --strict "$bundle"
 done
 
-python3 - "$scratch" <<'PY'
+capture_status=0
+python3 - "$scratch" <<'PY' || capture_status=$?
 import json
 from pathlib import Path
 import subprocess
@@ -58,3 +59,10 @@ if not offline_rendered:
     raise SystemExit('Offline App Sandbox did not render any local WKWebView source')
 print(f'Offline local rendering observed for: {", ".join(offline_rendered)}; this is not admission.')
 PY
+
+if [[ "$capture_status" -ne 0 ]]; then
+  /usr/bin/log show --last 3m --info --style compact --predicate \
+    '(process == "com.apple.WebKit.WebContent" OR process == "com.apple.WebKit.Networking" OR process == "BrowserWorker") AND (eventMessage CONTAINS[c] "sandbox" OR eventMessage CONTAINS[c] "terminat" OR eventMessage CONTAINS[c] "denied" OR eventMessage CONTAINS[c] "NetworkProcess")' \
+    | tail -n 45 || true
+fi
+exit "$capture_status"
