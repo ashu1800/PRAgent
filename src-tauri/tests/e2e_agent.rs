@@ -1552,6 +1552,153 @@ async fn e2e_anthropic_responses_gemini_protocols() {
 }
 
 #[tokio::test]
+async fn e2e_json_v1_cli_emits_header_and_terminal_event_on_stdout() {
+    let (base, agent_dir, workspace) = new_temp_env("json_v1");
+    let server = MockServer::start(vec![openai_chat_text_sse("Fixture response")]).await;
+    write_mock_provider_config(
+        &agent_dir,
+        "oai",
+        &server.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m",
+        65_536,
+    );
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_pragent-cli"));
+    command
+        .current_dir(&workspace)
+        .env("PRAGENT_AGENT_DIR", &agent_dir)
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(25),
+        command
+            .args([
+                "--mode",
+                "json",
+                "--no-session",
+                "--no-tools",
+                "--model",
+                "oai/m",
+                "Fixture prompt",
+            ])
+            .output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let records: Vec<Value> = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(records.iter().all(|record| record["protocolVersion"] == 1));
+    let header = records.first().unwrap();
+    assert_eq!(header["type"], "session");
+    assert_eq!(header["version"], 3);
+    let finish = records.last().unwrap();
+    assert_eq!(finish["type"], "runFinished");
+    assert_eq!(finish["sessionId"], header["id"]);
+    assert_eq!(finish["status"], "completed");
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
+async fn e2e_rpc_v1_interleaves_versioned_records_and_keeps_running_after_errors() {
+    let (base, agent_dir, workspace) = new_temp_env("rpc_v1");
+    let server = MockServer::start(vec![openai_chat_text_sse("Fixture response")]).await;
+    write_mock_provider_config(
+        &agent_dir,
+        "oai",
+        &server.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m",
+        65_536,
+    );
+    let session =
+        SessionManager::create_in_memory(&workspace, "oai", "m", ThinkingLevel::Off, None).unwrap();
+    let session_id = session.header.id.clone();
+    let missing = base.join("missing.jsonl");
+    let (mut writer, server_rx) = tokio::io::duplex(64 * 1024);
+    let (server_tx, client_rx) = tokio::io::duplex(64 * 1024);
+    let task = tokio::spawn(run_rpc_io(
+        server_rx,
+        server_tx,
+        session,
+        AgentRunOptions {
+            tools_override: Some(Vec::new()),
+            ..Default::default()
+        },
+        Some(agent_dir),
+    ));
+    let mut reader = BufReader::new(client_rx).lines();
+    let request = [
+        "invalid-json".to_owned(),
+        json!({"type":"switch_session","id":"missing","sessionPath":missing}).to_string(),
+        json!({"type":"get_protocol","id":"probe"}).to_string(),
+        json!({"type":"prompt","id":"start","message":"Fixture prompt"}).to_string(),
+    ]
+    .join("\n");
+    writer
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        let mut records = Vec::<Value>::new();
+        while !records.iter().any(|record| record["type"] == "runFinished")
+            || !records.iter().any(|record| record["id"] == "start")
+        {
+            let line = reader
+                .next_line()
+                .await
+                .unwrap()
+                .expect("RPC closed prematurely");
+            records.push(serde_json::from_str(&line).unwrap());
+        }
+        assert!(records.iter().all(|record| record["protocolVersion"] == 1));
+        let parse_failure = &records[0];
+        assert_eq!(parse_failure["command"], "parse");
+        assert_eq!(parse_failure["success"], false);
+        assert!(parse_failure.get("id").is_none());
+        let command_failure = &records[1];
+        assert_eq!(command_failure["id"], "missing");
+        assert_eq!(command_failure["command"], "switch_session");
+        assert_eq!(command_failure["success"], false);
+        assert!(command_failure["error"].is_string());
+        assert_eq!(
+            records[2]["data"],
+            json!({"protocol":"pragent-cli","version":1})
+        );
+        let start = records
+            .iter()
+            .find(|record| record["id"] == "start")
+            .unwrap();
+        let finish = records
+            .iter()
+            .find(|record| record["type"] == "runFinished")
+            .unwrap();
+        assert_eq!(finish["status"], "completed");
+        assert_eq!(finish["sessionId"], session_id);
+        assert_eq!(finish["runId"], start["data"]["runId"]);
+        assert!(records
+            .iter()
+            .any(|record| record["type"] == "textDelta" && record["delta"] == "Fixture response"));
+    })
+    .await
+    .expect("RPC contract timed out");
+    drop(writer);
+    tokio::time::timeout(std::time::Duration::from_secs(5), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
 async fn e2e_project_trust_checks_rpc_prompt_expansion_and_model_context() {
     use pragent_lib::config::project_trust::{set_project_trust, ProjectTrust};
 

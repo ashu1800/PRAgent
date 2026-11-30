@@ -35,6 +35,23 @@ use crate::session::schema::SessionPayload;
 use crate::tools::bash::BashTool;
 use crate::tools::{AgentTool, ToolContext, ALL_BUILTIN_TOOL_NAMES};
 
+const CLI_PROTOCOL_VERSION: u32 = 1;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VersionedRecord<T> {
+    protocol_version: u32,
+    #[serde(flatten)]
+    record: T,
+}
+
+fn protocol_line<T: Serialize>(record: T) -> serde_json::Result<String> {
+    serde_json::to_string(&VersionedRecord {
+        protocol_version: CLI_PROTOCOL_VERSION,
+        record,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliMode {
     Gui,
@@ -513,8 +530,8 @@ MODES:
   -p, --print                Run single prompt non-interactively and print final response
   --mode <text|json|rpc>     Headless output/protocol mode:
                                text  Print plain text output (same as -p)
-                               json  Emit structured AgentStreamEvent JSONL lines on stdout
-                               rpc   Bidirectional JSONL RPC protocol on stdin/stdout
+                               json  Emit versioned JSONL session and events on stdout
+                               rpc   Bidirectional JSONL on stdin/stdout (get_protocol for version)
 
 SESSION OPTIONS:
   -c, --continue             Continue most recent session for working directory
@@ -1273,7 +1290,11 @@ pub async fn run_oneshot_headless(
     mgr.header.ensure_workspace_available()?;
     let cwd = PathBuf::from(&mgr.header.cwd);
     let session_id = mgr.header.id.clone();
-    let header_json = serde_json::to_value(&mgr.header)?;
+    let header_line = if mode == CliMode::Json {
+        Some(protocol_line(&mgr.header)?)
+    } else {
+        None
+    };
     let (prepared_text, prepared_imgs) = prepare_user_prompt_parts(&cwd, prompt_text, Vec::new());
 
     let mut parts = vec![UserContentPart::Text {
@@ -1305,11 +1326,9 @@ pub async fn run_oneshot_headless(
     let sess_run = Arc::clone(&session_arc);
     let sid_run = session_id.clone();
 
-    if mode == CliMode::Json {
-        if let Ok(line) = serde_json::to_string(&header_json) {
-            println!("{line}");
-            let _ = std::io::stdout().flush();
-        }
+    if let Some(line) = header_line {
+        println!("{line}");
+        let _ = std::io::stdout().flush();
     }
 
     tokio::spawn(async move {
@@ -1326,19 +1345,17 @@ pub async fn run_oneshot_headless(
         .await;
     });
 
-    let mut exit_code = 0i32;
+    let mut exit_code = 1i32;
     let mut printed_any = false;
     while let Some(ev) = ev_rx.recv().await {
         match mode {
             CliMode::Json => {
-                if let Ok(line) = serde_json::to_string(&ev) {
+                if let Ok(line) = protocol_line(&ev) {
                     println!("{line}");
                     let _ = std::io::stdout().flush();
                 }
                 if let AgentStreamEvent::RunFinished { ref status, .. } = ev {
-                    if status != "completed" {
-                        exit_code = 1;
-                    }
+                    exit_code = i32::from(status != "completed");
                     break;
                 }
             }
@@ -1358,11 +1375,11 @@ pub async fn run_oneshot_headless(
                     if printed_any {
                         println!();
                     }
-                    if status != "completed" {
+                    exit_code = i32::from(status != "completed");
+                    if exit_code != 0 {
                         if let Some(err) = error {
                             eprintln!("Error: {err}");
                         }
-                        exit_code = 1;
                     }
                     break;
                 }
@@ -1415,6 +1432,10 @@ pub enum RpcCommand {
         mode: String,
     },
     Abort {
+        #[serde(default)]
+        id: Option<String>,
+    },
+    GetProtocol {
         #[serde(default)]
         id: Option<String>,
     },
@@ -1545,6 +1566,7 @@ impl RpcCommand {
             | RpcCommand::SendRecovered { id, .. }
             | RpcCommand::RemoveRecovered { id, .. }
             | RpcCommand::Abort { id }
+            | RpcCommand::GetProtocol { id }
             | RpcCommand::GetState { id }
             | RpcCommand::GetMessages { id }
             | RpcCommand::SetModel { id, .. }
@@ -1576,6 +1598,7 @@ impl RpcCommand {
             RpcCommand::SendRecovered { .. } => "send_recovered",
             RpcCommand::RemoveRecovered { .. } => "remove_recovered",
             RpcCommand::Abort { .. } => "abort",
+            RpcCommand::GetProtocol { .. } => "get_protocol",
             RpcCommand::GetState { .. } => "get_state",
             RpcCommand::GetMessages { .. } => "get_messages",
             RpcCommand::SetModel { .. } => "set_model",
@@ -1615,7 +1638,7 @@ struct RpcResponse {
 }
 
 fn rpc_ok(command: &'static str, id: Option<String>, data: Option<Value>) -> String {
-    serde_json::to_string(&RpcResponse {
+    protocol_line(RpcResponse {
         record_type: "response",
         command,
         success: true,
@@ -1627,7 +1650,7 @@ fn rpc_ok(command: &'static str, id: Option<String>, data: Option<Value>) -> Str
 }
 
 fn rpc_err(command: &'static str, id: Option<String>, error: String) -> String {
-    serde_json::to_string(&RpcResponse {
+    protocol_line(RpcResponse {
         record_type: "response",
         command,
         success: false,
@@ -1687,7 +1710,7 @@ where
     let line_tx_ev = line_tx.clone();
     let ev_fwd_task = tokio::spawn(async move {
         while let Some(ev) = ev_rx.recv().await {
-            if let Ok(json_line) = serde_json::to_string(&ev) {
+            if let Ok(json_line) = protocol_line(&ev) {
                 let _ = line_tx_ev.send(json_line);
             }
         }
@@ -1719,7 +1742,8 @@ where
         let cmd_id = cmd.id();
         let cmd_name = cmd.command_name();
 
-        let res: AppResult<Option<Value>> = match cmd {
+        let res: AppResult<Option<Value>> = async {
+            match cmd {
             RpcCommand::Prompt {
                 message,
                 images,
@@ -1780,18 +1804,15 @@ where
                 .await
             }
             RpcCommand::RemoveRecovered { item_id, mode, .. } => {
-                async {
-                    let session = get_rpc_session(&state, &current_session_id)?;
-                    let mut mgr = session.lock().await;
-                    if state.is_running(&current_session_id) {
-                        return Err(AppError::Session(
-                            "Resolve recovered inputs after the current run finishes".into(),
-                        ));
-                    }
-                    let removed = mgr.remove_input(&mode, &item_id)?;
-                    Ok(Some(json!({ "removed": removed.is_some() })))
+                let session = get_rpc_session(&state, &current_session_id)?;
+                let mut mgr = session.lock().await;
+                if state.is_running(&current_session_id) {
+                    return Err(AppError::Session(
+                        "Resolve recovered inputs after the current run finishes".into(),
+                    ));
                 }
-                .await
+                let removed = mgr.remove_input(&mode, &item_id)?;
+                Ok(Some(json!({ "removed": removed.is_some() })))
             }
             RpcCommand::Abort { .. } => {
                 if let Some(h) = state.active_runs.get(&current_session_id) {
@@ -1799,6 +1820,10 @@ where
                 }
                 Ok(Some(json!({ "aborted": true })))
             }
+            RpcCommand::GetProtocol { .. } => Ok(Some(json!({
+                "protocol": "pragent-cli",
+                "version": CLI_PROTOCOL_VERSION,
+            }))),
             RpcCommand::GetState { .. } => {
                 let session_arc = get_rpc_session(&state, &current_session_id)?;
                 let mgr = session_arc.lock().await;
@@ -2146,10 +2171,7 @@ where
                 let paths = PiPaths::resolve_with_dir(run_opts.agent_dir_override.as_deref());
                 let (cwd, settings) = {
                     let mgr = session_arc.lock().await;
-                    if let Err(err) = mgr.header.ensure_workspace_available() {
-                        let _ = line_tx.send(rpc_err("bash", id, err.to_string()));
-                        continue;
-                    }
+                    mgr.header.ensure_workspace_available()?;
                     (
                         PathBuf::from(&mgr.header.cwd),
                         effective_cli_settings(&paths, Path::new(&mgr.header.cwd)),
@@ -2159,12 +2181,8 @@ where
                 if crate::commands::agent_cmd::is_read_only_permission(
                     settings.permission_mode.as_deref(),
                 ) {
-                    let _ = line_tx.send(rpc_err(
-                        "bash",
-                        id,
-                        "Blocked by Read-Only permission policy".to_string(),
-                    ));
-                    continue;
+                    let _ = line_tx.send(rpc_err("bash", id, "Blocked by Read-Only permission policy".into()));
+                    return Ok(None);
                 }
                 let cancel = CancellationToken::new();
                 *active_bash_cancel.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -2239,7 +2257,7 @@ where
                 });
                 active_run_handles.retain(|h| !h.is_finished());
                 active_run_handles.push(jh);
-                continue;
+                Ok(None)
             }
             RpcCommand::AbortBash { .. } => {
                 if let Some(cancel) = active_bash_cancel
@@ -2267,10 +2285,13 @@ where
                 export_session_to_html(&mgr, &dest)?;
                 Ok(Some(json!({ "path": dest.to_string_lossy().to_string() })))
             }
-        };
+            }
+        }
+        .await;
 
         let reply_line = match res {
-            Ok(data) => rpc_ok(cmd_name, cmd_id, data),
+            Ok(Some(data)) => rpc_ok(cmd_name, cmd_id, Some(data)),
+            Ok(None) => continue,
             Err(e) => rpc_err(cmd_name, cmd_id, e.to_string()),
         };
         let _ = line_tx.send(reply_line);
@@ -2446,6 +2467,29 @@ fn spawn_rpc_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jsonl_v1_adds_a_version_without_changing_agent_event_fields() {
+        let event = AgentStreamEvent::TextDelta {
+            content_index: 2,
+            delta: "fixture".into(),
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&protocol_line(&event).unwrap()).unwrap(),
+            json!({"protocolVersion": 1, "type": "textDelta", "contentIndex": 2, "delta": "fixture"})
+        );
+        assert!(serde_json::to_value(event)
+            .unwrap()
+            .get("protocolVersion")
+            .is_none());
+        let session =
+            SessionManager::create_in_memory(Path::new("."), "", "", ThinkingLevel::Off, None)
+                .unwrap();
+        let header: Value = serde_json::from_str(&protocol_line(&session.header).unwrap()).unwrap();
+        assert_eq!(header["protocolVersion"], 1);
+        assert_eq!(header["version"], 3);
+        assert_eq!(header["type"], "session");
+    }
 
     #[test]
     fn doctor_parses_options_and_whitelists_public_diagnostics() {

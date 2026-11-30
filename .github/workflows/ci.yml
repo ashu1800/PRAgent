@@ -65,3 +65,5 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml
       - name: Build CLI binary
         run: cargo build --manifest-path src-tauri/Cargo.toml --bin pragent-cli
+      - name: Verify read-only JSONL RPC contract
+        run: node scripts/cli-rpc-smoke.mjs
