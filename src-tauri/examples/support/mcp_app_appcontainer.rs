@@ -1069,7 +1069,7 @@ void run();
         let list = browser_environment.GetProcessInfos()?;
         let mut count = 0;
         list.Count(&mut count)?;
-        if count == 0 || count > 32 {
+        if count > 32 {
             return Err("WebView2 process discovery returned an invalid count".into());
         }
         let mut processes = Vec::new();
@@ -1086,9 +1086,14 @@ void run();
         }
         processes
     };
+    let mut browser_version = Default::default();
+    unsafe {
+        view.environment()
+            .BrowserVersionString(&mut browser_version)?
+    };
     let report = BrowserReport {
         executed: status == 0,
-        webview_version: wry::webview_version()?,
+        webview_version: webview2_com::take_pwstr(browser_version),
         browser_pid,
         processes,
         page_started: started.get(),
