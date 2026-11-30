@@ -164,6 +164,57 @@ test("one Enter burst submits exactly once", async ({ page }) => {
   expect(await callCount(page, "agent_prompt")).toBe(1);
 });
 
+test("edits queued text in place and safely restores the original image to the draft", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  await expect(page.locator('aside [aria-current="page"]')).toContainText("修复 formatDuration");
+  const input = page.locator("[data-composer-input]");
+  await input.fill("请执行需要审批的命令");
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await expect.poll(() => callCount(page, "agent_prompt")).toBe(1);
+  const approve = page.getByRole("button", { name: "本次允许", exact: true });
+  await expect(approve).toBeVisible();
+
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXioAAAAASUVORK5CYII=", "base64");
+  const files = page.locator('input[type="file"][accept*="image/png"]');
+  await files.setInputFiles({ name: "queued.png", mimeType: "image/png", buffer: png });
+  await expect(page.getByAltText("queued.png", { exact: true })).toBeVisible();
+  await input.fill("第一条排队文本");
+  await input.press("Enter");
+  await input.fill("第二条排队文本");
+  await input.press("Enter");
+  const edit = page.getByRole("button", { name: "编辑排队消息" });
+  await expect(edit).toHaveCount(2);
+
+  await files.setInputFiles({ name: "draft.png", mimeType: "image/png", buffer: png });
+  await expect(page.getByAltText("draft.png", { exact: true })).toBeVisible();
+  await input.fill("正在写的草稿");
+  await edit.first().click();
+  const editor = page.getByRole("textbox", { name: "编辑排队消息" });
+  await expect(editor).toHaveValue("第一条排队文本");
+  await editor.fill("第一条编辑后");
+  await page.getByRole("button", { name: "保存修改", exact: true }).click();
+  const restore = page.getByRole("button", { name: "取消并恢复到输入框" });
+  await expect(page.getByText(/^(第一条编辑后|第二条排队文本)$/)).toHaveText([
+    "第一条编辑后",
+    "第二条排队文本",
+  ]);
+  await expect(page.getByText("1 张图片", { exact: true })).toBeVisible();
+  await expect(input).toHaveValue("正在写的草稿");
+  await expect(page.getByAltText("draft.png", { exact: true })).toBeVisible();
+
+  await restore.first().click();
+  await expect(restore).toHaveCount(1);
+  await expect(input).toHaveValue("正在写的草稿\n第一条编辑后");
+  await expect(page.getByAltText("queued.png", { exact: true })).toBeVisible();
+  await expect(page.getByAltText("draft.png", { exact: true })).toBeVisible();
+
+  await edit.click();
+  await editor.fill("消息尚未保存");
+  await approve.click();
+  await expect(page.getByRole("alert")).toContainText("这条消息已离开队列");
+  await expect(input).toHaveValue("正在写的草稿\n第一条编辑后");
+});
+
 test("terminal survives switching workbench tabs", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
   await page.getByRole("button", { name: "终端" }).first().click();
@@ -437,17 +488,77 @@ test("settings modal supports nav search filtering, theme buttons, and reduced m
   await expect(settings.getByRole("heading", { name: /快捷键|Hotkeys/i })).toBeVisible();
 });
 
-test("completed turn shows always-visible file diff summary and opens Changes pane on click", async ({ page }) => {
+test("reasoning levels hide redundant API values and save explicit mappings", async ({ page }) => {
+  await open(page, "scenario=session&theme=light");
+  await page.keyboard.press("Control+Comma");
+  const settings = page.getByRole("dialog", { name: "设置" });
+  const openModel = async () => {
+    await settings.getByRole("button", { name: "模型", exact: true }).click();
+    await settings.getByRole("button", { name: "编辑", exact: true }).click();
+    await settings.getByRole("button", { name: "Mock Sonnet", exact: true }).click();
+  };
+  const savedLevels = () => page.evaluate(async () => {
+    const ipc = (window as unknown as {
+      __TAURI_INTERNALS__: { invoke(cmd: string): Promise<import("../../src/types/ipc").ConfigBundle> };
+    }).__TAURI_INTERNALS__;
+    return (await ipc.invoke("config_get_state")).modelsConfig.providers.mock.models[0].reasoningLevels;
+  });
+  await openModel();
+
+  const lowApi = settings.getByRole("button", { name: "low 的 API 参数值" });
+  await expect(lowApi).toContainText("→ minimal");
+  await expect(settings.getByRole("button", { name: "high 的 API 参数值" })).toHaveText("API");
+  await expect(settings.getByRole("textbox", { name: /API 参数值/ })).toHaveCount(0);
+
+  const low = settings.getByRole("combobox", { name: "档位 1" });
+  await expect(low.getByRole("option", { name: "high", exact: true })).toBeDisabled();
+  await lowApi.press("Enter");
+  const apiValue = settings.getByRole("textbox", { name: /low 的 API 参数值/ });
+  await expect(apiValue).toHaveValue("minimal");
+  await apiValue.fill("balanced");
+  await lowApi.click();
+
+  await settings.getByRole("combobox", { name: "档位 2" }).selectOption("medium");
+  await settings.getByRole("button", { name: "保存更改" }).click();
+  await expect(settings.getByText("✓ 已保存")).toBeVisible();
+  expect(await savedLevels()).toEqual([
+    { level: "low", apiValue: "balanced" },
+    { level: "medium", apiValue: "medium" },
+  ]);
+
+  await page.keyboard.press("Escape");
+  await expect(settings).toBeHidden();
+  await page.keyboard.press("Control+Comma");
+  await openModel();
+  await expect(lowApi).toContainText("→ balanced");
+  await expect(settings.getByRole("button", { name: "medium 的 API 参数值" })).toHaveText("API");
+  await lowApi.click();
+  await apiValue.fill("");
+  await lowApi.click();
+  await expect(lowApi).toHaveText("API");
+  await settings.getByRole("button", { name: "保存更改" }).click();
+  await expect(settings.getByText("✓ 已保存")).toBeVisible();
+  expect((await savedLevels())?.[0]).toEqual({ level: "low", apiValue: "low" });
+});
+
+test("completed turn shows recorded file diffs and command exit code separately from repository changes", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
 
-  const diffBtn = page.getByRole("button", { name: /1 个文件已变更|1 file changed/i });
+  const receipt = page.getByRole("region", { name: "本轮变更与命令" });
+  const diffBtn = receipt.getByRole("button", { name: /本轮变更与命令/ });
   await expect(diffBtn).toBeVisible();
   await expect(diffBtn).toContainText("+4");
-  await expect(diffBtn).toContainText("-2");
+  await expect(diffBtn).toContainText("−2");
 
   await diffBtn.click();
-  await expect(page.getByText(/Git 变更 \(\d+\)|Git Changes \(\d+\)/i)).toBeVisible();
-  await expect(page.getByText("src/lib/format.ts").first()).toBeVisible();
+  await expect(diffBtn).toHaveAttribute("aria-expanded", "true");
+  await receipt.getByRole("button", { name: /src\/lib\/format\.ts/ }).click();
+  await expect(receipt.getByText(/Number\.isFinite\(ms\)/)).toBeVisible();
+  await expect(receipt.getByText("退出码 0")).toBeVisible();
+  await receipt.getByRole("button", { name: "仓库变更" }).click();
+  const changes = page.getByRole("complementary").filter({ has: page.getByRole("tab", { name: "未暂存 (1)" }) });
+  await expect(changes.getByText("Git 变更 (1)")).toBeVisible();
+  await expect(changes.getByRole("button", { name: /src\/lib\/format\.ts/ })).toBeVisible();
 });
 
 test("Shift+Tab toggles plan mode while composer textarea is focused", async ({ page }) => {
@@ -561,16 +672,18 @@ test("new session inherits previous session model and thinking level", async ({ 
 test("SessionPanel git changes card renders compact filename with trailing line counts", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
   const panel = page.locator("aside:visible").last();
-  const gitHeader = panel.locator("button", { hasText: /Git 变更|Git changes/i }).first();
+  const gitTitle = { name: /^(Git 变更|Git changes)$/i };
+  const gitCard = panel.locator("section").filter({ has: page.getByRole("button", gitTitle) });
+  const gitHeader = gitCard.getByRole("button", gitTitle);
   await expect(gitHeader).toBeVisible();
-  await expect(gitHeader).toContainText("+4");
-  await expect(gitHeader).toContainText("-2");
-  const rowBtn = panel.locator("button", { hasText: "format.ts" }).first();
+  await expect(gitCard.getByText("+4", { exact: true })).toBeVisible();
+  await expect(gitCard.getByText("-2", { exact: true })).toBeVisible();
+  await gitHeader.click();
+  const rowBtn = gitCard.getByRole("button", { name: /format\.ts/ });
   await expect(rowBtn).toBeVisible();
   await expect(rowBtn).not.toContainText("src/lib/format.ts");
   await expect(rowBtn).toContainText("+4");
   await expect(rowBtn).toContainText("-2");
-  await expect(panel.locator("button", { hasText: /后台任务|Background tasks/i })).toHaveCount(0);
 });
 
 test("GitHub updater checks, downloads, and prompts relaunch", async ({ page }) => {

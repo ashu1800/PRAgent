@@ -14,6 +14,8 @@ pub struct SessionSummary {
     pub session_id: String,
     pub session_path: String,
     pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_cwd: Option<String>,
     pub name: Option<String>,
     pub preview_text: String,
     pub updated_at: String,
@@ -43,8 +45,15 @@ pub fn session_dir_for_cwd(cwd: &Path) -> PathBuf {
 }
 
 pub fn new_session_file_path(cwd: &Path, session_id: &str) -> PathBuf {
+    new_session_file_path_in(&PiPaths::resolve(), cwd, session_id)
+}
+
+pub(crate) fn new_session_file_path_in(paths: &PiPaths, cwd: &Path, session_id: &str) -> PathBuf {
     let ts = Utc::now().format("%Y-%m-%dT%H-%M-%S-%3fZ");
-    session_dir_for_cwd(cwd).join(format!("{ts}_{session_id}.jsonl"))
+    paths
+        .sessions_dir()
+        .join(encode_cwd(cwd))
+        .join(format!("{ts}_{session_id}.jsonl"))
 }
 
 pub fn list_sessions(cwd_filter: Option<&Path>, limit: usize) -> AppResult<Vec<SessionSummary>> {
@@ -110,6 +119,20 @@ pub fn list_sessions_in_root(
 const SUMMARY_SCAN_LINES: usize = 50;
 /// Bytes read from the tail to find the latest `SessionInfo` (renames are appended).
 const SUMMARY_TAIL_BYTES: u64 = 64 * 1024;
+
+pub(crate) fn read_session_header(path: &Path) -> AppResult<SessionHeader> {
+    use std::io::{BufRead, Read};
+    let file = std::fs::File::open(path)?;
+    let mut line = String::new();
+    std::io::BufReader::new(file.take(64 * 1024)).read_line(&mut line)?;
+    let header: SessionHeader = serde_json::from_str(line.trim_start_matches('\u{FEFF}'))?;
+    if header.record_type != "session" {
+        return Err(crate::error::AppError::InvalidArg(
+            "Invalid session header".into(),
+        ));
+    }
+    Ok(header)
+}
 
 fn read_session_summary(path: &Path) -> AppResult<Option<SessionSummary>> {
     // mtime tracks the last appended entry (entries are appended line by line); fall back
@@ -213,6 +236,7 @@ fn read_session_summary(path: &Path) -> AppResult<Option<SessionSummary>> {
         session_id: header.id,
         session_path: path.to_string_lossy().to_string(),
         cwd: header.cwd,
+        project_cwd: header.worktree.map(|worktree| worktree.project_cwd),
         name,
         preview_text,
         updated_at,
@@ -233,6 +257,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("s.jsonl");
         let header = SessionHeader {
+            worktree: None,
             record_type: "session".to_string(),
             version: 3,
             id: "sess".to_string(),

@@ -1,5 +1,5 @@
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -13,7 +13,7 @@ use crate::agent::state::{
     PlanReviewDecision, QueuedInput, ToolApprovalDecision,
 };
 use crate::agent::system_prompt::{
-    apply_subagent_turn_guidance, build_system_prompt_with_options,
+    apply_subagent_turn_guidance, build_system_prompt_for_trust,
     build_transient_mode_reminder_with_timeline, timeline_task_language_instruction,
     SubagentTurnGuidance, SystemPromptOptions, TEAM_POLICY_INSTRUCTIONS,
     TIMELINE_PLANNING_INSTRUCTIONS, TIMELINE_WORKER_INSTRUCTIONS,
@@ -23,14 +23,19 @@ use crate::agent::timeline_exec::{build_timeline_turn_reminder, handle_timeline_
 use crate::agent::timeline_reports::{
     check_and_emit_due_reports, resolve_report_language, ReportSnapshot,
 };
+use crate::agent::user_question::{self, UserQuestion};
 use crate::config::auth::AuthStore;
 use crate::config::models::{
-    build_resolved_providers, find_resolved_model, load_models_config, resolve_provider_retry,
+    build_resolved_providers, load_models_config, resolve_provider_retry, resolve_session_model,
     ResolvedModel,
 };
 use crate::config::oauth::refresh_oauth_if_expired;
 use crate::config::paths::PiPaths;
-use crate::config::settings::{load_settings, merge_settings, PiSettings};
+use crate::config::project_trust::ProjectTrust;
+use crate::config::settings::{
+    load_project_settings, load_project_settings_for_trust, load_settings, merge_settings,
+    PiSettings,
+};
 use crate::config::ui_prefs::load_ui_prefs;
 use crate::error::{AppError, AppResult};
 use crate::llm::registry::ProviderRegistry;
@@ -38,6 +43,10 @@ use crate::llm::{
     is_context_overflow_error, AgentMessage, AssistantContentPart, LlmRequest, LlmStreamEvent,
     StopReason, TokenUsage, ToolResultContentPart, UserContentPart,
 };
+use crate::mcp::discovery::{self, Discovery};
+use crate::mcp::manager::McpCatalogTool;
+use crate::mcp::resources::{self as mcp_resources, ResourceAction};
+use crate::mcp::{load_mcp_config, McpManager, McpToolExposure};
 use crate::session::compaction::{
     commit_compaction_summary, complete_text_once, execute_compaction_job, prepare_compaction_job,
 };
@@ -158,6 +167,8 @@ pub enum AgentStreamEvent {
         steering: Vec<QueuedInput>,
         #[serde(rename = "followUp")]
         follow_up: Vec<QueuedInput>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        recovered: Vec<QueuedInput>,
     },
     Retrying {
         attempt: u32,
@@ -202,11 +213,26 @@ pub enum AgentStreamEvent {
         #[serde(rename = "toolName")]
         tool_name: String,
         arguments: serde_json::Value,
+        #[serde(rename = "projectMcpUrl", skip_serializing_if = "Option::is_none")]
+        project_mcp_url: Option<String>,
     },
     ToolApprovalResolved {
         #[serde(rename = "approvalId")]
         approval_id: String,
         approved: bool,
+    },
+    UserQuestionRequested {
+        #[serde(rename = "runId")]
+        run_id: String,
+        #[serde(rename = "requestId")]
+        request_id: String,
+        question: UserQuestion,
+    },
+    UserQuestionResolved {
+        #[serde(rename = "runId")]
+        run_id: String,
+        #[serde(rename = "requestId")]
+        request_id: String,
     },
     GoalUpdated {
         goal: Option<GoalState>,
@@ -266,13 +292,13 @@ pub enum EventSink {
 
 impl EventSink {
     pub fn send(&self, event: AgentStreamEvent) {
+        self.try_send(event);
+    }
+
+    pub(crate) fn try_send(&self, event: AgentStreamEvent) -> bool {
         match self {
-            EventSink::Tauri(ch) => {
-                let _ = ch.send(event);
-            }
-            EventSink::Channel(tx) => {
-                let _ = tx.send(event);
-            }
+            EventSink::Tauri(ch) => ch.send(event).is_ok(),
+            EventSink::Channel(tx) => tx.send(event).is_ok(),
         }
     }
 }
@@ -323,12 +349,23 @@ impl Default for AgentRunOptions {
     }
 }
 
+pub enum InitialUserMessage {
+    New(AgentMessage),
+    Saved(Box<crate::session::schema::SessionLine>),
+}
+
+impl From<AgentMessage> for InitialUserMessage {
+    fn from(message: AgentMessage) -> Self {
+        Self::New(message)
+    }
+}
+
 pub async fn start_agent_run(
     state: Arc<AppRuntimeState>,
     session_arc: Arc<tokio::sync::Mutex<SessionManager>>,
     session_id: String,
     run_id: String,
-    initial_user_msg: AgentMessage,
+    initial_user_msg: InitialUserMessage,
     handle: ActiveRunHandle,
     channel: Channel<AgentStreamEvent>,
 ) {
@@ -356,7 +393,7 @@ pub async fn start_agent_run_with_sink(
     session_arc: Arc<tokio::sync::Mutex<SessionManager>>,
     session_id: String,
     run_id: String,
-    initial_user_msg: AgentMessage,
+    initial_user_msg: impl Into<InitialUserMessage>,
     handle: ActiveRunHandle,
     options: AgentRunOptions,
     sink: EventSink,
@@ -371,15 +408,10 @@ pub async fn start_agent_run_with_sink(
     if is_root {
         let (session_path, provider, model_id) = {
             let mgr = session_arc.lock().await;
-            let cwd = PathBuf::from(&mgr.header.cwd);
+            let project = Path::new(&mgr.header.cwd);
             let paths = PiPaths::resolve_with_dir(options.agent_dir_override.as_deref());
             let global = load_settings(&paths.global_settings_path()).unwrap_or_default();
-            let proj_path = paths.project_settings_path(&cwd);
-            let proj = if proj_path.exists() {
-                load_settings(&proj_path).ok()
-            } else {
-                None
-            };
+            let proj = load_project_settings(&paths, project).ok().flatten();
             let settings = merge_settings(&global, proj.as_ref());
             let built = mgr.build_context(&settings);
             (
@@ -406,7 +438,7 @@ pub async fn start_agent_run_with_sink(
         &state,
         &session_arc,
         &session_id,
-        initial_user_msg,
+        initial_user_msg.into(),
         &handle,
         &options,
         &sink,
@@ -431,15 +463,23 @@ pub async fn start_agent_run_with_sink(
         }
     }
 
-    flush_queued_inputs(&session_arc, &handle, is_root).await;
+    if is_root {
+        persist_subagent_inbox_items(&session_arc, handle.drain_subagent_inbox()).await;
+    }
 
     if is_root && options.auto_title && matches!(result, Ok(false)) {
         maybe_auto_title_session(&session_arc, &session_id, &options, &handle.cancel, &sink).await;
     }
 
+    let mgr = session_arc.lock().await;
     state
         .active_runs
         .remove_if(&session_id, |_, existing| existing.run_id == run_id);
+    sink.send(AgentStreamEvent::QueueUpdated {
+        steering: Vec::new(),
+        follow_up: Vec::new(),
+        recovered: mgr.recovered_inputs(None),
+    });
 
     match result {
         Ok(aborted) => {
@@ -476,6 +516,7 @@ pub async fn start_agent_run_with_sink(
 struct TurnLlmSetup {
     paths: PiPaths,
     cwd: PathBuf,
+    project_trust: Option<ProjectTrust>,
     settings: PiSettings,
     resolved_providers: Vec<crate::config::models::ResolvedProvider>,
     context_build: crate::session::manager::SessionContextBuild,
@@ -490,17 +531,12 @@ async fn resolve_turn_llm_setup(
     let paths = PiPaths::resolve_with_dir(options.agent_dir_override.as_deref());
     let cwd = {
         let mgr = session_arc.lock().await;
+        mgr.header.ensure_workspace_available()?;
         PathBuf::from(&mgr.header.cwd)
     };
     let global_settings = load_settings(&paths.global_settings_path())?;
-    let proj_settings = {
-        let p = paths.project_settings_path(&cwd);
-        if p.exists() {
-            Some(load_settings(&p)?)
-        } else {
-            None
-        }
-    };
+    let project_trust = ProjectTrust::inspect(&paths, &cwd).ok();
+    let proj_settings = load_project_settings_for_trust(&paths, &cwd, project_trust.as_ref())?;
     let settings = merge_settings(&global_settings, proj_settings.as_ref());
     let models_cfg = load_models_config(&paths.models_path())?;
     let resolved_providers = build_resolved_providers(&models_cfg);
@@ -509,30 +545,19 @@ async fn resolve_turn_llm_setup(
     let (context_build, mut api_key, model) = {
         let mgr = session_arc.lock().await;
         let built = mgr.build_context(&settings);
-        let resolved_model = if !built.active_provider.trim().is_empty()
-            && !built.active_model_id.trim().is_empty()
-        {
-            find_resolved_model(
-                &resolved_providers,
-                &built.active_provider,
-                &built.active_model_id,
-            )
-        } else {
-            None
-        }
-        .or_else(|| {
-            resolved_providers
-                .iter()
-                .find_map(|p| p.models.first().cloned())
-        })
+        let resolved_model = resolve_session_model(
+            &resolved_providers,
+            &built.active_provider,
+            &built.active_model_id,
+        )
         .ok_or_else(|| {
-            if resolved_providers.is_empty() {
+            if built.active_provider.trim().is_empty() && built.active_model_id.trim().is_empty() {
                 AppError::Config(
-                    "尚未配置模型供应商，请前往「设置 → 模型与密钥」添加供应商与模型。".to_string(),
+                    "尚未配置模型，请前往「设置 → 模型与密钥」添加供应商与模型。".to_string(),
                 )
             } else {
                 AppError::Config(format!(
-                    "Model not found: {}/{}",
+                    "Selected model is unavailable: {}/{}. Choose another model to continue.",
                     built.active_provider, built.active_model_id
                 ))
             }
@@ -561,6 +586,7 @@ async fn resolve_turn_llm_setup(
     Ok(TurnLlmSetup {
         paths,
         cwd,
+        project_trust,
         settings,
         resolved_providers,
         context_build,
@@ -727,36 +753,17 @@ async fn maybe_auto_title_session(
 }
 
 async fn execute_mcp_tool(
-    options: &AgentRunOptions,
-    tool_name: &str,
+    manager: &McpManager,
+    tool: &McpCatalogTool,
     args: serde_json::Value,
     cancel: CancellationToken,
 ) -> ToolExecutionOutput {
-    let Some(manager) = options.mcp_manager.as_ref() else {
-        return ToolExecutionOutput {
-            content: vec![ToolResultContentPart::Text {
-                text: format!("MCP tool `{tool_name}` is unavailable in this run"),
-            }],
-            is_error: true,
-            details: None,
-        };
-    };
-    match manager.execute_tool(tool_name, args, cancel).await {
-        Some(Ok(output)) => truncate_mcp_tool_output(output),
-        Some(Err(error)) => ToolExecutionOutput {
-            content: vec![ToolResultContentPart::Text {
-                text: format!("MCP tool `{tool_name}` failed: {error}"),
-            }],
-            is_error: true,
-            details: None,
-        },
-        None => ToolExecutionOutput {
-            content: vec![ToolResultContentPart::Text {
-                text: format!("Unknown MCP tool: {tool_name}"),
-            }],
-            is_error: true,
-            details: None,
-        },
+    match manager.execute_advertised_tool(tool, args, cancel).await {
+        Ok(output) => truncate_mcp_tool_output(output),
+        Err(error) => error_tool_output(format!(
+            "MCP tool `{}` failed: {error}",
+            tool.definition.name
+        )),
     }
 }
 
@@ -780,44 +787,55 @@ async fn run_loop(
     state: &Arc<AppRuntimeState>,
     session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
     session_id: &str,
-    initial_user_msg: AgentMessage,
+    initial: InitialUserMessage,
     handle: &ActiveRunHandle,
     options: &AgentRunOptions,
     channel: &EventSink,
 ) -> AppResult<bool> {
-    {
-        let mut mgr = session_arc.lock().await;
-        if let Some(source) = options.initial_message_source.clone() {
-            let saved = mgr.append_payload(SessionPayload::SubagentMessage {
-                message: initial_user_msg.clone(),
-                source: source.clone(),
-            })?;
-            if options.subagent_meta.is_none() {
-                channel.send(AgentStreamEvent::SubagentInboxAppended {
-                    session_id: session_id.to_string(),
-                    entry: Box::new(DisplayEntry::Message {
-                        id: saved.id,
-                        timestamp: saved.timestamp,
-                        label: None,
-                        message: initial_user_msg,
-                        source: Some(Box::new(source)),
-                    }),
-                });
+    match initial {
+        InitialUserMessage::Saved(entry) => emit_saved_user_message(channel, *entry),
+        InitialUserMessage::New(initial_user_msg) => {
+            let mut mgr = session_arc.lock().await;
+            if let Some(source) = options.initial_message_source.clone() {
+                let saved = mgr.append_payload(SessionPayload::SubagentMessage {
+                    message: initial_user_msg.clone(),
+                    source: source.clone(),
+                })?;
+                if options.subagent_meta.is_none() {
+                    channel.send(AgentStreamEvent::SubagentInboxAppended {
+                        session_id: session_id.to_string(),
+                        entry: Box::new(DisplayEntry::Message {
+                            id: saved.id,
+                            timestamp: saved.timestamp,
+                            label: None,
+                            message: initial_user_msg,
+                            source: Some(Box::new(source)),
+                        }),
+                    });
+                }
+            } else {
+                mgr.append_payload(SessionPayload::Message {
+                    message: initial_user_msg,
+                })?;
             }
-        } else {
-            mgr.append_payload(SessionPayload::Message {
-                message: initial_user_msg,
-            })?;
         }
     }
 
     let registry = ProviderRegistry::new();
-    let session_id = {
+    let (session_id, record_file_rewind) = {
         let mgr = session_arc.lock().await;
-        mgr.header.id.clone()
+        (
+            mgr.header.id.clone(),
+            mgr.persist && options.subagent_meta.is_none(),
+        )
     };
+    let file_rewind_dir = record_file_rewind.then(|| {
+        let paths = PiPaths::resolve_with_dir(options.agent_dir_override.as_deref());
+        crate::session::file_rewind::record_directory(&paths.file_rewind_dir(), &session_id)
+    });
     type SystemPromptCacheKey = (
         PathBuf,
+        Option<ProjectTrust>,
         Option<String>,
         Option<Vec<String>>,
         Option<String>,
@@ -825,9 +843,23 @@ async fn run_loop(
     );
     let mut cached_system_key: Option<SystemPromptCacheKey> = None;
     let mut cached_system_prompt = String::new();
+    let mut mcp_discovery = Discovery::default();
+    let mcp_manager = options.mcp_manager.as_deref();
+    let project_mcp = if let Some(manager) = mcp_manager.filter(|_| !options.non_interactive) {
+        let cwd = PathBuf::from(&session_arc.lock().await.header.cwd);
+        let paths = PiPaths::resolve_with_dir(options.agent_dir_override.as_deref());
+        manager.for_project(&paths, &cwd)
+    } else {
+        None
+    };
+    let project_mcp = project_mcp.as_ref();
     let mut turn_index = 0usize;
     let mut stale_timeline_steps: u32 = 0;
-    let report_snapshot_slot: Arc<tokio::sync::RwLock<Option<ReportSnapshot>>> =
+    struct ReportContext {
+        snapshot: ReportSnapshot,
+        mcp_tools: Vec<McpCatalogTool>,
+    }
+    let report_snapshot_slot: Arc<tokio::sync::RwLock<Option<ReportContext>>> =
         Arc::new(tokio::sync::RwLock::new(None));
     type ReportRoute = (
         Arc<dyn crate::llm::LlmProvider>,
@@ -835,6 +867,7 @@ async fn run_loop(
         Option<String>,
         PiSettings,
         Option<String>,
+        Option<ProjectTrust>,
     );
     let report_route_slot: Arc<tokio::sync::RwLock<Option<ReportRoute>>> =
         Arc::new(tokio::sync::RwLock::new(None));
@@ -845,6 +878,8 @@ async fn run_loop(
         let route_slot = Arc::clone(&report_route_slot);
         let sink_clone = channel.clone();
         let cancel_clone = report_cancel.clone();
+        let paths = PiPaths::resolve_with_dir(options.agent_dir_override.as_deref());
+        let mcp = options.mcp_manager.clone();
         Some(tokio::spawn(async move {
             let mut retry_at: HashMap<i32, crate::agent::timeline_reports::ReportRetryEntry> =
                 HashMap::new();
@@ -861,10 +896,43 @@ async fn run_loop(
                     break;
                 }
                 let route_opt = route_slot.read().await.clone();
-                let Some((prov, mdl, key, cfg, app_loc)) = route_opt else {
+                let Some((prov, mdl, key, cfg, app_loc, trust)) = route_opt else {
                     continue;
                 };
-                let snap = snap_slot.read().await.clone();
+                if let Some(trust) = trust
+                    .as_ref()
+                    .filter(|trust| trust.trusted_root().is_some())
+                {
+                    let cwd = PathBuf::from(&sess_arc.lock().await.header.cwd);
+                    if !trust.still_trusted(&paths, &cwd) {
+                        continue;
+                    }
+                }
+                let snap = snap_slot.read().await.as_ref().map(|context| {
+                    let mut snap = context.snapshot.clone();
+                    let config = mcp
+                        .as_ref()
+                        .filter(|_| !context.mcp_tools.is_empty())
+                        .and_then(|manager| load_mcp_config(manager.config_path()).ok());
+                    snap.tools.retain(|definition| {
+                        if definition.name == discovery::SEARCH_TOOL {
+                            return false;
+                        }
+                        if mcp_resources::is_tool(&definition.name) {
+                            return false;
+                        }
+                        if !definition.name.starts_with("mcp__") {
+                            return true;
+                        }
+                        config.as_ref().is_some_and(|config| {
+                            context.mcp_tools.iter().any(|tool| {
+                                tool.definition.name == definition.name
+                                    && tool.current_exposure(config) == Some(tool.exposure)
+                            })
+                        })
+                    });
+                    snap
+                });
                 check_and_emit_due_reports(
                     &sess_arc,
                     &cfg,
@@ -907,6 +975,7 @@ async fn run_loop(
         let TurnLlmSetup {
             paths,
             cwd,
+            project_trust,
             settings,
             resolved_providers,
             mut context_build,
@@ -924,6 +993,43 @@ async fn run_loop(
         let allow_special_tools = effective_tool_selection
             .as_ref()
             .is_none_or(|s| !s.is_empty());
+        let perm_mode = options
+            .permission_mode_override
+            .as_deref()
+            .or(settings.permission_mode.as_deref())
+            .unwrap_or("full")
+            .trim()
+            .to_ascii_lowercase();
+        let read_only = matches!(perm_mode.as_str(), "readonly" | "read_only" | "read-only");
+        let allow_outside_workspace = perm_mode == "full";
+        let mcp_catalog = if let Some(manager) =
+            mcp_manager.filter(|_| allow_special_tools && !context_build.plan_mode && !read_only)
+        {
+            let (mut global, project) = tokio::select! {
+                _ = handle.cancel.cancelled() => return Ok(true),
+                catalogs = async { tokio::join!(manager.catalog(), async {
+                    if let Some(project) = project_mcp { project.catalog().await } else { Default::default() }
+                }) } => catalogs,
+            };
+            for (name, tool) in project {
+                global.entry(name).or_insert(tool);
+            }
+            global
+        } else {
+            BTreeMap::new()
+        };
+        let (mcp_resource_servers, project_resource_servers) = if let Some(manager) = mcp_manager
+            .filter(|_| allow_special_tools && (perm_mode != "confirm" || !options.non_interactive))
+        {
+            tokio::select! {
+                _ = handle.cancel.cancelled() => return Ok(true),
+                servers = async { tokio::join!(manager.resource_servers(), async {
+                    if let Some(project) = project_mcp { project.resource_servers().await } else { Default::default() }
+                }) } => servers,
+            }
+        } else {
+            Default::default()
+        };
         let sub_cfg = settings.subagent.clone().unwrap_or_default();
         let subagent_enabled = sub_cfg.is_enabled();
         let team_default_enabled = subagent_enabled && sub_cfg.is_team_enabled();
@@ -943,18 +1049,21 @@ async fn run_loop(
         let app_locale = load_ui_prefs(&paths.ui_prefs_path()).ok().map(|p| p.locale);
         let include_goal_tools = options.include_goal_tools && allow_special_tools;
         let include_subagent_tools = subagent_enabled && allow_special_tools;
+        let allow_user_questions = allow_special_tools
+            && !options.non_interactive
+            && options.subagent_meta.is_none()
+            && matches!(channel, EventSink::Tauri(_));
         let mut turn_tools = tool_definitions_for_run(
             effective_tool_selection.as_deref(),
             include_goal_tools,
             include_subagent_tools,
             sub_cfg.allows_model_selection(),
         );
+        if allow_user_questions {
+            turn_tools.push(user_question::definition());
+        }
         if allow_special_tools {
-            if let Some(mcp_manager) = options.mcp_manager.as_ref() {
-                turn_tools.extend(mcp_manager.tool_definitions().await);
-            }
-            // Keep `exit_plan_mode` statically registered on root runs so toggling Plan Mode
-            // never invalidates the leading `tools` KV cache prefix.
+            // Keep the plan review tool registered; Plan Mode is checked again at execution.
             if options.subagent_meta.is_none() {
                 turn_tools.push(exit_plan_mode_tool_definition());
                 if timeline_enabled {
@@ -972,14 +1081,17 @@ async fn run_loop(
         // Keep base system prompt bytes stable across turns unless cwd, shell override, tool selection, or CLI prompt overrides changed
         let sys_key: SystemPromptCacheKey = (
             cwd.clone(),
+            project_trust.clone(),
             settings.shell_path.clone(),
             effective_tool_selection.clone(),
             options.custom_system_prompt.clone(),
             options.append_system_prompt.clone(),
         );
         if cached_system_key.as_ref() != Some(&sys_key) {
-            cached_system_prompt = build_system_prompt_with_options(
+            cached_system_prompt = build_system_prompt_for_trust(
+                &paths,
                 &cwd,
+                project_trust.as_ref(),
                 SystemPromptOptions {
                     shell_override: settings.shell_path.as_deref(),
                     selected_tools: effective_tool_selection.as_deref(),
@@ -1114,10 +1226,69 @@ async fn run_loop(
         let mut attempt = 0u32;
         let mut overflow_recovered = false;
 
-        let assistant_msg = loop {
+        let (
+            assistant_msg,
+            mcp_search_advertised,
+            advertised_mcp,
+            advertised_resources,
+            advertised_project_resources,
+        ) = loop {
             attempt += 1;
             if handle.cancel.is_cancelled() {
                 return Ok(true);
+            }
+            if project_trust
+                .as_ref()
+                .is_some_and(|trust| !trust.still_trusted(&paths, &cwd))
+            {
+                return Err(AppError::Config("Project trust changed during the run. Start a new turn to use the current trust settings.".into()));
+            }
+            let mut request_tools = turn_tools.clone();
+            fn available_resources(
+                manager: Option<&McpManager>,
+                servers: &crate::mcp::manager::ResourceServers,
+            ) -> crate::mcp::manager::ResourceServers {
+                manager
+                    .map(|manager| {
+                        servers
+                            .iter()
+                            .filter(|(id, connection)| {
+                                manager.check_resource_route(id, connection).is_ok()
+                            })
+                            .map(|(id, connection)| (id.clone(), Arc::clone(connection)))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            }
+            let advertised_resources = available_resources(mcp_manager, &mcp_resource_servers);
+            let advertised_project_resources =
+                available_resources(project_mcp, &project_resource_servers);
+            if !advertised_resources.is_empty() || !advertised_project_resources.is_empty() {
+                request_tools.extend(mcp_resources::definitions());
+            }
+            let (mcp_search, advertised_mcp) = if mcp_catalog.is_empty() || context_build.plan_mode
+            {
+                (false, Default::default())
+            } else {
+                let global = mcp_manager.and_then(|manager| manager.load_configuration().ok());
+                let project = project_mcp.and_then(|manager| manager.load_configuration().ok());
+                mcp_discovery.advertised(&mcp_catalog, |tool| {
+                    let current = if tool.project { &project } else { &global };
+                    current
+                        .as_ref()
+                        .is_some_and(|config| tool.current_exposure(config) == Some(tool.exposure))
+                })
+            };
+            if mcp_search {
+                request_tools.push(discovery::search_definition());
+            }
+            for exposure in [McpToolExposure::Direct, McpToolExposure::Deferred] {
+                request_tools.extend(
+                    advertised_mcp
+                        .values()
+                        .filter(|tool| tool.exposure == exposure)
+                        .map(|tool| (*tool.definition).clone()),
+                );
             }
 
             let mut req_messages = context_build.llm_messages.clone();
@@ -1150,16 +1321,24 @@ async fn run_loop(
                         api_key.clone(),
                         settings.clone(),
                         app_locale.clone(),
+                        project_trust.clone(),
                     ));
-                    *report_snapshot_slot.write().await = Some(ReportSnapshot {
-                        messages: req_messages.clone(),
-                        system_prompt: system_prompt.clone(),
-                        tools: turn_tools.clone(),
-                        thinking_level: context_build.thinking_level,
-                        thinking_budgets: settings.thinking_budgets.clone().unwrap_or_default(),
-                        tool_count: context_build.timeline_state.tool_count,
-                        seq: context_build.timeline_state.tool_count,
-                        time: chrono::Utc::now().timestamp_millis(),
+                    *report_snapshot_slot.write().await = Some(ReportContext {
+                        snapshot: ReportSnapshot {
+                            messages: req_messages.clone(),
+                            system_prompt: system_prompt.clone(),
+                            tools: request_tools.clone(),
+                            thinking_level: context_build.thinking_level,
+                            thinking_budgets: settings.thinking_budgets.clone().unwrap_or_default(),
+                            tool_count: context_build.timeline_state.tool_count,
+                            seq: context_build.timeline_state.tool_count,
+                            time: chrono::Utc::now().timestamp_millis(),
+                        },
+                        mcp_tools: advertised_mcp
+                            .values()
+                            .filter(|tool| !tool.project)
+                            .map(|tool| (**tool).clone())
+                            .collect(),
                     });
                 }
             }
@@ -1169,7 +1348,7 @@ async fn run_loop(
                 api_key: api_key.clone(),
                 system_prompt: system_prompt.clone(),
                 messages: req_messages,
-                tools: turn_tools.clone(),
+                tools: request_tools,
                 thinking_level: context_build.thinking_level,
                 thinking_budgets: settings.thinking_budgets.clone().unwrap_or_default(),
                 max_tokens_override: None,
@@ -1177,6 +1356,7 @@ async fn run_loop(
                 session_id: Some(session_id.clone()),
             };
 
+            session_arc.lock().await.sync_session_log()?;
             let (tx, mut rx) = mpsc::unbounded_channel();
             let prov_clone = Arc::clone(&provider);
             let cancel_clone = handle.cancel.clone();
@@ -1275,7 +1455,13 @@ async fn run_loop(
 
             match outcome {
                 StreamCollectOutcome::Success(msg) => {
-                    break msg;
+                    break (
+                        msg,
+                        mcp_search,
+                        advertised_mcp,
+                        advertised_resources,
+                        advertised_project_resources,
+                    );
                 }
                 StreamCollectOutcome::Aborted(partial_msg) => {
                     let mut mgr = session_arc.lock().await;
@@ -1447,9 +1633,13 @@ async fn run_loop(
         };
         let saved_assistant = {
             let mut mgr = session_arc.lock().await;
-            mgr.append_payload(SessionPayload::Message {
+            let saved = mgr.append_payload(SessionPayload::Message {
                 message: assistant_msg,
-            })?
+            })?;
+            if !tool_calls.is_empty() {
+                mgr.sync_session_log()?;
+            }
+            saved
         };
         channel.send(AgentStreamEvent::MessageEnd {
             entry_id: saved_assistant.id,
@@ -1459,17 +1649,18 @@ async fn run_loop(
             provider: assistant_provider,
             model_id: assistant_model_id,
         });
+        if stop_reason == StopReason::Error {
+            return Err(AppError::Llm("Model ended the turn with an error".into()));
+        }
 
         // 4. Execute tool calls if any
         if tool_calls.is_empty() {
+            if stop_reason == StopReason::Aborted || handle.cancel.is_cancelled() {
+                return Ok(true);
+            }
             // Drain any queued steering messages first so mid-run user redirections are never lost
             // when a turn ends with text only.
-            let steering_msgs = drain_steering_messages(handle, channel);
-            if !steering_msgs.is_empty() {
-                let mut mgr = session_arc.lock().await;
-                for u_msg in steering_msgs {
-                    append_user_message_and_emit(&mut mgr, channel, u_msg)?;
-                }
+            if apply_queued_input(session_arc, handle, channel, "steer").await? {
                 continue;
             }
 
@@ -1500,18 +1691,9 @@ async fn run_loop(
                         woke_with_input = true;
                         break;
                     }
-                    let steer = drain_steering_messages(handle, channel);
-                    if !steer.is_empty() {
-                        let mut mgr = session_arc.lock().await;
-                        for u_msg in steer {
-                            append_user_message_and_emit(&mut mgr, channel, u_msg)?;
-                        }
-                        woke_with_input = true;
-                        break;
-                    }
-                    if let Some(follow) = pop_follow_up_message(handle, channel) {
-                        let mut mgr = session_arc.lock().await;
-                        append_user_message_and_emit(&mut mgr, channel, follow)?;
+                    if apply_queued_input(session_arc, handle, channel, "steer").await?
+                        || apply_queued_input(session_arc, handle, channel, "followUp").await?
+                    {
                         woke_with_input = true;
                         break;
                     }
@@ -1531,18 +1713,9 @@ async fn run_loop(
                             woke_with_input = true;
                             break;
                         }
-                        let steer = drain_steering_messages(handle, channel);
-                        if !steer.is_empty() {
-                            let mut mgr = session_arc.lock().await;
-                            for u_msg in steer {
-                                append_user_message_and_emit(&mut mgr, channel, u_msg)?;
-                            }
-                            woke_with_input = true;
-                            break;
-                        }
-                        if let Some(follow) = pop_follow_up_message(handle, channel) {
-                            let mut mgr = session_arc.lock().await;
-                            append_user_message_and_emit(&mut mgr, channel, follow)?;
+                        if apply_queued_input(session_arc, handle, channel, "steer").await?
+                            || apply_queued_input(session_arc, handle, channel, "followUp").await?
+                        {
                             woke_with_input = true;
                             break;
                         }
@@ -1557,10 +1730,9 @@ async fn run_loop(
             }
 
             // Check Follow-up queue
-            let next_follow = pop_follow_up_message(handle, channel);
-            if let Some(user_msg) = next_follow {
-                let mut mgr = session_arc.lock().await;
-                append_user_message_and_emit(&mut mgr, channel, user_msg)?;
+            if apply_queued_input(session_arc, handle, channel, "steer").await?
+                || apply_queued_input(session_arc, handle, channel, "followUp").await?
+            {
                 continue;
             }
 
@@ -1606,16 +1778,9 @@ async fn run_loop(
             return Ok(false);
         }
 
-        // Permission mode is turn-wide; compute it once for both the parallel and serial
-        // tool-execution paths below.
-        let perm_mode = options
-            .permission_mode_override
-            .as_deref()
-            .or(settings.permission_mode.as_deref())
-            .unwrap_or("full")
-            .trim()
-            .to_ascii_lowercase();
-        let allow_outside_workspace = perm_mode == "full";
+        let question_index = tool_calls
+            .iter()
+            .position(|(_, name, _)| name == user_question::TOOL_NAME);
 
         let mut steered = false;
         let mut tc_idx = 0usize;
@@ -1623,6 +1788,21 @@ async fn run_loop(
             if handle.cancel.is_cancelled() {
                 persist_aborted_tool_results(session_arc, channel, &tool_calls[tc_idx..]).await;
                 return Ok(true);
+            }
+
+            if question_index.is_some_and(|index| index != tc_idx) {
+                let (tc_id, tc_name, _) = &tool_calls[tc_idx];
+                persist_and_emit_tool_result(
+                    session_arc,
+                    channel,
+                    tc_id,
+                    tc_name,
+                    0,
+                    error_tool_output("Skipped because `ask_user` must be called alone. Review its result before issuing more tool calls.".to_string()),
+                )
+                .await?;
+                tc_idx += 1;
+                continue;
             }
 
             let batch_len = if is_parallel_readonly_tool(&tool_calls[tc_idx].1) {
@@ -1660,6 +1840,8 @@ async fn run_loop(
                         shell_path_override: settings.shell_path.clone(),
                         output_tx: Some(out_tx),
                         allow_outside_workspace,
+                        file_rewind: None,
+                        jobs: None,
                     };
                     let tc_id = tc_id.clone();
                     let tc_name = tc_name.clone();
@@ -1756,9 +1938,42 @@ async fn run_loop(
                 shell_path_override: settings.shell_path.clone(),
                 output_tx: Some(out_tx),
                 allow_outside_workspace,
+                jobs: (tc_name == "bash").then(|| {
+                    crate::tools::jobs::JobContext::new(
+                        Arc::clone(&state.jobs),
+                        session_id.clone(),
+                        cwd.clone(),
+                        handle.run_id.clone(),
+                        options
+                            .subagent_meta
+                            .as_ref()
+                            .map(|meta| (meta.root_session_id.as_str(), meta.self_name.as_str())),
+                    )
+                }),
+                file_rewind: file_rewind_dir
+                    .as_ref()
+                    .filter(|_| matches!(tc_name.as_str(), "write" | "edit"))
+                    .map(
+                        |directory| crate::session::file_rewind::FileRewindRecorder {
+                            directory: directory.clone(),
+                            session_id: session_id.clone(),
+                            call_id: tc_id.clone(),
+                        },
+                    ),
             };
 
             let is_mcp_tool = tc_name.starts_with("mcp__");
+            let mcp_target = advertised_mcp
+                .get(tc_name.as_str())
+                .copied()
+                .and_then(|tool| {
+                    (if tool.project {
+                        project_mcp
+                    } else {
+                        mcp_manager
+                    })
+                    .map(|manager| (manager, tool))
+                });
             // MCP annotations are untrusted hints from the server; treat every MCP
             // tool as mutating for local permission policy.
             let is_mutating_tool =
@@ -1773,28 +1988,139 @@ async fn run_loop(
                 Ok(error_tool_output(format!(
                     "Malformed JSON arguments for tool `{tc_name}`: {parse_err}. Re-emit valid JSON matching the tool parameters schema."
                 )))
-            } else if is_mutating_tool
-                && matches!(perm_mode.as_str(), "readonly" | "read_only" | "read-only")
-            {
-                Ok(error_tool_output(format!(
-                    "Blocked by Read-Only permission policy: `{tc_name}` is disabled in Read-Only mode."
-                )))
-            } else if is_mutating_tool && perm_mode == "confirm" {
-                match check_tool_approval(
-                    tc_id,
-                    tc_name,
-                    tc_args,
-                    handle,
-                    channel,
-                    options.non_interactive,
-                )
-                .await
-                {
-                    Ok(None) => {
-                        if is_mcp_tool {
-                            Ok(execute_mcp_tool(
-                                options,
+            } else if tc_name == discovery::SEARCH_TOOL {
+                let result = if mcp_search_advertised && !plan_mode_active(session_arc).await {
+                    let global = mcp_manager.and_then(|manager| manager.load_configuration().ok());
+                    let project = project_mcp.and_then(|manager| manager.load_configuration().ok());
+                    mcp_discovery.search(
+                        &mcp_catalog,
+                        |tool| {
+                            let current = if tool.project { &project } else { &global };
+                            current.as_ref().is_some_and(|config| {
+                                tool.current_exposure(config) == Some(tool.exposure)
+                            })
+                        },
+                        tc_args,
+                    )
+                } else {
+                    Err("MCP tool discovery is unavailable in this request.".into())
+                };
+                Ok(match result {
+                    Ok(text) => ToolExecutionOutput {
+                        content: vec![ToolResultContentPart::Text { text }],
+                        is_error: false,
+                        details: None,
+                    },
+                    Err(error) => error_tool_output(error),
+                })
+            } else if mcp_resources::is_tool(tc_name) {
+                let request = ResourceAction::parse(tc_name, tc_args).and_then(|action| {
+                    if advertised_resources.is_empty() && advertised_project_resources.is_empty() {
+                        return Err("MCP resource access is unavailable in this request.".into());
+                    }
+                    let mut project_url = None;
+                    if let Some(server) = action.server() {
+                        let (manager, connection) = mcp_manager
+                            .zip(advertised_resources.get(server))
+                            .or_else(|| {
+                                let connection = advertised_project_resources.get(server)?;
+                                project_url = connection.config.url.as_deref();
+                                project_mcp.zip(Some(connection))
+                            })
+                            .ok_or("That MCP resource server is not available in this request.")?;
+                        manager.check_resource_route(server, connection)?;
+                    }
+                    Ok((project_url, action))
+                });
+                match request {
+                    Err(error) => Ok(error_tool_output(error)),
+                    Ok((project_url, action)) => {
+                        let approval = if (perm_mode == "confirm" || project_url.is_some())
+                            && action.server().is_some()
+                        {
+                            check_tool_approval(
+                                tc_id,
                                 tc_name,
+                                tc_args,
+                                handle,
+                                channel,
+                                options.non_interactive,
+                                project_url,
+                            )
+                            .await
+                        } else {
+                            Ok(None)
+                        };
+                        match approval {
+                            Ok(None) => tokio::select! {
+                                biased;
+                                _ = handle.cancel.cancelled() => Err(AppError::Aborted),
+                                result = action.execute(mcp_manager, project_mcp, &advertised_resources, &advertised_project_resources) => Ok(match result {
+                                    Ok(parts) => ToolExecutionOutput {
+                                        content: parts.into_iter().map(|text| ToolResultContentPart::Text { text }).collect(),
+                                        is_error: false,
+                                        details: None,
+                                    },
+                                    Err(error) => error_tool_output(error),
+                                }),
+                            },
+                            Ok(Some(output)) => Ok(output),
+                            Err(error) => Err(error),
+                        }
+                    }
+                }
+            } else if is_mutating_tool {
+                let plan_denial = || {
+                    error_tool_output(format!(
+                        "Blocked by Plan Mode: `{tc_name}` cannot run before plan approval."
+                    ))
+                };
+                let denied = if plan_mode_active(session_arc).await {
+                    Ok(Some(plan_denial()))
+                } else if read_only {
+                    Ok(Some(error_tool_output(format!(
+                        "Blocked by Read-Only permission policy: `{tc_name}` is disabled in Read-Only mode."
+                    ))))
+                } else if is_mcp_tool
+                    && !mcp_target.is_some_and(|(manager, tool)| {
+                        manager.load_configuration().ok().is_some_and(|config| {
+                            tool.current_exposure(&config) == Some(tool.exposure)
+                        })
+                    })
+                {
+                    Ok(Some(error_tool_output(format!(
+                        "MCP tool `{tc_name}` is unavailable for this request. Search with `mcp_search` if it is available, then use the tool on a later request."
+                    ))))
+                } else if perm_mode == "confirm" || mcp_target.is_some_and(|(_, tool)| tool.project)
+                {
+                    check_tool_approval(
+                        tc_id,
+                        tc_name,
+                        tc_args,
+                        handle,
+                        channel,
+                        options.non_interactive,
+                        mcp_target.and_then(|(_, tool)| tool.project_url()),
+                    )
+                    .await
+                } else {
+                    Ok(None)
+                };
+                match denied {
+                    Ok(Some(out)) => Ok(out),
+                    Err(err) => Err(err),
+                    Ok(None) => {
+                        if (perm_mode == "confirm"
+                            || mcp_target.is_some_and(|(_, tool)| tool.project))
+                            && plan_mode_active(session_arc).await
+                        {
+                            Ok(plan_denial())
+                        } else if handle.cancel.is_cancelled() {
+                            Err(AppError::Aborted)
+                        } else if let Some((manager, tool)) = mcp_target {
+                            Ok(execute_mcp_tool(
+                                manager,
+                                tool,
                                 tc_args.clone(),
                                 handle.cancel.clone(),
                             )
@@ -1810,16 +2136,17 @@ async fn run_loop(
                             .await
                         }
                     }
-                    Ok(Some(denied_out)) => Ok(denied_out),
-                    Err(e) => Err(e),
                 }
-            } else if is_mcp_tool {
-                Ok(
-                    execute_mcp_tool(options, tc_name, tc_args.clone(), handle.cancel.clone())
-                        .await,
-                )
+            } else if tc_name == user_question::TOOL_NAME {
+                if allow_user_questions {
+                    user_question::ask(tc_args, handle, channel).await
+                } else {
+                    Ok(error_tool_output(
+                        "`ask_user` is unavailable: this run has no enabled desktop answer channel.".to_string(),
+                    ))
+                }
             } else if tc_name == "exit_plan_mode" {
-                if !context_build.plan_mode {
+                if !plan_mode_active(session_arc).await {
                     Ok(error_tool_output(
                         "Plan Mode is not active. Do not call `exit_plan_mode` when Plan Mode is inactive."
                             .to_string(),
@@ -1977,6 +2304,25 @@ enum StreamCollectOutcome {
     },
 }
 
+// 只沿当前分支回溯到最近的模式切换，避免在派发工具时重建整个模型上下文。
+async fn plan_mode_active(session_arc: &tokio::sync::Mutex<SessionManager>) -> bool {
+    let mgr = session_arc.lock().await;
+    let mut current = mgr.active_leaf_id.as_ref();
+    for _ in 0..mgr.entries.len() {
+        let Some(entry) = current
+            .and_then(|id| mgr.index_by_id.get(id))
+            .and_then(|&i| mgr.entries.get(i))
+        else {
+            break;
+        };
+        if let SessionPayload::PlanModeChange { plan_mode } = &entry.payload {
+            return *plan_mode;
+        }
+        current = entry.parent_id.as_ref();
+    }
+    false
+}
+
 async fn check_tool_approval(
     tool_call_id: &str,
     tool_name: &str,
@@ -1984,13 +2330,16 @@ async fn check_tool_approval(
     handle: &ActiveRunHandle,
     channel: &EventSink,
     non_interactive: bool,
+    project_mcp_url: Option<&str>,
 ) -> AppResult<Option<ToolExecutionOutput>> {
-    {
+    let remember = project_mcp_url.is_none();
+    let approval_key = (tool_name.to_string(), arguments.clone());
+    if remember {
         let approved_set = handle
-            .session_approved_tools
+            .run_approved_calls
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if approved_set.contains(tool_name) {
+        if approved_set.contains(&approval_key) {
             return Ok(None);
         }
     }
@@ -2024,6 +2373,7 @@ async fn check_tool_approval(
         tool_call_id: tool_call_id.to_string(),
         tool_name: tool_name.to_string(),
         arguments: arguments.clone(),
+        project_mcp_url: project_mcp_url.map(str::to_owned),
     });
 
     let decision = tokio::select! {
@@ -2047,12 +2397,12 @@ async fn check_tool_approval(
     });
 
     if decision.approved {
-        if decision.allow_for_session {
+        if remember && decision.allow_for_session {
             handle
-                .session_approved_tools
+                .run_approved_calls
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(tool_name.to_string());
+                .insert(approval_key);
         }
         return Ok(None);
     }
@@ -2166,28 +2516,30 @@ async fn persist_and_emit_tool_result(
         _ => Some(serde_json::json!({ "durationMs": duration_ms })),
     };
 
+    let mut mgr = session_arc.lock().await;
+    mgr.append_payload(SessionPayload::Message {
+        message: AgentMessage::ToolResult {
+            tool_call_id: tc_id.to_string(),
+            tool_name: tc_name.to_string(),
+            content: tool_out.content.clone(),
+            is_error: tool_out.is_error,
+            details: persisted_details,
+            timestamp: chrono::Utc::now().timestamp_millis(),
+        },
+    })?;
+    if !is_parallel_readonly_tool(tc_name) {
+        mgr.sync_session_log()?;
+    }
     channel.send(AgentStreamEvent::ToolExecEnd {
         tool_call_id: tc_id.to_string(),
         tool_name: tc_name.to_string(),
         is_error: tool_out.is_error,
         duration_ms,
         result: ToolExecResultPayload {
-            content: tool_out.content.clone(),
-            details: tool_out.details.clone(),
+            content: tool_out.content,
+            details: tool_out.details,
         },
     });
-
-    let mut mgr = session_arc.lock().await;
-    mgr.append_payload(SessionPayload::Message {
-        message: AgentMessage::ToolResult {
-            tool_call_id: tc_id.to_string(),
-            tool_name: tc_name.to_string(),
-            content: tool_out.content,
-            is_error: tool_out.is_error,
-            details: persisted_details,
-            timestamp: chrono::Utc::now().timestamp_millis(),
-        },
-    })?;
     Ok(())
 }
 
@@ -2197,11 +2549,10 @@ async fn check_and_apply_steering(
     channel: &EventSink,
     remaining_calls: &[(String, String, serde_json::Value)],
 ) -> AppResult<bool> {
-    let steering_msgs = drain_steering_messages(handle, channel);
-    if steering_msgs.is_empty() {
+    let mut mgr = session_arc.lock().await;
+    if handle.cancel.is_cancelled() || !mgr.has_live_input(&handle.run_id, "steer") {
         return Ok(false);
     }
-    let mut mgr = session_arc.lock().await;
     for (rem_id, rem_name, _) in remaining_calls {
         let skipped_text = "Skipped due to queued user message.";
         channel.send(AgentStreamEvent::ToolExecEnd {
@@ -2229,9 +2580,7 @@ async fn check_and_apply_steering(
             },
         })?;
     }
-    for u_msg in steering_msgs {
-        append_user_message_and_emit(&mut mgr, channel, u_msg)?;
-    }
+    consume_queued_input(&mut mgr, handle, channel, "steer")?;
     Ok(true)
 }
 
@@ -2766,41 +3115,6 @@ fn parse_tool_args_or_marker(json_buf: &str) -> serde_json::Value {
     }
 }
 
-async fn flush_queued_inputs(
-    session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
-    handle: &ActiveRunHandle,
-    include_subagent_inbox: bool,
-) {
-    let items: Vec<QueuedInput> = {
-        let mut guard = handle.queues.lock().unwrap_or_else(|e| e.into_inner());
-        let mut items: Vec<QueuedInput> = guard.steering.drain(..).collect();
-        items.extend(guard.follow_up.drain(..));
-        items
-    };
-    if !items.is_empty() {
-        let mut mgr = session_arc.lock().await;
-        let total = items.len();
-        let mut failed = 0usize;
-        // Keep going after a failure: one bad write must not take the remaining items with it.
-        for item in items {
-            if let Err(err) = mgr.append_payload(SessionPayload::Message {
-                message: queued_to_user_message(item),
-            }) {
-                failed += 1;
-                tracing::warn!("Failed to persist queued user input after run end: {err}");
-            }
-        }
-        if failed > 0 {
-            tracing::error!("{failed} of {total} queued user inputs could not be persisted");
-        }
-    }
-    // Subagent children drain their own leftovers in `run_child_epoch` (they may run
-    // another epoch), so only roots persist late inbox items here.
-    if include_subagent_inbox {
-        persist_subagent_inbox_items(session_arc, handle.drain_subagent_inbox()).await;
-    }
-}
-
 /// Persists undelivered subagent inbox items so a run ending never silently drops them.
 pub(crate) async fn persist_subagent_inbox_items(
     session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
@@ -2824,20 +3138,6 @@ pub(crate) async fn persist_subagent_inbox_items(
     }
     if failed > 0 {
         tracing::error!("{failed} of {total} undelivered subagent messages could not be persisted");
-    }
-}
-
-fn queued_to_user_message(q: QueuedInput) -> AgentMessage {
-    let mut parts = vec![UserContentPart::Text { text: q.text }];
-    for img in q.images {
-        parts.push(UserContentPart::Image {
-            data: img.data,
-            mime_type: img.mime_type,
-        });
-    }
-    AgentMessage::User {
-        content: parts,
-        timestamp: q.created_at,
     }
 }
 
@@ -2880,9 +3180,15 @@ fn append_user_message_and_emit(
     channel: &EventSink,
     message: AgentMessage,
 ) -> AppResult<()> {
-    let saved = mgr.append_payload(SessionPayload::Message {
-        message: message.clone(),
-    })?;
+    let saved = mgr.append_payload(SessionPayload::Message { message })?;
+    emit_saved_user_message(channel, saved);
+    Ok(())
+}
+
+fn emit_saved_user_message(channel: &EventSink, saved: crate::session::schema::SessionLine) {
+    let SessionPayload::Message { message } = saved.payload else {
+        return;
+    };
     channel.send(AgentStreamEvent::UserMessageAppended {
         entry: Box::new(DisplayEntry::Message {
             id: saved.id,
@@ -2892,35 +3198,39 @@ fn append_user_message_and_emit(
             source: None,
         }),
     });
-    Ok(())
 }
 
-fn drain_steering_messages(handle: &ActiveRunHandle, channel: &EventSink) -> Vec<AgentMessage> {
-    let mut guard = handle.queues.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.steering.is_empty() {
-        return Vec::new();
+async fn apply_queued_input(
+    session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
+    handle: &ActiveRunHandle,
+    channel: &EventSink,
+    mode: &str,
+) -> AppResult<bool> {
+    let mut mgr = session_arc.lock().await;
+    consume_queued_input(&mut mgr, handle, channel, mode)
+}
+
+fn consume_queued_input(
+    mgr: &mut SessionManager,
+    handle: &ActiveRunHandle,
+    channel: &EventSink,
+    mode: &str,
+) -> AppResult<bool> {
+    let mut consumed = false;
+    while !handle.cancel.is_cancelled() {
+        let Some(saved) = mgr.consume_live_input(&handle.run_id, mode)? else {
+            break;
+        };
+        emit_saved_user_message(channel, saved);
+        consumed = true;
+        if mode == "followUp" {
+            break;
+        }
     }
-    let drained: Vec<QueuedInput> = guard.steering.drain(..).collect();
-    let follow_up: Vec<QueuedInput> = guard.follow_up.iter().cloned().collect();
-    drop(guard);
-    channel.send(AgentStreamEvent::QueueUpdated {
-        steering: Vec::new(),
-        follow_up,
-    });
-    drained.into_iter().map(queued_to_user_message).collect()
-}
-
-fn pop_follow_up_message(handle: &ActiveRunHandle, channel: &EventSink) -> Option<AgentMessage> {
-    let mut guard = handle.queues.lock().unwrap_or_else(|e| e.into_inner());
-    let item = guard.follow_up.pop_front()?;
-    let steering: Vec<QueuedInput> = guard.steering.iter().cloned().collect();
-    let follow_up: Vec<QueuedInput> = guard.follow_up.iter().cloned().collect();
-    drop(guard);
-    channel.send(AgentStreamEvent::QueueUpdated {
-        steering,
-        follow_up,
-    });
-    Some(queued_to_user_message(item))
+    if consumed {
+        handle.publish_input_queue(mgr);
+    }
+    Ok(consumed)
 }
 
 #[cfg(test)]

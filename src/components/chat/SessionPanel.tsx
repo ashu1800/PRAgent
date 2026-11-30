@@ -76,6 +76,8 @@ const SessionPanelBody: React.FC = () => {
   const interruptSubagent = useSessionStore((s) => s.interruptSubagent);
   const bundle = useConfigStore((s) => s.bundle);
   const cwd = useWorkspaceStore((s) => s.cwd);
+  const projectCwd = useWorkspaceStore((s) => s.projectCwd);
+  const worktree = useSessionStore((s) => s.current?.worktree);
   const gitDiff = useWorkspaceStore((s) => s.gitDiff);
   const refreshGitDiff = useWorkspaceStore((s) => s.refreshGitDiff);
   const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
@@ -195,8 +197,8 @@ const SessionPanelBody: React.FC = () => {
         messagesPct: 0,
         freePct: 100,
       };
-  const workspaceName = cwd
-    ? cwd.split(/[\\/]/).filter(Boolean).pop() || cwd
+  const workspaceName = projectCwd
+    ? projectCwd.split(/[\\/]/).filter(Boolean).pop() || projectCwd
     : t("session.panel.noWorkspace");
 
   const contextRows = [
@@ -313,7 +315,7 @@ const SessionPanelBody: React.FC = () => {
                 <ChevronRight className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.5} />
               )}
             </span>
-            <span className="truncate text-[12px] text-tx-secondary" title={cwd}>
+            <span className="truncate text-[12px] text-tx-secondary" title={projectCwd}>
               {workspaceName}
             </span>
           </button>
@@ -329,7 +331,7 @@ const SessionPanelBody: React.FC = () => {
                   {branch || (gitDiff?.isGitRepo ? t("session.panel.gitRepo") : t("session.panel.notGitRepo"))}
                 </span>
                 <span>·</span>
-                <span className="shrink-0">{t("session.panel.projectDir")}</span>
+                <span className="shrink-0">{t(worktree ? "worktree.label" : "session.panel.projectDir")}</span>
               </div>
             </div>
           )}
@@ -552,6 +554,10 @@ const SessionPanelBody: React.FC = () => {
 
           {tasksOpen && (
             <div className="mt-2 space-y-1.5">
+              <button type="button" onClick={() => setActiveWorkbenchTab("tasks")}
+                className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-2 text-tx-secondary hover:bg-hover hover:text-tx-primary focus-visible:ring-1 focus-visible:ring-accent">
+                <ExternalLink aria-hidden="true" className="size-3.5" />{t("jobs.open")}
+              </button>
               {totalTasks === 0 ? (
                 <div className="text-[11px] text-tx-muted">
                   <div>{t("session.panel.noBackground")}</div>

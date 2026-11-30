@@ -167,7 +167,7 @@ export const App: React.FC = () => {
           }
         } else if (targetCwd) {
           const targetKey = normalizeWorkspacePathKey(targetCwd);
-          const list = sessions.filter((s) => normalizeWorkspacePathKey(s.cwd) === targetKey);
+          const list = sessions.filter((s) => normalizeWorkspacePathKey(s.projectCwd ?? s.cwd) === targetKey);
           if (list.length > 0 && !cancelled) {
             await openSession(list[0].sessionPath).catch(() => {});
             if (cancelled) return;

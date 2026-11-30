@@ -15,7 +15,9 @@ import { useI18n } from "@/lib/i18n";
 import { Checkbox } from "@/components/ui/FormControls";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { Tooltip } from "@/components/ui/Tooltip";
-import type { McpServerConfig, McpServerStatus, McpState } from "@/types/ipc";
+import { McpAppPreviews } from "./McpAppPreviews";
+import { McpResourcesPanel } from "./McpResourcesPanel";
+import type { McpClientAuthMethod, McpServerConfig, McpServerStatus, McpState, McpToolExposure } from "@/types/ipc";
 
 type Transport = "stdio" | "http";
 
@@ -28,8 +30,22 @@ interface Draft {
   cwd: string;
   url: string;
   headersText: string;
+  oauthEnabled: boolean;
+  oauthClientId: string;
+  oauthScopes: string;
+  oauthMethod: McpClientAuthMethod;
+  oauthIssuer: string;
+  oauthTokenEndpoint: string;
+  allowResources: boolean;
+  allowAppPreviews: boolean;
   disabled: boolean;
+  defaultToolExposure: McpToolExposure;
 }
+
+const EXPOSURES = ["direct", "deferred", "hidden"] as const;
+const CLIENT_AUTH_METHODS = ["none", "client_secret_basic", "client_secret_post"] as const;
+const OAUTH_INPUT = "w-full rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 font-mono text-xs focus:border-bd-focus focus:outline-none";
+const OAUTH_BUTTON = "rounded-lg border border-bd-subtle px-2.5 py-1 text-tx-primary hover:bg-hover focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50";
 
 const EMPTY_DRAFT: Draft = {
   id: "",
@@ -40,7 +56,16 @@ const EMPTY_DRAFT: Draft = {
   cwd: "",
   url: "",
   headersText: "",
+  oauthEnabled: false,
+  oauthClientId: "",
+  oauthScopes: "",
+  oauthMethod: "none",
+  oauthIssuer: "",
+  oauthTokenEndpoint: "",
+  allowResources: false,
+  allowAppPreviews: false,
   disabled: false,
+  defaultToolExposure: "deferred",
 };
 
 function linesToText(lines: string[] | undefined): string {
@@ -107,7 +132,16 @@ function draftFromServer(id: string, config: McpServerConfig): Draft {
     cwd: config.cwd ?? "",
     url: config.url ?? "",
     headersText: maskedPairsToText(config.headers),
+    oauthEnabled: config.oauth !== undefined,
+    oauthClientId: config.oauth?.clientId ?? "",
+    oauthScopes: config.oauth?.scopes ?? "",
+    oauthMethod: config.oauth?.tokenEndpointAuthMethod ?? "none",
+    oauthIssuer: config.oauth?.issuer ?? "",
+    oauthTokenEndpoint: config.oauth?.tokenEndpoint ?? "",
+    allowResources: Boolean(config.allowResources),
+    allowAppPreviews: Boolean(config.allowAppPreviews),
     disabled: Boolean(config.disabled),
+    defaultToolExposure: config.defaultToolExposure ?? "direct",
   };
 }
 
@@ -136,6 +170,8 @@ export const McpSettings: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [authorizingId, setAuthorizingId] = useState<string | null>(null);
+  const [secretId, setSecretId] = useState<string | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -188,6 +224,9 @@ export const McpSettings: React.FC = () => {
       ...(existing ?? {}),
       transport: draft.transport,
       disabled: draft.disabled,
+      allowResources: draft.allowResources,
+      allowAppPreviews: draft.allowAppPreviews,
+      defaultToolExposure: draft.defaultToolExposure,
     };
     if (draft.transport === "stdio") {
       server.command = draft.command.trim();
@@ -196,9 +235,31 @@ export const McpSettings: React.FC = () => {
       if (draft.cwd.trim()) server.cwd = draft.cwd.trim();
       delete server.url;
       delete server.headers;
+      delete server.oauth;
     } else {
       server.url = draft.url.trim();
       server.headers = unmaskPairs(textToPairs(draft.headersText), saved?.headers);
+      if (draft.oauthEnabled) {
+        if (Object.keys(server.headers).some((key) => key.toLowerCase() === "authorization")) {
+          setError(t("mcp.oauthHeaderConflict"));
+          return;
+        }
+        server.oauth = {
+          clientId: draft.oauthClientId.trim() || undefined,
+          scopes: draft.oauthScopes.trim().replace(/\s+/g, " ") || undefined,
+          ...(draft.oauthMethod !== "none" ? {
+            tokenEndpointAuthMethod: draft.oauthMethod,
+            issuer: draft.oauthIssuer.trim(),
+            tokenEndpoint: draft.oauthTokenEndpoint.trim(),
+          } : {}),
+        };
+        if (draft.oauthMethod !== "none" && (!server.oauth.clientId || !server.oauth.issuer || !server.oauth.tokenEndpoint)) {
+          setError(t("mcp.oauthPinsRequired"));
+          return;
+        }
+      } else {
+        delete server.oauth;
+      }
       delete server.command;
       delete server.args;
       delete server.env;
@@ -259,6 +320,52 @@ export const McpSettings: React.FC = () => {
     }
   };
 
+  const setExposure = async (id: string, toolName: string, value: McpToolExposure | null) => {
+    setBusyId(id);
+    try {
+      setState(await api.mcpSetToolExposure(id, toolName, value));
+      setError(null);
+    } catch (err) {
+      setError(`${t("mcp.saveFailed")}: ${String(err)}`);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const changeAuthorization = async (id: string, signIn: boolean) => {
+    setBusyId(id);
+    if (signIn) setAuthorizingId(id);
+    setError(null);
+    try {
+      setState(await (signIn ? api.mcpOAuthLogin(id) : api.mcpOAuthLogout(id)));
+    } catch (err) {
+      setError(`${t("mcp.oauthFailed")}: ${String(err)}`);
+    } finally {
+      setAuthorizingId(null);
+      setBusyId(null);
+    }
+  };
+
+  const changeClientSecret = async (server: McpServerStatus, secret: string | null) => {
+    if (!server.oauthClientRevision || busyId !== null) return;
+    if (secret === null && !await appConfirm({
+      title: t("mcp.oauthClearClientSecret"),
+      message: t("mcp.oauthClearClientSecretConfirm", { id: server.id }),
+      confirmLabel: t("mcp.oauthClearClientSecret"),
+      destructive: true,
+    })) return;
+    setBusyId(server.id);
+    setError(null);
+    try {
+      setState(await api.mcpSetOAuthClientSecret(server.id, server.oauthClientRevision, secret));
+      setSecretId(null);
+    } catch {
+      setError(t("mcp.oauthSecretSaveFailed"));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   return (
     <div className="max-w-2xl space-y-4">
       <div>
@@ -298,7 +405,7 @@ export const McpSettings: React.FC = () => {
       </div>
 
       {error && (
-        <div className="flex items-start justify-between gap-2 rounded-xl bg-danger-bg px-3 py-2 text-[11px] text-danger">
+        <div role="alert" className="flex items-start justify-between gap-2 rounded-xl bg-danger-bg px-3 py-2 text-[11px] text-danger">
           <span className="break-words">{error}</span>
           <button type="button" onClick={() => setError(null)} aria-label={t("chat.dismiss")} className="shrink-0">
             <X className="h-3.5 w-3.5" />
@@ -415,6 +522,48 @@ export const McpSettings: React.FC = () => {
                   className="w-full resize-y rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 font-mono text-[10px] focus:border-bd-focus focus:outline-none"
                 />
               </label>
+              <div className="space-y-2 rounded-lg border border-bd-subtle p-3">
+                <label className="flex cursor-pointer items-center gap-2 text-[12px] text-tx-primary">
+                  <Checkbox checked={draft.oauthEnabled} onChange={(oauthEnabled) => setDraft({ ...draft, oauthEnabled })} />
+                  {t("mcp.oauthEnable")}
+                </label>
+                {draft.oauthEnabled && (
+                  <>
+                    <p className="text-[12px] text-tx-muted">{t("mcp.oauthHelp")}</p>
+                    <label className="block space-y-1 text-[12px] text-tx-secondary">
+                      <span className="block">{t("mcp.oauthClientMethod")}</span>
+                      <select value={draft.oauthMethod} onChange={(event) => setDraft({ ...draft, oauthMethod: event.currentTarget.value as McpClientAuthMethod })} className={OAUTH_INPUT}>
+                        {CLIENT_AUTH_METHODS.map((method) => <option key={method} value={method}>{method === "none" ? t("mcp.oauthPublicClient") : method}</option>)}
+                      </select>
+                    </label>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <label className="space-y-1 text-[12px] text-tx-secondary">
+                        <span className="block">{t(draft.oauthMethod === "none" ? "mcp.oauthClientId" : "mcp.oauthRequiredClientId")}</span>
+                        <input value={draft.oauthClientId} onChange={(event) => setDraft({ ...draft, oauthClientId: event.target.value })} className="w-full rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 font-mono text-xs focus:border-bd-focus focus:outline-none" />
+                      </label>
+                      <label className="space-y-1 text-[12px] text-tx-secondary">
+                        <span className="block">{t("mcp.oauthScopes")}</span>
+                        <input value={draft.oauthScopes} onChange={(event) => setDraft({ ...draft, oauthScopes: event.target.value })} className="w-full rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 font-mono text-xs focus:border-bd-focus focus:outline-none" />
+                      </label>
+                    </div>
+                    {draft.oauthMethod !== "none" && (
+                      <>
+                        <p className="text-[12px] text-tx-muted">{t("mcp.oauthPinsHelp")}</p>
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          <label className="min-w-0 space-y-1 text-[12px] text-tx-secondary">
+                            <span className="block">{t("mcp.oauthIssuer")}</span>
+                            <input value={draft.oauthIssuer} onChange={(event) => setDraft({ ...draft, oauthIssuer: event.currentTarget.value })} className={OAUTH_INPUT} />
+                          </label>
+                          <label className="min-w-0 space-y-1 text-[12px] text-tx-secondary">
+                            <span className="block">{t("mcp.oauthTokenEndpoint")}</span>
+                            <input value={draft.oauthTokenEndpoint} onChange={(event) => setDraft({ ...draft, oauthTokenEndpoint: event.currentTarget.value })} className={OAUTH_INPUT} />
+                          </label>
+                        </div>
+                      </>
+                    )}
+                  </>
+                )}
+              </div>
             </>
           )}
 
@@ -424,6 +573,31 @@ export const McpSettings: React.FC = () => {
               onChange={(disabled) => setDraft({ ...draft, disabled })}
             />
             <span>{t("mcp.disabled")}</span>
+          </label>
+          <div className="space-y-1">
+            <label className="flex cursor-pointer items-center gap-2 text-[12px] text-tx-primary">
+              <Checkbox checked={draft.allowResources} onChange={(allowResources) => setDraft({ ...draft, allowResources })} />
+              {t("mcp.resources.enable")}
+            </label>
+            <p className="text-[12px] text-tx-muted">{t("mcp.resources.enableHelp")}</p>
+          </div>
+          <div className="space-y-1">
+            <label className="flex items-center gap-2 text-[12px] text-tx-primary">
+              <Checkbox checked={draft.allowAppPreviews} onChange={(allowAppPreviews) => setDraft({ ...draft, allowAppPreviews })} />
+              {t("mcp.apps.enable")}
+            </label>
+            <p className="text-[12px] text-tx-muted">{t("mcp.apps.enableHelp")}</p>
+          </div>
+          <label className="block text-[12px] text-tx-secondary">
+            <span className="mb-1 block">{t("mcp.defaultToolExposure")}</span>
+            <select
+              value={draft.defaultToolExposure}
+              onChange={(event) => setDraft({ ...draft, defaultToolExposure: event.currentTarget.value as McpToolExposure })}
+              className="rounded-lg border border-bd-subtle bg-canvas px-2 py-1.5 text-tx-primary focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              {EXPOSURES.map((mode) => <option key={mode} value={mode}>{t(`mcp.exposure.${mode}`)}</option>)}
+            </select>
+            <span className="mt-1 block text-tx-muted">{t("mcp.exposureHelp")}</span>
           </label>
 
           <div className="flex justify-end gap-2 border-t border-bd-subtle pt-3">
@@ -461,6 +635,7 @@ export const McpSettings: React.FC = () => {
           {state?.servers.map((server) => {
             const meta = statusMeta(server);
             const Icon = meta.icon;
+            const previewTools = server.tools.flatMap(({ name, appResourceUri }) => appResourceUri ? [{ name, uri: appResourceUri }] : []);
             const statusLabel =
               server.status === "running"
                 ? t("mcp.status.running")
@@ -468,7 +643,9 @@ export const McpSettings: React.FC = () => {
                   ? t("mcp.status.error")
                   : server.status === "disabled"
                     ? t("mcp.status.disabled")
-                    : t("mcp.status.stopped");
+                    : server.status === "authRequired"
+                      ? t("mcp.oauthRequired")
+                      : t("mcp.status.stopped");
             return (
               <div
                 key={server.id}
@@ -496,25 +673,6 @@ export const McpSettings: React.FC = () => {
                     {server.error && (
                       <div className="mt-1 break-words text-[10px] text-danger">{server.error}</div>
                     )}
-                    <div className="mt-1.5 flex flex-wrap items-center gap-1">
-                      <span className="text-[10px] text-tx-tertiary">
-                        {t("mcp.toolsCount", { count: server.tools.length })}
-                      </span>
-                      {server.tools.slice(0, 6).map((tool) => (
-                        <span
-                          key={tool.name}
-                          title={tool.description}
-                          className="rounded-md bg-canvas px-1.5 py-0.5 font-mono text-[9px] text-tx-secondary"
-                        >
-                          {tool.name}
-                        </span>
-                      ))}
-                      {server.tools.length > 6 && (
-                        <span className="text-[9px] text-tx-tertiary">
-                          +{server.tools.length - 6}
-                        </span>
-                      )}
-                    </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
                     <Tooltip content={t("mcp.reconnect")} wrapperClassName="inline-flex">
@@ -540,8 +698,9 @@ export const McpSettings: React.FC = () => {
                             )
                           );
                         }}
+                        disabled={busyId !== null}
                         aria-label={t("mcp.edit")}
-                        className="rounded-lg p-1.5 text-tx-tertiary hover:bg-hover hover:text-tx-primary"
+                        className="rounded-lg p-1.5 text-tx-tertiary hover:bg-hover hover:text-tx-primary disabled:opacity-40"
                       >
                         <Pencil className="h-3.5 w-3.5" />
                       </button>
@@ -559,6 +718,87 @@ export const McpSettings: React.FC = () => {
                     </Tooltip>
                   </div>
                 </div>
+                {server.oauthStatus && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-bd-subtle pt-2 text-[12px]">
+                    <span className="text-tx-muted" role="status">
+                      {authorizingId === server.id ? t("mcp.oauthWaiting") : server.oauthStatus === "signedIn" ? t("mcp.oauthSignedIn") : t("mcp.oauthPrompt")}
+                    </span>
+                    {server.oauthStatus === "signedIn" ? (
+                      <button type="button" disabled={busyId !== null || draft !== null} onClick={() => void changeAuthorization(server.id, false)} className="rounded-lg border border-bd-subtle px-2.5 py-1 text-tx-secondary hover:bg-hover focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50">
+                        {t("mcp.oauthLogout")}
+                      </button>
+                    ) : (
+                      <button type="button" disabled={busyId !== null || draft !== null || server.disabled || server.oauthClientSecretConfigured === false} onClick={() => void changeAuthorization(server.id, true)} className={OAUTH_BUTTON}>
+                        {t("mcp.oauthLogin")}
+                      </button>
+                    )}
+                  </div>
+                )}
+                {server.oauthClientSecretConfigured !== undefined && (
+                  <div className="mt-2 space-y-2 border-t border-bd-subtle pt-2 text-[12px]">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-tx-muted" role="status">{t(server.oauthClientSecretConfigured ? "mcp.oauthClientSecretSaved" : "mcp.oauthClientSecretMissing")}</span>
+                      {secretId !== server.id && <button type="button" className={OAUTH_BUTTON} disabled={!server.oauthClientRevision || busyId !== null || draft !== null} onClick={() => setSecretId(server.id)}>{t("mcp.oauthEditClientSecret")}</button>}
+                      {server.oauthClientSecretConfigured && <button type="button" className={OAUTH_BUTTON} disabled={!server.oauthClientRevision || busyId !== null || draft !== null} onClick={() => void changeClientSecret(server, null)}>{t("mcp.oauthClearClientSecret")}</button>}
+                    </div>
+                    {secretId === server.id && draft === null && (
+                      <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
+                        event.preventDefault();
+                        const form = event.currentTarget;
+                        const secret = new FormData(form).get("secret");
+                        form.reset();
+                        if (typeof secret === "string" && secret.trim()) void changeClientSecret(server, secret);
+                      }}>
+                        <label className="min-w-0 flex-1 basis-48 space-y-1 text-tx-secondary">
+                          <span className="block">{t("mcp.oauthClientSecret")}</span>
+                          <input name="secret" type="password" autoComplete="new-password" disabled={busyId !== null} required maxLength={4096} className={OAUTH_INPUT} />
+                        </label>
+                        <button type="submit" className={OAUTH_BUTTON} disabled={busyId !== null}>{t("mcp.oauthSaveClientSecret")}</button>
+                        <button type="button" className={OAUTH_BUTTON} disabled={busyId !== null} onClick={() => setSecretId(null)}>{t("mcp.cancel")}</button>
+                      </form>
+                    )}
+                  </div>
+                )}
+                {state && server.tools.length > 0 && (
+                  <details className="mt-2 border-t border-bd-subtle pt-2">
+                    <summary className="cursor-pointer rounded text-[12px] text-tx-secondary focus-visible:ring-2 focus-visible:ring-accent">
+                      {t("mcp.toolsCount", { count: server.tools.length })}
+                    </summary>
+                    <p className="my-2 text-[12px] text-tx-muted">{t("mcp.exposureHelp")}</p>
+                    <ul className="max-h-72 divide-y divide-bd-subtle overflow-y-auto">
+                      {server.tools.map((tool) => (
+                        <li key={tool.name} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2">
+                          <span className="min-w-0 flex-1 basis-36 break-all font-mono text-[12px] text-tx-primary" title={tool.description}>
+                            {tool.name}
+                          </span>
+                          <select
+                            aria-label={t("mcp.toolExposure", { name: tool.name })}
+                            disabled={busyId !== null || draft !== null}
+                            value={state.config.mcpServers[server.id]?.toolExposure?.[tool.name] ?? "default"}
+                            onChange={(event) => {
+                              const value = event.currentTarget.value;
+                              void setExposure(server.id, tool.name, value === "default" ? null : value as McpToolExposure);
+                            }}
+                            className="max-w-full rounded-lg border border-bd-subtle bg-canvas px-2 py-1.5 text-[12px] text-tx-primary focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+                          >
+                            <option value="default">{t("mcp.exposure.inherit", { mode: t(`mcp.exposure.${state.config.mcpServers[server.id]?.defaultToolExposure ?? "direct"}`) })}</option>
+                            {EXPOSURES.map((mode) => <option key={mode} value={mode}>{t(`mcp.exposure.${mode}`)}</option>)}
+                          </select>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+                {state?.config.mcpServers[server.id]?.allowResources && !server.disabled && busyId !== "*" && busyId !== server.id && editingId !== server.id && (
+                  server.supportsResources || (server.status !== "running" && server.oauthStatus !== "required") ? (
+                    <McpResourcesPanel serverId={server.id} disabled={busyId !== null || draft !== null} />
+                  ) : server.status === "running" ? (
+                    <p className="mt-2 border-t border-bd-subtle pt-2 text-[12px] text-tx-muted">{t("mcp.resources.unsupported")}</p>
+                  ) : null
+                )}
+                {state.config.mcpServers[server.id]?.allowAppPreviews && server.supportsResources && previewTools.length > 0 && busyId !== "*" && busyId !== server.id && editingId !== server.id && (
+                  <McpAppPreviews key={JSON.stringify(previewTools)} serverId={server.id} tools={previewTools} />
+                )}
               </div>
             );
           })}

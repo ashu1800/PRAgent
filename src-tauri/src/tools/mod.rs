@@ -2,6 +2,7 @@ pub mod bash;
 pub mod edit;
 pub mod find;
 pub mod grep;
+pub mod jobs;
 pub mod ls;
 pub mod read;
 pub mod write;
@@ -59,6 +60,8 @@ pub struct ToolContext {
     /// `full` permission mode: the user has granted unrestricted access, so built-in tools
     /// skip the workspace boundary exactly like `bash` already does.
     pub allow_outside_workspace: bool,
+    pub file_rewind: Option<crate::session::file_rewind::FileRewindRecorder>,
+    pub jobs: Option<jobs::JobContext>,
 }
 
 #[async_trait]

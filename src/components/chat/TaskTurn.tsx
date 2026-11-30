@@ -6,6 +6,7 @@ import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { isUserTurnBoundary, summarizeTurnDiff } from "@/lib/chatTurns";
 import { MessageBubble, type PairedToolResult } from "./MessageBubble";
+import { TurnReceipt } from "./TurnReceipt";
 import { Tooltip } from "@/components/ui/Tooltip";
 import type { DisplayEntry } from "@/types/ipc";
 
@@ -169,9 +170,6 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
         showRetry={showRetry && isUserEntry(entry)}
         processPlan={compactProcess ? undefined : processPlan.byEntry.get(entry.id)}
         latestAssistantId={latestAssistantId}
-        turnDiffSummary={
-          finalEntry && entry.id === finalEntry.id ? turnDiffSummary ?? undefined : undefined
-        }
         suppressAbortedNote={
           compactProcess &&
           processEntries.length > 0 &&
@@ -182,7 +180,8 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
     </div>
   );
 
-  const turnId = entries.find(isUserTurnBoundary)?.id ?? userEntries[0]?.id ?? entries[0]?.id;
+  const rewindTurnId = entries.find(isUserTurnBoundary)?.id;
+  const turnId = rewindTurnId ?? userEntries[0]?.id ?? entries[0]?.id;
   if (typeof window !== "undefined" && turnId && window.__PRAGENT_MOCK__) {
     const counts = (window.__PRAGENT_MOCK__.turnRenders ??= {});
     counts[turnId] = (counts[turnId] ?? 0) + 1;
@@ -227,6 +226,7 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
           {open && processEntries.map((entry) => renderEntry(entry))}
 
           {finalEntry && renderEntry(finalEntry, true)}
+          {turnDiffSummary && <TurnReceipt summary={turnDiffSummary} turnId={rewindTurnId} />}
         </>
       )}
     </div>

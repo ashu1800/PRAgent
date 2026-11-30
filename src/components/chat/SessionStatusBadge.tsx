@@ -203,6 +203,7 @@ export const LiveSessionStatusBar: React.FC = () => {
   const retryInfo = useSessionStore((s) => Boolean(s.retryInfo));
   const pendingPlanReview = useSessionStore((s) => Boolean(s.pendingPlanReview));
   const pendingToolApproval = useSessionStore((s) => Boolean(s.pendingToolApproval));
+  const pendingUserQuestion = useSessionStore((s) => Boolean(s.pendingUserQuestion));
   const hasVisibleStreamContent = useSessionStore((s) =>
     Boolean(
       s.streaming?.parts.some(
@@ -222,6 +223,7 @@ export const LiveSessionStatusBar: React.FC = () => {
     !retryInfo &&
     !pendingPlanReview &&
     !pendingToolApproval &&
+    !pendingUserQuestion &&
     !liveInlineBash &&
     !hasVisibleStreamContent &&
     !hasRunningTool;

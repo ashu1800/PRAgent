@@ -15,6 +15,7 @@ use pragent_lib::agent::runner::{
 use pragent_lib::agent::state::{
     ActiveRunHandle, AppRuntimeState, PlanReviewDecision, QueuedInput, ToolApprovalDecision,
 };
+use pragent_lib::agent::user_question::{self, UserQuestionReply};
 use pragent_lib::cli::{parse_cli_args, run_rpc_io};
 use pragent_lib::config::auth::{AuthCredential, AuthStore};
 use pragent_lib::config::models::{
@@ -26,6 +27,7 @@ use pragent_lib::config::settings::{save_settings, PiSettings, RetrySettings, Th
 use pragent_lib::config::write_file_atomic;
 use pragent_lib::error::AppError;
 use pragent_lib::llm::{AgentMessage, StopReason, UserContentPart};
+use pragent_lib::mcp::{McpManager, McpToolExposure};
 use pragent_lib::session::goal::{human_goal_action, GoalPhase};
 use pragent_lib::session::manager::SessionManager;
 use pragent_lib::session::schema::SessionPayload;
@@ -55,6 +57,74 @@ enum MockHttpReply {
         status: u16,
         body: String,
     },
+}
+
+async fn start_discovery_mcp() -> (String, Arc<tokio::sync::Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let calls = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let recorded_calls = Arc::clone(&calls);
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let request = read_http_request_json(&mut socket).await.unwrap();
+            if request["method"] == "tools/call"
+                && request["params"]["arguments"]["keyword"] == "expired-session"
+            {
+                recorded_calls.lock().await.push("expired-session".into());
+                socket
+                    .write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await
+                    .unwrap();
+                continue;
+            }
+            let response = if let Some(id) = request.get("id") {
+                let result = match request["method"].as_str().unwrap() {
+                    "initialize" => {
+                        recorded_calls.lock().await.push("initialize".into());
+                        json!({"protocolVersion": "2025-03-26", "capabilities": {"tools": {}, "resources": {}}})
+                    }
+                    "tools/list" => json!({"tools": [
+                        {"name": "z_direct", "inputSchema": {"type": "object"}},
+                        {"name": "search_notes", "description": "Find notes by keyword", "annotations": {"readOnlyHint": true}, "inputSchema": {
+                            "type": "object", "properties": {"keyword": {"type": "string", "description": "deferred-schema-marker"}}, "required": ["keyword"]
+                        }},
+                        {"name": "hidden_notes", "description": "Find hidden notes by keyword", "inputSchema": {"type": "object"}},
+                        {"name": "a_direct", "inputSchema": {"type": "object"}}
+                    ]}),
+                    "tools/call" => {
+                        let name = request["params"]["name"].as_str().unwrap();
+                        recorded_calls.lock().await.push(name.to_string());
+                        json!({"content": [{"type": "text", "text": "mock notes"}]})
+                    }
+                    "resources/list" => {
+                        recorded_calls.lock().await.push("resources/list".into());
+                        json!({"resources": [{"name": "Guide", "uri": "notes://guide"}]})
+                    }
+                    "resources/read" => {
+                        let uri = request["params"]["uri"].as_str().unwrap();
+                        recorded_calls
+                            .lock()
+                            .await
+                            .push(format!("resources/read {uri}"));
+                        json!({"contents": [
+                            {"uri": uri, "text": "mock resource reference"},
+                            {"uri": "notes://binary", "blob": "binary-marker-not-visible"}
+                        ]})
+                    }
+                    _ => json!({}),
+                };
+                let body = json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string();
+                format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: mock-session\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+            } else {
+                "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_string()
+            };
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    (url, calls)
 }
 
 struct MockServer {
@@ -278,6 +348,673 @@ fn openai_chat_text_sse(text: &str) -> MockHttpReply {
             "data: [DONE]\n\n".to_string(),
         ],
         delay_per_chunk_ms: 0,
+    }
+}
+
+#[tokio::test]
+async fn e2e_mcp_on_demand_exposure_is_request_scoped_and_preserves_approval() {
+    let (base, agent_dir, workspace) = new_temp_env("mcp_on_demand");
+    let (url, remote_calls) = start_discovery_mcp().await;
+    let config_path = agent_dir.join("mcp.json");
+    std::fs::write(
+        &config_path,
+        json!({"mcpServers": {"notes": {
+            "url": url,
+            "toolExposure": {"search_notes": "deferred", "hidden_notes": "hidden"}
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+    let mcp = Arc::new(McpManager::new(config_path.clone()));
+    let llm = MockServer::start(vec![
+        openai_chat_tool_sse(vec![
+            ("search", "mcp_search", json!({"query": "find notes"})),
+            (
+                "same_batch",
+                "mcp__notes__search_notes",
+                json!({"keyword": "test"}),
+            ),
+            ("hidden", "mcp__notes__hidden_notes", json!({})),
+        ]),
+        openai_chat_tool_sse(vec![
+            (
+                "approved_notes",
+                "mcp__notes__search_notes",
+                json!({"keyword": "test"}),
+            ),
+            (
+                "stale_notes",
+                "mcp__notes__search_notes",
+                json!({"keyword": "old"}),
+            ),
+        ]),
+        openai_chat_text_sse("Finished."),
+        openai_chat_tool_sse(vec![(
+            "after_run",
+            "mcp__notes__search_notes",
+            json!({"keyword": "test"}),
+        )]),
+        openai_chat_text_sse("No retained activation."),
+        openai_chat_tool_sse(vec![
+            ("readonly_search", "mcp_search", json!({"query": "notes"})),
+            ("readonly_direct", "mcp__notes__a_direct", json!({})),
+        ]),
+        openai_chat_text_sse("Read only."),
+        openai_chat_tool_sse(vec![
+            ("disabled_search", "mcp_search", json!({"query": "notes"})),
+            ("disabled_direct", "mcp__notes__a_direct", json!({})),
+        ]),
+        openai_chat_text_sse("Tools disabled."),
+    ])
+    .await;
+    write_mock_provider_config(
+        &agent_dir,
+        "oai",
+        &llm.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m",
+        128_000,
+    );
+
+    let manager =
+        SessionManager::create_in_memory(&workspace, "oai", "m", ThinkingLevel::Off, None).unwrap();
+    let session_id = manager.header.id.clone();
+    let session = Arc::new(tokio::sync::Mutex::new(manager));
+    let state = Arc::new(AppRuntimeState::new());
+    let mut results = std::collections::HashMap::new();
+    let mut approvals = Vec::new();
+    for (run_number, mode, tools_override) in [
+        (1, "confirm", None),
+        (2, "confirm", None),
+        (3, "readonly", None),
+        (4, "full", Some(Vec::new())),
+    ] {
+        let handle = ActiveRunHandle::new(format!("mcp-run-{run_number}"));
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let task = tokio::spawn(start_agent_run_with_sink(
+            Arc::clone(&state),
+            Arc::clone(&session),
+            session_id.clone(),
+            handle.run_id.clone(),
+            AgentMessage::User {
+                content: vec![UserContentPart::Text {
+                    text: "Find notes.".into(),
+                }],
+                timestamp: Utc::now().timestamp_millis(),
+            },
+            handle.clone(),
+            AgentRunOptions {
+                agent_dir_override: Some(agent_dir.clone()),
+                mcp_manager: Some(Arc::clone(&mcp)),
+                permission_mode_override: Some(mode.to_string()),
+                tools_override,
+                ..Default::default()
+            },
+            EventSink::Channel(sender),
+        ));
+        while let Some(event) = recv_ev(&mut receiver).await {
+            match event {
+                AgentStreamEvent::ToolApprovalRequested { tool_call_id, .. } => {
+                    if tool_call_id == "stale_notes" {
+                        mcp.set_tool_exposure(
+                            "notes",
+                            "search_notes",
+                            Some(McpToolExposure::Hidden),
+                        )
+                        .await
+                        .unwrap();
+                    }
+                    assert!(matches!(
+                        tool_call_id.as_str(),
+                        "approved_notes" | "stale_notes"
+                    ));
+                    approvals.push(tool_call_id);
+                    let pending = handle.pending_tool_approval.lock().unwrap().take().unwrap();
+                    pending
+                        .responder
+                        .send(ToolApprovalDecision {
+                            approved: true,
+                            allow_for_session: false,
+                            feedback: None,
+                        })
+                        .unwrap();
+                }
+                AgentStreamEvent::ToolExecEnd {
+                    tool_call_id,
+                    result,
+                    is_error,
+                    ..
+                } => {
+                    results.insert(tool_call_id, (is_error, format!("{:?}", result.content)));
+                }
+                AgentStreamEvent::RunFinished { status, .. } => {
+                    assert_eq!(status, "completed");
+                    break;
+                }
+                _ => {}
+            }
+        }
+        task.await.unwrap();
+        if run_number == 1 {
+            mcp.set_tool_exposure("notes", "search_notes", Some(McpToolExposure::Deferred))
+                .await
+                .unwrap();
+        }
+    }
+    assert_eq!(approvals, ["approved_notes", "stale_notes"]);
+    assert_eq!(*remote_calls.lock().await, ["initialize", "search_notes"]);
+    assert!(!results["search"].0 && results["search"].1.contains("mcp__notes__search_notes"));
+    assert!(!results["search"].1.contains("hidden_notes"));
+    assert!(!results["approved_notes"].0);
+    for id in [
+        "same_batch",
+        "hidden",
+        "stale_notes",
+        "after_run",
+        "readonly_search",
+        "readonly_direct",
+        "disabled_search",
+        "disabled_direct",
+    ] {
+        assert!(
+            results[id].0,
+            "unexpected result for {id}: {:?}",
+            results[id]
+        );
+    }
+
+    let requests = llm.requests.lock().await;
+    assert_eq!(requests.len(), 9);
+    for (index, request) in requests.iter().enumerate() {
+        let names: Vec<_> = request["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|tool| tool["function"]["name"].as_str())
+            .filter(|name| name.starts_with("mcp_"))
+            .collect();
+        let direct = ["mcp__notes__a_direct", "mcp__notes__z_direct"];
+        match index {
+            0 | 3 | 4 => assert_eq!(names, ["mcp_search", direct[0], direct[1]]),
+            1 => assert_eq!(
+                names,
+                [
+                    "mcp_search",
+                    direct[0],
+                    direct[1],
+                    "mcp__notes__search_notes"
+                ]
+            ),
+            2 => assert_eq!(names, direct),
+            _ => assert!(names.is_empty(), "unexpected schema in {index}: {names:?}"),
+        }
+        assert_eq!(
+            request["tools"]
+                .to_string()
+                .contains("deferred-schema-marker"),
+            index == 1
+        );
+    }
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
+async fn e2e_mcp_resources_respect_modes_and_recheck_access_after_approval() {
+    let (base, agent_dir, workspace) = new_temp_env("mcp_resource_modes");
+    let (url, remote_calls) = start_discovery_mcp().await;
+    let config_path = agent_dir.join("mcp.json");
+    std::fs::write(
+        &config_path,
+        json!({"mcpServers": {"notes": {"url": url}}}).to_string(),
+    )
+    .unwrap();
+    let mcp = Arc::new(McpManager::new(config_path));
+    let uri = "http://127.0.0.1:1/guide%2Fsetup";
+    let read = |id| {
+        (
+            id,
+            "read_mcp_resource",
+            json!({"server": "notes", "uri": uri}),
+        )
+    };
+    let llm = MockServer::start(vec![
+        openai_chat_tool_sse(vec![read("default_closed")]),
+        openai_chat_text_sse("Opt-in required."),
+        openai_chat_tool_sse(vec![
+            ("discover", "list_mcp_resources", json!({})),
+            ("unknown", "list_mcp_resources", json!({"server": "other"})),
+            read("readonly_read"),
+            (
+                "readonly_remote_tool",
+                "mcp__notes__search_notes",
+                json!({"keyword": "test"}),
+            ),
+        ]),
+        openai_chat_text_sse("Read only."),
+        openai_chat_tool_sse(vec![
+            read("plan_read"),
+            (
+                "plan_remote_tool",
+                "mcp__notes__search_notes",
+                json!({"keyword": "test"}),
+            ),
+        ]),
+        openai_chat_text_sse("Planning."),
+        openai_chat_tool_sse(vec![
+            (
+                "approved_list",
+                "list_mcp_resources",
+                json!({"server": "notes"}),
+            ),
+            read("revoked_while_pending"),
+        ]),
+        openai_chat_text_sse("Permission updated."),
+        openai_chat_tool_sse(vec![read("noninteractive")]),
+        openai_chat_text_sse("No approval channel."),
+        openai_chat_tool_sse(vec![read("tools_disabled")]),
+        openai_chat_text_sse("Tools disabled."),
+    ])
+    .await;
+    write_mock_provider_config(
+        &agent_dir,
+        "oai",
+        &llm.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m",
+        128_000,
+    );
+    let state = Arc::new(AppRuntimeState::new());
+    let mut results = std::collections::HashMap::new();
+    let mut approvals = Vec::new();
+    for (index, (mode, plan, enabled, non_interactive, tools_override)) in [
+        ("full", false, false, false, None),
+        ("readonly", false, true, false, None),
+        ("full", true, true, false, None),
+        ("confirm", false, true, false, None),
+        ("confirm", false, true, true, None),
+        ("full", false, true, false, Some(Vec::new())),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if enabled {
+            mcp.set_resources_enabled("notes", true).await.unwrap();
+        }
+        let mut session =
+            SessionManager::create_in_memory(&workspace, "oai", "m", ThinkingLevel::Off, None)
+                .unwrap();
+        if plan {
+            session
+                .append_payload(SessionPayload::PlanModeChange { plan_mode: true })
+                .unwrap();
+        }
+        let session_id = session.header.id.clone();
+        let handle = ActiveRunHandle::new(format!("mcp-resource-{index}"));
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let task = tokio::spawn(start_agent_run_with_sink(
+            Arc::clone(&state),
+            Arc::new(tokio::sync::Mutex::new(session)),
+            session_id,
+            handle.run_id.clone(),
+            AgentMessage::User {
+                content: vec![UserContentPart::Text {
+                    text: "Find the guide.".into(),
+                }],
+                timestamp: Utc::now().timestamp_millis(),
+            },
+            handle.clone(),
+            AgentRunOptions {
+                agent_dir_override: Some(agent_dir.clone()),
+                mcp_manager: Some(Arc::clone(&mcp)),
+                permission_mode_override: Some(mode.into()),
+                non_interactive,
+                tools_override,
+                ..Default::default()
+            },
+            EventSink::Channel(sender),
+        ));
+        while let Some(event) = recv_ev(&mut receiver).await {
+            match event {
+                AgentStreamEvent::ToolApprovalRequested { tool_call_id, .. } => {
+                    if tool_call_id == "revoked_while_pending" {
+                        mcp.set_resources_enabled("notes", false).await.unwrap();
+                    }
+                    approvals.push(tool_call_id);
+                    handle
+                        .pending_tool_approval
+                        .lock()
+                        .unwrap()
+                        .take()
+                        .unwrap()
+                        .responder
+                        .send(ToolApprovalDecision {
+                            approved: true,
+                            allow_for_session: false,
+                            feedback: None,
+                        })
+                        .unwrap();
+                }
+                AgentStreamEvent::ToolExecEnd {
+                    tool_call_id,
+                    result,
+                    is_error,
+                    ..
+                } => {
+                    results.insert(tool_call_id, (is_error, format!("{:?}", result.content)));
+                }
+                AgentStreamEvent::RunFinished { status, .. } => {
+                    assert_eq!(status, "completed");
+                    break;
+                }
+                _ => {}
+            }
+        }
+        task.await.unwrap();
+    }
+
+    assert_eq!(approvals, ["approved_list", "revoked_while_pending"]);
+    let read_call = format!("resources/read {uri}");
+    assert_eq!(
+        *remote_calls.lock().await,
+        [
+            "initialize",
+            read_call.as_str(),
+            read_call.as_str(),
+            "resources/list"
+        ]
+    );
+    assert!(!results["discover"].0 && results["discover"].1.contains("notes"));
+    assert!(!results["approved_list"].0 && results["approved_list"].1.contains("notes://guide"));
+    for id in ["readonly_read", "plan_read"] {
+        let (error, output) = &results[id];
+        assert!(!error && output.contains("mock resource reference"));
+        assert!(
+            output.contains("Untrusted MCP resource")
+                && output.contains("Binary content was omitted")
+        );
+        assert!(!output.contains("binary-marker-not-visible"));
+    }
+    for id in [
+        "default_closed",
+        "unknown",
+        "readonly_remote_tool",
+        "plan_remote_tool",
+        "revoked_while_pending",
+        "noninteractive",
+        "tools_disabled",
+    ] {
+        assert!(
+            results[id].0,
+            "unexpected result for {id}: {:?}",
+            results[id]
+        );
+    }
+    let requests = llm.requests.lock().await;
+    assert_eq!(requests.len(), 12);
+    for (index, request) in requests.iter().enumerate() {
+        let tools = request["tools"].to_string();
+        assert_eq!(
+            tools.contains("read_mcp_resource"),
+            (2..=6).contains(&index)
+        );
+        if (2..=5).contains(&index) {
+            assert!(!tools.contains("mcp__notes__"));
+        }
+    }
+    assert!(requests[3]["messages"]
+        .to_string()
+        .contains("mock resource reference"));
+    let _ = std::fs::remove_dir_all(base);
+}
+
+async fn project_mcp_cli(agent_dir: &Path, cwd: &Path, args: &[&str]) -> Value {
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_pragent-cli"))
+            .env("PRAGENT_AGENT_DIR", agent_dir)
+            .args(args)
+            .arg("--cwd")
+            .arg(cwd)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[tokio::test]
+async fn e2e_project_mcp_requires_snapshot_approval_and_rechecks_each_dispatch() {
+    let (base, agent_dir, workspace) = new_temp_env("project_mcp");
+    let (url, remote_calls) = start_discovery_mcp().await;
+    let manifest_path = workspace.join(".pi/mcp.json");
+    std::fs::create_dir_all(manifest_path.parent().unwrap()).unwrap();
+    let manifest =
+        json!({"mcpServers": {"notes": {"url": url, "allowResources": true}}}).to_string();
+    std::fs::write(&manifest_path, &manifest).unwrap();
+    let status = async |args: &[&str]| project_mcp_cli(&agent_dir, &workspace, args).await;
+    assert_eq!(
+        status(&["mcp", "project", "status"]).await["status"],
+        "untrusted"
+    );
+    status(&["trust", "allow"]).await;
+    let preview = status(&["mcp", "project", "status"]).await;
+    assert_eq!(preview["approved"], false);
+    assert_eq!(preview["servers"][0]["id"], "project-notes");
+    let revision = preview["revision"].as_str().unwrap();
+    assert!(remote_calls.lock().await.is_empty());
+
+    let mcp = Arc::new(McpManager::new(agent_dir.join("mcp.json")));
+    let uri = "notes://guide";
+    let call = |id| {
+        (
+            id,
+            "mcp__project-notes__search_notes",
+            json!({"keyword": "test"}),
+        )
+    };
+    let read = |id| {
+        (
+            id,
+            "read_mcp_resource",
+            json!({"server": "project-notes", "uri": uri}),
+        )
+    };
+    let llm = MockServer::start(vec![
+        openai_chat_tool_sse(vec![read("unapproved")]),
+        openai_chat_text_sse("No project connection."),
+        openai_chat_tool_sse(vec![read("headless")]),
+        openai_chat_text_sse("No interactive channel."),
+        openai_chat_tool_sse(vec![
+            ("discover", "mcp_search", json!({"query": "search_notes"})),
+            call("before_advertised"),
+            read("resource"),
+        ]),
+        openai_chat_tool_sse(vec![call("approved"), call("repeated"), read("stale")]),
+        openai_chat_text_sse("Done."),
+        openai_chat_tool_sse(vec![(
+            "retry_search",
+            "mcp_search",
+            json!({"query":"search_notes"}),
+        )]),
+        openai_chat_tool_sse(vec![(
+            "expired",
+            "mcp__project-notes__search_notes",
+            json!({"keyword":"expired-session"}),
+        )]),
+        openai_chat_text_sse("No retry."),
+    ])
+    .await;
+    write_mock_provider_config(
+        &agent_dir,
+        "oai",
+        &llm.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m",
+        128_000,
+    );
+    let state = Arc::new(AppRuntimeState::new());
+    let mut results = std::collections::HashMap::new();
+    let mut approvals = Vec::new();
+    for (index, non_interactive) in [false, true, false, false].into_iter().enumerate() {
+        if index == 1 {
+            assert_eq!(
+                status(&["mcp", "project", "approve", revision]).await["approved"],
+                true
+            );
+            assert!(remote_calls.lock().await.is_empty());
+        }
+        if index == 3 {
+            assert_eq!(
+                status(&["mcp", "project", "status"]).await["approved"],
+                false
+            );
+            assert_eq!(
+                status(&["mcp", "project", "revoke"]).await["hasApproval"],
+                false
+            );
+            let updated = status(&["mcp", "project", "status"]).await;
+            let revision = updated["revision"].as_str().unwrap();
+            assert_eq!(
+                status(&["mcp", "project", "approve", revision]).await["approved"],
+                true
+            );
+        }
+        let session =
+            SessionManager::create_in_memory(&workspace, "oai", "m", ThinkingLevel::Off, None)
+                .unwrap();
+        let session_id = session.header.id.clone();
+        let handle = ActiveRunHandle::new(format!("project-mcp-{index}"));
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let task = tokio::spawn(start_agent_run_with_sink(
+            Arc::clone(&state),
+            Arc::new(tokio::sync::Mutex::new(session)),
+            session_id,
+            handle.run_id.clone(),
+            AgentMessage::User {
+                content: vec![UserContentPart::Text {
+                    text: "Find the guide.".into(),
+                }],
+                timestamp: Utc::now().timestamp_millis(),
+            },
+            handle.clone(),
+            AgentRunOptions {
+                agent_dir_override: Some(agent_dir.clone()),
+                mcp_manager: Some(Arc::clone(&mcp)),
+                permission_mode_override: Some("full".into()),
+                non_interactive,
+                ..Default::default()
+            },
+            EventSink::Channel(sender),
+        ));
+        while let Some(event) = recv_ev(&mut receiver).await {
+            match event {
+                AgentStreamEvent::ToolApprovalRequested {
+                    tool_call_id,
+                    project_mcp_url,
+                    ..
+                } => {
+                    assert_eq!(project_mcp_url.as_deref(), Some(url.as_str()));
+                    if tool_call_id == "stale" {
+                        std::fs::write(&manifest_path, format!("{manifest}\n")).unwrap();
+                    }
+                    approvals.push(tool_call_id);
+                    handle
+                        .pending_tool_approval
+                        .lock()
+                        .unwrap()
+                        .take()
+                        .unwrap()
+                        .responder
+                        .send(ToolApprovalDecision {
+                            approved: true,
+                            allow_for_session: true,
+                            feedback: None,
+                        })
+                        .unwrap();
+                }
+                AgentStreamEvent::ToolExecEnd {
+                    tool_call_id,
+                    is_error,
+                    ..
+                } => {
+                    results.insert(tool_call_id, is_error);
+                }
+                AgentStreamEvent::RunFinished { status, .. } => {
+                    assert_eq!(status, "completed");
+                    break;
+                }
+                _ => {}
+            }
+        }
+        task.await.unwrap();
+        if index < 2 {
+            assert!(remote_calls.lock().await.is_empty());
+        }
+    }
+    assert_eq!(
+        approvals,
+        ["resource", "approved", "repeated", "stale", "expired"]
+    );
+    assert_eq!(
+        *remote_calls.lock().await,
+        [
+            "initialize",
+            "resources/read notes://guide",
+            "search_notes",
+            "search_notes",
+            "initialize",
+            "expired-session",
+        ]
+    );
+    for id in [
+        "unapproved",
+        "headless",
+        "before_advertised",
+        "stale",
+        "expired",
+    ] {
+        assert!(results[id], "{id}");
+    }
+    for id in [
+        "discover",
+        "resource",
+        "approved",
+        "repeated",
+        "retry_search",
+    ] {
+        assert!(!results[id], "{id}");
+    }
+    let requests = llm.requests.lock().await;
+    assert_eq!(requests.len(), 10);
+    for request in &requests[..4] {
+        assert!(!request["tools"].to_string().contains("read_mcp_resource"));
+    }
+    assert!(!requests[4]["tools"]
+        .to_string()
+        .contains("mcp__project-notes__search_notes"));
+    assert!(requests[5]["tools"]
+        .to_string()
+        .contains("mcp__project-notes__search_notes"));
+    assert!(!requests[6]["tools"]
+        .to_string()
+        .contains("mcp__project-notes__search_notes"));
+    assert_eq!(
+        status(&["mcp", "project", "revoke"]).await["hasApproval"],
+        false
+    );
+    if base.parent() == Some(std::env::temp_dir().as_path())
+        && base
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().contains("project_mcp"))
+    {
+        let _ = std::fs::remove_dir_all(base);
     }
 }
 
@@ -529,6 +1266,242 @@ async fn e2e_anthropic_responses_gemini_protocols() {
 }
 
 #[tokio::test]
+async fn e2e_project_trust_checks_rpc_prompt_expansion_and_model_context() {
+    use pragent_lib::config::project_trust::{set_project_trust, ProjectTrust};
+
+    let (_base, agent_dir, workspace) = new_temp_env("project_trust");
+    let server = MockServer::start((0..3).map(|_| openai_chat_text_sse("Done")).collect()).await;
+    write_mock_provider_config(
+        &agent_dir,
+        "oai",
+        &server.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m",
+        65_536,
+    );
+    std::fs::create_dir_all(workspace.join(".pi/prompts")).unwrap();
+    std::fs::write(workspace.join("AGENTS.md"), "PROJECT_GUIDANCE_MARKER").unwrap();
+    std::fs::write(
+        workspace.join(".pi/prompts/review.md"),
+        "PROJECT_TEMPLATE_MARKER $1",
+    )
+    .unwrap();
+    let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
+    let review = ProjectTrust::inspect(&paths, &workspace).unwrap().status();
+    let mgr =
+        SessionManager::create_in_memory(&workspace, "oai", "m", ThinkingLevel::Off, None).unwrap();
+    let (mut writer, server_rx) = tokio::io::duplex(64 * 1024);
+    let (server_tx, client_rx) = tokio::io::duplex(64 * 1024);
+    let task = tokio::spawn(run_rpc_io(
+        server_rx,
+        server_tx,
+        mgr,
+        AgentRunOptions::default(),
+        Some(agent_dir),
+    ));
+    let mut reader = BufReader::new(client_rx).lines();
+    for (step, trust) in [false, true, false].into_iter().enumerate() {
+        set_project_trust(&paths, &workspace, &review.revision, trust).unwrap();
+        let command = json!({ "id": step.to_string(), "type": "prompt", "message": format!("/review step-{step}") });
+        writer
+            .write_all(format!("{command}\n").as_bytes())
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let line = reader
+                    .next_line()
+                    .await
+                    .unwrap()
+                    .expect("RPC closed unexpectedly");
+                let value: Value = serde_json::from_str(&line).unwrap();
+                if value["type"] == "runFinished" {
+                    assert_eq!(value["status"], "completed");
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("RPC request did not finish");
+    }
+    drop(writer);
+    tokio::time::timeout(std::time::Duration::from_secs(5), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let requests = server.requests.lock().await;
+    assert_eq!(requests.len(), 3);
+    assert!(!requests[0].to_string().contains("PROJECT_GUIDANCE_MARKER"));
+    assert!(requests[0].to_string().contains("/review step-0"));
+    assert!(requests[1].to_string().contains("PROJECT_GUIDANCE_MARKER"));
+    assert!(requests[1]
+        .to_string()
+        .contains("PROJECT_TEMPLATE_MARKER step-1"));
+    assert!(!requests[2].to_string().contains("PROJECT_GUIDANCE_MARKER"));
+    assert!(requests[2].to_string().contains("/review step-2"));
+    assert!(!requests[2]
+        .to_string()
+        .contains("PROJECT_TEMPLATE_MARKER step-2"));
+}
+
+#[tokio::test]
+async fn e2e_rpc_queue_survives_abort_and_cold_open_until_explicitly_sent() {
+    let (_base, agent_dir, workspace) = new_temp_env("queue_recovery");
+    let server = MockServer::start(vec![
+        MockHttpReply::Sse {
+            chunks: vec!["data: [DONE]\n\n".into()],
+            delay_per_chunk_ms: 30_000,
+        },
+        openai_chat_text_sse("Unrelated run"),
+        openai_chat_text_sse("Explicit recovery"),
+    ])
+    .await;
+    write_mock_provider_config(
+        &agent_dir,
+        "oai",
+        &server.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m",
+        65_536,
+    );
+    let mgr = SessionManager::create_with_options(
+        &workspace,
+        Some(&agent_dir),
+        true,
+        "oai",
+        "m",
+        ThinkingLevel::Off,
+        None,
+    )
+    .unwrap();
+    let path = mgr.file_path.clone();
+
+    async fn send(writer: &mut tokio::io::DuplexStream, command: Value) {
+        writer
+            .write_all(format!("{command}\n").as_bytes())
+            .await
+            .unwrap();
+    }
+
+    async fn wait_for(
+        reader: &mut tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
+        key: &str,
+        expected: &str,
+    ) -> Value {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let line = reader
+                    .next_line()
+                    .await
+                    .unwrap()
+                    .expect("RPC closed unexpectedly");
+                let value: Value = serde_json::from_str(&line).unwrap();
+                if value[key].as_str() == Some(expected) {
+                    return value;
+                }
+            }
+        })
+        .await
+        .expect("RPC response timed out")
+    }
+
+    for cold in [false, true] {
+        let mgr = if cold {
+            SessionManager::open(&path).unwrap()
+        } else {
+            mgr.clone()
+        };
+        let dir = agent_dir.clone();
+        let (mut writer, server_rx) = tokio::io::duplex(64 * 1024);
+        let (server_tx, client_rx) = tokio::io::duplex(64 * 1024);
+        let mut reader = BufReader::new(client_rx).lines();
+        let task = tokio::spawn(async move {
+            run_rpc_io(
+                server_rx,
+                server_tx,
+                mgr,
+                AgentRunOptions::default(),
+                Some(dir),
+            )
+            .await
+            .unwrap();
+        });
+
+        send(&mut writer, json!({"type":"get_state","id":"state"})).await;
+        let saved = wait_for(&mut reader, "id", "state").await["data"]["recoveredInputs"].clone();
+        if !cold {
+            assert_eq!(saved, json!([]));
+            send(
+                &mut writer,
+                json!({"type":"prompt","message":"first run","id":"first"}),
+            )
+            .await;
+            wait_for(&mut reader, "type", "messageStart").await;
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while server.requests.lock().await.is_empty() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            for (kind, text) in [("steer", "saved steer"), ("follow_up", "saved follow-up")] {
+                send(&mut writer, json!({"type":kind,"message":text,"id":kind})).await;
+                assert_eq!(
+                    wait_for(&mut reader, "id", kind).await["data"]["queued"],
+                    true
+                );
+            }
+            send(&mut writer, json!({"type":"abort"})).await;
+            assert_eq!(
+                wait_for(&mut reader, "type", "runFinished").await["status"],
+                "aborted"
+            );
+        } else {
+            assert_eq!(saved.as_array().unwrap().len(), 2);
+            assert_eq!(saved[0]["text"], "saved steer");
+            assert_eq!(saved[1]["text"], "saved follow-up");
+            send(
+                &mut writer,
+                json!({"type":"prompt","message":"unrelated prompt"}),
+            )
+            .await;
+            assert_eq!(
+                wait_for(&mut reader, "type", "runFinished").await["status"],
+                "completed"
+            );
+            send(
+                &mut writer,
+                json!({"type":"send_recovered","itemId":saved[0]["id"].clone()}),
+            )
+            .await;
+            assert_eq!(
+                wait_for(&mut reader, "type", "runFinished").await["status"],
+                "completed"
+            );
+            send(&mut writer, json!({"type":"remove_recovered","itemId":saved[1]["id"].clone(),"mode":"followUp","id":"remove"})).await;
+            assert_eq!(
+                wait_for(&mut reader, "id", "remove").await["data"]["removed"],
+                true
+            );
+        }
+        drop(writer);
+        tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let requests = server.requests.lock().await;
+    assert_eq!(requests.len(), 3);
+    assert!(!requests[1].to_string().contains("saved steer"));
+    assert!(requests[2].to_string().contains("saved steer"));
+    assert!(!requests[2].to_string().contains("saved follow-up"));
+    let end = std::fs::read_to_string(path).unwrap();
+    assert_eq!(end.matches("saved steer").count(), 1);
+    assert!(!end.contains("saved follow-up"));
+}
+
+#[tokio::test]
 async fn e2e_steer_and_followup_queues_and_skip_pairing() {
     let (base, agent_dir, ws) = new_temp_env("steer_followup");
     let server = MockServer::start(vec![
@@ -569,21 +1542,31 @@ async fn e2e_steer_and_followup_queues_and_skip_pairing() {
     // Queue steering before the run starts. The runner checks this after the first tool
     // finishes, so the assertion no longer races with a fast in-memory write tool.
     {
-        let mut g = handle.queues.lock().unwrap();
-        g.steering.push_back(QueuedInput {
-            id: "s1".to_string(),
-            text: "Stop after first file!".to_string(),
-            images: vec![],
-            mode: "steer".to_string(),
-            created_at: Utc::now().timestamp_millis(),
-        });
-        g.follow_up.push_back(QueuedInput {
-            id: "f1".to_string(),
-            text: "Now summarize".to_string(),
-            images: vec![],
-            mode: "followUp".to_string(),
-            created_at: Utc::now().timestamp_millis(),
-        });
+        let mut mgr = session_arc.lock().await;
+        handle
+            .enqueue_input(
+                &mut mgr,
+                QueuedInput {
+                    id: "s1".to_string(),
+                    text: "Stop after first file!".to_string(),
+                    images: vec![],
+                    mode: "steer".to_string(),
+                    created_at: Utc::now().timestamp_millis(),
+                },
+            )
+            .unwrap();
+        handle
+            .enqueue_input(
+                &mut mgr,
+                QueuedInput {
+                    id: "f1".to_string(),
+                    text: "Now summarize".to_string(),
+                    images: vec![],
+                    mode: "followUp".to_string(),
+                    created_at: Utc::now().timestamp_millis(),
+                },
+            )
+            .unwrap();
     }
 
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -805,21 +1788,330 @@ async fn e2e_abort_and_overflow_compaction_recovery() {
 }
 
 #[tokio::test]
+async fn e2e_stale_provider_is_not_silently_replaced() {
+    use pragent_lib::cli::{run_oneshot_headless, CliMode};
+
+    let (base, agent_dir, ws) = new_temp_env("stale_provider");
+    let server = MockServer::start(vec![openai_chat_text_sse("ok")]).await;
+    write_mock_provider_config(
+        &agent_dir,
+        "available",
+        &server.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "catalog-model",
+        128_000,
+    );
+    let options = AgentRunOptions {
+        agent_dir_override: Some(agent_dir),
+        ..Default::default()
+    };
+    let stale =
+        SessionManager::create_in_memory(&ws, "removed", "old-model", ThinkingLevel::Off, None)
+            .unwrap();
+    assert_ne!(
+        run_oneshot_headless(stale, options.clone(), "hi", CliMode::Print)
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(server.requests.lock().await.is_empty());
+
+    let unlisted = SessionManager::create_in_memory(
+        &ws,
+        "available",
+        "unlisted-model",
+        ThinkingLevel::Off,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        run_oneshot_headless(unlisted, options, "hi", CliMode::Print)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(server.requests.lock().await[0]["model"], "unlisted-model");
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
+async fn e2e_desktop_question_round_trip_does_not_approve_or_run_sibling_tools() {
+    let (base, agent_dir, workspace) = new_temp_env("desktop_question");
+    let server = MockServer::start(vec![
+        openai_chat_tool_sse(vec![
+            (
+                "early_write",
+                "write",
+                json!({"path": "early.txt", "content": "no"}),
+            ),
+            (
+                "question",
+                "ask_user",
+                json!({"question": "Which path?", "options": [{"id": "keep", "label": "Keep it"}]}),
+            ),
+            (
+                "late_write",
+                "write",
+                json!({"path": "late.txt", "content": "no"}),
+            ),
+        ]),
+        openai_chat_tool_sse(vec![
+            (
+                "blocked_write",
+                "write",
+                json!({"path": "blocked.txt", "content": "no"}),
+            ),
+            ("blocked_bash", "bash", json!({"command": "echo no"})),
+        ]),
+        openai_chat_text_sse("Stayed in Plan Mode."),
+    ])
+    .await;
+    write_mock_provider_config(
+        &agent_dir,
+        "oai",
+        &server.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m",
+        128_000,
+    );
+
+    let mut manager =
+        SessionManager::create_in_memory(&workspace, "oai", "m", ThinkingLevel::Off, None).unwrap();
+    manager
+        .append_payload(SessionPayload::PlanModeChange { plan_mode: true })
+        .unwrap();
+    let session_id = manager.header.id.clone();
+    let session = Arc::new(tokio::sync::Mutex::new(manager));
+    let state = Arc::new(AppRuntimeState::new());
+    let handle = ActiveRunHandle::new("desktop-question".to_string());
+    state.active_runs.insert(session_id.clone(), handle.clone());
+    let (sender, mut receiver) = mpsc::unbounded_channel();
+    let desktop_channel = tauri::ipc::Channel::new(move |body| {
+        let event: AgentStreamEvent = body.deserialize().unwrap();
+        let _ = sender.send(event);
+        Ok(())
+    });
+    let task = tokio::spawn(start_agent_run_with_sink(
+        Arc::clone(&state),
+        Arc::clone(&session),
+        session_id.clone(),
+        handle.run_id.clone(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "Ask first.".to_string(),
+            }],
+            timestamp: Utc::now().timestamp_millis(),
+        },
+        handle.clone(),
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir),
+            permission_mode_override: Some("readonly".to_string()),
+            ..Default::default()
+        },
+        EventSink::Tauri(desktop_channel),
+    ));
+
+    let mut blocked_calls = 0;
+    let mut result_count = 0;
+    while let Some(event) = recv_ev(&mut receiver).await {
+        match event {
+            AgentStreamEvent::UserQuestionRequested {
+                run_id,
+                request_id,
+                question,
+            } => {
+                assert_eq!(question.question, "Which path?");
+                assert!(!workspace.join("early.txt").exists());
+                assert!(!workspace.join("late.txt").exists());
+                user_question::resolve(
+                    &handle,
+                    &run_id,
+                    &request_id,
+                    UserQuestionReply::Answer {
+                        option_id: Some("keep".to_string()),
+                        text: Some("  Keep the old API.  ".to_string()),
+                    },
+                )
+                .unwrap();
+                assert!(user_question::resolve(
+                    &handle,
+                    &run_id,
+                    &request_id,
+                    UserQuestionReply::Cancel
+                )
+                .is_err());
+            }
+            AgentStreamEvent::ToolExecEnd {
+                tool_call_id,
+                is_error,
+                result,
+                ..
+            } if tool_call_id == "question" => {
+                assert!(!is_error);
+                let details = result.details.unwrap();
+                assert_eq!(details["userQuestion"]["optionLabel"], "Keep it");
+                assert_eq!(details["userQuestion"]["text"], "Keep the old API.");
+                result_count += 1;
+            }
+            AgentStreamEvent::ToolExecEnd {
+                tool_call_id,
+                is_error,
+                ..
+            } if matches!(
+                tool_call_id.as_str(),
+                "early_write" | "late_write" | "blocked_write" | "blocked_bash"
+            ) =>
+            {
+                assert!(is_error);
+                blocked_calls += 1;
+            }
+            AgentStreamEvent::PlanModeChanged { plan_mode: false }
+            | AgentStreamEvent::ToolApprovalRequested { .. } => {
+                panic!("question changed approval state")
+            }
+            AgentStreamEvent::RunFinished { status, .. } => {
+                assert_eq!(status, "completed");
+                break;
+            }
+            _ => {}
+        }
+    }
+    task.await.unwrap();
+    assert_eq!(result_count, 1);
+    assert_eq!(blocked_calls, 4);
+    assert!(handle.pending_user_question.lock().unwrap().is_none());
+    for file in ["early.txt", "late.txt", "blocked.txt"] {
+        assert!(!workspace.join(file).exists());
+    }
+    let requests = server.requests.lock().await;
+    assert!(requests[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tool| tool["function"]["name"] == "ask_user"));
+    assert!(requests[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|message| {
+            message["role"] == "tool"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("Keep the old API."))
+        }));
+    assert!(
+        session
+            .lock()
+            .await
+            .build_context(&PiSettings::default())
+            .plan_mode
+    );
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
+async fn e2e_question_without_desktop_answer_channel_fails_without_waiting() {
+    let (base, agent_dir, workspace) = new_temp_env("unavailable_question");
+    let server = MockServer::start(vec![
+        openai_chat_tool_sse(vec![(
+            "question",
+            "ask_user",
+            json!({"question": "Which path?"}),
+        )]),
+        openai_chat_text_sse("No answer channel."),
+    ])
+    .await;
+    write_mock_provider_config(
+        &agent_dir,
+        "oai",
+        &server.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m",
+        128_000,
+    );
+    let manager =
+        SessionManager::create_in_memory(&workspace, "oai", "m", ThinkingLevel::Off, None).unwrap();
+    let session_id = manager.header.id.clone();
+    let handle = ActiveRunHandle::new("no-desktop-question".to_string());
+    let (sender, mut receiver) = mpsc::unbounded_channel();
+    tokio::spawn(start_agent_run_with_sink(
+        Arc::new(AppRuntimeState::new()),
+        Arc::new(tokio::sync::Mutex::new(manager)),
+        session_id,
+        handle.run_id.clone(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "Ask first.".to_string(),
+            }],
+            timestamp: Utc::now().timestamp_millis(),
+        },
+        handle,
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir),
+            ..Default::default()
+        },
+        EventSink::Channel(sender),
+    ));
+
+    let mut failures = 0;
+    while let Some(event) =
+        tokio::time::timeout(std::time::Duration::from_secs(10), receiver.recv())
+            .await
+            .unwrap()
+    {
+        match event {
+            AgentStreamEvent::UserQuestionRequested { .. } => {
+                panic!("requested an answer with no desktop channel")
+            }
+            AgentStreamEvent::ToolExecEnd {
+                tool_call_id,
+                is_error,
+                result,
+                ..
+            } if tool_call_id == "question" => {
+                assert!(is_error);
+                assert!(
+                    format!("{:?}", result.content).contains("no enabled desktop answer channel")
+                );
+                failures += 1;
+            }
+            AgentStreamEvent::RunFinished { status, .. } => {
+                assert_eq!(status, "completed");
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(failures, 1);
+    let requests = server.requests.lock().await;
+    assert!(!requests[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tool| tool["function"]["name"] == "ask_user"));
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
 async fn e2e_plan_mode_and_goal_mode_and_rpc_loop() {
     let (base, agent_dir, ws) = new_temp_env("modes_rpc");
 
-    // Part A: Plan Mode reject then approve -> final text completion
+    // Part A: mutations are blocked until the plan is approved, including within one batch.
+    std::fs::write(ws.join("existing.txt"), "original").unwrap();
     let srv = MockServer::start(vec![
-        openai_chat_tool_sse(vec![(
-            "p1",
-            "exit_plan_mode",
-            json!({ "title": "Draft", "plan": "1. Do X" }),
-        )]),
-        openai_chat_tool_sse(vec![(
-            "p2",
-            "exit_plan_mode",
-            json!({ "title": "Final", "plan": "1. Do X\n2. Verify" }),
-        )]),
+        openai_chat_tool_sse(vec![
+            ("read_first", "read", json!({ "path": "existing.txt" })),
+            ("blocked_write", "write", json!({ "path": "blocked.txt", "content": "no" })),
+            ("blocked_edit", "edit", json!({ "path": "existing.txt", "old_string": "original", "new_string": "changed" })),
+            ("blocked_bash", "bash", json!({ "command": "echo no > bash.txt" })),
+            ("blocked_mcp", "mcp__mock__write", json!({})),
+            ("p1", "exit_plan_mode", json!({ "title": "Draft", "plan": "1. Do X" })),
+            ("blocked_after_rejection", "write", json!({ "path": "rejected.txt", "content": "no" })),
+        ]),
+        openai_chat_tool_sse(vec![
+            ("p2", "exit_plan_mode", json!({ "title": "Final", "plan": "1. Do X\n2. Verify" })),
+            ("approved_write", "write", json!({ "path": "approved.txt", "content": "yes" })),
+        ]),
         openai_chat_text_sse("Plan approved and executed."),
     ])
     .await;
@@ -866,6 +2158,7 @@ async fn e2e_plan_mode_and_goal_mode_and_rpc_loop() {
     let mut review_count = 0usize;
     let mut plan_exited = false;
     let mut plan_finished_status = String::new();
+    let mut blocked_calls = 0;
     while let Some(ev) = recv_ev(&mut rx).await {
         match ev {
             AgentStreamEvent::PlanReviewRequested { .. } => {
@@ -886,6 +2179,23 @@ async fn e2e_plan_mode_and_goal_mode_and_rpc_loop() {
             AgentStreamEvent::PlanModeChanged { plan_mode } if !plan_mode => {
                 plan_exited = true;
             }
+            AgentStreamEvent::ToolExecEnd {
+                tool_call_id,
+                is_error,
+                result,
+                ..
+            } if tool_call_id.starts_with("blocked_") => {
+                assert!(is_error);
+                assert!(format!("{:?}", result.content).contains("Blocked by Plan Mode"));
+                blocked_calls += 1;
+            }
+            AgentStreamEvent::ToolExecEnd {
+                tool_call_id,
+                is_error,
+                ..
+            } if tool_call_id == "read_first" || tool_call_id == "approved_write" => {
+                assert!(!is_error, "{tool_call_id} must be permitted");
+            }
             AgentStreamEvent::RunFinished { status, .. } => {
                 plan_finished_status = status;
                 break;
@@ -894,8 +2204,23 @@ async fn e2e_plan_mode_and_goal_mode_and_rpc_loop() {
         }
     }
     assert_eq!(review_count, 2);
+    assert_eq!(blocked_calls, 5);
     assert!(plan_exited);
     assert_eq!(plan_finished_status, "completed");
+    for name in ["blocked.txt", "bash.txt", "rejected.txt"] {
+        assert!(
+            !ws.join(name).exists(),
+            "unexpected Plan Mode change: {name}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(ws.join("existing.txt")).unwrap(),
+        "original"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("approved.txt")).unwrap(),
+        "yes"
+    );
 
     // Part B: Goal Mode automatic round continuation & completion
     let init_goal = human_goal_action(None, "set", Some("Ship feature"), Some(3), 3)
@@ -994,7 +2319,7 @@ async fn e2e_plan_mode_and_goal_mode_and_rpc_loop() {
         &rpc_srv.base_url,
         ApiProtocol::OpenaiCompletions,
         "m",
-        128_000,
+        65_536,
     );
     let rpc_mgr =
         SessionManager::create_in_memory(&ws, "oai", "m", ThinkingLevel::Off, None).unwrap();
@@ -1019,6 +2344,7 @@ async fn e2e_plan_mode_and_goal_mode_and_rpc_loop() {
 
     for line in [
         json!({ "id": "1", "type": "get_state" }).to_string(),
+        json!({ "id": "stats", "type": "get_session_stats" }).to_string(),
         json!({ "id": "2", "type": "set_session_name", "name": "RPC Enterprise Test" }).to_string(),
         json!({ "id": "3", "type": "prompt", "message": "hello over rpc" }).to_string(),
     ] {
@@ -1029,14 +2355,20 @@ async fn e2e_plan_mode_and_goal_mode_and_rpc_loop() {
         writer.flush().await.unwrap();
     }
 
-    let mut saw_state_ok = false;
+    let mut state_stats = None;
+    let mut saw_stats_ok = false;
     let mut saw_name_ok = false;
     let mut saw_run_finished = false;
     while let Ok(Some(resp_line)) = reader.next_line().await {
         let v: Value = serde_json::from_str(&resp_line).unwrap();
         if v.get("id").and_then(|x| x.as_str()) == Some("1") {
             assert_eq!(v["success"], true);
-            saw_state_ok = true;
+            assert_eq!(v["data"]["contextStats"]["contextWindow"], 65_536);
+            state_stats = Some(v["data"]["contextStats"].clone());
+        } else if v.get("id").and_then(|x| x.as_str()) == Some("stats") {
+            assert_eq!(v["success"], true);
+            assert_eq!(Some(&v["data"]), state_stats.as_ref());
+            saw_stats_ok = true;
         } else if v.get("id").and_then(|x| x.as_str()) == Some("2") {
             assert_eq!(v["success"], true);
             saw_name_ok = true;
@@ -1046,7 +2378,7 @@ async fn e2e_plan_mode_and_goal_mode_and_rpc_loop() {
             break;
         }
     }
-    assert!(saw_state_ok && saw_name_ok && saw_run_finished);
+    assert!(saw_stats_ok && saw_name_ok && saw_run_finished);
 
     writer
         .write_all(
@@ -1091,6 +2423,8 @@ async fn enterprise_tools_security_atomic_and_cli_parser() {
         shell_path_override: None,
         output_tx: None,
         allow_outside_workspace: false,
+        file_rewind: None,
+        jobs: None,
     };
 
     // grep respects .gitignore + context lines + glob
@@ -1203,6 +2537,8 @@ async fn e2e_file_tools_ergonomics_and_clean_paths() {
         shell_path_override: None,
         output_tx: None,
         allow_outside_workspace: false,
+        file_rewind: None,
+        jobs: None,
     };
 
     // 1. Reading a directory omits `\\?\` prefix and hints `ls`/`find`.
@@ -1308,6 +2644,8 @@ async fn e2e_write_preserves_bom_crlf_and_read_rejects_negative_offset() {
         shell_path_override: None,
         output_tx: None,
         allow_outside_workspace: false,
+        file_rewind: None,
+        jobs: None,
     };
 
     // Overwriting with LF JSON text preserves BOM and CRLF.
@@ -1389,7 +2727,7 @@ async fn e2e_runner_background_bash_does_not_block_turn() {
     tokio::spawn(start_agent_run_with_sink(
         Arc::clone(&state),
         Arc::clone(&session_arc),
-        sid,
+        sid.clone(),
         "r_bg".to_string(),
         AgentMessage::User {
             content: vec![UserContentPart::Text {
@@ -1435,12 +2773,23 @@ async fn e2e_runner_background_bash_does_not_block_turn() {
         t0.elapsed()
     );
     let job_id = launched_job_id.expect("expected jobId in bash ToolExecEnd details");
+    let context = ToolContext {
+        cwd: ws.clone(),
+        jobs: Some(pragent_lib::tools::jobs::JobContext::new(
+            Arc::clone(&state.jobs),
+            sid.clone(),
+            ws.clone(),
+            "another-run".to_string(),
+            None,
+        )),
+        ..Default::default()
+    };
 
     // Verify job is still running cleanly after the turn completed, then kill it.
     let status_out = BashTool
         .execute(
             json!({ "job_id": job_id }),
-            &ToolContext::default(),
+            &context,
             CancellationToken::new(),
         )
         .await
@@ -1453,7 +2802,7 @@ async fn e2e_runner_background_bash_does_not_block_turn() {
     let _ = BashTool
         .execute(
             json!({ "job_id": job_id, "kill": true }),
-            &ToolContext::default(),
+            &context,
             CancellationToken::new(),
         )
         .await;
@@ -1582,7 +2931,17 @@ async fn e2e_permission_mode_readonly_and_confirm() {
             (
                 "tc_auto_sess",
                 "write",
+                json!({ "content": "ok1", "path": "b.txt" }),
+            ),
+            (
+                "tc_changed_args",
+                "write",
                 json!({ "path": "c.txt", "content": "ok2" }),
+            ),
+            (
+                "tc_enable_plan_while_waiting",
+                "write",
+                json!({ "path": "d.txt", "content": "no" }),
             ),
         ]),
         openai_chat_text_sse("Confirm complete"),
@@ -1628,12 +2987,19 @@ async fn e2e_permission_mode_readonly_and_confirm() {
         EventSink::Channel(tx2),
     ));
 
-    let mut approval_prompts = 0usize;
+    let mut approval_prompts = Vec::new();
     let mut deny_msg_seen = false;
+    let mut plan_denial_seen = false;
     while let Some(ev) = recv_ev(&mut rx2).await {
         match ev {
             AgentStreamEvent::ToolApprovalRequested { tool_call_id, .. } => {
-                approval_prompts += 1;
+                if tool_call_id == "tc_enable_plan_while_waiting" {
+                    session_arc2
+                        .lock()
+                        .await
+                        .append_payload(SessionPayload::PlanModeChange { plan_mode: true })
+                        .unwrap();
+                }
                 let pending = handle2
                     .pending_tool_approval
                     .lock()
@@ -1654,6 +3020,16 @@ async fn e2e_permission_mode_readonly_and_confirm() {
                     }
                 };
                 let _ = pending.responder.send(decision);
+                approval_prompts.push(tool_call_id);
+            }
+            AgentStreamEvent::ToolExecEnd {
+                tool_call_id,
+                is_error,
+                result,
+                ..
+            } if tool_call_id == "tc_enable_plan_while_waiting" => {
+                assert!(is_error);
+                plan_denial_seen = format!("{:?}", result.content).contains("Blocked by Plan Mode");
             }
             AgentStreamEvent::ToolExecEnd {
                 tool_call_id,
@@ -1674,11 +3050,18 @@ async fn e2e_permission_mode_readonly_and_confirm() {
     }
 
     assert_eq!(
-        approval_prompts, 2,
-        "3rd write call should bypass prompt via session approval"
+        approval_prompts,
+        [
+            "tc_deny",
+            "tc_allow_sess",
+            "tc_changed_args",
+            "tc_enable_plan_while_waiting"
+        ]
     );
     assert!(deny_msg_seen);
+    assert!(plan_denial_seen);
     assert!(!ws.join("denied.txt").exists());
+    assert!(!ws.join("d.txt").exists());
     assert_eq!(std::fs::read_to_string(ws.join("b.txt")).unwrap(), "ok1");
     assert_eq!(std::fs::read_to_string(ws.join("c.txt")).unwrap(), "ok2");
 
@@ -2175,14 +3558,19 @@ async fn e2e_sse_error_truncated_eof_steering_and_malformed_tool() {
                     text_buf.push_str(&delta);
                     if !steer_injected && text_buf.contains("First text") {
                         steer_injected = true;
-                        let mut g = handle.queues.lock().unwrap();
-                        g.steering.push_back(QueuedInput {
-                            id: "steer-on-text".to_string(),
-                            text: "Handle steering now".to_string(),
-                            images: vec![],
-                            mode: "steer".to_string(),
-                            created_at: Utc::now().timestamp_millis(),
-                        });
+                        let mut mgr = session_arc.lock().await;
+                        handle
+                            .enqueue_input(
+                                &mut mgr,
+                                QueuedInput {
+                                    id: "steer-on-text".to_string(),
+                                    text: "Handle steering now".to_string(),
+                                    images: vec![],
+                                    mode: "steer".to_string(),
+                                    created_at: Utc::now().timestamp_millis(),
+                                },
+                            )
+                            .unwrap();
                     }
                 }
                 AgentStreamEvent::RunFinished { status, .. } => {

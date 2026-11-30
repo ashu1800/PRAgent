@@ -13,6 +13,7 @@ export interface ThinkingOption {
 interface ModelEffortSelectorProps {
   models: ResolvedModel[];
   selected: ResolvedModel | null;
+  unlistedModelId?: string;
   hasMultipleProviders: boolean;
   isScoped: boolean;
   thinkingLevel: ThinkingLevel;
@@ -76,6 +77,7 @@ const MAX_DRIFT_PARTICLES = [
 export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   models,
   selected,
+  unlistedModelId,
   hasMultipleProviders,
   isScoped,
   thinkingLevel,
@@ -276,10 +278,10 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
           {selected && <ProviderIcon model={selected} size={14} />}
           <span
             className={`max-w-[180px] truncate ${
-              selected ? "text-tx-secondary hover:text-tx-primary" : "text-tx-tertiary"
+              selected || unlistedModelId ? "text-tx-secondary hover:text-tx-primary" : "text-tx-tertiary"
             }`}
           >
-            {selected ? selected.name : t("composer.noModel")}
+            {selected?.name ?? unlistedModelId ?? t("composer.noModel")}
           </span>
           {selected?.reasoning && activeThinking && (
             <span className="text-[12px] text-tx-tertiary">· {activeThinking.label}</span>

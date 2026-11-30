@@ -12,6 +12,7 @@ use crate::config::models::{
     ModelsConfig,
 };
 use crate::config::paths::PiPaths;
+use crate::config::project_trust::{set_project_trust, ProjectTrust, ProjectTrustStatus};
 use crate::config::settings::{load_settings, save_settings, PiSettings};
 use crate::config::ui_prefs::{save_ui_prefs, UiPreferences};
 use crate::config::{load_config_bundle, ConfigBundle};
@@ -23,6 +24,25 @@ use crate::tools::bash::{detect_available_shells, detect_shell, ShellOption};
 pub async fn config_get_state(cwd: Option<String>) -> AppResult<ConfigBundle> {
     let cwd_pb = cwd.filter(|s| !s.trim().is_empty()).map(PathBuf::from);
     load_config_bundle(cwd_pb.as_deref())
+}
+
+#[tauri::command]
+pub async fn config_get_project_trust(cwd: String) -> AppResult<ProjectTrustStatus> {
+    Ok(ProjectTrust::inspect(&PiPaths::resolve(), &PathBuf::from(cwd))?.status())
+}
+
+#[tauri::command]
+pub async fn config_set_project_trust(
+    cwd: String,
+    expected_revision: String,
+    trusted: bool,
+) -> AppResult<ProjectTrustStatus> {
+    set_project_trust(
+        &PiPaths::resolve(),
+        &PathBuf::from(cwd),
+        &expected_revision,
+        trusted,
+    )
 }
 
 #[tauri::command]
@@ -43,14 +63,22 @@ pub async fn config_save_settings(
         let dir = cwd
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| AppError::InvalidArg("cwd required for project scope".to_string()))?;
-        paths.project_settings_path(&PathBuf::from(dir))
+        let cwd = PathBuf::from(dir);
+        let trust = ProjectTrust::inspect(&paths, &cwd)?;
+        let root = trust.trusted_root().ok_or_else(|| {
+            AppError::Config("Trust this workspace before saving project settings".into())
+        })?;
+        crate::workspace::ensure_write_path_within_workspace(
+            root,
+            &paths.project_settings_path(&cwd),
+        )?
     } else {
         paths.global_settings_path()
     };
     let mut settings = settings;
     if scope == "project" {
         // Keep the on-disk project file honest with `merge_settings`, which ignores these
-        // privileged fields for untrusted projects; storing them would only mislead readers.
+        // privileged fields for all projects; storing them would only mislead readers.
         settings.permission_mode = None;
         settings.shell_path = None;
         settings.default_tools = None;
@@ -419,6 +447,120 @@ pub async fn config_test_provider(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum ModelProbeOutcome {
+    Passed,
+    Timeout,
+    NoText,
+    RequestFailed,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProbeReport {
+    outcome: ModelProbeOutcome,
+    latency_ms: u64,
+}
+
+async fn probe_saved_model(
+    provider: &dyn crate::llm::LlmProvider,
+    request: crate::llm::LlmRequest,
+) -> ModelProbeReport {
+    use crate::llm::{LlmStreamEvent, StopReason};
+
+    let started = Instant::now();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let outcome = tokio::time::timeout(Duration::from_secs(15), async {
+        let (result, (text, failed)) =
+            tokio::join!(provider.stream(request, tx, cancel.clone()), async {
+                let (mut text, mut failed) = (false, false);
+                while let Some(event) = rx.recv().await {
+                    match event {
+                        LlmStreamEvent::TextDelta { delta, .. } => text |= !delta.trim().is_empty(),
+                        LlmStreamEvent::Error { .. }
+                        | LlmStreamEvent::Done {
+                            stop_reason: StopReason::Error | StopReason::Aborted,
+                        } => failed = true,
+                        _ => {}
+                    }
+                }
+                (text, failed)
+            },);
+        if failed || result.is_err() {
+            ModelProbeOutcome::RequestFailed
+        } else if text {
+            ModelProbeOutcome::Passed
+        } else {
+            ModelProbeOutcome::NoText
+        }
+    })
+    .await
+    .unwrap_or(ModelProbeOutcome::Timeout);
+    cancel.cancel();
+    ModelProbeReport {
+        outcome,
+        latency_ms: started.elapsed().as_millis() as u64,
+    }
+}
+
+#[tauri::command]
+pub async fn config_probe_model(
+    provider_id: String,
+    model_id: String,
+) -> AppResult<ModelProbeReport> {
+    use crate::config::settings::ThinkingLevel;
+    use crate::llm::{AgentMessage, LlmRequest, UserContentPart};
+
+    let paths = PiPaths::resolve();
+    let models_cfg = load_models_config(&paths.models_path())?;
+    let model = build_resolved_providers(&models_cfg)
+        .into_iter()
+        .find(|provider| provider.id == provider_id)
+        .and_then(|provider| {
+            provider
+                .models
+                .into_iter()
+                .find(|model| model.id == model_id)
+        })
+        .ok_or_else(|| AppError::InvalidArg("Model probe requires a saved model".to_string()))?;
+    let valid_url = reqwest::Url::parse(&model.base_url)
+        .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.host().is_some());
+    if !valid_url {
+        return Err(AppError::InvalidArg(
+            "Saved model requires an HTTP(S) base URL".to_string(),
+        ));
+    }
+    let registry = crate::llm::registry::ProviderRegistry::new();
+    let provider = registry.get(model.api);
+    let api_key = AuthStore::load(&paths.auth_path())?
+        .resolve_api_key(&provider_id, &models_cfg)
+        .map(|(key, _)| key);
+    let max_tokens_override = Some(model.max_tokens.clamp(1, 64));
+    Ok(probe_saved_model(
+        provider.as_ref(),
+        LlmRequest {
+            model,
+            api_key,
+            system_prompt: String::new(),
+            messages: vec![AgentMessage::User {
+                content: vec![UserContentPart::Text {
+                    text: "Reply with OK.".to_string(),
+                }],
+                timestamp: chrono::Utc::now().timestamp_millis(),
+            }],
+            tools: Vec::new(),
+            thinking_level: ThinkingLevel::Off,
+            thinking_budgets: Default::default(),
+            max_tokens_override,
+            extra_headers: HashMap::new(),
+            session_id: None,
+        },
+    )
+    .await)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DoctorReport {
@@ -463,6 +605,10 @@ pub async fn system_get_usage_stats() -> AppResult<crate::session::usage::UsageS
 
 #[tauri::command]
 pub async fn system_doctor(cwd: Option<String>) -> AppResult<DoctorReport> {
+    Ok(collect_doctor_report(cwd.as_deref()))
+}
+
+pub(crate) fn collect_doctor_report(cwd: Option<&str>) -> DoctorReport {
     let paths = PiPaths::resolve();
     let mut issues = Vec::new();
 
@@ -529,7 +675,6 @@ pub async fn system_doctor(cwd: Option<String>) -> AppResult<DoctorReport> {
     let ripgrep_available = rg_cmd.output().map(|o| o.status.success()).unwrap_or(false);
 
     let cwd_exists = cwd
-        .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| PathBuf::from(s).is_dir())
@@ -538,7 +683,7 @@ pub async fn system_doctor(cwd: Option<String>) -> AppResult<DoctorReport> {
         issues.push("Current workspace directory does not exist.".to_string());
     }
 
-    Ok(DoctorReport {
+    DoctorReport {
         agent_dir: paths.agent_dir.to_string_lossy().to_string(),
         settings_ok,
         models_ok,
@@ -551,7 +696,7 @@ pub async fn system_doctor(cwd: Option<String>) -> AppResult<DoctorReport> {
         ripgrep_available,
         cwd_exists,
         issues,
-    })
+    }
 }
 
 #[tauri::command]
@@ -582,4 +727,65 @@ pub async fn auth_logout(provider: String) -> AppResult<()> {
     let mut store = AuthStore::load(&paths.auth_path())?;
     store.entries.remove(trimmed);
     store.save(&paths.auth_path())
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+    use crate::config::models::find_resolved_model;
+    use crate::llm::{LlmProvider, LlmRequest, LlmStreamEvent};
+
+    struct MockModel(bool);
+
+    #[async_trait::async_trait]
+    impl LlmProvider for MockModel {
+        async fn stream(
+            &self,
+            request: LlmRequest,
+            tx: tokio::sync::mpsc::UnboundedSender<LlmStreamEvent>,
+            _cancel: tokio_util::sync::CancellationToken,
+        ) -> AppResult<()> {
+            assert!(request.tools.is_empty());
+            tx.send(LlmStreamEvent::TextDelta {
+                content_index: 0,
+                delta: "private model response".into(),
+            })
+            .unwrap();
+            if self.0 {
+                tx.send(LlmStreamEvent::Error {
+                    message: "private gateway error".into(),
+                    retryable: false,
+                    retry_after_ms: None,
+                })
+                .unwrap();
+            }
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn model_probe_reports_outcome_without_payloads() {
+        let models = serde_json::from_value(serde_json::json!({
+            "providers": {"test": {"baseUrl": "http://localhost"}}
+        }))
+        .unwrap();
+        let request = LlmRequest {
+            model: find_resolved_model(&build_resolved_providers(&models), "test", "test").unwrap(),
+            api_key: None,
+            system_prompt: String::new(),
+            messages: Vec::new(),
+            tools: Vec::new(),
+            thinking_level: crate::config::settings::ThinkingLevel::Off,
+            thinking_budgets: Default::default(),
+            max_tokens_override: Some(64),
+            extra_headers: HashMap::new(),
+            session_id: None,
+        };
+        for (failed, expected) in [(false, "passed"), (true, "requestFailed")] {
+            let report = probe_saved_model(&MockModel(failed), request.clone()).await;
+            let output = serde_json::to_value(report).unwrap();
+            assert_eq!(output["outcome"], expected);
+            assert_eq!(output.as_object().unwrap().len(), 2);
+        }
+    }
 }

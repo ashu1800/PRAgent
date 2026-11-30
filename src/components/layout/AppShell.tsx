@@ -8,7 +8,6 @@ import { LeftSidebar } from "./LeftSidebar";
 import { RightWorkbench } from "./RightWorkbench";
 import { ChatView } from "@/components/chat/ChatView";
 import { SessionPanel } from "@/components/chat/SessionPanel";
-import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 
 function matchesHotkey(e: KeyboardEvent, combo: string): boolean {
   if (!combo) return false;
@@ -63,7 +62,7 @@ export const AppShell: React.FC = () => {
       const appState = useAppStore.getState();
       const sessState = useSessionStore.getState();
       const cfgBundle = useConfigStore.getState().bundle;
-      const cwd = useWorkspaceStore.getState().cwd;
+      const cwd = useWorkspaceStore.getState().projectCwd;
       const targetEl = e.target as HTMLElement | null;
       const inTerminal = Boolean(
         appState.workbenchOpen &&
@@ -172,12 +171,7 @@ export const AppShell: React.FC = () => {
         const targetPath = appState.navigateSessionHistory(e.key === "ArrowLeft" ? -1 : 1);
         if (targetPath) {
           e.preventDefault();
-          void sessState.openSession(targetPath).then((loaded) => {
-            if (loaded?.cwd && normalizeWorkspacePathKey(loaded.cwd) !== normalizeWorkspacePathKey(cwd)) {
-              appState.pushRecentCwd(loaded.cwd);
-              void useWorkspaceStore.getState().setCwd(loaded.cwd);
-            }
-          });
+          void sessState.openSession(targetPath).catch(console.error);
         }
         return;
       }

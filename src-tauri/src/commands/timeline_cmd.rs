@@ -23,12 +23,9 @@ use crate::tools::resolve_workspace_read_path;
 fn load_effective_settings(cwd: &std::path::Path) -> PiSettings {
     let paths = PiPaths::resolve();
     let global = load_settings(&paths.global_settings_path()).unwrap_or_default();
-    let proj_path = paths.project_settings_path(cwd);
-    let proj = if proj_path.exists() {
-        load_settings(&proj_path).ok()
-    } else {
-        None
-    };
+    let proj = crate::config::settings::load_project_settings(&paths, cwd)
+        .ok()
+        .flatten();
     merge_settings(&global, proj.as_ref())
 }
 
@@ -120,31 +117,25 @@ fn format_annotation_prompt(view: &TimelineView, ann: &TimelineAnnotation) -> St
     }
 }
 
-fn try_enqueue_steering(state: &AppRuntimeState, session_id: &str, prompt_text: String) -> bool {
+fn try_enqueue_steering(
+    state: &AppRuntimeState,
+    mgr: &mut crate::session::manager::SessionManager,
+    session_id: &str,
+    prompt_text: &str,
+) -> bool {
     let Some(active) = state.active_runs.get(session_id) else {
         return false;
     };
-    let item = QueuedInput {
-        id: uuid::Uuid::new_v4().to_string()[..8].to_string(),
-        text: prompt_text,
-        images: Vec::new(),
-        mode: "steer".to_string(),
-        created_at: Utc::now().timestamp_millis(),
-    };
-    let (steering, follow_up) = {
-        let mut guard = active.queues.lock().unwrap_or_else(|e| e.into_inner());
-        guard.steering.push_back(item);
-        (
-            guard.steering.iter().cloned().collect::<Vec<_>>(),
-            guard.follow_up.iter().cloned().collect::<Vec<_>>(),
-        )
-    };
-    active.bump_inbox_signal();
-    active.emit_event(AgentStreamEvent::QueueUpdated {
-        steering,
-        follow_up,
-    });
-    true
+    match active.enqueue_input(
+        mgr,
+        QueuedInput::new(prompt_text.into(), Vec::new(), "steer"),
+    ) {
+        Ok(()) => true,
+        Err(err) => {
+            tracing::warn!("Could not queue Timeline input: {err}");
+            false
+        }
+    }
 }
 
 #[tauri::command]
@@ -158,7 +149,7 @@ pub async fn timeline_get_view(
         .map(|r| Arc::clone(r.value()))
         .ok_or_else(|| AppError::NotFound(format!("Session not loaded: {session_id}")))?;
     let mgr = session_arc.lock().await;
-    let settings = load_effective_settings(&PathBuf::from(&mgr.header.cwd));
+    let settings = load_effective_settings(std::path::Path::new(&mgr.header.cwd));
     Ok(mgr.build_context(&settings).timeline_state.view)
 }
 
@@ -182,9 +173,14 @@ pub async fn timeline_annotate(
         .map(|r| Arc::clone(r.value()))
         .ok_or_else(|| AppError::NotFound(format!("Session not loaded: {session_id}")))?;
 
-    let (view, ann, existing) = {
+    let (view, ann, existing, notified, prompt) = {
         let mut mgr = session_arc.lock().await;
-        let settings = load_effective_settings(&PathBuf::from(&mgr.header.cwd));
+        if state.is_branch_switching(&session_id) {
+            return Err(AppError::Session(
+                "A branch switch is in progress for this session".into(),
+            ));
+        }
+        let settings = load_effective_settings(std::path::Path::new(&mgr.header.cwd));
         let view = mgr.build_context(&settings).timeline_state.view;
         if let Some(prev) = view.annotations.iter().find(|a| a.id == id).cloned() {
             if prev.control.is_some() || prev.text != trimmed || prev.target != target {
@@ -192,7 +188,7 @@ pub async fn timeline_annotate(
                     "An annotation identity cannot be reused for different content.".to_string(),
                 ));
             }
-            (view, prev, true)
+            (view, prev, true, false, None)
         } else {
             if view.annotations.len() >= MAX_ANNOTATIONS {
                 return Err(AppError::Session(
@@ -227,16 +223,18 @@ pub async fn timeline_annotate(
                 annotation: ann.clone(),
             })?;
             let next_view = mgr.build_context(&settings).timeline_state.view;
-            (next_view, ann, false)
+            let prompt = format_annotation_prompt(&next_view, &ann);
+            let notified = try_enqueue_steering(&state, &mut mgr, &session_id, &prompt);
+            (
+                next_view,
+                ann,
+                false,
+                notified,
+                (!notified).then_some(prompt),
+            )
         }
     };
 
-    let prompt = format_annotation_prompt(&view, &ann);
-    let notified = if existing {
-        false
-    } else {
-        try_enqueue_steering(&state, &session_id, prompt.clone())
-    };
     if let Some(active) = state.active_runs.get(&session_id) {
         active.emit_event(AgentStreamEvent::TimelineUpdated {
             session_id: session_id.clone(),
@@ -250,11 +248,7 @@ pub async fn timeline_annotate(
         tree_id: None,
         reused: existing,
         notified,
-        prompt_to_send: if !notified && !existing {
-            Some(prompt)
-        } else {
-            None
-        },
+        prompt_to_send: prompt,
     })
 }
 
@@ -287,9 +281,14 @@ pub async fn timeline_control_task(
         ControlAction::Resume => "Continue the selected work, preserving progress. Check blocked dependencies and activate an eligible leaf before working.".to_string(),
     };
 
-    let (ann_id, _view, prompt) = {
+    let (ann_id, final_view, notified, is_running, prompt) = {
         let mut mgr = session_arc.lock().await;
-        let settings = load_effective_settings(&PathBuf::from(&mgr.header.cwd));
+        if state.is_branch_switching(&session_id) {
+            return Err(AppError::Session(
+                "A branch switch is in progress for this session".into(),
+            ));
+        }
+        let settings = load_effective_settings(std::path::Path::new(&mgr.header.cwd));
         let cur_view = mgr.build_context(&settings).timeline_state.view;
         let now = Utc::now().timestamp_millis();
         if pending_control_exists(&cur_view.annotations, &target, &cur_view.trees, now) {
@@ -319,19 +318,9 @@ pub async fn timeline_control_task(
         })?;
         let next_view = mgr.build_context(&settings).timeline_state.view;
         let prompt = format_annotation_prompt(&next_view, &ann);
-        (ann.id, next_view, prompt)
-    };
-
-    let is_running = state.active_runs.contains_key(&session_id);
-    let notified = if is_running {
-        try_enqueue_steering(&state, &session_id, prompt.clone())
-    } else {
-        false
-    };
-
-    let final_view = {
-        let mut mgr = session_arc.lock().await;
-        let settings = load_effective_settings(&PathBuf::from(&mgr.header.cwd));
+        let ann_id = ann.id;
+        let is_running = state.active_runs.contains_key(&session_id);
+        let notified = is_running && try_enqueue_steering(&state, &mut mgr, &session_id, &prompt);
         if is_running {
             mgr.append_payload(SessionPayload::TimelineAnnotationDelivery {
                 id: ann_id.clone(),
@@ -342,7 +331,8 @@ pub async fn timeline_control_task(
                 },
             })?;
         }
-        mgr.build_context(&settings).timeline_state.view
+        let final_view = mgr.build_context(&settings).timeline_state.view;
+        (ann_id, final_view, notified, is_running, prompt)
     };
 
     if let Some(active) = state.active_runs.get(&session_id) {
@@ -375,7 +365,7 @@ pub async fn timeline_mark_delivery(
         .map(|r| Arc::clone(r.value()))
         .ok_or_else(|| AppError::NotFound(format!("Session not loaded: {session_id}")))?;
     let mut mgr = session_arc.lock().await;
-    let settings = load_effective_settings(&PathBuf::from(&mgr.header.cwd));
+    let settings = load_effective_settings(std::path::Path::new(&mgr.header.cwd));
     mgr.append_payload(SessionPayload::TimelineAnnotationDelivery { id, delivery })?;
     let view = mgr.build_context(&settings).timeline_state.view;
     if let Some(active) = state.active_runs.get(&session_id) {
@@ -401,9 +391,14 @@ pub async fn timeline_set_priority(
         .map(|r| Arc::clone(r.value()))
         .ok_or_else(|| AppError::NotFound(format!("Session not loaded: {session_id}")))?;
 
-    let (view, p0_changed) = {
+    let view = {
         let mut mgr = session_arc.lock().await;
-        let settings = load_effective_settings(&PathBuf::from(&mgr.header.cwd));
+        if state.is_branch_switching(&session_id) {
+            return Err(AppError::Session(
+                "A branch switch is in progress for this session".into(),
+            ));
+        }
+        let settings = load_effective_settings(std::path::Path::new(&mgr.header.cwd));
         let prev_view = mgr.build_context(&settings).timeline_state.view;
         let prev_tree = prev_view
             .trees
@@ -441,17 +436,16 @@ pub async fn timeline_set_priority(
             == Some(Priority::P0);
         let changed =
             priority == Some(Priority::P0) || was_p0_explicit || (was_p0_eff != now_p0_eff);
-        (next_view, changed)
+        if changed && state.active_runs.contains_key(&session_id) {
+            let prios = prioritized_tasks(&next_view.trees, 12);
+            let msg = format!(
+                "Timeline priority update: P0 changed. At the next safe checkpoint, prefer the highest-priority eligible work within the current goal.\nEligible prioritized tasks: {}",
+                serde_json::to_string(&prios).unwrap_or_else(|_| "[]".to_string())
+            );
+            try_enqueue_steering(&state, &mut mgr, &session_id, &msg);
+        }
+        next_view
     };
-
-    if p0_changed && state.active_runs.contains_key(&session_id) {
-        let prios = prioritized_tasks(&view.trees, 12);
-        let msg = format!(
-            "Timeline priority update: P0 changed. At the next safe checkpoint, prefer the highest-priority eligible work within the current goal.\nEligible prioritized tasks: {}",
-            serde_json::to_string(&prios).unwrap_or_else(|_| "[]".to_string())
-        );
-        try_enqueue_steering(&state, &session_id, msg);
-    }
 
     if let Some(active) = state.active_runs.get(&session_id) {
         active.emit_event(AgentStreamEvent::TimelineUpdated {
@@ -559,7 +553,7 @@ pub async fn timeline_import_tree(
 
     let (view, tree_id, reused, prompt) = {
         let mut mgr = session_arc.lock().await;
-        let settings = load_effective_settings(&PathBuf::from(&mgr.header.cwd));
+        let settings = load_effective_settings(std::path::Path::new(&mgr.header.cwd));
         import_checkpoint_into_session(
             &mut mgr,
             &settings,
@@ -602,6 +596,7 @@ pub async fn timeline_import_from_path(
 
     let cwd = {
         let mgr = session_arc.lock().await;
+        mgr.header.ensure_workspace_available()?;
         PathBuf::from(&mgr.header.cwd)
     };
     // User-initiated import from the UI, not an agent tool call: keep the workspace boundary.
@@ -623,7 +618,7 @@ pub async fn timeline_import_from_path(
 
     let (view, tree_id, reused, prompt) = {
         let mut mgr = session_arc.lock().await;
-        let settings = load_effective_settings(&cwd);
+        let settings = load_effective_settings(std::path::Path::new(&mgr.header.cwd));
         import_checkpoint_into_session(
             &mut mgr,
             &settings,
@@ -664,7 +659,7 @@ pub async fn timeline_remove_tree(
 
     let (view, removed_title) = {
         let mut mgr = session_arc.lock().await;
-        let settings = load_effective_settings(&PathBuf::from(&mgr.header.cwd));
+        let settings = load_effective_settings(std::path::Path::new(&mgr.header.cwd));
         let cur = mgr.build_context(&settings).timeline_state.view;
         let found = cur
             .trees

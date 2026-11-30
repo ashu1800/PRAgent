@@ -2,17 +2,25 @@
 
 一个用 **Rust + Tauri v2** 构建的轻量级原生桌面 Coding Agent。
 
-- **内核兼容 [pi-coding-agent](https://github.com/badlogic/pi-mono)**：直接读写 `~/.pi/agent/` 与项目级 `.pi/` 下的配置、JSONL 树状会话、Skills、Prompt Templates 与 `AGENTS.md`，与原生 Pi 数据互通（不含 JS/TS 插件与扩展系统）。
+- **沿用 [Pi](https://github.com/earendil-works/pi) 的部分格式**：使用 JSONL 树状会话，支持 Pi 风格的 Skills、Prompt Templates、`AGENTS.md` 和部分配置。PRAgent 有独立的数据目录，不加载 Pi 的 JS/TS 插件；不保证所有 Pi 版本的会话或扩展上下文都能等价恢复。
 - **前端仿 DeepSeek Harness 工作台**：React 19 + TypeScript + Tailwind CSS v4 + Zustand。
 
 ## 功能
 
 - **Agent 循环**：流式输出、工具调用、运行中插队引导（steering）、follow-up 队列、中断与指数退避重试
+- **队列恢复**：持久化会话里的插队和追问在确认入队前保存。停止、失败或重启后，未消费的消息显示在输入框上方，可编辑、丢弃或手动发送，发送时保留原附件快照。未发送的内容不进入上下文，不随导出或分叉复制；同会话切分支前须先处理。每会话最多 32 条、合计 64 MiB；临时会话不落盘，同一会话不支持多进程同时写入。没有结果回执的工具调用按结果未知处理，不会自动重放。
 - **内置工具**：`read`、`write`、`edit`、`bash`，以及 MCP 服务器工具（stdio / Streamable HTTP）
+- **MCP 按需暴露**：在「设置 → MCP 服务器」为服务器选择默认方式，或展开工具列表逐个覆盖。按需工具不随初始模型请求发送，搜索命中后才加载；隐藏工具不能通过 Agent 调用。
 - **子代理**：并行派生、消息收发、冷恢复，权限不超过父代理
 - **LLM 协议**：`anthropic-messages`、`openai-completions`、`openai-responses`、`google-generative-ai`
 - **会话**：树状分支（`/tree`、`/fork`）、上下文 Compaction 与 Branch Summary、Plan / Goal 模式、权限模式（full / confirm / readOnly）
+- **项目信任**：默认不加载项目设置、项目指令、Skills 和提示模板。在「设置 → Agent → 项目信任」可授权或撤销。授权绑定到实际目录（Git 仓库按工作树根定位）；独立 worktree 不继承，目录被替换后需重新授权。旧会话同样适用。
+- **结构化问答**：桌面 Agent 可以暂停并请用户选择一项、输入文字或取消提问；回答和取消记录可在会话的工具卡中回看。问答不等于计划或工具审批，CLI / RPC 和子代理不等待此类答复。
+- **Shell 后台作业**：Agent 可用 `bash(run_in_background: true)` 启动长时间命令。右侧「任务 → Shell 后台作业」显示当前会话及子代理的归属、工作目录、实时输出和退出结果；停止单个作业不打断当前对话。Agent 只能查询或停止自己的会话作业，仍受工具审批约束。任务面板最多显示最近 32 KiB 输出，结束记录在内存中保留最多 1 小时（全应用最多 100 条），退出后不可重新接管。Agent 主动查询的输出会随工具结果进入会话记录。
 - **工作台**：工具卡片（内联 Diff、实时命令输出）、文件树与预览、Git 变更、多 Tab `xterm.js` 终端、Token 统计
+- **按轮审查**：查看本轮 `write` / `edit` 差异和记录到的 Shell 退出码；支持在 Git 面板取消单文件暂存，不删除工作区改动。
+- **文件撤销预览**：仅恢复有完整记录的本地内置编辑；不改对话、Git 暂存区或 Shell／MCP 副作用。用于恢复的 256 KiB 以内文本快照仅保存在本机 `file-rewind/` 下，每会话最多记录 256 次、每轮最多撤销 32 次文件操作；删除对应会话时清理，不随会话导出或 fork。
+- **会话级 Git worktree**：打开本地仓库根目录后，从侧栏「新建独立会话」或会话分支树「派生到独立工作区」选择分支、标签或提交，默认 `HEAD`。会话归原项目；Agent、终端、文件树和 Git 面板使用独立目录与暂存区。详见[使用边界](#独立工作区)。
 - **CLI**：`pragent-cli`，可在无界面环境中运行
 
 ## 构建
@@ -37,6 +45,72 @@ pnpm tauri build
 cargo build --manifest-path src-tauri/Cargo.toml --bin pragent-cli
 ```
 
+使用 `pragent-cli doctor --json` 输出不含绝对路径、服务商标识、凭据和原始错误的环境检查摘要，可用于排障。
+
+### 独立工作区
+
+PRAgent 在应用数据目录的 `worktrees/` 创建 Git linked worktree 和独立的 `pragent/*` 分支，支持在 Git 面板提交到该分支。不会复制暂存、未提交、未跟踪或被忽略的文件；创建时不运行 checkout hooks 和外部过滤器、不取远程对象、不初始化子模块，因此需要 LFS 或子模块的项目可能还要手动初始化。项目设置仍从原项目加载，项目指令、Skills 和文件则来自实际工作目录。
+
+普通「新会话」仍在原项目目录；普通会话分叉只复制对话，沿用当前工作目录。如要分开改代码，请选「派生到独立工作区」。Worktree 不是进程沙箱，仍与原仓库共享提交对象和本地分支引用。删除或归档会话不会删 worktree、分支或文件；不再需要时可自行用 Git 检查并清理。目录丢失或被替换后可查看历史，但不会回退到原项目执行。
+
+### MCP 工具暴露
+
+桌面、CLI 和 RPC 共用全局 `mcp.json`。旧配置未指定策略时保持 `direct`（始终提供）；桌面新建服务器默认 `deferred`（按需加载）。在某个 `mcpServers` 条目中可设置 `"defaultToolExposure": "deferred"` 和 `"toolExposure": { "tool_name": "hidden" }`，其中 `tool_name` 是服务器报告的原始工具名。
+
+模型可用 `mcp_search` 按名称、说明或服务器 ID 查找延迟工具，每次最多加载 5 个，单次运行最多同时保留 12 个。命中的完整参数定义从下一次模型请求生效，运行结束后重置。`hidden` 工具不出现在模型目录、搜索结果或调用入口；已发送的请求与历史不受设置变更影响。Plan / 只读模式禁用 MCP `tools/call`（包括声明只读的工具），不影响单独开启的只读资源；确认模式仍要求审批。暴露控制的是模型可见性和调用，不会阻止已启用服务器连接；如需停止连接，请禁用服务器。
+
+### MCP OAuth 登录
+
+编辑 HTTP MCP 服务器，勾选「使用 OAuth 登录」，保存后点击「在浏览器中授权」。CLI 可用 `pragent-cli mcp login <服务器 ID>`、`pragent-cli mcp status <服务器 ID>`、`pragent-cli mcp logout <服务器 ID>`。手工配置时，在对应的 `mcpServers` 条目添加 `"oauth": {}`；其中可选 `clientId`（预注册公共客户端）和 `scopes`（空格分隔）。不填 `clientId` 则尝试动态注册。不能同时配置 `Authorization` 请求头；旧的静态请求头配置不变。
+
+PRAgent 发现 MCP 资源和授权服务器元数据，通过系统浏览器、PKCE S256 与 `127.0.0.1` 随机端口回调授权。预注册客户端需允许该回调方式。目前不支持自定义固定回调或自动发布客户端元数据文档。令牌独立保存在全局 `mcp-oauth/`，不写入 `mcp.json` 或会话；Windows 使用当前用户 DPAPI，Unix 使用仅用户可读写的文件。桌面、CLI 和 RPC 可复用授权并处理到期刷新，但 RPC 不发起登录；服务端拒绝后需手动重新授权，失败的 OAuth 工具调用不会自动重放。「清除本机授权」不会撤销服务端令牌或已发请求。
+
+**预注册机密客户端。** 全局 HTTP MCP 支持 `client_secret_basic`（令牌端点使用 Basic 头）和 `client_secret_post`（令牌端点使用表单）。先在服务器设置中选认证方式，填写预注册 `clientId`、`issuer` 和完整 `tokenEndpoint`；手工配置对应的字段为 `oauth.tokenEndpointAuthMethod`、`oauth.clientId`、`oauth.issuer`、`oauth.tokenEndpoint`。请从可信来源核对地址。发现结果必须与固定的发行方和令牌端点匹配；`client_secret_post` 须由服务端元数据显式声明。远程端点必须使用 HTTPS，数字回环 HTTP 仅用于本地服务。
+
+保存设置后，点击「设置客户端密钥」，再发起浏览器授权。密钥使用单独的本机凭证文件，沿用上述存储保护，不显示已有值，不进入 `mcp.json`、浏览器授权 URL 或 MCP 资源服务器请求。只在令牌交换和刷新时发送给固定的令牌端点，且不跟随重定向。更换或移除密钥会清除本机登录令牌；「清除本机授权」只清除令牌，保留客户端密钥。更改资源地址、客户端 ID、认证方式或固定端点时须重新保存密钥。
+
+CLI 使用 `pragent-cli mcp set-client-secret <服务器 ID>`，从重定向的标准输入接收 UTF-8 密钥（可带一个末尾换行；不要把密钥写进命令参数或历史）。`pragent-cli mcp clear-client-secret <服务器 ID>` 移除密钥，`pragent-cli mcp status <服务器 ID>` 只返回是否已配置，不返回密钥。项目 MCP 仍不接受认证凭证。
+
+### MCP 只读资源
+
+在「设置 → MCP 服务器 → 编辑」为可信服务器勾选「允许读取只读资源」，或在对应 `mcpServers` 条目中设置 `"allowResources": true`。默认关闭，要求服务器声明 `resources` 能力（无须提供工具），并沿用其 stdio／Streamable HTTP 连接及认证。展开「只读资源」即可分页浏览资源或 URI 模板；使用模板时请先替换占位符，再手动读取。桌面预览不会把内容发送给 Agent。
+
+```bash
+pragent-cli mcp resources <服务器ID> [--cursor <游标>]
+pragent-cli mcp templates <服务器ID> [--cursor <游标>]
+pragent-cli mcp read <服务器ID> <资源URI>
+```
+
+CLI 输出 JSON，使用返回的 `nextCursor` 请求下一页。PRAgent 只把 URI 原样交给所选服务器，不在本机打开 URI。资源只显示纯文本；省略二进制和 MCP Apps，并限制响应大小（2 MiB）、每页条数（50）和预览文本（40 KiB）。Agent 可通过 `list_mcp_resources`、`list_mcp_resource_templates` 和 `read_mcp_resource` 使用已开启的资源；确认模式下，实际向服务器发送的列表与读取请求需要审批。Agent 取得的文本和元数据属于不可信来源，可能发送给模型并随工具结果写入会话；关闭访问不会撤回已发请求或删除历史。
+
+### MCP App 静态预览（实验）
+
+为可信的全局 MCP 服务器勾选「允许 MCP App 静态预览」，或设置 `"allowAppPreviews": true`。此选项默认关闭，与只读资源授权独立。服务器须已连接并声明 `resources` 能力；在设置中展开「MCP App 静态预览」，点击工具旁的「预览」才会读取它通过 `_meta.ui.resourceUri` 声明的 `ui://` 资源。客户端只接受 URI 匹配的单个 `text/html;profile=mcp-app` 内容，HTML 上限 256 KiB。仅 App 可见的工具不能由 Agent 搜索或调用，也不会出现在该预览列表。
+
+预览只显示重新构建的部分文字、列表和表格，不插入原始 HTML，不加载脚本、样式或外部资源，不打开链接，不调用工具。内容不发送给模型或写入会话；从该界面关闭预览或撤销授权后不保留预览。项目 MCP、CLI、RPC 和普通资源接口不提供此入口。**这不是完整的 MCP Apps 宿主**：不协商交互扩展，不支持依赖脚本生成的界面、会话内结果面板、消息桥或交互。
+
+### 可信项目 MCP 配置
+
+可以在工作区根目录提交 `.pi/mcp.json`。先信任该工作区，再在「设置 → MCP 服务器 → 项目 MCP 配置」核对端点并批准当前版本。查看和批准不建立连接。新启动的交互式运行才使用此配置；普通非交互批处理和后台子代理不加载。独立 worktree 必须单独信任和批准。
+
+```json
+{
+  "mcpServers": {
+    "notes": { "url": "https://notes.example.com/mcp", "allowResources": true }
+  }
+}
+```
+
+每个条目只接受 `url` 和可选的 `allowResources`（默认关闭）。支持无凭证的公网 HTTPS，也支持显式数字回环地址上的 HTTP（如 `http://127.0.0.1:8787/mcp`）；不走代理或重定向。项目文件不支持启动命令、环境变量、自定义头、OAuth、URL 凭证、查询参数或链接文件。最多 8 个服务器，文件最大 32 KiB。项目 ID 自动加 `project-` 前缀；如与全局 ID 冲突，保留全局配置。需要凭证的端点仍在全局设置中管理。
+
+项目工具默认按需加载；每次工具调用和发给项目端点的具体资源请求，即使在完全权限模式下也必须单独批准，失败后不会自动重发。Plan／只读模式仍禁止 `tools/call`。文件内容与批准版本不一致、撤销 MCP 授权或撤销项目信任时，客户端拒绝新的项目请求；已发请求无法撤回。此授权不是操作系统沙箱，不能限制拥有当前用户权限的外部进程。桌面全局管理、OAuth 和 `mcp resources` 等直接访问命令仍只处理全局服务器。
+
+```bash
+pragent-cli mcp project status --cwd <工作区>
+pragent-cli mcp project approve <status返回的revision> --cwd <工作区>
+pragent-cli mcp project revoke --cwd <工作区>
+```
+
 ## 测试
 
 ```bash
@@ -55,10 +129,14 @@ MCP 端到端测试需要本机有 Python 3。
 
 ## 配置
 
-- 全局配置：`~/.pi/agent/`（可用 `PI_CODING_AGENT_DIR` 覆盖），包括 `settings.json`、`models.json`、`auth.json`
-- 项目配置：`<cwd>/.pi/`
-- 会话库：`~/.pragent/sessions`
-- 不内置任何 Provider，模型都在 `models.json` 中自定义
+- 全局配置：`~/.pragent/`（可用 `PRAGENT_AGENT_DIR` 覆盖），包括 `settings.json`、`models.json`、`auth.json` 和 `mcp.json`。
+- 项目配置：优先用 `<cwd>/.pi/`；只有该目录不存在时才回退到已有的 `<cwd>/.pragent/`。
+- 会话库：默认 `~/.pragent/sessions/`。首次默认启动会尝试从 `~/.pi/agent/` 复制缺失的配置、Skills 和模板，不会迁移会话库，也不会与 Pi 持续同步。
+- 试用 Pi 会话时，建议运行 `pragent-cli --mode rpc --fork <session.jsonl> --session-dir <目标目录>`，从标准输入发 `{"id":"state","type":"get_state"}` 可查看副本路径。不要直接用 `--session` 续写原文件。副本只保留活动分支，保留可读取的未知扩展记录，但不会执行扩展或恢复扩展上下文。
+- RPC 的 `get_state` 返回 `recoveredInputs`。空闲时可用 `{"type":"send_recovered","itemId":"<id>"}` 发送一条，或用 `{"type":"remove_recovered","itemId":"<id>","mode":"steer"}` 丢弃（追问用 `followUp`）。
+- CLI 可用 `pragent-cli trust status --cwd <目录>` 查看、`pragent-cli trust allow --cwd <目录>` 授权、`pragent-cli trust revoke --cwd <目录>` 撤销。CLI 和桌面使用同一个本机授权存储；RPC 不提供修改授权的入口。
+- 信任控制自动加载，不提供 OS 级沙箱，也不改变原有审批策略。`SYSTEM.md`、`APPEND_SYSTEM.md`、Shell、工具权限和带凭证的 MCP 连接仍由全局配置管理；不会自动加载项目级可执行配置。项目 MCP 另需本机批准。撤销不能取消已发请求、清除历史或停止已启动的进程。
+- 不内置 Provider，模型在 `models.json` 中配置。
 
 ## 文档
 

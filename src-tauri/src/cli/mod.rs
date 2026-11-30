@@ -10,7 +10,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::runner::{
-    start_agent_run_with_sink, AgentRunOptions, AgentStreamEvent, EventSink,
+    start_agent_run_with_sink, AgentRunOptions, AgentStreamEvent, EventSink, InitialUserMessage,
 };
 use crate::agent::state::{
     ActiveRunHandle, AppRuntimeState, CliStartupOptions, PlanReviewDecision, QueuedInput,
@@ -21,16 +21,15 @@ use crate::config::auth::{AuthCredential, AuthStore};
 use crate::config::models::{build_resolved_providers, load_models_config, ResolvedModel};
 use crate::config::oauth::{run_oauth_pkce_login, OAuthLoginParams};
 use crate::config::paths::PiPaths;
-use crate::config::settings::{load_settings, merge_settings, ThinkingLevel};
+use crate::config::settings::{load_settings, merge_settings, PiSettings, ThinkingLevel};
 use crate::error::{AppError, AppResult};
 use crate::llm::registry::ProviderRegistry;
 use crate::llm::{AgentMessage, ImageAttachment, ToolResultContentPart, UserContentPart};
-use crate::resources::load_resources;
-use crate::resources::prompts::expand_prompt_template;
+use crate::resources::{expand_resource_prompt, load_resources_with_paths};
 use crate::session::compaction::run_compaction;
 use crate::session::export::export_session_to_html;
 use crate::session::goal::{human_goal_action, DEFAULT_MAX_GOAL_ROUNDS};
-use crate::session::manager::SessionManager;
+use crate::session::manager::{SessionLoadedState, SessionManager};
 use crate::session::path::list_sessions;
 use crate::session::schema::SessionPayload;
 use crate::tools::bash::BashTool;
@@ -42,6 +41,26 @@ pub enum CliMode {
     Print,
     Json,
     Rpc,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpResourceCommand {
+    List {
+        id: String,
+        templates: bool,
+        cursor: Option<String>,
+    },
+    Read {
+        id: String,
+        uri: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum ProjectMcpCommand {
+    Status,
+    Approve(String),
+    Revoke,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -73,6 +92,11 @@ pub struct CliArgs {
     pub files: Vec<String>,
     pub messages: Vec<String>,
     pub auth_subcommand: Option<Vec<String>>,
+    pub mcp_auth: Option<(String, String)>,
+    pub mcp_resource: Option<McpResourceCommand>,
+    pub mcp_project: Option<ProjectMcpCommand>,
+    pub doctor_json: Option<bool>,
+    pub project_trust: Option<String>,
 }
 
 impl CliArgs {
@@ -85,6 +109,11 @@ impl CliArgs {
             || !self.files.is_empty()
             || !self.messages.is_empty()
             || self.auth_subcommand.is_some()
+            || self.mcp_auth.is_some()
+            || self.mcp_resource.is_some()
+            || self.mcp_project.is_some()
+            || self.doctor_json.is_some()
+            || self.project_trust.is_some()
         {
             return true;
         }
@@ -146,6 +175,101 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
     let mut parsed = CliArgs::default();
     if args.first().map(|s| s.as_str()) == Some("auth") {
         parsed.auth_subcommand = Some(args[1..].to_vec());
+        return Ok(parsed);
+    }
+    if args.first().is_some_and(|arg| arg == "mcp") {
+        if args.get(1).is_some_and(|action| action == "project") {
+            let usage =
+                "Usage: pragent-cli mcp project <status|approve REVISION|revoke> [--cwd <dir>]";
+            let (command, tail) = match &args[2..] {
+                [action, tail @ ..] if action == "status" => (ProjectMcpCommand::Status, tail),
+                [action, tail @ ..] if action == "revoke" => (ProjectMcpCommand::Revoke, tail),
+                [action, revision, tail @ ..]
+                    if action == "approve"
+                        && revision.len() == 64
+                        && revision.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+                {
+                    (ProjectMcpCommand::Approve(revision.clone()), tail)
+                }
+                _ => return Err(usage.into()),
+            };
+            match tail {
+                [] => {}
+                [flag, cwd] if flag == "--cwd" && !cwd.trim().is_empty() => {
+                    parsed.cwd = Some(PathBuf::from(cwd))
+                }
+                _ => return Err(usage.into()),
+            }
+            parsed.mcp_project = Some(command);
+            return Ok(parsed);
+        }
+        let valid_id = |id: &str| {
+            !id.trim().is_empty()
+                && id.len() <= 256
+                && !id.chars().any(char::is_control)
+                && !id.starts_with('-')
+        };
+        match args {
+            [_, help] if matches!(help.as_str(), "-h" | "--help") => parsed.help = true,
+            [_, action, id]
+                if matches!(action.as_str(), "login" | "logout" | "status" | "set-client-secret" | "clear-client-secret")
+                    && !id.trim().is_empty()
+                    && !id.starts_with('-') =>
+            {
+                parsed.mcp_auth = Some((action.clone(), id.clone()));
+            }
+            [_, action, id, tail @ ..] if matches!(action.as_str(), "resources" | "templates") && valid_id(id) => {
+                let cursor = match tail {
+                    [] => None,
+                    [flag, cursor] if flag == "--cursor" => Some(crate::mcp::resources::cursor_param(cursor)?.to_owned()),
+                    _ => return Err("Usage: pragent-cli mcp <resources|templates> <server-id> [--cursor <cursor>]".into()),
+                };
+                parsed.mcp_resource = Some(McpResourceCommand::List { id: id.clone(), templates: action == "templates", cursor });
+            }
+            [_, action, id, uri] if action == "read" && valid_id(id) => {
+                parsed.mcp_resource = Some(McpResourceCommand::Read { id: id.clone(), uri: crate::mcp::resources::read_uri(uri)?.to_owned() });
+            }
+            _ => return Err("Usage: pragent-cli mcp <login|logout|status|set-client-secret|clear-client-secret|resources|templates|read> <server-id> [...]".into()),
+        }
+        return Ok(parsed);
+    }
+    if args.first().is_some_and(|arg| arg == "trust") {
+        let action = args
+            .get(1)
+            .ok_or("Usage: trust <status|allow|revoke> [--cwd <dir>]")?;
+        if matches!(action.as_str(), "--help" | "-h") {
+            parsed.help = true;
+            return Ok(parsed);
+        }
+        if !matches!(action.as_str(), "status" | "allow" | "revoke") {
+            return Err(format!("Unknown trust action: {action}"));
+        }
+        if args.len() > 2 {
+            if args.len() != 4 || args[2] != "--cwd" {
+                return Err("Usage: trust <status|allow|revoke> [--cwd <dir>]".into());
+            }
+            parsed.cwd = Some(PathBuf::from(&args[3]));
+        }
+        parsed.project_trust = Some(action.clone());
+        return Ok(parsed);
+    }
+    if args.first().is_some_and(|arg| arg == "doctor") {
+        let mut index = 1;
+        parsed.doctor_json = Some(false);
+        while let Some(arg) = args.get(index) {
+            match arg.as_str() {
+                "--json" => parsed.doctor_json = Some(true),
+                "--cwd" => {
+                    index += 1;
+                    parsed.cwd = Some(PathBuf::from(
+                        args.get(index).ok_or("Missing value for --cwd")?,
+                    ));
+                }
+                "--help" | "-h" => parsed.help = true,
+                unknown => return Err(format!("Unknown doctor option: {unknown}")),
+            }
+            index += 1;
+        }
         return Ok(parsed);
     }
     let mut i = 0usize;
@@ -333,6 +457,14 @@ pub fn print_help() {
 USAGE:
   pragent [options] [@files...] [prompt...]
   pragent-cli [options] [@files...] [prompt...]
+  pragent-cli doctor [--json] [--cwd <dir>]
+  pragent-cli trust <status|allow|revoke> [--cwd <dir>]
+  pragent-cli mcp <login|logout|status> <server-id>
+  pragent-cli mcp set-client-secret <server-id>  (reads the secret from redirected stdin)
+  pragent-cli mcp clear-client-secret <server-id>
+  pragent-cli mcp <resources|templates> <server-id> [--cursor <cursor>]
+  pragent-cli mcp read <server-id> <uri>
+  pragent-cli mcp project <status|approve REVISION|revoke> [--cwd <dir>]
 
 MODES:
   (default GUI)              Launch desktop workbench if no CLI mode or prompt is passed
@@ -413,22 +545,18 @@ fn resolve_cli_model(
     });
 
     if let Some(pattern) = model_pattern {
-        if let Some((p_part, m_part)) = pattern.split_once('/') {
-            if let Some(m) = providers
-                .iter()
-                .filter(|p| provider_arg.is_none_or(|pa| pa == p.id))
-                .find(|p| p.id == p_part)
-                .and_then(|p| p.models.iter().find(|m| m.id == m_part))
+        if let Some((provider, id)) = pattern.split_once('/') {
+            if !id.trim().is_empty()
+                && provider_arg.is_none_or(|selected| selected == provider)
+                && providers.iter().any(|p| p.id == provider)
             {
-                return Some((m.provider.clone(), m.id.clone(), parsed_thinking));
+                return Some((provider.to_string(), id.to_string(), parsed_thinking));
             }
         }
-        for p in providers {
-            if let Some(pa) = provider_arg {
-                if p.id != pa {
-                    continue;
-                }
-            }
+        for p in providers
+            .iter()
+            .filter(|p| provider_arg.is_none_or(|id| id == p.id))
+        {
             if let Some(m) = p
                 .models
                 .iter()
@@ -437,14 +565,20 @@ fn resolve_cli_model(
                 return Some((m.provider.clone(), m.id.clone(), parsed_thinking));
             }
         }
-    }
-
-    if let Some(pa) = provider_arg {
-        if let Some(p) = providers.iter().find(|p| p.id == pa) {
-            if let Some(m) = p.models.first() {
-                return Some((m.provider.clone(), m.id.clone(), parsed_thinking));
+        // 明确指定供应商时，允许发送该供应商目录外的模型 ID。
+        let provider = provider_arg.filter(|id| providers.iter().any(|p| p.id == *id))?;
+        if let Some((prefix, _)) = pattern.split_once('/') {
+            if prefix == provider || providers.iter().any(|p| p.id == prefix) {
+                return None;
             }
         }
+        return (!pattern.trim().is_empty())
+            .then(|| (provider.to_string(), pattern.to_string(), parsed_thinking));
+    }
+
+    if let Some(id) = provider_arg {
+        let model = providers.iter().find(|p| p.id == id)?.models.first()?;
+        return Some((model.provider.clone(), model.id.clone(), None));
     }
 
     if let (Some(sp), Some(sm)) = (settings_provider, settings_model) {
@@ -496,20 +630,27 @@ fn find_resume_session_path(cwd: &Path, query: Option<&str>) -> AppResult<PathBu
     ))
 }
 
+fn effective_cli_settings(paths: &PiPaths, cwd: &Path) -> PiSettings {
+    let global = load_settings(&paths.global_settings_path()).unwrap_or_default();
+    let project = crate::config::settings::load_project_settings(paths, cwd)
+        .ok()
+        .flatten();
+    merge_settings(&global, project.as_ref())
+}
+
+fn cli_managed_session_dir(paths: &PiPaths, cwd: &str) -> PathBuf {
+    paths
+        .sessions_dir()
+        .join(crate::session::path::encode_cwd(Path::new(cwd)))
+}
+
 fn open_or_create_cli_session(
     args: &CliArgs,
     cwd: &Path,
     agent_dir: Option<&Path>,
 ) -> AppResult<(SessionManager, AgentRunOptions)> {
     let paths = PiPaths::resolve_with_dir(agent_dir);
-    let global = load_settings(&paths.global_settings_path()).unwrap_or_default();
-    let proj_path = paths.project_settings_path(cwd);
-    let proj = if proj_path.exists() {
-        load_settings(&proj_path).ok()
-    } else {
-        None
-    };
-    let effective = merge_settings(&global, proj.as_ref());
+    let effective = effective_cli_settings(&paths, cwd);
     let models_cfg = load_models_config(&paths.models_path()).unwrap_or_default();
     let resolved_providers = build_resolved_providers(&models_cfg);
 
@@ -521,6 +662,12 @@ fn open_or_create_cli_session(
         effective.default_model.as_deref(),
     );
 
+    if resolved_model_choice.is_none() && (args.provider.is_some() || args.model.is_some()) {
+        return Err(AppError::InvalidArg(format!(
+            "Could not resolve requested provider {:?}, model {:?}. Choose a configured provider or model.",
+            args.provider, args.model
+        )));
+    }
     let (init_provider, init_model, suffix_thinking) =
         resolved_model_choice.unwrap_or_else(|| (String::new(), String::new(), None));
     let init_thinking = args
@@ -546,9 +693,16 @@ fn open_or_create_cli_session(
         }
     } else if let Some(ref fork_target) = args.fork {
         let src_path = find_resume_session_path(cwd, Some(fork_target))?;
-        let src_mgr = SessionManager::open(&src_path)?;
+        let mut src_mgr = SessionManager::open(&src_path)?;
+        src_mgr.persist = !args.no_session;
         if let Some(ref leaf) = src_mgr.active_leaf_id {
-            src_mgr.fork_from(leaf)?
+            let configured = cli_managed_session_dir(&paths, src_mgr.header.project_cwd());
+            let session_dir = args
+                .session_dir
+                .as_deref()
+                .map(Path::new)
+                .unwrap_or(&configured);
+            src_mgr.fork_from_in(leaf, Some(session_dir))?
         } else {
             SessionManager::create_with_options(
                 cwd,
@@ -640,36 +794,6 @@ fn open_or_create_cli_session(
     };
 
     Ok((mgr, run_opts))
-}
-
-fn expand_cli_prompt(cwd: &Path, raw: &str) -> String {
-    let trimmed = raw.trim();
-    if let Some(rest_after_skill) = trimmed.strip_prefix("/skill:") {
-        let resources = load_resources(cwd);
-        let mut parts = rest_after_skill.splitn(2, char::is_whitespace);
-        let name = parts.next().unwrap_or("").trim();
-        let rest = parts.next().unwrap_or("").trim();
-        if let Some(skill) = resources.skills.iter().find(|s| s.name == name) {
-            let task = if rest.is_empty() {
-                "follow the skill instructions."
-            } else {
-                rest
-            };
-            return format!(
-                "Use the skill \"{}\" located at \"{}\". Read it first with the read tool, then complete: {}",
-                skill.name, skill.location, task
-            );
-        }
-    } else if let Some(rest_cmd) = trimmed.strip_prefix('/') {
-        let resources = load_resources(cwd);
-        let mut parts = rest_cmd.splitn(2, char::is_whitespace);
-        let name = parts.next().unwrap_or("").trim();
-        let rest = parts.next().unwrap_or("").trim();
-        if let Some(tpl) = resources.prompt_templates.iter().find(|p| p.name == name) {
-            return expand_prompt_template(&tpl.content, rest);
-        }
-    }
-    raw.to_string()
 }
 
 fn open_browser_best_effort(url: &str) {
@@ -810,6 +934,48 @@ fn run_auth_subcommand(args: &[String]) -> AppResult<i32> {
     }
 }
 
+fn run_doctor(cwd: Option<&Path>, json_output: bool) -> AppResult<i32> {
+    let effective_cwd = cwd
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::current_dir().ok());
+    let report = crate::commands::config_cmd::collect_doctor_report(
+        effective_cwd.as_ref().and_then(|path| path.to_str()),
+    );
+    let output = redacted_doctor_json(&report);
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(&output)?);
+    } else {
+        println!(
+            "PRAgent {} · {} / {}",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        );
+        for (name, value) in output.as_object().into_iter().flatten() {
+            println!("{name}: {value}");
+        }
+    }
+    Ok(0)
+}
+
+fn redacted_doctor_json(report: &crate::commands::config_cmd::DoctorReport) -> Value {
+    json!({
+        "schemaVersion": 1,
+        "version": env!("CARGO_PKG_VERSION"),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "settingsOk": report.settings_ok,
+        "modelsOk": report.models_ok,
+        "authOk": report.auth_ok,
+        "providerCount": report.provider_count,
+        "modelCount": report.model_count,
+        "gitAvailable": report.git_version.is_some(),
+        "ripgrepAvailable": report.ripgrep_available,
+        "cwdExists": report.cwd_exists,
+        "issueCount": report.issues.len(),
+    })
+}
+
 pub fn run_cli(args: CliArgs) -> AppResult<i32> {
     if args.help {
         print_help();
@@ -821,6 +987,113 @@ pub fn run_cli(args: CliArgs) -> AppResult<i32> {
     }
     if let Some(ref auth_args) = args.auth_subcommand {
         return run_auth_subcommand(auth_args);
+    }
+    if let Some(command) = &args.mcp_project {
+        let cwd = args.cwd.clone().map_or_else(std::env::current_dir, Ok)?;
+        let paths = PiPaths::resolve();
+        use crate::mcp::project;
+        let result = match command {
+            ProjectMcpCommand::Status => project::status(&paths, &cwd)?,
+            ProjectMcpCommand::Approve(revision) => {
+                project::set_approval(&paths, &cwd, Some(revision), true)?
+            }
+            ProjectMcpCommand::Revoke => project::set_approval(&paths, &cwd, None, false)?,
+        };
+        println!("{}", serde_json::to_string(&result)?);
+        return Ok(0);
+    }
+    if let Some(command) = &args.mcp_resource {
+        return tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                let manager = crate::mcp::McpManager::new(PiPaths::resolve().mcp_path());
+                let json = match command {
+                    McpResourceCommand::List {
+                        id,
+                        templates,
+                        cursor,
+                    } => serde_json::to_string(
+                        &manager
+                            .list_resources(id, *templates, cursor.as_deref())
+                            .await
+                            .map_err(AppError::Tool)?,
+                    )?,
+                    McpResourceCommand::Read { id, uri } => serde_json::to_string(
+                        &manager
+                            .read_resource(id, uri)
+                            .await
+                            .map_err(AppError::Tool)?,
+                    )?,
+                };
+                println!("{json}");
+                Ok(0)
+            });
+    }
+    if let Some((action, id)) = &args.mcp_auth {
+        return tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(async {
+            let manager = crate::mcp::McpManager::new(PiPaths::resolve().mcp_path());
+            match action.as_str() {
+                "login" => {
+                    if !std::io::stderr().is_terminal() {
+                        return Err(AppError::InvalidArg("MCP OAuth login requires an interactive terminal".into()));
+                    }
+                    manager.oauth_login(id, |url| {
+                        eprintln!("Open this URL in your browser to authorize this MCP server:\n{url}");
+                        Ok(())
+                    }).await?;
+                }
+                "logout" => manager.oauth_logout(id).await?,
+                "status" => {},
+                "set-client-secret" | "clear-client-secret" => {
+                    let server = manager.snapshot().await?.servers.into_iter().find(|server| &server.id == id)
+                        .ok_or_else(|| AppError::NotFound(format!("MCP server '{id}'")))?;
+                    let revision = server.oauth_client_revision.ok_or_else(|| AppError::Config("Configure a confidential MCP OAuth client first".into()))?;
+                    let secret = if action == "set-client-secret" {
+                        if std::io::stdin().is_terminal() {
+                            return Err(AppError::InvalidArg("Supply the client secret through redirected stdin, not as a command argument or terminal input".into()));
+                        }
+                        let mut bytes = Vec::new();
+                        std::io::stdin().lock().take(4099).read_to_end(&mut bytes)?;
+                        if bytes.len() >= 4099 {
+                            return Err(AppError::InvalidArg("Invalid MCP OAuth client secret".into()));
+                        }
+                        let mut value = String::from_utf8(bytes).map_err(|_| AppError::InvalidArg("Invalid MCP OAuth client secret".into()))?;
+                        if value.ends_with('\n') {
+                            value.pop();
+                            if value.ends_with('\r') { value.pop(); }
+                        }
+                        Some(value)
+                    } else { None };
+                    manager.set_oauth_client_secret(id, &revision, secret).await?;
+                }
+                _ => return Err(AppError::InvalidArg("Unknown MCP OAuth action".into())),
+            }
+            let server = manager.snapshot().await?.servers.into_iter().find(|server| &server.id == id)
+                .ok_or_else(|| AppError::NotFound(format!("MCP server '{id}'")))?;
+            let mut output = json!({"id": server.id, "status": server.status, "oauthStatus": server.oauth_status});
+            if let Some(configured) = server.oauth_client_secret_configured {
+                output["oauthClientSecretConfigured"] = json!(configured);
+            }
+            println!("{output}");
+            Ok(0)
+        });
+    }
+    if let Some(json_output) = args.doctor_json {
+        return run_doctor(args.cwd.as_deref(), json_output);
+    }
+    if let Some(action) = args.project_trust.as_deref() {
+        use crate::config::project_trust::{set_project_trust, ProjectTrust};
+        let cwd = args.cwd.clone().map_or_else(std::env::current_dir, Ok)?;
+        let paths = PiPaths::resolve();
+        let current = ProjectTrust::inspect(&paths, &cwd)?.status();
+        let result = if action == "status" {
+            current
+        } else {
+            set_project_trust(&paths, &cwd, &current.revision, action == "allow")?
+        };
+        println!("{}", serde_json::to_string(&result)?);
+        return Ok(0);
     }
     if let Some((ref in_path_str, ref out_opt)) = args.export {
         let in_path = PathBuf::from(in_path_str);
@@ -896,9 +1169,24 @@ pub fn run_cli(args: CliArgs) -> AppResult<i32> {
                 .collect();
             prompt_sections.push(refs.join(" "));
         }
+        if prompt_sections.is_empty()
+            && args
+                .messages
+                .iter()
+                .all(|message| message.trim().is_empty())
+        {
+            return Err(AppError::InvalidArg(
+                "No prompt provided. Pass a prompt message, @file, piped stdin, or --mode rpc."
+                    .into(),
+            ));
+        }
+        let (mgr, run_opts) = open_or_create_cli_session(&args, &cwd, None)?;
         if !args.messages.is_empty() {
             let joined = args.messages.join(" ");
-            prompt_sections.push(expand_cli_prompt(&cwd, &joined));
+            prompt_sections.push(
+                expand_resource_prompt(&PiPaths::resolve(), Path::new(&mgr.header.cwd), &joined)
+                    .unwrap_or(joined),
+            );
         }
 
         let combined_prompt = prompt_sections.join("\n\n").trim().to_string();
@@ -909,7 +1197,6 @@ pub fn run_cli(args: CliArgs) -> AppResult<i32> {
             ));
         }
 
-        let (mgr, run_opts) = open_or_create_cli_session(&args, &cwd, None)?;
         let exit_code = run_oneshot_headless(mgr, run_opts, &combined_prompt, mode).await?;
         Ok(exit_code)
     })
@@ -921,6 +1208,7 @@ pub async fn run_oneshot_headless(
     prompt_text: &str,
     mode: CliMode,
 ) -> AppResult<i32> {
+    mgr.header.ensure_workspace_available()?;
     let cwd = PathBuf::from(&mgr.header.cwd);
     let session_id = mgr.header.id.clone();
     let header_json = serde_json::to_value(&mgr.header)?;
@@ -1015,6 +1303,7 @@ pub async fn run_oneshot_headless(
         }
     }
 
+    state.jobs.shutdown().await;
     Ok(exit_code)
 }
 
@@ -1043,6 +1332,19 @@ pub enum RpcCommand {
         message: String,
         #[serde(default)]
         images: Option<Vec<ImageAttachment>>,
+    },
+    SendRecovered {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(rename = "itemId")]
+        item_id: String,
+    },
+    RemoveRecovered {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(rename = "itemId")]
+        item_id: String,
+        mode: String,
     },
     Abort {
         #[serde(default)]
@@ -1172,6 +1474,8 @@ impl RpcCommand {
             RpcCommand::Prompt { id, .. }
             | RpcCommand::Steer { id, .. }
             | RpcCommand::FollowUp { id, .. }
+            | RpcCommand::SendRecovered { id, .. }
+            | RpcCommand::RemoveRecovered { id, .. }
             | RpcCommand::Abort { id }
             | RpcCommand::GetState { id }
             | RpcCommand::GetMessages { id }
@@ -1201,6 +1505,8 @@ impl RpcCommand {
             RpcCommand::Prompt { .. } => "prompt",
             RpcCommand::Steer { .. } => "steer",
             RpcCommand::FollowUp { .. } => "follow_up",
+            RpcCommand::SendRecovered { .. } => "send_recovered",
+            RpcCommand::RemoveRecovered { .. } => "remove_recovered",
             RpcCommand::Abort { .. } => "abort",
             RpcCommand::GetState { .. } => "get_state",
             RpcCommand::GetMessages { .. } => "get_messages",
@@ -1262,6 +1568,16 @@ fn rpc_err(command: &'static str, id: Option<String>, error: String) -> String {
         error: Some(error),
     })
     .unwrap_or_default()
+}
+
+fn rpc_loaded_state(mgr: &SessionManager, options: &AgentRunOptions) -> SessionLoadedState {
+    let paths = PiPaths::resolve_with_dir(options.agent_dir_override.as_deref());
+    let mut settings = effective_cli_settings(&paths, Path::new(&mgr.header.cwd));
+    if let Some(tools) = &options.tools_override {
+        settings.default_tools = Some(tools.clone());
+    }
+    let models = load_models_config(&paths.models_path()).unwrap_or_default();
+    mgr.to_loaded_state_with_models(&settings, &build_resolved_providers(&models))
 }
 
 pub async fn run_rpc_io<R, W>(
@@ -1384,6 +1700,31 @@ where
                 )
                 .await
             }
+            RpcCommand::SendRecovered { item_id, .. } => {
+                handle_rpc_recovered(
+                    &state,
+                    &current_session_id,
+                    &item_id,
+                    &run_opts,
+                    &ev_tx,
+                    &mut active_run_handles,
+                )
+                .await
+            }
+            RpcCommand::RemoveRecovered { item_id, mode, .. } => {
+                async {
+                    let session = get_rpc_session(&state, &current_session_id)?;
+                    let mut mgr = session.lock().await;
+                    if state.is_running(&current_session_id) {
+                        return Err(AppError::Session(
+                            "Resolve recovered inputs after the current run finishes".into(),
+                        ));
+                    }
+                    let removed = mgr.remove_input(&mode, &item_id)?;
+                    Ok(Some(json!({ "removed": removed.is_some() })))
+                }
+                .await
+            }
             RpcCommand::Abort { .. } => {
                 if let Some(h) = state.active_runs.get(&current_session_id) {
                     h.cancel.cancel();
@@ -1393,34 +1734,23 @@ where
             RpcCommand::GetState { .. } => {
                 let session_arc = get_rpc_session(&state, &current_session_id)?;
                 let mgr = session_arc.lock().await;
-                let paths = PiPaths::resolve_with_dir(run_opts.agent_dir_override.as_deref());
-                let global = load_settings(&paths.global_settings_path()).unwrap_or_default();
-                let models_cfg = load_models_config(&paths.models_path()).unwrap_or_default();
-                let providers = build_resolved_providers(&models_cfg);
-                let built = mgr.build_context(&global);
-                let cw = crate::config::models::find_resolved_model(
-                    &providers,
-                    &built.active_provider,
-                    &built.active_model_id,
-                )
-                .map(|m| m.context_window)
-                .unwrap_or(128_000);
-                let loaded = mgr.to_loaded_state(&global, cw);
-                let pending_count = state
-                    .active_runs
-                    .get(&current_session_id)
-                    .map(|h| {
-                        let g = h.queues.lock().unwrap_or_else(|e| e.into_inner());
-                        g.steering.len() + g.follow_up.len()
-                    })
-                    .unwrap_or(0);
+                let loaded = rpc_loaded_state(&mgr, &run_opts);
+                let active = state.active_runs.get(&current_session_id);
+                let recovered =
+                    mgr.recovered_inputs(active.as_ref().map(|handle| handle.run_id.as_str()));
+                let pending_count = active.as_ref().map_or(0, |handle| {
+                    let (steering, follow_up) = mgr.live_inputs(&handle.run_id);
+                    steering.len() + follow_up.len()
+                });
                 Ok(Some(json!({
                     "sessionId": loaded.session_id,
                     "sessionFile": loaded.session_path,
                     "sessionName": loaded.name,
                     "cwd": loaded.cwd,
-                    "isStreaming": state.active_runs.contains_key(&current_session_id),
+                    "isStreaming": active.is_some(),
                     "pendingMessageCount": pending_count,
+                    "recoveredInputs": recovered,
+                    "hasUnknownToolOutcomes": active.is_none() && mgr.has_unrecorded_tool_results(),
                     "model": {
                         "provider": loaded.active_provider,
                         "id": loaded.active_model_id
@@ -1687,14 +2017,17 @@ where
                 let new_sid = opened.header.id.clone();
                 state
                     .sessions
-                    .insert(new_sid.clone(), Arc::new(tokio::sync::Mutex::new(opened)));
+                    .entry(new_sid.clone())
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(opened)));
                 current_session_id = new_sid.clone();
                 Ok(Some(json!({ "sessionId": new_sid, "cancelled": false })))
             }
             RpcCommand::Fork { entry_id, .. } => {
                 let session_arc = get_rpc_session(&state, &current_session_id)?;
                 let mgr = session_arc.lock().await;
-                let forked = mgr.fork_from(&entry_id)?;
+                let paths = PiPaths::resolve_with_dir(run_opts.agent_dir_override.as_deref());
+                let destination = cli_managed_session_dir(&paths, mgr.header.project_cwd());
+                let forked = mgr.fork_from_in(&entry_id, Some(&destination))?;
                 let new_sid = forked.header.id.clone();
                 drop(mgr);
                 state
@@ -1719,15 +2052,14 @@ where
             RpcCommand::GetSessionStats { .. } => {
                 let session_arc = get_rpc_session(&state, &current_session_id)?;
                 let mgr = session_arc.lock().await;
-                let paths = PiPaths::resolve_with_dir(run_opts.agent_dir_override.as_deref());
-                let settings = load_settings(&paths.global_settings_path()).unwrap_or_default();
-                let loaded = mgr.to_loaded_state(&settings, 128_000);
+                let loaded = rpc_loaded_state(&mgr, &run_opts);
                 Ok(Some(serde_json::to_value(&loaded.context_stats)?))
             }
             RpcCommand::GetCommands { .. } => {
                 let session_arc = get_rpc_session(&state, &current_session_id)?;
                 let cwd = PathBuf::from(&session_arc.lock().await.header.cwd);
-                let res_bundle = load_resources(&cwd);
+                let paths = PiPaths::resolve_with_dir(run_opts.agent_dir_override.as_deref());
+                let res_bundle = load_resources_with_paths(&paths, &cwd);
                 let mut cmds: Vec<Value> = res_bundle
                     .skills
                     .into_iter()
@@ -1746,17 +2078,22 @@ where
                 exclude_from_context,
             } => {
                 let session_arc = get_rpc_session(&state, &current_session_id)?;
-                let cwd = PathBuf::from(&session_arc.lock().await.header.cwd);
-                let cancel = CancellationToken::new();
-                *active_bash_cancel.lock().unwrap_or_else(|e| e.into_inner()) =
-                    Some(cancel.clone());
                 let paths = PiPaths::resolve_with_dir(run_opts.agent_dir_override.as_deref());
-                let settings = load_settings(&paths.global_settings_path()).unwrap_or_default();
+                let (cwd, settings) = {
+                    let mgr = session_arc.lock().await;
+                    if let Err(err) = mgr.header.ensure_workspace_available() {
+                        let _ = line_tx.send(rpc_err("bash", id, err.to_string()));
+                        continue;
+                    }
+                    (
+                        PathBuf::from(&mgr.header.cwd),
+                        effective_cli_settings(&paths, Path::new(&mgr.header.cwd)),
+                    )
+                };
                 // RPC clients are automation; `readOnly` must hold even for an explicit `Bash`.
                 if crate::commands::agent_cmd::is_read_only_permission(
                     settings.permission_mode.as_deref(),
                 ) {
-                    *active_bash_cancel.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     let _ = line_tx.send(rpc_err(
                         "bash",
                         id,
@@ -1764,6 +2101,9 @@ where
                     ));
                     continue;
                 }
+                let cancel = CancellationToken::new();
+                *active_bash_cancel.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(cancel.clone());
                 let line_tx_bash = line_tx.clone();
                 let bash_cancel_slot = Arc::clone(&active_bash_cancel);
 
@@ -1774,6 +2114,8 @@ where
                         shell_path_override: settings.shell_path,
                         output_tx: None,
                         allow_outside_workspace: false,
+                        file_rewind: None,
+                        jobs: None,
                     };
                     let res = BashTool
                         .execute(json!({ "command": command }), &ctx, cancel.clone())
@@ -1872,6 +2214,7 @@ where
     for h in active_run_handles {
         let _ = h.await;
     }
+    state.jobs.shutdown().await;
     drop(ev_tx);
     let _ = ev_fwd_task.await;
     drop(line_tx);
@@ -1903,9 +2246,16 @@ async fn handle_rpc_prompt(
     active_run_handles: &mut Vec<tokio::task::JoinHandle<()>>,
 ) -> AppResult<Option<Value>> {
     let session_arc = get_rpc_session(state, session_id)?;
-    let cwd = PathBuf::from(&session_arc.lock().await.header.cwd);
-    let expanded = expand_cli_prompt(&cwd, message);
+    let cwd = {
+        let mgr = session_arc.lock().await;
+        mgr.header.ensure_workspace_available()?;
+        PathBuf::from(&mgr.header.cwd)
+    };
+    let paths = PiPaths::resolve_with_dir(run_opts.agent_dir_override.as_deref());
+    let expanded =
+        expand_resource_prompt(&paths, &cwd, message).unwrap_or_else(|| message.to_string());
     let (prepared_text, prepared_imgs) = prepare_user_prompt_parts(&cwd, &expanded, images);
+    let mut mgr = session_arc.lock().await;
 
     if let Some(active) = state.active_runs.get(session_id) {
         let Some(behavior) = streaming_behavior else {
@@ -1914,34 +2264,9 @@ async fn handle_rpc_prompt(
                     .to_string(),
             ));
         };
-        let queue_mode = if behavior == "followUp" {
-            "followUp"
-        } else {
-            "steer"
-        };
-        let item = QueuedInput {
-            id: uuid::Uuid::new_v4().to_string()[..8].to_string(),
-            text: prepared_text,
-            images: prepared_imgs,
-            mode: queue_mode.to_string(),
-            created_at: Utc::now().timestamp_millis(),
-        };
-        let (steering, follow_up) = {
-            let mut guard = active.queues.lock().unwrap_or_else(|e| e.into_inner());
-            if queue_mode == "followUp" {
-                guard.follow_up.push_back(item);
-            } else {
-                guard.steering.push_back(item);
-            }
-            (
-                guard.steering.iter().cloned().collect::<Vec<_>>(),
-                guard.follow_up.iter().cloned().collect::<Vec<_>>(),
-            )
-        };
-        let _ = ev_tx.send(AgentStreamEvent::QueueUpdated {
-            steering,
-            follow_up,
-        });
+        let item = QueuedInput::new(prepared_text, prepared_imgs, behavior);
+        let queue_mode = item.mode.clone();
+        active.enqueue_input(&mut mgr, item)?;
         return Ok(Some(json!({ "queued": true, "mode": queue_mode })));
     }
 
@@ -1961,12 +2286,74 @@ async fn handle_rpc_prompt(
 
     let run_id = uuid::Uuid::new_v4().to_string();
     let handle = ActiveRunHandle::new(run_id.clone());
+    handle.set_sink(EventSink::Channel(ev_tx.clone()));
     state
         .active_runs
         .insert(session_id.to_string(), handle.clone());
+    drop(mgr);
+    Ok(Some(spawn_rpc_run(
+        state,
+        session_arc,
+        handle,
+        session_id,
+        user_msg.into(),
+        run_opts,
+        ev_tx,
+        active_run_handles,
+    )))
+}
 
+async fn handle_rpc_recovered(
+    state: &Arc<AppRuntimeState>,
+    session_id: &str,
+    item_id: &str,
+    run_opts: &AgentRunOptions,
+    ev_tx: &mpsc::UnboundedSender<AgentStreamEvent>,
+    handles: &mut Vec<tokio::task::JoinHandle<()>>,
+) -> AppResult<Option<Value>> {
+    let session = get_rpc_session(state, session_id)?;
+    let mut mgr = session.lock().await;
+    mgr.header.ensure_workspace_available()?;
+    if state.is_running(session_id) {
+        return Err(AppError::Session(
+            "Resolve recovered inputs after the current run finishes".into(),
+        ));
+    }
+    let saved = mgr
+        .consume_recovered_input(item_id)?
+        .ok_or_else(|| AppError::NotFound("This saved input is no longer available".into()))?;
+    let handle = ActiveRunHandle::new(uuid::Uuid::new_v4().to_string());
+    handle.set_sink(EventSink::Channel(ev_tx.clone()));
+    state
+        .active_runs
+        .insert(session_id.to_string(), handle.clone());
+    drop(mgr);
+    Ok(Some(spawn_rpc_run(
+        state,
+        session,
+        handle,
+        session_id,
+        InitialUserMessage::Saved(Box::new(saved)),
+        run_opts,
+        ev_tx,
+        handles,
+    )))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_rpc_run(
+    state: &Arc<AppRuntimeState>,
+    session_arc: Arc<tokio::sync::Mutex<SessionManager>>,
+    handle: ActiveRunHandle,
+    session_id: &str,
+    initial: InitialUserMessage,
+    run_opts: &AgentRunOptions,
+    ev_tx: &mpsc::UnboundedSender<AgentStreamEvent>,
+    active_run_handles: &mut Vec<tokio::task::JoinHandle<()>>,
+) -> Value {
     let state_run = Arc::clone(state);
     let sid_run = session_id.to_string();
+    let run_id = handle.run_id.clone();
     let run_id_ret = run_id.clone();
     let mut opts = run_opts.clone();
     opts.non_interactive = false; // RPC client can respond to exit_plan_mode interactively!
@@ -1978,7 +2365,7 @@ async fn handle_rpc_prompt(
             session_arc,
             sid_run,
             run_id,
-            user_msg,
+            initial,
             handle,
             opts,
             sink,
@@ -1988,5 +2375,144 @@ async fn handle_rpc_prompt(
     active_run_handles.retain(|h| !h.is_finished());
     active_run_handles.push(jh);
 
-    Ok(Some(json!({ "runId": run_id_ret, "queued": false })))
+    json!({ "runId": run_id_ret, "queued": false })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn doctor_parses_options_and_whitelists_public_diagnostics() {
+        let args = ["doctor", "--json", "--cwd", "somewhere"].map(str::to_owned);
+        let parsed = parse_cli_args(&args).unwrap();
+        assert_eq!(parsed.doctor_json, Some(true));
+        assert_eq!(parsed.cwd.as_deref(), Some(Path::new("somewhere")));
+        assert!(parsed.should_run_headless(false));
+        let report = crate::commands::config_cmd::DoctorReport {
+            agent_dir: "private-agent-dir".into(),
+            settings_ok: true,
+            models_ok: true,
+            auth_ok: false,
+            provider_count: 1,
+            model_count: 1,
+            shell_name: "private-shell".into(),
+            shell_program: "private-program".into(),
+            git_version: Some("private-version".into()),
+            ripgrep_available: false,
+            cwd_exists: true,
+            issues: vec!["private-provider-error".into()],
+        };
+        let json = redacted_doctor_json(&report);
+        assert!(!json.to_string().contains("private-"));
+        assert_eq!(json["issueCount"], 1);
+    }
+    use crate::config::models::{ModelDefinition, ModelsConfig, ProviderConfig};
+
+    #[test]
+    fn cli_fork_round_trips_pi_subset_without_touching_the_source() {
+        let root = std::env::temp_dir().join(format!("pragent-pi-{}", uuid::Uuid::new_v4()));
+        let source_dir = root.join("pi-source");
+        let output_dir = root.join("managed-copy");
+        std::fs::create_dir_all(&source_dir).unwrap();
+        let source = source_dir.join("external.jsonl");
+        let cwd = source_dir.to_string_lossy().into_owned();
+        let stamp = "2026-11-30T00:00:00.000Z";
+        let header =
+            json!({"type":"session","version":3,"id":"source","timestamp":stamp,"cwd":cwd});
+        let model = json!({"type":"model_change","id":"model","parentId":null,"timestamp":stamp,
+            "provider":"openai","modelId":"example-model"});
+        let sibling = json!({"type":"message","id":"sibling","parentId":"model","timestamp":stamp,
+            "message":{"role":"user","content":[{"type":"text","text":"other branch"}],"timestamp":1}});
+        let extension = json!({"type":"custom","id":"extension","parentId":"model","timestamp":stamp,
+            "customType":"fixture","data":{"nested":["中文",{"flag":true}]}});
+        let active = json!({"type":"message","id":"active","parentId":"extension","timestamp":stamp,
+            "message":{"role":"user","content":[{"type":"text","text":"active branch"}],"timestamp":2}});
+        let fixture = format!(
+            "\u{FEFF}{header}\r\n{model}\r\n{sibling}\r\n{extension}\r\n{active}\r\n{{\"type\":"
+        );
+        std::fs::write(&source, &fixture).unwrap();
+        let args = CliArgs {
+            fork: Some(source.to_string_lossy().into_owned()),
+            session_dir: Some(output_dir.to_string_lossy().into_owned()),
+            ..CliArgs::default()
+        };
+        let (mut fork, _) = open_or_create_cli_session(&args, &source_dir, Some(&root)).unwrap();
+        assert_ne!(fork.header.id, "source");
+        assert_eq!(fork.file_path.parent(), Some(output_dir.as_path()));
+        assert_eq!(fork.header.parent_session.as_deref(), source.to_str());
+        assert_eq!(
+            fork.entries
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>(),
+            ["model", "extension", "active"]
+        );
+        assert_eq!(fork.entries[1].raw_payload.as_ref(), Some(&extension));
+        fork.append_payload(SessionPayload::SessionInfo {
+            name: Some("local copy".into()),
+        })
+        .unwrap();
+        let reopened = SessionManager::open(&fork.file_path).unwrap();
+        assert_eq!(reopened.session_name().as_deref(), Some("local copy"));
+        assert!(reopened.load_warnings.is_empty());
+        assert_eq!(reopened.entries[2].parent_id.as_deref(), Some("extension"));
+        assert_eq!(
+            reopened
+                .build_context(&PiSettings::default())
+                .llm_messages
+                .len(),
+            1
+        );
+        assert_eq!(std::fs::read(&source).unwrap(), fixture.as_bytes());
+
+        let (in_memory, _) = open_or_create_cli_session(
+            &CliArgs {
+                no_session: true,
+                ..args
+            },
+            &source_dir,
+            Some(&root),
+        )
+        .unwrap();
+        assert!(!in_memory.persist);
+        assert!(in_memory.file_path.as_os_str().is_empty());
+        assert_eq!(std::fs::read_dir(&output_dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn explicit_cli_model_selection_does_not_fall_back() {
+        let providers = build_resolved_providers(&ModelsConfig {
+            providers: [(
+                "backup".to_string(),
+                ProviderConfig {
+                    models: vec![ModelDefinition {
+                        id: "vendor/configured".to_string(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            ..Default::default()
+        });
+        let resolve = |provider, model| {
+            resolve_cli_model(&providers, provider, model, None, None)
+                .map(|(provider, model, _)| (provider, model))
+        };
+        assert_eq!(resolve(Some("removed"), None), None);
+        assert_eq!(resolve(None, Some("missing")), None);
+        assert_eq!(resolve(None, Some("removed/vendor/configured")), None);
+        for model in ["vendor/configured", "unlisted"] {
+            assert_eq!(
+                resolve(Some("backup"), Some(model)),
+                Some(("backup".to_string(), model.to_string()))
+            );
+        }
+        assert_eq!(
+            resolve(None, Some("backup/vendor/unlisted")),
+            Some(("backup".to_string(), "vendor/unlisted".to_string()))
+        );
+    }
 }

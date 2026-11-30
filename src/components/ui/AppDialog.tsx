@@ -22,6 +22,8 @@ type DialogRequest =
       message?: string;
       defaultValue?: string;
       placeholder?: string;
+      inputLabel?: string;
+      required?: boolean;
       confirmLabel?: string;
       cancelLabel?: string;
       resolve: (value: string | null) => void;
@@ -71,6 +73,8 @@ export function appPrompt(options: {
   message?: string;
   defaultValue?: string;
   placeholder?: string;
+  inputLabel?: string;
+  required?: boolean;
   confirmLabel?: string;
   cancelLabel?: string;
 }): Promise<string | null> {
@@ -107,6 +111,7 @@ export const AppDialogHost: React.FC = () => {
   const dialogRef = useFocusTrap<HTMLDivElement>(Boolean(active));
   const inputRef = useRef<HTMLInputElement>(null);
   const confirmBtnRef = useRef<HTMLButtonElement>(null);
+  const cancelBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!active) return;
@@ -118,7 +123,8 @@ export const AppDialogHost: React.FC = () => {
       });
     } else {
       requestAnimationFrame(() => {
-        confirmBtnRef.current?.focus();
+        if (active.kind === "confirm" && active.destructive) cancelBtnRef.current?.focus();
+        else confirmBtnRef.current?.focus();
       });
     }
   }, [active]);
@@ -150,6 +156,7 @@ export const AppDialogHost: React.FC = () => {
   };
 
   const accept = () => {
+    if (active.kind === "prompt" && active.required && !draft.trim()) return;
     if (active.kind === "confirm") {
       active.resolve(true);
     } else if (active.kind === "prompt") {
@@ -189,30 +196,36 @@ export const AppDialogHost: React.FC = () => {
 
         <div className="px-4 py-4 space-y-3">
           {active.message && (
-            <p className="text-[13px] leading-relaxed text-tx-secondary">{active.message}</p>
+            <p className="max-h-[45vh] overflow-auto whitespace-pre-wrap break-words text-[13px] leading-relaxed text-tx-secondary">{active.message}</p>
           )}
           {active.kind === "prompt" && (
-            <input
-              ref={inputRef}
-              type="text"
-              value={draft}
-              placeholder={active.placeholder}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  accept();
-                }
-              }}
-              className="w-full rounded-[var(--ui-radius-pill)] border border-bd-strong bg-composer px-3 py-2 text-[13px] text-tx-primary placeholder:text-tx-muted outline-none focus:border-bd-focus"
-            />
+            <label className="block space-y-1">
+              {active.inputLabel && <span className="block text-xs font-medium text-tx-secondary">{active.inputLabel}</span>}
+              <input
+                ref={inputRef}
+                type="text"
+                value={draft}
+                placeholder={active.placeholder}
+                aria-label={active.inputLabel ?? active.title}
+                required={active.required}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    accept();
+                  }
+                }}
+                className="w-full rounded-[var(--ui-radius-pill)] border border-bd-strong bg-composer px-3 py-2 text-[13px] text-tx-primary placeholder:text-tx-muted outline-none focus:border-bd-focus"
+              />
+            </label>
           )}
         </div>
 
         <div className="flex justify-end gap-2 border-t-[0.5px] border-bd-subtle px-4 py-3">
           {active.kind !== "alert" && (
             <button
+              ref={cancelBtnRef}
               type="button"
               onClick={dismiss}
               className="rounded-[var(--ui-radius-pill)] border border-bd-subtle px-3 py-1.5 text-[12px] font-medium text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
@@ -223,8 +236,9 @@ export const AppDialogHost: React.FC = () => {
           <button
             ref={confirmBtnRef}
             type="button"
+            disabled={active.kind === "prompt" && active.required && !draft.trim()}
             onClick={accept}
-            className={`rounded-[var(--ui-radius-pill)] px-3.5 py-1.5 text-[12px] font-medium transition-colors cursor-pointer ${
+            className={`rounded-[var(--ui-radius-pill)] px-3.5 py-1.5 text-[12px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
               active.kind === "confirm" && active.destructive
                 ? "bg-danger text-white hover:opacity-90"
                 : "bg-brand text-brand-fg hover:opacity-90"

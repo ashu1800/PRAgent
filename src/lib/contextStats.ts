@@ -1,4 +1,4 @@
-import type { ContextStats } from "@/types/ipc";
+import type { ContextStats, TokenUsage } from "@/types/ipc";
 
 export interface ContextBreakdown {
   systemPromptTokens: number;
@@ -15,6 +15,28 @@ export function formatContextTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
   return String(Math.max(0, Math.round(n)));
+}
+
+export function applyContextUsage(stats: ContextStats, usage?: TokenUsage): ContextStats {
+  if (!usage) return stats;
+  const estimatedTokens = usage.input + usage.cacheRead + usage.cacheWrite + usage.output;
+  if (estimatedTokens <= 0) return stats;
+  const systemPromptTokens = Math.min(estimatedTokens, stats.systemPromptTokens ?? stats.systemTokens ?? 0);
+  const toolsTokens = Math.min(estimatedTokens - systemPromptTokens, stats.toolsTokens ?? 0);
+  const systemTokens = systemPromptTokens + toolsTokens;
+  return {
+    ...stats,
+    estimatedTokens,
+    systemPromptTokens,
+    toolsTokens,
+    systemTokens,
+    messagesTokens: estimatedTokens - systemTokens,
+    usageRatio: stats.contextWindow > 0 ? estimatedTokens / stats.contextWindow : 0,
+    uncachedInputTokens: (stats.uncachedInputTokens ?? 0) + usage.input,
+    cacheReadTokens: (stats.cacheReadTokens ?? 0) + usage.cacheRead,
+    cacheWriteTokens: (stats.cacheWriteTokens ?? 0) + usage.cacheWrite,
+    outputTokens: (stats.outputTokens ?? 0) + usage.output,
+  };
 }
 
 export function getContextBreakdown(stats: ContextStats): ContextBreakdown {

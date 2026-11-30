@@ -2,8 +2,9 @@ use std::path::Path;
 
 use chrono::Local;
 
-use crate::resources::agents_md::{discover_agents_md_detailed, load_system_override};
-use crate::resources::skills::{discover_skills, format_skills_xml};
+use crate::config::{paths::PiPaths, project_trust::ProjectTrust};
+use crate::resources::agents_md::{discover_agents_md_for_trust, load_global_system_override};
+use crate::resources::skills::{discover_skills_for_trust, format_skills_xml};
 use crate::session::goal::{GoalPhase, GoalState};
 use crate::tools::bash::detect_shell;
 use crate::tools::ALL_BUILTIN_TOOL_NAMES;
@@ -77,7 +78,18 @@ pub fn build_system_prompt(cwd: &Path, shell_override: Option<&str>) -> String {
 }
 
 pub fn build_system_prompt_with_options(cwd: &Path, opts: SystemPromptOptions<'_>) -> String {
-    let (sys_override, append_override) = load_system_override(cwd);
+    let paths = PiPaths::resolve();
+    let trust = ProjectTrust::inspect(&paths, cwd).ok();
+    build_system_prompt_for_trust(&paths, cwd, trust.as_ref(), opts)
+}
+
+pub(crate) fn build_system_prompt_for_trust(
+    paths: &PiPaths,
+    cwd: &Path,
+    trust: Option<&ProjectTrust>,
+    opts: SystemPromptOptions<'_>,
+) -> String {
+    let (sys_override, append_override) = load_global_system_override(paths);
     let mut parts: Vec<String> = Vec::new();
 
     if let Some(cli_custom) = opts.custom_system_prompt.filter(|s| !s.trim().is_empty()) {
@@ -95,7 +107,7 @@ pub fn build_system_prompt_with_options(cwd: &Path, opts: SystemPromptOptions<'_
         parts.push(cli_append.to_string());
     }
 
-    let agents_result = discover_agents_md_detailed(cwd);
+    let agents_result = discover_agents_md_for_trust(paths, cwd, trust);
     if !agents_result.files.is_empty() {
         let mut ctx_buf = String::from("# Project Context\n");
         for af in &agents_result.files {
@@ -110,7 +122,7 @@ pub fn build_system_prompt_with_options(cwd: &Path, opts: SystemPromptOptions<'_
         parts.push(ctx_buf);
     }
 
-    let skills = discover_skills(cwd);
+    let skills = discover_skills_for_trust(paths, cwd, trust);
     if !skills.is_empty() {
         let xml = format_skills_xml(&skills);
         parts.push(format!(

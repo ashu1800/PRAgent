@@ -1,9 +1,13 @@
 pub mod compaction;
 pub mod export;
+pub mod file_rewind;
+mod input_queue;
+pub(crate) use input_queue::queue_path;
 pub mod goal;
 pub mod manager;
 pub mod path;
 pub mod schema;
+pub mod search;
 pub mod team;
 pub mod timeline;
 pub mod usage;

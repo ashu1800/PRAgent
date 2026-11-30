@@ -4,6 +4,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::config::paths::PiPaths;
+use crate::config::project_trust::{contained_path, ProjectTrust};
 use crate::resources::skills::split_frontmatter;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -23,14 +24,25 @@ struct PromptFrontmatter {
 
 pub fn discover_prompt_templates(cwd: &Path) -> Vec<PromptTemplateInfo> {
     let paths = PiPaths::resolve();
+    let trust = ProjectTrust::inspect(&paths, cwd).ok();
+    discover_prompt_templates_for_trust(&paths, cwd, trust.as_ref())
+}
+
+pub(crate) fn discover_prompt_templates_for_trust(
+    paths: &PiPaths,
+    cwd: &Path,
+    trust: Option<&ProjectTrust>,
+) -> Vec<PromptTemplateInfo> {
     let mut by_name: HashMap<String, PromptTemplateInfo> = HashMap::new();
 
-    let dirs = [
-        (paths.global_prompts_dir(), "global"),
-        (paths.project_prompts_dir(cwd), "project"),
-    ];
+    let mut dirs = vec![(paths.global_prompts_dir(), "global", None)];
+    if let Some(root) = trust.and_then(ProjectTrust::trusted_root) {
+        if let Some(dir) = contained_path(root, &paths.project_prompts_dir(cwd)) {
+            dirs.push((dir, "project", Some(root)));
+        }
+    }
 
-    for (dir, source) in dirs {
+    for (dir, source, root) in dirs {
         if !dir.is_dir() {
             continue;
         }
@@ -44,11 +56,19 @@ pub fn discover_prompt_templates(cwd: &Path) -> Vec<PromptTemplateInfo> {
                     // Prompt templates are small by nature; cap the read so a stray huge file in
                     // a prompts dir cannot balloon memory and the system prompt.
                     const MAX_PROMPT_TEMPLATE_BYTES: u64 = 1024 * 1024;
-                    let within_cap = std::fs::metadata(&path)
+                    let resolved = if let Some(root) = root {
+                        let Some(resolved) = contained_path(root, &path) else {
+                            continue;
+                        };
+                        resolved
+                    } else {
+                        path.clone()
+                    };
+                    let within_cap = std::fs::metadata(&resolved)
                         .map(|m| m.len() <= MAX_PROMPT_TEMPLATE_BYTES)
                         .unwrap_or(false);
                     if within_cap {
-                        if let Ok(raw) = std::fs::read_to_string(&path) {
+                        if let Ok(raw) = std::fs::read_to_string(&resolved) {
                             let (description, content) = match split_frontmatter(&raw) {
                                 Some((fm_str, body)) => {
                                     let fm: Option<PromptFrontmatter> =

@@ -6,16 +6,21 @@ use std::path::{Path, PathBuf};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
+use super::input_queue::SessionInputQueue;
+use crate::agent::state::QueuedInput;
+use crate::config::models::{resolve_session_model, ResolvedProvider};
+use crate::config::paths::PiPaths;
 use crate::config::settings::{PiSettings, ThinkingLevel};
 use crate::error::{AppError, AppResult};
 use crate::llm::{AgentMessage, AssistantContentPart, UserContentPart};
 use crate::session::goal::GoalState;
-use crate::session::path::new_session_file_path;
+use crate::session::path::{new_session_file_path, new_session_file_path_in};
 use crate::session::schema::{
     CompactionDetails, DisplayEntry, SessionHeader, SessionLine, SessionPayload, SessionTreeNode,
 };
 use crate::session::team::{TeamState, TeamView};
 use crate::session::timeline::{TimelineState, TimelineView};
+use crate::workspace::worktree::SessionWorktree;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,6 +45,10 @@ pub struct SessionLoadedState {
     pub session_id: String,
     pub session_path: String,
     pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<SessionWorktree>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub worktree_unavailable: bool,
     pub name: Option<String>,
     pub active_leaf_id: Option<String>,
     pub active_provider: String,
@@ -53,6 +62,10 @@ pub struct SessionLoadedState {
     pub total_entries: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub load_warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovered_inputs: Vec<QueuedInput>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_unknown_tool_outcomes: bool,
     pub context_stats: ContextStats,
 }
 
@@ -82,9 +95,33 @@ pub struct SessionManager {
     pub index_by_id: HashMap<String, usize>,
     pub active_leaf_id: Option<String>,
     pub load_warnings: Vec<String>,
+    pub(super) input_queue: SessionInputQueue,
 }
 
 impl SessionManager {
+    pub(crate) fn has_unrecorded_tool_results(&self) -> bool {
+        let mut missing = HashSet::new();
+        for entry in self.active_path_entries() {
+            match &entry.payload {
+                SessionPayload::Message {
+                    message: AgentMessage::Assistant { content, .. },
+                } => {
+                    missing.extend(content.iter().filter_map(|part| match part {
+                        AssistantContentPart::ToolCall { id, .. } => Some(id.as_str()),
+                        _ => None,
+                    }));
+                }
+                SessionPayload::Message {
+                    message: AgentMessage::ToolResult { tool_call_id, .. },
+                } => {
+                    missing.remove(tool_call_id.as_str());
+                }
+                _ => {}
+            }
+        }
+        !missing.is_empty()
+    }
+
     pub fn create(
         cwd: &Path,
         default_provider: &str,
@@ -146,6 +183,7 @@ impl SessionManager {
             id: session_id,
             timestamp: Utc::now().to_rfc3339(),
             cwd: cwd.to_string_lossy().to_string(),
+            worktree: None,
             parent_session,
             origin: None,
             delegation_depth: None,
@@ -171,6 +209,7 @@ impl SessionManager {
             index_by_id: HashMap::new(),
             active_leaf_id: None,
             load_warnings: Vec::new(),
+            input_queue: SessionInputQueue::default(),
         };
 
         if !default_provider.trim().is_empty() && !default_model.trim().is_empty() {
@@ -194,6 +233,17 @@ impl SessionManager {
             )));
         }
         let content = std::fs::read_to_string(path)?;
+        let mut mgr = Self::from_jsonl(path, &content)?;
+        mgr.input_queue = SessionInputQueue::load(
+            path,
+            &mgr.header.id,
+            &mgr.index_by_id,
+            &mut mgr.load_warnings,
+        );
+        Ok(mgr)
+    }
+
+    pub(super) fn from_jsonl(path: &Path, content: &str) -> AppResult<Self> {
         let mut lines = content.lines();
         let raw_first = lines
             .next()
@@ -201,6 +251,9 @@ impl SessionManager {
         let first = raw_first.trim_start_matches('\u{FEFF}');
         let header: SessionHeader = serde_json::from_str(first)
             .map_err(|e| AppError::Session(format!("Invalid session header: {e}")))?;
+        if header.record_type != "session" {
+            return Err(AppError::Session("Expected a session header".into()));
+        }
 
         let mut entries = Vec::new();
         let mut index_by_id = HashMap::new();
@@ -257,23 +310,33 @@ impl SessionManager {
             index_by_id,
             active_leaf_id,
             load_warnings,
+            input_queue: SessionInputQueue::default(),
         })
     }
 
     pub fn append_payload(&mut self, payload: SessionPayload) -> AppResult<SessionLine> {
-        let entry = SessionLine {
-            id: short_id(),
-            parent_id: self.active_leaf_id.clone(),
-            timestamp: Utc::now().to_rfc3339(),
-            payload,
-            raw_payload: None,
-        };
-        self.write_entry_line(&entry)?;
-        let idx = self.entries.len();
-        self.index_by_id.insert(entry.id.clone(), idx);
-        self.active_leaf_id = Some(entry.id.clone());
-        self.entries.push(entry.clone());
-        Ok(entry)
+        self.append_entry(short_id(), self.active_leaf_id.clone(), payload, false)
+    }
+
+    pub(crate) fn append_durable_payload(
+        &mut self,
+        id: String,
+        payload: SessionPayload,
+    ) -> AppResult<SessionLine> {
+        if self.index_by_id.contains_key(&id) {
+            return Err(AppError::Session("Session entry already exists".into()));
+        }
+        self.append_entry(id, self.active_leaf_id.clone(), payload, true)
+    }
+
+    pub(crate) fn sync_session_log(&self) -> AppResult<()> {
+        if self.persist {
+            OpenOptions::new()
+                .write(true)
+                .open(&self.file_path)?
+                .sync_data()?;
+        }
+        Ok(())
     }
 
     pub fn append_payload_under(
@@ -281,14 +344,24 @@ impl SessionManager {
         parent_id: Option<String>,
         payload: SessionPayload,
     ) -> AppResult<SessionLine> {
+        self.append_entry(short_id(), parent_id, payload, false)
+    }
+
+    fn append_entry(
+        &mut self,
+        id: String,
+        parent_id: Option<String>,
+        payload: SessionPayload,
+        durable: bool,
+    ) -> AppResult<SessionLine> {
         let entry = SessionLine {
-            id: short_id(),
+            id,
             parent_id,
             timestamp: Utc::now().to_rfc3339(),
             payload,
             raw_payload: None,
         };
-        self.write_entry_line(&entry)?;
+        self.write_entry_line(&entry, durable)?;
         let idx = self.entries.len();
         self.index_by_id.insert(entry.id.clone(), idx);
         self.active_leaf_id = Some(entry.id.clone());
@@ -296,12 +369,13 @@ impl SessionManager {
         Ok(entry)
     }
 
-    fn write_entry_line(&self, entry: &SessionLine) -> AppResult<()> {
+    fn write_entry_line(&self, entry: &SessionLine, durable: bool) -> AppResult<()> {
         if !self.persist || self.file_path.as_os_str().is_empty() {
             return Ok(());
         }
         let mut file = OpenOptions::new()
-            .create(true)
+            .create(!durable)
+            .write(durable)
             .read(true)
             .append(true)
             .open(&self.file_path)?;
@@ -309,7 +383,8 @@ impl SessionManager {
         line.push('\n');
         // A crash can leave a torn last line without '\n'. Start on a fresh line so the
         // fragment stays one isolated malformed line instead of swallowing this entry.
-        if file.metadata()?.len() > 0 {
+        let original_len = file.metadata()?.len();
+        if original_len > 0 {
             use std::io::{Read, Seek, SeekFrom};
             let mut last = [0u8; 1];
             file.seek(SeekFrom::End(-1))?;
@@ -319,7 +394,23 @@ impl SessionManager {
             }
         }
         // Single write so a line is never split across multiple syscalls.
-        file.write_all(line.as_bytes())?;
+        let result = file.write_all(line.as_bytes()).and_then(|()| {
+            if durable {
+                file.sync_data()
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(error) = result {
+            if durable {
+                if let Err(rollback) = file.set_len(original_len).and_then(|()| file.sync_data()) {
+                    tracing::error!(
+                        "Failed to roll back an unsuccessful session append: {rollback}"
+                    );
+                }
+            }
+            return Err(error.into());
+        }
         Ok(())
     }
 
@@ -581,6 +672,27 @@ impl SessionManager {
         context_window: u32,
     ) -> SessionLoadedState {
         let built = self.build_context(settings);
+        self.loaded_state_from_context(settings, context_window, built)
+    }
+
+    pub(crate) fn to_loaded_state_with_models(
+        &self,
+        settings: &PiSettings,
+        providers: &[ResolvedProvider],
+    ) -> SessionLoadedState {
+        let built = self.build_context(settings);
+        let context_window =
+            resolve_session_model(providers, &built.active_provider, &built.active_model_id)
+                .map_or(128_000, |model| model.context_window);
+        self.loaded_state_from_context(settings, context_window, built)
+    }
+
+    fn loaded_state_from_context(
+        &self,
+        settings: &PiSettings,
+        context_window: u32,
+        built: SessionContextBuild,
+    ) -> SessionLoadedState {
         let sys_prompt = crate::agent::system_prompt::build_system_prompt(
             Path::new(&self.header.cwd),
             settings.shell_path.as_deref(),
@@ -604,7 +716,7 @@ impl SessionManager {
         // under-report the context right after a compaction.
         for msg in &built.llm_messages[built.post_compaction_msg_start..] {
             if let AgentMessage::Assistant { usage: Some(u), .. } = msg {
-                has_usage = true;
+                has_usage |= usage_has_tokens(u);
                 uncached_input_tokens = uncached_input_tokens.saturating_add(u.input);
                 cache_read_tokens = cache_read_tokens.saturating_add(u.cache_read);
                 cache_write_tokens = cache_write_tokens.saturating_add(u.cache_write);
@@ -617,11 +729,10 @@ impl SessionManager {
         } else {
             built.estimated_tokens.saturating_add(system_tokens)
         };
-        let messages_tokens = if has_usage {
-            estimated_tokens.saturating_sub(system_tokens)
-        } else {
-            built.estimated_tokens
-        };
+        let system_prompt_tokens = system_prompt_tokens.min(estimated_tokens);
+        let tools_tokens = tools_tokens.min(estimated_tokens - system_prompt_tokens);
+        let system_tokens = system_prompt_tokens + tools_tokens;
+        let messages_tokens = estimated_tokens - system_tokens;
         let ratio = if context_window > 0 {
             (estimated_tokens as f64) / (context_window as f64)
         } else {
@@ -631,6 +742,8 @@ impl SessionManager {
             session_id: self.header.id.clone(),
             session_path: self.file_path.to_string_lossy().to_string(),
             cwd: self.header.cwd.clone(),
+            worktree: self.header.worktree.clone(),
+            worktree_unavailable: self.header.ensure_workspace_available().is_err(),
             name: self.session_name(),
             active_leaf_id: self.active_leaf_id.clone(),
             active_provider: built.active_provider,
@@ -643,6 +756,8 @@ impl SessionManager {
             linear_entries: built.display_entries,
             total_entries: self.entries.len(),
             load_warnings: self.load_warnings.clone(),
+            recovered_inputs: Vec::new(),
+            has_unknown_tool_outcomes: false,
             context_stats: ContextStats {
                 estimated_tokens,
                 context_window,
@@ -771,12 +886,94 @@ impl SessionManager {
     }
 
     pub fn fork_from(&self, entry_id: &str) -> AppResult<SessionManager> {
-        if !self.index_by_id.contains_key(entry_id) {
-            return Err(AppError::NotFound(format!("Entry not found: {entry_id}")));
+        self.fork_prefix(entry_id, false, None, None)
+    }
+
+    pub(crate) fn fork_from_in(
+        &self,
+        entry_id: &str,
+        session_dir: Option<&Path>,
+    ) -> AppResult<SessionManager> {
+        self.fork_prefix(entry_id, false, session_dir, None)
+    }
+
+    pub fn fork_before_user_message(&self, entry_id: &str) -> AppResult<SessionManager> {
+        self.fork_prefix(entry_id, true, None, None)
+    }
+
+    pub(crate) fn fork_in_worktree(
+        &self,
+        entry_id: &str,
+        before: bool,
+        paths: &PiPaths,
+        revision: &str,
+    ) -> AppResult<SessionManager> {
+        self.fork_prefix(entry_id, before, None, Some((paths, revision)))
+    }
+
+    pub(crate) fn persist_worktree(
+        &mut self,
+        paths: &PiPaths,
+        project: &Path,
+        source: &Path,
+        revision: &str,
+    ) -> AppResult<()> {
+        let (cwd, worktree) =
+            crate::workspace::worktree::create(&paths.worktrees_dir(), project, source, revision)?;
+        self.header.cwd = cwd.to_string_lossy().into_owned();
+        self.header.worktree = Some(worktree);
+        let path = new_session_file_path_in(paths, project, &self.header.id);
+        self.write_complete_session(&path).map_err(|err| {
+            AppError::Session(format!(
+                "Could not save the session: {err}. The worktree at {} was kept.",
+                cwd.display()
+            ))
+        })?;
+        self.persist = true;
+        self.file_path = path;
+        Ok(())
+    }
+
+    fn write_complete_session(&self, path: &Path) -> AppResult<()> {
+        let mut jsonl = Vec::new();
+        serde_json::to_writer(&mut jsonl, &self.header)?;
+        jsonl.push(b'\n');
+        for entry in &self.entries {
+            entry.write_jsonl(&mut jsonl)?;
         }
+        crate::config::write_file_atomic_private(path, &jsonl)
+    }
+
+    fn fork_prefix(
+        &self,
+        entry_id: &str,
+        before: bool,
+        session_dir: Option<&Path>,
+        worktree: Option<(&PiPaths, &str)>,
+    ) -> AppResult<SessionManager> {
+        let target = self
+            .index_by_id
+            .get(entry_id)
+            .map(|&index| &self.entries[index])
+            .ok_or_else(|| AppError::NotFound(format!("Entry not found: {entry_id}")))?;
+        let leaf = if before {
+            if !matches!(
+                target.payload,
+                SessionPayload::Message {
+                    message: AgentMessage::User { .. }
+                }
+            ) {
+                return Err(AppError::InvalidArg(
+                    "A user message is required".to_string(),
+                ));
+            }
+            target.parent_id.as_deref()
+        } else {
+            Some(entry_id)
+        };
         let mut path_entries: Vec<SessionLine> = Vec::new();
         let mut prev_kept_id: Option<String> = None;
-        for e in self.path_to_entry(Some(entry_id)) {
+        for e in self.path_to_entry(leaf) {
             if matches!(
                 e.payload,
                 SessionPayload::TimelineReport { .. } | SessionPayload::TimelineFailure { .. }
@@ -790,56 +987,48 @@ impl SessionManager {
         }
 
         let new_id = uuid::Uuid::new_v4().to_string();
-        let cwd = PathBuf::from(&self.header.cwd);
         let header = SessionHeader {
             record_type: "session".to_string(),
             version: 3,
             id: new_id,
             timestamp: Utc::now().to_rfc3339(),
             cwd: self.header.cwd.clone(),
+            worktree: self.header.worktree.clone(),
             parent_session: Some(self.file_path.to_string_lossy().to_string()),
             origin: None,
             delegation_depth: None,
         };
 
-        if !self.persist {
-            let mut index_by_id = HashMap::new();
-            let mut active_leaf_id = None;
-            for (idx, e) in path_entries.iter().enumerate() {
-                index_by_id.insert(e.id.clone(), idx);
-                active_leaf_id = Some(e.id.clone());
-            }
-            return Ok(Self {
-                header,
-                file_path: PathBuf::new(),
-                persist: false,
-                entries: path_entries,
-                index_by_id,
-                active_leaf_id,
-                load_warnings: Vec::new(),
-            });
+        let mut forked = Self {
+            header,
+            file_path: PathBuf::new(),
+            persist: false,
+            index_by_id: path_entries
+                .iter()
+                .enumerate()
+                .map(|(idx, entry)| (entry.id.clone(), idx))
+                .collect(),
+            active_leaf_id: prev_kept_id,
+            entries: path_entries,
+            load_warnings: Vec::new(),
+            input_queue: SessionInputQueue::default(),
+        };
+        let project = Path::new(self.header.project_cwd());
+        if let Some((paths, revision)) = worktree {
+            self.header.ensure_workspace_available()?;
+            forked.persist_worktree(paths, project, Path::new(&self.header.cwd), revision)?;
+        } else if self.persist {
+            let new_path = match session_dir {
+                Some(dir) => {
+                    let ts = Utc::now().format("%Y-%m-%dT%H-%M-%S-%3fZ");
+                    dir.join(format!("{ts}_{}.jsonl", forked.header.id))
+                }
+                None => new_session_file_path(project, &forked.header.id),
+            };
+            forked.write_complete_session(&new_path)?;
+            return Self::open(&new_path);
         }
-
-        let new_path = new_session_file_path(&cwd, &header.id);
-        if let Some(parent) = new_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-
-        let mut file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&new_path)?;
-        writeln!(file, "{}", serde_json::to_string(&header)?)?;
-        for e in &path_entries {
-            if let Some(raw) = &e.raw_payload {
-                writeln!(file, "{}", serde_json::to_string(raw)?)?;
-            } else {
-                writeln!(file, "{}", serde_json::to_string(e)?)?;
-            }
-        }
-
-        Self::open(&new_path)
+        Ok(forked)
     }
 
     /// Creates a durable or in-memory subagent child session, optionally seeded with
@@ -856,6 +1045,7 @@ impl SessionManager {
         thinking: ThinkingLevel,
         seed_entries: &[SessionLine],
         descriptor: SessionPayload,
+        worktree: Option<SessionWorktree>,
     ) -> AppResult<Self> {
         let child_id = uuid::Uuid::new_v4().to_string();
         let file_path = if !persist {
@@ -873,6 +1063,7 @@ impl SessionManager {
             id: child_id,
             timestamp: Utc::now().to_rfc3339(),
             cwd: cwd.to_string_lossy().to_string(),
+            worktree,
             parent_session: Some(parent_session_id.to_string()),
             origin: Some("subagent".to_string()),
             delegation_depth: Some(delegation_depth),
@@ -898,12 +1089,8 @@ impl SessionManager {
                 .truncate(true)
                 .open(&file_path)?;
             writeln!(file, "{}", serde_json::to_string(&header)?)?;
-            for e in &entries {
-                if let Some(raw) = &e.raw_payload {
-                    writeln!(file, "{}", serde_json::to_string(raw)?)?;
-                } else {
-                    writeln!(file, "{}", serde_json::to_string(e)?)?;
-                }
+            for entry in &entries {
+                entry.write_jsonl(&mut file)?;
             }
         }
 
@@ -915,6 +1102,7 @@ impl SessionManager {
             index_by_id,
             active_leaf_id,
             load_warnings: Vec::new(),
+            input_queue: SessionInputQueue::default(),
         };
 
         mgr.append_payload(descriptor)?;
@@ -1174,7 +1362,7 @@ fn repair_unpaired_tool_calls(
                     tool_call_id: tc_id,
                     tool_name: tc_name,
                     content: vec![crate::llm::ToolResultContentPart::Text {
-                        text: "Tool execution was interrupted or did not complete.".to_string(),
+                        text: "Tool outcome is unknown: no result was recorded. Check the actual state before retrying.".to_string(),
                     }],
                     is_error: true,
                     details: None,
@@ -1422,13 +1610,62 @@ mod tests {
             AgentMessage::ToolResult {
                 tool_call_id,
                 is_error: true,
+                content,
                 ..
-            } if tool_call_id == "y"
+            } if tool_call_id == "y" && matches!(content.as_slice(), [ToolResultContentPart::Text { text }] if text.contains("outcome is unknown"))
         ));
+        let mut mgr = in_memory_mgr();
+        let call = mgr
+            .append_payload(SessionPayload::Message {
+                message: assistant(vec![tool_call("y")], None),
+            })
+            .unwrap();
+        assert!(mgr.has_unrecorded_tool_results());
+        mgr.append_payload_under(
+            call.parent_id,
+            SessionPayload::Message {
+                message: user("another branch"),
+            },
+        )
+        .unwrap();
+        assert!(!mgr.has_unrecorded_tool_results());
+        mgr.append_payload_under(
+            Some(call.id),
+            SessionPayload::Message {
+                message: tool_result("y"),
+            },
+        )
+        .unwrap();
+        assert!(!mgr.has_unrecorded_tool_results());
     }
 
     fn in_memory_mgr() -> SessionManager {
         SessionManager::create_in_memory(Path::new("."), "", "", ThinkingLevel::Off, None).unwrap()
+    }
+
+    #[test]
+    fn edit_fork_excludes_target_message_and_keeps_original() {
+        let mut mgr = in_memory_mgr();
+        let initial = mgr.active_leaf_id.clone();
+        let target = mgr
+            .append_payload(SessionPayload::Message {
+                message: user("original prompt"),
+            })
+            .unwrap();
+        let reply = mgr
+            .append_payload(SessionPayload::Message {
+                message: assistant(vec![], None),
+            })
+            .unwrap();
+        let forked = mgr.fork_before_user_message(&target.id).unwrap();
+        assert_eq!(forked.active_leaf_id, initial);
+        assert_ne!(forked.header.id, mgr.header.id);
+        assert_eq!(mgr.active_leaf_id.as_deref(), Some(reply.id.as_str()));
+        assert!(mgr.fork_before_user_message(&reply.id).is_err());
+        assert_eq!(
+            mgr.fork_from(&target.id).unwrap().active_leaf_id,
+            Some(target.id)
+        );
     }
 
     fn usage(input: u64) -> Option<TokenUsage> {
@@ -1479,11 +1716,49 @@ mod tests {
     }
 
     #[test]
+    fn context_parts_match_total_with_zero_or_small_reported_usage() {
+        let mut mgr = in_memory_mgr();
+        mgr.append_payload(SessionPayload::Message {
+            message: user("a longer user message after opening the session"),
+        })
+        .unwrap();
+        mgr.append_payload(SessionPayload::Message {
+            message: assistant(vec![], usage(0)),
+        })
+        .unwrap();
+        let settings = PiSettings::default();
+        let stats = mgr.to_loaded_state(&settings, 32_000).context_stats;
+        assert!(stats.system_tokens > 0);
+        assert!(stats.messages_tokens > 0);
+        assert_eq!(
+            stats.estimated_tokens,
+            stats.system_tokens + stats.messages_tokens
+        );
+
+        mgr.append_payload(SessionPayload::Message {
+            message: assistant(vec![], usage(3)),
+        })
+        .unwrap();
+        let stats = mgr.to_loaded_state(&settings, 32_000).context_stats;
+        assert_eq!(stats.estimated_tokens, 3);
+        assert_eq!(
+            stats.system_tokens,
+            stats.system_prompt_tokens + stats.tools_tokens
+        );
+        assert_eq!(
+            stats.estimated_tokens,
+            stats.system_tokens + stats.messages_tokens
+        );
+        assert_eq!(stats.usage_ratio, 3.0 / 32_000.0);
+    }
+
+    #[test]
     fn open_regenerates_duplicate_ids_and_skips_unknown_for_leaf() {
         let dir = std::env::temp_dir().join(format!("pragent_dup_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("s.jsonl");
         let header = SessionHeader {
+            worktree: None,
             record_type: "session".to_string(),
             version: 3,
             id: uuid::Uuid::new_v4().to_string(),

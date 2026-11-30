@@ -11,11 +11,8 @@ import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
 import { Checkbox, ToggleSwitch } from "@/components/ui/FormControls";
 import { Tooltip } from "@/components/ui/Tooltip";
-import type {
-  ApiProtocol,
-  ModelDefinition,
-  ReasoningLevelOption,
-} from "@/types/ipc";
+import { ReasoningLevelsEditor } from "./ReasoningLevelsEditor";
+import type { ApiProtocol, ModelDefinition } from "@/types/ipc";
 
 interface ModelCatalogEditorProps {
   models: ModelDefinition[];
@@ -26,8 +23,6 @@ interface ModelCatalogEditorProps {
   providerId?: string;
   showCustomizedSubtitle?: boolean;
 }
-
-const DEFAULT_LEVEL_OPTIONS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 export function formatTokenCountK(n?: number): string {
   const val = n ?? 128_000;
@@ -72,7 +67,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   // Keep raw text drafts while typing K-formatted numbers (e.g. "500K")
   const [tokenDrafts, setTokenDrafts] = useState<Record<string, string>>({});
 
-  // Prefer a stable content identity (model `id` / level name) over object identity: the parent
+  // Prefer a stable model `id` over object identity: the parent
   // rebuilds the whole models array after every save, which would otherwise re-key every row,
   // collapse expanded rows and drop in-progress token drafts. Objects without such a field fall
   // back to a WeakMap so they keep their original behaviour.
@@ -90,9 +85,8 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   }, []);
 
   const getUid = (obj: object): string => {
-    const withKey = obj as { id?: unknown; level?: unknown };
+    const withKey = obj as { id?: unknown };
     if (typeof withKey.id === "string" && withKey.id) return `id:${withKey.id}`;
-    if (typeof withKey.level === "string" && withKey.level) return `lvl:${withKey.level}`;
     let existing = uidMapRef.current.get(obj);
     if (!existing) {
       uidCounterRef.current += 1;
@@ -105,8 +99,8 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   const cloneWithUid = <T extends object>(obj: T, patch: Partial<T>): T => {
     const next = { ...obj, ...patch };
     // Content-keyed objects carry their uid with them; only WeakMap ones need re-binding.
-    const withKey = obj as { id?: unknown; level?: unknown };
-    if (!(typeof withKey.id === "string" && withKey.id) && !(typeof withKey.level === "string" && withKey.level)) {
+    const withKey = obj as { id?: unknown };
+    if (!(typeof withKey.id === "string" && withKey.id)) {
       uidMapRef.current.set(next, getUid(obj));
     }
     return next;
@@ -279,10 +273,6 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
             const ctxKey = `${uid}-ctx`;
             const maxKey = `${uid}-max`;
 
-            const updateLevels = (nextLevels: ReasoningLevelOption[]) => {
-              updateModelAt(idx, { reasoningLevels: nextLevels });
-            };
-
             return (
               <div
                 key={uid}
@@ -336,6 +326,8 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                   <button
                     type="button"
                     onClick={() => toggleExpand(uid)}
+                    aria-label={m.name || m.id || t("models.catalogTitle")}
+                    aria-expanded={isExpanded}
                     className="flex h-6 w-6 items-center justify-center rounded-md text-tx-tertiary hover:bg-hover hover:text-tx-primary cursor-pointer"
                   >
                     {isExpanded ? (
@@ -538,75 +530,10 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                       </label>
 
                       {m.reasoning && (
-                        <div className="space-y-1.5 pt-1">
-                          {levels.length > 0 && (
-                            <div className="grid grid-cols-[1fr_1fr_auto] gap-2 px-0.5 text-[10.5px] text-tx-muted">
-                              <span>{t("models.reasoningLevelCol")}</span>
-                              <span>{t("models.reasoningApiCol")}</span>
-                              <span className="w-6" />
-                            </div>
-                          )}
-
-                          {levels.map((lv, lIdx) => (
-                            <div
-                              key={getUid(lv)}
-                              className="grid grid-cols-[1fr_1fr_auto] items-center gap-2"
-                            >
-                              <select
-                                value={lv.level}
-                                onChange={(e) => {
-                                  const next = levels.map((item, i) =>
-                                    i === lIdx ? cloneWithUid(item, { level: e.target.value }) : item
-                                  );
-                                  updateLevels(next);
-                                }}
-                                className="w-full rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 text-[12px] text-tx-primary focus:outline-none focus:border-bd-focus"
-                              >
-                                {DEFAULT_LEVEL_OPTIONS.map((opt) => (
-                                  <option key={opt} value={opt}>
-                                    {opt}
-                                  </option>
-                                ))}
-                              </select>
-
-                              <input
-                                type="text"
-                                value={lv.apiValue}
-                                onChange={(e) => {
-                                  const next = levels.map((item, i) =>
-                                    i === lIdx ? cloneWithUid(item, { apiValue: e.target.value }) : item
-                                  );
-                                  updateLevels(next);
-                                }}
-                                className="w-full rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 font-mono text-[12px] text-tx-primary focus:outline-none focus:border-bd-focus"
-                              />
-
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateLevels(levels.filter((_, i) => i !== lIdx))
-                                }
-                                className="p-1.5 rounded-md text-tx-muted hover:bg-danger-bg hover:text-danger cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          ))}
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const used = new Set(levels.map((l) => l.level));
-                              const pick =
-                                DEFAULT_LEVEL_OPTIONS.find((o) => !used.has(o)) || "medium";
-                              updateLevels([...levels, { level: pick, apiValue: pick }]);
-                            }}
-                            className="mt-1 inline-flex items-center gap-1 rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1 text-[11.5px] text-tx-primary hover:bg-hover transition-colors cursor-pointer"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>{t("models.addLevelBtn")}</span>
-                          </button>
-                        </div>
+                        <ReasoningLevelsEditor
+                          levels={levels}
+                          onChange={(reasoningLevels) => updateModelAt(idx, { reasoningLevels })}
+                        />
                       )}
                     </div>
                   </div>

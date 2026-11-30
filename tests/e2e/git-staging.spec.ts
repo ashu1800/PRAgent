@@ -1,0 +1,64 @@
+import { expect, test, type Page } from "@playwright/test";
+
+async function openChanges(page: Page, git: "review" | "stale") {
+  await page.goto(`/?scenario=session&git=${git}`);
+  await expect(page.locator("[data-turn-id]").first()).toBeVisible();
+  await page.keyboard.press("Control+Backslash");
+  await page.getByRole("button", { name: "变更", exact: true }).click();
+}
+
+async function stageNotes(page: Page) {
+  await expect(page.getByRole("tab", { name: "未暂存 (2)" })).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("button", { name: /docs\/new-notes\.md/ }).click();
+  await expect(page.getByText("notes from the worktree")).toBeVisible();
+  await page.getByRole("button", { name: "暂存整个文件" }).click();
+  await expect(page.getByRole("tab", { name: "未暂存 (1)" })).toBeVisible();
+  await page.getByRole("tab", { name: "已暂存 (1)" }).click();
+  await expect(page.getByText("docs/new-notes.md (A)")).toBeVisible();
+  await expect(page.getByRole("button", { name: "暂存整个文件" })).toHaveCount(0);
+}
+
+async function confirmCommit(page: Page) {
+  await page.getByRole("button", { name: "提交暂存区", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "提交暂存区" });
+  await expect(dialog).toContainText("不运行 Git hooks、不签名、不推送");
+  await dialog.getByPlaceholder("提交说明").fill("Add reviewed notes");
+  await dialog.getByRole("button", { name: "提交暂存区", exact: true }).click();
+}
+
+test("stages an untracked file and commits only after explicit confirmation", async ({ page }) => {
+  await openChanges(page, "review");
+  await stageNotes(page);
+  await page.getByRole("button", { name: "提交暂存区", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "提交暂存区" });
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await expect(page.getByRole("tab", { name: "已暂存 (1)" })).toBeVisible();
+  expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls)).not.toContain("workspace_git_commit");
+
+  await confirmCommit(page);
+  await expect(page.getByRole("status").filter({ hasText: "提交成功：abc1234" })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "已暂存 (0)" })).toBeVisible();
+  await page.getByRole("tab", { name: "未暂存 (1)" }).click();
+  await expect(page.getByRole("button", { name: /src\/lib\/format\.ts/ })).toBeVisible();
+});
+
+test("reports a stale review and refreshes without losing staged changes", async ({ page }) => {
+  await openChanges(page, "stale");
+  await stageNotes(page);
+  await confirmCommit(page);
+  await expect(page.getByRole("alert")).toContainText("Review again before committing");
+  await expect(page.getByRole("tab", { name: "已暂存 (1)" })).toBeVisible();
+  await expect(page.getByText("docs/new-notes.md (A)")).toBeVisible();
+  await confirmCommit(page);
+  await expect(page.getByRole("status").filter({ hasText: "提交成功：abc1234" })).toBeVisible();
+});
+
+test("unstages a single file without discarding its worktree diff", async ({ page }) => {
+  await openChanges(page, "review");
+  await stageNotes(page);
+  await page.getByRole("button", { name: "取消暂存" }).click();
+  await expect(page.getByRole("tab", { name: "已暂存 (0)" })).toBeVisible();
+  await page.getByRole("tab", { name: "未暂存 (2)" }).click();
+  await page.getByRole("button", { name: /docs\/new-notes\.md/ }).click();
+  await expect(page.getByText("notes from the worktree")).toBeVisible();
+});

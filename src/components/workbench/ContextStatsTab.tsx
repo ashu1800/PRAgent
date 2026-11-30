@@ -4,6 +4,34 @@ import { useSessionStore } from "@/stores/useSessionStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useI18n } from "@/lib/i18n";
 import { computeCacheHitRatePct, formatCacheHitRate } from "@/lib/agentHelpers";
+import { safeCopyText } from "@/lib/clipboard";
+
+function RunTracePanel() {
+  const { t } = useI18n();
+  const trace = useSessionStore((s) => s.current ? s.runStates[s.current.sessionId]?.trace : undefined);
+  const [copied, setCopied] = useState<boolean | null>(null);
+  if (!trace?.length) return null;
+  return (
+    <section className="rounded-lg border border-bd-subtle bg-elevated p-3 space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-medium text-tx-primary">{t("trace.title")}</h3>
+        <button type="button" className="rounded-md px-2 py-1 text-tx-secondary hover:bg-hover"
+          onClick={async () => setCopied(await safeCopyText(JSON.stringify(trace, null, 2)))}>
+          {t("trace.copy")}
+        </button>
+      </div>
+      {copied !== null && <p role="status">{t(copied ? "trace.copied" : "trace.copyFailed")}</p>}
+      <ol className="max-h-56 space-y-1 overflow-y-auto text-[11px]">
+        {trace.map((row, index) => (
+          <li key={index} className="flex items-start justify-between gap-2 text-tx-secondary">
+            <span>{t(`trace.${row.phase}`)}{row.status && row.status !== "retry" ? ` · ${t(`trace.${row.status}`)}` : ""}</span>
+            <span className="shrink-0 tabular-nums">+{row.elapsedMs} ms{row.durationMs !== undefined && ` (${row.durationMs} ms)`}</span>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
 
 export const ContextStatsTab: React.FC = () => {
   const contextStats = useSessionStore((s) => s.current?.contextStats);
@@ -34,6 +62,7 @@ export const ContextStatsTab: React.FC = () => {
 
   return (
     <div className="h-full overflow-y-auto p-3 space-y-4 text-xs">
+      <RunTracePanel />
       {/* Context Window Bar */}
       <div className="rounded-lg border border-bd-subtle bg-elevated p-3 space-y-2">
         <div className="flex items-center justify-between">

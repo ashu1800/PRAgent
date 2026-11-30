@@ -1,4 +1,5 @@
 pub mod git;
+pub mod worktree;
 
 use std::collections::HashSet;
 use std::io::Read;

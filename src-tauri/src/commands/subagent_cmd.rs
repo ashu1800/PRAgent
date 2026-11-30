@@ -14,12 +14,9 @@ use crate::subagent::SubagentTreeSnapshot;
 fn effective_settings_for_cwd(cwd: &Path) -> PiSettings {
     let paths = PiPaths::resolve();
     let global = load_settings(&paths.global_settings_path()).unwrap_or_default();
-    let proj_path = paths.project_settings_path(cwd);
-    let proj = if proj_path.exists() {
-        load_settings(&proj_path).ok()
-    } else {
-        None
-    };
+    let proj = crate::config::settings::load_project_settings(&paths, cwd)
+        .ok()
+        .flatten();
     merge_settings(&global, proj.as_ref())
 }
 
@@ -45,10 +42,10 @@ pub async fn subagent_get_transcript(
         .get(&session_id)
         .map(|e| Arc::clone(e.value()))
     {
-        let mut mgr = existing_arc.lock().await;
+        let mgr = existing_arc.lock().await;
         let cwd_path = PathBuf::from(&mgr.header.cwd);
         let settings = effective_settings_for_cwd(&cwd_path);
-        return Ok(build_normalized_loaded_state(&mut mgr, &settings));
+        return Ok(build_normalized_loaded_state(&mgr, &settings));
     }
 
     let mut path = state.subagents.resolve_child_session_path(&session_id);
@@ -77,10 +74,10 @@ pub async fn subagent_get_transcript(
         ));
     }
 
-    let mut mgr = SessionManager::open(&canon_path)?;
+    let mgr = SessionManager::open(&canon_path)?;
     let cwd_path = PathBuf::from(&mgr.header.cwd);
     let settings = effective_settings_for_cwd(&cwd_path);
-    Ok(build_normalized_loaded_state(&mut mgr, &settings))
+    Ok(build_normalized_loaded_state(&mgr, &settings))
 }
 
 #[tauri::command]

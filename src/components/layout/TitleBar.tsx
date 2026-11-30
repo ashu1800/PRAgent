@@ -37,7 +37,7 @@ import { useSessionStore } from "@/stores/useSessionStore";
 import { useUpdateStore } from "@/stores/useUpdateStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { api } from "@/lib/tauri";
-import { deriveFallbackSessionTitle, normalizeWorkspacePathKey } from "@/lib/agentHelpers";
+import { deriveFallbackSessionTitle } from "@/lib/agentHelpers";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { useI18n } from "@/lib/i18n";
@@ -48,7 +48,6 @@ export const TitleBar: React.FC = () => {
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
   const openSettings = useAppStore((s) => s.openSettings);
-  const pushRecentCwd = useAppStore((s) => s.pushRecentCwd);
   const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
   const activeWorkbenchTab = useAppStore((s) => s.activeWorkbenchTab);
   const workbenchOpen = useAppStore((s) => s.workbenchOpen);
@@ -64,6 +63,7 @@ export const TitleBar: React.FC = () => {
   const hasSession = useSessionStore((s) => Boolean(s.current));
   const sessionName = useSessionStore((s) => s.current?.name);
   const sessionCwd = useSessionStore((s) => s.current?.cwd);
+  const worktree = useSessionStore((s) => s.current?.worktree);
   const sessionId = useSessionStore((s) => s.current?.sessionId);
   const sessionPath = useSessionStore((s) => s.current?.sessionPath);
   const linearEntries = useSessionStore((s) => s.current?.linearEntries);
@@ -76,8 +76,7 @@ export const TitleBar: React.FC = () => {
   );
   const renameSession = useSessionStore((s) => s.renameSession);
   const deleteSession = useSessionStore((s) => s.deleteSession);
-  const cwd = useWorkspaceStore((s) => s.cwd);
-  const setCwd = useWorkspaceStore((s) => s.setCwd);
+  const cwd = useWorkspaceStore((s) => s.projectCwd);
   const updateStatus = useUpdateStore((s) => s.status);
   const availableUpdate = useUpdateStore((s) => s.availableUpdate);
   const updateProgressPct = useUpdateStore((s) => s.progressPct);
@@ -118,8 +117,6 @@ export const TitleBar: React.FC = () => {
     setMenuOpen(false);
     const picked = await api.workspacePickDirectory();
     if (!picked) return;
-    pushRecentCwd(picked);
-    await setCwd(picked);
     await createNewSession(picked);
   };
 
@@ -185,7 +182,7 @@ export const TitleBar: React.FC = () => {
     closeTitleMenu();
     const ok = await appConfirm({
       title: t("sidebar.deleteSession"),
-      message: t("session.menu.deleteConfirm"),
+      message: t(worktree ? "worktree.deleteSessionConfirm" : "session.menu.deleteConfirm"),
       destructive: true,
     });
     if (!ok) return;
@@ -218,11 +215,7 @@ export const TitleBar: React.FC = () => {
     const targetPath = navigateSessionHistory(delta);
     if (!targetPath) return;
     try {
-      const loaded = await openSession(targetPath);
-      if (loaded?.cwd && normalizeWorkspacePathKey(loaded.cwd) !== normalizeWorkspacePathKey(cwd)) {
-        pushRecentCwd(loaded.cwd);
-        await setCwd(loaded.cwd);
-      }
+      await openSession(targetPath);
     } catch (err) {
       console.error("Failed to navigate session history:", err);
     }
@@ -474,12 +467,13 @@ export const TitleBar: React.FC = () => {
               >
                 <div className="flex items-center justify-between gap-2 px-2.5 py-1 text-[11px] text-tx-muted">
                   <span className="truncate">
-                    {(sessionCwd || cwd).split(/[\\/]/).filter(Boolean).pop() || sessionCwd || cwd}
+                    {cwd.split(/[\\/]/).filter(Boolean).pop() || cwd}
                   </span>
                   <span className="shrink-0 font-mono text-[10px]">
                     {sessionId?.slice(0, 8)}
                   </span>
                 </div>
+                {worktree && <p title={sessionCwd} className="truncate px-2.5 py-1 text-[11px] text-tx-secondary">{t("worktree.label")} · {worktree.branch}</p>}
                 <div className="my-1 border-t-[0.5px] border-bd-subtle" />
                 <button
                   type="button"

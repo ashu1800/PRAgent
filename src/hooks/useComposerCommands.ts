@@ -8,7 +8,6 @@ import { useAppStore } from "@/stores/useAppStore";
 import { api } from "@/lib/tauri";
 import {
   computeSessionMetrics,
-  expandPromptTemplateSinglePass,
   extractUserPromptText,
   formatCacheHitRate,
 } from "@/lib/agentHelpers";
@@ -73,7 +72,6 @@ export function useComposerCommands({
   const importTimelineFromPath = useSessionStore((s) => s.importTimelineFromPath);
   const setTimelineUi = useSessionStore((s) => s.setTimelineUi);
 
-  const resources = useConfigStore((s) => s.resources);
   const refreshConfig = useConfigStore((s) => s.refreshConfig);
   const refreshResources = useConfigStore((s) => s.refreshResources);
   const openSettings = useAppStore((s) => s.openSettings);
@@ -150,7 +148,7 @@ export function useComposerCommands({
       }
       if (raw === "/reload") {
         clearDraftNow();
-        await refreshConfig(cwd || undefined);
+        await refreshConfig(useWorkspaceStore.getState().cwd || undefined);
         if (cwd) await refreshResources(cwd);
         await loadSessionList();
         flashNotice(t("composer.reloadedNotice"));
@@ -182,7 +180,7 @@ export function useComposerCommands({
         clearDraftNow();
         if (targetProv) {
           await api.authLogout(targetProv);
-          await refreshConfig(cwd || undefined);
+          await refreshConfig(useWorkspaceStore.getState().cwd || undefined);
           flashNotice(t("composer.logoutNotice", { provider: targetProv }));
         } else {
           openSettings("models");
@@ -482,22 +480,6 @@ export function useComposerCommands({
           await setPlanMode(true);
           outgoing = task;
         }
-      } else if (raw.startsWith("/skill:")) {
-        const spaceIdx = raw.indexOf(" ");
-        const skillName = spaceIdx > 0 ? raw.slice(7, spaceIdx) : raw.slice(7);
-        const rest = spaceIdx > 0 ? raw.slice(spaceIdx + 1).trim() : "";
-        const found = resources.skills.find((s) => s.name === skillName);
-        if (found) {
-          outgoing = `Use the skill "${found.name}" located at "${found.location}". Read it first with the read tool, then complete: ${rest || "follow the skill instructions."}`;
-        }
-      } else if (raw.startsWith("/")) {
-        const spaceIdx = raw.indexOf(" ");
-        const cmdName = spaceIdx > 0 ? raw.slice(1, spaceIdx) : raw.slice(1);
-        const argsStr = spaceIdx > 0 ? raw.slice(spaceIdx + 1).trim() : "";
-        const tpl = resources.promptTemplates.find((p) => p.name === cmdName);
-        if (tpl) {
-          outgoing = expandPromptTemplateSinglePass(tpl.content, argsStr);
-        }
       }
 
       if (raw && sentHistoryRef.current[sentHistoryRef.current.length - 1] !== raw) {
@@ -512,7 +494,7 @@ export function useComposerCommands({
       await sendPrompt(outgoing, savedImages, mode, () => {
         refreshTree();
         refreshGitDiff();
-      });
+      }, raw.startsWith("/") && outgoing === raw);
     } catch (err) {
       if (clearedDraft) {
         if (!useSessionStore.getState().composerDraft && savedDraft) {

@@ -132,7 +132,7 @@ export const Composer: React.FC<ComposerProps> = ({
       await saveSettings(
         { ...(bundle?.globalSettings || {}), permissionMode: nextPerm },
         "global",
-        cwd || undefined
+        useWorkspaceStore.getState().projectCwd || undefined
       );
       setPermMenuOpen(false);
     } catch (err) {
@@ -254,10 +254,16 @@ export const Composer: React.FC<ComposerProps> = ({
   );
 
   useEffect(() => {
-    if (hasSession && !activeModelObj && allModels.length > 0) {
-      void setModel(allModels[0].provider, allModels[0].id);
+    if (hasSession && !activeProvider?.trim() && !activeModelId?.trim() && allModels.length > 0) {
+      void setModel(allModels[0].provider, allModels[0].id).catch(() => {});
     }
-  }, [sessionId, hasSession, activeModelObj, allModels, setModel]);
+  }, [sessionId, hasSession, activeProvider, activeModelId, allModels, setModel]);
+
+  const hasSelectedProvider = bundle?.resolvedProviders.some((p) => p.id === activeProvider);
+  const unavailableModel = Boolean(
+    bundle && (activeProvider?.trim() || activeModelId?.trim()) &&
+      (!activeModelId?.trim() || !hasSelectedProvider)
+  );
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -387,6 +393,12 @@ export const Composer: React.FC<ComposerProps> = ({
                 </Tooltip>
               </div>
             ))}
+          </div>
+        )}
+
+        {unavailableModel && (
+          <div role="status" className="break-words px-1 text-[11px] text-warning">
+            {t("composer.unavailableModel", { model: [activeProvider, activeModelId].filter(Boolean).join("/") })}
           </div>
         )}
 
@@ -663,6 +675,7 @@ export const Composer: React.FC<ComposerProps> = ({
             <ModelEffortSelector
               models={allModels}
               selected={displayModelObj}
+              unlistedModelId={hasSelectedProvider ? activeModelId?.trim() || undefined : undefined}
               hasMultipleProviders={hasMultipleProviders}
               isScoped={isScoped}
               thinkingLevel={effectiveThinkingLevel}

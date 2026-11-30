@@ -2,18 +2,27 @@
 //! flagged: stderr interleaving, long-line folding, partial output on timeout,
 //! `cwd`, and background jobs.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use pragent_lib::tools::bash::BashTool;
+use pragent_lib::tools::jobs::{JobContext, JobRegistry};
 use pragent_lib::tools::{AgentTool, ToolContext};
 
 fn ctx() -> ToolContext {
     let dir = std::env::temp_dir().join(format!("pragent-bash-e2e-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     ToolContext {
+        jobs: Some(JobContext::new(
+            Arc::new(JobRegistry::default()),
+            "test".to_string(),
+            dir.clone(),
+            "test-run".to_string(),
+            None,
+        )),
         cwd: dir,
         ..ToolContext::default()
     }
@@ -33,6 +42,172 @@ fn text_of(out: &pragent_lib::tools::ToolExecutionOutput) -> String {
 /// Commands below are POSIX; the tool picks Git Bash on Windows by default.
 fn posix(cmd: &str) -> String {
     cmd.to_string()
+}
+
+#[tokio::test]
+async fn background_jobs_isolate_tools_and_allow_desktop_management_of_child_jobs() {
+    let root = ctx();
+    let registry = Arc::new(JobRegistry::default());
+    let child = ToolContext {
+        jobs: Some(JobContext::new(
+            Arc::clone(&registry),
+            "child".into(),
+            root.cwd.clone(),
+            "run-a".into(),
+            Some(("root", "build-worker")),
+        )),
+        ..root.clone()
+    };
+    let parent_token = CancellationToken::new();
+    let out = BashTool
+        .execute(
+            json!({ "command": "echo child-only; sleep 30", "run_in_background": true }),
+            &child,
+            parent_token.clone(),
+        )
+        .await
+        .unwrap();
+    let details = out.details.unwrap();
+    let id = details["jobId"].as_str().unwrap();
+    assert_eq!(details["status"], "started");
+    assert!(details.get("fullOutputPath").is_none());
+
+    for (owner, cwd) in [
+        ("root", root.cwd.clone()),
+        ("other", root.cwd.clone()),
+        ("child", root.cwd.join("another-worktree")),
+    ] {
+        let other = ToolContext {
+            jobs: Some(JobContext::new(
+                Arc::clone(&registry),
+                owner.into(),
+                cwd,
+                "run-other".into(),
+                None,
+            )),
+            ..root.clone()
+        };
+        for kill in [false, true] {
+            let denied = BashTool
+                .execute(
+                    json!({ "job_id": id, "kill": kill }),
+                    &other,
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            assert!(denied.is_error);
+            assert!(!text_of(&denied).contains("child-only"));
+            assert!(!text_of(&denied).contains(id));
+        }
+    }
+    assert!(registry.list("other").is_empty());
+    assert!(registry.snapshot("other", id).is_err());
+    assert!(registry.stop("other", id).is_err());
+    assert!(registry
+        .remove_sessions(&["root".to_string()], || Ok(()))
+        .is_err());
+    let snapshot = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let snapshot = serde_json::to_value(registry.snapshot("root", id).unwrap()).unwrap();
+            if snapshot["output"].as_str().unwrap().contains("child-only") {
+                break snapshot;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(snapshot["status"], "running");
+    assert_eq!(snapshot["sessionId"], "child");
+    assert_eq!(snapshot["runId"], "run-a");
+    assert_eq!(snapshot["agentName"], "build-worker");
+    registry.stop("root", id).unwrap();
+    let result = BashTool
+        .execute(
+            json!({ "job_id": id, "wait_secs": 6 }),
+            &child,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.details.unwrap()["status"], "cancelled");
+    assert!(!parent_token.is_cancelled());
+    registry
+        .remove_sessions(&["root".to_string()], || Ok(()))
+        .unwrap();
+    assert!(registry.list("root").is_empty());
+    assert!(registry.snapshot("root", id).is_err());
+}
+
+#[tokio::test]
+async fn background_jobs_report_exit_and_timeout_and_cannot_reattach_after_restart() {
+    let root = ctx();
+    let registry = Arc::new(JobRegistry::default());
+    let scope = ToolContext {
+        jobs: Some(JobContext::new(
+            Arc::clone(&registry),
+            "root".into(),
+            root.cwd.clone(),
+            "run-a".into(),
+            None,
+        )),
+        ..root
+    };
+    for (command, timeout, expected_status, expected_code) in [
+        ("printf done", 10, "succeeded", json!(0)),
+        ("printf failure; exit 7", 10, "failed", json!(7)),
+        ("printf partial; sleep 30", 1, "timed_out", json!(null)),
+    ] {
+        let launch = BashTool
+            .execute(
+                json!({"command": command, "run_in_background": true, "timeout": timeout}),
+                &scope,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap()
+            .details
+            .unwrap();
+        let id = launch["jobId"].as_str().unwrap();
+        BashTool
+            .execute(
+                json!({"job_id": id, "wait_secs": 8}),
+                &scope,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let summary = serde_json::to_value(registry.snapshot("root", id).unwrap()).unwrap();
+        assert_eq!(summary["status"], expected_status);
+        assert_eq!(summary["exitCode"], expected_code);
+        assert!(!summary["output"].as_str().unwrap().is_empty());
+        assert!(JobRegistry::default().snapshot("root", id).is_err());
+    }
+    let launch = BashTool
+        .execute(
+            json!({"command": "sleep 30", "run_in_background": true}),
+            &scope,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+        .details
+        .unwrap();
+    let id = launch["jobId"].as_str().unwrap();
+    registry.shutdown().await;
+    assert_eq!(
+        serde_json::to_value(registry.snapshot("root", id).unwrap()).unwrap()["status"],
+        "cancelled"
+    );
+    assert!(BashTool
+        .execute(
+            json!({"command": "echo not started", "run_in_background": true}),
+            &scope,
+            CancellationToken::new()
+        )
+        .await
+        .is_err());
 }
 
 #[tokio::test]
@@ -285,6 +460,10 @@ async fn background_job_releases_output_tx_shows_live_output_and_respects_wait_s
         )
         .await
         .unwrap();
+    let poll_context = ToolContext {
+        output_tx: None,
+        ..ctx.clone()
+    };
     drop(ctx);
 
     // Must close `out_tx` immediately after start returns (otherwise runner blocks until exit).
@@ -312,7 +491,7 @@ async fn background_job_releases_output_tx_shows_live_output_and_respects_wait_s
     let polled = BashTool
         .execute(
             json!({ "job_id": job_id, "wait_secs": 1 }),
-            &ToolContext::default(),
+            &poll_context,
             CancellationToken::new(),
         )
         .await
@@ -335,7 +514,7 @@ async fn background_job_releases_output_tx_shows_live_output_and_respects_wait_s
     let killed = BashTool
         .execute(
             json!({ "job_id": job_id, "kill": true }),
-            &ToolContext::default(),
+            &poll_context,
             CancellationToken::new(),
         )
         .await

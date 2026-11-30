@@ -1,6 +1,9 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
+  FileRewindPreview,
   AgentStreamEvent,
+  BashJobSummary,
+  BashJobSnapshot,
   CliStartupOptions,
   ConfigBundle,
   DisplayEntry,
@@ -12,15 +15,21 @@ import type {
   ImageAttachment,
   InstructionsOverview,
   McpServerConfig,
+  McpResourcePage,
+  McpResourceRead,
   McpState,
+  McpToolExposure,
   ModelDefinition,
   ModelsConfig,
   ApiProtocol,
   PiSettings,
+  ProjectTrustStatus,
+  ProjectMcpStatus,
   ProviderTestReport,
   QueuedInput,
   ResourcesBundle,
   SessionLoadedState,
+  SessionSearchResult,
   SessionSummary,
   SessionTreeNode,
   ShellOption,
@@ -45,6 +54,7 @@ import type {
   UpdateCheckResult,
   UpdateDownloadEvent,
   UsageStatsReport,
+  UserQuestionReply,
 } from "@/types/ipc";
 
 /**
@@ -69,11 +79,12 @@ export const api = {
     text: string,
     images: ImageAttachment[],
     mode: "normal" | "steer" | "followUp",
-    onEvent: (ev: AgentStreamEvent) => void
+    onEvent: (ev: AgentStreamEvent) => void,
+    expandResources = false,
   ): Promise<{ runId: string; queued: boolean }> {
     return invokeWithChannel<AgentStreamEvent, { runId: string; queued: boolean }>(
       "agent_prompt",
-      { sessionId, text, images, mode },
+      { sessionId, text, images, mode, expandResources },
       "onEvent",
       onEvent
     );
@@ -83,12 +94,25 @@ export const api = {
     return invoke("agent_abort", { sessionId });
   },
 
+  agentSendRecovered(sessionId: string, itemId: string, onEvent: (event: AgentStreamEvent) => void): Promise<{ runId: string; queued: boolean }> {
+    return invokeWithChannel("agent_send_recovered", { sessionId, itemId }, "onEvent", onEvent);
+  },
+
   agentRemoveQueued(
     sessionId: string,
     queueType: "steer" | "followUp",
     itemId: string
   ): Promise<QueuedInput | null> {
     return invoke("agent_remove_queued", { sessionId, queueType, itemId });
+  },
+
+  agentUpdateQueued(
+    sessionId: string,
+    queueType: "steer" | "followUp",
+    itemId: string,
+    text: string
+  ): Promise<QueuedInput | null> {
+    return invoke("agent_update_queued", { sessionId, queueType, itemId, text });
   },
 
   agentSetModel(sessionId: string, provider: string, modelId: string): Promise<ThinkingLevel> {
@@ -133,6 +157,27 @@ export const api = {
     });
   },
 
+  agentResolveUserQuestion(
+    sessionId: string,
+    runId: string,
+    requestId: string,
+    reply: UserQuestionReply
+  ): Promise<void> {
+    return invoke("agent_resolve_user_question", { sessionId, runId, requestId, reply });
+  },
+
+  jobsList(sessionId: string): Promise<BashJobSummary[]> {
+    return invoke("jobs_list", { sessionId });
+  },
+
+  jobsSnapshot(sessionId: string, jobId: string): Promise<BashJobSnapshot> {
+    return invoke("jobs_snapshot", { sessionId, jobId });
+  },
+
+  jobsStop(sessionId: string, jobId: string): Promise<BashJobSummary> {
+    return invoke("jobs_stop", { sessionId, jobId });
+  },
+
   agentGoalCommand(
     sessionId: string,
     action: "set" | "edit" | "pause" | "resume" | "complete" | "clear",
@@ -173,7 +218,8 @@ export const api = {
     planMode?: boolean,
     goalObjective?: string,
     maxGoalRounds?: number,
-    thinkingLevel?: ThinkingLevel
+    thinkingLevel?: ThinkingLevel,
+    worktreeRevision?: string
   ): Promise<SessionLoadedState> {
     return invoke("session_create", {
       cwd,
@@ -183,7 +229,20 @@ export const api = {
       goalObjective,
       maxGoalRounds,
       thinkingLevel,
+      worktreeRevision,
     });
+  },
+
+  sessionSearch(query: string): Promise<SessionSearchResult> {
+    return invoke("session_search", { query });
+  },
+
+  sessionPreviewFileRewind(sessionId: string, turnId: string): Promise<FileRewindPreview> {
+    return invoke("session_preview_file_rewind", { sessionId, turnId });
+  },
+
+  sessionApplyFileRewind(sessionId: string, turnId: string, token: string): Promise<number> {
+    return invoke("session_apply_file_rewind", { sessionId, turnId, token });
   },
 
   sessionLoad(sessionPath: string): Promise<SessionLoadedState> {
@@ -206,8 +265,8 @@ export const api = {
     });
   },
 
-  sessionFork(sessionId: string, entryId: string): Promise<SessionLoadedState> {
-    return invoke("session_fork", { sessionId, entryId });
+  sessionFork(sessionId: string, entryId: string, beforeUserMessage?: boolean, worktreeRevision?: string): Promise<SessionLoadedState> {
+    return invoke("session_fork", { sessionId, entryId, beforeUserMessage, worktreeRevision });
   },
 
   sessionSetLabel(sessionId: string, targetId: string, label: string | null): Promise<void> {
@@ -276,6 +335,22 @@ export const api = {
     return invoke("config_get_state", { cwd });
   },
 
+  configGetProjectTrust(cwd: string): Promise<ProjectTrustStatus> {
+    return invoke("config_get_project_trust", { cwd });
+  },
+
+  configSetProjectTrust(cwd: string, expectedRevision: string, trusted: boolean): Promise<ProjectTrustStatus> {
+    return invoke("config_set_project_trust", { cwd, expectedRevision, trusted });
+  },
+
+  mcpProjectStatus(cwd: string): Promise<ProjectMcpStatus> {
+    return invoke("mcp_project_status", { cwd });
+  },
+
+  mcpSetProjectApproval(cwd: string, expectedRevision: string | null, approved: boolean): Promise<ProjectMcpStatus> {
+    return invoke("mcp_set_project_approval", { cwd, expectedRevision, approved });
+  },
+
   configGetStartupOptions(): Promise<CliStartupOptions | null> {
     return invoke("config_get_startup_options");
   },
@@ -331,6 +406,13 @@ export const api = {
     apiKey?: string
   ): Promise<ProviderTestReport> {
     return invoke("config_test_provider", { providerId, baseUrl, api, apiKey });
+  },
+
+  configProbeModel(providerId: string, modelId: string): Promise<{
+    outcome: "passed" | "timeout" | "noText" | "requestFailed";
+    latencyMs: number;
+  }> {
+    return invoke("config_probe_model", { providerId, modelId });
   },
 
   systemDoctor(cwd?: string): Promise<DoctorReport> {
@@ -411,8 +493,36 @@ export const api = {
     return invoke("mcp_get_state");
   },
 
+  mcpListResources(id: string, templates: boolean, cursor?: string): Promise<McpResourcePage> {
+    return invoke("mcp_list_resources", { id, templates, cursor });
+  },
+
+  mcpReadResource(id: string, uri: string): Promise<McpResourceRead> {
+    return invoke("mcp_read_resource", { id, uri });
+  },
+
+  mcpReadAppPreview(id: string, toolName: string, uri: string): Promise<string> {
+    return invoke("mcp_read_app_preview", { id, toolName, uri });
+  },
+
+  mcpOAuthLogin(id: string): Promise<McpState> {
+    return invoke("mcp_oauth_login", { id });
+  },
+
+  mcpOAuthLogout(id: string): Promise<McpState> {
+    return invoke("mcp_oauth_logout", { id });
+  },
+
+  mcpSetOAuthClientSecret(id: string, expectedRevision: string, secret: string | null): Promise<McpState> {
+    return invoke("mcp_set_oauth_client_secret", { id, expectedRevision, secret });
+  },
+
   mcpSaveServer(id: string, server: McpServerConfig): Promise<McpState> {
     return invoke("mcp_save_server", { id, server });
+  },
+
+  mcpSetToolExposure(id: string, toolName: string, exposure: McpToolExposure | null): Promise<McpState> {
+    return invoke("mcp_set_tool_exposure", { id, toolName, exposure });
   },
 
   mcpDeleteServer(id: string): Promise<McpState> {
@@ -450,6 +560,18 @@ export const api = {
 
   workspaceGitStatusAndDiff(cwd: string): Promise<GitWorkspaceDiff> {
     return invoke("workspace_git_status_and_diff", { cwd });
+  },
+
+  workspaceGitStage(cwd: string, path: string): Promise<void> {
+    return invoke("workspace_git_stage", { cwd, path });
+  },
+
+  workspaceGitUnstage(cwd: string, path: string): Promise<void> {
+    return invoke("workspace_git_unstage", { cwd, path });
+  },
+
+  workspaceGitCommit(cwd: string, message: string, snapshot: string): Promise<string> {
+    return invoke("workspace_git_commit", { cwd, message, snapshot });
   },
 
   // Terminal

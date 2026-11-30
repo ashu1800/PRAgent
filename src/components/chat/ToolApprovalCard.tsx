@@ -56,6 +56,7 @@ export const ToolApprovalCard: React.FC = () => {
 
       {/* Tool Arguments Preview */}
       <div className="max-h-56 overflow-y-auto px-4 py-3 text-xs">
+        {approval.projectMcpUrl && <p className="mb-2 break-all text-tx-secondary">{t("mcp.project.destination", { url: approval.projectMcpUrl })}</p>}
         <pre className="whitespace-pre-wrap break-words rounded-xl bg-canvas border-[0.5px] border-bd-subtle p-3 font-mono text-[11.5px] leading-relaxed text-tx-secondary">
           {formattedArgs}
         </pre>
@@ -109,7 +110,7 @@ export const ToolApprovalCard: React.FC = () => {
             <Check className="w-3.5 h-3.5" />
             <span>{t("approval.approveOnceBtn")}</span>
           </button>
-          <button
+          {!approval.projectMcpUrl && <button
             type="button"
             disabled={submitting}
             onClick={() => handleDecision(true, true)}
@@ -117,7 +118,7 @@ export const ToolApprovalCard: React.FC = () => {
           >
             <CheckCheck className="w-3.5 h-3.5" />
             <span>{t("approval.allowSessionBtn")}</span>
-          </button>
+          </button>}
         </div>
       </div>
     </div>

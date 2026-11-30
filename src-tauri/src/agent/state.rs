@@ -1,4 +1,5 @@
 use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dashmap::DashMap;
@@ -6,8 +7,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, Notify};
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::runner::EventSink;
-use crate::llm::{AgentMessage, ImageAttachment};
+use crate::agent::runner::{AgentStreamEvent, EventSink};
+use crate::agent::user_question::PendingUserQuestion;
+use crate::llm::{AgentMessage, ImageAttachment, UserContentPart};
 use crate::session::manager::SessionManager;
 use crate::session::schema::MessageSource;
 
@@ -64,28 +66,53 @@ pub struct QueuedInput {
     pub created_at: i64,
 }
 
+impl QueuedInput {
+    pub fn new(text: String, images: Vec<ImageAttachment>, mode: &str) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            text,
+            images,
+            mode: if mode == "followUp" {
+                "followUp"
+            } else {
+                "steer"
+            }
+            .into(),
+            created_at: chrono::Utc::now().timestamp_millis(),
+        }
+    }
+
+    pub(crate) fn into_message(self) -> AgentMessage {
+        let mut content = vec![UserContentPart::Text { text: self.text }];
+        content.extend(self.images.into_iter().map(|image| UserContentPart::Image {
+            data: image.data,
+            mime_type: image.mime_type,
+        }));
+        AgentMessage::User {
+            content,
+            timestamp: self.created_at,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PendingSubagentInput {
     pub message: AgentMessage,
     pub source: MessageSource,
 }
 
-#[derive(Debug, Default)]
-pub struct InputQueues {
-    pub steering: VecDeque<QueuedInput>,
-    pub follow_up: VecDeque<QueuedInput>,
-}
-
 #[derive(Clone)]
 pub struct ActiveRunHandle {
     pub run_id: String,
     pub cancel: CancellationToken,
-    pub queues: Arc<Mutex<InputQueues>>,
+    pub accepts_queued_inputs: bool,
+    has_queued_inputs: Arc<AtomicBool>,
     pub subagent_inbox: Arc<Mutex<VecDeque<PendingSubagentInput>>>,
     pub inbox_notify: Arc<Notify>,
     pub pending_plan_review: Arc<Mutex<Option<PendingPlanReview>>>,
     pub pending_tool_approval: Arc<Mutex<Option<PendingToolApproval>>>,
-    pub session_approved_tools: Arc<Mutex<HashSet<String>>>,
+    pub pending_user_question: Arc<Mutex<Option<PendingUserQuestion>>>,
+    pub run_approved_calls: Arc<Mutex<HashSet<(String, serde_json::Value)>>>,
     pub event_sink: Arc<Mutex<Option<EventSink>>>,
 }
 
@@ -94,12 +121,14 @@ impl ActiveRunHandle {
         Self {
             run_id,
             cancel: CancellationToken::new(),
-            queues: Arc::new(Mutex::new(InputQueues::default())),
+            accepts_queued_inputs: true,
+            has_queued_inputs: Arc::new(AtomicBool::new(false)),
             subagent_inbox: Arc::new(Mutex::new(VecDeque::new())),
             inbox_notify: Arc::new(Notify::new()),
             pending_plan_review: Arc::new(Mutex::new(None)),
             pending_tool_approval: Arc::new(Mutex::new(None)),
-            session_approved_tools: Arc::new(Mutex::new(HashSet::new())),
+            pending_user_question: Arc::new(Mutex::new(None)),
+            run_approved_calls: Arc::new(Mutex::new(HashSet::new())),
             event_sink: Arc::new(Mutex::new(None)),
         }
     }
@@ -132,8 +161,36 @@ impl ActiveRunHandle {
         if has_sub {
             return true;
         }
-        let q = self.queues.lock().unwrap_or_else(|e| e.into_inner());
-        !q.steering.is_empty() || !q.follow_up.is_empty()
+        self.has_queued_inputs.load(Ordering::Acquire)
+    }
+
+    pub fn enqueue_input(
+        &self,
+        mgr: &mut SessionManager,
+        input: QueuedInput,
+    ) -> crate::error::AppResult<()> {
+        if !self.accepts_queued_inputs || self.cancel.is_cancelled() {
+            return Err(crate::error::AppError::Session(
+                "This run is not accepting queued input".into(),
+            ));
+        }
+        mgr.enqueue_input(&self.run_id, input)?;
+        self.publish_input_queue(mgr);
+        self.bump_inbox_signal();
+        Ok(())
+    }
+
+    pub(crate) fn publish_input_queue(&self, mgr: &SessionManager) {
+        let (steering, follow_up) = mgr.live_inputs(&self.run_id);
+        self.has_queued_inputs.store(
+            !steering.is_empty() || !follow_up.is_empty(),
+            Ordering::Release,
+        );
+        self.emit_event(AgentStreamEvent::QueueUpdated {
+            steering,
+            follow_up,
+            recovered: mgr.recovered_inputs(Some(&self.run_id)),
+        });
     }
 
     pub fn bump_inbox_signal(&self) {
@@ -178,6 +235,7 @@ pub struct AppRuntimeState {
     pub startup_options: Mutex<Option<CliStartupOptions>>,
     pub mcp: Arc<crate::mcp::McpManager>,
     pub subagents: Arc<crate::subagent::SubagentRuntime>,
+    pub jobs: Arc<crate::tools::jobs::JobRegistry>,
 }
 
 impl AppRuntimeState {
@@ -190,13 +248,18 @@ impl AppRuntimeState {
             startup_options: Mutex::new(None),
             mcp: Arc::new(crate::mcp::McpManager::new(paths.mcp_path())),
             subagents: Arc::new(crate::subagent::SubagentRuntime::new()),
+            jobs: Arc::new(crate::tools::jobs::JobRegistry::default()),
         }
     }
 
     pub fn try_begin_branch_switch(&self, session_id: &str) -> bool {
-        self.branch_switches
-            .insert(session_id.to_string(), ())
-            .is_none()
+        match self.branch_switches.entry(session_id.to_string()) {
+            dashmap::mapref::entry::Entry::Occupied(_) => false,
+            dashmap::mapref::entry::Entry::Vacant(entry) => {
+                entry.insert(());
+                true
+            }
+        }
     }
 
     pub fn end_branch_switch(&self, session_id: &str) {

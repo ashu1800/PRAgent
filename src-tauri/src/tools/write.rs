@@ -4,6 +4,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::AppResult;
 use crate::llm::{ToolDefinition, ToolResultContentPart};
+use crate::session::file_rewind::{FileRewindRecorder, FILE_MUTATION_LOCK};
 use crate::tools::{
     build_structured_diff, format_display_path, resolve_workspace_write_path, AgentTool,
     ToolContext, ToolExecutionOutput,
@@ -58,6 +59,7 @@ impl AgentTool for WriteTool {
             });
         }
 
+        let _mutation = FILE_MUTATION_LOCK.lock().await;
         let resolved = match resolve_workspace_write_path(ctx, raw_path) {
             Ok(p) => p,
             Err(e) => {
@@ -87,24 +89,36 @@ impl AgentTool for WriteTool {
         }
 
         const MAX_DIFF_PREV_BYTES: u64 = 2 * 1024 * 1024;
-        let old_content = if resolved.exists() {
+        let old_snapshot = if resolved.exists() {
             match tokio::fs::metadata(&resolved).await {
-                Ok(m) if m.len() <= MAX_DIFF_PREV_BYTES => tokio::fs::read_to_string(&resolved)
-                    .await
-                    .unwrap_or_default(),
-                _ => String::new(),
+                Ok(m) if m.len() <= MAX_DIFF_PREV_BYTES => {
+                    tokio::fs::read_to_string(&resolved).await.ok()
+                }
+                _ => None,
             }
         } else {
-            String::new()
+            None
         };
 
+        let old_content = old_snapshot.as_deref().unwrap_or_default();
         let existed_non_empty = !old_content.is_empty();
-        let disk_content = preserve_bom_and_eol(&old_content, content);
-        crate::config::write_file_atomic(&resolved, disk_content.as_bytes())?;
+        let disk_content = preserve_bom_and_eol(old_content, content);
+        let unchanged = old_snapshot.as_deref() == Some(disk_content.as_str());
+        let pending = ctx.file_rewind.as_ref().and_then(|_| {
+            FileRewindRecorder::capture(&ctx.cwd, &resolved, old_snapshot.as_deref(), &disk_content)
+        });
+        if !unchanged {
+            crate::config::write_file_atomic(&resolved, disk_content.as_bytes())?;
+        }
+        let checkpoint = ctx
+            .file_rewind
+            .as_ref()
+            .zip(pending)
+            .and_then(|(recorder, pending)| recorder.finish(&ctx.cwd, pending, &disk_content));
 
         let diff_old = old_content
             .strip_prefix('\u{FEFF}')
-            .unwrap_or(&old_content)
+            .unwrap_or(old_content)
             .replace("\r\n", "\n");
         let diff_new = content
             .strip_prefix('\u{FEFF}')
@@ -135,7 +149,10 @@ impl AgentTool for WriteTool {
                 "addedLines": added,
                 "removedLines": removed,
                 "firstChangedLine": first_changed,
-                "overwroteExisting": existed_non_empty
+                "overwroteExisting": existed_non_empty,
+                "fileUnchanged": unchanged,
+                "fileRewindId": checkpoint.as_ref().map(|(id, _)| id),
+                "recordedPath": checkpoint.as_ref().map(|(_, path)| path),
             })),
         })
     }

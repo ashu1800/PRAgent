@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use tauri_plugin_dialog::DialogExt;
 
 use crate::error::{AppError, AppResult};
-use crate::workspace::git::{git_status_and_diff, GitWorkspaceDiff};
+use crate::workspace::git::{
+    git_commit_snapshot, git_stage_file, git_status_and_diff, git_unstage_file, GitWorkspaceDiff,
+};
 use crate::workspace::{
     list_workspace_tree, read_file_preview, search_workspace_files, FilePreviewPayload,
     FileTreeNode,
@@ -70,4 +72,31 @@ pub async fn workspace_git_status_and_diff(cwd: String) -> AppResult<GitWorkspac
     tokio::task::spawn_blocking(move || git_status_and_diff(&PathBuf::from(cwd)))
         .await
         .map_err(|e| AppError::Tool(format!("git status worker failed: {e}")))
+}
+
+#[tauri::command]
+pub async fn workspace_git_stage(cwd: String, path: String) -> AppResult<()> {
+    tokio::task::spawn_blocking(move || git_stage_file(&PathBuf::from(cwd), &path))
+        .await
+        .map_err(|e| AppError::Tool(format!("git stage worker failed: {e}")))?
+}
+
+#[tauri::command]
+pub async fn workspace_git_unstage(cwd: String, path: String) -> AppResult<()> {
+    tokio::task::spawn_blocking(move || git_unstage_file(&PathBuf::from(cwd), &path))
+        .await
+        .map_err(|err| AppError::Tool(format!("git unstage worker failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn workspace_git_commit(
+    cwd: String,
+    message: String,
+    snapshot: String,
+) -> AppResult<String> {
+    tokio::task::spawn_blocking(move || {
+        git_commit_snapshot(&PathBuf::from(cwd), &message, &snapshot)
+    })
+    .await
+    .map_err(|e| AppError::Tool(format!("git commit worker failed: {e}")))?
 }

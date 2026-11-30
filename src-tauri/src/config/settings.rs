@@ -284,6 +284,28 @@ pub fn load_settings(path: &Path) -> AppResult<PiSettings> {
     Ok(serde_json::from_str(&content)?)
 }
 
+pub fn load_project_settings(
+    paths: &super::paths::PiPaths,
+    cwd: &Path,
+) -> AppResult<Option<PiSettings>> {
+    let trust = super::project_trust::ProjectTrust::inspect(paths, cwd).ok();
+    load_project_settings_for_trust(paths, cwd, trust.as_ref())
+}
+
+pub(crate) fn load_project_settings_for_trust(
+    paths: &super::paths::PiPaths,
+    cwd: &Path,
+    trust: Option<&super::project_trust::ProjectTrust>,
+) -> AppResult<Option<PiSettings>> {
+    let path = trust
+        .and_then(super::project_trust::ProjectTrust::trusted_root)
+        .and_then(|root| {
+            super::project_trust::contained_path(root, &paths.project_settings_path(cwd))
+        })
+        .filter(|path| path.is_file());
+    path.as_deref().map(load_settings).transpose()
+}
+
 pub fn save_settings(path: &Path, settings: &PiSettings) -> AppResult<()> {
     let json = serde_json::to_string_pretty(settings)?;
     crate::config::write_file_atomic(path, json.as_bytes())
@@ -334,7 +356,7 @@ pub fn merge_settings(global: &PiSettings, project: Option<&PiSettings>) -> PiSe
             }
         }
     }
-    // Security invariant: untrusted project `.pragent/settings.json` must NOT override
+    // Security invariant: even trusted project settings must NOT override
     // `default_tools`, `permission_mode`, `shell_path`, `subagent` delegation limits,
     // the goal round cap (`default_max_goal_rounds`), or custom instruction discovery caps
     // (`project_doc_max_bytes`, `project_doc_fallback_filenames`, `enable_codex_global_guidance`).

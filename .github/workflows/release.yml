@@ -51,7 +51,19 @@ jobs:
             target: ""
     runs-on: ${{ matrix.platform }}
     steps:
+      - name: Validate release tag
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        shell: bash
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo '::error::A release requires a vMAJOR.MINOR.PATCH tag.'
+            exit 1
+          fi
+
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
 
       - uses: pnpm/action-setup@v4
 
@@ -77,6 +89,28 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Extract release notes from tag or commit
+        id: release_notes
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        shell: bash
+        run: |
+          TAG_REF="refs/tags/$RELEASE_TAG"
+          RAW="$(git for-each-ref "$TAG_REF" --format='%(contents)' | sed '/^[[:space:]]*$/d')"
+          if [ -z "$RAW" ] || [ "$RAW" = "Release $RELEASE_TAG" ]; then
+            RAW="$(git log -1 --format=%B HEAD | sed '/^[[:space:]]*$/d')"
+          fi
+          NOTES="$(printf '%s\n' "$RAW" | sed -E '1s/^Release v?[0-9]+\.[0-9]+\.[0-9]+:[[:space:]]*//')"
+          if [ -z "$NOTES" ]; then
+            NOTES="PRAgent ${RELEASE_TAG} 更新"
+          fi
+          DELIMITER="$(node -p 'require("node:crypto").randomUUID()')"
+          {
+            echo "body<<$DELIMITER"
+            printf '%s\n' "$NOTES"
+            echo "$DELIMITER"
+          } >> "$GITHUB_OUTPUT"
+
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -85,7 +119,7 @@ jobs:
         with:
           tagName: ${{ inputs.tag || github.ref_name }}
           releaseName: "PRAgent ${{ inputs.tag || github.ref_name }}"
-          releaseBody: "PRAgent desktop release with signed GitHub auto-updater artifacts (`latest.json`)."
+          releaseBody: ${{ steps.release_notes.outputs.body }}
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}

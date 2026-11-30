@@ -13,27 +13,24 @@ import {
   Paperclip,
   RotateCcw,
   Bot,
-  FileDiff,
+  Pencil,
 } from "lucide-react";
 import type { DisplayEntry, ToolResultContentPart, ToolResultDetails } from "@/types/ipc";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { ToolCallGroup } from "@/components/tools/ToolCallGroup";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
-import type { ToolCardProps } from "@/components/tools/ToolCard";
+import { ToolCard, type ToolCardProps } from "@/components/tools/ToolCard";
 import type { EntryProcessPlan } from "@/lib/processSegments";
-import type { TurnDiffSummary } from "@/lib/chatTurns";
 import { ProcessSegmentRow, toolCardPropsFor } from "./ProcessSegmentRow";
-import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore, type LiveToolExec } from "@/stores/useSessionStore";
-import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
-import { appPrompt } from "@/components/ui/AppDialog";
+import { appAlert, appPrompt } from "@/components/ui/AppDialog";
 import { ImagePreviewModal, type PreviewImageData } from "@/components/ui/ImagePreviewModal";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { safeCopyText } from "@/lib/clipboard";
-import { stripAttachedFilesXml, toRelativeDisplayPath } from "@/lib/agentHelpers";
+import { stripAttachedFilesXml } from "@/lib/agentHelpers";
 
 const EMPTY_LIVE_TOOLS: Record<string, LiveToolExec> = {};
 
@@ -56,8 +53,6 @@ interface MessageBubbleProps {
   readOnly?: boolean;
   /** Run state of the session this entry belongs to (e.g. a subagent); disables main-session live tools. */
   runActiveOverride?: boolean;
-  /** File edit/write summary for a completed turn, rendered always-visible in the turn footer. */
-  turnDiffSummary?: TurnDiffSummary;
   /** Suppress redundant stopped badge when the turn summary header already conveys aborted status. */
   suppressAbortedNote?: boolean;
 }
@@ -141,7 +136,6 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   latestAssistantId,
   readOnly = false,
   runActiveOverride,
-  turnDiffSummary,
   suppressAbortedNote = false,
 }) => {
   const hideThinking = useConfigStore(
@@ -178,6 +172,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   const [previewImage, setPreviewImage] = useState<PreviewImageData | null>(null);
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+  const editingInProgress = useRef(false);
   const { t } = useI18n();
 
   useEffect(() => {
@@ -374,18 +369,45 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
         </Tooltip>
       )}
       {isUserMessage ? (
-        showRetry && !isPending && (
-          <Tooltip content={t("app.retry")}>
-            <button
-              type="button"
-              onClick={handleRetry}
-              className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors"
-              aria-label={t("app.retry")}
-            >
-              <RotateCcw className="w-[14px] h-[14px]" />
-            </button>
-          </Tooltip>
-        )
+        <>
+          {!isPending && !readOnly && !isRunning && !entry.source && !parseGoalContinuation(plainText) && (
+            <Tooltip content={t("msg.editReplayHint")}>
+              <button
+                type="button"
+                aria-label={t("msg.editReplay")}
+                className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary"
+                onClick={async () => {
+                  if (editingInProgress.current) return;
+                  editingInProgress.current = true;
+                  try {
+                    const images = message.content.flatMap((part) => part.type === "image"
+                      ? [{ data: part.data, mimeType: part.mimeType }]
+                      : []);
+                    await forkFrom(entry.id, { text: copyText, images });
+                  } catch (error) {
+                    await appAlert({ title: t("msg.editReplay"), message: String(error) });
+                  } finally {
+                    editingInProgress.current = false;
+                  }
+                }}
+              >
+                <Pencil className="size-3.5" />
+              </button>
+            </Tooltip>
+          )}
+          {showRetry && !isPending && (
+            <Tooltip content={t("app.retry")}>
+              <button
+                type="button"
+                onClick={handleRetry}
+                className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors"
+                aria-label={t("app.retry")}
+              >
+                <RotateCcw className="w-[14px] h-[14px]" />
+              </button>
+            </Tooltip>
+          )}
+        </>
       ) : (
         !isPending && !readOnly && (
           <>
@@ -574,6 +596,12 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
         return;
       }
       if (part.type === "toolCall") {
+        if (compactProcess && part.name === "ask_user") {
+          nodes.push(<ToolCard key={part.id} {...toolCardPropsFor(
+            part, toolResultMap[part.id], undefined, false, false, t("tool.interrupted")
+          )} />);
+          return;
+        }
         if (compactProcess) return;
         toolBuf.push(
           toolCardPropsFor(
@@ -613,8 +641,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
     isAborted &&
     suppressAbortedNote &&
     renderedParts.length === 0 &&
-    !label &&
-    !turnDiffSummary
+    !label
   ) {
     return null;
   }
@@ -622,7 +649,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   return (
     <div
       className={`group flex flex-col gap-1.5 ${
-        isLatestAssistant || turnDiffSummary ? "mt-2 mb-1" : "mt-1.5 mb-0.5"
+        isLatestAssistant ? "mt-2 mb-1" : "mt-1.5 mb-0.5"
       }`}
     >
       {label && (
@@ -642,13 +669,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
         </div>
       )}
 
-      {turnDiffSummary && <TurnDiffSummaryBar summary={turnDiffSummary} readOnly={readOnly} />}
-
-      {turnDiffSummary && ActionBar ? (
-        <div className="mt-0.5 flex flex-wrap items-center justify-between gap-2 min-h-[28px]">
-          {ActionBar}
-        </div>
-      ) : !isPending && ActionBar ? (
+      {!isPending && ActionBar ? (
         <div className="pointer-events-none relative h-[34px]">
           <div className="pointer-events-auto absolute right-0 top-0 z-10 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 flex items-center rounded-full border-[0.5px] border-bd-subtle bg-elevated/95 px-1 py-0.5 dsw-shadow-card">
             {ActionBar}
@@ -660,111 +681,6 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
 });
 
 MessageBubble.displayName = "MessageBubble";
-
-const TurnDiffSummaryBar: React.FC<{ summary: TurnDiffSummary; readOnly: boolean }> = ({
-  summary,
-  readOnly,
-}) => {
-  const { t } = useI18n();
-  const cwd = useWorkspaceStore((s) => s.cwd);
-  const [expanded, setExpanded] = useState(false);
-
-  const openChangesTab = () => {
-    if (readOnly) return;
-    useAppStore.getState().setActiveWorkbenchTab("changes");
-    void useWorkspaceStore.getState().refreshGitDiff();
-  };
-
-  return (
-    <div className="mt-1.5 w-full rounded-xl border-[0.5px] border-bd-subtle bg-surface/65 overflow-hidden">
-      <div className="flex items-center justify-between gap-2 px-3 py-1.5">
-        <button
-          type="button"
-          onClick={() => {
-            if (summary.files.length > 0) {
-              setExpanded((v) => !v);
-            }
-          }}
-          aria-expanded={expanded}
-          className={`flex min-w-0 items-center gap-1.5 text-left text-[12px] leading-5 ${
-            summary.files.length > 0
-              ? "cursor-pointer hover:text-tx-primary"
-              : "cursor-default"
-          }`}
-        >
-          <span className="text-tx-secondary truncate">
-            {summary.fileCount === 1
-              ? t("turn.fileChangedOne")
-              : t("turn.filesChanged", { count: summary.fileCount })}
-          </span>
-          <span className="inline-flex items-center gap-1 font-mono text-[12px] font-medium tabular-nums shrink-0">
-            {(summary.addedLines > 0 || summary.removedLines === 0) && (
-              <span className="text-success">+{summary.addedLines}</span>
-            )}
-            {summary.removedLines > 0 && (
-              <span className="text-danger">-{summary.removedLines}</span>
-            )}
-          </span>
-          {summary.files.length > 0 && (
-            <ChevronRight
-              className={`h-3.5 w-3.5 shrink-0 text-tx-muted transition-transform duration-150 ${
-                expanded ? "rotate-90" : ""
-              }`}
-              strokeWidth={1.75}
-            />
-          )}
-        </button>
-
-        {!readOnly && (
-          <Tooltip content={t("turn.viewChanges")}>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                openChangesTab();
-              }}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border-[0.5px] border-bd-subtle bg-elevated/85 px-2.5 py-1 text-[12px] leading-none font-medium text-tx-secondary hover:bg-hover-solid hover:text-tx-primary hover:border-bd-strong transition-colors cursor-pointer"
-            >
-              <FileDiff className="h-3.5 w-3.5 text-tx-muted" strokeWidth={1.75} />
-              <span>{t("turn.review")}</span>
-            </button>
-          </Tooltip>
-        )}
-      </div>
-
-      {expanded && summary.files.length > 0 && (
-        <div className="border-t-[0.5px] border-bd-subtle/80 px-2 py-1.5 space-y-0.5 bg-surface/40">
-          {summary.files.map((file) => {
-            const label = toRelativeDisplayPath(file.path, cwd) || file.path;
-            return (
-              <button
-                key={file.path}
-                type="button"
-                disabled={readOnly}
-                onClick={openChangesTab}
-                className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[11.5px] ${
-                  readOnly
-                    ? "cursor-default"
-                    : "cursor-pointer hover:bg-hover/70"
-                }`}
-              >
-                <span className="truncate font-mono text-tx-secondary">{label}</span>
-                <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] font-medium tabular-nums">
-                  {(file.addedLines > 0 || file.removedLines === 0) && (
-                    <span className="text-success">+{file.addedLines}</span>
-                  )}
-                  {file.removedLines > 0 && (
-                    <span className="text-danger">-{file.removedLines}</span>
-                  )}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-};
 
 interface ParsedAttachedFile {
   path: string;

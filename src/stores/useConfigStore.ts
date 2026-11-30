@@ -21,10 +21,11 @@ interface ConfigStoreState {
 
 let refreshSeq = 0;
 let resourcesSeq = 0;
+const EMPTY_RESOURCES: ResourcesBundle = { skills: [], promptTemplates: [], agentsMdFiles: [] };
 
 export const useConfigStore = create<ConfigStoreState>((set, get) => ({
   bundle: null,
-  resources: { skills: [], promptTemplates: [], agentsMdFiles: [] },
+  resources: EMPTY_RESOURCES,
   loading: false,
 
   async refreshConfig(cwd) {
@@ -46,6 +47,8 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => ({
 
   async refreshResources(cwd) {
     const seq = ++resourcesSeq;
+    set({ resources: EMPTY_RESOURCES });
+    if (!cwd) return;
     try {
       const resources = await api.resourcesList(cwd);
       if (seq === resourcesSeq) set({ resources });

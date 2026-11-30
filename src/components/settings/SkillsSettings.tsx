@@ -83,12 +83,12 @@ export const SkillsSettings: React.FC = () => {
 
   const syncStoresAfterMutation = useCallback(async () => {
     try {
-      await refreshConfig(activeCwd);
+      await refreshConfig(useWorkspaceStore.getState().cwd || undefined);
       if (cwd) await refreshResources(cwd);
     } catch {
       // Ignore refresh failures if no active workspace
     }
-  }, [activeCwd, cwd, refreshConfig, refreshResources]);
+  }, [cwd, refreshConfig, refreshResources]);
 
   // Responses for a previous workspace can land after a cwd switch; only the latest request wins.
   const loadSeq = useRef(0);

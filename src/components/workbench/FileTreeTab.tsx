@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useState } from "react";
+import React, { memo, useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -14,6 +14,7 @@ import { useAppStore } from "@/stores/useAppStore";
 import { useI18n } from "@/lib/i18n";
 import { highlightCodeHtml, inferLangFromPath } from "@/lib/shiki";
 import { safeCopyText } from "@/lib/clipboard";
+import type { FileLineRange } from "@/lib/filePresentation";
 import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer";
 import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
 import { Tooltip } from "@/components/ui/Tooltip";
@@ -23,6 +24,7 @@ export const FileTreeTab: React.FC = () => {
   const cwd = useWorkspaceStore((s) => s.cwd);
   const tree = useWorkspaceStore((s) => s.tree);
   const selectedFile = useWorkspaceStore((s) => s.selectedFile);
+  const selectedFileRange = useWorkspaceStore((s) => s.selectedFileRange);
   const loadingTree = useWorkspaceStore((s) => s.loadingTree);
   const loadingPreview = useWorkspaceStore((s) => s.loadingPreview);
   const refreshTree = useWorkspaceStore((s) => s.refreshTree);
@@ -36,12 +38,14 @@ export const FileTreeTab: React.FC = () => {
   const isMarkdown =
     selectedFile?.relPath.toLowerCase().endsWith(".md") ||
     selectedFile?.relPath.toLowerCase().endsWith(".mdx");
+  const range = selectedFile?.kind === "text" ? selectedFileRange : undefined;
 
   useEffect(() => {
     let cancelled = false;
     setHighlightHtml(null);
     if (
       !selectedFile ||
+      range ||
       selectedFile.kind !== "text" ||
       !selectedFile.content ||
       selectedFile.content.length > 100_000
@@ -59,7 +63,7 @@ export const FileTreeTab: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [selectedFile, resolvedTheme]);
+  }, [selectedFile, range, resolvedTheme]);
 
   if (!cwd) {
     return (
@@ -110,7 +114,7 @@ export const FileTreeTab: React.FC = () => {
               {selectedFile.relPath}
             </span>
             <div className="flex items-center gap-1 shrink-0">
-              {isMarkdown && (
+              {isMarkdown && !range && (
                 <Tooltip content={renderMarkdown ? t("files.viewSource") : t("files.previewMd")}>
                   <button
                     type="button"
@@ -154,6 +158,8 @@ export const FileTreeTab: React.FC = () => {
               <div className="text-xs text-tx-muted">
                 {t("files.binary", { size: selectedFile.size })}
               </div>
+            ) : range ? (
+              <LocatedTextPreview content={selectedFile.content || ""} range={range} />
             ) : isMarkdown && renderMarkdown ? (
               <MarkdownRenderer content={selectedFile.content || ""} />
             ) : highlightHtml ? (
@@ -172,6 +178,31 @@ export const FileTreeTab: React.FC = () => {
     </div>
   );
 };
+
+function LocatedTextPreview({ content, range }: { content: string; range: FileLineRange }) {
+  const target = useRef<HTMLElement>(null);
+  const lines = content.replace(/\r\n?/g, "\n").split("\n");
+  const start = range.start - 1;
+  const end = Math.min(range.end, lines.length);
+
+  useEffect(() => {
+    target.current?.scrollIntoView({ block: "center", inline: "nearest" });
+  }, [range, content]);
+
+  return (
+    <pre className="min-w-max font-mono text-[11px] leading-5 text-tx-primary whitespace-pre">
+      {start >= lines.length ? lines.join("\n") : (
+        <>
+          {start > 0 && `${lines.slice(0, start).join("\n")}\n`}
+          <mark ref={target} className="block bg-accent-subtle text-tx-primary" data-source-line={range.start}>
+            {`${lines.slice(start, end).join("\n")}\n`}
+          </mark>
+          {lines.slice(end).join("\n")}
+        </>
+      )}
+    </pre>
+  );
+}
 
 const TreeNodeRow: React.FC<{
   node: FileTreeNode;

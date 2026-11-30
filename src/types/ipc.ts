@@ -406,6 +406,9 @@ export interface ModelsConfig {
   providers: Record<string, ProviderConfig>;
 }
 
+export type McpToolExposure = "direct" | "deferred" | "hidden";
+export type McpClientAuthMethod = "none" | "client_secret_basic" | "client_secret_post";
+
 export interface McpServerConfig {
   transport?: "stdio" | "http" | "streamable-http" | "streamable_http";
   command?: string;
@@ -414,13 +417,20 @@ export interface McpServerConfig {
   cwd?: string;
   url?: string;
   headers?: Record<string, string>;
+  oauth?: { clientId?: string; scopes?: string; tokenEndpointAuthMethod?: McpClientAuthMethod; issuer?: string; tokenEndpoint?: string };
   disabled?: boolean;
+  allowResources?: boolean;
+  allowAppPreviews?: boolean;
+  defaultToolExposure?: McpToolExposure;
+  toolExposure?: Record<string, McpToolExposure>;
 }
 
 export interface McpToolStatus {
   name: string;
   description: string;
   readOnly: boolean;
+  exposure: McpToolExposure;
+  appResourceUri?: string;
 }
 
 export interface McpServerStatus {
@@ -432,6 +442,32 @@ export interface McpServerStatus {
   url?: string;
   disabled: boolean;
   tools: McpToolStatus[];
+  supportsResources?: boolean;
+  oauthStatus?: "required" | "signedIn";
+  oauthClientSecretConfigured?: boolean;
+  oauthClientRevision?: string;
+}
+
+export interface McpResourceEntry {
+  uri?: string;
+  uriTemplate?: string;
+  name: string;
+  description?: string;
+  mimeType?: string;
+}
+
+export interface McpResourcePage {
+  server: string;
+  entries: McpResourceEntry[];
+  nextCursor: string | null;
+  truncated: boolean;
+}
+
+export interface McpResourceRead {
+  server: string;
+  uri: string;
+  truncated: boolean;
+  contents: { uri: string; mimeType: string | null; text: string | null; binaryOmitted: boolean }[];
 }
 
 export interface McpState {
@@ -503,6 +539,21 @@ export interface UiPreferences {
   lastThinkingLevel?: ThinkingLevel;
   autoCheckUpdates?: boolean;
   enableContextMenu?: boolean;
+}
+
+export interface ProjectTrustStatus {
+  root: string;
+  trusted: boolean;
+  revision: string;
+}
+
+export interface ProjectMcpStatus {
+  status: "untrusted" | "missing" | "invalid" | "review";
+  path: string;
+  revision: string | null;
+  approved: boolean;
+  hasApproval: boolean;
+  servers: { id: string; url: string; allowResources: boolean; conflicts: boolean }[];
 }
 
 export interface ConfigBundle {
@@ -649,8 +700,24 @@ export interface DiffHunk {
   lines: DiffLine[];
 }
 
+export interface UserQuestion {
+  question: string;
+  options: Array<{ id: string; label: string; description?: string }>;
+}
+
+export type UserQuestionReply =
+  | { type: "answer"; optionId?: string; text?: string }
+  | { type: "cancel" };
+
+export type UserQuestionResult =
+  | { status: "answered"; optionId: string | null; optionLabel: string | null; text: string | null }
+  | { status: "cancelled" };
+
 export interface ToolResultDetails {
   path?: string;
+  fileUnchanged?: boolean;
+  fileRewindId?: string;
+  recordedPath?: string;
   diff?: string;
   hunks?: DiffHunk[];
   addedLines?: number;
@@ -673,7 +740,37 @@ export interface ToolResultDetails {
   agents?: Array<{ name: string; status: string; description?: string }>;
   timedOut?: boolean;
   timeoutMs?: number;
+  jobId?: string;
+  background?: boolean;
+  status?: string;
   timeline?: TimelineTaskReceipt | null;
+  userQuestion?: UserQuestionResult;
+}
+
+export interface FileRewindPreview {
+  files: Array<{ path: string; action: "restore" | "delete" }>;
+  token: string;
+}
+
+export type BashJobStatus = "running" | "stopping" | "succeeded" | "failed" | "timed_out" | "cancelled";
+
+export interface BashJobSummary {
+  jobId: string;
+  sessionId: string;
+  runId: string;
+  agentName: string | null;
+  command: string;
+  cwd: string;
+  status: BashJobStatus;
+  elapsedMs: number;
+  exitCode: number | null;
+}
+
+export interface BashJobSnapshot extends BashJobSummary {
+  output: string;
+  outputTruncated: boolean;
+  error: string | null;
+  signal?: number | null;
 }
 
 export type UserContentPart =
@@ -766,10 +863,25 @@ export interface ContextStats {
   outputTokens?: number;
 }
 
+export interface SessionSearchHit {
+  sessionId: string;
+  sessionPath: string;
+  cwd: string;
+  sessionName: string | null;
+  entryId: string;
+  snippet: string;
+}
+
+export interface SessionSearchResult {
+  hits: SessionSearchHit[];
+  limited: boolean;
+}
+
 export interface SessionSummary {
   sessionId: string;
   sessionPath: string;
   cwd: string;
+  projectCwd?: string;
   name?: string;
   previewText: string;
   updatedAt: string;
@@ -794,9 +906,13 @@ export interface GoalState {
 }
 
 export interface SessionLoadedState {
+  recoveredInputs?: QueuedInput[];
+  hasUnknownToolOutcomes?: boolean;
   sessionId: string;
   sessionPath: string;
   cwd: string;
+  worktree?: { projectCwd: string; branch: string; baseCommit: string };
+  worktreeUnavailable?: boolean;
   name?: string;
   activeLeafId: string | null;
   activeProvider: string;
@@ -926,8 +1042,11 @@ export interface GitFileDiff {
 
 export interface GitWorkspaceDiff {
   isGitRepo: boolean;
-  branch?: string;
+  branch?: string | null;
   files: GitFileDiff[];
+  staged: GitFileDiff[];
+  unstaged: GitFileDiff[];
+  commitSnapshot?: string | null;
 }
 
 export type AgentStreamEvent =
@@ -956,15 +1075,17 @@ export type AgentStreamEvent =
       };
     }
   | { type: "messageEnd"; entryId: string; usage?: TokenUsage; stopReason: StopReason; api: ApiProtocol; provider: string; modelId: string }
-  | { type: "queueUpdated"; steering: QueuedInput[]; followUp: QueuedInput[] }
+  | { type: "queueUpdated"; steering: QueuedInput[]; followUp: QueuedInput[]; recovered?: QueuedInput[] }
   | { type: "retrying"; attempt: number; maxAttempts: number; delayMs: number; reason: string }
   | { type: "compactionStart"; reason: "auto" | "manual" }
   | { type: "compactionEnd"; entryId: string; summary: string; tokensBefore: number; firstKeptEntryId: string }
   | { type: "planModeChanged"; planMode: boolean }
   | { type: "planReviewRequested"; reviewId: string; title?: string; plan: string }
   | { type: "planReviewResolved"; reviewId: string; approved: boolean }
-  | { type: "toolApprovalRequested"; approvalId: string; toolCallId: string; toolName: string; arguments: Record<string, unknown> }
+  | { type: "toolApprovalRequested"; approvalId: string; toolCallId: string; toolName: string; arguments: Record<string, unknown>; projectMcpUrl?: string }
   | { type: "toolApprovalResolved"; approvalId: string; approved: boolean }
+  | { type: "userQuestionRequested"; runId: string; requestId: string; question: UserQuestion }
+  | { type: "userQuestionResolved"; runId: string; requestId: string }
   | { type: "goalUpdated"; goal?: GoalState | null }
   | { type: "timelineUpdated"; sessionId: string; timeline: TimelineView }
   | { type: "teamUpdated"; sessionId: string; team: TeamView }

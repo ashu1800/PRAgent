@@ -23,6 +23,7 @@ import {
   OctagonX,
   ExternalLink,
   ListTree,
+  MessageCircleQuestion,
 } from "lucide-react";
 import type { ToolResultContentPart, ToolResultDetails } from "@/types/ipc";
 import { DiffView } from "./DiffView";
@@ -104,13 +105,19 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   const cmdArg = typeof argumentsObj?.command === "string" ? argumentsObj.command : undefined;
   const planTitleArg =
     typeof argumentsObj?.title === "string" ? argumentsObj.title : undefined;
+  const questionTitle = toolName === "ask_user" && typeof argumentsObj?.question === "string"
+    ? argumentsObj.question
+    : undefined;
+  const questionResult = toolName === "ask_user" ? details?.userQuestion : undefined;
   const childId = typeof details?.childId === "string" ? details.childId : undefined;
   const childLiveInfo = childId
     ? subagentTree?.subagents.find((s) => s.childId === childId)
     : undefined;
 
   const Icon =
-    toolName === "read"
+    toolName === "ask_user"
+      ? MessageCircleQuestion
+      : toolName === "read"
       ? FileText
       : toolName === "write"
         ? FilePlus2
@@ -146,6 +153,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
 
   const isDone = status === "done";
   const titleLabel = (() => {
+    if (toolName === "ask_user") return t("question.title");
     if (isRunning) {
       switch (toolName) {
         case "read":
@@ -298,6 +306,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   })();
 
   const summaryText = useMemo(() => {
+    if (toolName === "ask_user") return questionTitle || "…";
     if (toolName === "bash") return cmdArg || "...";
     if (toolName === "grep") {
       const pat = typeof argumentsObj?.pattern === "string" ? argumentsObj.pattern : "";
@@ -373,7 +382,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     // `write` carries whole file bodies in `content`; a multi-MB title attribute is unusable.
     const json = JSON.stringify(argumentsObj);
     return json.length > 200 ? `${json.slice(0, 200)}…` : json;
-  }, [toolName, argumentsObj, details, t]);
+  }, [toolName, argumentsObj, details, questionTitle, t]);
 
   const MAX_RENDERED_OUTPUT_CHARS = 50_000;
   const rawResultText =
@@ -541,6 +550,10 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
               {details.exitCode === 0 && <Check className="w-2.5 h-2.5" />}
               exit {details.exitCode}
             </span>
+          ) : questionResult ? (
+            <span className="rounded-full bg-surface px-1.5 text-[10px] leading-4 text-tx-secondary">
+              {t(questionResult.status === "cancelled" ? "question.cancelled" : "question.answered")}
+            </span>
           ) : status === "done" ? (
             <span className="inline-flex items-center gap-0.5 rounded-full bg-success-bg px-1.5 py-0 text-[10px] leading-4 text-success">
               <Check className="w-2.5 h-2.5" />
@@ -571,7 +584,25 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
       {/* DSH Expanded Card (16px radius, 0.5px border, --dsw-bg-code) */}
       {expanded && (
         <div className="my-1 ml-1 overflow-hidden rounded-2xl border-[0.5px] border-bd-strong bg-code">
-          {isTimelineTaskTool(toolName) && details?.timeline && !isError ? (
+          {toolName === "bash" && details?.jobId && (
+            <button type="button" onClick={() => setActiveWorkbenchTab("tasks")}
+              className="m-2 inline-flex min-h-8 items-center gap-1.5 rounded-md px-2 text-xs text-tx-secondary hover:bg-hover hover:text-tx-primary focus-visible:ring-1 focus-visible:ring-accent">
+              <ExternalLink aria-hidden="true" className="size-3.5" />{t("jobs.open")}
+            </button>
+          )}
+          {questionResult ? (
+            <div className="space-y-2 px-4 py-3 text-sm text-tx-primary">
+              <p className="whitespace-pre-wrap break-words font-medium">{questionTitle}</p>
+              {questionResult.status === "cancelled" ? (
+                <p className="text-tx-secondary">{t("question.cancelled")}</p>
+              ) : (
+                <div className="space-y-1 whitespace-pre-wrap break-words text-tx-secondary">
+                  {questionResult.optionLabel && <p>{questionResult.optionLabel}</p>}
+                  {questionResult.text && <p>{questionResult.text}</p>}
+                </div>
+              )}
+            </div>
+          ) : isTimelineTaskTool(toolName) && details?.timeline && !isError ? (
             <div className="p-2 bg-canvas">
               <TaskReceiptCard receipt={details.timeline} onOpenTask={openTimelineTask} />
             </div>

@@ -7,6 +7,7 @@ import { useI18n } from "@/lib/i18n";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { Checkbox } from "@/components/ui/FormControls";
 import { appPrompt } from "@/components/ui/AppDialog";
+import { useWorktreeAction } from "@/components/layout/useWorktreeAction";
 import type { SessionTreeNode } from "@/types/ipc";
 
 interface PositionedNode {
@@ -18,12 +19,16 @@ export const SessionTreeModal: React.FC = () => {
   const open = useAppStore((s) => s.treeModalOpen);
   const setOpen = useAppStore((s) => s.setTreeModalOpen);
   const sessionId = useSessionStore((s) => s.current?.sessionId ?? null);
+  const sourceCwd = useSessionStore((s) => s.current?.cwd ?? "");
+  const worktreeUnavailable = useSessionStore((s) => Boolean(s.current?.worktreeUnavailable));
   const activeLeafId = useSessionStore((s) => s.current?.activeLeafId ?? null);
+  const hasUnsentMessages = useSessionStore((s) => Boolean(s.current?.recoveredInputs?.length));
   const isRunning = useSessionStore((s) => s.isRunning);
   const switchBranch = useSessionStore((s) => s.switchBranch);
   const forkFrom = useSessionStore((s) => s.forkFrom);
   const setLabel = useSessionStore((s) => s.setLabel);
   const { t } = useI18n();
+  const worktree = useWorktreeAction();
 
   const [nodes, setNodes] = useState<SessionTreeNode[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -92,7 +97,7 @@ export const SessionTreeModal: React.FC = () => {
   const selectedNode = nodes.find((n) => n.id === selectedId) || null;
 
   const handleJump = async () => {
-    if (!selectedNode || isRunning) return;
+    if (!selectedNode || isRunning || hasUnsentMessages) return;
     setActionError(null);
     try {
       await switchBranch(selectedNode.id, summarizeAbandoned);
@@ -111,6 +116,15 @@ export const SessionTreeModal: React.FC = () => {
     } catch (err) {
       setActionError(String(err));
     }
+  };
+
+  const handleWorktreeFork = async () => {
+    if (!selectedNode || isRunning || worktreeUnavailable) return;
+    const created = await worktree.run(sourceCwd, async (revision) => {
+      if (useSessionStore.getState().current?.sessionId !== sessionId) return false;
+      return forkFrom(selectedNode.id, undefined, revision);
+    }, true);
+    if (created) setOpen(false);
   };
 
   const handleLabel = async () => {
@@ -233,6 +247,9 @@ export const SessionTreeModal: React.FC = () => {
             {actionError}
           </div>
         )}
+        {hasUnsentMessages && (
+          <p className="border-t border-bd-subtle px-4 py-2 text-xs text-tx-secondary">{t("queue.resolveBeforeBranch")}</p>
+        )}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-bd-subtle bg-surface px-4 py-3 text-xs">
           <label className="group flex items-center gap-2 text-tx-secondary cursor-pointer select-none">
             <Checkbox
@@ -254,16 +271,22 @@ export const SessionTreeModal: React.FC = () => {
             </button>
             <button
               type="button"
-              disabled={!selectedNode || isRunning}
+              disabled={!selectedNode || isRunning || worktree.busy}
               onClick={handleFork}
               className="inline-flex items-center gap-1 rounded-lg border border-bd-strong bg-elevated px-3 py-1.5 hover:bg-hover disabled:opacity-40"
             >
               <GitFork className="w-3.5 h-3.5" />
               <span>{t("tree.btn.fork")}</span>
             </button>
+            <button type="button" disabled={!selectedNode || isRunning || worktreeUnavailable || worktree.busy}
+              onClick={() => void handleWorktreeFork()}
+              className="inline-flex items-center gap-1 rounded-lg border border-bd-strong bg-elevated px-3 py-1.5 hover:bg-hover focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-40">
+              <GitBranch aria-hidden="true" className="size-3.5" />
+              <span>{t(worktree.busy ? "worktree.creating" : "worktree.fork")}</span>
+            </button>
             <button
               type="button"
-              disabled={!selectedNode || isRunning}
+              disabled={!selectedNode || isRunning || hasUnsentMessages}
               onClick={handleJump}
               className="inline-flex items-center gap-1 rounded-lg bg-brand text-brand-fg px-3 py-1.5 font-medium hover:opacity-90 disabled:opacity-40"
             >

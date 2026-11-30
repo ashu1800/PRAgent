@@ -50,6 +50,9 @@ export function summarizeCompletedCalls(
       case "exit_plan_mode":
         pushUnique(t("tool.verb.plan"));
         break;
+      case "ask_user":
+        pushUnique(t("question.title"));
+        break;
       case "get_goal":
       case "create_goal":
       case "update_goal":
@@ -81,6 +84,7 @@ export function summarizeCompletedCalls(
 }
 
 export function describeRunningCall(c: ToolCardProps, t: TranslateFn): string {
+  if (c.toolName === "ask_user") return t("question.title");
   const arg =
     c.toolName === "bash"
       ? typeof c.argumentsObj?.command === "string"

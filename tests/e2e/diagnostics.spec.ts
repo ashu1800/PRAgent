@@ -1,0 +1,33 @@
+import { expect, test } from "@playwright/test";
+
+test("tests generation against an explicitly selected saved model", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  await expect(page.locator("[data-turn-id]").first()).toBeVisible();
+  await page.keyboard.press("Control+Comma");
+  const settings = page.getByRole("dialog", { name: "设置" });
+  await settings.getByRole("button", { name: "模型", exact: true }).click();
+  await settings.getByRole("button", { name: "编辑", exact: true }).click();
+  await expect(settings.getByRole("combobox", { name: "选择已保存的模型" })).toHaveValue("mock-sonnet");
+  await settings.getByRole("button", { name: "测试生成" }).click();
+  await expect(settings.getByRole("status")).toHaveText("收到模型文本（42 ms）");
+});
+
+test("shows the metadata-only trace after a run completes", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto("/?scenario=session");
+  await expect(page.locator("[data-turn-id]").first()).toBeVisible();
+  await page.keyboard.press("Control+Backslash");
+  await page.getByRole("button", { name: "上下文", exact: true }).click();
+  const composer = page.locator("textarea").first();
+  await composer.fill("这段测试请求不属于运行轨迹");
+  await composer.press("Enter");
+  const trace = page.locator("section", { has: page.getByRole("heading", { name: "最近一次运行轨迹" }) });
+  await expect(trace).toContainText("运行结束 · 完成");
+  await expect(trace).toContainText("收到首次输出");
+  await expect(trace).not.toContainText("这段测试请求不属于运行轨迹");
+  await trace.getByRole("button", { name: "复制脱敏轨迹" }).click();
+  await expect(trace.getByRole("status")).toHaveText("已复制");
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(JSON.parse(copied)).toContainEqual(expect.objectContaining({ phase: "finish", status: "completed" }));
+  expect(copied).not.toContain("这段测试请求不属于运行轨迹");
+});

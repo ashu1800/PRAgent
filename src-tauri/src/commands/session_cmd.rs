@@ -10,7 +10,9 @@ use crate::agent::state::{AppRuntimeState, BranchSwitchGuard};
 use crate::config::auth::AuthStore;
 use crate::config::models::{build_resolved_providers, find_resolved_model, load_models_config};
 use crate::config::paths::PiPaths;
-use crate::config::settings::{load_settings, merge_settings, PiSettings, ThinkingLevel};
+use crate::config::settings::{
+    load_project_settings, load_settings, merge_settings, PiSettings, ThinkingLevel,
+};
 use crate::error::{AppError, AppResult};
 use crate::llm::registry::ProviderRegistry;
 use crate::session::compaction::{
@@ -23,12 +25,7 @@ use crate::session::schema::{SessionPayload, SessionTreeNode};
 fn load_effective_settings_for_cwd(cwd: &std::path::Path) -> AppResult<PiSettings> {
     let paths = PiPaths::resolve();
     let global = load_settings(&paths.global_settings_path())?;
-    let proj_path = paths.project_settings_path(cwd);
-    let proj = if proj_path.exists() {
-        Some(load_settings(&proj_path)?)
-    } else {
-        None
-    };
+    let proj = load_project_settings(&paths, cwd)?;
     Ok(merge_settings(&global, proj.as_ref()))
 }
 
@@ -42,53 +39,25 @@ fn resolve_context_window(provider: &str, model_id: &str) -> u32 {
 }
 
 pub(crate) fn build_normalized_loaded_state(
-    mgr: &mut SessionManager,
+    mgr: &SessionManager,
     settings: &PiSettings,
 ) -> SessionLoadedState {
     let paths = PiPaths::resolve();
     let models_cfg = load_models_config(&paths.models_path()).unwrap_or_default();
     let providers = build_resolved_providers(&models_cfg);
-    let built = mgr.build_context(settings);
+    mgr.to_loaded_state_with_models(settings, &providers)
+}
 
-    let active_valid = !built.active_provider.is_empty()
-        && providers.iter().any(|p| {
-            p.id == built.active_provider && p.models.iter().any(|m| m.id == built.active_model_id)
-        });
-
-    let fallback_model = providers.iter().find_map(|p| {
-        p.models
-            .first()
-            .map(|m| (p.id.clone(), m.id.clone(), m.context_window))
-    });
-
-    let cw = if active_valid {
-        find_resolved_model(&providers, &built.active_provider, &built.active_model_id)
-            .map(|m| m.context_window)
-            .unwrap_or(128_000)
-    } else {
-        fallback_model
-            .as_ref()
-            .map(|(_, _, cw)| *cw)
-            .unwrap_or(128_000)
-    };
-
-    let mut loaded = mgr.to_loaded_state(settings, cw);
-    if !active_valid {
-        if let Some((p, m, _)) = fallback_model {
-            // Keep the runtime model and the loaded UI state in sync. Without this,
-            // a session saved under a removed provider would display the fallback
-            // model while the next run still used the stale model ID.
-            let _ = mgr.append_payload(SessionPayload::ModelChange {
-                provider: p.clone(),
-                model_id: m.clone(),
-            });
-            loaded.active_provider = p;
-            loaded.active_model_id = m;
-        } else {
-            loaded.active_provider.clear();
-            loaded.active_model_id.clear();
-        }
-    }
+fn build_loaded_with_queue(
+    state: &AppRuntimeState,
+    mgr: &SessionManager,
+    settings: &PiSettings,
+) -> SessionLoadedState {
+    let mut loaded = build_normalized_loaded_state(mgr, settings);
+    let active = state.active_runs.get(&mgr.header.id);
+    loaded.recovered_inputs =
+        mgr.recovered_inputs(active.as_ref().map(|handle| handle.run_id.as_str()));
+    loaded.has_unknown_tool_outcomes = active.is_none() && mgr.has_unrecorded_tool_results();
     loaded
 }
 
@@ -102,6 +71,103 @@ pub async fn session_list(
 }
 
 #[tauri::command]
+pub async fn session_search(
+    query: String,
+) -> AppResult<crate::session::search::SessionSearchResult> {
+    static SEARCH_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let permit = SEARCH_SLOT
+        .try_acquire()
+        .map_err(|_| AppError::InvalidArg("A session search is already running".into()))?;
+    let root = PiPaths::resolve().sessions_dir();
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        crate::session::search::search_sessions(&root, &query)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Session search worker failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn session_preview_file_rewind(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+    turn_id: String,
+) -> AppResult<crate::session::file_rewind::RewindPreview> {
+    let session = state
+        .sessions
+        .get(&session_id)
+        .map(|entry| Arc::clone(entry.value()))
+        .ok_or_else(|| AppError::NotFound("Session is not loaded".into()))?;
+    let guard = crate::session::file_rewind::FILE_MUTATION_LOCK.lock().await;
+    let manager = session.lock_owned().await;
+    if state.is_running(&session_id) || state.is_branch_switching(&session_id) {
+        return Err(AppError::Session(
+            "Wait for the active run or branch switch to finish".into(),
+        ));
+    }
+    let directory = PiPaths::resolve().file_rewind_dir();
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        crate::session::file_rewind::preview(&manager, &directory, &turn_id)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("File rewind preview worker failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn session_apply_file_rewind(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+    turn_id: String,
+    token: String,
+) -> AppResult<usize> {
+    let session = state
+        .sessions
+        .get(&session_id)
+        .map(|entry| Arc::clone(entry.value()))
+        .ok_or_else(|| AppError::NotFound("Session is not loaded".into()))?;
+    if !state.try_begin_branch_switch(&session_id) {
+        return Err(AppError::Session(
+            "Another operation is changing this session".into(),
+        ));
+    }
+    let _operation = BranchSwitchGuard::new(&state, session_id.clone());
+    let guard = crate::session::file_rewind::FILE_MUTATION_LOCK.lock().await;
+    let manager = session.lock_owned().await;
+    if state.is_running(&session_id) {
+        return Err(AppError::Session(
+            "Wait for the active run to finish".into(),
+        ));
+    }
+    manager.header.ensure_workspace_available()?;
+    let cwd = std::path::Path::new(&manager.header.cwd);
+    let settings = load_effective_settings_for_cwd(cwd)?;
+    let in_plan_mode = manager
+        .active_path_entries()
+        .iter()
+        .rev()
+        .find_map(|entry| match entry.payload {
+            SessionPayload::PlanModeChange { plan_mode } => Some(plan_mode),
+            _ => None,
+        })
+        .unwrap_or(false);
+    if in_plan_mode
+        || crate::commands::agent_cmd::is_read_only_permission(settings.permission_mode.as_deref())
+    {
+        return Err(AppError::Session(
+            "File undo is unavailable in Plan or Read-Only mode".into(),
+        ));
+    }
+    let directory = PiPaths::resolve().file_rewind_dir();
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        crate::session::file_rewind::apply(&manager, &directory, &turn_id, &token)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("File rewind worker failed: {err}")))?
+}
+
+#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn session_create(
     state: State<'_, Arc<AppRuntimeState>>,
@@ -112,6 +178,7 @@ pub async fn session_create(
     goal_objective: Option<String>,
     max_goal_rounds: Option<u32>,
     thinking_level: Option<ThinkingLevel>,
+    worktree_revision: Option<String>,
 ) -> AppResult<SessionLoadedState> {
     let cwd_path = PathBuf::from(&cwd);
     if !cwd_path.is_dir() {
@@ -119,7 +186,11 @@ pub async fn session_create(
             "Working directory does not exist: {cwd}"
         )));
     }
-    let settings = load_effective_settings_for_cwd(&cwd_path)?;
+    let settings = if worktree_revision.is_some() {
+        load_settings(&PiPaths::resolve().global_settings_path())?
+    } else {
+        load_effective_settings_for_cwd(&cwd_path)?
+    };
     let paths = PiPaths::resolve();
     let models_cfg = load_models_config(&paths.models_path()).unwrap_or_default();
     let providers = build_resolved_providers(&models_cfg);
@@ -147,7 +218,11 @@ pub async fn session_create(
             .unwrap_or_default()
     };
 
-    let mut mgr = SessionManager::create(&cwd_path, &def_provider, &def_model, def_thinking, None)?;
+    let mut mgr = if worktree_revision.is_some() {
+        SessionManager::create_in_memory(&cwd_path, &def_provider, &def_model, def_thinking, None)?
+    } else {
+        SessionManager::create(&cwd_path, &def_provider, &def_model, def_thinking, None)?
+    };
     if plan_mode == Some(true) {
         mgr.append_payload(SessionPayload::PlanModeChange { plan_mode: true })?;
     }
@@ -161,6 +236,14 @@ pub async fn session_create(
             .unwrap_or(crate::session::goal::DEFAULT_MAX_GOAL_ROUNDS);
         let goal = crate::session::goal::GoalState::new(obj.to_string(), cap);
         mgr.append_payload(SessionPayload::GoalUpdate { goal: Some(goal) })?;
+    }
+    if let Some(revision) = worktree_revision {
+        mgr = tokio::task::spawn_blocking(move || {
+            mgr.persist_worktree(&paths, &cwd_path, &cwd_path, &revision)?;
+            Ok::<_, AppError>(mgr)
+        })
+        .await
+        .map_err(|err| AppError::Internal(format!("Worktree creation worker failed: {err}")))??;
     }
     let cw = resolve_context_window(&def_provider, &def_model);
     let loaded = mgr.to_loaded_state(&settings, cw);
@@ -202,36 +285,40 @@ pub async fn session_load(
         .map(|entry| Arc::clone(entry.value()))
         .collect();
     for existing_arc in loaded_sessions {
-        let mut existing = existing_arc.lock().await;
+        let existing = existing_arc.lock().await;
         if existing.persist && !existing.file_path.as_os_str().is_empty() {
             if let Ok(existing_path) = std::fs::canonicalize(&existing.file_path) {
                 if existing_path == canon_path {
                     let cwd_path = PathBuf::from(&existing.header.cwd);
                     let settings = load_effective_settings_for_cwd(&cwd_path)?;
-                    return Ok(build_normalized_loaded_state(&mut existing, &settings));
+                    return Ok(build_loaded_with_queue(&state, &existing, &settings));
                 }
             }
         }
     }
 
-    let mut mgr = SessionManager::open(&canon_path)?;
+    let mgr = SessionManager::open(&canon_path)?;
     let cwd_path = PathBuf::from(&mgr.header.cwd);
     let settings = load_effective_settings_for_cwd(&cwd_path)?;
     let sid = mgr.header.id.clone();
 
-    // Never replace a session Arc that currently has an active background run
-    if state.is_running(&sid) {
-        if let Some(existing_arc) = state.sessions.get(&sid).map(|r| Arc::clone(r.value())) {
-            let mut existing_mgr = existing_arc.lock().await;
-            return Ok(build_normalized_loaded_state(&mut existing_mgr, &settings));
+    let existing_arc = match state.sessions.entry(sid) {
+        dashmap::mapref::entry::Entry::Occupied(entry) => Arc::clone(entry.get()),
+        dashmap::mapref::entry::Entry::Vacant(entry) => {
+            let mut loaded = build_normalized_loaded_state(&mgr, &settings);
+            loaded.recovered_inputs = mgr.recovered_inputs(None);
+            loaded.has_unknown_tool_outcomes = mgr.has_unrecorded_tool_results();
+            entry.insert(Arc::new(tokio::sync::Mutex::new(mgr)));
+            return Ok(loaded);
         }
+    };
+    let existing = existing_arc.lock().await;
+    if std::fs::canonicalize(&existing.file_path).ok().as_ref() != Some(&canon_path) {
+        return Err(AppError::Session(
+            "A different session file is already loaded with this ID".into(),
+        ));
     }
-
-    let loaded = build_normalized_loaded_state(&mut mgr, &settings);
-    state
-        .sessions
-        .insert(sid, Arc::new(tokio::sync::Mutex::new(mgr)));
-    Ok(loaded)
+    Ok(build_loaded_with_queue(&state, &existing, &settings))
 }
 
 #[tauri::command]
@@ -275,6 +362,7 @@ pub async fn session_switch_branch(
     // Snapshot abandoned branch under brief lock, then drop lock before awaiting LLM summary
     let (prev_leaf, settings, summary_job) = {
         let mgr = session_arc.lock().await;
+        ensure_branch_inputs_settled(&state, &session_id, &mgr)?;
         if !mgr.index_by_id.contains_key(&target_entry_id) {
             return Err(AppError::NotFound(format!(
                 "Target entry not found: {target_entry_id}"
@@ -356,6 +444,7 @@ pub async fn session_switch_branch(
     }
 
     let mut mgr = session_arc.lock().await;
+    ensure_branch_inputs_settled(&state, &session_id, &mgr)?;
     if !mgr.index_by_id.contains_key(&target_entry_id) {
         return Err(AppError::NotFound(format!(
             "Target entry not found: {target_entry_id}"
@@ -376,9 +465,27 @@ pub async fn session_switch_branch(
         let name = mgr.session_name();
         mgr.append_payload_under(Some(target_entry_id), SessionPayload::SessionInfo { name })?;
     }
-    let mut loaded = build_normalized_loaded_state(&mut mgr, &settings);
+    let mut loaded = build_loaded_with_queue(&state, &mgr, &settings);
     loaded.load_warnings.extend(branch_warnings);
     Ok(loaded)
+}
+
+fn ensure_branch_inputs_settled(
+    state: &AppRuntimeState,
+    session_id: &str,
+    mgr: &SessionManager,
+) -> AppResult<()> {
+    if state.is_running(session_id) {
+        return Err(AppError::Session(
+            "Cannot switch branch while agent is running".into(),
+        ));
+    }
+    if mgr.has_pending_inputs() {
+        return Err(AppError::Session(
+            "Resolve unsent inputs before switching branches".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -386,19 +493,34 @@ pub async fn session_fork(
     state: State<'_, Arc<AppRuntimeState>>,
     session_id: String,
     entry_id: String,
+    before_user_message: Option<bool>,
+    worktree_revision: Option<String>,
 ) -> AppResult<SessionLoadedState> {
     let session_arc = state
         .sessions
         .get(&session_id)
         .map(|r| Arc::clone(r.value()))
         .ok_or_else(|| AppError::NotFound(format!("Session not loaded: {session_id}")))?;
-    let mut forked = {
+    let before = before_user_message.unwrap_or(false);
+    let forked = if let Some(revision) = worktree_revision {
+        let manager = session_arc.lock_owned().await;
+        let paths = PiPaths::resolve();
+        tokio::task::spawn_blocking(move || {
+            manager.fork_in_worktree(&entry_id, before, &paths, &revision)
+        })
+        .await
+        .map_err(|err| AppError::Internal(format!("Worktree fork worker failed: {err}")))??
+    } else {
         let mgr = session_arc.lock().await;
-        mgr.fork_from(&entry_id)?
+        if before {
+            mgr.fork_before_user_message(&entry_id)?
+        } else {
+            mgr.fork_from(&entry_id)?
+        }
     };
     let cwd_path = PathBuf::from(&forked.header.cwd);
     let settings = load_effective_settings_for_cwd(&cwd_path)?;
-    let loaded = build_normalized_loaded_state(&mut forked, &settings);
+    let loaded = build_loaded_with_queue(&state, &forked, &settings);
     let new_id = loaded.session_id.clone();
     state
         .sessions
@@ -674,11 +796,34 @@ pub async fn session_delete(
             ));
         }
     }
-    for sid in keys {
-        state.sessions.remove(&sid);
-    }
-    if p.exists() {
-        std::fs::remove_file(p)?;
+    let stored_id = if keys.is_empty() && p.exists() {
+        crate::session::path::read_session_header(&p)
+            .ok()
+            .map(|header| header.id)
+    } else {
+        None
+    };
+    keys.extend(stored_id);
+    state.jobs.remove_sessions(&keys, || {
+        if p.exists() {
+            std::fs::remove_file(&p)?;
+        }
+        if let Err(err) =
+            std::fs::remove_file(crate::session::queue_path(canon_p.as_deref().unwrap_or(&p)))
+        {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!("Could not remove local input queue: {err}");
+            }
+        }
+        Ok(())
+    })?;
+    for sid in &keys {
+        state.sessions.remove(sid);
+        if let Err(err) =
+            crate::session::file_rewind::remove_session_records(&paths.file_rewind_dir(), sid)
+        {
+            tracing::warn!("Could not remove local file-undo records: {err}");
+        }
     }
     Ok(())
 }

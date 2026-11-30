@@ -146,15 +146,27 @@ const EXACT_FILENAMES: Record<string, FileTypeTone> = {
   "skill.md": "markdown",
 };
 
-/**
- * Strips `#L10-L20`, `:10-20`, or `?query` suffixes and extracts the clean file name.
- */
+const hashLocation = /#L?(\d+)(?:-L?(\d+))?$/i;
+const colonLocation = /:(\d+)(?::\d+)?(?:-(\d+)(?::\d+)?)?$/;
+
+export interface FileLineRange {
+  start: number;
+  end: number;
+}
+
+export function fileLineRange(raw: string): FileLineRange | undefined {
+  const value = raw.trim();
+  const match = hashLocation.exec(value) ?? colonLocation.exec(value.replace(/\?.*$/, ""));
+  if (!match) return undefined;
+  const start = Number(match[1]);
+  const end = Number(match[2] ?? match[1]);
+  return Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 1 && end >= start
+    ? { start, end }
+    : undefined;
+}
+
 export function stripFileLocationSuffix(raw: string): string {
-  return raw
-    .trim()
-    .replace(/#L?\d+(?:-L?\d+)?$/i, "")
-    .replace(/:\d+(?::\d+)?(?:-\d+(?::\d+)?)?$/, "")
-    .replace(/\?.*$/, "");
+  return raw.trim().replace(hashLocation, "").replace(/\?.*$/, "").replace(colonLocation, "");
 }
 
 export function extractFileName(raw: string): string {

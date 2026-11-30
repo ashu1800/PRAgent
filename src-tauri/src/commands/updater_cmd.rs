@@ -1,10 +1,12 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
-use tauri::AppHandle;
+use tauri::{AppHandle, State};
 use tauri_plugin_updater::UpdaterExt;
 
+use crate::agent::state::AppRuntimeState;
 use crate::error::{AppError, AppResult};
 
 pub const GITHUB_RELEASES_URL: &str = "https://github.com/ashu1800/PRAgent/releases";
@@ -128,8 +130,10 @@ pub async fn app_download_and_install_update(
 }
 
 #[tauri::command]
-pub async fn app_relaunch(app: AppHandle) -> AppResult<()> {
+pub async fn app_relaunch(app: AppHandle, state: State<'_, Arc<AppRuntimeState>>) -> AppResult<()> {
+    let jobs = Arc::clone(&state.jobs);
     tokio::spawn(async move {
+        jobs.shutdown().await;
         tokio::time::sleep(Duration::from_millis(150)).await;
         app.restart();
     });

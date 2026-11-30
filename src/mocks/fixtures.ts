@@ -87,7 +87,9 @@ function sessionEntries(): DisplayEntry[] {
     user("u1", 0, "`formatDuration` 处理负数和超过一分钟的时长都不对，帮我修一下并补测试。"),
     assistant("a1", 4, [
       { type: "thinking", thinking: "先读实现，再看现有测试覆盖了哪些分支。" },
-      { type: "text", text: "我先看一下现在的实现。" },
+      { type: "text", text: new URLSearchParams(window.location.search).has("lineLinks")
+        ? "[查看第 2–3 行](src/lib/format.ts#L2-L3) · [定位第 2 行](src/lib/format.ts:2)"
+        : "我先看一下现在的实现。" },
       { type: "toolCall", id: "c1", name: "read", arguments: { path: "src/lib/format.ts" } },
     ]),
     toolResult("r1", 5, "c1", "read", "export function formatDuration(ms: number): string {\n  if (ms < 1000) return ms + \"ms\";\n  const s = ms / 1000;\n  return s.toFixed(1) + \"s\";\n}", { path: "src/lib/format.ts", totalLines: 18 }),
@@ -101,6 +103,7 @@ function sessionEntries(): DisplayEntry[] {
       addedLines: 4,
       removedLines: 2,
       firstChangedLine: 13,
+      fileRewindId: new URLSearchParams(window.location.search).has("rewind") ? "mock-rewind-id" : undefined,
     }),
     assistant("a3", 12, [{ type: "toolCall", id: "c3", name: "bash", arguments: { command: "pnpm test" } }]),
     toolResult("r3", 18, "c3", "bash", "▶ formatDuration\n  ✔ handles negative input (0.4ms)\n  ✔ formats minutes (0.2ms)\n✔ 42 tests passed", {
@@ -214,7 +217,23 @@ export function buildConfig(theme: MockTheme): ConfigBundle {
     agentDir: "C:/Users/demo/.pragent",
     globalSettings: settings,
     effectiveSettings: settings,
-    modelsConfig: { providers: {} },
+    modelsConfig: {
+      providers: {
+        [MOCK_PROVIDER]: {
+          baseUrl: "https://example.invalid",
+          api: "anthropic-messages",
+          models: [{
+            id: MOCK_MODEL,
+            name: "Mock Sonnet",
+            reasoning: true,
+            reasoningLevels: [
+              { level: "low", apiValue: "minimal" },
+              { level: "high", apiValue: "high" },
+            ],
+          }],
+        },
+      },
+    },
     resolvedProviders: [
       {
         id: MOCK_PROVIDER,
@@ -258,8 +277,12 @@ export const FILE_TREE: FileTreeNode[] = [
   { name: "README.md", relPath: "README.md", isDir: false, size: 1200 },
 ];
 
+const FORMAT_DIFF = { path: "src/lib/format.ts", status: "M", addedLines: 4, removedLines: 2, hunks: EDIT_HUNKS };
+
 export const GIT_DIFF: GitWorkspaceDiff = {
   isGitRepo: true,
   branch: "fix/format-duration",
-  files: [{ path: "src/lib/format.ts", status: "M", addedLines: 4, removedLines: 2, hunks: EDIT_HUNKS }],
+  files: [FORMAT_DIFF],
+  staged: [],
+  unstaged: [FORMAT_DIFF],
 };

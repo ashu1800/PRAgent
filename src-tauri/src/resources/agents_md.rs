@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::config::paths::PiPaths;
+use crate::config::project_trust::{contained_path, ProjectTrust};
 use crate::config::settings::{load_settings, DEFAULT_PROJECT_DOC_MAX_BYTES};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,7 +48,12 @@ pub struct AgentsMdDiscoveryOptions {
 
 impl Default for AgentsMdDiscoveryOptions {
     fn default() -> Self {
-        let paths = PiPaths::resolve();
+        Self::from_paths(&PiPaths::resolve())
+    }
+}
+
+impl AgentsMdDiscoveryOptions {
+    fn from_paths(paths: &PiPaths) -> Self {
         let global_settings = load_settings(&paths.global_settings_path()).unwrap_or_default();
         let codex_home_dir = if global_settings.effective_enable_codex_global_guidance() {
             Some(paths.codex_home_dir())
@@ -55,7 +61,7 @@ impl Default for AgentsMdDiscoveryOptions {
             None
         };
         Self {
-            global_dir: paths.agent_dir,
+            global_dir: paths.agent_dir.clone(),
             codex_home_dir,
             max_bytes: global_settings.effective_project_doc_max_bytes(),
             fallback_filenames: global_settings.effective_project_doc_fallback_filenames(),
@@ -71,14 +77,27 @@ pub fn discover_agents_md(cwd: &Path) -> Vec<AgentsMdFile> {
 
 /// Discovers AGENTS.md files with full metadata, byte totals, and truncation reporting.
 pub fn discover_agents_md_detailed(cwd: &Path) -> AgentsMdDiscoveryResult {
-    let opts = AgentsMdDiscoveryOptions::default();
-    discover_agents_md_with_options(cwd, &opts)
+    let paths = PiPaths::resolve();
+    let trust = ProjectTrust::inspect(&paths, cwd).ok();
+    discover_agents_md_for_trust(&paths, cwd, trust.as_ref())
 }
 
-/// Discovers AGENTS.md files using explicit options (useful for testing and previews).
-pub fn discover_agents_md_with_options(
+pub(crate) fn discover_agents_md_for_trust(
+    paths: &PiPaths,
+    cwd: &Path,
+    trust: Option<&ProjectTrust>,
+) -> AgentsMdDiscoveryResult {
+    discover_agents_md_with_options(
+        cwd,
+        &AgentsMdDiscoveryOptions::from_paths(paths),
+        trust.and_then(ProjectTrust::trusted_root),
+    )
+}
+
+fn discover_agents_md_with_options(
     cwd: &Path,
     opts: &AgentsMdDiscoveryOptions,
+    project_root: Option<&Path>,
 ) -> AgentsMdDiscoveryResult {
     if opts.max_bytes == 0 {
         return AgentsMdDiscoveryResult {
@@ -98,7 +117,7 @@ pub fn discover_agents_md_with_options(
         let norm_codex = normalize_dir_key(codex_dir);
         if norm_codex != normalize_dir_key(&opts.global_dir) && seen_dirs.insert(norm_codex) {
             if let Some(found) =
-                pick_first_non_empty_in_dir(codex_dir, AgentsMdScope::CodexGlobal, &[])
+                pick_first_non_empty_in_dir(codex_dir, AgentsMdScope::CodexGlobal, &[], None)
             {
                 raw_candidates.push(found);
             }
@@ -112,6 +131,7 @@ pub fn discover_agents_md_with_options(
             &opts.global_dir,
             AgentsMdScope::Global,
             &opts.fallback_filenames,
+            None,
         ) {
             raw_candidates.push(found);
         }
@@ -119,15 +139,30 @@ pub fn discover_agents_md_with_options(
 
     // 3. Project hierarchy: Git repository root (if any) down to `cwd`.
     // Each directory contributes at most one non-empty file: AGENTS.override.md -> AGENTS.md -> fallback_filenames.
-    let project_dirs = collect_project_directories(cwd);
+    let project_dirs = project_root
+        .and_then(|root| contained_path(root, cwd))
+        .zip(project_root)
+        .map(|(dir, root)| {
+            dir.ancestors()
+                .take_while(|parent| parent.starts_with(root))
+                .map(Path::to_path_buf)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     for dir in project_dirs {
         let norm_dir = normalize_dir_key(&dir);
         if !seen_dirs.insert(norm_dir) {
             continue;
         }
-        if let Some(found) =
-            pick_first_non_empty_in_dir(&dir, AgentsMdScope::Project, &opts.fallback_filenames)
-        {
+        if let Some(found) = pick_first_non_empty_in_dir(
+            &dir,
+            AgentsMdScope::Project,
+            &opts.fallback_filenames,
+            project_root,
+        ) {
             raw_candidates.push(found);
         }
     }
@@ -227,6 +262,7 @@ fn pick_first_non_empty_in_dir(
     dir: &Path,
     scope: AgentsMdScope,
     fallback_filenames: &[String],
+    project_root: Option<&Path>,
 ) -> Option<(PathBuf, String, AgentsMdScope, bool, bool, String)> {
     if !dir.is_dir() {
         return None;
@@ -252,6 +288,14 @@ fn pick_first_non_empty_in_dir(
 
     for (filename, is_override, is_fallback) in ordered_candidates {
         let candidate_path = dir.join(&filename);
+        let candidate_path = if let Some(root) = project_root {
+            let Some(path) = contained_path(root, &candidate_path) else {
+                continue;
+            };
+            path
+        } else {
+            candidate_path
+        };
         if !candidate_path.is_file() {
             continue;
         }
@@ -292,12 +336,14 @@ fn truncate_utf8_prefix(s: &str, max_bytes: usize) -> &str {
 }
 
 /// Checks for global SYSTEM.md and APPEND_SYSTEM.md overrides (~/.pragent/).
-/// Security invariant: untrusted project directories must NOT override or replace
+/// Security invariant: even trusted project directories must NOT override or replace
 /// the base system prompt via SYSTEM.md / APPEND_SYSTEM.md; project-level guidance
 /// uses AGENTS.md / AGENTS.override.md inside the delimited # Project Context section.
 pub fn load_system_override(_cwd: &Path) -> (Option<String>, Option<String>) {
-    let paths = PiPaths::resolve();
+    load_global_system_override(&PiPaths::resolve())
+}
 
+pub(crate) fn load_global_system_override(paths: &PiPaths) -> (Option<String>, Option<String>) {
     let read_global = |p: PathBuf| -> Option<String> {
         if p.is_file() {
             std::fs::read_to_string(&p)
@@ -382,7 +428,8 @@ mod tests {
         std::fs::write(sub.join("AGENTS.md"), "Sub base guidance").unwrap();
         std::fs::write(sub.join("AGENTS.override.md"), "Sub override guidance").unwrap();
 
-        let res = discover_agents_md_with_options(&sub, &mk_opts(&global, None));
+        let root = repo.canonicalize().unwrap();
+        let res = discover_agents_md_with_options(&sub, &mk_opts(&global, None), Some(&root));
         assert_eq!(res.files.len(), 3);
         assert_eq!(res.files[0].scope, AgentsMdScope::Global);
         assert_eq!(res.files[0].content, "Global base instructions");
@@ -411,7 +458,8 @@ mod tests {
 
         let mut opts = mk_opts(&global, Some(&codex));
         opts.max_bytes = 30;
-        let res = discover_agents_md_with_options(&repo, &opts);
+        let root = repo.canonicalize().unwrap();
+        let res = discover_agents_md_with_options(&repo, &opts, Some(&root));
         assert!(res.truncated);
         assert!(res.total_bytes <= 30);
         assert_eq!(res.files.len(), 2);
@@ -420,7 +468,7 @@ mod tests {
 
         // max_bytes == 0 disables discovery completely
         opts.max_bytes = 0;
-        let disabled = discover_agents_md_with_options(&repo, &opts);
+        let disabled = discover_agents_md_with_options(&repo, &opts, Some(&root));
         assert!(disabled.files.is_empty());
         assert_eq!(disabled.total_bytes, 0);
     }

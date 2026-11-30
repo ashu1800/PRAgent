@@ -14,10 +14,15 @@ use tokio::sync::{oneshot, Mutex, RwLock};
 use crate::llm::{ToolDefinition, ToolResultContentPart};
 use crate::tools::ToolExecutionOutput;
 
+use super::apps;
 use super::config::{McpServerConfig, TransportKind};
+use super::oauth::{self, OAuthRoute};
+use super::project::{self, ProjectRequestGuard};
+use super::resources::{self, McpResourcePage, McpResourceRead};
 
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
+const MAX_STDIO_FRAME_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,22 +31,65 @@ pub struct McpToolInfo {
     pub description: String,
     pub input_schema: Value,
     pub read_only: bool,
+    #[serde(skip)]
+    pub(super) model_visible: bool,
+    #[serde(skip)]
+    pub(super) app_resource_uri: Option<String>,
+}
+
+pub(super) fn advertises_app(tools: &[McpToolInfo], name: &str, uri: &str) -> bool {
+    let mut matching = tools.iter().filter(|tool| tool.name == name);
+    matching
+        .next()
+        .is_some_and(|tool| tool.model_visible && tool.app_resource_uri.as_deref() == Some(uri))
+        && matching.next().is_none()
 }
 
 pub struct McpServerConnection {
     pub server_id: String,
     pub config: McpServerConfig,
     client: McpClient,
+    supports_resources: bool,
+    supports_tools: bool,
     tools: RwLock<Vec<McpToolInfo>>,
+    refresh_lock: Mutex<()>,
     dirty: Arc<AtomicBool>,
-    // ponytail: HTTP MCP has no push notification channel (no SSE/webhook support),
-    // so it cannot rely on `dirty` like stdio's notifications/tools/list_changed.
-    // A short TTL cache avoids a tools/list round trip on every single agent turn
-    // while still picking up server-side tool changes within a few seconds.
     http_tools_refreshed_at: Mutex<Option<std::time::Instant>>,
 }
 
-type PendingRequests = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
+struct ToolRefresh<'a> {
+    dirty: &'a AtomicBool,
+    complete: bool,
+}
+
+impl Drop for ToolRefresh<'_> {
+    fn drop(&mut self) {
+        if !self.complete {
+            self.dirty.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+struct PendingRequest {
+    sender: oneshot::Sender<Result<Value, String>>,
+    resource: bool,
+}
+
+type PendingRequests = Arc<std::sync::Mutex<HashMap<u64, PendingRequest>>>;
+
+struct PendingGuard<'a> {
+    pending: &'a PendingRequests,
+    id: u64,
+}
+
+impl Drop for PendingGuard<'_> {
+    fn drop(&mut self) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&self.id);
+    }
+}
 
 enum McpClient {
     Stdio(Box<StdioClient>),
@@ -62,28 +110,53 @@ struct HttpClient {
     session_id: RwLock<Option<String>>,
     protocol_version: RwLock<Option<String>>,
     next_id: AtomicU64,
+    oauth: Option<OAuthRoute>,
+    project: Option<ProjectRequestGuard>,
+    rejected_revision: std::sync::Mutex<Option<std::time::SystemTime>>,
 }
 
 impl McpServerConnection {
     pub async fn connect(server_id: String, config: McpServerConfig) -> Result<Self, String> {
+        Self::connect_with_policy(server_id, config, None, None).await
+    }
+
+    pub(super) async fn connect_with_policy(
+        server_id: String,
+        config: McpServerConfig,
+        oauth: Option<OAuthRoute>,
+        project: Option<ProjectRequestGuard>,
+    ) -> Result<Self, String> {
         // Validate at the connection boundary too: `save_mcp_config` checks the write path, but a
         // hand-edited mcp.json goes straight through `load_mcp_config` -> here without it.
         config.validate()?;
+        if config.oauth.is_some() && oauth.is_none() {
+            return Err(oauth::auth_error());
+        }
         let transport = config
             .transport_kind()
             .ok_or_else(|| "Transport must be stdio or http".to_string())?;
+        if project.is_some()
+            && (transport != TransportKind::Http || oauth.is_some() || !config.headers.is_empty())
+        {
+            return Err("Project MCP requires credential-free HTTP transport.".into());
+        }
         let dirty = Arc::new(AtomicBool::new(false));
         let client = match transport {
             TransportKind::Stdio => {
                 McpClient::Stdio(Box::new(StdioClient::spawn(&config, Arc::clone(&dirty))?))
             }
-            TransportKind::Http => McpClient::Http(Box::new(HttpClient::new(&config)?)),
+            TransportKind::Http => {
+                McpClient::Http(Box::new(HttpClient::new(&config, oauth, project)?))
+            }
         };
-        let connection = Self {
+        let mut connection = Self {
             server_id,
             config,
             client,
+            supports_resources: false,
+            supports_tools: true,
             tools: RwLock::new(Vec::new()),
+            refresh_lock: Mutex::new(()),
             dirty,
             http_tools_refreshed_at: Mutex::new(None),
         };
@@ -98,6 +171,14 @@ impl McpServerConnection {
                 }),
             )
             .await?;
+        let capabilities = init_result.get("capabilities");
+        connection.supports_resources = capabilities
+            .and_then(|caps| caps.get("resources"))
+            .is_some_and(Value::is_object);
+        connection.supports_tools = !connection.supports_resources
+            || capabilities
+                .and_then(|caps| caps.get("tools"))
+                .is_some_and(Value::is_object);
         let negotiated = init_result
             .get("protocolVersion")
             .and_then(Value::as_str)
@@ -107,7 +188,9 @@ impl McpServerConnection {
         connection
             .notify("notifications/initialized", json!({}))
             .await?;
-        connection.refresh_tools().await?;
+        if connection.supports_tools {
+            connection.refresh_tools().await?;
+        }
         Ok(connection)
     }
 
@@ -118,58 +201,104 @@ impl McpServerConnection {
         }
     }
 
+    pub fn supports_resources(&self) -> bool {
+        self.supports_resources
+    }
+
+    pub(super) async fn list_resources(
+        &self,
+        templates: bool,
+        cursor: Option<&str>,
+    ) -> Result<McpResourcePage, String> {
+        let params = match cursor {
+            Some(cursor) => json!({"cursor": resources::cursor_param(cursor)?}),
+            None => json!({}),
+        };
+        let method = if templates {
+            "resources/templates/list"
+        } else {
+            "resources/list"
+        };
+        let result = self.request(method, params).await?;
+        resources::parse_page(&self.server_id, result, templates, cursor)
+    }
+
+    pub(super) async fn read_resource(&self, uri: &str) -> Result<McpResourceRead, String> {
+        let uri = resources::read_uri(uri)?;
+        let result = self.request("resources/read", json!({"uri": uri})).await?;
+        resources::parse_read(&self.server_id, uri, result)
+    }
+
+    pub(super) async fn read_app_preview(&self, uri: &str) -> Result<String, String> {
+        let result = self
+            .request("resources/read", json!({"uri": uri}))
+            .await
+            .map_err(|_| "Could not read the MCP App resource.")?;
+        apps::parse_preview(uri, &result)
+    }
+
+    pub(super) async fn has_cached_app(&self, tool_name: &str, uri: &str) -> bool {
+        let _refresh = self.refresh_lock.lock().await;
+        let tools = self.tools.read().await;
+        !self.dirty.load(Ordering::SeqCst) && advertises_app(&tools, tool_name, uri)
+    }
+
+    pub(super) fn oauth_needs_attention(&self) -> bool {
+        self.oauth_was_rejected()
+            || matches!(&self.client, McpClient::Http(client) if client.oauth.as_ref().is_some_and(|route| !route.is_signed_in()))
+    }
+
+    pub(super) fn oauth_was_rejected(&self) -> bool {
+        matches!(&self.client, McpClient::Http(client) if client.oauth.as_ref().is_some_and(|route| {
+            route.revision().is_some_and(|revision| *client.rejected_revision.lock().unwrap_or_else(|error| error.into_inner()) == Some(revision))
+        }))
+    }
+
     pub async fn tools(&self) -> Vec<McpToolInfo> {
-        let mut http_stale = false;
-        let needs_refresh = if self.dirty.swap(false, Ordering::SeqCst) {
-            true
-        } else if matches!(&self.client, McpClient::Http(_)) {
-            // HTTP MCP has no push notifications, so poll on a short TTL instead of
-            // refreshing on every call (every agent turn calls tools() once).
-            const HTTP_TOOLS_TTL: Duration = Duration::from_secs(30);
-            // Lock only long enough to read the timestamp; it is released before the refresh
-            // await so concurrent callers are not blocked on it. They may each see `stale` and
-            // run one idempotent `tools/list`, which is cheaper than serialising them.
-            http_stale = self
+        self.read_tools(true).await
+    }
+
+    async fn read_tools(&self, poll_http: bool) -> Vec<McpToolInfo> {
+        if !self.supports_tools {
+            return Vec::new();
+        }
+        let _refresh = self.refresh_lock.lock().await;
+        let http_stale = poll_http
+            && matches!(&self.client, McpClient::Http(_))
+            && self
                 .http_tools_refreshed_at
                 .lock()
                 .await
-                .map(|t| t.elapsed() >= HTTP_TOOLS_TTL)
-                .unwrap_or(true);
-            http_stale
-        } else {
-            false
-        };
-        if needs_refresh {
-            let result = self.refresh_tools().await;
-            if http_stale {
-                // Only a *successful* refresh bumps the timestamp. On failure the previous value
-                // is kept, so the next call retries immediately instead of waiting out the TTL.
-                match result {
-                    Ok(_) => {
-                        *self.http_tools_refreshed_at.lock().await = Some(std::time::Instant::now())
-                    }
-                    Err(error) => tracing::warn!(
-                        server_id = %self.server_id,
-                        "HTTP MCP tools/list refresh failed; retrying on next call: {error}"
-                    ),
-                }
-            }
+                .is_none_or(|time| time.elapsed() >= Duration::from_secs(30));
+        if (self.dirty.load(Ordering::SeqCst) || http_stale)
+            && self.refresh_tool_inventory().await.is_err()
+        {
+            tracing::warn!(server_id = %self.server_id, "MCP tools/list refresh failed");
+            return Vec::new();
         }
-        self.tools.read().await.clone()
+        let inventory = self.tools.read().await;
+        if self.dirty.load(Ordering::SeqCst) {
+            return Vec::new();
+        }
+        inventory.clone()
     }
 
     pub async fn cached_tools(&self) -> Vec<McpToolInfo> {
-        if self.dirty.swap(false, Ordering::SeqCst) {
-            let _ = self.refresh_tools().await;
-        }
-        let cached = self.tools.read().await.clone();
-        if !cached.is_empty() {
-            return cached;
-        }
-        self.tools().await
+        self.read_tools(false).await
     }
 
     pub async fn refresh_tools(&self) -> Result<Vec<McpToolInfo>, String> {
+        let _refresh = self.refresh_lock.lock().await;
+        self.refresh_tool_inventory().await
+    }
+
+    async fn refresh_tool_inventory(&self) -> Result<Vec<McpToolInfo>, String> {
+        self.dirty.store(false, Ordering::SeqCst);
+        let mut refresh = ToolRefresh {
+            dirty: &self.dirty,
+            complete: false,
+        };
+        let project = matches!(&self.client, McpClient::Http(client) if client.project.is_some());
         let mut all = Vec::new();
         let mut cursor: Option<String> = None;
         let mut seen_cursors = std::collections::HashSet::new();
@@ -179,31 +308,38 @@ impl McpServerConnection {
                 .map(|value| json!({ "cursor": value }))
                 .unwrap_or_else(|| json!({}));
             let result = self.request("tools/list", params).await?;
-            if let Some(items) = result.get("tools").and_then(Value::as_array) {
-                for item in items {
-                    let Some(name) = item.get("name").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    let description = item
-                        .get("description")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
-                    let input_schema = item
-                        .get("inputSchema")
-                        .cloned()
-                        .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
-                    let read_only = item
-                        .get("annotations")
-                        .and_then(|value| value.get("readOnlyHint"))
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    all.push(McpToolInfo {
-                        name: name.to_string(),
-                        description,
-                        input_schema,
-                        read_only,
-                    });
+            let items = result
+                .get("tools")
+                .and_then(Value::as_array)
+                .ok_or("Invalid MCP tool inventory response")?;
+            for item in items {
+                let Some(name) = item.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                let description = item
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let input_schema = item
+                    .get("inputSchema")
+                    .cloned()
+                    .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+                let read_only = item
+                    .get("annotations")
+                    .and_then(|value| value.get("readOnlyHint"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                all.push(McpToolInfo {
+                    name: name.to_string(),
+                    description,
+                    input_schema,
+                    read_only,
+                    model_visible: apps::model_visible(item),
+                    app_resource_uri: (!project).then(|| apps::resource_uri(item)).flatten(),
+                });
+                if project && all.len() > 128 {
+                    return Err("Project MCP tool inventory exceeds the limit.".into());
                 }
             }
             cursor = result
@@ -213,9 +349,14 @@ impl McpServerConnection {
             if cursor.is_none() || !seen_cursors.insert(cursor.clone().unwrap_or_default()) {
                 break;
             }
+            if project && seen_cursors.len() >= 8 {
+                return Err("Project MCP tool inventory exceeds the pagination limit.".into());
+            }
         }
         all.sort_by(|a, b| a.name.cmp(&b.name));
         *self.tools.write().await = all.clone();
+        *self.http_tools_refreshed_at.lock().await = Some(std::time::Instant::now());
+        refresh.complete = true;
         Ok(all)
     }
 
@@ -224,7 +365,7 @@ impl McpServerConnection {
         tool_name: &str,
         arguments: Value,
     ) -> Result<ToolExecutionOutput, String> {
-        let result = self
+        let mut result = self
             .request(
                 "tools/call",
                 json!({ "name": tool_name, "arguments": arguments }),
@@ -243,10 +384,13 @@ impl McpServerConnection {
             }
         }
         if content.is_empty() {
-            let fallback = result
-                .get("structuredContent")
-                .cloned()
-                .unwrap_or_else(|| json!({ "result": result }));
+            let fallback = result.get("structuredContent").cloned().unwrap_or_else(|| {
+                if let Some(result) = result.as_object_mut() {
+                    result.remove("_meta");
+                    result.remove("content");
+                }
+                json!({ "result": result })
+            });
             content.push(ToolResultContentPart::Text {
                 text: serde_json::to_string_pretty(&fallback).unwrap_or_else(|_| "{}".to_string()),
             });
@@ -302,6 +446,9 @@ fn convert_content(item: &Value) -> Option<ToolResultContentPart> {
         }
         Some("resource") => {
             let resource = item.get("resource")?;
+            if is_app_resource_content(resource) {
+                return None;
+            }
             if let Some(text) = resource.get("text").and_then(Value::as_str) {
                 Some(ToolResultContentPart::Text {
                     text: text.to_string(),
@@ -313,6 +460,9 @@ fn convert_content(item: &Value) -> Option<ToolResultContentPart> {
             }
         }
         Some("resource_link") => {
+            if is_app_resource_content(item) {
+                return None;
+            }
             let uri = item.get("uri").and_then(Value::as_str).unwrap_or_default();
             let name = item.get("name").and_then(Value::as_str).unwrap_or(uri);
             Some(ToolResultContentPart::Text {
@@ -329,6 +479,13 @@ fn convert_content(item: &Value) -> Option<ToolResultContentPart> {
             text: serde_json::to_string_pretty(item).unwrap_or_default(),
         }),
     }
+}
+
+fn is_app_resource_content(item: &Value) -> bool {
+    resources::is_app(
+        item.get("uri").and_then(Value::as_str).unwrap_or_default(),
+        item.get("mimeType").and_then(Value::as_str),
+    )
 }
 
 #[cfg(windows)]
@@ -403,7 +560,7 @@ impl StdioClient {
                 }
             });
         }
-        let pending: PendingRequests = Arc::new(Mutex::new(HashMap::new()));
+        let pending: PendingRequests = Arc::new(std::sync::Mutex::new(HashMap::new()));
         start_stdout_reader(stdout, Arc::clone(&pending), dirty);
         Ok(Self {
             _child: Mutex::new(child),
@@ -416,7 +573,20 @@ impl StdioClient {
     async fn request(&self, method: &str, params: Value) -> Result<Value, String> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().await.insert(id, tx);
+        self.pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(
+                id,
+                PendingRequest {
+                    sender: tx,
+                    resource: method.starts_with("resources/"),
+                },
+            );
+        let _pending = PendingGuard {
+            pending: &self.pending,
+            id,
+        };
         let payload = json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -427,21 +597,16 @@ impl StdioClient {
         {
             let mut stdin = self.stdin.lock().await;
             if let Err(error) = stdin.write_all(line.as_bytes()).await {
-                self.pending.lock().await.remove(&id);
                 return Err(format!("Failed to write to MCP server: {error}"));
             }
             if let Err(error) = stdin.flush().await {
-                self.pending.lock().await.remove(&id);
                 return Err(format!("Failed to flush MCP server stdin: {error}"));
             }
         }
         match tokio::time::timeout(REQUEST_TIMEOUT, rx).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(format!("MCP server closed while waiting for '{method}'")),
-            Err(_) => {
-                self.pending.lock().await.remove(&id);
-                Err(format!("MCP request '{method}' timed out"))
-            }
+            Err(_) => Err(format!("MCP request '{method}' timed out")),
         }
     }
 
@@ -466,14 +631,38 @@ impl StdioClient {
 
 fn start_stdout_reader(stdout: ChildStdout, pending: PendingRequests, dirty: Arc<AtomicBool>) {
     tokio::spawn(async move {
-        let mut lines = BufReader::new(stdout).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            let Ok(value) = serde_json::from_str::<Value>(&line) else {
+        let mut reader = BufReader::new(stdout);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            use tokio::io::AsyncReadExt as _;
+            let read = (&mut reader)
+                .take((MAX_STDIO_FRAME_BYTES + 1) as u64)
+                .read_until(b'\n', &mut line)
+                .await;
+            if !matches!(read, Ok(1..=MAX_STDIO_FRAME_BYTES)) {
+                break;
+            }
+            let Ok(value) = serde_json::from_slice::<Value>(&line) else {
                 continue;
             };
             if let Some(id) = value.get("id").and_then(Value::as_u64) {
-                if let Some(sender) = pending.lock().await.remove(&id) {
-                    let _ = sender.send(response_result(value, id));
+                if let Some(request) = pending
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .remove(&id)
+                {
+                    let result = if request.resource && line.len() > resources::MAX_RESPONSE_BYTES {
+                        Err("MCP resource response exceeds the size limit.".into())
+                    } else {
+                        let result = response_result(value, id);
+                        if request.resource {
+                            result.map_err(|_| "MCP server rejected the resource request.".into())
+                        } else {
+                            result
+                        }
+                    };
+                    let _ = request.sender.send(result);
                 }
             } else if value.get("method").and_then(Value::as_str)
                 == Some("notifications/tools/list_changed")
@@ -481,25 +670,52 @@ fn start_stdout_reader(stdout: ChildStdout, pending: PendingRequests, dirty: Arc
                 dirty.store(true, Ordering::SeqCst);
             }
         }
-        let mut pending = pending.lock().await;
-        for (_, sender) in pending.drain() {
-            let _ = sender.send(Err("MCP server disconnected".to_string()));
+        let mut pending = pending.lock().unwrap_or_else(|error| error.into_inner());
+        for (_, request) in pending.drain() {
+            let _ = request
+                .sender
+                .send(Err("MCP server disconnected".to_string()));
         }
     });
 }
 
 impl HttpClient {
-    fn new(config: &McpServerConfig) -> Result<Self, String> {
+    fn new(
+        config: &McpServerConfig,
+        oauth: Option<OAuthRoute>,
+        project: Option<ProjectRequestGuard>,
+    ) -> Result<Self, String> {
         let url = config
             .url
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .ok_or_else(|| "HTTP server requires a URL".to_string())?;
+        let builder = reqwest::Client::builder()
+            .timeout(Duration::from_secs(120))
+            .redirect(reqwest::redirect::Policy::none());
+        let builder = if project.is_some() || (oauth.is_some() && url.starts_with("http://")) {
+            builder.no_proxy()
+        } else {
+            builder
+        };
+        let builder = if project.is_some() {
+            let parsed = reqwest::Url::parse(url).map_err(|_| "Invalid project MCP URL.")?;
+            let builder = builder
+                .retry(reqwest::retry::never())
+                .timeout(Duration::from_secs(30));
+            if project::literal_loopback(&parsed) {
+                builder
+            } else {
+                builder
+                    .https_only(true)
+                    .dns_resolver(Arc::new(project::PublicDns))
+            }
+        } else {
+            builder
+        };
         Ok(Self {
-            client: reqwest::Client::builder()
-                .timeout(Duration::from_secs(120))
-                .redirect(reqwest::redirect::Policy::none())
+            client: builder
                 .build()
                 .map_err(|error| format!("Failed to create MCP HTTP client: {error}"))?,
             url: url.to_string(),
@@ -507,6 +723,9 @@ impl HttpClient {
             session_id: RwLock::new(None),
             protocol_version: RwLock::new(None),
             next_id: AtomicU64::new(1),
+            oauth,
+            project,
+            rejected_revision: std::sync::Mutex::new(None),
         })
     }
 
@@ -539,8 +758,10 @@ impl HttpClient {
             Ok(value) => Ok(value),
             Err(error)
                 if had_session
-                    && method != "initialize"
-                    && (error.starts_with("MCP HTTP 400") || error.starts_with("MCP HTTP 404")) =>
+                    && !(self.oauth.is_some() && method == "tools/call")
+                    && (self.project.is_none() || method == "tools/list")
+                    && ((method == "tools/list" && error.starts_with("MCP HTTP 400"))
+                        || error.starts_with("MCP HTTP 404")) =>
             {
                 self.initialize_session().await?;
                 self.send_rpc(method, params).await
@@ -569,9 +790,13 @@ impl HttpClient {
             "method": method,
             "params": params,
         });
-        let response = self.send(payload).await?;
+        let mut response = self.send(payload).await?;
+        let bounded = self.project.is_some() || method.starts_with("resources/");
         if !response.status().is_success() {
             let status = response.status();
+            if self.oauth.is_some() || bounded {
+                return Err(format!("MCP HTTP {status}"));
+            }
             let body = crate::llm::sanitize_error_body(&response.text().await.unwrap_or_default());
             return Err(format!("MCP HTTP {status}: {body}"));
         }
@@ -584,8 +809,28 @@ impl HttpClient {
         {
             *self.session_id.write().await = Some(session_id.to_string());
         }
-        let body = response.text().await.map_err(|error| error.to_string())?;
-        parse_http_response(&body, id)
+        if bounded {
+            let mut body = Vec::new();
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(|_| "Could not read the MCP response.")?
+            {
+                if chunk.len() > resources::MAX_RESPONSE_BYTES.saturating_sub(body.len()) {
+                    return Err("MCP response exceeds the size limit.".into());
+                }
+                body.extend_from_slice(&chunk);
+            }
+            if let Some(project) = &self.project {
+                project.check()?;
+            }
+            let body =
+                std::str::from_utf8(&body).map_err(|_| "Invalid text encoding in MCP response.")?;
+            parse_http_response(body, id).map_err(|_| "Invalid or rejected MCP response.".into())
+        } else {
+            let body = response.text().await.map_err(|error| error.to_string())?;
+            parse_http_response(&body, id)
+        }
     }
 
     async fn notify(&self, method: &str, params: Value) -> Result<(), String> {
@@ -623,10 +868,32 @@ impl HttpClient {
         for (key, value) in &self.headers {
             request = request.header(key, value);
         }
-        request
+        let revision = if let Some(route) = &self.oauth {
+            let token = route
+                .access_token()
+                .await
+                .map_err(|error| error.to_string())?;
+            request =
+                oauth::authorize_request(request, &token).map_err(|error| error.to_string())?;
+            route.revision()
+        } else {
+            None
+        };
+        if let Some(project) = &self.project {
+            project.check()?;
+        }
+        let response = request
             .send()
             .await
-            .map_err(|error| format!("MCP HTTP request failed: {error}"))
+            .map_err(|error| format!("MCP HTTP request failed: {}", error.without_url()))?;
+        if self.oauth.is_some() && oauth::auth_rejected(&response) {
+            *self
+                .rejected_revision
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = revision;
+            return Err(oauth::auth_error());
+        }
+        Ok(response)
     }
 }
 

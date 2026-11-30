@@ -403,6 +403,18 @@ pub fn resolve_provider_retry(
     }
 }
 
+/// Resolve a session selection without switching away from an explicitly selected model.
+pub fn resolve_session_model(
+    providers: &[ResolvedProvider],
+    provider_id: &str,
+    model_id: &str,
+) -> Option<ResolvedModel> {
+    if provider_id.trim().is_empty() && model_id.trim().is_empty() {
+        return providers.iter().find_map(|p| p.models.first().cloned());
+    }
+    find_resolved_model(providers, provider_id, model_id)
+}
+
 /// Checks whether a model passes the configured `enabledModels` scope filter.
 /// Empty or unset scope lists allow all configured models.
 pub fn is_model_enabled(enabled_models: Option<&[String]>, provider: &str, model_id: &str) -> bool {

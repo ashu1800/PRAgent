@@ -27,6 +27,7 @@ import { QueueBanner } from "./QueueBanner";
 import { TurnNavigator } from "./TurnNavigator";
 import { PlanReviewCard } from "./PlanReviewCard";
 import { ToolApprovalCard } from "./ToolApprovalCard";
+import { UserQuestionCard } from "./UserQuestionCard";
 import { GoalBanner } from "./GoalBanner";
 import { TaskDock } from "@/components/timeline/TaskDock";
 import { Tooltip } from "@/components/ui/Tooltip";
@@ -138,8 +139,13 @@ StreamingTurnSection.displayName = "StreamingTurnSection";
 
 export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const sessionId = useSessionStore((s) => s.current?.sessionId);
+  const searchTarget = useAppStore((s) => s.sessionSearchTarget);
   const linearEntries = useSessionStore((s) => s.current?.linearEntries);
   const loadWarnings = useSessionStore((s) => s.current?.loadWarnings);
+  const hasUnknownToolOutcomes = useSessionStore((s) => s.current?.hasUnknownToolOutcomes);
+  const worktreeUnavailable = useSessionStore((s) => Boolean(s.current?.worktreeUnavailable));
+  const worktreeBranch = useSessionStore((s) => s.current?.worktree?.branch);
+  const sessionCwd = useSessionStore((s) => s.current?.cwd);
   const isRunningInSession = useSessionStore((s) =>
     Boolean(s.isRunning && s.runningSessionId === s.current?.sessionId)
   );
@@ -150,9 +156,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const clearError = useSessionStore((s) => s.clearError);
   const createNewSession = useSessionStore((s) => s.createNewSession);
 
-  const cwd = useWorkspaceStore((s) => s.cwd);
-  const setCwd = useWorkspaceStore((s) => s.setCwd);
-  const pushRecentCwd = useAppStore((s) => s.pushRecentCwd);
+  const projectCwd = useWorkspaceStore((s) => s.projectCwd);
   const recentCwds = useAppStore((s) => s.recentCwds);
   const sessionStatusOpen = useAppStore((s) => s.sessionStatusOpen);
   const hideThinking = useConfigStore(
@@ -170,6 +174,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const wsMenuRef = useRef<HTMLDivElement>(null);
   const [autoStick, setAutoStick] = useState(true);
   const autoStickRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
   const suppressAutoStickUntilRef = useRef(0);
   const [wsMenuOpen, setWsMenuOpen] = useState(false);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
@@ -181,6 +186,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
 
   useEffect(() => {
     autoStickRef.current = true;
+    lastScrollTopRef.current = scrollRef.current?.scrollTop ?? 0;
     suppressAutoStickUntilRef.current = 0;
     if (jumpRafRef.current !== null) {
       cancelAnimationFrame(jumpRafRef.current);
@@ -344,6 +350,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       const el = scrollRef.current;
       if (!el) return;
       const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+      const movedUp = el.scrollTop < lastScrollTopRef.current - 1;
+      lastScrollTopRef.current = el.scrollTop;
       const suppressed = performance.now() < suppressAutoStickUntilRef.current;
       // After a deliberate scroll-up, re-stick only when truly back at the
       // bottom; the 64px slack would otherwise undo small wheel moves.
@@ -351,7 +359,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         ? false
         : userScrolledUpRef.current
           ? distance < 4
-          : distance < 64;
+          : distance < 64 || (autoStickRef.current && !movedUp);
       if (stick) userScrolledUpRef.current = false;
       autoStickRef.current = stick;
       setAutoStick(stick);
@@ -381,29 +389,24 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     if (isHeroPhase || !autoStick || !scrollRef.current) return;
     const el = scrollRef.current;
     const stickToBottom = () => {
-      if (autoStickRef.current && scrollRef.current === el) el.scrollTop = el.scrollHeight;
+      if (autoStickRef.current && scrollRef.current === el) {
+        el.scrollTop = el.scrollHeight;
+        lastScrollTopRef.current = el.scrollTop;
+      }
     };
 
     stickToBottom();
     if (latestUserTurnId) setActiveTurnId(latestUserTurnId);
-    let stickRaf: number | null = null;
-    const scheduleStick = () => {
-      if (stickRaf !== null) return;
-      stickRaf = requestAnimationFrame(() => {
-        stickRaf = null;
-        stickToBottom();
-      });
-    };
     const raf1 = requestAnimationFrame(stickToBottom);
     const raf2 = requestAnimationFrame(() => requestAnimationFrame(stickToBottom));
-    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(scheduleStick) : null;
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(stickToBottom) : null;
     if (observer) {
+      observer.observe(el);
       if (contentRef.current) observer.observe(contentRef.current);
       if (footerRef.current) observer.observe(footerRef.current);
     }
 
     return () => {
-      if (stickRaf !== null) cancelAnimationFrame(stickRaf);
       cancelAnimationFrame(raf1);
       cancelAnimationFrame(raf2);
       observer?.disconnect();
@@ -484,21 +487,40 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     }
   }, [visibleTurnGroups]);
 
+  useEffect(() => {
+    if (!searchTarget) return;
+    // Wait for the session reset and its initial bottom scroll before jumping.
+    const frame = requestAnimationFrame(() => {
+      if (useAppStore.getState().sessionSearchTarget !== searchTarget) return;
+      useAppStore.setState({ sessionSearchTarget: null });
+      if (isHeroPhase || searchTarget.sessionId !== sessionId) return;
+      const turn = allTurnGroups.find((group) =>
+        group.entries.some((entry) => entry.id === searchTarget.entryId)
+      );
+      if (turn) handleJumpTurn(turn.id);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [searchTarget, sessionId, isHeroPhase, allTurnGroups, showAllEntries]);
+
   const handleOpenFolder = async (folder?: string) => {
     try {
       const target = folder || (await api.workspacePickDirectory());
       if (!target) return;
       setWsMenuOpen(false);
-      pushRecentCwd(target);
-      await setCwd(target);
       await createNewSession(target);
     } catch (err) {
       console.error("Failed to open workspace folder:", err);
     }
   };
 
+  const worktreeNotice = worktreeUnavailable ? (
+    <p role="alert" className="mb-3 break-words rounded-xl border border-warning/35 bg-warning-bg px-3 py-2 text-xs text-tx-primary">
+      {t("worktree.unavailable", { path: sessionCwd ?? "" })}
+    </p>
+  ) : null;
+
   if (isHeroPhase) {
-    const wsName = cwd ? cwd.split(/[\\/]/).filter(Boolean).pop() || cwd : undefined;
+    const wsName = projectCwd ? projectCwd.split(/[\\/]/).filter(Boolean).pop() || projectCwd : undefined;
     return (
       <div className="ui-hero-grid flex flex-1 min-h-0 flex-col items-center justify-center px-6 pb-10">
         <div className="w-full max-w-[752px] flex flex-col gap-3">
@@ -562,8 +584,11 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
             )}
           </div>
 
+          {worktreeBranch && !worktreeUnavailable && <p title={sessionCwd} className="truncate text-xs text-tx-secondary">{t("worktree.label")} · <code>{worktreeBranch}</code></p>}
+          {worktreeNotice}
           <GoalBanner />
-          <Composer heroMode onPickWorkspace={() => handleOpenFolder()} />
+          <QueueBanner />
+          {!worktreeUnavailable && <Composer heroMode onPickWorkspace={() => handleOpenFolder()} />}
         </div>
       </div>
     );
@@ -594,6 +619,12 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
           ref={contentRef}
           className="mx-auto w-full max-w-[740px] xl:max-w-[780px] xl:pl-10 pt-4 pb-6 flex-1"
         >
+          {worktreeNotice}
+          {hasUnknownToolOutcomes && (
+            <p role="status" className="mx-auto mb-3 w-full max-w-[772px] rounded-lg border border-warning/35 bg-warning-bg px-3 py-2 text-xs text-tx-primary">
+              {t("chat.unknownToolOutcomes")}
+            </p>
+          )}
           {loadWarnings && loadWarnings.length > 0 && (
             <div className="mb-3 rounded-xl border-[0.5px] border-warning/35 bg-warning-bg px-3 py-2 text-[11px] text-warning">
               <div className="font-medium">
@@ -655,6 +686,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
 
           <PlanReviewCard />
           <ToolApprovalCard />
+          <UserQuestionCard />
 
           {isCompacting && (
             <div className="my-3 inline-flex items-center gap-2 rounded-xl bg-surface px-3 py-2 text-xs text-tx-secondary">
@@ -693,7 +725,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
             <GoalBanner />
             <QueueBanner />
             <TaskDock />
-            <Composer />
+            {!worktreeUnavailable && <Composer />}
           </div>
         </div>
       </div>

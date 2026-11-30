@@ -94,6 +94,14 @@ impl PiPaths {
         self.sessions_dir.clone()
     }
 
+    pub fn file_rewind_dir(&self) -> PathBuf {
+        self.agent_dir.join("file-rewind")
+    }
+
+    pub fn worktrees_dir(&self) -> PathBuf {
+        self.agent_dir.join("worktrees")
+    }
+
     pub fn global_skills_dir(&self) -> PathBuf {
         self.agent_dir.join("skills")
     }

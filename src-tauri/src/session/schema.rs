@@ -17,12 +17,36 @@ pub struct SessionHeader {
     pub id: String,
     pub timestamp: String,
     pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<crate::workspace::worktree::SessionWorktree>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_session: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>, // e.g. Some("subagent")
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegation_depth: Option<u32>,
+}
+
+impl SessionHeader {
+    pub fn project_cwd(&self) -> &str {
+        self.worktree
+            .as_ref()
+            .map_or(&self.cwd, |worktree| &worktree.project_cwd)
+    }
+
+    pub fn ensure_workspace_available(&self) -> crate::error::AppResult<()> {
+        if self
+            .worktree
+            .as_ref()
+            .is_some_and(|worktree| !worktree.is_available(std::path::Path::new(&self.cwd)))
+        {
+            return Err(crate::error::AppError::InvalidArg(format!(
+                "The session worktree is missing or no longer matches its Git registration: {}",
+                self.cwd
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// Durable attribution for model-authored agent messages and runtime settlement notices.
@@ -61,10 +85,26 @@ pub struct SessionLine {
     pub timestamp: String,
     #[serde(flatten)]
     pub payload: SessionPayload,
-    /// Original JSON for extension entries. Used only when fork_from rewrites the file so
-    /// unknown custom payloads keep every field even though SessionPayload::Unknown is a unit.
     #[serde(skip)]
     pub raw_payload: Option<serde_json::Value>,
+}
+
+impl SessionLine {
+    pub(super) fn write_jsonl(
+        &self,
+        mut writer: impl std::io::Write,
+    ) -> crate::error::AppResult<()> {
+        if let Some(raw) = &self.raw_payload {
+            let mut raw = raw.clone();
+            raw["id"] = serde_json::json!(self.id);
+            raw["parentId"] = serde_json::json!(self.parent_id);
+            serde_json::to_writer(&mut writer, &raw)?;
+        } else {
+            serde_json::to_writer(&mut writer, self)?;
+        }
+        writer.write_all(b"\n")?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

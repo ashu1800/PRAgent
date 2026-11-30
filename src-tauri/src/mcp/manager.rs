@@ -1,23 +1,33 @@
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dashmap::DashMap;
+use dashmap::{mapref::entry::Entry, DashMap};
 use tokio_util::sync::CancellationToken;
 
+use crate::config::paths::PiPaths;
 use crate::error::{AppError, AppResult};
 use crate::llm::ToolDefinition;
 use crate::tools::ToolExecutionOutput;
 
+use super::apps;
 use super::client::{
-    safe_tool_name, sanitize_mcp_segment, tool_definition, McpServerConnection, McpToolInfo,
+    advertises_app, safe_tool_name, sanitize_mcp_segment, tool_definition, McpServerConnection,
+    McpToolInfo,
 };
 use super::config::{
     load_mcp_config, save_mcp_config, McpConfig, McpServerConfig, McpServerStatus, McpState,
-    McpToolStatus,
+    McpToolExposure, McpToolStatus,
 };
+use super::oauth::{
+    forget_client_for_server, forget_for_server, lock_for_server, OAuthRoute, AUTH_REQUIRED,
+};
+use super::project::{ProjectMcpScope, ProjectRequestGuard};
+use super::resources::{self, McpResourcePage, McpResourceRead};
 
 const MCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const MCP_RESOURCE_TIMEOUT: Duration = Duration::from_secs(20);
 /// Passive polling via `ensure_all` waits this long before retrying a failed server.
 const MCP_ERROR_RETRY_AFTER: Duration = Duration::from_secs(15);
 /// Direct tool execution retries a previously failed server after this brief cooldown so a
@@ -28,22 +38,71 @@ struct McpServerError {
     message: String,
     config: McpServerConfig,
     at: Instant,
+    oauth_revision: Option<std::time::SystemTime>,
 }
 
 pub struct McpManager {
     config_path: PathBuf,
+    project: Option<Arc<ProjectMcpScope>>,
     servers: DashMap<String, Arc<McpServerConnection>>,
     errors: DashMap<String, McpServerError>,
-    starting: DashMap<String, ()>,
+    starting: DashMap<String, Arc<()>>,
+    config_write: tokio::sync::Mutex<()>,
+}
+
+struct Startup<'a> {
+    starting: &'a DashMap<String, Arc<()>>,
+    id: String,
+    ticket: Arc<()>,
+}
+
+impl Drop for Startup<'_> {
+    fn drop(&mut self) {
+        self.starting
+            .remove_if(&self.id, |_, current| Arc::ptr_eq(current, &self.ticket));
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct McpCatalogTool {
+    pub server_id: String,
+    pub raw_name: String,
+    pub definition: Arc<ToolDefinition>,
+    pub exposure: McpToolExposure,
+    pub project: bool,
+    config: Arc<McpServerConfig>,
+}
+
+pub(crate) type ResourceServers = BTreeMap<String, Arc<McpServerConnection>>;
+
+impl McpCatalogTool {
+    pub fn project_url(&self) -> Option<&str> {
+        self.config.url.as_deref().filter(|_| self.project)
+    }
+
+    pub fn same_route(&self, other: &Self) -> bool {
+        self.server_id == other.server_id
+            && self.raw_name == other.raw_name
+            && self.project == other.project
+            && self.config.same_connection(&other.config)
+    }
+
+    pub fn current_exposure(&self, config: &McpConfig) -> Option<McpToolExposure> {
+        let server = config.mcp_servers.get(&self.server_id)?;
+        (!server.disabled && server.same_connection(&self.config))
+            .then(|| server.exposure_for(&self.raw_name))
+    }
 }
 
 async fn connect_server_with_timeout(
     id: String,
     config: McpServerConfig,
+    oauth: Option<OAuthRoute>,
+    project: Option<ProjectRequestGuard>,
 ) -> Result<McpServerConnection, String> {
     match tokio::time::timeout(
         MCP_CONNECT_TIMEOUT,
-        McpServerConnection::connect(id, config),
+        McpServerConnection::connect_with_policy(id, config, oauth, project),
     )
     .await
     {
@@ -69,9 +128,17 @@ fn match_server_id_for_tool<'a>(
         .map(str::to_string)
 }
 
-fn missing_tool_error(server_id: &str, requested: &str, tools: &[McpToolInfo]) -> String {
+fn missing_tool_error(
+    server_id: &str,
+    requested: &str,
+    tools: &[McpToolInfo],
+    config: &McpServerConfig,
+) -> String {
     let mut names: Vec<String> = tools
         .iter()
+        .filter(|tool| {
+            tool.model_visible && config.exposure_for(&tool.name) == McpToolExposure::Direct
+        })
         .map(|tool| safe_tool_name(server_id, &tool.name))
         .collect();
     names.sort();
@@ -82,8 +149,7 @@ fn missing_tool_error(server_id: &str, requested: &str, tools: &[McpToolInfo]) -
         String::new()
     };
     format!(
-        "MCP server '{server_id}' is connected ({} tools), but has no tool named '{requested}'. Available tools: {}{suffix}",
-        tools.len(),
+        "MCP server '{server_id}' has no directly available tool named '{requested}'. Available tools: {}{suffix}",
         if preview.is_empty() {
             "<none>".to_string()
         } else {
@@ -96,9 +162,25 @@ impl McpManager {
     pub fn new(config_path: PathBuf) -> Self {
         Self {
             config_path,
+            project: None,
             servers: DashMap::new(),
             errors: DashMap::new(),
             starting: DashMap::new(),
+            config_write: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    pub(crate) fn for_project(&self, paths: &PiPaths, cwd: &Path) -> Option<Self> {
+        let scope = ProjectMcpScope::open(paths, cwd)?;
+        let mut manager = Self::new(self.config_path.clone());
+        manager.project = Some(Arc::new(scope));
+        Some(manager)
+    }
+
+    pub(crate) fn load_configuration(&self) -> AppResult<McpConfig> {
+        match &self.project {
+            Some(scope) => scope.load(&self.config_path),
+            None => load_mcp_config(&self.config_path),
         }
     }
 
@@ -106,46 +188,130 @@ impl McpManager {
         &self.config_path
     }
 
+    fn same_oauth_client(
+        &self,
+        id: &str,
+        previous: &McpServerConfig,
+        next: &McpServerConfig,
+    ) -> bool {
+        let previous = OAuthRoute::new(&self.config_path, id, previous).ok();
+        let next = OAuthRoute::new(&self.config_path, id, next).ok();
+        previous
+            .zip(next)
+            .is_some_and(|(previous, next)| previous.same_client_binding(&next))
+    }
+
     fn record_error(&self, id: String, message: String, config: McpServerConfig) {
+        let oauth_revision = self.oauth_revision(&id, &config);
         self.errors.insert(
             id,
             McpServerError {
                 message,
                 config,
                 at: Instant::now(),
+                oauth_revision,
             },
         );
     }
 
+    fn oauth_revision(&self, id: &str, config: &McpServerConfig) -> Option<std::time::SystemTime> {
+        config.oauth.as_ref()?;
+        OAuthRoute::new(&self.config_path, id, config)
+            .ok()?
+            .revision()
+    }
+
+    fn start(&self, id: &str) -> Option<Startup<'_>> {
+        let Entry::Vacant(slot) = self.starting.entry(id.to_string()) else {
+            return None;
+        };
+        let ticket = Arc::new(());
+        slot.insert(Arc::clone(&ticket));
+        Some(Startup {
+            starting: &self.starting,
+            id: id.to_string(),
+            ticket,
+        })
+    }
+
+    async fn connect(
+        &self,
+        startup: Startup<'_>,
+        config: McpServerConfig,
+    ) -> Result<Arc<McpServerConnection>, String> {
+        let oauth = config
+            .oauth
+            .as_ref()
+            .map(|_| OAuthRoute::new(&self.config_path, &startup.id, &config))
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        let project = self.project.as_ref().map(|scope| ProjectRequestGuard {
+            scope: Arc::clone(scope),
+            global_path: self.config_path.clone(),
+            id: startup.id.clone(),
+            config: config.clone(),
+        });
+        let result =
+            connect_server_with_timeout(startup.id.clone(), config.clone(), oauth, project).await;
+        let current = self
+            .load_configuration()
+            .map_err(|error| error.to_string())?;
+        if !current
+            .mcp_servers
+            .get(&startup.id)
+            .is_some_and(|server| !server.disabled && server.same_connection(&config))
+        {
+            return Err("MCP server configuration changed while connecting".into());
+        }
+        let ticket = self
+            .starting
+            .get(&startup.id)
+            .filter(|entry| Arc::ptr_eq(entry.value(), &startup.ticket))
+            .ok_or_else(|| "MCP server was restarted while connecting".to_string())?;
+        let result = match result {
+            Ok(connection) => {
+                let connection = Arc::new(connection);
+                self.errors.remove(&startup.id);
+                self.servers
+                    .insert(startup.id.clone(), Arc::clone(&connection));
+                Ok(connection)
+            }
+            Err(error) => {
+                self.record_error(startup.id.clone(), error.clone(), config);
+                Err(error)
+            }
+        };
+        drop(ticket);
+        result
+    }
+
     fn evict_stale_entries(&self, config: &McpConfig) {
-        let stale_servers: Vec<String> = self
-            .servers
-            .iter()
-            .filter_map(|entry| {
-                let id = entry.key();
-                let keep = config
-                    .mcp_servers
-                    .get(id)
-                    .is_some_and(|cfg| !cfg.disabled && &entry.value().config == cfg);
-                (!keep).then(|| id.clone())
-            })
-            .collect();
+        let stale_servers: Vec<String> =
+            self.servers
+                .iter()
+                .filter_map(|entry| {
+                    let id = entry.key();
+                    let keep = config.mcp_servers.get(id).is_some_and(|cfg| {
+                        !cfg.disabled && entry.value().config.same_connection(cfg)
+                    });
+                    (!keep).then(|| id.clone())
+                })
+                .collect();
         for id in stale_servers {
             self.servers.remove(&id);
         }
 
-        let stale_errors: Vec<String> = self
-            .errors
-            .iter()
-            .filter_map(|entry| {
-                let id = entry.key();
-                let keep = config
-                    .mcp_servers
-                    .get(id)
-                    .is_some_and(|cfg| !cfg.disabled && &entry.value().config == cfg);
-                (!keep).then(|| id.clone())
-            })
-            .collect();
+        let stale_errors: Vec<String> =
+            self.errors
+                .iter()
+                .filter_map(|entry| {
+                    let id = entry.key();
+                    let keep = config.mcp_servers.get(id).is_some_and(|cfg| {
+                        !cfg.disabled && entry.value().config.same_connection(cfg)
+                    });
+                    (!keep).then(|| id.clone())
+                })
+                .collect();
         for id in stale_errors {
             self.errors.remove(&id);
         }
@@ -153,6 +319,7 @@ impl McpManager {
 
     pub async fn snapshot(&self) -> AppResult<McpState> {
         let config = load_mcp_config(&self.config_path)?;
+        self.evict_stale_entries(&config);
         let mut servers = Vec::new();
         for (id, server_config) in &config.mcp_servers {
             let transport = server_config
@@ -160,21 +327,74 @@ impl McpManager {
                 .map(|kind| kind.as_str().to_string())
                 .unwrap_or_else(|| "unknown".to_string());
             let (command, url) = server_config.summary();
+            let oauth_revision = self.oauth_revision(id, server_config);
+            let recent_error = self
+                .errors
+                .get(id)
+                .filter(|entry| entry.oauth_revision == oauth_revision)
+                .map(|entry| entry.message.clone());
+            let connection = self.servers.get(id).map(|entry| entry.clone());
+            let supports_resources = connection.as_ref().is_some_and(|connection| {
+                connection.supports_resources() && !connection.oauth_needs_attention()
+            });
+            let oauth_route = server_config
+                .oauth
+                .as_ref()
+                .and_then(|_| OAuthRoute::new(&self.config_path, id, server_config).ok());
+            let confidential = server_config
+                .oauth
+                .as_ref()
+                .is_some_and(|oauth| oauth.token_endpoint_auth_method.uses_secret());
+            let oauth_client_secret_configured = confidential.then(|| {
+                oauth_route
+                    .as_ref()
+                    .is_some_and(OAuthRoute::has_client_secret)
+            });
+            let oauth_client_revision = oauth_route
+                .as_ref()
+                .filter(|_| confidential)
+                .map(OAuthRoute::client_revision);
+            let mut oauth_status = server_config.oauth.as_ref().map(|_| {
+                if !recent_error
+                    .as_deref()
+                    .is_some_and(|error| error.contains(AUTH_REQUIRED))
+                    && oauth_route.as_ref().is_some_and(OAuthRoute::is_signed_in)
+                {
+                    "signedIn"
+                } else {
+                    "required"
+                }
+            });
             let (status, error, tools) = if server_config.disabled {
                 ("disabled".to_string(), None, Vec::new())
-            } else if let Some(connection) = self.servers.get(id).map(|entry| entry.clone()) {
+            } else if oauth_status == Some("required") {
+                ("authRequired".to_string(), None, Vec::new())
+            } else if let Some(connection) = connection {
                 let tools = connection
                     .tools()
                     .await
                     .into_iter()
+                    .filter(|tool| tool.model_visible)
                     .map(|tool| McpToolStatus {
+                        exposure: server_config.exposure_for(&tool.name),
                         name: tool.name,
                         description: tool.description,
                         read_only: tool.read_only,
+                        app_resource_uri: if server_config.allow_app_previews && supports_resources
+                        {
+                            tool.app_resource_uri
+                        } else {
+                            None
+                        },
                     })
                     .collect();
-                ("running".to_string(), None, tools)
-            } else if let Some(error) = self.errors.get(id).map(|entry| entry.message.clone()) {
+                if connection.oauth_needs_attention() {
+                    oauth_status = Some("required");
+                    ("authRequired".to_string(), None, Vec::new())
+                } else {
+                    ("running".to_string(), None, tools)
+                }
+            } else if let Some(error) = recent_error {
                 ("error".to_string(), Some(error), Vec::new())
             } else {
                 ("stopped".to_string(), None, Vec::new())
@@ -182,12 +402,16 @@ impl McpManager {
             servers.push(McpServerStatus {
                 id: id.clone(),
                 transport,
+                supports_resources: supports_resources && status == "running",
                 status,
                 error,
                 command,
                 url,
                 disabled: server_config.disabled,
                 tools,
+                oauth_status,
+                oauth_client_secret_configured,
+                oauth_client_revision,
             });
         }
         servers.sort_by(|left, right| left.id.cmp(&right.id));
@@ -199,7 +423,11 @@ impl McpManager {
     }
 
     pub async fn ensure_all(&self) {
-        let Ok(config) = load_mcp_config(&self.config_path) else {
+        let Ok(config) = self.load_configuration() else {
+            if self.project.is_some() {
+                self.servers.clear();
+                self.errors.clear();
+            }
             return;
         };
         self.evict_stale_entries(&config);
@@ -208,32 +436,254 @@ impl McpManager {
             if server_config.disabled {
                 continue;
             }
-            let failed_recently = self
-                .errors
-                .get(id)
-                .is_some_and(|e| e.at.elapsed() < MCP_ERROR_RETRY_AFTER);
-            if self.servers.contains_key(id) || failed_recently || self.starting.contains_key(id) {
+            if let Some(connection) = self.servers.get(id).map(|entry| entry.clone()) {
+                if !connection.oauth_was_rejected() {
+                    continue;
+                }
+                if self
+                    .servers
+                    .remove_if(id, |_, current| Arc::ptr_eq(current, &connection))
+                    .is_some()
+                {
+                    self.record_error(
+                        id.clone(),
+                        super::oauth::auth_error(),
+                        server_config.clone(),
+                    );
+                }
                 continue;
             }
-            self.starting.insert(id.clone(), ());
-            let id = id.clone();
-            let server_config = server_config.clone();
-            pending.push(async move {
-                let result = connect_server_with_timeout(id.clone(), server_config.clone()).await;
-                (id, server_config, result)
+            let failed_recently = self.errors.get(id).is_some_and(|error| {
+                self.oauth_revision(id, server_config) == error.oauth_revision
+                    && (error.at.elapsed() < MCP_ERROR_RETRY_AFTER
+                        || (server_config.oauth.is_some() && error.message.contains(AUTH_REQUIRED)))
             });
-        }
-        let results = futures::future::join_all(pending).await;
-        for (id, server_config, result) in results {
-            self.starting.remove(&id);
-            match result {
-                Ok(connection) => {
-                    self.errors.remove(&id);
-                    self.servers.insert(id, Arc::new(connection));
-                }
-                Err(error) => self.record_error(id, error, server_config),
+            if failed_recently {
+                continue;
+            }
+            if let Some(startup) = self.start(id) {
+                pending.push(self.connect(startup, server_config.clone()));
             }
         }
+        futures::future::join_all(pending).await;
+    }
+
+    pub(crate) async fn resource_servers(&self) -> ResourceServers {
+        let Ok(config) = self.load_configuration() else {
+            return BTreeMap::new();
+        };
+        let pending = config
+            .mcp_servers
+            .into_iter()
+            .filter(|(id, server)| {
+                resources::valid_server_id(id) && !server.disabled && server.allow_resources
+            })
+            .map(|(id, server)| async move {
+                self.resource_connection(&id, &server)
+                    .await
+                    .ok()
+                    .map(|connection| (id, connection))
+            });
+        futures::future::join_all(pending)
+            .await
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    fn effective_resource_config(&self, id: &str) -> Result<McpServerConfig, String> {
+        if !resources::valid_server_id(id) {
+            return Err("Invalid MCP server ID.".into());
+        }
+        let config = self
+            .load_configuration()
+            .map_err(|_| "Could not load the active MCP configuration.")?;
+        config
+            .mcp_servers
+            .get(id)
+            .filter(|server| !server.disabled && server.allow_resources)
+            .cloned()
+            .ok_or_else(|| "Read-only resources are not enabled for this MCP server.".into())
+    }
+
+    async fn resource_connection(
+        &self,
+        id: &str,
+        server: &McpServerConfig,
+    ) -> Result<Arc<McpServerConnection>, String> {
+        let current = self.effective_resource_config(id)?;
+        if !current.same_connection(server) {
+            return Err("The MCP server configuration changed.".into());
+        }
+        self.servers.remove_if(id, |_, connection| {
+            !connection.config.same_connection(&current)
+        });
+        if self.errors.get(id).is_some_and(|error| {
+            error.config.same_connection(&current)
+                && error.oauth_revision == self.oauth_revision(id, &current)
+                && (error.at.elapsed() < MCP_ERROR_RETRY_AFTER
+                    || error.message.contains(AUTH_REQUIRED))
+        }) {
+            return Err(
+                "MCP resource server is not connected; check MCP settings and retry.".into(),
+            );
+        }
+        let connection = self
+            .connect_single(id, current)
+            .await
+            .map_err(|_| "Could not connect to the MCP resource server; check MCP settings.")?;
+        if !connection.supports_resources() || connection.oauth_needs_attention() {
+            return Err(
+                "The MCP server does not currently offer authenticated resource access.".into(),
+            );
+        }
+        self.check_resource_route(id, &connection)?;
+        Ok(connection)
+    }
+
+    pub(crate) fn check_resource_route(
+        &self,
+        id: &str,
+        connection: &Arc<McpServerConnection>,
+    ) -> Result<(), String> {
+        let current = self.effective_resource_config(id)?;
+        if !connection.config.same_connection(&current)
+            || !self
+                .servers
+                .get(id)
+                .is_some_and(|entry| Arc::ptr_eq(entry.value(), connection))
+            || connection.oauth_needs_attention()
+        {
+            return Err(
+                "The MCP resource server changed or disconnected. Refresh and try again.".into(),
+            );
+        }
+        Ok(())
+    }
+
+    pub async fn set_resources_enabled(&self, id: &str, enabled: bool) -> AppResult<()> {
+        let _write = self.config_write.lock().await;
+        let mut config = load_mcp_config(&self.config_path)?;
+        let server = config
+            .mcp_servers
+            .get_mut(id)
+            .ok_or_else(|| AppError::NotFound(format!("MCP server '{id}'")))?;
+        server.allow_resources = enabled;
+        save_mcp_config(&self.config_path, &config)
+    }
+
+    pub async fn list_resources(
+        &self,
+        id: &str,
+        templates: bool,
+        cursor: Option<&str>,
+    ) -> Result<McpResourcePage, String> {
+        if let Some(cursor) = cursor {
+            resources::cursor_param(cursor)?;
+        }
+        let server = self.effective_resource_config(id)?;
+        let connection = self.resource_connection(id, &server).await?;
+        self.list_advertised_resources(id, &connection, templates, cursor)
+            .await
+    }
+
+    pub async fn read_resource(&self, id: &str, uri: &str) -> Result<McpResourceRead, String> {
+        resources::read_uri(uri)?;
+        let server = self.effective_resource_config(id)?;
+        let connection = self.resource_connection(id, &server).await?;
+        self.read_advertised_resource(id, &connection, uri).await
+    }
+
+    fn check_app_preview_route(
+        &self,
+        id: &str,
+        connection: &Arc<McpServerConnection>,
+    ) -> Result<(), String> {
+        let config = load_mcp_config(&self.config_path)
+            .map_err(|_| "Could not load the active MCP configuration.")?;
+        if !config.mcp_servers.get(id).is_some_and(|server| {
+            !server.disabled
+                && server.allow_app_previews
+                && server.same_connection(&connection.config)
+        }) || !self
+            .servers
+            .get(id)
+            .is_some_and(|entry| Arc::ptr_eq(entry.value(), connection))
+            || !connection.supports_resources()
+            || connection.oauth_needs_attention()
+        {
+            return Err("MCP App previews are disabled or the global connection changed.".into());
+        }
+        Ok(())
+    }
+
+    pub async fn read_app_preview(
+        &self,
+        id: &str,
+        tool: &str,
+        uri: &str,
+    ) -> Result<String, String> {
+        if self.project.is_some() || !resources::valid_server_id(id) || !apps::valid_uri(uri) {
+            return Err("Invalid global MCP App preview request.".into());
+        }
+        let connection = self
+            .servers
+            .get(id)
+            .map(|entry| entry.clone())
+            .ok_or("Connect to the global MCP server before previewing an App.")?;
+        self.check_app_preview_route(id, &connection)?;
+        tokio::time::timeout(MCP_RESOURCE_TIMEOUT, async {
+            let inventory = connection
+                .refresh_tools()
+                .await
+                .map_err(|_| "Could not verify the MCP App tool inventory.")?;
+            let unavailable = || "The tool no longer advertises this MCP App resource.".to_string();
+            if !advertises_app(&inventory, tool, uri) || !connection.has_cached_app(tool, uri).await
+            {
+                return Err(unavailable());
+            }
+            self.check_app_preview_route(id, &connection)?;
+            let html = connection.read_app_preview(uri).await?;
+            if !connection.has_cached_app(tool, uri).await {
+                return Err(unavailable());
+            }
+            self.check_app_preview_route(id, &connection)?;
+            Ok(html)
+        })
+        .await
+        .map_err(|_| "MCP App preview timed out.")?
+    }
+
+    pub(crate) async fn list_advertised_resources(
+        &self,
+        id: &str,
+        connection: &Arc<McpServerConnection>,
+        templates: bool,
+        cursor: Option<&str>,
+    ) -> Result<McpResourcePage, String> {
+        self.check_resource_route(id, connection)?;
+        let result = tokio::time::timeout(
+            MCP_RESOURCE_TIMEOUT,
+            connection.list_resources(templates, cursor),
+        )
+        .await
+        .map_err(|_| "MCP resource listing timed out.")??;
+        self.check_resource_route(id, connection)?;
+        Ok(result)
+    }
+
+    pub(crate) async fn read_advertised_resource(
+        &self,
+        id: &str,
+        connection: &Arc<McpServerConnection>,
+        uri: &str,
+    ) -> Result<McpResourceRead, String> {
+        self.check_resource_route(id, connection)?;
+        let result = tokio::time::timeout(MCP_RESOURCE_TIMEOUT, connection.read_resource(uri))
+            .await
+            .map_err(|_| "MCP resource read timed out.")??;
+        self.check_resource_route(id, connection)?;
+        Ok(result)
     }
 
     async fn connect_single(
@@ -244,46 +694,79 @@ impl McpManager {
         if let Some(connection) = self.servers.get(id).map(|entry| entry.clone()) {
             return Ok(connection);
         }
-        if self.starting.contains_key(id) {
-            return Err(format!(
-                "MCP server '{id}' is still connecting; retry shortly"
-            ));
-        }
-        self.starting.insert(id.to_string(), ());
-        let result = connect_server_with_timeout(id.to_string(), server_config.clone()).await;
-        self.starting.remove(id);
-        match result {
-            Ok(connection) => {
-                self.errors.remove(id);
-                let arc = Arc::new(connection);
-                self.servers.insert(id.to_string(), Arc::clone(&arc));
-                Ok(arc)
-            }
-            Err(error) => {
-                self.record_error(id.to_string(), error.clone(), server_config);
-                Err(error)
-            }
-        }
+        let startup = self
+            .start(id)
+            .ok_or_else(|| format!("MCP server '{id}' is still connecting; retry shortly"))?;
+        self.connect(startup, server_config).await
     }
 
     pub async fn tool_definitions(&self) -> Vec<ToolDefinition> {
+        self.catalog()
+            .await
+            .into_values()
+            .filter(|tool| tool.exposure == McpToolExposure::Direct)
+            .map(|tool| Arc::unwrap_or_clone(tool.definition))
+            .collect()
+    }
+
+    pub(crate) async fn catalog(&self) -> BTreeMap<String, McpCatalogTool> {
         self.ensure_all().await;
-        let mut servers: Vec<(String, Arc<McpServerConnection>)> = self
+        let servers: Vec<_> = self
             .servers
             .iter()
             .map(|entry| (entry.key().clone(), entry.value().clone()))
             .collect();
-        // Sort deterministically by server_id and tool name so KV prompt cache prefixes never churn.
-        servers.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut definitions = Vec::new();
-        for (server_id, connection) in servers {
-            let mut tools = connection.tools().await;
-            tools.sort_by(|a, b| a.name.cmp(&b.name));
+        let inventories = futures::future::join_all(servers.into_iter().map(
+            |(server_id, connection)| async move {
+                let tools = if connection.oauth_needs_attention() {
+                    Vec::new()
+                } else {
+                    connection.tools().await
+                };
+                (server_id, connection, tools)
+            },
+        ))
+        .await;
+        let Ok(config) = self.load_configuration() else {
+            return BTreeMap::new();
+        };
+        let mut catalog = BTreeMap::new();
+        let mut seen = HashSet::new();
+        for (server_id, connection, tools) in inventories {
+            let Some(server) = config
+                .mcp_servers
+                .get(&server_id)
+                .filter(|server| !server.disabled && server.same_connection(&connection.config))
+            else {
+                continue;
+            };
+            if connection.oauth_needs_attention() {
+                continue;
+            }
+            let config = Arc::new(server.clone());
             for tool in tools {
-                definitions.push(tool_definition(&server_id, &tool));
+                let name = safe_tool_name(&server_id, &tool.name);
+                if !seen.insert(name.clone()) {
+                    catalog.remove(&name);
+                    continue;
+                }
+                let exposure = server.exposure_for(&tool.name);
+                if tool.model_visible && exposure != McpToolExposure::Hidden {
+                    catalog.insert(
+                        name,
+                        McpCatalogTool {
+                            server_id: server_id.clone(),
+                            raw_name: tool.name.clone(),
+                            definition: Arc::new(tool_definition(&server_id, &tool)),
+                            exposure,
+                            project: self.project.is_some(),
+                            config: Arc::clone(&config),
+                        },
+                    );
+                }
             }
         }
-        definitions
+        catalog
     }
 
     async fn invoke_on_connection(
@@ -301,8 +784,13 @@ impl McpManager {
         if let Err(error) = &result {
             // JSON-RPC application errors (bad arguments, unknown tool) do not
             // mean the transport is dead; keep the connection for the next call.
-            if !error.starts_with("MCP error ") && error != "MCP tool call cancelled" {
-                self.servers.remove(server_id);
+            if !error.starts_with("MCP error ")
+                && error != "MCP tool call cancelled"
+                && self
+                    .servers
+                    .remove_if(server_id, |_, current| Arc::ptr_eq(connection, current))
+                    .is_some()
+            {
                 self.record_error(
                     server_id.to_string(),
                     error.clone(),
@@ -313,33 +801,61 @@ impl McpManager {
         result
     }
 
+    pub(crate) async fn execute_advertised_tool(
+        &self,
+        tool: &McpCatalogTool,
+        arguments: serde_json::Value,
+        cancel: CancellationToken,
+    ) -> Result<ToolExecutionOutput, String> {
+        let unavailable =
+            || "MCP tool is no longer available under the current configuration".to_string();
+        let connection = self
+            .servers
+            .get(&tool.server_id)
+            .map(|entry| entry.clone())
+            .filter(|connection| connection.config.same_connection(&tool.config))
+            .ok_or_else(unavailable)?;
+        let inventory = connection.cached_tools().await;
+        let mut matching = inventory
+            .iter()
+            .filter(|candidate| candidate.name == tool.raw_name);
+        let exists = matching.next().is_some_and(|candidate| {
+            candidate.model_visible && candidate.input_schema == tool.definition.parameters
+        }) && matching.next().is_none();
+        let config = self
+            .load_configuration()
+            .map_err(|error| error.to_string())?;
+        if !exists
+            || tool.project != self.project.is_some()
+            || tool.current_exposure(&config) != Some(tool.exposure)
+        {
+            return Err(unavailable());
+        }
+        self.invoke_on_connection(
+            &tool.server_id,
+            &connection,
+            &tool.raw_name,
+            arguments,
+            cancel,
+        )
+        .await
+    }
+
     pub async fn execute_tool(
         &self,
         name: &str,
         arguments: serde_json::Value,
         cancel: CancellationToken,
     ) -> Option<Result<ToolExecutionOutput, String>> {
-        self.ensure_all().await;
-        let mut servers: Vec<(String, Arc<McpServerConnection>)> = self
-            .servers
-            .iter()
-            .map(|entry| (entry.key().clone(), entry.value().clone()))
-            .collect();
-        servers.sort_by(|a, b| a.0.cmp(&b.0));
-        for (server_id, connection) in &servers {
-            if let Some(tool) = connection
-                .cached_tools()
-                .await
-                .into_iter()
-                .find(|tool| safe_tool_name(server_id, &tool.name) == name)
-            {
-                return Some(
-                    self.invoke_on_connection(server_id, connection, &tool.name, arguments, cancel)
-                        .await,
-                );
+        let catalog = self.catalog().await;
+        if let Some(tool) = catalog.get(name) {
+            if tool.exposure == McpToolExposure::Direct {
+                return Some(self.execute_advertised_tool(tool, arguments, cancel).await);
             }
+            return Some(Err(
+                "Deferred MCP tools must be discovered first".to_string()
+            ));
         }
-
         let config = load_mcp_config(&self.config_path).ok()?;
         let server_ids: Vec<&str> = config.mcp_servers.keys().map(String::as_str).collect();
         let target_id = match_server_id_for_tool(name, server_ids)?;
@@ -351,27 +867,20 @@ impl McpManager {
         }
 
         if let Some(connection) = self.servers.get(&target_id).map(|entry| entry.clone()) {
-            let fresh_tools = connection.tools().await;
-            if let Some(tool) = fresh_tools
-                .iter()
-                .find(|tool| safe_tool_name(&target_id, &tool.name) == name)
-            {
-                return Some(
-                    self.invoke_on_connection(
-                        &target_id,
-                        &connection,
-                        &tool.name,
-                        arguments,
-                        cancel,
-                    )
-                    .await,
-                );
-            }
-            return Some(Err(missing_tool_error(&target_id, name, &fresh_tools)));
+            let tools = connection.cached_tools().await;
+            return Some(Err(missing_tool_error(
+                &target_id,
+                name,
+                &tools,
+                server_config,
+            )));
         }
 
         if let Some(err) = self.errors.get(&target_id) {
-            if err.at.elapsed() < MCP_DIRECT_CALL_RETRY_AFTER {
+            if err.oauth_revision == self.oauth_revision(&target_id, server_config)
+                && (err.at.elapsed() < MCP_DIRECT_CALL_RETRY_AFTER
+                    || (server_config.oauth.is_some() && err.message.contains(AUTH_REQUIRED)))
+            {
                 return Some(Err(format!(
                     "MCP server '{target_id}' is not connected: {}",
                     err.message
@@ -381,23 +890,19 @@ impl McpManager {
 
         match self.connect_single(&target_id, server_config.clone()).await {
             Ok(connection) => {
-                let tools = connection.cached_tools().await;
-                if let Some(tool) = tools
-                    .iter()
-                    .find(|tool| safe_tool_name(&target_id, &tool.name) == name)
+                let catalog = self.catalog().await;
+                if let Some(tool) = catalog
+                    .get(name)
+                    .filter(|tool| tool.exposure == McpToolExposure::Direct)
                 {
-                    Some(
-                        self.invoke_on_connection(
-                            &target_id,
-                            &connection,
-                            &tool.name,
-                            arguments,
-                            cancel,
-                        )
-                        .await,
-                    )
+                    Some(self.execute_advertised_tool(tool, arguments, cancel).await)
                 } else {
-                    Some(Err(missing_tool_error(&target_id, name, &tools)))
+                    let tools = connection.cached_tools().await;
+                    let config = load_mcp_config(&self.config_path).ok()?;
+                    let server = config.mcp_servers.get(&target_id).filter(|server| {
+                        !server.disabled && server.same_connection(&connection.config)
+                    })?;
+                    Some(Err(missing_tool_error(&target_id, name, &tools, server)))
                 }
             }
             Err(error) => Some(Err(format!(
@@ -432,6 +937,68 @@ impl McpManager {
         Ok(())
     }
 
+    fn oauth_route(&self, id: &str) -> AppResult<(McpServerConfig, OAuthRoute)> {
+        let mut config = load_mcp_config(&self.config_path)?;
+        let server = config
+            .mcp_servers
+            .remove(id)
+            .ok_or_else(|| AppError::NotFound(format!("MCP server '{id}'")))?;
+        if server.oauth.is_none() {
+            return Err(AppError::InvalidArg(
+                "Enable OAuth on this MCP server first".into(),
+            ));
+        }
+        let route = OAuthRoute::new(&self.config_path, id, &server)?;
+        Ok((server, route))
+    }
+
+    pub async fn oauth_login<F>(&self, id: &str, open_browser: F) -> AppResult<()>
+    where
+        F: FnOnce(&reqwest::Url) -> AppResult<()>,
+    {
+        let (server, route) = self.oauth_route(id)?;
+        server.validate().map_err(AppError::InvalidArg)?;
+        route.login(open_browser).await?;
+        self.restart_server(id).await
+    }
+
+    pub async fn oauth_logout(&self, id: &str) -> AppResult<()> {
+        let _write = self.config_write.lock().await;
+        let config = load_mcp_config(&self.config_path)?;
+        if !config
+            .mcp_servers
+            .get(id)
+            .is_some_and(|server| server.oauth.is_some())
+        {
+            return Err(AppError::NotFound(format!("MCP OAuth server '{id}'")));
+        }
+        let _credential = lock_for_server(&self.config_path, id)?;
+        forget_for_server(&self.config_path, id)?;
+        self.starting.remove(id);
+        self.servers.remove(id);
+        self.errors.remove(id);
+        Ok(())
+    }
+
+    pub async fn set_oauth_client_secret(
+        &self,
+        id: &str,
+        expected_revision: &str,
+        value: Option<String>,
+    ) -> AppResult<()> {
+        let _write = self.config_write.lock().await;
+        let _credential = lock_for_server(&self.config_path, id)?;
+        let (_, route) = self.oauth_route(id)?;
+        if route.client_revision() != expected_revision {
+            return Err(AppError::Config("MCP OAuth client configuration changed. Refresh the server before changing its secret.".into()));
+        }
+        route.replace_client_secret(value)?;
+        self.starting.remove(id);
+        self.servers.remove(id);
+        self.errors.remove(id);
+        Ok(())
+    }
+
     pub async fn upsert_server(&self, id: &str, server: McpServerConfig) -> AppResult<()> {
         let id = id.trim();
         if id.is_empty() {
@@ -442,32 +1009,226 @@ impl McpManager {
         server
             .validate()
             .map_err(|error| AppError::InvalidArg(format!("MCP server '{id}': {error}")))?;
-        let mut config = load_mcp_config(&self.config_path)?;
-        config.mcp_servers.insert(id.to_string(), server);
-        save_mcp_config(&self.config_path, &config)?;
-        self.servers.remove(id);
-        self.errors.remove(id);
-        self.starting.remove(id);
+        {
+            let _write = self.config_write.lock().await;
+            let mut config = load_mcp_config(&self.config_path)?;
+            let changes_route = config.mcp_servers.get(id).is_some_and(|previous| {
+                previous.oauth.is_some() && !previous.same_connection(&server)
+            });
+            let changes_client = changes_route
+                && config
+                    .mcp_servers
+                    .get(id)
+                    .is_some_and(|previous| !self.same_oauth_client(id, previous, &server));
+            let _credential = changes_route
+                .then(|| lock_for_server(&self.config_path, id))
+                .transpose()?;
+            config.mcp_servers.insert(id.to_string(), server);
+            save_mcp_config(&self.config_path, &config)?;
+            if changes_route {
+                forget_for_server(&self.config_path, id)?;
+            }
+            if changes_client {
+                forget_client_for_server(&self.config_path, id)?;
+            }
+        }
         self.ensure_all().await;
         Ok(())
     }
 
-    pub async fn delete_server(&self, id: &str) -> AppResult<()> {
-        let mut config = load_mcp_config(&self.config_path)?;
-        if config.mcp_servers.remove(id).is_none() {
-            return Err(AppError::NotFound(format!("MCP server '{id}'")));
+    pub async fn set_tool_exposure(
+        &self,
+        id: &str,
+        tool_name: &str,
+        exposure: Option<McpToolExposure>,
+    ) -> AppResult<()> {
+        if tool_name.trim().is_empty() {
+            return Err(AppError::InvalidArg(
+                "MCP tool name must not be empty".into(),
+            ));
         }
+        let _write = self.config_write.lock().await;
+        let mut config = load_mcp_config(&self.config_path)?;
+        let server = config
+            .mcp_servers
+            .get_mut(id)
+            .ok_or_else(|| AppError::NotFound(format!("MCP server '{id}'")))?;
+        if let Some(exposure) = exposure {
+            server.tool_exposure.insert(tool_name.to_string(), exposure);
+        } else {
+            server.tool_exposure.remove(tool_name);
+        }
+        save_mcp_config(&self.config_path, &config)
+    }
+
+    pub async fn delete_server(&self, id: &str) -> AppResult<()> {
+        let _write = self.config_write.lock().await;
+        let mut config = load_mcp_config(&self.config_path)?;
+        let previous = config
+            .mcp_servers
+            .remove(id)
+            .ok_or_else(|| AppError::NotFound(format!("MCP server '{id}'")))?;
+        let _credential = previous
+            .oauth
+            .is_some()
+            .then(|| lock_for_server(&self.config_path, id))
+            .transpose()?;
         save_mcp_config(&self.config_path, &config)?;
+        if previous.oauth.is_some() {
+            forget_for_server(&self.config_path, id)?;
+            forget_client_for_server(&self.config_path, id)?;
+        }
+        self.starting.remove(id);
         self.servers.remove(id);
         self.errors.remove(id);
         Ok(())
     }
 
     pub async fn save_config(&self, config: McpConfig) -> AppResult<()> {
-        save_mcp_config(&self.config_path, &config)?;
-        self.servers.clear();
-        self.errors.clear();
+        {
+            let _write = self.config_write.lock().await;
+            let changed: Vec<_> = load_mcp_config(&self.config_path)?
+                .mcp_servers
+                .into_iter()
+                .filter(|(id, previous)| {
+                    previous.oauth.is_some()
+                        && !config
+                            .mcp_servers
+                            .get(id)
+                            .is_some_and(|server| server.same_connection(previous))
+                })
+                .map(|(id, previous)| {
+                    let changes_client = config
+                        .mcp_servers
+                        .get(&id)
+                        .is_none_or(|next| !self.same_oauth_client(&id, &previous, next));
+                    (id, changes_client)
+                })
+                .collect();
+            let _credentials = changed
+                .iter()
+                .map(|(id, _)| lock_for_server(&self.config_path, id))
+                .collect::<AppResult<Vec<_>>>()?;
+            save_mcp_config(&self.config_path, &config)?;
+            for (id, changes_client) in changed {
+                forget_for_server(&self.config_path, &id)?;
+                if changes_client {
+                    forget_client_for_server(&self.config_path, &id)?;
+                }
+            }
+        }
         self.ensure_all().await;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcp::discovery::Discovery;
+    use serde_json::json;
+
+    #[test]
+    fn search_caps_results_and_evictions_and_reloads_policy() {
+        let server_id = "notes";
+        let server = Arc::new(McpServerConfig {
+            default_tool_exposure: McpToolExposure::Deferred,
+            ..Default::default()
+        });
+        let mut config = McpConfig::default();
+        config
+            .mcp_servers
+            .insert(server_id.into(), (*server).clone());
+        let catalog: BTreeMap<_, _> = (0..16)
+            .rev()
+            .map(|index| {
+                let raw_name = format!("note_{index:02}");
+                let name = safe_tool_name(server_id, &raw_name);
+                let tool = McpCatalogTool {
+                    server_id: server_id.into(),
+                    raw_name,
+                    definition: Arc::new(ToolDefinition {
+                        name: name.clone(),
+                        description: "检索便签".into(),
+                        parameters: json!({}),
+                    }),
+                    exposure: McpToolExposure::Deferred,
+                    project: false,
+                    config: Arc::clone(&server),
+                };
+                (name, tool)
+            })
+            .collect();
+        let mut discovery = Discovery::default();
+        assert!(discovery
+            .search(
+                &catalog,
+                |tool| tool.current_exposure(&config) == Some(tool.exposure),
+                &json!({"query": 3})
+            )
+            .is_err());
+        assert!(discovery
+            .search(
+                &catalog,
+                |tool| tool.current_exposure(&config) == Some(tool.exposure),
+                &json!({"query": " "})
+            )
+            .unwrap()
+            .contains("[\"notes\"]"));
+        assert!(discovery
+            .advertised(&catalog, |tool| tool.current_exposure(&config)
+                == Some(tool.exposure))
+            .1
+            .is_empty());
+        let result = discovery
+            .search(
+                &catalog,
+                |tool| tool.current_exposure(&config) == Some(tool.exposure),
+                &json!({"query": "检索便签"}),
+            )
+            .unwrap();
+        assert!(result.contains("More matches exist") && !result.contains("note_05"));
+        assert_eq!(
+            discovery
+                .advertised(&catalog, |tool| tool.current_exposure(&config)
+                    == Some(tool.exposure))
+                .1
+                .len(),
+            5
+        );
+        for index in 5..16 {
+            let query = format!("NOTE_{index:02}");
+            discovery
+                .search(
+                    &catalog,
+                    |tool| tool.current_exposure(&config) == Some(tool.exposure),
+                    &json!({"query": query}),
+                )
+                .unwrap();
+        }
+        let (_, visible) = discovery.advertised(&catalog, |tool| {
+            tool.current_exposure(&config) == Some(tool.exposure)
+        });
+        assert_eq!(visible.len(), 12);
+        assert_eq!(visible.first_key_value().unwrap().0, &"mcp__notes__note_04");
+        config
+            .mcp_servers
+            .get_mut(server_id)
+            .unwrap()
+            .tool_exposure
+            .insert("note_04".into(), McpToolExposure::Hidden);
+        assert!(!discovery
+            .advertised(&catalog, |tool| tool.current_exposure(&config)
+                == Some(tool.exposure))
+            .1
+            .contains_key("mcp__notes__note_04"));
+        assert!(!discovery
+            .search(
+                &catalog,
+                |tool| tool.current_exposure(&config) == Some(tool.exposure),
+                &json!({"query": "note_04"})
+            )
+            .unwrap()
+            .contains("note_04"));
     }
 }

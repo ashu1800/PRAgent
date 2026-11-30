@@ -23,6 +23,16 @@ mod dpapi {
 
     #[link(name = "crypt32")]
     extern "system" {
+        fn CryptProtectData(
+            data_in: *const DataBlob,
+            data_descr: *const u16,
+            optional_entropy: *const DataBlob,
+            reserved: *mut c_void,
+            prompt_struct: *mut c_void,
+            flags: u32,
+            data_out: *mut DataBlob,
+        ) -> i32;
+
         fn CryptUnprotectData(
             data_in: *const DataBlob,
             data_descr: *mut *mut u16,
@@ -40,6 +50,36 @@ mod dpapi {
     }
 
     const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
+
+    pub fn protect(plain: &str) -> std::io::Result<String> {
+        let mut bytes = plain.as_bytes().to_vec();
+        let input = DataBlob {
+            cb_data: u32::try_from(bytes.len()).map_err(std::io::Error::other)?,
+            pb_data: bytes.as_mut_ptr(),
+        };
+        let mut output = DataBlob {
+            cb_data: 0,
+            pb_data: ptr::null_mut(),
+        };
+        if unsafe {
+            CryptProtectData(
+                &input,
+                ptr::null(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        } == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        let cipher = unsafe { std::slice::from_raw_parts(output.pb_data, output.cb_data as usize) };
+        let encoded = format!("{DPAPI_PREFIX}{}", BASE64.encode(cipher));
+        unsafe { LocalFree(output.pb_data.cast()) };
+        Ok(encoded)
+    }
 
     pub fn unprotect(encoded: &str) -> Option<String> {
         let b64 = encoded.strip_prefix(DPAPI_PREFIX)?;
@@ -73,6 +113,28 @@ mod dpapi {
             LocalFree(out_blob.pb_data.cast());
         }
         plain
+    }
+}
+
+pub(crate) fn protect_local_secret(value: &str) -> AppResult<String> {
+    #[cfg(windows)]
+    {
+        Ok(dpapi::protect(value)?)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(value.to_string())
+    }
+}
+
+pub(crate) fn read_local_secret(value: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        dpapi::unprotect(value)
+    }
+    #[cfg(not(windows))]
+    {
+        is_usable_secret(value).then(|| value.to_owned())
     }
 }
 

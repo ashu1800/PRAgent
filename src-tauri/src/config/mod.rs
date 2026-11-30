@@ -4,6 +4,7 @@ pub mod models;
 pub mod oauth;
 pub mod paths;
 pub mod pricing;
+pub mod project_trust;
 pub mod settings;
 pub mod ui_prefs;
 
@@ -123,8 +124,26 @@ fn replace_file_windows(src: &Path, dst: &Path) -> std::io::Result<()> {
         ) -> i32;
     }
 
-    let src_w: Vec<u16> = src.as_os_str().encode_wide().chain(Some(0)).collect();
-    let dst_w: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
+    let parent = src
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .canonicalize()?;
+    let wide_path = |path: &Path| {
+        let name = path.file_name().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "Missing file name")
+        })?;
+        Ok::<Vec<u16>, std::io::Error>(
+            parent
+                .join(name)
+                .as_os_str()
+                .encode_wide()
+                .chain(Some(0))
+                .collect(),
+        )
+    };
+    let src_w = wide_path(src)?;
+    let dst_w = wide_path(dst)?;
 
     for attempt in 0..5u64 {
         let ok = unsafe {
@@ -168,17 +187,11 @@ pub struct ConfigBundle {
 pub fn load_config_bundle(cwd: Option<&std::path::Path>) -> AppResult<ConfigBundle> {
     let paths = PiPaths::resolve();
     let global_settings = settings::load_settings(&paths.global_settings_path())?;
-    let project_settings = match cwd {
-        Some(dir) => {
-            let p = paths.project_settings_path(dir);
-            if p.exists() {
-                Some(settings::load_settings(&p)?)
-            } else {
-                None
-            }
-        }
-        None => None,
-    };
+    let trust = cwd.and_then(|dir| project_trust::ProjectTrust::inspect(&paths, dir).ok());
+    let project_settings = cwd
+        .map(|dir| settings::load_project_settings_for_trust(&paths, dir, trust.as_ref()))
+        .transpose()?
+        .flatten();
     let effective_settings = settings::merge_settings(&global_settings, project_settings.as_ref());
     let models_config = models::load_models_config(&paths.models_path())?;
     let mut resolved_providers = models::build_resolved_providers(&models_config);

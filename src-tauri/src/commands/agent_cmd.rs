@@ -10,13 +10,16 @@ use tauri::ipc::Channel;
 use tauri::State;
 use tokio::sync::mpsc;
 
-use crate::agent::runner::{start_agent_run, AgentStreamEvent, EventSink};
+use crate::agent::runner::{start_agent_run, AgentStreamEvent, EventSink, InitialUserMessage};
 use crate::agent::state::{
     ActiveRunHandle, AppRuntimeState, PlanReviewDecision, QueuedInput, ToolApprovalDecision,
 };
+use crate::agent::user_question::{self, UserQuestionReply};
 use crate::config::models::{build_resolved_providers, find_resolved_model, load_models_config};
 use crate::config::paths::PiPaths;
-use crate::config::settings::{load_settings, merge_settings, save_settings, ThinkingLevel};
+use crate::config::settings::{
+    load_project_settings, load_settings, merge_settings, save_settings, ThinkingLevel,
+};
 use crate::error::{AppError, AppResult};
 use crate::llm::{AgentMessage, ImageAttachment, ToolResultContentPart, UserContentPart};
 use crate::session::goal::{human_goal_action, GoalState, DEFAULT_MAX_GOAL_ROUNDS};
@@ -39,20 +42,24 @@ pub async fn agent_prompt(
     text: String,
     images: Option<Vec<ImageAttachment>>,
     mode: Option<String>,
+    expand_resources: Option<bool>,
     on_event: Channel<AgentStreamEvent>,
 ) -> AppResult<PromptAck> {
-    let session_arc = state
-        .sessions
-        .get(&session_id)
-        .map(|r| Arc::clone(r.value()))
-        .ok_or_else(|| AppError::NotFound(format!("Session not loaded: {session_id}")))?;
+    let session_arc = loaded_session(&state, &session_id)?;
 
     let raw_imgs = images.unwrap_or_default();
     let cwd = {
         let mgr = session_arc.lock().await;
+        mgr.header.ensure_workspace_available()?;
         PathBuf::from(&mgr.header.cwd)
     };
+    let text = if expand_resources == Some(true) {
+        crate::resources::expand_resource_prompt(&PiPaths::resolve(), &cwd, &text).unwrap_or(text)
+    } else {
+        text
+    };
     let (prepared_text, prepared_imgs) = prepare_user_prompt_parts(&cwd, &text, raw_imgs);
+    let mut mgr = session_arc.lock().await;
 
     if state.is_branch_switching(&session_id) {
         return Err(AppError::Session(
@@ -64,39 +71,23 @@ pub async fn agent_prompt(
     match state.active_runs.entry(session_id.clone()) {
         dashmap::mapref::entry::Entry::Occupied(entry) => {
             let active = entry.get();
-            let queue_mode = mode.unwrap_or_else(|| "steer".to_string());
-            let item = QueuedInput {
-                id: uuid::Uuid::new_v4().to_string()[..8].to_string(),
-                text: prepared_text,
-                images: prepared_imgs,
-                mode: queue_mode.clone(),
-                created_at: Utc::now().timestamp_millis(),
-            };
-            let (steering, follow_up) = {
-                let mut guard = active.queues.lock().unwrap_or_else(|e| e.into_inner());
-                if queue_mode == "followUp" {
-                    guard.follow_up.push_back(item);
-                } else {
-                    guard.steering.push_back(item);
-                }
-                (
-                    guard.steering.iter().cloned().collect::<Vec<_>>(),
-                    guard.follow_up.iter().cloned().collect::<Vec<_>>(),
-                )
-            };
-            active.bump_inbox_signal();
-            let ev = AgentStreamEvent::QueueUpdated {
-                steering,
-                follow_up,
-            };
-            active.emit_event(ev.clone());
-            let _ = on_event.send(ev);
+            active.enqueue_input(
+                &mut mgr,
+                QueuedInput::new(
+                    prepared_text,
+                    prepared_imgs,
+                    mode.as_deref().unwrap_or("steer"),
+                ),
+            )?;
             Ok(PromptAck {
                 run_id: active.run_id.clone(),
                 queued: true,
             })
         }
         dashmap::mapref::entry::Entry::Vacant(entry) => {
+            if matches!(mode.as_deref(), Some("steer" | "followUp")) {
+                return Err(AppError::Session("The run ended before this message could be queued. Send it again to start a new run.".into()));
+            }
             let mut parts = vec![UserContentPart::Text {
                 text: prepared_text,
             }];
@@ -116,6 +107,7 @@ pub async fn agent_prompt(
             let handle = ActiveRunHandle::new(run_id.clone());
             handle.set_sink(EventSink::Tauri(on_event.clone()));
             entry.insert(handle.clone());
+            drop(mgr);
 
             let state_arc = Arc::clone(state.inner());
             tokio::spawn(async move {
@@ -124,7 +116,7 @@ pub async fn agent_prompt(
                     session_arc,
                     session_id,
                     run_id,
-                    user_msg,
+                    user_msg.into(),
                     handle,
                     on_event,
                 )
@@ -137,6 +129,63 @@ pub async fn agent_prompt(
             })
         }
     }
+}
+
+fn loaded_session(
+    state: &AppRuntimeState,
+    session_id: &str,
+) -> AppResult<Arc<tokio::sync::Mutex<crate::session::manager::SessionManager>>> {
+    state
+        .sessions
+        .get(session_id)
+        .map(|entry| Arc::clone(entry.value()))
+        .ok_or_else(|| AppError::NotFound(format!("Session not loaded: {session_id}")))
+}
+
+#[tauri::command]
+pub async fn agent_send_recovered(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+    item_id: String,
+    on_event: Channel<AgentStreamEvent>,
+) -> AppResult<PromptAck> {
+    let session_arc = loaded_session(&state, &session_id)?;
+    let mut mgr = session_arc.lock().await;
+    mgr.header.ensure_workspace_available()?;
+    if state.is_branch_switching(&session_id) {
+        return Err(AppError::Session(
+            "A branch switch is in progress for this session".into(),
+        ));
+    }
+    let dashmap::mapref::entry::Entry::Vacant(entry) = state.active_runs.entry(session_id.clone())
+    else {
+        return Err(AppError::Session(
+            "Send recovered messages after the current run finishes".into(),
+        ));
+    };
+    let saved = mgr.consume_recovered_input(&item_id)?.ok_or_else(|| {
+        AppError::NotFound("This saved input is no longer available on the current branch".into())
+    })?;
+    let run_id = uuid::Uuid::new_v4().to_string();
+    let handle = ActiveRunHandle::new(run_id.clone());
+    handle.set_sink(EventSink::Tauri(on_event.clone()));
+    entry.insert(handle.clone());
+    let run_id_ret = run_id.clone();
+    let state = Arc::clone(state.inner());
+    drop(mgr);
+    tokio::spawn(start_agent_run(
+        state,
+        session_arc,
+        session_id,
+        run_id,
+        InitialUserMessage::Saved(Box::new(saved)),
+        handle,
+        on_event,
+    ));
+    Ok(PromptAck {
+        run_id: run_id_ret,
+        queued: false,
+    })
 }
 
 #[tauri::command]
@@ -157,35 +206,37 @@ pub async fn agent_remove_queued(
     queue_type: String,
     item_id: String,
 ) -> AppResult<Option<QueuedInput>> {
-    let Some(handle) = state.active_runs.get(&session_id) else {
-        return Ok(None);
-    };
-    let (removed, steering, follow_up) = {
-        let mut guard = handle.queues.lock().unwrap_or_else(|e| e.into_inner());
-        let removed = if queue_type == "followUp" {
-            if let Some(pos) = guard.follow_up.iter().position(|x| x.id == item_id) {
-                guard.follow_up.remove(pos)
-            } else {
-                None
-            }
-        } else if let Some(pos) = guard.steering.iter().position(|x| x.id == item_id) {
-            guard.steering.remove(pos)
-        } else {
-            None
-        };
-        (
-            removed,
-            guard.steering.iter().cloned().collect::<Vec<_>>(),
-            guard.follow_up.iter().cloned().collect::<Vec<_>>(),
-        )
-    };
+    let session = loaded_session(&state, &session_id)?;
+    let mut mgr = session.lock().await;
+    let removed = mgr.remove_input(&queue_type, &item_id)?;
     if removed.is_some() {
-        handle.emit_event(AgentStreamEvent::QueueUpdated {
-            steering,
-            follow_up,
-        });
+        if let Some(handle) = state.active_runs.get(&session_id) {
+            handle.publish_input_queue(&mgr);
+        }
     }
     Ok(removed)
+}
+
+#[tauri::command]
+pub async fn agent_update_queued(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+    queue_type: String,
+    item_id: String,
+    text: String,
+) -> AppResult<Option<QueuedInput>> {
+    if !matches!(queue_type.as_str(), "steer" | "followUp") {
+        return Err(AppError::InvalidArg("Invalid queue type".to_string()));
+    }
+    let session = loaded_session(&state, &session_id)?;
+    let mut mgr = session.lock().await;
+    let updated = mgr.edit_input(&queue_type, &item_id, &text)?;
+    if updated.is_some() {
+        if let Some(handle) = state.active_runs.get(&session_id) {
+            handle.publish_input_queue(&mgr);
+        }
+    }
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -205,12 +256,7 @@ pub async fn agent_set_model(
     let paths = PiPaths::resolve();
     let global = load_settings(&paths.global_settings_path())?;
     let cwd = PathBuf::from(&mgr.header.cwd);
-    let proj_path = paths.project_settings_path(&cwd);
-    let proj = if proj_path.exists() {
-        Some(load_settings(&proj_path)?)
-    } else {
-        None
-    };
+    let proj = load_project_settings(&paths, &cwd)?;
     let effective = merge_settings(&global, proj.as_ref());
 
     let models_cfg = load_models_config(&paths.models_path()).unwrap_or_default();
@@ -378,6 +424,21 @@ pub async fn agent_resolve_tool_approval(
 }
 
 #[tauri::command]
+pub fn agent_resolve_user_question(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+    run_id: String,
+    request_id: String,
+    reply: UserQuestionReply,
+) -> AppResult<()> {
+    let active = state
+        .active_runs
+        .get(&session_id)
+        .ok_or_else(|| AppError::Session("No active run waiting for an answer.".to_string()))?;
+    user_question::resolve(&active, &run_id, &request_id, reply)
+}
+
+#[tauri::command]
 pub async fn agent_goal_command(
     state: State<'_, Arc<AppRuntimeState>>,
     session_id: String,
@@ -395,12 +456,7 @@ pub async fn agent_goal_command(
     let cwd = PathBuf::from(&mgr.header.cwd);
     let paths = PiPaths::resolve();
     let global = load_settings(&paths.global_settings_path()).unwrap_or_default();
-    let proj_path = paths.project_settings_path(&cwd);
-    let proj = if proj_path.exists() {
-        load_settings(&proj_path).ok()
-    } else {
-        None
-    };
+    let proj = load_project_settings(&paths, &cwd).ok().flatten();
     let effective = merge_settings(&global, proj.as_ref());
     let default_max = effective
         .default_max_goal_rounds
@@ -442,16 +498,12 @@ pub async fn agent_run_inline_bash(
 
     let cwd = {
         let mgr = session_arc.lock().await;
+        mgr.header.ensure_workspace_available()?;
         PathBuf::from(&mgr.header.cwd)
     };
     let paths = PiPaths::resolve();
     let global = load_settings(&paths.global_settings_path()).unwrap_or_default();
-    let proj_path = paths.project_settings_path(&cwd);
-    let proj = if proj_path.exists() {
-        load_settings(&proj_path).ok()
-    } else {
-        None
-    };
+    let proj = load_project_settings(&paths, &cwd).ok().flatten();
     let effective = merge_settings(&global, proj.as_ref());
     // Explicit user input is treated as authorization under `confirm`, but `readOnly` is a hard
     // policy and must not be bypassable from the UI.
@@ -462,7 +514,8 @@ pub async fn agent_run_inline_bash(
     }
 
     let run_id = uuid::Uuid::new_v4().to_string();
-    let handle = ActiveRunHandle::new(run_id.clone());
+    let mut handle = ActiveRunHandle::new(run_id.clone());
+    handle.accepts_queued_inputs = false;
     match state.active_runs.entry(session_id.clone()) {
         dashmap::mapref::entry::Entry::Occupied(_) => {
             return Err(AppError::Session(
@@ -493,6 +546,8 @@ pub async fn agent_run_inline_bash(
         shell_path_override: effective.shell_path,
         output_tx: Some(out_tx),
         allow_outside_workspace: false,
+        file_rewind: None,
+        jobs: None,
     };
     let exec_res = BashTool
         .execute(

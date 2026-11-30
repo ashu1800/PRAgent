@@ -454,6 +454,7 @@ impl SubagentRuntime {
             load_settings(&paths.global_settings_path()).map_err(|e| e.to_string())?;
         let (
             cwd,
+            worktree,
             parent_provider,
             parent_model,
             parent_thinking,
@@ -463,15 +464,13 @@ impl SubagentRuntime {
             persist,
         ) = {
             let mgr = parent_entry.session_arc.lock().await;
+            mgr.header
+                .ensure_workspace_available()
+                .map_err(|err| err.to_string())?;
             let cwd = PathBuf::from(&mgr.header.cwd);
-            let proj_settings = {
-                let p = paths.project_settings_path(&cwd);
-                if p.exists() {
-                    load_settings(&p).ok()
-                } else {
-                    None
-                }
-            };
+            let proj_settings = crate::config::settings::load_project_settings(&paths, &cwd)
+                .ok()
+                .flatten();
             let settings = merge_settings(&global_settings, proj_settings.as_ref());
             let built = mgr.build_context(&settings);
             let committed: HashSet<String> = mgr
@@ -486,6 +485,7 @@ impl SubagentRuntime {
             };
             (
                 cwd,
+                mgr.header.worktree.clone(),
                 built.active_provider,
                 built.active_model_id,
                 built.thinking_level,
@@ -496,14 +496,9 @@ impl SubagentRuntime {
             )
         };
 
-        let proj_settings = {
-            let p = paths.project_settings_path(&cwd);
-            if p.exists() {
-                load_settings(&p).ok()
-            } else {
-                None
-            }
-        };
+        let proj_settings = crate::config::settings::load_project_settings(&paths, &cwd)
+            .ok()
+            .flatten();
         let settings = merge_settings(&global_settings, proj_settings.as_ref());
         let sub_cfg = settings.subagent.clone().unwrap_or_default();
         if !sub_cfg.is_enabled() {
@@ -588,6 +583,7 @@ impl SubagentRuntime {
             child_thinking,
             &seed_entries,
             descriptor,
+            worktree,
         )
         .map_err(|e| format!("Failed to create child session: {e}"))?;
 
@@ -1309,22 +1305,20 @@ impl SubagentRuntime {
             arc
         };
 
-        let (cwd, descriptor_perm) = {
+        let (project, descriptor_perm) = {
             let mgr = child_arc.lock().await;
-            let cwd = PathBuf::from(&mgr.header.cwd);
+            mgr.header
+                .ensure_workspace_available()
+                .map_err(|err| err.to_string())?;
+            let project = PathBuf::from(&mgr.header.cwd);
             let perm = mgr
                 .own_subagent_descriptor()
                 .and_then(|d| d.permission_mode);
-            (cwd, perm)
+            (project, perm)
         };
-        let proj_settings = {
-            let p = paths.project_settings_path(&cwd);
-            if p.exists() {
-                load_settings(&p).ok()
-            } else {
-                None
-            }
-        };
+        let proj_settings = crate::config::settings::load_project_settings(&paths, &project)
+            .ok()
+            .flatten();
         let settings = merge_settings(&global_settings, proj_settings.as_ref());
         if settings.subagent.as_ref().is_some_and(|s| !s.is_enabled()) {
             return Err("SUBAGENT_DISABLED: subagents are disabled in settings".to_string());
@@ -1578,14 +1572,9 @@ impl SubagentRuntime {
         let paths = PiPaths::resolve_with_dir(agent_dir.as_deref());
         let global_settings =
             load_settings(&paths.global_settings_path()).map_err(|e| e.to_string())?;
-        let proj_settings = {
-            let p = paths.project_settings_path(&cwd);
-            if p.exists() {
-                load_settings(&p).ok()
-            } else {
-                None
-            }
-        };
+        let proj_settings = crate::config::settings::load_project_settings(&paths, &cwd)
+            .ok()
+            .flatten();
         let settings = merge_settings(&global_settings, proj_settings.as_ref());
         let models_cfg = load_models_config(&paths.models_path()).map_err(|e| e.to_string())?;
         let providers = build_resolved_providers(&models_cfg);
@@ -1774,7 +1763,10 @@ impl SubagentRuntime {
         if let Some(arc) = root_arc {
             let (cwd, records) = {
                 let mgr = arc.lock().await;
-                (PathBuf::from(&mgr.header.cwd), mgr.own_subagent_catalog())
+                (
+                    PathBuf::from(mgr.header.project_cwd()),
+                    mgr.own_subagent_catalog(),
+                )
             };
             // One directory scan for the whole tree instead of one read_dir per record.
             let index = index_child_session_files(&session_dir_for_cwd(&cwd));

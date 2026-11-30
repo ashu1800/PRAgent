@@ -4,6 +4,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::AppResult;
 use crate::llm::{ToolDefinition, ToolResultContentPart};
+use crate::session::file_rewind::{FileRewindRecorder, FILE_MUTATION_LOCK};
 use crate::tools::{
     build_structured_diff, format_display_path, resolve_workspace_write_path, AgentTool,
     ToolContext, ToolExecutionOutput,
@@ -61,6 +62,7 @@ impl AgentTool for EditTool {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
 
+        let _mutation = FILE_MUTATION_LOCK.lock().await;
         let resolved = match resolve_workspace_write_path(ctx, raw_path) {
             Ok(p) => p,
             Err(e) => return Ok(err_output(&e.to_string())),
@@ -171,7 +173,15 @@ impl AgentTool for EditTool {
         }
         final_text.push_str(&without_bom[cursor_raw..]);
 
+        let pending = ctx.file_rewind.as_ref().and_then(|_| {
+            FileRewindRecorder::capture(&ctx.cwd, &resolved, Some(&raw_content), &final_text)
+        });
         crate::config::write_file_atomic(&resolved, final_text.as_bytes())?;
+        let checkpoint = ctx
+            .file_rewind
+            .as_ref()
+            .zip(pending)
+            .and_then(|(recorder, pending)| recorder.finish(&ctx.cwd, pending, &final_text));
 
         let line_hint = first_changed
             .map(|l| format!(", starting around line {l}"))
@@ -195,7 +205,9 @@ impl AgentTool for EditTool {
                 "addedLines": added,
                 "removedLines": removed,
                 "firstChangedLine": first_changed,
-                "replacements": matches.len()
+                "replacements": matches.len(),
+                "fileRewindId": checkpoint.as_ref().map(|(id, _)| id),
+                "recordedPath": checkpoint.as_ref().map(|(_, path)| path),
             })),
         })
     }
@@ -431,6 +443,8 @@ mod tests {
             shell_path_override: None,
             output_tx: None,
             allow_outside_workspace: false,
+            file_rewind: None,
+            jobs: None,
         };
         let out = EditTool
             .execute(

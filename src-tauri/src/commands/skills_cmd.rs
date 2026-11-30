@@ -239,8 +239,18 @@ pub fn set_skill_enabled_with_paths(
     // If re-enabling, also clear from current project's settings.json if overridden there.
     if enabled {
         if let Some(raw_cwd) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
-            let proj_path = paths.project_settings_path(&PathBuf::from(raw_cwd));
-            if proj_path.exists() {
+            let cwd_path = Path::new(raw_cwd);
+            let trust = crate::config::project_trust::ProjectTrust::inspect(paths, cwd_path).ok();
+            if let Some(proj_path) = trust
+                .as_ref()
+                .and_then(crate::config::project_trust::ProjectTrust::trusted_root)
+                .and_then(|root| {
+                    crate::config::project_trust::contained_path(
+                        root,
+                        &paths.project_settings_path(cwd_path),
+                    )
+                })
+            {
                 if let Ok(mut proj_settings) = load_settings(&proj_path) {
                     let before = proj_settings.disabled_skills.len();
                     proj_settings.disabled_skills.retain(|n| n != trimmed);

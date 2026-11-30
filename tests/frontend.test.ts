@@ -28,7 +28,8 @@ import {
 } from "../src/lib/agentHelpers.ts";
 import { groupEntriesIntoTurns, mergePendingEntries, summarizeTurnDiff, windowTurnGroups } from "../src/lib/chatTurns.ts";
 import { planProcessSegments } from "../src/lib/processSegments.ts";
-import { getContextBreakdown } from "../src/lib/contextStats.ts";
+import { applyContextUsage, getContextBreakdown } from "../src/lib/contextStats.ts";
+import { appendTraceEvent } from "../src/lib/runTrace.ts";
 import { advanceSmoothCursor } from "../src/lib/streamSmoothing.ts";
 import { splitStreamingMarkdownBlocks } from "../src/lib/markdownBlocks.ts";
 import { resolveProviderIconKey } from "../src/lib/providerBrand.ts";
@@ -39,6 +40,7 @@ import {
   isLocalFileHref,
   isProbableInlineFileCode,
   parseFileHrefPath,
+  fileLineRange,
   stripFileLocationSuffix,
 } from "../src/lib/filePresentation.ts";
 import {
@@ -118,6 +120,20 @@ describe("processSegments", () => {
     );
     assert.equal(plan.get("a1")?.has(1), false);
     assert.equal(plan.has("a3"), false);
+  });
+});
+
+describe("redacted run trace", () => {
+  it("keeps timing and stage without retaining payload strings", () => {
+    const start = appendTraceEvent([], { type: "runStarted", runId: "private-run", sessionId: "private-session" }, 0);
+    const waiting = appendTraceEvent(start, { type: "messageStart", entryId: "private-entry", role: "assistant" }, 10);
+    const first = appendTraceEvent(waiting, { type: "textDelta", contentIndex: 0, delta: "private-content" }, 28);
+    assert.deepEqual(first[2], { phase: "firstOutput", elapsedMs: 28, durationMs: 18, status: undefined });
+    assert.equal(appendTraceEvent(first, { type: "textDelta", contentIndex: 0, delta: "private-content" }, 29), first);
+    const failed = appendTraceEvent(first, { type: "toolExecEnd", toolCallId: "private-tool", toolName: "mcp__private_account", durationMs: 2, isError: true, result: { content: [{ type: "text", text: "private-output" }] } }, 30);
+    const finished = appendTraceEvent(failed, { type: "runFinished", status: "error", runId: "private-run", sessionId: "private-session", error: "private-error" }, 31);
+    assert.deepEqual(finished.map(({ phase }) => phase), ["start", "waiting", "firstOutput", "mcp", "finish"]);
+    assert.doesNotMatch(JSON.stringify(finished), /private/);
   });
 });
 
@@ -248,9 +264,13 @@ describe("chatTurns", () => {
       addedLines: 41,
       removedLines: 8,
       files: [
-        { path: "src/a.ts", addedLines: 15, removedLines: 4 },
-        { path: "src/b.ts", addedLines: 26, removedLines: 4 },
+        { path: "src/a.ts", addedLines: 15, removedLines: 4, edits: [
+          { id: "e1", tool: "edit", hunks: [] }, { id: "e2", tool: "edit", hunks: [] },
+        ] },
+        { path: "src/b.ts", addedLines: 26, removedLines: 4, edits: [{ id: "w1", tool: "write", hunks: [] }] },
       ],
+      commands: [],
+      canRewind: false,
     });
   });
 
@@ -299,6 +319,19 @@ describe("contextStats", () => {
         breakdown.freePct -
         100
     ) < 0.001);
+  });
+
+  it("does not reset a live estimate on zero usage or overcount its parts", () => {
+    const initial = { estimatedTokens: 200, contextWindow: 1000, usageRatio: 0.2, compactionCount: 0,
+      systemPromptTokens: 50, toolsTokens: 100, systemTokens: 150, messagesTokens: 50, cacheReadTokens: 7 };
+    const empty = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
+    assert.equal(applyContextUsage(initial, empty), initial);
+
+    const updated = applyContextUsage(initial, { ...empty, input: 10, cacheRead: 5, output: 2, totalTokens: 17 });
+    assert.equal(updated.estimatedTokens, 17);
+    assert.equal(updated.systemPromptTokens + updated.toolsTokens + updated.messagesTokens, 17);
+    assert.equal(updated.usageRatio, 0.017);
+    assert.equal(updated.cacheReadTokens, 12);
   });
 });
 
@@ -727,6 +760,15 @@ describe("filePresentation", () => {
     assert.equal(isProbableInlineFileCode("res.json"), false);
     assert.equal(isProbableInlineFileCode("logs/app.log"), true);
     assert.equal(isProbableInlineFileCode("settings.json"), true);
+  });
+
+  it("keeps one-based line ranges and ignores columns and invalid ranges", () => {
+    assert.deepEqual(fileLineRange("file:///e:/repo/app.ts?view=raw#L10-L20"), { start: 10, end: 20 });
+    assert.deepEqual(fileLineRange("src/main.rs:48:3"), { start: 48, end: 48 });
+    assert.deepEqual(fileLineRange("src/main.rs:48:3-54:9"), { start: 48, end: 54 });
+    assert.equal(fileLineRange("src/main.rs#L4-L2"), undefined);
+    assert.equal(fileLineRange("src/main.rs:0"), undefined);
+    assert.equal(fileLineRange("src/main.rs"), undefined);
   });
 
   it("recognizes file:// and local file links cleanly and normalizes Windows paths", () => {

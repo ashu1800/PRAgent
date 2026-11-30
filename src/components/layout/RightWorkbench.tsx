@@ -166,7 +166,7 @@ export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
         )}
         {activeWorkbenchTab === "tasks" && (
           <div className="h-full">
-            <TasksPaneTab />
+            <TasksPaneTab visible={visible} />
           </div>
         )}
         {activeWorkbenchTab === "context" && (

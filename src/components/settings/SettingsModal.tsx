@@ -47,6 +47,8 @@ import { SkillsSettings } from "./SkillsSettings";
 import { UsageSettings } from "./UsageSettings";
 import { ArchivedSessionsSettings } from "./ArchivedSessionsSettings";
 import { TimelineSettings } from "./TimelineSettings";
+import { ProjectTrustSettings } from "./ProjectTrustSettings";
+import { ProjectMcpSettings } from "./ProjectMcpSettings";
 import type { PiSettings, ShellOption, ThinkingLevel } from "@/types/ipc";
 
 interface NavItem {
@@ -82,7 +84,7 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
       {
         id: "agent",
         labelKey: "settings.nav.agent",
-        keywords: "agent compaction tools permission subagent shell 压缩 工具 权限 子代理",
+        keywords: "agent compaction tools permission subagent shell project trust sandbox 压缩 工具 权限 子代理 项目信任 沙箱",
         icon: Code2,
       },
       {
@@ -1028,6 +1030,7 @@ export const SettingsModal: React.FC = () => {
                   </div>
                 </section>
 
+                <ProjectTrustSettings key={cwd} cwd={cwd} />
                 {/* Execution Permission Policy */}
                 <section className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] p-4 space-y-3">
                   <div>
@@ -1347,8 +1350,9 @@ export const SettingsModal: React.FC = () => {
               </div>
             )}
             {section === "mcp" && (
-              <div className="max-w-[680px]">
+              <div className="max-w-[680px] space-y-4">
                 <McpSettings />
+                {cwd && <ProjectMcpSettings key={cwd} cwd={cwd} />}
               </div>
             )}
             {section === "archived" && (

@@ -142,12 +142,12 @@ export const InstructionsSettings: React.FC = () => {
 
   const syncStores = useCallback(async () => {
     try {
-      await refreshConfig(activeCwd);
+      await refreshConfig(useWorkspaceStore.getState().cwd || undefined);
       if (cwd) await refreshResources(cwd);
     } catch {
       // ignore if no workspace open
     }
-  }, [activeCwd, cwd, refreshConfig, refreshResources]);
+  }, [cwd, refreshConfig, refreshResources]);
 
   const updateGlobalPref = async (patch: Partial<PiSettings>) => {
     setSavingPrefs(true);

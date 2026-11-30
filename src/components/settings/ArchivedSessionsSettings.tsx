@@ -21,10 +21,10 @@ export const ArchivedSessionsSettings: React.FC = () => {
 
   const archived = sessions.filter((session) => archivedSessionIds.includes(session.sessionId));
 
-  const handleDelete = async (sessionPath: string, sessionId: string, name: string) => {
+  const handleDelete = async (sessionPath: string, sessionId: string, name: string, isolated: boolean) => {
     const ok = await appConfirm({
       title: t("sidebar.deleteSession"),
-      message: t("settings.archived.deleteConfirm", { name }),
+      message: isolated ? t("worktree.deleteSessionConfirm") : t("settings.archived.deleteConfirm", { name }),
       destructive: true,
     });
     if (!ok) return;
@@ -82,7 +82,8 @@ export const ArchivedSessionsSettings: React.FC = () => {
                   handleDelete(
                     session.sessionPath,
                     session.sessionId,
-                    session.name || session.previewText
+                    session.name || session.previewText,
+                    Boolean(session.projectCwd)
                   )
                 }
                 className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-danger hover:bg-danger-bg disabled:opacity-40"

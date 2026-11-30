@@ -1,5 +1,5 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
@@ -12,6 +12,7 @@ import { remarkGithubAlerts, type GithubAlertKind } from "@/lib/markdownAlerts";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import { api } from "@/lib/tauri";
 import {
+  fileLineRange,
   getFileTypeTone,
   isLocalFileHref,
   isProbableInlineFileCode,
@@ -58,7 +59,7 @@ function openLocalFileHref(href: string) {
       notify("chat.fileLinkNoWorkspace");
       return;
     }
-    openFilePreview(relPath).catch(() => notify("chat.fileOpenFailed"));
+    openFilePreview(relPath, fileLineRange(href)).catch(() => notify("chat.fileOpenFailed"));
     useAppStore.getState().setActiveWorkbenchTab("files");
     return;
   }
@@ -177,6 +178,16 @@ function ensureKatexCss(markdown: string): void {
     }
   );
 }
+const markdownUrlTransform: UrlTransform = (url, key) => {
+  if (key === "href" && isLocalFileHref(url)) {
+    const path = parseFileHrefPath(url);
+    if (/^file:\/\//i.test(url) || !path.includes(":") || /^[a-z]:[\\/]/i.test(path)) {
+      return url;
+    }
+  }
+  return defaultUrlTransform(url);
+};
+
 const MARKDOWN_COMPONENTS: Components = {
           h1: ({ children }) => (
             <h1 className="text-lg font-semibold text-tx-primary mt-3 mb-1">{children}</h1>
@@ -204,7 +215,7 @@ const MARKDOWN_COMPONENTS: Components = {
               const tone = getFileTypeTone(targetPath);
               return (
                 <a
-                  href={href}
+                  href="#"
                   title={targetPath}
                   onClick={(e) => {
                     e.preventDefault();
@@ -322,6 +333,7 @@ const SettledMarkdownChunk: React.FC<{ content: string }> = memo(({ content }) =
       remarkPlugins={REMARK_PLUGINS}
       rehypePlugins={REHYPE_PLUGINS}
       components={MARKDOWN_COMPONENTS}
+      urlTransform={markdownUrlTransform}
     >
       {content}
     </ReactMarkdown>
@@ -356,6 +368,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ content
           remarkPlugins={REMARK_PLUGINS}
           rehypePlugins={REHYPE_PLUGINS}
           components={MARKDOWN_COMPONENTS}
+          urlTransform={markdownUrlTransform}
         >
           {tail}
         </ReactMarkdown>

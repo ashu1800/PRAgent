@@ -6,10 +6,11 @@ import { formatElapsedDuration } from "@/lib/agentHelpers";
 import { GoalBanner } from "@/components/chat/GoalBanner";
 import { TimelinePanel } from "@/components/timeline/TimelinePanel";
 import { TeamBoard } from "./TeamBoard";
+import { BashJobsPanel } from "./BashJobsPanel";
 import { Tooltip } from "@/components/ui/Tooltip";
 
-export const TasksPaneTab: React.FC = () => {
-  const goalState = useSessionStore((s) => s.current?.goalState);
+export const TasksPaneTab: React.FC<{ visible: boolean }> = ({ visible }) => {
+  const sessionId = useSessionStore((s) => s.current?.sessionId);
   const liveTools = useSessionStore((s) => s.liveTools);
   const liveInlineBash = useSessionStore((s) => s.liveInlineBash);
   const subagentTree = useSessionStore((s) =>
@@ -22,7 +23,7 @@ export const TasksPaneTab: React.FC = () => {
   const backgroundTasks = useMemo(() => {
     const tasks: Array<{ id: string; command: string; startedAt?: number }> = [];
     for (const [id, tool] of Object.entries(liveTools)) {
-      if (tool.status === "running" && tool.toolName === "bash") {
+      if (tool.status === "running" && tool.toolName === "bash" && !tool.arguments.job_id && !tool.arguments.run_in_background) {
         tasks.push({
           id,
           command:
@@ -56,17 +57,17 @@ export const TasksPaneTab: React.FC = () => {
   }, [tickActive]);
 
   const subagents = subagentTree?.subagents ?? [];
-  const hasGoal = Boolean(goalState);
 
   return (
     <div className="flex h-full flex-col overflow-y-auto p-3 space-y-3 text-xs">
       <GoalBanner />
+      {visible && sessionId && <BashJobsPanel key={sessionId} sessionId={sessionId} />}
       <TimelinePanel />
       <TeamBoard />
 
       <div className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] px-3 py-2.5 space-y-2">
         <div className="flex items-center justify-between">
-          <span className="font-medium text-tx-primary">{t("session.panel.background")}</span>
+          <span className="font-medium text-tx-primary">{t("tasks.pane.activity")}</span>
           <span className="font-mono text-[11px] text-tx-muted tabular-nums">
             {backgroundTasks.length + subagents.length}
           </span>
@@ -75,7 +76,7 @@ export const TasksPaneTab: React.FC = () => {
         {backgroundTasks.length === 0 && subagents.length === 0 ? (
           <div className="flex items-center gap-2 py-1 text-[11px] text-tx-muted">
             <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" strokeWidth={1.5} />
-            <span>{hasGoal ? t("session.panel.noBackground") : t("tasks.pane.empty")}</span>
+            <span>{t("tasks.pane.empty")}</span>
           </div>
         ) : (
           <div className="space-y-1.5">

@@ -1,20 +1,23 @@
 import { create } from "zustand";
 import { api } from "@/lib/tauri";
+import type { FileLineRange } from "@/lib/filePresentation";
 import { useConfigStore } from "@/stores/useConfigStore";
 import type { FilePreviewPayload, FileTreeNode, GitWorkspaceDiff } from "@/types/ipc";
 
 interface WorkspaceStoreState {
   cwd: string;
+  projectCwd: string;
   tree: FileTreeNode[];
   selectedFile: FilePreviewPayload | null;
+  selectedFileRange?: FileLineRange;
   loadingTree: boolean;
   loadingPreview: boolean;
   gitDiff: GitWorkspaceDiff | null;
 
-  setCwd: (cwd: string) => Promise<void>;
+  setCwd: (cwd: string, projectCwd?: string) => Promise<void>;
   refreshTree: () => Promise<void>;
   expandDir: (relPath: string) => Promise<FileTreeNode[]>;
-  openFilePreview: (path: string) => Promise<void>;
+  openFilePreview: (path: string, range?: FileLineRange) => Promise<void>;
   refreshGitDiff: () => Promise<void>;
 }
 
@@ -25,21 +28,23 @@ let diffSeq = 0;
 
 export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
   cwd: "",
+  projectCwd: "",
   tree: [],
   selectedFile: null,
   loadingTree: false,
   loadingPreview: false,
   gitDiff: null,
 
-  async setCwd(cwd) {
+  async setCwd(cwd, projectCwd = cwd) {
+    if (cwd === get().cwd && projectCwd === get().projectCwd) return;
     const seq = ++cwdSeq;
-    set({ cwd, tree: [], selectedFile: null, gitDiff: null });
+    set({ cwd, projectCwd, tree: [], selectedFile: null, selectedFileRange: undefined, loadingTree: false, loadingPreview: false, gitDiff: null });
     await Promise.all([
       get().refreshTree(),
       get().refreshGitDiff(),
       useConfigStore
         .getState()
-        .refreshConfig(cwd)
+        .refreshConfig(cwd || undefined)
         .catch(() => {}),
       useConfigStore
         .getState()
@@ -70,7 +75,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
     return api.workspaceListTree(cwd, relPath, 2);
   },
 
-  async openFilePreview(path) {
+  async openFilePreview(path, range) {
     const cwd = get().cwd;
     if (!cwd) return;
     const seq = ++previewSeq;
@@ -79,7 +84,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
     try {
       const payload = await api.workspaceReadFilePreview(cwd, path);
       if (seq !== previewSeq || activeCwdSeq !== cwdSeq || get().cwd !== cwd) return;
-      set({ selectedFile: payload, loadingPreview: false });
+      set({ selectedFile: payload, selectedFileRange: range, loadingPreview: false });
     } catch {
       if (seq === previewSeq) set({ loadingPreview: false });
     }

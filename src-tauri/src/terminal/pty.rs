@@ -47,6 +47,12 @@ impl TerminalManager {
         shell_override: Option<&str>,
         on_data: Channel<TerminalEvent>,
     ) -> AppResult<(String, String)> {
+        if !cwd.is_dir() {
+            return Err(AppError::Terminal(format!(
+                "Working directory does not exist: {}",
+                cwd.display()
+            )));
+        }
         let pty_system = native_pty_system();
         let pair = pty_system
             .openpty(PtySize {

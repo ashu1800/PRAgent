@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Plus, X, Terminal as TerminalIcon } from "lucide-react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -27,7 +27,9 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
   const fontFamilyMono = useAppStore((s) => s.fontFamilyMono);
   const fontKey = `${preferLocalAnthropicFonts}:${fontFamilyMono}`;
   const { t } = useI18n();
-  const tabs = useTerminalStore((s) => s.tabs);
+  const allTabs = useTerminalStore((s) => s.tabs);
+  const cwdKey = normalizeWorkspacePathKey(cwd);
+  const tabs = useMemo(() => allTabs.filter((tab) => normalizeWorkspacePathKey(tab.cwd) === cwdKey), [allTabs, cwdKey]);
   const activeTabId = useTerminalStore((s) => s.activeTabId);
   const addTab = useTerminalStore((s) => s.addTab);
   const setActiveTab = useTerminalStore((s) => s.setActiveTab);
@@ -35,7 +37,7 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
   const closeTab = useTerminalStore((s) => s.closeTab);
   const markExited = useTerminalStore((s) => s.markExited);
 
-  const spawningRef = useRef(false);
+  const spawningRef = useRef(new Set<string>());
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
   const editInputRef = useRef<HTMLInputElement>(null);
@@ -61,10 +63,11 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
   };
 
   const handleSpawn = async () => {
-    if (!cwd || spawningRef.current) return;
-    spawningRef.current = true;
+    if (!cwd || spawningRef.current.has(cwdKey)) return;
+    spawningRef.current.add(cwdKey);
     try {
       let terminalId = "";
+      let discarded = false;
       const pendingChunks: string[] = [];
       let pendingExit: number | null = null;
       const deliver = (id: string, chunk: string) => {
@@ -75,6 +78,7 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
         }
       };
       const spawned = await api.terminalSpawn(cwd, 80, 24, (ev) => {
+        if (discarded) return;
         if (ev.type === "data") {
           if (!terminalId) {
             pendingChunks.push(ev.chunk);
@@ -89,6 +93,11 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
           }
         }
       });
+      if (normalizeWorkspacePathKey(useWorkspaceStore.getState().cwd) !== cwdKey) {
+        discarded = true;
+        await api.terminalKill(spawned.terminalId).catch(() => {});
+        return;
+      }
       terminalId = spawned.terminalId;
       addTab({
         id: spawned.terminalId,
@@ -102,24 +111,20 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
     } catch (err) {
       console.error("Failed to spawn terminal:", err);
     } finally {
-      spawningRef.current = false;
+      spawningRef.current.delete(cwdKey);
     }
   };
 
   // Shells belong to the workspace they were spawned in. When the workspace changes,
   // retire terminals from the old cwd so the auto-spawn below can open one for the new one.
   useEffect(() => {
-    if (!cwd) return;
-    for (const tab of tabs) {
+    for (const tab of useTerminalStore.getState().tabs) {
       if (normalizeWorkspacePathKey(tab.cwd) !== normalizeWorkspacePathKey(cwd)) {
         void closeTab(tab.id);
       }
     }
-  }, [cwd]); // eslint-disable-line react-hooks/exhaustive-deps -- only react to cwd changes
+  }, [cwd, closeTab]);
 
-  // Auto-spawn first terminal when tab becomes visible with a workspace. `tabs.length` is a
-  // real dependency: retiring the old workspace's shells above is async, so this must re-run
-  // once they are gone; `spawningRef` inside handleSpawn already guards against double spawns.
   useEffect(() => {
     if (visible && cwd && tabs.length === 0) {
       handleSpawn().catch(() => {});

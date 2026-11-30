@@ -46,14 +46,23 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::agent_cmd::agent_prompt,
             commands::agent_cmd::agent_abort,
             commands::agent_cmd::agent_remove_queued,
+            commands::agent_cmd::agent_send_recovered,
+            commands::agent_cmd::agent_update_queued,
             commands::agent_cmd::agent_set_model,
             commands::agent_cmd::agent_set_thinking,
             commands::agent_cmd::agent_set_plan_mode,
             commands::agent_cmd::agent_resolve_plan_review,
             commands::agent_cmd::agent_resolve_tool_approval,
+            commands::agent_cmd::agent_resolve_user_question,
             commands::agent_cmd::agent_goal_command,
             commands::agent_cmd::agent_run_inline_bash,
+            commands::jobs_cmd::jobs_list,
+            commands::jobs_cmd::jobs_snapshot,
+            commands::jobs_cmd::jobs_stop,
             commands::session_cmd::session_list,
+            commands::session_cmd::session_search,
+            commands::session_cmd::session_preview_file_rewind,
+            commands::session_cmd::session_apply_file_rewind,
             commands::session_cmd::session_create,
             commands::session_cmd::session_load,
             commands::subagent_cmd::subagent_list_tree,
@@ -71,6 +80,8 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::session_cmd::session_delete,
             commands::session_cmd::session_export_html,
             commands::config_cmd::config_get_state,
+            commands::config_cmd::config_get_project_trust,
+            commands::config_cmd::config_set_project_trust,
             commands::config_cmd::config_get_startup_options,
             commands::config_cmd::config_save_settings,
             commands::config_cmd::config_save_models,
@@ -80,6 +91,7 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::config_cmd::config_save_ui_prefs,
             commands::config_cmd::config_fetch_models,
             commands::config_cmd::config_test_provider,
+            commands::config_cmd::config_probe_model,
             commands::config_cmd::system_list_shells,
             commands::config_cmd::system_pick_shell,
             commands::config_cmd::system_get_usage_stats,
@@ -97,7 +109,16 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::skills_cmd::skills_import,
             commands::skills_cmd::skills_pick_source,
             commands::mcp_cmd::mcp_get_state,
+            commands::mcp_cmd::mcp_project_status,
+            commands::mcp_cmd::mcp_set_project_approval,
+            commands::mcp_cmd::mcp_list_resources,
+            commands::mcp_cmd::mcp_read_resource,
+            commands::mcp_cmd::mcp_read_app_preview,
+            commands::mcp_cmd::mcp_oauth_login,
+            commands::mcp_cmd::mcp_oauth_logout,
+            commands::mcp_cmd::mcp_set_oauth_client_secret,
             commands::mcp_cmd::mcp_save_server,
+            commands::mcp_cmd::mcp_set_tool_exposure,
             commands::mcp_cmd::mcp_delete_server,
             commands::mcp_cmd::mcp_restart_all,
             commands::mcp_cmd::mcp_restart_server,
@@ -107,6 +128,9 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::workspace_cmd::workspace_open_dir,
             commands::workspace_cmd::workspace_read_file_preview,
             commands::workspace_cmd::workspace_git_status_and_diff,
+            commands::workspace_cmd::workspace_git_stage,
+            commands::workspace_cmd::workspace_git_unstage,
+            commands::workspace_cmd::workspace_git_commit,
             commands::terminal_cmd::terminal_spawn,
             commands::terminal_cmd::terminal_write,
             commands::terminal_cmd::terminal_resize,
@@ -130,6 +154,7 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
                 for entry in rt_for_exit.active_runs.iter() {
                     entry.value().cancel.cancel();
                 }
+                tauri::async_runtime::block_on(rt_for_exit.jobs.shutdown());
                 tm_for_exit.kill_all();
             }
         });
@@ -158,6 +183,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let sess_path = dir.join("sess.jsonl");
         let hdr = SessionHeader {
+            worktree: None,
             record_type: "session".to_string(),
             version: 3,
             id: uuid::Uuid::new_v4().to_string(),
@@ -248,6 +274,8 @@ mod tests {
             shell_path_override: None,
             output_tx: None,
             allow_outside_workspace: false,
+            file_rewind: None,
+            jobs: None,
         };
         let tool = EditTool;
         let out = tool
@@ -353,6 +381,8 @@ mod tests {
             shell_path_override: None,
             output_tx: None,
             allow_outside_workspace: false,
+            file_rewind: None,
+            jobs: None,
         };
         let out = ReadTool
             .execute(
@@ -395,6 +425,8 @@ mod tests {
             shell_path_override: None,
             output_tx: None,
             allow_outside_workspace: false,
+            file_rewind: None,
+            jobs: None,
         };
         let out = crate::tools::bash::BashTool
             .execute(
@@ -793,6 +825,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let sess_path = dir.join("sess.jsonl");
         let hdr = SessionHeader {
+            worktree: None,
             record_type: "session".to_string(),
             version: 3,
             id: uuid::Uuid::new_v4().to_string(),
@@ -1097,6 +1130,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let sess_path = dir.join("sess.jsonl");
         let hdr = SessionHeader {
+            worktree: None,
             record_type: "session".to_string(),
             version: 3,
             id: uuid::Uuid::new_v4().to_string(),
@@ -1230,6 +1264,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let sess_path = dir.join("sess.jsonl");
         let hdr = SessionHeader {
+            worktree: None,
             record_type: "session".to_string(),
             version: 3,
             id: uuid::Uuid::new_v4().to_string(),
@@ -1825,6 +1860,7 @@ mod tests {
                 inherited_entry_count: prefix.len(),
                 permission_mode: Some("readOnly".to_string()),
             },
+            None,
         )
         .unwrap();
         assert_eq!(child.header.origin.as_deref(), Some("subagent"));
@@ -2132,6 +2168,8 @@ mod tests {
             shell_path_override: None,
             output_tx: None,
             allow_outside_workspace: false,
+            file_rewind: None,
+            jobs: None,
         };
 
         let read_out = ReadTool

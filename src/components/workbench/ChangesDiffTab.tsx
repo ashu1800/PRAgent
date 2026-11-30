@@ -1,17 +1,29 @@
-import React, { useState } from "react";
+import { useState } from "react";
 import { RefreshCw, FileDiff } from "lucide-react";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { DiffView } from "@/components/tools/DiffView";
+import { appPrompt } from "@/components/ui/AppDialog";
+import { api } from "@/lib/tauri";
 
-export const ChangesDiffTab: React.FC = () => {
+type DiffGroup = "staged" | "unstaged";
+
+export function ChangesDiffTab() {
   const cwd = useWorkspaceStore((s) => s.cwd);
+  return <WorkspaceChanges key={cwd} cwd={cwd} />;
+}
+
+function WorkspaceChanges({ cwd }: { cwd: string }) {
   const gitDiff = useWorkspaceStore((s) => s.gitDiff);
   const refreshGitDiff = useWorkspaceStore((s) => s.refreshGitDiff);
   const sessionModifiedFiles = useSessionStore((s) => s.sessionModifiedFiles);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const [group, setGroup] = useState<DiffGroup | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [committed, setCommitted] = useState<string | null>(null);
   const { t } = useI18n();
 
   if (!cwd) {
@@ -41,13 +53,47 @@ export const ChangesDiffTab: React.FC = () => {
     );
   }
 
-  const files = gitDiff?.files || [];
-  const activeDiff = files.find((f) => f.path === selectedFile) || files[0] || null;
+  const staged = gitDiff?.staged ?? [];
+  const unstaged = gitDiff?.unstaged ?? [];
+  const effectiveGroup = group ?? (unstaged.length > 0 ? "unstaged" : "staged");
+  const files = effectiveGroup === "staged" ? staged : unstaged;
+  const hasChanges = staged.length + unstaged.length > 0;
+  const activeDiff = files.find((f) => f.path === selectedFile) ?? files[0] ?? null;
+  const snapshot = gitDiff?.commitSnapshot;
+
+  const runAction = async (action: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    setCommitted(null);
+    try {
+      await action();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (useWorkspaceStore.getState().cwd === cwd) await refreshGitDiff();
+      setBusy(false);
+    }
+  };
+
+  const commit = () => {
+    if (!snapshot) return;
+    void runAction(async () => {
+      const message = await appPrompt({
+        title: t("changes.commit"),
+        message: t("changes.commitConfirm", { count: staged.length }),
+        placeholder: t("changes.commitMessage"),
+        confirmLabel: t("changes.commit"),
+      });
+      if (!message?.trim() || useWorkspaceStore.getState().cwd !== cwd) return;
+      setCommitted(await api.workspaceGitCommit(cwd, message.trim(), snapshot));
+    });
+  };
 
   return (
     <div className="flex h-full flex-col">
       <div className="flex items-center justify-between border-b border-bd-subtle px-3 py-1.5 text-[11px] text-tx-muted">
-        <span>{t("changes.gitHeader", { count: files.length })}</span>
+        <span>{t("changes.gitHeader", { count: gitDiff?.files.length ?? 0 })}</span>
         <Tooltip content={t("changes.refresh")}>
           <button
             type="button"
@@ -60,9 +106,34 @@ export const ChangesDiffTab: React.FC = () => {
         </Tooltip>
       </div>
 
-      {files.length === 0 ? (
+      <div className="flex shrink-0 items-center gap-1 border-b border-bd-subtle px-2 py-1 text-[11px]" role="tablist">
+        {(["staged", "unstaged"] as const).map((key) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={effectiveGroup === key}
+            disabled={busy}
+            onClick={() => { setGroup(key); setSelectedFile(null); }}
+            className={`rounded px-2 py-0.5 ${
+              effectiveGroup === key ? "bg-active text-accent font-medium" : "text-tx-secondary hover:bg-hover"
+            }`}
+          >
+            {t(key === "staged" ? "changes.staged" : "changes.unstaged", { count: (key === "staged" ? staged : unstaged).length })}
+          </button>
+        ))}
+      </div>
+
+      {error && <p role="alert" className="shrink-0 px-3 py-1.5 text-xs text-danger">{t("changes.actionFailed")}: {error}</p>}
+      {committed && <p role="status" className="shrink-0 px-3 py-1.5 text-xs text-success">{t("changes.commitSucceeded", { id: committed })}</p>}
+
+      {!hasChanges ? (
         <div className="flex flex-1 items-center justify-center text-xs text-tx-muted">
           {t("changes.clean")}
+        </div>
+      ) : files.length === 0 ? (
+        <div className="flex flex-1 items-center justify-center text-xs text-tx-muted">
+          {t("changes.noChangesInView")}
         </div>
       ) : (
         <div className="flex flex-1 min-h-0 flex-col">
@@ -92,16 +163,48 @@ export const ChangesDiffTab: React.FC = () => {
 
           {activeDiff && (
             <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
-              <div className="px-3 py-1 bg-surface border-b border-bd-subtle font-mono text-[11px] text-tx-primary truncate">
-                {activeDiff.path} ({activeDiff.status})
+              <div className="flex items-center gap-2 px-3 py-1 bg-surface border-b border-bd-subtle font-mono text-[11px] text-tx-primary">
+                <span className="truncate flex-1">{activeDiff.path} ({activeDiff.status})</span>
+                {effectiveGroup === "unstaged" && !busy && (
+                  <button
+                    type="button"
+                    onClick={() => void runAction(() => api.workspaceGitStage(cwd, activeDiff.path))}
+                    className="shrink-0 rounded border border-bd-strong px-2 py-0.5 font-sans hover:bg-hover"
+                  >
+                    {t("changes.stageFile")}
+                  </button>
+                )}
+                {effectiveGroup === "staged" && activeDiff.status !== "U" && (
+                  <button type="button" disabled={busy}
+                    onClick={() => void runAction(() => api.workspaceGitUnstage(cwd, activeDiff.path))}
+                    className="shrink-0 rounded border border-bd-strong px-2 py-0.5 font-sans hover:bg-hover disabled:opacity-50">
+                    {t("changes.unstageFile")}
+                  </button>
+                )}
               </div>
               <div className="flex-1 overflow-auto">
-                <DiffView hunks={activeDiff.hunks} maxHeightClass="max-h-none" />
+                {activeDiff.hunks.length > 0
+                  ? <DiffView hunks={activeDiff.hunks} maxHeightClass="max-h-none" />
+                  : <p className="p-3 text-xs text-tx-muted">{t("changes.diffUnavailable")}</p>}
               </div>
             </div>
           )}
         </div>
       )}
+
+      {effectiveGroup === "staged" && staged.length > 0 && (
+        <div className="shrink-0 border-t border-bd-subtle p-2">
+          <button
+            type="button"
+            disabled={busy || !snapshot}
+            onClick={commit}
+            title={snapshot ? undefined : t("changes.diffUnavailable")}
+            className="w-full rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+          >
+            {t("changes.commit")}
+          </button>
+        </div>
+      )}
     </div>
   );
-};
+}

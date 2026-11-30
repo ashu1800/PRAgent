@@ -61,6 +61,7 @@ interface AppStoreState {
   shortcutsOpen: boolean;
   treeModalOpen: boolean;
   sessionSearchTrigger: number;
+  sessionSearchTarget: { sessionId: string; entryId: string } | null;
   sessionHistory: string[];
   sessionHistoryIndex: number;
   pendingHistoryPath: string | null;
@@ -363,6 +364,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   shortcutsOpen: false,
   treeModalOpen: false,
   sessionSearchTrigger: 0,
+  sessionSearchTarget: null,
   sessionHistory: [],
   sessionHistoryIndex: -1,
   pendingHistoryPath: null,

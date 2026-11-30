@@ -22,6 +22,63 @@ import type {
   ResolvedProvider,
 } from "@/types/ipc";
 
+function SavedModelProbe({ provider }: { provider: ResolvedProvider }) {
+  const { t } = useI18n();
+  const [selection, setSelection] = useState("");
+  const [pending, setPending] = useState(false);
+  const [result, setResult] = useState<Awaited<ReturnType<typeof api.configProbeModel>> | null>(null);
+  const modelId = provider.models.some((model) => model.id === selection)
+    ? selection
+    : provider.models[0]?.id;
+  const label = result && ({
+    passed: "models.probeModelPassed",
+    timeout: "models.probeModelTimeout",
+    noText: "models.probeModelNoText",
+    requestFailed: "models.probeModelFailed",
+  } as const)[result.outcome];
+
+  const probe = async () => {
+    if (!modelId || pending) return;
+    setPending(true);
+    setResult(null);
+    try {
+      setResult(await api.configProbeModel(provider.id, modelId));
+    } catch {
+      setResult({ outcome: "requestFailed", latencyMs: 0 });
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <div className="space-y-1.5 border-t border-bd-subtle pt-3 text-[11px] text-tx-secondary">
+      <p>{t("models.probeModelHint")}</p>
+      <div className="flex items-center gap-2">
+        <select
+          aria-label={t("models.probeModelSelect")}
+          disabled={pending}
+          value={modelId ?? ""}
+          onChange={(event) => { setSelection(event.target.value); setResult(null); }}
+          className="min-w-0 flex-1 rounded-lg border border-bd-strong bg-canvas px-2 py-1.5 text-tx-primary"
+        >
+          {provider.models.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
+        </select>
+        <button
+          type="button"
+          disabled={pending || !modelId}
+          onClick={probe}
+          className="rounded-lg border border-bd-strong bg-elevated px-3 py-1.5 text-tx-primary hover:bg-hover disabled:opacity-50"
+        >
+          {t(pending ? "models.testingBtn" : "models.probeModel")}
+        </button>
+      </div>
+      {result && label && <p role="status" className={result.outcome === "passed" ? "text-success" : "text-danger"}>
+        {t(label, { ms: result.latencyMs })}
+      </p>}
+    </div>
+  );
+}
+
 const PROTOCOL_OPTIONS: { value: ApiProtocol; label: string }[] = [
   { value: "openai-completions", label: "OpenAI Chat Completions" },
   { value: "openai-responses", label: "OpenAI Responses" },
@@ -924,6 +981,8 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
             providerId={provider.id}
             showCustomizedSubtitle
           />
+
+          {provider.models.length > 0 && <SavedModelProbe key={provider.id} provider={provider} />}
 
           {/* Explicit Save Bar at bottom of expanded card */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t-[0.5px] border-bd-subtle">

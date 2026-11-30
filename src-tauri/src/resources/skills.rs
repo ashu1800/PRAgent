@@ -4,7 +4,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::config::paths::PiPaths;
-use crate::config::settings::{load_settings, merge_settings};
+use crate::config::project_trust::{contained_path, ProjectTrust};
+use crate::config::settings::{load_project_settings_for_trust, load_settings, merge_settings};
 
 fn default_true() -> bool {
     true
@@ -37,13 +38,19 @@ pub fn effective_disabled_skills(cwd: &Path) -> HashSet<String> {
 }
 
 pub fn effective_disabled_skills_with_paths(paths: &PiPaths, cwd: &Path) -> HashSet<String> {
+    let trust = ProjectTrust::inspect(paths, cwd).ok();
+    disabled_skills_for_trust(paths, cwd, trust.as_ref())
+}
+
+fn disabled_skills_for_trust(
+    paths: &PiPaths,
+    cwd: &Path,
+    trust: Option<&ProjectTrust>,
+) -> HashSet<String> {
     let global = load_settings(&paths.global_settings_path()).unwrap_or_default();
-    let proj_path = paths.project_settings_path(cwd);
-    let project = if proj_path.exists() {
-        load_settings(&proj_path).ok()
-    } else {
-        None
-    };
+    let project = load_project_settings_for_trust(paths, cwd, trust)
+        .ok()
+        .flatten();
     let merged = merge_settings(&global, project.as_ref());
     merged
         .disabled_skills
@@ -58,7 +65,16 @@ pub fn discover_skills(cwd: &Path) -> Vec<SkillInfo> {
 }
 
 pub fn discover_skills_with_paths(paths: &PiPaths, cwd: &Path) -> Vec<SkillInfo> {
-    let mut list = discover_all_skills_with_paths(paths, cwd);
+    let trust = ProjectTrust::inspect(paths, cwd).ok();
+    discover_skills_for_trust(paths, cwd, trust.as_ref())
+}
+
+pub(crate) fn discover_skills_for_trust(
+    paths: &PiPaths,
+    cwd: &Path,
+    trust: Option<&ProjectTrust>,
+) -> Vec<SkillInfo> {
+    let mut list = discover_all_skills_for_trust(paths, cwd, trust);
     list.retain(|s| s.enabled);
     list
 }
@@ -68,19 +84,38 @@ pub fn discover_all_skills(cwd: &Path) -> Vec<SkillInfo> {
 }
 
 pub fn discover_all_skills_with_paths(paths: &PiPaths, cwd: &Path) -> Vec<SkillInfo> {
-    let global_dir = paths.global_skills_dir();
-    let project_dir = paths.project_skills_dir(cwd);
-    let agents_dir = cwd.join(".agents").join("skills");
-    let dirs = [
-        (global_dir.as_path(), "global"),
-        (project_dir.as_path(), "project"),
-        (agents_dir.as_path(), "project"),
-    ];
-    let disabled = effective_disabled_skills_with_paths(paths, cwd);
-    let mut list = discover_skills_from_dirs(&dirs, false);
+    let trust = ProjectTrust::inspect(paths, cwd).ok();
+    discover_all_skills_for_trust(paths, cwd, trust.as_ref())
+}
+
+fn discover_all_skills_for_trust(
+    paths: &PiPaths,
+    cwd: &Path,
+    trust: Option<&ProjectTrust>,
+) -> Vec<SkillInfo> {
+    let mut by_name: HashMap<_, _> =
+        discover_skills_in_dir(&paths.global_skills_dir(), "global", false)
+            .into_iter()
+            .map(|item| (item.name.clone(), item))
+            .collect();
+    if let Some(root) = trust.and_then(ProjectTrust::trusted_root) {
+        for candidate in [
+            paths.project_skills_dir(cwd),
+            cwd.join(".agents").join("skills"),
+        ] {
+            if let Some(dir) = contained_path(root, &candidate) {
+                for item in discover_skills_in_dir_with_root(&dir, "project", false, Some(root)) {
+                    by_name.insert(item.name.clone(), item);
+                }
+            }
+        }
+    }
+    let disabled = disabled_skills_for_trust(paths, cwd, trust);
+    let mut list: Vec<_> = by_name.into_values().collect();
     for item in &mut list {
         item.enabled = !disabled.contains(&item.name);
     }
+    list.sort_by(|left, right| left.name.cmp(&right.name));
     list
 }
 
@@ -106,6 +141,15 @@ pub fn discover_skills_in_dir(
     source: &str,
     allow_missing_desc: bool,
 ) -> Vec<SkillInfo> {
+    discover_skills_in_dir_with_root(root, source, allow_missing_desc, None)
+}
+
+fn discover_skills_in_dir_with_root(
+    root: &Path,
+    source: &str,
+    allow_missing_desc: bool,
+    project_root: Option<&Path>,
+) -> Vec<SkillInfo> {
     if !root.is_dir() {
         return Vec::new();
     }
@@ -129,7 +173,17 @@ pub fn discover_skills_in_dir(
 
     skill_paths
         .into_iter()
-        .filter_map(|path| parse_skill_file(&path, source, allow_missing_desc))
+        .filter_map(|path| {
+            let resolved = match project_root {
+                Some(root) => contained_path(root, &path)?,
+                None => path,
+            };
+            let mut skill = parse_skill_file(&resolved, source, allow_missing_desc)?;
+            if project_root.is_some() {
+                skill.location = crate::workspace::format_display_path(&resolved);
+            }
+            Some(skill)
+        })
         .collect()
 }
 
@@ -207,7 +261,7 @@ pub fn broken_link_warning(skill_md: &Path) -> String {
         .build();
     for entry in walker.flatten() {
         let p = entry.path();
-        if !p.is_file() {
+        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
             continue;
         }
         if let Some(target) = crate::config::paths::link_as_text_target(p) {

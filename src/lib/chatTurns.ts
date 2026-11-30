@@ -1,5 +1,5 @@
 import { isGoalContinuePrompt, normalizeWorkspacePathKey } from "./agentHelpers.ts";
-import type { DisplayEntry } from "@/types/ipc";
+import type { DiffHunk, DisplayEntry } from "@/types/ipc";
 
 export interface TurnGroup {
   id: string;
@@ -10,6 +10,7 @@ export interface TurnDiffFile {
   path: string;
   addedLines: number;
   removedLines: number;
+  edits: Array<{ id: string; tool: "write" | "edit"; hunks: DiffHunk[] }>;
 }
 
 export interface TurnDiffSummary {
@@ -17,6 +18,8 @@ export interface TurnDiffSummary {
   addedLines: number;
   removedLines: number;
   files: TurnDiffFile[];
+  commands: Array<{ id: string; command?: string; exitCode?: number; status?: string; failed: boolean }>;
+  canRewind: boolean;
 }
 
 /** Aggregate per-turn file changes and +/- line counts from successful edit/write tool results. */
@@ -24,13 +27,44 @@ export function summarizeTurnDiff(entries: DisplayEntry[]): TurnDiffSummary | nu
   const filesByKey = new Map<string, TurnDiffFile>();
   let addedLines = 0;
   let removedLines = 0;
+  let canRewind = true;
+  let editCount = 0;
+  const commands: TurnDiffSummary["commands"] = [];
+  const shellCalls = new Map<string, string>();
 
   for (const entry of entries) {
+    if (entry.kind === "bashExecution") {
+      const exitCode = typeof entry.exitCode === "number" ? entry.exitCode : undefined;
+      commands.push({ id: entry.id, command: entry.command, exitCode,
+        failed: entry.cancelled || (exitCode != null && exitCode !== 0) });
+      continue;
+    }
+    if (entry.kind === "message" && entry.message.role === "assistant") {
+      for (const part of entry.message.content) {
+        if (part.type !== "toolCall" || part.name !== "bash") continue;
+        const command = part.arguments.command;
+        if (typeof command === "string") shellCalls.set(part.id, command);
+      }
+      continue;
+    }
     if (entry.kind !== "message" || entry.message.role !== "toolResult") continue;
+    if (entry.message.toolName === "bash") {
+      const { details, isError, toolCallId } = entry.message;
+      const command = shellCalls.get(toolCallId);
+      if (command || details?.jobId || details?.exitCode != null) {
+        const exitCode = typeof details?.exitCode === "number" ? details.exitCode : undefined;
+        commands.push({ id: entry.id, command, exitCode, status: details?.status ?? (details?.jobId ? "background" : undefined),
+          failed: isError || Boolean(details?.timedOut) || (exitCode != null && exitCode !== 0) });
+      }
+      continue;
+    }
     if (entry.message.isError) continue;
     if (entry.message.toolName !== "edit" && entry.message.toolName !== "write") continue;
 
     const details = entry.message.details;
+    if (details?.fileUnchanged === true) continue;
+    editCount += 1;
+    canRewind &&= typeof details?.fileRewindId === "string" && editCount <= 32;
     const added =
       typeof details?.addedLines === "number" && Number.isFinite(details.addedLines)
         ? Math.max(0, details.addedLines)
@@ -42,24 +76,30 @@ export function summarizeTurnDiff(entries: DisplayEntry[]): TurnDiffSummary | nu
     addedLines += added;
     removedLines += removed;
 
-    const rawPath = typeof details?.path === "string" ? details.path.trim() : "";
+    const path = details?.recordedPath ?? details?.path;
+    const rawPath = typeof path === "string" ? path.trim() : "";
     if (rawPath) {
       const key = normalizeWorkspacePathKey(rawPath);
+      const edit: TurnDiffFile["edits"][number] = {
+        id: entry.id, tool: entry.message.toolName, hunks: Array.isArray(details?.hunks) ? details.hunks : [],
+      };
       const existing = filesByKey.get(key);
       if (existing) {
         existing.addedLines += added;
         existing.removedLines += removed;
+        existing.edits.push(edit);
       } else {
         filesByKey.set(key, {
           path: rawPath,
           addedLines: added,
           removedLines: removed,
+          edits: [edit],
         });
       }
     }
   }
 
-  if (filesByKey.size === 0 && addedLines === 0 && removedLines === 0) {
+  if (filesByKey.size === 0 && commands.length === 0 && addedLines === 0 && removedLines === 0) {
     return null;
   }
 
@@ -68,6 +108,8 @@ export function summarizeTurnDiff(entries: DisplayEntry[]): TurnDiffSummary | nu
     addedLines,
     removedLines,
     files: Array.from(filesByKey.values()),
+    commands,
+    canRewind: canRewind && editCount > 0,
   };
 }
 

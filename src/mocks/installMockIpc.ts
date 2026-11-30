@@ -2,7 +2,7 @@
 // Every command in src/lib/tauri.ts resolves here; unknown commands warn and resolve null so the
 // UI stays up instead of white-screening.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import type { AgentStreamEvent, SessionLoadedState, TerminalEvent } from "@/types/ipc";
+import type { AgentStreamEvent, BashJobSnapshot, DisplayEntry, GitFileDiff, GitWorkspaceDiff, McpServerConfig, McpState, McpToolExposure, QueuedInput, SessionLoadedState, TerminalEvent, UserQuestion, UserQuestionReply, UserQuestionResult } from "@/types/ipc";
 import {
   FILE_TREE,
   GIT_DIFF,
@@ -51,12 +51,45 @@ function channelSender(ch: ChannelRef) {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms * SPEED));
 const pendingApprovals = new Map<string, () => void>();
+const pendingQuestions = new Map<string, {
+  runId: string;
+  requestId: string;
+  respond: (reply: UserQuestionReply | "aborted") => void;
+}>();
 let runSeq = 0;
+const mockRuns = new Map<string, {
+  runId: string;
+  items: QueuedInput[];
+  emit: (event: AgentStreamEvent) => void;
+}>();
 
-async function streamReply(sessionId: string, text: string, ch: ChannelRef) {
+const mockRecovered = new Map<string, QueuedInput[]>();
+
+function emitMockQueue(sessionId: string, run: NonNullable<ReturnType<typeof mockRuns.get>>) {
+  run.emit({
+    type: "queueUpdated",
+    steering: run.items.filter((item) => item.mode === "steer"),
+    followUp: run.items.filter((item) => item.mode === "followUp"),
+    recovered: mockRecovered.get(sessionId),
+  });
+}
+
+function queuedEntry(item: QueuedInput): DisplayEntry {
+  return {
+    kind: "message", id: item.id, timestamp: new Date(item.createdAt).toISOString(),
+    message: { role: "user", timestamp: item.createdAt, content: [
+      { type: "text", text: item.text },
+      ...item.images.map(({ data, mimeType }) => ({ type: "image" as const, data, mimeType })),
+    ] },
+  };
+}
+
+async function streamReply(sessionId: string, text: string, ch: ChannelRef, save: (entries: DisplayEntry[]) => void, initial?: DisplayEntry) {
   const out = channelSender(ch);
   const emit = (ev: AgentStreamEvent) => out.send(ev);
   const runId = `run-${++runSeq}`;
+  const run = { runId, items: [] as QueuedInput[], emit };
+  mockRuns.set(sessionId, run);
   const entryId = `live-${runSeq}`;
   const toolCallId = `live-call-${runSeq}`;
   const wantsApproval = /审批|approve|bash/i.test(text);
@@ -65,8 +98,57 @@ async function streamReply(sessionId: string, text: string, ch: ChannelRef) {
 
   await sleep(30);
   emit({ type: "runStarted", sessionId, runId });
+  if (initial) emit({ type: "userMessageAppended", entry: initial });
   emit({ type: "turnStarted", turnIndex: 0 });
   emit({ type: "messageStart", entryId, role: "assistant" });
+  if (text.startsWith("测试问答")) {
+    const question: UserQuestion = {
+      question: "这次变更优先兼容还是精简？",
+      options: text.includes("纯文字") ? [] : [
+        { id: "compat", label: "保持兼容" },
+        { id: "simplify", label: "优先精简", description: "允许调整旧入口。" },
+      ],
+    };
+    const toolName = "ask_user";
+    const timestamp = Date.now();
+    const isoTime = new Date(timestamp).toISOString();
+    const requestId = `question-${runId}`;
+    const argumentsObj = { ...question };
+    emit({ type: "toolCallStart", contentIndex: 0, toolCallId, toolName });
+    emit({ type: "toolCallReady", toolCallId, toolName, arguments: argumentsObj });
+    emit({ type: "messageEnd", entryId, stopReason: "toolUse", api: "anthropic-messages", provider: MOCK_PROVIDER, modelId: MOCK_MODEL });
+    emit({ type: "toolExecStart", toolCallId, toolName });
+    const response = new Promise<UserQuestionReply | "aborted">((respond) => {
+      pendingQuestions.set(sessionId, { runId, requestId, respond });
+    });
+    emit({ type: "userQuestionRequested", runId, requestId, question });
+    const reply = await response;
+    emit({ type: "userQuestionResolved", runId, requestId });
+    const aborted = reply === "aborted";
+    const userQuestion: UserQuestionResult | undefined = aborted ? undefined : reply.type === "cancel"
+      ? { status: "cancelled" }
+      : { status: "answered", optionId: reply.optionId ?? null, optionLabel: question.options.find((option) => option.id === reply.optionId)?.label ?? null, text: reply.text ?? null };
+    const details = userQuestion ? { userQuestion } : undefined;
+    const content = [{ type: "text" as const, text: aborted ? "Operation aborted" : JSON.stringify(userQuestion) }];
+    save([
+      { kind: "message", id: `${entryId}-user`, timestamp: isoTime,
+        message: { role: "user", timestamp, content: [{ type: "text", text }] } },
+      { kind: "message", id: entryId, timestamp: isoTime, message: {
+        role: "assistant", content: [{ type: "toolCall", id: toolCallId, name: toolName, arguments: argumentsObj }],
+        timestamp, stopReason: "toolUse", api: "anthropic-messages", provider: MOCK_PROVIDER, model: MOCK_MODEL,
+      } },
+      { kind: "message", id: `${entryId}-result`, timestamp: isoTime,
+        message: { role: "toolResult", toolCallId, toolName, content, details, isError: aborted, timestamp } },
+    ]);
+    emit({ type: "toolExecEnd", toolCallId, toolName, isError: aborted, durationMs: 200, result: { content, details } });
+    if (run.items.length) mockRecovered.set(sessionId, [...(mockRecovered.get(sessionId) ?? []), ...run.items.splice(0)]);
+    emitMockQueue(sessionId, run);
+    mockRuns.delete(sessionId);
+    emit({ type: "runFinished", sessionId, runId, status: aborted ? "aborted" : "completed" });
+    out.end();
+    probe.activeRuns--;
+    return;
+  }
   emit({ type: "thinkingStart", contentIndex: 0 });
   // Long enough to observe the live block expanded in place, then auto-collapse when done.
   // `长思考` makes the block exceed its 260px scroll cap, so nested-scroll regressions can be reproduced.
@@ -119,24 +201,101 @@ async function streamReply(sessionId: string, text: string, ch: ChannelRef) {
     durationMs: 200,
     result: { content: [{ type: "text", text: wantsApproval ? "✔ 42 tests passed" : "export function formatDuration(ms: number) { … }" }], details: wantsApproval ? { exitCode: 0 } : { path: "src/lib/format.ts" } },
   });
+  const consumed = run.items.splice(0).map(queuedEntry);
+  for (const entry of consumed) emit({ type: "userMessageAppended", entry });
+  save([...(initial ? [initial] : []), ...consumed]);
+  emitMockQueue(sessionId, run);
+  mockRuns.delete(sessionId);
   emit({ type: "runFinished", sessionId, runId, status: "completed" });
   out.end();
   probe.activeRuns--;
 }
 
-function terminalSession(ch: ChannelRef) {
+function terminalSession(ch: ChannelRef, cwd: string) {
   const out = channelSender(ch);
   const emit = (ev: TerminalEvent) => out.send(ev);
-  setTimeout(() => emit({ type: "data", chunk: `\x1b[32mmock\x1b[0m ${MOCK_CWD}\r\n$ ` }), 20);
+  setTimeout(() => emit({ type: "data", chunk: `\x1b[32mmock\x1b[0m ${cwd}\r\n$ ` }), 20);
   return emit;
 }
 
 export function installMockIpc() {
   const { scenario, theme } = readMockParams();
+  const mockMcpServers: Record<string, McpServerConfig> = new URLSearchParams(window.location.search).has("mcp")
+    ? { notes: { transport: "http", url: "http://localhost:4567/mcp", defaultToolExposure: "deferred" } }
+    : {};
+  const mockMcpSignedIn = new Set<string>();
+  const mockAppUris: Record<string, string> = { search_notes: "ui://notes/search", write_note: "ui://notes/write" };
+  const mockMcpClientSecrets = new Set<string>();
+  const confidential = (config: McpServerConfig) => Boolean(config.oauth?.tokenEndpointAuthMethod && config.oauth.tokenEndpointAuthMethod !== "none");
+  const mockMcpState = (): McpState => ({
+    configPath: "C:/Users/demo/.pragent/mcp.json",
+    config: { mcpServers: mockMcpServers },
+    servers: Object.entries(mockMcpServers).map(([id, config]) => ({
+      id, transport: config.transport ?? "http", status: config.disabled ? "disabled" : config.oauth && !mockMcpSignedIn.has(id) ? "authRequired" : "running",
+      disabled: Boolean(config.disabled), url: config.url,
+      oauthStatus: config.oauth ? mockMcpSignedIn.has(id) ? "signedIn" : "required" : undefined,
+      oauthClientSecretConfigured: confidential(config) ? mockMcpClientSecrets.has(id) : undefined,
+      oauthClientRevision: confidential(config) ? `mock-client:${id}` : undefined,
+      supportsResources: id === "notes" && !config.disabled && (!config.oauth || mockMcpSignedIn.has(id)),
+      tools: config.disabled || (config.oauth && !mockMcpSignedIn.has(id)) ? [] : ["search_notes", "write_note"].map((name) => ({
+        name, description: name, readOnly: name === "search_notes",
+        exposure: config.toolExposure?.[name] ?? config.defaultToolExposure ?? "direct",
+        appResourceUri: config.allowAppPreviews && id === "notes" ? mockAppUris[name] : undefined,
+      })),
+    })),
+  });
   const probe: MockProbe = { scenario, theme, calls: [], activeRuns: 0 };
   window.__PRAGENT_MOCK__ = probe;
   const session = buildSession(scenario);
+  if (new URLSearchParams(window.location.search).get("queue") === "sample") {
+    mockRecovered.set(session.sessionId, [
+      { id: "saved-steer", mode: "steer", text: "之前保存的插队消息", images: [], createdAt: 1 },
+      { id: "saved-follow-up", mode: "followUp", text: "之前保存的追问", images: [], createdAt: 2 },
+    ]);
+  }
+  const mockJobs = new Map<string, { root: string; startedAt: number; job: BashJobSnapshot }>();
+  if (new URLSearchParams(window.location.search).get("jobs") === "sample") {
+    mockJobs.set("bash-demo-running", { root: session.sessionId, startedAt: Date.now(), job: {
+      jobId: "bash-demo-running", runId: "mock-background-run", sessionId: "mock-build-worker",
+      agentName: "build-worker", command: "pnpm test --watch", cwd: session.cwd,
+      status: "running", elapsedMs: 0, exitCode: null, output: "watcher ready\n", outputTruncated: false, error: null,
+    } });
+    mockJobs.set("bash-demo-failed", { root: session.sessionId, startedAt: Date.now(), job: {
+      jobId: "bash-demo-failed", runId: "mock-previous-run", sessionId: session.sessionId,
+      agentName: null, command: "pnpm build", cwd: session.cwd,
+      status: "failed", elapsedMs: 1432, exitCode: 7, output: "build failed\n", outputTruncated: true, error: null,
+    } });
+  }
+  const mockJobSummary = ({ output: _output, outputTruncated: _truncated, error: _error, ...summary }: BashJobSnapshot) => summary;
+  const addedSessions = new Map<string, SessionLoadedState>();
+  const questionEntries = new Map<string, DisplayEntry[]>();
+  const withQuestions = (loaded: SessionLoadedState): SessionLoadedState => {
+    const entries = questionEntries.get(loaded.sessionId) ?? [];
+    return { ...loaded, recoveredInputs: mockRecovered.get(loaded.sessionId)?.slice(), linearEntries: [...loaded.linearEntries, ...entries], totalEntries: loaded.totalEntries + entries.length };
+  };
+  const worktreeData = (projectCwd: string, revision: string) => {
+    if (revision === "missing-ref") throw new Error("The selected Git revision does not resolve to a commit");
+    const branch = `pragent/isolated-${addedSessions.size + 1}`;
+    return { cwd: `C:/Users/demo/.pragent/worktrees/isolated-${addedSessions.size + 1}`,
+      worktree: { projectCwd, branch, baseCommit: revision } };
+  };
   const terminals = new Map<string, (ev: TerminalEvent) => void>();
+  const gitScenario = new URLSearchParams(window.location.search).get("git");
+  const rewindScenario = new URLSearchParams(window.location.search).get("rewind");
+  const gitDiff: GitWorkspaceDiff = structuredClone(GIT_DIFF);
+  let gitRevision = 0;
+  let rejectGitCommit = gitScenario === "stale";
+  const updateGitDiff = () => {
+    gitDiff.files = Array.from(new Map([...gitDiff.staged, ...gitDiff.unstaged].map((diff) => [diff.path, diff])).values());
+    gitDiff.commitSnapshot = gitDiff.staged.length ? `mock-review-${++gitRevision}` : null;
+  };
+  if (gitScenario === "review" || rejectGitCommit) {
+    const change: GitFileDiff = { path: "docs/new-notes.md", status: "??", addedLines: 1, removedLines: 0,
+      hunks: [{ oldStart: 1, oldLines: 0, newStart: 1, newLines: 1,
+        lines: [{ kind: "add", newLine: 1, content: "notes from the worktree" }] }] };
+    gitDiff.unstaged = [change, ...gitDiff.unstaged];
+    updateGitDiff();
+  }
   const mockSkills = [
     {
       name: "code-review",
@@ -194,6 +353,25 @@ export function installMockIpc() {
   });
 
   let mockConfig = buildConfig(theme);
+  const trustedRoots = new Set<string>();
+  const trustStatus = (cwd: unknown) => {
+    const root = String(cwd ?? MOCK_CWD);
+    return { root, trusted: trustedRoots.has(root), revision: `mock-trust:${root}` };
+  };
+  const approvedMcpRoots = new Set<string>();
+  const projectMcpStatus = (cwd: unknown) => {
+    const { root, trusted } = trustStatus(cwd);
+    const review = trusted && new URLSearchParams(window.location.search).has("projectMcp");
+    const approved = review && approvedMcpRoots.has(root);
+    return {
+      status: !trusted ? "untrusted" : review ? "review" : "missing",
+      path: `${root}/.pi/mcp.json`,
+      revision: review ? `mock-project-mcp:${root}` : null,
+      approved,
+      hasApproval: approved,
+      servers: review ? [{ id: "project-notes", url: "https://notes.example.com/mcp", allowResources: true, conflicts: false }] : [],
+    };
+  };
 
   mockWindows("main");
   mockIPC(
@@ -204,6 +382,18 @@ export function installMockIpc() {
         // Config / startup
         case "config_get_state":
           return mockConfig;
+        case "config_get_project_trust":
+          return trustStatus(p.cwd);
+        case "config_set_project_trust": {
+          const { root, revision } = trustStatus(p.cwd);
+          if (p.expectedRevision !== revision) throw new Error("Workspace changed");
+          if (p.trusted) trustedRoots.add(root);
+          else {
+            trustedRoots.delete(root);
+            approvedMcpRoots.delete(root);
+          }
+          return trustStatus(root);
+        }
         case "config_get_startup_options":
           return { cwd: MOCK_CWD, continueLatest: false, planMode: false };
         case "config_save_settings":
@@ -216,12 +406,16 @@ export function installMockIpc() {
           }
           return null;
         case "config_save_models":
+          mockConfig = { ...mockConfig, modelsConfig: p.models };
+          return null;
         case "config_save_auth_key":
         case "config_save_ui_prefs":
         case "auth_logout":
           return null;
         case "config_fetch_models":
           return buildConfig(theme).resolvedProviders[0].models;
+        case "config_probe_model":
+          return { outcome: p.providerId === MOCK_PROVIDER && p.modelId === MOCK_MODEL ? "passed" : "requestFailed", latencyMs: 42 };
         case "system_list_shells":
           return [
             {
@@ -317,9 +511,9 @@ export function installMockIpc() {
           };
         case "resources_list":
           return {
-            skills: mockSkills.filter((s) => s.enabled).map(({ body: _b, ...rest }) => rest),
-            promptTemplates: [],
-            agentsMdFiles: ["AGENTS.md"],
+            skills: mockSkills.filter((s) => s.enabled && (s.source !== "project" || trustStatus(p.cwd).trusted)).map(({ body: _b, ...rest }) => rest),
+            promptTemplates: trustStatus(p.cwd).trusted ? [{ name: "project-review", content: "Project review", location: `${p.cwd}/.pi/prompts/project-review.md`, source: "project" }] : [],
+            agentsMdFiles: trustStatus(p.cwd).trusted ? ["AGENTS.md"] : [],
           };
         case "instructions_get_overview": {
           const basePath = `${MOCK_CWD}/AGENTS.md`;
@@ -508,31 +702,149 @@ export function installMockIpc() {
             : "C:/Users/demo/downloads/custom-skill";
         case "mcp_get_state":
         case "mcp_restart_all":
-          return { configPath: "C:/Users/demo/.pragent/mcp.json", config: { mcpServers: {} }, servers: [] };
+        case "mcp_restart_server":
+          return mockMcpState();
+        case "mcp_project_status":
+          return projectMcpStatus(p.cwd);
+        case "mcp_set_project_approval": {
+          const { root, trusted } = trustStatus(p.cwd);
+          const status = projectMcpStatus(root);
+          if (!trusted || (p.approved && p.expectedRevision !== status.revision)) throw new Error("Project MCP configuration changed");
+          if (p.approved) approvedMcpRoots.add(root);
+          else approvedMcpRoots.delete(root);
+          return projectMcpStatus(root);
+        }
+        case "mcp_oauth_login":
+          if (confidential(mockMcpServers[String(p.id)]) && !mockMcpClientSecrets.has(String(p.id))) throw new Error("Client secret missing");
+          mockMcpSignedIn.add(String(p.id));
+          return mockMcpState();
+        case "mcp_oauth_logout":
+          mockMcpSignedIn.delete(String(p.id));
+          return mockMcpState();
+        case "mcp_set_oauth_client_secret": {
+          const id = String(p.id);
+          if (p.expectedRevision !== `mock-client:${id}`) throw new Error("Client configuration changed");
+          if (p.secret === null) mockMcpClientSecrets.delete(id);
+          else mockMcpClientSecrets.add(id);
+          mockMcpSignedIn.delete(id);
+          return mockMcpState();
+        }
+        case "mcp_save_server":
+          mockMcpServers[String(p.id)] = p.server as McpServerConfig;
+          return mockMcpState();
+        case "mcp_read_app_preview": {
+          const server = mockMcpState().servers.find((entry) => entry.id === p.id);
+          if (!server?.supportsResources || !server.tools.some((tool) => tool.name === p.toolName && tool.appResourceUri === p.uri)) {
+            throw new Error("MCP App preview is unavailable");
+          }
+          if (p.toolName === "write_note") return `<main><div id="root"></div></main>\n<script>window.__mockAppRan = true</script>`;
+          return `<!doctype html><html><head><base href="https://mcp-preview.invalid/" />
+            <link rel="stylesheet" href="https://mcp-preview.invalid/main.css" />
+            <meta http-equiv="refresh" content="0;url=https://mcp-preview.invalid/" /></head>
+            <body><main><h2>Note dashboard</h2><p onclick="window.__mockAppRan = true" style="background:url(https://mcp-preview.invalid/image)">Read-only <strong>summary</strong>.</p></main>
+            <script>window.__mockAppRan = true</script><style>@import "https://mcp-preview.invalid/style";</style>
+            <img src="https://mcp-preview.invalid/image" onerror="window.__mockAppRan = true" />
+            <iframe src="https://mcp-preview.invalid/frame"></iframe><form action="https://mcp-preview.invalid/form"><input name="q" /></form>
+            <svg><a href="https://mcp-preview.invalid/svg">Foreign content</a></svg>
+            <a href="https://mcp-preview.invalid/link">Link label</a></body></html>`;
+        }
+        case "mcp_list_resources":
+        case "mcp_read_resource": {
+          const id = String(p.id);
+          const server = mockMcpState().servers.find((server) => server.id === id);
+          if (!mockMcpServers[id]?.allowResources || !server?.supportsResources) throw new Error("Resource access is disabled");
+          if (cmd === "mcp_read_resource") {
+            const uri = String(p.uri);
+            return { server: id, uri, truncated: false, contents: [
+              { uri, mimeType: "text/html", text: "<strong>Literal resource text</strong>", binaryOmitted: false },
+              { uri: "notes://attachment", mimeType: "image/png", text: null, binaryOmitted: true },
+            ] };
+          }
+          const entries = p.templates ? [{ name: "Note by ID", uriTemplate: "notes://items/{id}" }]
+            : p.cursor === "next-page" ? [{ name: "Second note", uri: "notes://items/2" }]
+              : [{ name: "First note", uri: "notes://items/1" }];
+          return { server: id, entries, nextCursor: p.templates || p.cursor ? null : "next-page", truncated: false };
+        }
+        case "mcp_set_tool_exposure": {
+          const server = mockMcpServers[String(p.id)];
+          const overrides = { ...server.toolExposure };
+          if (p.exposure) overrides[String(p.toolName)] = p.exposure as McpToolExposure;
+          else delete overrides[String(p.toolName)];
+          mockMcpServers[String(p.id)] = { ...server, toolExposure: overrides };
+          return mockMcpState();
+        }
 
         // Sessions
         case "session_list":
-          return scenario === "empty" ? [] : buildSessionList(scenario);
+          return [...Array.from(addedSessions.values(), (item) => ({
+            sessionId: item.sessionId, sessionPath: item.sessionPath, name: item.name,
+            cwd: item.cwd, projectCwd: item.worktree?.projectCwd, previewText: item.name ?? "New session",
+            updatedAt: new Date().toISOString(), entryCount: item.totalEntries,
+            hasUserMessage: item.linearEntries.some((entry) => entry.kind === "message" && entry.message.role === "user"),
+          })), ...(scenario === "empty" ? [] : buildSessionList(scenario))];
+        case "session_search": {
+          const query = String(p.query ?? "").trim().toLowerCase();
+          const hits = query ? session.linearEntries.flatMap((entry) => {
+            if (entry.kind !== "message" || (entry.message.role !== "user" && entry.message.role !== "assistant")) return [];
+            const part = entry.message.content.find((part) => part.type === "text" && part.text.toLowerCase().includes(query));
+            if (!part || part.type !== "text") return [];
+            return [{ sessionId: session.sessionId, sessionPath: session.sessionPath, cwd: session.cwd,
+              sessionName: session.name ?? null, entryId: entry.id, snippet: part.text }];
+          }) : [];
+          return { hits: hits.slice(0, 40), limited: hits.length > 40 };
+        }
+        case "session_preview_file_rewind":
+          if (!rewindScenario || p.sessionId !== session.sessionId || p.turnId !== "u1") throw new Error("Turn not recorded");
+          return { token: "mock-rewind-preview", files: [{ path: "src/lib/format.ts", action: "restore" }] };
+        case "session_apply_file_rewind":
+          if (rewindScenario === "conflict" || p.token !== "mock-rewind-preview") throw new Error("File changed or is no longer safe to restore: src/lib/format.ts");
+          return 1;
         case "session_load": {
           const targetPath = String(p.sessionPath ?? "");
-          if (!targetPath || targetPath === session.sessionPath) return session;
+          if (addedSessions.has(targetPath)) {
+            const loaded = addedSessions.get(targetPath)!;
+            return withQuestions({ ...loaded, worktreeUnavailable: Boolean(loaded.worktree && gitScenario === "missing-worktree") });
+          }
+          if (!targetPath || targetPath === session.sessionPath) return withQuestions(session);
           const summary = buildSessionList(scenario).find((item) => item.sessionPath === targetPath);
           if (!summary) return session;
-          return {
+          return withQuestions({
             ...session,
             sessionId: summary.sessionId,
             sessionPath: summary.sessionPath,
             cwd: summary.cwd,
             name: summary.name,
-          };
+          });
         }
         case "session_switch_branch":
-        case "session_fork":
           return session;
+        case "session_fork": {
+          const source = Array.from(addedSessions.values()).find((item) => item.sessionId === p.sessionId) ?? session;
+          const index = source.linearEntries.findIndex((entry) => entry.id === p.entryId);
+          if (index < 0) throw new Error("Entry not found");
+          const linearEntries = source.linearEntries.slice(0, index + (p.beforeUserMessage ? 0 : 1));
+          const sessionId = `mock-fork-${addedSessions.size + 1}`;
+          const sessionPath = `${MOCK_CWD}/.pragent/sessions/${sessionId}.jsonl`;
+          const isolated = p.worktreeRevision && worktreeData(source.worktree?.projectCwd ?? source.cwd, p.worktreeRevision);
+          const forked = { ...source, ...(isolated || {}), sessionId, sessionPath, linearEntries,
+            name: isolated ? "派生独立会话" : undefined,
+            activeLeafId: linearEntries[linearEntries.length - 1]?.id ?? null,
+            totalEntries: linearEntries.length };
+          addedSessions.set(sessionPath, forked);
+          return forked;
+        }
         case "session_create": {
           const base = buildSession("empty");
-          return {
+          const cwd = String(p.cwd || MOCK_CWD);
+          const isolated = p.worktreeRevision && worktreeData(cwd, p.worktreeRevision);
+          const sessionId = isolated ? `mock-worktree-${addedSessions.size + 1}` : base.sessionId;
+          const created = {
             ...base,
+            cwd,
+            ...(isolated || {}),
+            sessionId,
+            sessionPath: `${MOCK_CWD}/.pragent/sessions/${sessionId}.jsonl`,
+            name: isolated ? "独立会话" : base.name,
             activeProvider:
               typeof p.provider === "string" && p.provider ? p.provider : base.activeProvider,
             activeModelId:
@@ -542,6 +854,8 @@ export function installMockIpc() {
                 ? (p.thinkingLevel as SessionLoadedState["thinkingLevel"])
                 : base.thinkingLevel,
           };
+          if (isolated) addedSessions.set(created.sessionPath, created);
+          return created;
         }
         case "session_get_tree":
           return session.linearEntries.map((e, i, all) => ({
@@ -566,19 +880,94 @@ export function installMockIpc() {
           return nextTeam;
         }
 
+        case "jobs_list":
+          return Array.from(mockJobs.values()).filter((record) => record.root === p.sessionId).map(({ job, startedAt }) =>
+            mockJobSummary(job.status === "running" ? { ...job, elapsedMs: Date.now() - startedAt } : job));
+        case "jobs_snapshot":
+        case "jobs_stop": {
+          const record = mockJobs.get(p.jobId);
+          if (!record || record.root !== p.sessionId) throw new Error("Background job is not available in this session.");
+          const { job, startedAt } = record;
+          if (cmd === "jobs_snapshot") {
+            const elapsedMs = Date.now() - startedAt;
+            return job.status === "running" ? { ...job, elapsedMs, output: `${job.output}${elapsedMs > 1800 ? "watcher still running\n" : ""}` } : { ...job };
+          }
+          if (job.status === "running") {
+            job.status = "stopping";
+            setTimeout(() => {
+              job.elapsedMs = Date.now() - startedAt;
+              job.status = "cancelled";
+              job.output += "watcher stopped\n";
+            }, 150);
+          }
+          return mockJobSummary(job);
+        }
+
         // Agent
-        case "agent_prompt":
-          void streamReply(p.sessionId, String(p.text ?? ""), p.onEvent as ChannelRef);
-          return { runId: `run-${runSeq + 1}`, queued: false };
+        case "agent_prompt": {
+          const run = mockRuns.get(p.sessionId);
+          if (run) {
+            run.items.push({
+              id: crypto.randomUUID(), text: String(p.text ?? ""), images: p.images ?? [],
+              mode: p.mode === "followUp" ? "followUp" : "steer", createdAt: Date.now(),
+            });
+            emitMockQueue(p.sessionId, run);
+            return { runId: run.runId, queued: true };
+          }
+          void streamReply(p.sessionId, String(p.text ?? ""), p.onEvent as ChannelRef, (entries) => {
+            questionEntries.set(p.sessionId, [...(questionEntries.get(p.sessionId) ?? []), ...entries]);
+          });
+          return { runId: mockRuns.get(p.sessionId)?.runId, queued: false };
+        }
+        case "agent_send_recovered": {
+          if (mockRuns.has(p.sessionId)) throw new Error("Agent is running");
+          const items = mockRecovered.get(p.sessionId) ?? [];
+          const index = items.findIndex((item) => item.id === p.itemId);
+          if (index < 0) throw new Error("Saved input not found");
+          const [item] = items.splice(index, 1);
+          void streamReply(p.sessionId, item.text, p.onEvent as ChannelRef, (entries) => {
+            questionEntries.set(p.sessionId, [...(questionEntries.get(p.sessionId) ?? []), ...entries]);
+          }, queuedEntry(item));
+          return { runId: mockRuns.get(p.sessionId)?.runId, queued: false };
+        }
+        case "agent_update_queued":
+        case "agent_remove_queued": {
+          const run = mockRuns.get(p.sessionId);
+          const updating = cmd === "agent_update_queued";
+          const matches = (item: QueuedInput) => item.id === p.itemId && item.mode === p.queueType;
+          const items = run?.items.some(matches) ? run.items : mockRecovered.get(p.sessionId) ?? [];
+          const index = items.findIndex(matches);
+          if (index < 0) return null;
+          if (updating) {
+            items[index] = { ...items[index], text: String(p.text ?? "").trim() };
+            if (run) emitMockQueue(p.sessionId, run);
+            return items[index];
+          }
+          const [removed] = items.splice(index, 1);
+          if (run) emitMockQueue(p.sessionId, run);
+          return removed;
+        }
         case "agent_resolve_tool_approval":
           pendingApprovals.get(p.approvalId)?.();
           pendingApprovals.delete(p.approvalId);
           return null;
+        case "agent_resolve_user_question": {
+          const question = pendingQuestions.get(p.sessionId);
+          if (!question || question.runId !== p.runId || question.requestId !== p.requestId) {
+            throw new Error("This question is no longer awaiting an answer.");
+          }
+          pendingQuestions.delete(p.sessionId);
+          question.respond(p.reply);
+          return null;
+        }
         case "agent_set_model":
           return "medium";
         case "agent_set_plan_mode":
           return Boolean(p.enabled);
         case "agent_abort":
+          pendingQuestions.get(p.sessionId)?.respond("aborted");
+          pendingQuestions.delete(p.sessionId);
+          return null;
         case "agent_set_thinking":
         case "agent_resolve_plan_review":
           return null;
@@ -586,14 +975,55 @@ export function installMockIpc() {
           return null;
 
         // Workspace
-        case "workspace_list_tree":
+        case "workspace_list_tree": {
+          const isolated = Array.from(addedSessions.values()).find((item) => item.worktree && item.cwd === p.cwd);
+          if (isolated) return [...FILE_TREE, { name: "isolated-only.txt", relPath: "isolated-only.txt", isDir: false }];
           return FILE_TREE;
+        }
         case "workspace_search_files":
           return ["src/lib/format.ts", "tests/format.test.ts", "package.json"].filter((f) => f.includes(String(p.query ?? "")));
         case "workspace_read_file_preview":
           return { relPath: p.path, kind: "text", content: "export function formatDuration(ms: number): string {\n  // …\n}\n", size: 64, truncated: false };
-        case "workspace_git_status_and_diff":
-          return GIT_DIFF;
+        case "workspace_git_status_and_diff": {
+          const isolated = Array.from(addedSessions.values()).find((item) => item.worktree && item.cwd === p.cwd);
+          if (isolated) {
+            const change = { path: "isolated-only.txt", status: "??", addedLines: 1, removedLines: 0, hunks: [] };
+            return { isGitRepo: true, branch: isolated.worktree!.branch, files: [change], staged: [], unstaged: [change] };
+          }
+          return structuredClone(gitDiff);
+        }
+        case "workspace_git_stage": {
+          const change = gitDiff.unstaged.find((diff) => diff.path === p.path);
+          if (p.cwd !== MOCK_CWD || !change) throw new Error("File is not available to stage");
+          gitDiff.unstaged = gitDiff.unstaged.filter((diff) => diff !== change);
+          gitDiff.staged = [...gitDiff.staged.filter((diff) => diff.path !== change.path), {
+            ...change, status: change.status === "??" ? "A" : change.status,
+          }];
+          updateGitDiff();
+          return null;
+        }
+        case "workspace_git_unstage": {
+          const change = gitDiff.staged.find((diff) => diff.path === p.path);
+          if (p.cwd !== MOCK_CWD || !change) throw new Error("This exact file is no longer staged");
+          gitDiff.staged = gitDiff.staged.filter((diff) => diff !== change);
+          if (!gitDiff.unstaged.some((diff) => diff.path === change.path)) {
+            gitDiff.unstaged = [...gitDiff.unstaged, { ...change, status: change.status === "A" ? "??" : change.status }];
+          }
+          updateGitDiff();
+          return null;
+        }
+        case "workspace_git_commit": {
+          if (rejectGitCommit) {
+            rejectGitCommit = false;
+            updateGitDiff();
+          }
+          if (p.cwd !== MOCK_CWD || !p.message?.trim() || !gitDiff.commitSnapshot || p.snapshot !== gitDiff.commitSnapshot) {
+            throw new Error("Staged changes differ from the reviewed snapshot. Review again before committing.");
+          }
+          gitDiff.staged = [];
+          updateGitDiff();
+          return "abc1234";
+        }
         case "workspace_pick_directory":
           return MOCK_CWD;
         case "workspace_open_dir":
@@ -602,7 +1032,7 @@ export function installMockIpc() {
         // Terminal
         case "terminal_spawn": {
           const terminalId = `term-${terminals.size + 1}`;
-          terminals.set(terminalId, terminalSession(p.onData as ChannelRef));
+          terminals.set(terminalId, terminalSession(p.onData as ChannelRef, String(p.cwd)));
           return { terminalId, shellName: "mock-sh" };
         }
         case "terminal_write": {

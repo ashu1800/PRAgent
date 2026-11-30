@@ -479,7 +479,7 @@ function main() {
 
   runInherit("git", ["add", "-A"], rootDir);
   runInherit("git", ["commit", "-m", commitMsg], rootDir);
-  runInherit("git", ["tag", "-a", tag, "-m", `Release ${tag}`], rootDir);
+  runInherit("git", ["tag", "-a", tag, "-m", commitMsg], rootDir);
 
   if (!opts.noPush) {
     runInherit("git", ["push", "--atomic", "origin", branch, tag], rootDir);

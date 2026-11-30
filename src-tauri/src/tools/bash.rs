@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -8,10 +7,10 @@ use async_trait::async_trait;
 use serde_json::json;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::llm::{ToolDefinition, ToolResultContentPart};
 use crate::tools::{
     format_display_path, truncate_utf8_prefix, truncate_utf8_suffix, AgentTool, ToolContext,
@@ -27,8 +26,7 @@ const DEFAULT_MAX_LINE_CHARS: usize = 2000;
 const MAX_LINE_CHARS_LIMIT: usize = 20_000;
 /// How long to keep draining stdout/stderr after a timeout/abort before giving up.
 const DRAIN_GRACE: Duration = Duration::from_millis(1500);
-/// Background jobs are kept in memory for this long after they finish.
-const BACKGROUND_JOB_TTL: Duration = Duration::from_secs(3600);
+use super::jobs::{BackgroundJob, JobCompletion, JobOutput, JobStatus};
 
 pub fn bash_logs_dir() -> std::path::PathBuf {
     std::env::temp_dir().join("pragent-bash-logs")
@@ -38,92 +36,11 @@ pub fn bash_logs_dir() -> std::path::PathBuf {
 // Background jobs
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum JobPhase {
-    Running,
-    Finished,
-}
-
-#[derive(Debug, Clone)]
-struct BackgroundJob {
-    job_id: String,
-    command: String,
-    started_at: Instant,
-    finished_at: Option<Instant>,
-    phase: JobPhase,
-    exit_code: Option<i32>,
-    signal: Option<i32>,
-    timed_out: bool,
-    cancelled: bool,
-    /// Shared raw output buffer updated live while the command runs.
-    live_buffer: Arc<Mutex<Vec<u8>>>,
-    /// Final formatted output tail once finished.
-    output_tail: Arc<Mutex<String>>,
-    /// Dedicated cancel token for this job (isolated from the caller turn token).
-    cancel: CancellationToken,
-    /// Notifies waiters immediately when the job transitions to `Finished`.
-    done_notify: Arc<Notify>,
-    child_pid: Option<u32>,
-    #[allow(dead_code)]
-    tree: Option<TreeKill>,
-}
-
-#[derive(Default)]
-struct JobRegistry {
-    jobs: Mutex<BTreeMap<String, Arc<BackgroundJob>>>,
-    counter: AtomicU64,
-}
-
-impl JobRegistry {
-    fn next_id(&self) -> String {
-        let n = self.counter.fetch_add(1, Ordering::Relaxed) + 1;
-        format!("bash-{n}")
-    }
-
-    fn insert(&self, job: Arc<BackgroundJob>) {
-        let mut jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
-        // Garbage-collect finished jobs past TTL before inserting.
-        let now = Instant::now();
-        jobs.retain(|_, j| {
-            !(j.phase == JobPhase::Finished
-                && j.finished_at
-                    .is_some_and(|f| now.duration_since(f) > BACKGROUND_JOB_TTL))
-        });
-        jobs.insert(job.job_id.clone(), job);
-    }
-
-    fn get(&self, job_id: &str) -> Option<Arc<BackgroundJob>> {
-        self.jobs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(job_id)
-            .cloned()
-    }
-
-    fn list(&self) -> Vec<Arc<BackgroundJob>> {
-        self.jobs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .values()
-            .cloned()
-            .collect()
-    }
-}
-
-fn job_registry() -> &'static JobRegistry {
-    static REGISTRY: std::sync::OnceLock<JobRegistry> = std::sync::OnceLock::new();
-    REGISTRY.get_or_init(JobRegistry::default)
-}
-
-const JOB_ID_CHARS: &str = "bash-0123456789";
-
 fn is_valid_job_id(raw: &str) -> bool {
-    !raw.is_empty()
-        && raw.len() <= 32
-        && raw
-            .strip_prefix("bash-")
-            .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
-        && raw.chars().all(|c| JOB_ID_CHARS.contains(c))
+    raw.strip_prefix("bash-").is_some_and(|rest| {
+        (rest.len() == 32 && rest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            || ((1..=27).contains(&rest.len()) && rest.bytes().all(|byte| byte.is_ascii_digit()))
+    })
 }
 
 pub struct BashTool;
@@ -565,16 +482,16 @@ impl AgentTool for BashTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "bash".to_string(),
-            description: "Execute a shell command in a fresh non-persistent shell with stdin bound to /dev/null (cwd, exports, and shell options do not carry over across calls). Foreground calls clean up the entire process tree when they return — backgrounding with `&`, `nohup`, or `setsid` inside a foreground command will NOT survive past the call; use `run_in_background: true` instead to get a `job_id`, then poll with `job_id` (`wait_secs`) or stop with `job_id` + `kill: true`. Output over 2000 lines or 50KB preserves both head and tail (saving the full log to a temp file), folds lines over 2000 chars, interleaves stdout/stderr, and normalizes killed-by-signal exit codes to `128 + signal`.".to_string(),
+            description: "Execute a shell command in a fresh shell with no stdin. For long builds or servers, use `run_in_background: true` and poll with `job_id` (`wait_secs`) or stop with `job_id` + `kill: true`; IDs belong to the originating session and current PRAgent process, and background output is a bounded recent tail. Foreground previews preserve head and tail on truncation and save the full log temporarily.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "command": { "type": "string", "description": "Shell command to execute. Cannot be combined with `job_id`." },
-                    "timeout": { "type": "integer", "minimum": 1, "description": "Optional timeout in seconds (defaults to 300). Applies to both foreground commands and background jobs." },
+                    "timeout": { "type": "integer", "minimum": 1, "maximum": 86400, "description": "Optional timeout in seconds (defaults to 300). Applies to both foreground commands and background jobs." },
                     "cwd": { "type": "string", "description": "Optional working directory for this command (absolute, or relative to the workspace root). Defaults to the workspace root." },
                     "max_line_chars": { "type": "integer", "minimum": 100, "maximum": 20000, "description": "Fold any output line longer than this many characters (default 2000). The middle of the line is replaced with an ellipsis marker." },
                     "run_in_background": { "type": "boolean", "description": "Start the command detached from the call's lifetime and return its `job_id` immediately without blocking. Use this (not `&`/`nohup`) for servers, watchers, and long builds; poll with `job_id`." },
-                    "job_id": { "type": "string", "description": "Query or manage a background job started with `run_in_background`. Returns its status, exit code, duration, and live/final output tail. Cannot be combined with `command`." },
+                    "job_id": { "type": "string", "description": "Query a background job started by this session in the current process. Returns status, exit code, duration, and recent output. Cannot be combined with `command`." },
                     "kill": { "type": "boolean", "description": "With `job_id`: terminate a running background job (and its entire process tree) and return its final status and output tail. Idempotent if the job has already finished." },
                     "wait_secs": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "With `job_id` (and without `kill`): wait up to this many seconds for the job to finish before returning its current status and output tail. 0 (default) returns immediately." }
                 },
@@ -589,8 +506,6 @@ impl AgentTool for BashTool {
         ctx: &ToolContext,
         cancel: CancellationToken,
     ) -> AppResult<ToolExecutionOutput> {
-        cleanup_old_bash_logs();
-
         // ---- background job management -----------------------------------
         if let Some(raw_job) = args.get("job_id").and_then(|v| v.as_str()).map(str::trim) {
             if args
@@ -602,7 +517,7 @@ impl AgentTool for BashTool {
             }
             if !is_valid_job_id(raw_job) {
                 return Ok(bash_err(
-                    "Invalid `job_id` (expected the id returned by a previous run_in_background call, e.g. bash-1).",
+                    "Invalid `job_id` (use the ID returned when starting the job).",
                 ));
             }
             let kill = args.get("kill").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -611,7 +526,12 @@ impl AgentTool for BashTool {
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0)
                 .min(3600);
-            return handle_job_query(raw_job, kill, wait_secs, cancel).await;
+            let Some(job) = ctx.jobs.as_ref().and_then(|scope| scope.find(raw_job)) else {
+                return Ok(bash_err(
+                    "Unknown background job in this session or current process.",
+                ));
+            };
+            return handle_job_query(&job, kill, wait_secs, cancel).await;
         }
 
         // ---- foreground / new job -----------------------------------------
@@ -625,11 +545,16 @@ impl AgentTool for BashTool {
                 "Missing required parameter: command (or `job_id` to poll a background job).",
             ));
         }
-        let timeout_secs = args
-            .get("timeout")
-            .and_then(|v| v.as_u64())
-            .map(|n| n.max(1))
-            .unwrap_or(DEFAULT_TIMEOUT_SECS);
+        let timeout_secs = match args.get("timeout").filter(|value| !value.is_null()) {
+            None => DEFAULT_TIMEOUT_SECS,
+            Some(value) => match value
+                .as_u64()
+                .filter(|seconds| (1..=86400).contains(seconds))
+            {
+                Some(seconds) => seconds,
+                None => return Ok(bash_err("`timeout` must be between 1 and 86400 seconds.")),
+            },
+        };
         let max_line_chars = args
             .get("max_line_chars")
             .and_then(|v| v.as_u64())
@@ -639,6 +564,9 @@ impl AgentTool for BashTool {
             .get("run_in_background")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        if cancel.is_cancelled() {
+            return Err(AppError::Aborted);
+        }
 
         let cwd = match args.get("cwd").and_then(|v| v.as_str()).map(str::trim) {
             None | Some("") => ctx.cwd.clone(),
@@ -672,6 +600,7 @@ impl AgentTool for BashTool {
         // ignores the stream tag anyway (useSessionStore merges deltas).
         let mut cmd = Command::new(&program);
         cmd.current_dir(&cwd)
+            .kill_on_drop(true)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -689,14 +618,90 @@ impl AgentTool for BashTool {
             cmd.process_group(0);
         }
 
+        if run_in_background {
+            let Some(scope) = &ctx.jobs else {
+                return Ok(bash_err("Background jobs require a managed session."));
+            };
+            let output = Arc::new(Mutex::new(JobOutput::default()));
+            let (job, mut child) = scope.launch(
+                command_str,
+                &cwd,
+                Arc::clone(&output),
+                cancel.child_token(),
+                || Ok(cmd.spawn()?),
+            )?;
+            let tree = TreeKill::for_child(&child);
+            let (chunk_tx, mut chunk_rx) = mpsc::channel(32);
+            let reader =
+                spawn_multiplexed_reader(child.stdout.take(), child.stderr.take(), chunk_tx);
+            let writer = tokio::spawn(async move {
+                while let Some((_, chunk)) = chunk_rx.recv().await {
+                    output
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner())
+                        .push(&chunk);
+                }
+            });
+            let job_id = job.id.clone();
+            tokio::spawn(async move {
+                let outcome = run_to_completion(
+                    &mut child,
+                    writer,
+                    reader,
+                    job.cancel.clone(),
+                    timeout_secs,
+                    tree,
+                    shell.flavor,
+                )
+                .await;
+                let (status, exit_code, signal, error) = match outcome {
+                    Ok(outcome) => {
+                        let status = if outcome.aborted {
+                            JobStatus::Cancelled
+                        } else if outcome.timed_out {
+                            JobStatus::TimedOut
+                        } else if outcome.exit_code == Some(0) {
+                            JobStatus::Succeeded
+                        } else {
+                            JobStatus::Failed
+                        };
+                        (status, outcome.exit_code, outcome.signal, None)
+                    }
+                    Err(err) => (JobStatus::Failed, None, None, Some(err.to_string())),
+                };
+                job.completion.send_replace(Some(JobCompletion {
+                    finished_at: Instant::now(),
+                    status,
+                    exit_code,
+                    signal,
+                    error,
+                }));
+            });
+            let cwd_display = format_display_path(&cwd);
+            return Ok(ToolExecutionOutput {
+                content: vec![ToolResultContentPart::Text {
+                    text: format!("Started background job {job_id} in {cwd_display}.\nPoll it with bash(job_id=\"{job_id}\"); add wait_secs=<n> to wait or kill=true to stop it.\nTimeout: {timeout_secs}s."),
+                }],
+                is_error: false,
+                details: Some(json!({ "jobId": job_id, "background": true, "cwd": cwd_display, "status": "started" })),
+            });
+        }
+
+        cleanup_old_bash_logs();
         let log_dir = bash_logs_dir();
-        let _ = std::fs::create_dir_all(&log_dir);
+        std::fs::create_dir_all(&log_dir)?;
         let full_log_path = log_dir.join(format!("pi-bash-{}.log", uuid::Uuid::new_v4()));
-        let full_log_file = Arc::new(Mutex::new(open_log_file(&full_log_path)?));
+        let full_log_file = open_log_file(&full_log_path)?;
 
         let started_at = Instant::now();
-        let mut child = cmd.spawn()?;
-        let pid = child.id();
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(err) => {
+                drop(full_log_file);
+                let _ = std::fs::remove_file(&full_log_path);
+                return Err(err.into());
+            }
+        };
         let tree_kill = TreeKill::for_child(&child);
 
         // ---- ordered interleaving of stdout/stderr ------------------------
@@ -704,7 +709,7 @@ impl AgentTool for BashTool {
         // writer in the order `read()` returned them. With two independent
         // reader tasks the scheduling between "bytes arrived" and "chunk sent"
         // is a race, which is what made stderr drift behind stdout.
-        let (chunk_tx, mut chunk_rx) = mpsc::unbounded_channel::<(&'static str, Vec<u8>)>();
+        let (chunk_tx, mut chunk_rx) = mpsc::channel::<(&'static str, Vec<u8>)>(32);
 
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
@@ -716,23 +721,15 @@ impl AgentTool for BashTool {
 
         let writer = tokio::spawn({
             let buffer = Arc::clone(&buffer);
-            // Background calls return immediately, so they must not hold `output_tx` open;
-            // otherwise the agent runner's stream forwarder blocks until the child exits.
-            let tx = if run_in_background {
-                None
-            } else {
-                ctx.output_tx.clone()
-            };
+            let tx = ctx.output_tx.clone();
             let budget = stream_budget;
             let total = total_output_bytes.clone();
-            let log_file = Arc::clone(&full_log_file);
+            let mut log_file = full_log_file;
             async move {
+                use std::io::Write;
                 while let Some((kind, slice)) = chunk_rx.recv().await {
                     total.fetch_add(slice.len(), Ordering::Relaxed);
-                    if let Ok(mut f) = log_file.lock() {
-                        use std::io::Write;
-                        let _ = f.write_all(&slice);
-                    }
+                    let _ = log_file.write_all(&slice);
                     {
                         let mut guard = buffer.lock().unwrap_or_else(|e| e.into_inner());
                         guard.extend_from_slice(&slice);
@@ -745,82 +742,16 @@ impl AgentTool for BashTool {
                     }
                     emit_stream_chunk(&tx, &budget, kind, &slice);
                 }
+                let _ = log_file.sync_all();
             }
         });
 
-        if run_in_background {
-            // Child token guarantees `kill=true` never cancels the caller turn's token,
-            // while an explicit user abort still cleans up background child trees.
-            let job_cancel = cancel.child_token();
-            let done_notify = Arc::new(Notify::new());
-            let job = Arc::new(BackgroundJob {
-                job_id: job_registry().next_id(),
-                command: command_str.to_string(),
-                started_at,
-                finished_at: None,
-                phase: JobPhase::Running,
-                exit_code: None,
-                signal: None,
-                timed_out: false,
-                cancelled: false,
-                live_buffer: buffer.clone(),
-                output_tail: Arc::new(Mutex::new(String::new())),
-                cancel: job_cancel.clone(),
-                done_notify: done_notify.clone(),
-                child_pid: pid,
-                tree: tree_kill.clone(),
-            });
-            let job_id = job.job_id.clone();
-            job_registry().insert(job.clone());
-            let log_path_for_bg = full_log_path.clone();
-            tokio::spawn(async move {
-                let _ = run_to_completion(
-                    &mut child,
-                    pid,
-                    writer,
-                    reader_handle,
-                    buffer,
-                    total_output_bytes,
-                    &log_path_for_bg,
-                    full_log_file,
-                    job_cancel,
-                    timeout_secs,
-                    Some(job),
-                    tree_kill,
-                    shell.flavor,
-                )
-                .await;
-            });
-            let cwd_display = format_display_path(&cwd);
-            let log_display = format_display_path(&full_log_path);
-            return Ok(ToolExecutionOutput {
-                content: vec![ToolResultContentPart::Text {
-                    text: format!(
-                        "Started background job {job_id} in {cwd_display}.\nPoll it with bash(job_id=\"{job_id}\"); add wait_secs=<n> to wait up to <n>s, or kill=true to terminate it.\nTimeout: {timeout_secs}s."
-                    ),
-                }],
-                is_error: false,
-                details: Some(json!({
-                    "jobId": job_id,
-                    "background": true,
-                    "cwd": cwd_display,
-                    "fullOutputPath": log_display,
-                })),
-            });
-        }
-
         let outcome = run_to_completion(
             &mut child,
-            pid,
             writer,
             reader_handle,
-            buffer.clone(),
-            total_output_bytes.clone(),
-            &full_log_path,
-            full_log_file,
             cancel,
             timeout_secs,
-            None,
             tree_kill,
             shell.flavor,
         )
@@ -880,7 +811,7 @@ fn open_log_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
 fn spawn_multiplexed_reader<S1, S2>(
     stdout: Option<S1>,
     stderr: Option<S2>,
-    tx: mpsc::UnboundedSender<(&'static str, Vec<u8>)>,
+    tx: mpsc::Sender<(&'static str, Vec<u8>)>,
 ) -> Option<tokio::task::JoinHandle<()>>
 where
     S1: tokio::io::AsyncRead + Unpin + Send + 'static,
@@ -909,7 +840,7 @@ where
                     match r {
                         Ok(0) | Err(_) => out_open = false,
                         Ok(n) => {
-                            if tx.send(("stdout", out_buf[..n].to_vec())).is_err() {
+                            if tx.send(("stdout", out_buf[..n].to_vec())).await.is_err() {
                                 break;
                             }
                         }
@@ -924,7 +855,7 @@ where
                     match r {
                         Ok(0) | Err(_) => err_open = false,
                         Ok(n) => {
-                            if tx.send(("stderr", err_buf[..n].to_vec())).is_err() {
+                            if tx.send(("stderr", err_buf[..n].to_vec())).await.is_err() {
                                 break;
                             }
                         }
@@ -981,16 +912,10 @@ struct RunOutcome {
 #[allow(clippy::too_many_arguments)]
 async fn run_to_completion(
     child: &mut tokio::process::Child,
-    _pid: Option<u32>,
     writer: tokio::task::JoinHandle<()>,
     reader_handle: Option<tokio::task::JoinHandle<()>>,
-    buffer: Arc<Mutex<Vec<u8>>>,
-    total_output_bytes: Arc<AtomicUsize>,
-    full_log_path: &std::path::Path,
-    full_log_file: Arc<Mutex<std::fs::File>>,
     cancel: CancellationToken,
     timeout_secs: u64,
-    job: Option<Arc<BackgroundJob>>,
     tree_kill: Option<TreeKill>,
     shell_flavor: ShellFlavor,
 ) -> AppResult<RunOutcome> {
@@ -1000,15 +925,18 @@ async fn run_to_completion(
     let exit_status = tokio::select! {
         _ = cancel.cancelled() => {
             aborted = true;
-            kill_tree(&tree_kill, child).await;
-            None
+            cleanup_tree(&tree_kill, child, true).await;
+            Ok(None)
         }
         _ = tokio::time::sleep(Duration::from_secs(timeout_secs)) => {
             timed_out = true;
-            kill_tree(&tree_kill, child).await;
-            None
+            cleanup_tree(&tree_kill, child, true).await;
+            Ok(None)
         }
-        status = child.wait() => Some(status?),
+        status = child.wait() => {
+            cleanup_tree(&tree_kill, child, status.is_err()).await;
+            status.map(Some)
+        },
     };
 
     // The process is gone (or was killed), but its pipes may still hold data the
@@ -1016,62 +944,11 @@ async fn run_to_completion(
     // timeout/abort still returns everything that was produced.
     drain_reader(reader_handle).await;
     // `writer` exits once both readers have dropped their sender.
-    let _ = tokio::time::timeout(DRAIN_GRACE, writer).await;
+    drain_reader(Some(writer)).await;
 
-    if let Ok(f) = full_log_file.lock() {
-        let _ = f.sync_all();
-    }
-    drop(full_log_file);
-
-    let (exit_code, signal) = exit_status
+    let (exit_code, signal) = exit_status?
         .map(|s| normalize_process_exit(shell_flavor, s))
         .unwrap_or((None, None));
-    if let Some(job) = job {
-        let raw_bytes = {
-            let guard = buffer.lock().unwrap_or_else(|e| e.into_inner());
-            guard[guard.len().saturating_sub(MAX_IN_MEMORY_BYTES)..].to_vec()
-        };
-        let text = decode_shell_output(&raw_bytes).replace("\r\n", "\n");
-        let total = total_output_bytes.load(Ordering::Relaxed);
-        let (mut tail, _truncated, _) =
-            tail_truncate_and_spill(&text, total, full_log_path, DEFAULT_MAX_LINE_CHARS)?;
-        append_outcome_notes(
-            &mut tail,
-            &RunOutcome {
-                timed_out,
-                aborted,
-                exit_code,
-                signal,
-            },
-            timeout_secs,
-        );
-        if tail.trim().is_empty() {
-            tail = "(no output)".to_string();
-        }
-        {
-            let mut out = job.output_tail.lock().unwrap_or_else(|e| e.into_inner());
-            *out = tail;
-        }
-        let updated = Arc::new(BackgroundJob {
-            job_id: job.job_id.clone(),
-            command: job.command.clone(),
-            started_at: job.started_at,
-            finished_at: Some(Instant::now()),
-            phase: JobPhase::Finished,
-            exit_code,
-            signal,
-            timed_out,
-            cancelled: aborted,
-            live_buffer: job.live_buffer.clone(),
-            output_tail: job.output_tail.clone(),
-            cancel: job.cancel.clone(),
-            done_notify: job.done_notify.clone(),
-            child_pid: job.child_pid,
-            tree: job.tree.clone(),
-        });
-        job_registry().insert(updated.clone());
-        updated.done_notify.notify_waiters();
-    }
 
     Ok(RunOutcome {
         timed_out,
@@ -1123,230 +1000,82 @@ fn bash_err(msg: &str) -> ToolExecutionOutput {
     }
 }
 
-fn job_status_label(job: &BackgroundJob) -> &'static str {
-    match job.phase {
-        JobPhase::Running => "running",
-        JobPhase::Finished if job.cancelled => "cancelled",
-        JobPhase::Finished if job.timed_out => "timed_out",
-        JobPhase::Finished => "finished",
-    }
-}
-
-fn job_elapsed_ms(job: &BackgroundJob) -> u64 {
-    job.finished_at
-        .map(|f| f.duration_since(job.started_at).as_millis())
-        .unwrap_or_else(|| job.started_at.elapsed().as_millis()) as u64
-}
-
-fn job_exit_display(job: &BackgroundJob) -> String {
-    job.exit_code
-        .map(|c| c.to_string())
-        .unwrap_or_else(|| "-".to_string())
-}
-
-fn job_body_text(job: &BackgroundJob) -> String {
-    if job.phase == JobPhase::Finished {
-        let tail = job
-            .output_tail
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        return if tail.trim().is_empty() {
-            "(no output)".to_string()
-        } else {
-            tail
-        };
-    }
-
-    let raw_bytes = {
-        let guard = job.live_buffer.lock().unwrap_or_else(|e| e.into_inner());
-        guard[guard.len().saturating_sub(MAX_IN_MEMORY_BYTES)..].to_vec()
-    };
-    let text = decode_shell_output(&raw_bytes).replace("\r\n", "\n");
-    if text.trim().is_empty() {
-        return "(no output yet)".to_string();
-    }
-    let (kept, kept_lines, kept_bytes, was_trimmed) =
-        truncate_output_preview(&text, DEFAULT_MAX_LINE_CHARS);
-    if was_trimmed {
-        format!("{kept}\n\n[Live preview while running: {kept_lines} lines ({kept_bytes} bytes)]")
-    } else {
-        kept
-    }
-}
-
-async fn wait_until_finished(
-    job_id: &str,
-    job: &BackgroundJob,
-    deadline: Instant,
-    caller_cancel: &CancellationToken,
-) -> AppResult<()> {
-    loop {
-        let notified = job.done_notify.notified();
-        tokio::pin!(notified);
-        let current_phase = job_registry()
-            .get(job_id)
-            .map(|j| j.phase)
-            .unwrap_or(JobPhase::Finished);
-        let now = Instant::now();
-        if current_phase == JobPhase::Finished || now >= deadline {
-            return Ok(());
-        }
-        tokio::select! {
-            _ = caller_cancel.cancelled() => return Err(crate::error::AppError::Aborted),
-            _ = notified => {}
-            _ = tokio::time::sleep(deadline.saturating_duration_since(now).min(Duration::from_millis(250))) => {}
-        }
-    }
-}
-
 async fn handle_job_query(
-    job_id: &str,
+    job: &BackgroundJob,
     kill: bool,
     wait_secs: u64,
     caller_cancel: CancellationToken,
 ) -> AppResult<ToolExecutionOutput> {
-    let Some(job) = job_registry().get(job_id) else {
-        let known: Vec<String> = job_registry()
-            .list()
-            .into_iter()
-            .map(|j| j.job_id.clone())
-            .collect();
-        let hint = if known.is_empty() {
-            String::new()
-        } else {
-            format!(" Known jobs: {}.", known.join(", "))
-        };
-        return Ok(bash_err(&format!(
-            "Unknown background job `{job_id}`.{hint}"
-        )));
-    };
-
-    if kill {
-        if job.phase == JobPhase::Finished {
-            let status = job_status_label(&job);
-            let elapsed_ms = job_elapsed_ms(&job);
-            let exit_display = job_exit_display(&job);
-            let body = job_body_text(&job);
-            let text = format!(
-                "Background job {job_id} already finished (status={status}, exit_code={exit_display}, elapsed={elapsed_ms}ms); nothing to kill.\n$ {}\n\n{body}",
-                job.command
-            );
-            return Ok(ToolExecutionOutput {
-                content: vec![ToolResultContentPart::Text { text }],
-                is_error: false,
-                details: Some(json!({
-                    "jobId": job_id,
-                    "killed": false,
-                    "alreadyFinished": true,
-                    "status": status,
-                    "exitCode": job.exit_code,
-                    "signal": job.signal,
-                    "elapsedMs": elapsed_ms,
-                })),
-            });
-        }
-
+    if caller_cancel.is_cancelled() {
+        return Err(AppError::Aborted);
+    }
+    let already_finished = job.is_finished();
+    if kill && !already_finished {
         job.cancel.cancel();
-        let grace_secs = if wait_secs > 0 {
-            wait_secs.clamp(2, 30)
-        } else {
-            2
-        };
-        let deadline = Instant::now() + Duration::from_secs(grace_secs);
-        wait_until_finished(job_id, &job, deadline, &caller_cancel).await?;
-
-        let latest = job_registry().get(job_id).unwrap_or(job);
-        let elapsed_ms = job_elapsed_ms(&latest);
-        let exit_display = job_exit_display(&latest);
-        let body = job_body_text(&latest);
-        if latest.phase == JobPhase::Finished {
-            let status = job_status_label(&latest);
-            if !latest.cancelled {
-                let text = format!(
-                    "Background job {job_id} finished before kill took effect (status={status}, exit_code={exit_display}, elapsed={elapsed_ms}ms).\n$ {}\n\n{body}",
-                    latest.command
-                );
-                return Ok(ToolExecutionOutput {
-                    content: vec![ToolResultContentPart::Text { text }],
-                    is_error: false,
-                    details: Some(json!({
-                        "jobId": job_id,
-                        "killed": false,
-                        "alreadyFinished": true,
-                        "status": status,
-                        "exitCode": latest.exit_code,
-                        "signal": latest.signal,
-                        "elapsedMs": elapsed_ms,
-                    })),
-                });
-            }
-            let text = format!(
-                "Killed background job {job_id} (status={status}, elapsed={elapsed_ms}ms).\n$ {}\n\n{body}",
-                latest.command
-            );
-            return Ok(ToolExecutionOutput {
-                content: vec![ToolResultContentPart::Text { text }],
-                is_error: false,
-                details: Some(json!({
-                    "jobId": job_id,
-                    "killed": true,
-                    "alreadyFinished": false,
-                    "status": status,
-                    "exitCode": latest.exit_code,
-                    "signal": latest.signal,
-                    "elapsedMs": elapsed_ms,
-                })),
-            });
+    }
+    let wait_secs = if kill {
+        wait_secs.clamp(2, 30)
+    } else {
+        wait_secs
+    };
+    if wait_secs > 0 && !already_finished {
+        tokio::select! {
+            _ = caller_cancel.cancelled() => return Err(AppError::Aborted),
+            _ = job.wait(Duration::from_secs(wait_secs)) => {}
         }
-
-        let text = format!(
-            "Sent kill signal to background job {job_id}; process tree termination is in progress (elapsed={elapsed_ms}ms).\n$ {}\n\n{body}",
-            latest.command
-        );
-        return Ok(ToolExecutionOutput {
-            content: vec![ToolResultContentPart::Text { text }],
-            is_error: false,
-            details: Some(json!({
-                "jobId": job_id,
-                "killed": true,
-                "alreadyFinished": false,
-                "status": "stopping",
-                "elapsedMs": elapsed_ms,
-            })),
-        });
     }
-
-    if wait_secs > 0 && job.phase != JobPhase::Finished {
-        let deadline = Instant::now() + Duration::from_secs(wait_secs);
-        wait_until_finished(job_id, &job, deadline, &caller_cancel).await?;
+    let snapshot = job.snapshot();
+    let status = snapshot.summary.status;
+    let elapsed_ms = snapshot.summary.elapsed_ms;
+    let exit_code = snapshot.summary.exit_code;
+    let signal = snapshot.signal;
+    let status_label = match status {
+        JobStatus::Running => "running",
+        JobStatus::Stopping => "stopping",
+        JobStatus::Cancelled => "cancelled",
+        JobStatus::TimedOut => "timed_out",
+        _ => "finished",
+    };
+    let exit_display = exit_code.map_or("-".to_string(), |code| code.to_string());
+    let stop_note = if !kill {
+        ""
+    } else if already_finished
+        || matches!(
+            status,
+            JobStatus::Succeeded | JobStatus::Failed | JobStatus::TimedOut
+        )
+    {
+        " (already finished; nothing to stop)"
+    } else if status == JobStatus::Stopping {
+        " (stop requested; waiting for process cleanup)"
+    } else {
+        " (stopped)"
+    };
+    let mut text = format!("[job {}] status={status_label} elapsed={elapsed_ms}ms exit_code={exit_display}{stop_note}\n$ {}\n\n{}", job.id, job.command,
+        if snapshot.output.trim().is_empty() { "(no output)" } else { &snapshot.output });
+    if snapshot.output_truncated {
+        text.push_str("\n\n[Only recent output is retained.]");
     }
-    let current = job_registry().get(job_id).unwrap_or(job);
-
-    let elapsed_ms = job_elapsed_ms(&current);
-    let status = job_status_label(&current);
-    let exit_display = job_exit_display(&current);
-    let body = job_body_text(&current);
-    let text = format!(
-        "[job {job_id}] status={status} elapsed={elapsed_ms}ms exit_code={exit_display}\n$ {}\n\n{body}",
-        current.command
-    );
-    let is_error = current.phase == JobPhase::Finished
-        && (current.cancelled
-            || current.timed_out
-            || current.exit_code.map(|c| c != 0).unwrap_or(true));
-
+    if let Some(error) = snapshot.error {
+        text.push_str(&format!("\n\n{error}"));
+    }
     Ok(ToolExecutionOutput {
         content: vec![ToolResultContentPart::Text { text }],
-        is_error,
+        is_error: !kill
+            && matches!(
+                status,
+                JobStatus::Failed | JobStatus::TimedOut | JobStatus::Cancelled
+            ),
         details: Some(json!({
-            "jobId": job_id,
-            "status": status,
-            "exitCode": current.exit_code,
-            "signal": current.signal,
+            "jobId": job.id,
+            "status": status_label,
+            "exitCode": exit_code,
+            "signal": signal,
             "elapsedMs": elapsed_ms,
-            "cancelled": current.cancelled,
-            "timedOut": current.timed_out,
+            "cancelled": status == JobStatus::Cancelled,
+            "timedOut": status == JobStatus::TimedOut,
+            "killed": kill && !already_finished && matches!(status, JobStatus::Stopping | JobStatus::Cancelled),
+            "alreadyFinished": kill && (already_finished || matches!(status, JobStatus::Succeeded | JobStatus::Failed | JobStatus::TimedOut)),
         })),
     })
 }
@@ -1518,19 +1247,23 @@ impl TreeKill {
     }
 }
 
-/// Kills the whole tree. Falls back to `child.kill()` which only reaches the
-/// direct child; callers that need the tree should prefer `TreeKill`.
-async fn kill_tree(tree: &Option<TreeKill>, child: &mut tokio::process::Child) {
+async fn cleanup_tree(
+    tree: &Option<TreeKill>,
+    child: &mut tokio::process::Child,
+    child_may_run: bool,
+) {
     match tree {
         #[cfg(windows)]
         Some(TreeKill::Job(job)) => job.terminate(),
+        #[cfg(windows)]
+        Some(TreeKill::Pid(pid)) if child_may_run => kill_process_tree(Some(*pid), child).await,
+        #[cfg(unix)]
         Some(TreeKill::Pid(pid)) => kill_process_tree(Some(*pid), child).await,
-        None => {
-            let _ = child.kill().await;
-        }
+        _ => {}
     }
-    // Always also try the direct child so a Job assignment failure is not fatal.
-    let _ = child.kill().await;
+    if child_may_run {
+        let _ = child.kill().await;
+    }
 }
 
 async fn kill_process_tree(pid: Option<u32>, child: &mut tokio::process::Child) {
@@ -1549,7 +1282,9 @@ async fn kill_process_tree(pid: Option<u32>, child: &mut tokio::process::Child) 
         #[cfg(unix)]
         {
             let _ = Command::new("kill")
-                .args(["-9", &format!("-{p}")])
+                .args(["-s", "KILL", "--", &format!("-{p}")])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
                 .status()
                 .await;
         }
@@ -1723,7 +1458,7 @@ fn decode_win32_codepage(bytes: &[u8], codepage: u32) -> Option<String> {
 
 /// Decodes shell output bytes to UTF-8 while recovering Windows OEM/ACP (e.g. CP936 GBK)
 /// lines emitted by native Windows utilities such as `cmd` or unconfigured PowerShell.
-fn decode_shell_output(bytes: &[u8]) -> String {
+pub(super) fn decode_shell_output(bytes: &[u8]) -> String {
     if let Ok(s) = std::str::from_utf8(bytes) {
         return s.to_string();
     }

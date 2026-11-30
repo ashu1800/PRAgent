@@ -8,6 +8,26 @@ use tokio_util::sync::CancellationToken;
 
 use pragent_lib::mcp::{McpManager, McpServerConfig, McpServerConnection};
 
+async fn resource_cli(root: &std::path::Path, args: &[&str]) -> serde_json::Value {
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        Command::new(env!("CARGO_BIN_EXE_pragent-cli"))
+            .env("PRAGENT_AGENT_DIR", root)
+            .args(args)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("resource CLI should exit after completing the stdio request")
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
 #[tokio::test]
 async fn stdio_mcp_initialize_list_and_call() {
     let python = if cfg!(windows) { "python" } else { "python3" };
@@ -122,6 +142,226 @@ async fn manager_loads_config_and_executes_mcp_tool() {
         })
         .unwrap_or_default();
     assert!(text.contains("echo: manager"));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn mcp_app_preview_is_separate_from_tool_calls_and_ordinary_resources() {
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    if Command::new(python)
+        .arg("--version")
+        .output()
+        .await
+        .is_err()
+    {
+        eprintln!("skipping MCP stdio test: {python} is unavailable");
+        return;
+    }
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_mcp.py");
+    let root = std::env::temp_dir().join(format!("pragent-mcp-apps-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let config_path = root.join("mcp.json");
+    let gate = root.join("preview.continue");
+    let config = |apps| {
+        json!({"mcpServers": {"notes": {
+            "command": python, "args": [script.to_string_lossy(), "--apps", "--app-read-gate", gate.to_string_lossy()],
+            "allowAppPreviews": apps,
+            "toolExposure": {"private_ui_action": "direct"}
+        }}})
+    };
+    std::fs::write(&config_path, config(false).to_string()).unwrap();
+    let manager = McpManager::new(config_path.clone());
+    let tools = manager.tool_definitions().await;
+    assert!(tools.iter().any(|tool| tool.name == "mcp__notes__echo"));
+    assert!(!tools
+        .iter()
+        .any(|tool| tool.name.contains("private_ui_action")));
+    let uri = "ui://notes/preview";
+    assert!(manager
+        .read_app_preview("notes", "echo", uri)
+        .await
+        .is_err());
+    assert!(manager.snapshot().await.unwrap().servers[0]
+        .tools
+        .iter()
+        .all(|tool| tool.app_resource_uri.is_none()));
+
+    std::fs::write(&config_path, config(true).to_string()).unwrap();
+    assert!(manager.snapshot().await.unwrap().servers[0]
+        .tools
+        .iter()
+        .any(|tool| { tool.name == "echo" && tool.app_resource_uri.as_deref() == Some(uri) }));
+    assert_eq!(
+        manager
+            .read_app_preview("notes", "echo", uri)
+            .await
+            .unwrap(),
+        "<h2>Note dashboard</h2>"
+    );
+    for (tool, uri) in [
+        ("echo", "ui://notes/unlisted"),
+        ("write_echo", uri),
+        ("private_ui_action", uri),
+        ("bad_uri", "ui://notes/bad-uri"),
+        ("bad_mime", "ui://notes/bad-mime"),
+        ("oversized_app", "ui://notes/oversized"),
+        ("echo", "https://notes.example/preview"),
+    ] {
+        assert!(
+            manager.read_app_preview("notes", tool, uri).await.is_err(),
+            "accepted {tool}: {uri}"
+        );
+    }
+    manager.set_resources_enabled("notes", true).await.unwrap();
+    assert!(manager.read_resource("notes", uri).await.is_err());
+    let hidden = manager
+        .execute_tool(
+            "mcp__notes__private_ui_action",
+            json!({}),
+            CancellationToken::new(),
+        )
+        .await;
+    assert!(hidden.unwrap().is_err());
+    let output = manager
+        .execute_tool("mcp__notes__echo", json!({}), CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    let output = serde_json::to_string(&output.content).unwrap();
+    assert!(
+        !output.contains("private") && !output.contains(uri),
+        "{output}"
+    );
+
+    let (in_flight, ()) = tokio::join!(
+        manager.read_app_preview("notes", "delayed_app", "ui://notes/delayed"),
+        async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while !gate.with_extension("ready").exists() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("preview read should reach the server");
+            std::fs::write(&config_path, config(false).to_string()).unwrap();
+            std::fs::write(&gate, "").unwrap();
+        }
+    );
+    assert!(in_flight.unwrap_err().contains("disabled"));
+    assert!(manager
+        .read_app_preview("notes", "echo", uri)
+        .await
+        .is_err());
+    manager
+        .execute_tool(
+            "mcp__notes__write_echo",
+            json!({}),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let inventory = manager.tool_definitions().await;
+    assert!(!inventory.iter().any(|tool| tool.name == "mcp__notes__echo"));
+    let retried = manager.tool_definitions().await;
+    assert!(retried
+        .iter()
+        .any(|tool| tool.name == "mcp__notes__write_echo"));
+    assert!(!retried.iter().any(|tool| tool.name == "mcp__notes__echo"));
+    drop(manager);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn resource_only_stdio_server_requires_opt_in_and_returns_bounded_text() {
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    if Command::new(python)
+        .arg("--version")
+        .output()
+        .await
+        .is_err()
+    {
+        eprintln!("skipping MCP stdio test: {python} is unavailable");
+        return;
+    }
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_mcp.py");
+    let root = std::env::temp_dir().join(format!("pragent-mcp-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let config_path = root.join("mcp.json");
+    std::fs::write(
+        &config_path,
+        json!({"mcpServers": {
+            "notes": {"command": python, "args": [script.to_string_lossy(), "--resources-only"]},
+            "tools": {"command": python, "args": [script.to_string_lossy()], "allowResources": true}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let manager = McpManager::new(config_path);
+    assert!(manager.list_resources("notes", false, None).await.is_err());
+    assert!(manager.list_resources("tools", false, None).await.is_err());
+    manager.set_resources_enabled("notes", true).await.unwrap();
+
+    let first = manager.list_resources("notes", false, None).await.unwrap();
+    assert_eq!(first.entries.len(), 1);
+    assert_eq!(
+        first.entries[0].uri.as_deref(),
+        Some("notes://guides/first")
+    );
+    assert_eq!(first.next_cursor.as_deref(), Some("second page +=/"));
+    let second = manager
+        .list_resources("notes", false, first.next_cursor.as_deref())
+        .await
+        .unwrap();
+    assert_eq!(second.entries[0].name, "Second");
+    assert!(second.next_cursor.is_none());
+    let templates = manager.list_resources("notes", true, None).await.unwrap();
+    assert_eq!(
+        templates.entries[0].uri_template.as_deref(),
+        Some("notes://guides/{name}")
+    );
+    for rejected in [
+        "ui://notes/widget",
+        "notes://guides/{name}",
+        "relative/path",
+    ] {
+        assert!(manager.read_resource("notes", rejected).await.is_err());
+    }
+    let uri = "file:///not-a-local-file%20PRAgent?view=raw";
+    let result = manager.read_resource("notes", uri).await.unwrap();
+    assert!(result.truncated);
+    assert_eq!(result.contents.len(), 2);
+    assert_eq!(result.contents[0].uri, uri);
+    let text = result.contents[0].text.as_deref().unwrap();
+    assert!(text.starts_with(&format!("server response for {uri}: ")));
+    assert!(text.len() <= 40 * 1024);
+    assert!(result.contents[1].binary_omitted && result.contents[1].text.is_none());
+    let state = manager.snapshot().await.unwrap();
+    let notes = state
+        .servers
+        .iter()
+        .find(|server| server.id == "notes")
+        .unwrap();
+    assert_eq!(notes.status, "running");
+    assert!(notes.supports_resources && notes.tools.is_empty());
+
+    let first_cli = resource_cli(&root, &["mcp", "resources", "notes"]).await;
+    let cursor = first_cli["nextCursor"].as_str().unwrap();
+    let second_cli = resource_cli(&root, &["mcp", "resources", "notes", "--cursor", cursor]).await;
+    assert_eq!(second_cli["entries"][0]["name"], "Second");
+    let templates_cli = resource_cli(&root, &["mcp", "templates", "notes"]).await;
+    assert_eq!(
+        templates_cli["entries"][0]["uriTemplate"],
+        "notes://guides/{name}"
+    );
+    let read_cli = resource_cli(&root, &["mcp", "read", "notes", uri]).await;
+    assert_eq!(read_cli["contents"][0]["uri"], uri);
+    assert_eq!(read_cli["truncated"], true);
+    assert_eq!(read_cli["contents"][1]["binaryOmitted"], true);
+
+    manager.set_resources_enabled("notes", false).await.unwrap();
+    assert!(manager.read_resource("notes", uri).await.is_err());
+    drop(manager);
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -255,14 +495,17 @@ async fn manager_hot_reloads_http_config_reinitializes_expired_session_and_repor
     let port = listener.local_addr().expect("local addr").port();
 
     let expire_next_call = Arc::new(AtomicBool::new(true));
+    let ambiguous_calls = Arc::new(AtomicUsize::new(0));
     let session_counter = Arc::new(AtomicUsize::new(0));
     let expire_flag = Arc::clone(&expire_next_call);
     let session_seq = Arc::clone(&session_counter);
+    let recorded_ambiguous = Arc::clone(&ambiguous_calls);
 
     let server_task = tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             let expire_flag = Arc::clone(&expire_flag);
             let session_seq = Arc::clone(&session_seq);
+            let recorded_ambiguous = Arc::clone(&recorded_ambiguous);
             tokio::spawn(async move {
                 let Some((headers, req)) = read_http_request(&mut stream).await else {
                     return;
@@ -315,6 +558,13 @@ async fn manager_hot_reloads_http_config_reinitializes_expired_session_and_repor
 
                 if method == "tools/call" && expire_flag.swap(false, Ordering::SeqCst) {
                     write_http_response(&mut stream, "404 Not Found", &[], "Session not found")
+                        .await;
+                    return;
+                }
+
+                if method == "tools/call" && req["params"]["arguments"]["ambiguous"] == true {
+                    recorded_ambiguous.fetch_add(1, Ordering::SeqCst);
+                    write_http_response(&mut stream, "400 Bad Request", &[], "unknown outcome")
                         .await;
                     return;
                 }
@@ -464,6 +714,19 @@ async fn manager_hot_reloads_http_config_reinitializes_expired_session_and_repor
         missing_err.contains("mcp__bitbrowser__browser-list"),
         "missing tool error should suggest available tools, got: {missing_err}"
     );
+
+    let ambiguous = manager
+        .execute_tool(
+            "mcp__bitbrowser__browser-list",
+            json!({"ambiguous": true}),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+        .expect_err("ambiguous call must not be replayed");
+    assert!(ambiguous.contains("400"));
+    assert_eq!(ambiguous_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(session_counter.load(Ordering::SeqCst), 2);
 
     server_task.abort();
     let _ = std::fs::remove_dir_all(root);

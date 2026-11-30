@@ -1,10 +1,52 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::write_file_atomic_private;
 use crate::error::{AppError, AppResult};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum McpTokenEndpointAuthMethod {
+    #[default]
+    None,
+    ClientSecretBasic,
+    ClientSecretPost,
+}
+
+impl McpTokenEndpointAuthMethod {
+    pub fn uses_secret(&self) -> bool {
+        *self != Self::None
+    }
+
+    fn is_none(&self) -> bool {
+        !self.uses_secret()
+    }
+
+    pub(super) fn protocol_name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::ClientSecretBasic => "client_secret_basic",
+            Self::ClientSecretPost => "client_secret_post",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct McpOAuthConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<String>,
+    #[serde(default, skip_serializing_if = "McpTokenEndpointAuthMethod::is_none")]
+    pub token_endpoint_auth_method: McpTokenEndpointAuthMethod,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_endpoint: Option<String>,
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -19,6 +61,21 @@ impl TransportKind {
             Self::Stdio => "stdio",
             Self::Http => "http",
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum McpToolExposure {
+    #[default]
+    Direct,
+    Deferred,
+    Hidden,
+}
+
+impl McpToolExposure {
+    fn is_direct(&self) -> bool {
+        *self == Self::Direct
     }
 }
 
@@ -39,8 +96,18 @@ pub struct McpServerConfig {
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub headers: HashMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oauth: Option<McpOAuthConfig>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub disabled: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub allow_resources: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub allow_app_previews: bool,
+    #[serde(skip_serializing_if = "McpToolExposure::is_direct")]
+    pub default_tool_exposure: McpToolExposure,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_exposure: BTreeMap<String, McpToolExposure>,
     #[serde(flatten)]
     pub unknown_fields: HashMap<String, serde_json::Value>,
 }
@@ -50,6 +117,24 @@ fn is_false(value: &bool) -> bool {
 }
 
 impl McpServerConfig {
+    pub fn exposure_for(&self, name: &str) -> McpToolExposure {
+        self.tool_exposure
+            .get(name)
+            .copied()
+            .unwrap_or(self.default_tool_exposure)
+    }
+
+    pub(super) fn same_connection(&self, other: &Self) -> bool {
+        self.transport == other.transport
+            && self.command == other.command
+            && self.args == other.args
+            && self.env == other.env
+            && self.cwd == other.cwd
+            && self.url == other.url
+            && self.headers == other.headers
+            && self.oauth == other.oauth
+    }
+
     pub fn transport_kind(&self) -> Option<TransportKind> {
         if let Some(raw) = self.transport.as_deref() {
             return match raw.trim().to_ascii_lowercase().as_str() {
@@ -82,6 +167,35 @@ impl McpServerConfig {
         let transport = self
             .transport_kind()
             .ok_or_else(|| "Transport must be stdio or http".to_string())?;
+        if self.oauth.is_some()
+            && (transport != TransportKind::Http
+                || self
+                    .headers
+                    .keys()
+                    .any(|key| key.trim().eq_ignore_ascii_case("authorization")))
+        {
+            return Err(
+                "MCP OAuth requires HTTP and cannot be combined with an Authorization header"
+                    .into(),
+            );
+        }
+        if let Some(oauth) = &self.oauth {
+            if oauth.client_id.as_deref().is_some_and(|id| {
+                id.is_empty()
+                    || id.trim() != id
+                    || id.len() > 2048
+                    || id.chars().any(char::is_control)
+            }) {
+                return Err("Invalid MCP OAuth client ID".into());
+            }
+            if oauth
+                .scopes
+                .as_deref()
+                .is_some_and(|scope| !super::oauth::valid_scope(scope))
+            {
+                return Err("Invalid MCP OAuth scopes".into());
+            }
+        }
         match transport {
             TransportKind::Stdio => {
                 if self
@@ -106,10 +220,26 @@ impl McpServerConfig {
                 if !matches!(parsed.scheme(), "http" | "https") {
                     return Err("MCP server URL must use http:// or https://".to_string());
                 }
+                if self.oauth.is_some()
+                    && (!parsed.username().is_empty()
+                        || parsed.password().is_some()
+                        || parsed.fragment().is_some())
+                {
+                    return Err(
+                        "MCP OAuth server URL cannot contain credentials or a fragment".into(),
+                    );
+                }
+                if let Some(oauth) = &self.oauth {
+                    let pins = super::oauth::client_endpoint_pins(oauth)
+                        .map_err(|error| error.to_string())?;
+                    super::oauth::validate_client_pin_transport(&parsed, pins.as_ref())
+                        .map_err(|error| error.to_string())?;
+                }
                 if parsed.scheme() == "http" {
                     let is_loopback = match parsed.host_str() {
                         Some(host) if host.eq_ignore_ascii_case("localhost") => true,
                         Some(host) => host
+                            .trim_matches(['[', ']'])
                             .parse::<std::net::IpAddr>()
                             .map(|ip| ip.is_loopback())
                             .unwrap_or(false),
@@ -155,6 +285,9 @@ pub struct McpToolStatus {
     pub name: String,
     pub description: String,
     pub read_only: bool,
+    pub exposure: McpToolExposure,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_resource_uri: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -168,6 +301,13 @@ pub struct McpServerStatus {
     pub url: Option<String>,
     pub disabled: bool,
     pub tools: Vec<McpToolStatus>,
+    pub supports_resources: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oauth_status: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oauth_client_secret_configured: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oauth_client_revision: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
