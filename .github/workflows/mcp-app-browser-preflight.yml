@@ -84,6 +84,11 @@ jobs:
         shell: bash
         run: |
           printf 'Less-privileged AppContainer fixture: `%s`; this is not product admission.\n' "$OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+      - name: Compare shared WebView2 with the LPAC COM capability only
+        if: ${{ !cancelled() && steps.build-fixture.outcome == 'success' && runner.os == 'Windows' }}
+        id: lpac-com-browser
+        continue-on-error: true
+        run: src-tauri/target/debug/examples/mcp_app_browser_preflight.exe --lpac-com-browser
       - name: Compare LPAC using the official Fixed Version WebView2 runtime
         if: ${{ !cancelled() && steps.build-fixture.outcome == 'success' && runner.os == 'Windows' }}
         id: fixed-runtime-lpac
@@ -106,7 +111,12 @@ jobs:
           $runtime = Join-Path $extracted 'Microsoft.WebView2.FixedVersionRuntime.158.0.4370.45.x64'
           $signature = Get-AuthenticodeSignature -LiteralPath (Join-Path $runtime 'msedgewebview2.exe')
           if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(?:^|, )O=Microsoft Corporation(?:,|$)') { throw 'Fixed Version executable is not signed by Microsoft' }
-          src-tauri/target/debug/examples/mcp_app_browser_preflight.exe --lpac-fixed-runtime $runtime
+          $outcomes = foreach ($mode in '--lpac-fixed-runtime', '--lpac-com-fixed-runtime') {
+            Write-Host "Running $mode"
+            src-tauri/target/debug/examples/mcp_app_browser_preflight.exe $mode $runtime | Out-Host
+            $LASTEXITCODE
+          }
+          if ($outcomes -ne 0) { throw 'At least one Fixed Version LPAC control did not pass' }
       - name: Observe WebKit inside OS-enforced network isolation
         if: ${{ !cancelled() && steps.build-fixture.outcome == 'success' && runner.os != 'Windows' }}
         continue-on-error: true

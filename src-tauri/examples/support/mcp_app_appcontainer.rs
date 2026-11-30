@@ -21,10 +21,11 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Security::{
     AccessCheck,
     Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW},
-    DuplicateToken, FreeSid, GetTokenInformation,
+    DeriveCapabilitySidsFromName, DuplicateToken, EqualSid, FreeSid, GetTokenInformation,
     Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile},
     SecurityImpersonation, TokenCapabilities, TokenIsAppContainer, GENERIC_MAPPING, PRIVILEGE_SET,
-    SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES, TOKEN_DUPLICATE, TOKEN_QUERY,
+    SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, TOKEN_DUPLICATE, TOKEN_GROUPS,
+    TOKEN_QUERY,
 };
 use windows_sys::Win32::System::Com::{
     CoGetApartmentType, CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED,
@@ -49,6 +50,7 @@ use windows_sys::Win32::System::WindowsProgramming::PROCESS_CREATION_ALL_APPLICA
 use super::{FixtureDir, NetworkCanaries, Observations};
 
 const MAX_REPORT: u64 = 4096;
+const GROUP_ENABLED: u32 = 0x4;
 
 type ProbeResult<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -207,10 +209,12 @@ struct Profile {
     name: Vec<u16>,
     sid: PSID,
     less_privileged: bool,
+    com: Option<ComCapability>,
 }
 
 impl Profile {
-    fn new(less_privileged: bool) -> io::Result<Self> {
+    fn new(less_privileged: bool, com: bool) -> io::Result<Self> {
+        let com = com.then(ComCapability::derive).transpose()?;
         let name = wide(format!(
             "PRAgent.Preflight.{}",
             uuid::Uuid::new_v4().simple()
@@ -235,6 +239,7 @@ impl Profile {
             name,
             sid,
             less_privileged,
+            com,
         })
     }
 
@@ -247,6 +252,49 @@ impl Profile {
         let value = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, length) });
         unsafe { LocalFree(text.cast()) };
         Ok(value)
+    }
+}
+
+struct ComCapability(PSID);
+
+impl ComCapability {
+    fn derive() -> io::Result<Self> {
+        let (mut groups, mut capabilities) = (null_mut(), null_mut());
+        let (mut group_count, mut capability_count) = (0, 0);
+        check(unsafe {
+            DeriveCapabilitySidsFromName(
+                wide("lpacCom").as_ptr(),
+                &mut groups,
+                &mut group_count,
+                &mut capabilities,
+                &mut capability_count,
+            )
+        })?;
+        let mut result = None;
+        for (array, count, retain_one) in [
+            (groups, group_count, false),
+            (capabilities, capability_count, capability_count == 1),
+        ] {
+            if array.is_null() {
+                continue;
+            }
+            for index in 0..count as usize {
+                let sid = unsafe { *array.add(index) };
+                if retain_one && !sid.is_null() {
+                    result = Some(Self(sid));
+                } else {
+                    unsafe { LocalFree(sid.cast()) };
+                }
+            }
+            unsafe { LocalFree(array.cast()) };
+        }
+        result.ok_or_else(|| io::Error::other("Could not derive a single lpacCom capability"))
+    }
+}
+
+impl Drop for ComCapability {
+    fn drop(&mut self) {
+        unsafe { LocalFree(self.0.cast()) };
     }
 }
 
@@ -419,10 +467,16 @@ fn start(
         startup.StartupInfo.hStdOutput,
         startup.StartupInfo.hStdError,
     ];
+    let mut com = profile
+        .and_then(|profile| profile.com.as_ref())
+        .map(|com| SID_AND_ATTRIBUTES {
+            Sid: com.0,
+            Attributes: GROUP_ENABLED,
+        });
     let capabilities = SECURITY_CAPABILITIES {
         AppContainerSid: profile.map_or(null_mut(), |profile| profile.sid),
-        Capabilities: null_mut(),
-        CapabilityCount: 0,
+        Capabilities: com.as_mut().map_or(null_mut(), std::ptr::from_mut),
+        CapabilityCount: u32::from(com.is_some()),
         Reserved: 0,
     };
     let less_privileged = profile.is_some_and(|profile| profile.less_privileged);
@@ -500,6 +554,13 @@ fn start(
 }
 
 fn token_properties(process: HANDLE) -> io::Result<(bool, u32)> {
+    token_properties_with_com(process, None)
+}
+
+fn token_properties_with_com(
+    process: HANDLE,
+    com: Option<&ComCapability>,
+) -> io::Result<(bool, u32)> {
     let mut token = 0;
     check(unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) })?;
     let token = unsafe { OwnedHandle::from_raw_handle(token as _) };
@@ -532,6 +593,23 @@ fn token_properties(process: HANDLE) -> io::Result<(bool, u32)> {
         )
     })?;
     let count = unsafe { *buffer.as_ptr().cast::<u32>() };
+    if let Some(com) = com {
+        let sid_offset = std::mem::offset_of!(TOKEN_GROUPS, Groups);
+        if count > 1
+            || (count == 1
+                && ((size as usize) < sid_offset + size_of::<SID_AND_ATTRIBUTES>()
+                    || unsafe {
+                        EqualSid(
+                            (*buffer.as_ptr().cast::<TOKEN_GROUPS>()).Groups[0].Sid,
+                            com.0,
+                        )
+                    } == 0))
+        {
+            return Err(io::Error::other(
+                "Unexpected capability in LPAC COM control",
+            ));
+        }
+    }
     Ok((true, count))
 }
 
@@ -682,6 +760,7 @@ fn copy_fixed_runtime(source: &Path, target: &Path) -> io::Result<()> {
 fn run_parent(
     browser: bool,
     less_privileged: bool,
+    com: bool,
     runtime: Option<&Path>,
 ) -> ProbeResult<ExitCode> {
     let fixture = FixtureDir::new()?;
@@ -693,7 +772,7 @@ fn run_parent(
     std::fs::copy(std::env::current_exe()?, &executable)?;
     let profile_dir = render_dir.join("webview");
     std::fs::create_dir(&profile_dir)?;
-    let profile = Profile::new(less_privileged)?;
+    let profile = Profile::new(less_privileged, com)?;
     let sid = profile.sid_text()?;
     let system_root = std::env::var_os("SystemRoot").ok_or("missing SystemRoot")?;
     let acl = PathBuf::from(system_root).join("System32/icacls.exe");
@@ -784,7 +863,7 @@ fn run_parent(
         let isolated = inspect_browser(Some(&profile), &executable, &render_dir, &input);
         let isolated_observed = browser_delivery(&canaries)?;
         println!(
-            "WebView2 isolated delivery (IPv4 loopback, IPv4 non-loopback, IPv6 loopback): {}; control processes {control}; isolated process verification: {isolated:?}; LPAC required: {less_privileged}",
+            "WebView2 isolated delivery (IPv4 loopback, IPv4 non-loopback, IPv6 loopback): {}; control processes {control}; isolated process verification: {isolated:?}; LPAC required: {less_privileged}; lpacCom requested: {com}",
             serde_json::to_string(&isolated_observed)?,
         );
         isolated?;
@@ -866,6 +945,19 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
+
+    #[test]
+    fn derives_a_stable_com_capability_without_changing_the_current_token() {
+        let first = ComCapability::derive().unwrap();
+        let second = ComCapability::derive().unwrap();
+        assert_ne!(unsafe { EqualSid(first.0, second.0) }, 0);
+        let process = unsafe { GetCurrentProcess() };
+        let original = token_properties(process).unwrap();
+        assert_eq!(
+            token_properties_with_com(process, Some(&first)).unwrap(),
+            original,
+        );
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -896,7 +988,9 @@ fn inspect_browser(
     input: &ProbeInput,
 ) -> ProbeResult<usize> {
     let lpac_required = profile.is_some_and(|profile| profile.less_privileged);
+    let com = profile.and_then(|profile| profile.com.as_ref());
     let mode = match profile {
+        Some(_) if com.is_some() => "--lpac-com-browser-child",
         Some(_) if lpac_required => "--lpac-browser-child",
         Some(_) => "--appcontainer-browser-child",
         None => "--appcontainer-browser-control",
@@ -957,16 +1051,15 @@ fn inspect_browser(
         check(unsafe {
             IsProcessInJob(handle, process.job.as_raw_handle() as HANDLE, &mut in_job)
         })?;
-        let (restricted, capabilities) = token_properties(handle)?;
+        let (restricted, capabilities) = token_properties_with_com(handle, com)?;
         let lpac = lpac_required && restricted && token_is_lpac(handle)?;
         println!("WebView2 process kind {}: job member {}; AppContainer {restricted}; capabilities {capabilities}; LPAC {lpac}", child.kind, in_job != 0);
         if in_job == 0
-            || (profile.is_some() && (!restricted || capabilities != 0))
+            || (profile.is_some() && (!restricted || (com.is_none() && capabilities != 0)))
             || (lpac_required && !lpac)
         {
             return Err(
-                "WebView2 started a process outside the required job or zero-capability token"
-                    .into(),
+                "WebView2 started a process outside the required job or capability policy".into(),
             );
         }
     }
@@ -1011,7 +1104,7 @@ impl Drop for ComApartment {
     }
 }
 
-fn run_browser(isolated: bool, less_privileged: bool) -> ProbeResult<ExitCode> {
+fn run_browser(isolated: bool, less_privileged: bool, com: bool) -> ProbeResult<ExitCode> {
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -1028,7 +1121,10 @@ fn run_browser(isolated: bool, less_privileged: bool) -> ProbeResult<ExitCode> {
         NewWindowResponse, PermissionResponse, WebContext, WebViewBuilder, WebViewExtWindows,
     };
 
-    if token_properties(unsafe { GetCurrentProcess() })? != (isolated, 0) {
+    let capability = com.then(ComCapability::derive).transpose()?;
+    if token_properties_with_com(unsafe { GetCurrentProcess() }, capability.as_ref())?
+        != (isolated, u32::from(com))
+    {
         return Err("WebView2 helper token does not match the requested isolation mode".into());
     }
     if less_privileged && !token_is_lpac(unsafe { GetCurrentProcess() })? {
@@ -1101,9 +1197,7 @@ void run();
             }
         })
         .build(&window)
-        .map_err(|error| {
-            format!("WebView2 startup in the zero-capability AppContainer failed: {error}")
-        })?;
+        .map_err(|error| format!("WebView2 startup in the AppContainer control failed: {error}"))?;
     let mut browser_pid = 0;
     if less_privileged {
         eprintln!("LPAC helper WebView2 controller created");
@@ -1211,19 +1305,24 @@ void run();
 pub(super) fn run(args: &[OsString]) -> Option<ProbeResult<ExitCode>> {
     if let [mode, directory] = args {
         if mode == "--lpac-fixed-runtime" {
-            return Some(run_parent(true, true, Some(Path::new(directory))));
+            return Some(run_parent(true, true, false, Some(Path::new(directory))));
+        }
+        if mode == "--lpac-com-fixed-runtime" {
+            return Some(run_parent(true, true, true, Some(Path::new(directory))));
         }
     }
     let [mode] = args else { return None };
     match mode.to_str()? {
-        "--appcontainer-admission" => Some(run_parent(false, false, None)),
-        "--appcontainer-browser" => Some(run_parent(true, false, None)),
-        "--lpac-browser" => Some(run_parent(true, true, None)),
+        "--appcontainer-admission" => Some(run_parent(false, false, false, None)),
+        "--appcontainer-browser" => Some(run_parent(true, false, false, None)),
+        "--lpac-browser" => Some(run_parent(true, true, false, None)),
+        "--lpac-com-browser" => Some(run_parent(true, true, true, None)),
         "--appcontainer-child" => Some(run_child(false)),
         "--appcontainer-descendant" => Some(run_child(true)),
-        "--appcontainer-browser-child" => Some(run_browser(true, false)),
-        "--appcontainer-browser-control" => Some(run_browser(false, false)),
-        "--lpac-browser-child" => Some(run_browser(true, true)),
+        "--appcontainer-browser-child" => Some(run_browser(true, false, false)),
+        "--appcontainer-browser-control" => Some(run_browser(false, false, false)),
+        "--lpac-browser-child" => Some(run_browser(true, true, false)),
+        "--lpac-com-browser-child" => Some(run_browser(true, true, true)),
         _ => None,
     }
 }
