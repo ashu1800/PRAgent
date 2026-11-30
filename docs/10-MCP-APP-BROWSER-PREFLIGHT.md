@@ -41,6 +41,7 @@ App 子文档通过独立 HTTP 响应加载，沙箱和拒绝网络的 CSP 由�
 - **Windows AppContainer 进程预检**：本机验证父进程和直接派生子进程均为零能力 AppContainer，不能读取宿主测试文件，也未继承标记环境变量。三组 TCP 连接未建立，UDP 发送接口返回成功但独立观察器未收到数据报；以实际送达而非接口返回值作为 UDP 依据。这只验证原生探测进程和普通子进程，不代表 WebView2 渲染器或其浏览器子进程已经在该边界内。
 - **Windows 零能力 WebView2 预检**：本机 WebView2 158.0.4370.45 非隔离组送达 1 个 TCP 连接和 3 个 UDP 数据包；隔离组同样完成页面和脚本执行，TCP、UDP 均未送达。隔离组报告的浏览器、渲染器、GPU 和两个实用进程均处于同一 Job Object，令牌都是零能力 AppContainer。该对照未接入产品、不替代其他平台或产品端到端验收。
 - **Windows 隔离反证（CI）**：[WebView2 157.0.4341.60](https://github.com/ashu1800/PRAgent/actions/runs/46511767664/job/142176692011) 使用同时绑定的独立对照／隔离端口，仍收到 1 个发往隔离组端点的 UDP 数据包（TCP 为 0）；非隔离组收到 TCP 1、UDP 3。不能用本机的零计数或进程令牌证明 WebView2 断网。
+- **Windows 子框架导航反证（CI）**：[另一轮 WebView2 157.0.4341.60](https://github.com/ashu1800/PRAgent/actions/runs/46514784265/job/142187332152) 在脚本自检均通过时，独立观察器仍收到了 1 个子框架导航请求。原生浏览器、系统隔离和协议的结论应分开判定；CI 在构建成功时继续运行独立探针，但不会忽略原生夹具失败。
 - **Linux Bubblewrap 网络预检**：[Ubuntu CI](https://github.com/ashu1800/PRAgent/actions/runs/46511244503/job/142174820551) 的 WebKitGTK 2.52.6 两组都执行了脚本。对照组原生 TCP／UDP 和浏览器 HTTP 各送达一次，隔离组进入另一个网络命名空间且三个端点都未送达。对照组未发出 WebRTC UDP，本结果不声称覆盖该路径。
 - **macOS 隔离反证（CI）**：[WKWebView 21624.5.1.11.3](https://github.com/ashu1800/PRAgent/actions/runs/46511767664/job/142176692319) 的 `sandbox-exec` 对照中，未隔离时原生 TCP／UDP、浏览器 HTTP／UDP 的送达数为 `[1, 1, 1, 3]`，隔离后为 `[0, 0, 1, 3]`。启动进程无法建立网络连接，但 WebKit 委派的请求仍送达；实验步骤允许失败，绿色的任务结论不代表通过准入。
 - **已有工具结果边界**：已声明 App 的工具只把受支持的公开 `content` 部件转换为普通工具结果，不回退到 `structuredContent`、`_meta` 或原始资源对象。完整运行回归同时检查下游模型请求和落盘 JSONL：保留公开文本，排除 App 私有字段、资源和 MIME 标记；未启用 App 侧通道。
