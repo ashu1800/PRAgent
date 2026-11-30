@@ -29,6 +29,8 @@ App 子文档通过独立 HTTP 响应加载，沙箱和拒绝网络的 CSP 由�
 - **WKWebView 21624.5.1.11.3（macOS 26 arm64）**：原生夹具检查通过，计数均为零。三平台 GitHub Actions 结果见[预检运行](https://github.com/ashu1800/PRAgent/actions/runs/46485587380)。
 - **独立响应头与双窗口**：[后续三平台运行](https://github.com/ashu1800/PRAgent/actions/runs/46501654133)确认独立 App 响应、模拟宿主 Wry IPC、隔离存储和新增回环探针全部通过；此运行早于协议握手与 MCP 传输接入。
 - **协议与真实 MCP 资源路由**：[三平台握手运行](https://github.com/ashu1800/PRAgent/actions/runs/46502613800)和[真实 stdio 路由运行](https://github.com/ashu1800/PRAgent/actions/runs/46503652912)均通过；这两次运行的宿主仍是 Wry IPC。
-- **WebRTC 网络准入失败（Windows 本机）**：WebView2 158.0.4370.45 中，CSP、原生 HTTP 拦截和权限拒绝均已配置，HTTP 探针未抵达，但独立观察器收到了 3 个 WebRTC UDP 数据包。CSP 及 WebView 的 HTTP 请求钩子不能作为完整断网边界。需要独立于页面脚本、可实证的网络隔离后再评估启用互动。
+- **WebRTC 网络准入失败（Windows 本机与 CI）**：本机 WebView2 158.0.4370.45 已配置 CSP、原生 HTTP 拦截和权限拒绝，HTTP 探针未抵达，但独立观察器收到了 3 个 WebRTC UDP 数据包。[Windows CI](https://github.com/ashu1800/PRAgent/actions/runs/46506111637/job/142156671564) 复现同样结果；[Linux CI](https://github.com/ashu1800/PRAgent/actions/runs/46506111637/job/142156670799) 在同一观察窗内未记录 UDP，不等于证明其余网络路径已隔离。CSP 及 HTTP 请求钩子不能作为完整断网边界。
 - **已有工具结果边界**：已声明 App 的工具只把受支持的公开 `content` 部件转换为普通工具结果，不回退到 `structuredContent`、`_meta` 或原始资源对象。完整运行回归同时检查下游模型请求和落盘 JSONL：保留公开文本，排除 App 私有字段、资源和 MIME 标记；未启用 App 侧通道。
 - **未覆盖的产品验收**：真实 MCP Apps 的沙箱响应头及完整请求面（含非回环和浏览器特有请求类型）；主窗口、凭据与宿主存储隔离在应用拓扑中的验证；跨服务器／工具的消息绑定、重新加载失效、审批与协议握手，以及未来 App 侧通道的数据隔离。固定夹具不启用产品路径，不代替这些测试。
+
+下一步先验证操作系统强制隔离的独立渲染进程：不授予网络能力，不共享用户数据目录，以匿名管道传递 HTML 和受限消息，不依赖修改主窗口 CSP、全局防火墙或浏览器实验开关。先证明渲染进程及其浏览器子进程均不能建立 TCP／UDP，再接入产品页面生命周期和既有审批。缺少可用隔离能力的平台必须保持静态预览，不能降级为无隔离渲染。
