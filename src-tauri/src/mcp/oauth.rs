@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
@@ -531,7 +531,7 @@ fn credential_path(config_path: &Path, id: &str) -> PathBuf {
         .join(format!("{key:x}.token"))
 }
 
-pub(super) fn lock_for_server(config_path: &Path, id: &str) -> AppResult<File> {
+pub(super) fn lock_for_server(config_path: &Path, id: &str) -> AppResult<CredentialLock> {
     lock_credential(&credential_path(config_path, id))
 }
 
@@ -551,7 +551,17 @@ fn forget_credential(path: &Path) -> AppResult<()> {
     }
 }
 
-fn lock_credential(path: &Path) -> AppResult<File> {
+pub(super) struct CredentialLock(File);
+
+impl Drop for CredentialLock {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.unlock() {
+            tracing::warn!(kind = ?error.kind(), "Could not explicitly release MCP OAuth credential lock");
+        }
+    }
+}
+
+fn lock_credential(path: &Path) -> AppResult<CredentialLock> {
     let path = path.with_extension("lock");
     std::fs::create_dir_all(
         path.parent()
@@ -563,9 +573,39 @@ fn lock_credential(path: &Path) -> AppResult<File> {
         .create(true)
         .truncate(false)
         .open(path)?;
-    file.try_lock()
-        .map_err(|_| failure("MCP OAuth credentials are busy; try again shortly"))?;
-    Ok(file)
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(CredentialLock(file)),
+            Err(TryLockError::WouldBlock) => {
+                return Err(failure("MCP OAuth credentials are busy; try again shortly"));
+            }
+            Err(TryLockError::Error(error)) if error.kind() == ErrorKind::Interrupted => {}
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod locking_tests {
+    use super::*;
+
+    #[test]
+    fn credential_guard_unlocks_even_if_another_handle_still_references_it() {
+        let root =
+            std::env::temp_dir().join(format!("pragent-oauth-lock-{}", uuid::Uuid::new_v4()));
+        let path = root.join("test.token");
+        let held = lock_credential(&path).unwrap();
+        let duplicate = held.0.try_clone().unwrap();
+        assert!(
+            matches!(lock_credential(&path), Err(AppError::Config(message)) if message.contains("busy"))
+        );
+        drop(held);
+        let acquired = lock_credential(&path).unwrap();
+        drop(duplicate);
+        drop(acquired);
+        std::fs::remove_file(path.with_extension("lock")).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
 }
 
 #[derive(Deserialize)]
