@@ -54,6 +54,10 @@ impl Language {
     }
 }
 
+pub(super) fn supports_source(path: &Path) -> bool {
+    Language::of(path).is_some()
+}
+
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 enum Mode {
@@ -547,6 +551,26 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn file_preview_exposes_revisions_for_each_navigable_language() {
+        let (_temp, workspace, _) = fixture();
+        for (name, supported) in [
+            ("main.rs", true),
+            ("main.go", true),
+            ("main.py", true),
+            ("types.pyi", true),
+            ("note.txt", false),
+        ] {
+            std::fs::write(workspace.join(name), "例子\r\n").unwrap();
+            let preview = super::super::read_file_preview(&workspace, name).unwrap();
+            assert_eq!(
+                preview.revision.as_deref(),
+                supported.then(|| revision("例子\r\n")).as_deref(),
+                "{name}"
+            );
+        }
     }
 
     #[test]

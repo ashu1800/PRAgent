@@ -438,7 +438,7 @@ pub fn read_file_preview(cwd: &Path, rel_path: &str) -> AppResult<FilePreviewPay
         Some(text) => Ok(FilePreviewPayload {
             rel_path: rel_path.to_string(),
             kind: "text".to_string(),
-            revision: (!truncated && full.extension().and_then(|ext| ext.to_str()) == Some("rs"))
+            revision: (!truncated && navigation::supports_source(&full))
                 .then(|| navigation::revision(&text)),
             content: Some(text),
             mime_type: Some("text/plain".to_string()),
