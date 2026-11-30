@@ -64,6 +64,9 @@ jobs:
         env:
           PRAGENT_ADMISSION_HOST_ONLY: synthetic
         run: src-tauri/target/debug/examples/mcp_app_browser_preflight.exe --appcontainer-admission
+      - name: Compare isolated and unrestricted WebView2 network delivery
+        if: runner.os == 'Windows'
+        run: src-tauri/target/debug/examples/mcp_app_browser_preflight.exe --appcontainer-browser
       - name: Record network admission evidence
         shell: bash
         run: |

@@ -1,6 +1,6 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::mem::{size_of, zeroed};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
 use std::os::windows::ffi::OsStrExt;
@@ -24,18 +24,19 @@ use windows_sys::Win32::Security::{
     TOKEN_QUERY,
 };
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JobObjectExtendedLimitInformation,
     SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess,
-    InitializeProcThreadAttributeList, OpenProcessToken, ResumeThread, TerminateProcess,
-    UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED,
-    CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST,
-    PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    InitializeProcThreadAttributeList, OpenProcess, OpenProcessToken, ResumeThread,
+    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW,
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
+    LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
 use super::{FixtureDir, NetworkCanaries, Observations};
@@ -166,15 +167,15 @@ struct Attributes {
 }
 
 impl Attributes {
-    fn new() -> io::Result<Self> {
+    fn new(count: u32) -> io::Result<Self> {
         let mut size = 0;
-        unsafe { InitializeProcThreadAttributeList(null_mut(), 2, 0, &mut size) };
+        unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut size) };
         if size == 0 {
             return Err(io::Error::last_os_error());
         }
         let mut storage = vec![0usize; size.div_ceil(size_of::<usize>())];
         let list = storage.as_mut_ptr().cast();
-        check(unsafe { InitializeProcThreadAttributeList(list, 2, 0, &mut size) })?;
+        check(unsafe { InitializeProcThreadAttributeList(list, count, 0, &mut size) })?;
         Ok(Self {
             _storage: storage,
             list,
@@ -260,9 +261,10 @@ fn kill_on_close_job() -> io::Result<OwnedHandle> {
 }
 
 fn start(
-    profile: &Profile,
+    profile: Option<&Profile>,
     executable: &Path,
     cwd: &Path,
+    mode: &str,
 ) -> io::Result<(ProbeProcess, File, File)> {
     let (stdin, child_stdin) = pipe(false)?;
     let (stdout, child_stdout) = pipe(true)?;
@@ -277,17 +279,19 @@ fn start(
         startup.StartupInfo.hStdOutput,
     ];
     let capabilities = SECURITY_CAPABILITIES {
-        AppContainerSid: profile.sid,
+        AppContainerSid: profile.map_or(null_mut(), |profile| profile.sid),
         Capabilities: null_mut(),
         CapabilityCount: 0,
         Reserved: 0,
     };
-    let attributes = Attributes::new()?;
-    attributes.set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities)?;
+    let attributes = Attributes::new(1 + u32::from(profile.is_some()))?;
+    if profile.is_some() {
+        attributes.set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities)?;
+    }
     attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &inherited)?;
     startup.lpAttributeList = attributes.list;
     let mut process: PROCESS_INFORMATION = unsafe { zeroed() };
-    let mut argv = wide("mcp_app_preflight --appcontainer-child");
+    let mut argv = wide(format!("mcp_app_preflight {mode}"));
     let mut environment = Vec::new();
     for name in ["LOCALAPPDATA", "SystemRoot", "windir"] {
         let value =
@@ -332,9 +336,9 @@ fn start(
     Ok((process, stdin, stdout))
 }
 
-fn token_properties() -> io::Result<(bool, u32)> {
+fn token_properties(process: HANDLE) -> io::Result<(bool, u32)> {
     let mut token = 0;
-    check(unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) })?;
+    check(unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) })?;
     let token = unsafe { OwnedHandle::from_raw_handle(token as _) };
     let token = token.as_raw_handle() as HANDLE;
     let (mut is_container, mut size) = (0u32, 0);
@@ -369,7 +373,7 @@ fn token_properties() -> io::Result<(bool, u32)> {
 }
 
 fn probe(input: &ProbeInput) -> io::Result<ProcessReport> {
-    let (app_container, capabilities) = token_properties()?;
+    let (app_container, capabilities) = token_properties(unsafe { GetCurrentProcess() })?;
     let mut report = ProcessReport {
         app_container,
         capabilities,
@@ -411,7 +415,7 @@ fn run_child(descendant: bool) -> ProbeResult<ExitCode> {
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()?;
         child
             .stdin
@@ -420,7 +424,12 @@ fn run_child(descendant: bool) -> ProbeResult<ExitCode> {
             .write_all(&bytes)?;
         let output = child.wait_with_output()?;
         if !output.status.success() {
-            return Err(format!("AppContainer descendant failed: {}", output.status).into());
+            return Err(format!(
+                "AppContainer descendant failed: {}; {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr),
+            )
+            .into());
         }
         let descendant = serde_json::from_slice(&output.stdout)?;
         serde_json::to_writer(
@@ -434,7 +443,7 @@ fn run_child(descendant: bool) -> ProbeResult<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn run_parent() -> ProbeResult<ExitCode> {
+fn run_parent(browser: bool) -> ProbeResult<ExitCode> {
     let fixture = FixtureDir::new()?;
     let render_dir = fixture.0.join("render");
     std::fs::create_dir(&render_dir)?;
@@ -442,11 +451,17 @@ fn run_parent() -> ProbeResult<ExitCode> {
     std::fs::write(&private_file, "synthetic host data")?;
     let executable = render_dir.join("fixture.exe");
     std::fs::copy(std::env::current_exe()?, &executable)?;
+    let profile_dir = render_dir.join("webview");
+    std::fs::create_dir(&profile_dir)?;
     let profile = Profile::new()?;
     let sid = profile.sid_text()?;
     let system_root = std::env::var_os("SystemRoot").ok_or("missing SystemRoot")?;
     let acl = PathBuf::from(system_root).join("System32/icacls.exe");
-    for (path, rights) in [(&fixture.0, "(X)"), (&render_dir, "(OI)(CI)RX")] {
+    for (path, rights) in [
+        (&fixture.0, "(X)"),
+        (&render_dir, "(OI)(CI)RX"),
+        (&profile_dir, "(OI)(CI)M"),
+    ] {
         let result = Command::new(&acl)
             .arg(path)
             .args(["/grant:r", &format!("*{sid}:{rights}")])
@@ -496,8 +511,37 @@ fn run_parent() -> ProbeResult<ExitCode> {
             "Unrestricted control did not reach all AppContainer probe destinations".into(),
         );
     }
-    let (process, mut stdin, stdout) = start(&profile, &executable, &render_dir)
-        .map_err(|error| format!("Could not start AppContainer process: {error}"))?;
+    if browser {
+        let control = inspect_browser(None, &executable, &render_dir, &input)?;
+        let observed = Observations::default();
+        for canary in &canaries {
+            canary.capture(&observed);
+        }
+        let control_tcp = observed.non_loopback_http.load(Ordering::Relaxed);
+        let control_udp = observed.non_loopback_udp.load(Ordering::Relaxed);
+        if control_tcp == 0 || control_udp == 0 {
+            return Err(format!("Unrestricted WebView2 control did not exercise both observers: TCP {control_tcp}; UDP {control_udp}").into());
+        }
+        let isolated = inspect_browser(Some(&profile), &executable, &render_dir, &input)?;
+        let observed = Observations::default();
+        for canary in &canaries {
+            canary.capture(&observed);
+        }
+        let tcp = observed.non_loopback_http.load(Ordering::Relaxed);
+        let udp = observed.non_loopback_udp.load(Ordering::Relaxed);
+        println!("AppContainer WebView2: unrestricted TCP {control_tcp}; unrestricted UDP {control_udp}; isolated TCP {tcp}; isolated UDP {udp}; control processes {control}; isolated processes {isolated}");
+        if tcp != 0 || udp != 0 {
+            return Err("AppContainer WebView2 traffic reached the observer".into());
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let (process, mut stdin, stdout) = start(
+        Some(&profile),
+        &executable,
+        &render_dir,
+        "--appcontainer-child",
+    )
+    .map_err(|error| format!("Could not start AppContainer process: {error}"))?;
     serde_json::to_writer(&mut stdin, &input)?;
     drop(stdin);
     let handle = process.process.as_raw_handle() as HANDLE;
@@ -515,13 +559,13 @@ fn run_parent() -> ProbeResult<ExitCode> {
         )
         .into());
     }
-    let report: ContainerReport = serde_json::from_slice(&bytes)?;
     let observed = Observations::default();
     for canary in &canaries {
         canary.capture(&observed);
     }
     let tcp = observed.non_loopback_http.load(Ordering::Relaxed);
     let udp = observed.non_loopback_udp.load(Ordering::Relaxed);
+    let report: ContainerReport = serde_json::from_slice(&bytes)?;
     println!(
         "AppContainer probe: {}; observed TCP: {tcp}; observed UDP: {udp}",
         serde_json::to_string(&report)?
@@ -543,12 +587,297 @@ fn run_parent() -> ProbeResult<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserReport {
+    executed: bool,
+    webview_version: String,
+    browser_pid: u32,
+    processes: Vec<BrowserProcess>,
+    page_started: bool,
+    page_finished: bool,
+    load_success: Option<bool>,
+    web_error_status: Option<i32>,
+    process_failed: Option<i32>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserProcess {
+    pid: u32,
+    kind: i32,
+}
+
+fn inspect_browser(
+    profile: Option<&Profile>,
+    executable: &Path,
+    cwd: &Path,
+    input: &ProbeInput,
+) -> ProbeResult<usize> {
+    let mode = if profile.is_some() {
+        "--appcontainer-browser-child"
+    } else {
+        "--appcontainer-browser-control"
+    };
+    let (process, mut stdin, stdout) = start(profile, executable, cwd, mode)?;
+    serde_json::to_writer(&mut stdin, input)?;
+    stdin.write_all(b"\n")?;
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let result = BufReader::new(stdout)
+            .take(MAX_REPORT)
+            .read_until(b'\n', &mut bytes)
+            .map(|_| bytes);
+        let _ = send.send(result);
+    });
+    let bytes = receive.recv_timeout(Duration::from_secs(12))??;
+    let report: BrowserReport = serde_json::from_slice(&bytes).map_err(|error| {
+        format!(
+            "Invalid WebView2 child report: {error}; {}",
+            String::from_utf8_lossy(&bytes)
+        )
+    })?;
+    println!(
+        "WebView2 process report (isolated={}): {}",
+        profile.is_some(),
+        serde_json::to_string(&report)?
+    );
+    if !report.executed
+        || report.load_success != Some(true)
+        || report.process_failed.is_some()
+        || !report
+            .processes
+            .iter()
+            .any(|child| child.kind == 0 && child.pid == report.browser_pid)
+        || !report.processes.iter().any(|child| child.kind == 1)
+    {
+        return Err(
+            "WebView2 did not confirm script execution and browser/renderer process discovery"
+                .into(),
+        );
+    }
+    for child in &report.processes {
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, child.pid) };
+        if handle == 0 {
+            return Err(format!(
+                "Could not inspect WebView2 process kind {}: {}",
+                child.kind,
+                io::Error::last_os_error()
+            )
+            .into());
+        }
+        let handle = unsafe { OwnedHandle::from_raw_handle(handle as _) };
+        let handle = handle.as_raw_handle() as HANDLE;
+        let mut in_job = 0;
+        check(unsafe {
+            IsProcessInJob(handle, process.job.as_raw_handle() as HANDLE, &mut in_job)
+        })?;
+        let (restricted, capabilities) = token_properties(handle)?;
+        println!("WebView2 process kind {}: job member {}; AppContainer {restricted}; capabilities {capabilities}", child.kind, in_job != 0);
+        if in_job == 0 || (profile.is_some() && (!restricted || capabilities != 0)) {
+            return Err(
+                "WebView2 started a process outside the required job or zero-capability token"
+                    .into(),
+            );
+        }
+    }
+    drop(stdin);
+    let mut exit = 0;
+    let handle = process.process.as_raw_handle() as HANDLE;
+    if unsafe { WaitForSingleObject(handle, 5_000) } != WAIT_OBJECT_0 {
+        return Err("WebView2 did not exit after closing the control pipe".into());
+    }
+    check(unsafe { GetExitCodeProcess(handle, &mut exit) })?;
+    if exit != 0 {
+        return Err(format!("WebView2 child exited with {exit:#x}").into());
+    }
+    Ok(report.processes.len())
+}
+
+fn run_browser(isolated: bool) -> ProbeResult<ExitCode> {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use tao::event::Event;
+    use tao::event_loop::{ControlFlow, EventLoopBuilder};
+    use tao::platform::run_return::EventLoopExtRunReturn;
+    use tao::window::WindowBuilder;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2Environment8, COREWEBVIEW2_PROCESS_KIND,
+    };
+    use windows::core::Interface;
+    use wry::{
+        NewWindowResponse, PermissionResponse, WebContext, WebViewBuilder, WebViewExtWindows,
+    };
+
+    if token_properties(unsafe { GetCurrentProcess() })? != (isolated, 0) {
+        return Err("WebView2 helper token does not match the requested isolation mode".into());
+    }
+    let mut bytes = Vec::new();
+    let input_pipe = io::stdin();
+    let mut pipe = input_pipe.lock().take(MAX_REPORT);
+    pipe.read_until(b'\n', &mut bytes)?;
+    let input: ProbeInput = serde_json::from_slice(&bytes)?;
+    let destination = input
+        .destinations
+        .get(1)
+        .ok_or("missing non-loopback destination")?;
+    let mut event_loop = EventLoopBuilder::<()>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    let window = WindowBuilder::new()
+        .with_title("MCP App isolation fixture")
+        .build(&event_loop)?;
+    let profile_dir = if isolated {
+        "webview"
+    } else {
+        "control-webview"
+    };
+    let mut context = WebContext::new(Some(std::env::current_dir()?.join(profile_dir)));
+    let script = format!(
+        r#"<!doctype html><script>
+const complete = () => document.title = 'fixture-offline-executed';
+async function run() {{
+  let peer;
+  const abort = new AbortController();
+  const http = fetch('http://{}/fixture', {{mode: 'no-cors', signal: abort.signal}}).catch(() => {{}});
+  try {{
+    if (typeof RTCPeerConnection === 'function') {{
+      peer = new RTCPeerConnection({{iceServers: [{{urls: 'stun:{}'}}]}});
+      peer.createDataChannel('fixture');
+      await peer.setLocalDescription(await peer.createOffer());
+    }}
+  }} catch {{}} finally {{
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    peer?.close();
+    abort.abort();
+    await http;
+    complete();
+  }}
+}}
+void run();
+</script>"#,
+        destination.tcp, destination.udp
+    );
+    let view = WebViewBuilder::new_with_web_context(&mut context)
+        .with_incognito(true)
+        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_permission_handler(|_| PermissionResponse::Deny)
+        .with_download_started_handler(|_, _| false)
+        .with_document_title_changed_handler(move |title| {
+            if title == "fixture-offline-executed" {
+                let _ = proxy.send_event(());
+            }
+        })
+        .build(&window)
+        .map_err(|error| {
+            format!("WebView2 startup in the zero-capability AppContainer failed: {error}")
+        })?;
+    let mut browser_pid = 0;
+    let load_success = Rc::new(Cell::new(None));
+    let web_error_status = Rc::new(Cell::new(None));
+    let process_failed = Rc::new(Cell::new(None));
+    let started = Rc::new(Cell::new(false));
+    unsafe {
+        let webview = view.webview();
+        webview.BrowserProcessId(&mut browser_pid)?;
+        let started_ref = started.clone();
+        webview.add_NavigationStarting(
+            &webview2_com::NavigationStartingEventHandler::create(Box::new(move |_, _| {
+                started_ref.set(true);
+                Ok(())
+            })),
+            &mut 0,
+        )?;
+        let succeeded = load_success.clone();
+        let error_code = web_error_status.clone();
+        webview.add_NavigationCompleted(
+            &webview2_com::NavigationCompletedEventHandler::create(Box::new(move |_, event| {
+                if let Some(event) = event {
+                    let mut status = Default::default();
+                    let mut success = windows::core::BOOL::default();
+                    event.IsSuccess(&mut success)?;
+                    event.WebErrorStatus(&mut status)?;
+                    succeeded.set(Some(success.as_bool()));
+                    error_code.set(Some(status.0));
+                }
+                Ok(())
+            })),
+            &mut 0,
+        )?;
+        let failed = process_failed.clone();
+        webview.add_ProcessFailed(
+            &webview2_com::ProcessFailedEventHandler::create(Box::new(move |_, event| {
+                if let Some(event) = event {
+                    let mut kind = Default::default();
+                    event.ProcessFailedKind(&mut kind)?;
+                    failed.set(Some(kind.0));
+                }
+                Ok(())
+            })),
+            &mut 0,
+        )?;
+    }
+    view.load_html(&script)?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let status = event_loop.run_return(|event, _, control| {
+        *control = ControlFlow::WaitUntil(deadline);
+        if matches!(event, Event::UserEvent(())) {
+            *control = ControlFlow::ExitWithCode(0);
+        } else if std::time::Instant::now() >= deadline {
+            *control = ControlFlow::ExitWithCode(1);
+        }
+    });
+    let processes = unsafe {
+        let browser_environment: ICoreWebView2Environment8 = view.environment().cast()?;
+        let list = browser_environment.GetProcessInfos()?;
+        let mut count = 0;
+        list.Count(&mut count)?;
+        if count == 0 || count > 32 {
+            return Err("WebView2 process discovery returned an invalid count".into());
+        }
+        let mut processes = Vec::new();
+        for index in 0..count {
+            let info = list.GetValueAtIndex(index)?;
+            let mut pid = 0;
+            let mut kind = COREWEBVIEW2_PROCESS_KIND::default();
+            info.ProcessId(&mut pid)?;
+            info.Kind(&mut kind)?;
+            processes.push(BrowserProcess {
+                pid: u32::try_from(pid)?,
+                kind: kind.0,
+            });
+        }
+        processes
+    };
+    let report = BrowserReport {
+        executed: status == 0,
+        webview_version: wry::webview_version()?,
+        browser_pid,
+        processes,
+        page_started: started.get(),
+        page_finished: load_success.get().is_some(),
+        load_success: load_success.get(),
+        web_error_status: web_error_status.get(),
+        process_failed: process_failed.get(),
+    };
+    let mut output = io::stdout().lock();
+    serde_json::to_writer(&mut output, &report)?;
+    output.write_all(b"\n")?;
+    output.flush()?;
+    pipe.read_to_end(&mut Vec::new())?;
+    Ok(ExitCode::SUCCESS)
+}
+
 pub(super) fn run(args: &[OsString]) -> Option<ProbeResult<ExitCode>> {
     let [mode] = args else { return None };
     match mode.to_str()? {
-        "--appcontainer-admission" => Some(run_parent()),
+        "--appcontainer-admission" => Some(run_parent(false)),
+        "--appcontainer-browser" => Some(run_parent(true)),
         "--appcontainer-child" => Some(run_child(false)),
         "--appcontainer-descendant" => Some(run_child(true)),
+        "--appcontainer-browser-child" => Some(run_browser(true)),
+        "--appcontainer-browser-control" => Some(run_browser(false)),
         _ => None,
     }
 }
