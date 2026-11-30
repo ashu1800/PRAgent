@@ -28,3 +28,36 @@ test("sidebar searches message text explicitly and jumps to a hidden historical 
   await sidebar.getByRole("button", { name: "搜索消息正文" }).click();
   await expect(results.getByRole("status")).toContainText("未找到匹配的消息");
 });
+
+test("searches a short Chinese query in an old branch and switches only on confirmation", async ({ page }) => {
+  await page.goto("/?scenario=session&searchBranch=1");
+  const sidebar = page.getByRole("complementary").first();
+  await sidebar.getByRole("button", { name: "搜索工作区或会话..." }).click();
+  const input = sidebar.getByRole("textbox", { name: "搜索工作区或会话..." });
+  await input.fill("旧");
+  await sidebar.getByLabel("正文搜索项目").selectOption({ label: "E:/demo/pragent-sample" });
+  await sidebar.getByLabel("会话更新时间").selectOption("7");
+  await sidebar.getByLabel("归档范围").selectOption("all");
+  await input.press("Enter");
+  const results = sidebar.getByRole("region", { name: "搜索消息正文" });
+  await expect(results.getByRole("status")).toContainText("未找到匹配的消息");
+  await sidebar.getByLabel("包含旧分支").check();
+  await sidebar.getByLabel("归档范围").selectOption("archived");
+  await input.press("Enter");
+  await expect(results.getByRole("status")).toContainText("未找到匹配的消息");
+  await sidebar.getByLabel("归档范围").selectOption("all");
+  await input.press("Enter");
+  const hit = results.getByRole("button", { name: /旧分支.*旧版路由记录/ });
+  await hit.click();
+  const dialog = page.getByRole("alertdialog", { name: "旧分支" });
+  await expect(dialog).toContainText("不会新开会话、发送消息或撤销文件");
+  await dialog.getByRole("button", { name: "取消" }).click();
+  expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls)).not.toContain("session_switch_branch");
+  await hit.click();
+  await dialog.getByRole("button", { name: "切换并定位" }).click();
+  await expect(page.locator('[data-turn-id="old-search-user"]').first()).toBeInViewport();
+  const calls = await page.evaluate(() => window.__PRAGENT_MOCK__?.calls);
+  expect(calls).toContain("session_switch_branch");
+  expect(calls).not.toContain("agent_prompt");
+  expect(calls).not.toContain("session_fork");
+});

@@ -943,7 +943,16 @@ export interface SessionSearchHit {
   cwd: string;
   sessionName: string | null;
   entryId: string;
+  branchLeafId: string | null;
   snippet: string;
+}
+
+export interface SessionSearchFilters {
+  project?: string;
+  updatedSince?: string;
+  archive: "active" | "archived" | "all";
+  archivedSessionIds: string[];
+  includeOldBranches: boolean;
 }
 
 export interface SessionSearchResult {

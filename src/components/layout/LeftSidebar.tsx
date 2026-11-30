@@ -39,7 +39,7 @@ import { appAlert, appConfirm, appPrompt } from "@/components/ui/AppDialog";
 import { BrandLogo } from "@/components/ui/BrandLogo";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { useWorktreeAction } from "@/components/layout/useWorktreeAction";
-import type { SessionSearchResult, SessionSummary } from "@/types/ipc";
+import type { SessionSearchFilters, SessionSearchHit, SessionSearchResult, SessionSummary } from "@/types/ipc";
 
 interface LeftSidebarProps {
   forceExpanded?: boolean;
@@ -319,6 +319,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [messageSearch, setMessageSearch] = useState<SessionSearchResult | "loading" | "error" | null>(null);
+  const [searchProject, setSearchProject] = useState("");
+  const [searchDays, setSearchDays] = useState(0);
+  const [searchArchive, setSearchArchive] = useState<SessionSearchFilters["archive"]>("active");
+  const [searchOldBranches, setSearchOldBranches] = useState(false);
   const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<Record<string, boolean>>({});
   const [allExpanded, setAllExpanded] = useState(true);
   const [menuSessionPath, setMenuSessionPath] = useState<string | null>(null);
@@ -376,10 +380,14 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     }
   }, [sessionSearchTrigger]);
 
-  const updateSearchQuery = (value: string) => {
+  const resetSearchResults = () => {
     searchRequest.current += 1;
-    setSearchQuery(value);
     setMessageSearch(null);
+  };
+
+  const updateSearchQuery = (value: string) => {
+    setSearchQuery(value);
+    resetSearchResults();
   };
 
   const closeSearch = () => {
@@ -393,7 +401,13 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     const request = ++searchRequest.current;
     setMessageSearch("loading");
     try {
-      const result = await api.sessionSearch(query);
+      const result = await api.sessionSearch(query, {
+        project: searchProject || undefined,
+        updatedSince: searchDays ? new Date(Date.now() - searchDays * 86400000).toISOString() : undefined,
+        archive: searchArchive,
+        archivedSessionIds,
+        includeOldBranches: searchOldBranches,
+      });
       if (request === searchRequest.current) setMessageSearch(result);
     } catch {
       if (request === searchRequest.current) setMessageSearch("error");
@@ -401,6 +415,13 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   };
 
   const normWs = normalizeWorkspacePathKey;
+  const searchProjects = useMemo(() => {
+    const projects = new Map<string, string>();
+    for (const path of [cwd, ...recentCwds, ...sessions.map((session) => session.projectCwd ?? session.cwd)]) {
+      if (path) projects.set(normalizeWorkspacePathKey(path), path);
+    }
+    return [...projects.entries()].sort(([, first], [, second]) => first.localeCompare(second));
+  }, [cwd, recentCwds, sessions]);
 
   const pinnedSet = useMemo(() => new Set(pinnedSessionIds), [pinnedSessionIds]);
 
@@ -552,25 +573,42 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   };
 
   const handleOpenSession = useCallback(
-    async (sessionPath: string, entryId?: string) => {
+    async (sessionPath: string) => {
       try {
         const loaded = await openSession(sessionPath);
         if (!loaded) return;
-        if (entryId) {
-          if (!loaded.linearEntries.some((entry) => entry.id === entryId)) {
-            void appAlert({ title: t("sidebar.searchMessageTargetMissing") });
-          } else {
-            useAppStore.setState({ sessionSearchTarget: { sessionId: loaded.sessionId, entryId } });
-          }
-        }
         onCloseDrawer?.();
       } catch (err) {
-        if (entryId) void appAlert({ title: t("sidebar.searchMessageTargetMissing") });
         console.error("Failed to open session:", err);
       }
     },
-    [openSession, onCloseDrawer, t]
+    [openSession, onCloseDrawer]
   );
+
+  const openSearchHit = async (hit: SessionSearchHit) => {
+    if (hit.branchLeafId && !await appConfirm({
+      title: t("sidebar.searchOldBranch"),
+      message: t("sidebar.searchOldBranchConfirm"),
+      confirmLabel: t("sidebar.searchSwitchBranch"),
+    })) return;
+    try {
+      let loaded = await openSession(hit.sessionPath);
+      if (!loaded) return;
+      if (loaded.sessionId !== hit.sessionId) throw new Error(t("sidebar.searchMessageTargetMissing"));
+      if (hit.branchLeafId && !loaded.linearEntries.some((entry) => entry.id === hit.entryId)) {
+        const next = await useSessionStore.getState().switchBranch(hit.branchLeafId, false, hit.entryId);
+        if (!next) return;
+        loaded = next;
+      }
+      const current = useSessionStore.getState().current;
+      if (current?.sessionId !== loaded.sessionId || current.activeLeafId !== loaded.activeLeafId) return;
+      if (!current.linearEntries.some((entry) => entry.id === hit.entryId)) throw new Error(t("sidebar.searchMessageTargetMissing"));
+      useAppStore.setState({ sessionSearchTarget: { sessionId: loaded.sessionId, entryId: hit.entryId } });
+      onCloseDrawer?.();
+    } catch (error) {
+      void appAlert({ title: t("sidebar.searchMessageOpenFailed"), message: String(error).replace(/^Error: /, "") });
+    }
+  };
 
   const handleRenameWorkspace = async (group: { wsKey: string; label: string }) => {
     setMenuWorkspaceKey(null);
@@ -788,14 +826,36 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             </button>
           </div>
           {searchQuery.trim() && (
-            <button
-              type="button"
-              disabled={messageSearch === "loading"}
-              onClick={() => void searchMessages()}
-              className="mt-1 rounded-md px-2 py-1 text-xs text-tx-secondary hover:bg-hover hover:text-tx-primary disabled:opacity-60"
-            >
-              {t("sidebar.searchMessages")}
-            </button>
+            <div className="mt-1.5 space-y-1 text-xs text-tx-secondary">
+              <select aria-label={t("sidebar.searchProject")} value={searchProject}
+                onChange={(event) => { setSearchProject(event.currentTarget.value); resetSearchResults(); }}
+                className="min-h-8 w-full rounded border border-bd-subtle bg-canvas px-1.5 focus-visible:ring-1 focus-visible:ring-accent">
+                <option value="">{t("sidebar.searchAllProjects")}</option>
+                {searchProjects.map(([key, path]) => <option key={key} value={path}>{workspaceAliases[key] || path}</option>)}
+              </select>
+              <div className="flex gap-1">
+                <select aria-label={t("sidebar.searchTime")} value={searchDays}
+                  onChange={(event) => { setSearchDays(Number(event.currentTarget.value)); resetSearchResults(); }}
+                  className="min-h-8 min-w-0 flex-1 rounded border border-bd-subtle bg-canvas px-1.5 focus-visible:ring-1 focus-visible:ring-accent">
+                  <option value="0">{t("sidebar.searchAnyTime")}</option>
+                  {[7, 30, 90].map((days) => <option key={days} value={days}>{t("sidebar.searchRecentDays", { days })}</option>)}
+                </select>
+                <select aria-label={t("sidebar.searchArchive")} value={searchArchive}
+                  onChange={(event) => { setSearchArchive(event.currentTarget.value as SessionSearchFilters["archive"]); resetSearchResults(); }}
+                  className="min-h-8 min-w-0 flex-1 rounded border border-bd-subtle bg-canvas px-1.5 focus-visible:ring-1 focus-visible:ring-accent">
+                  {(["active", "archived", "all"] as const).map((state) => <option key={state} value={state}>{t(`sidebar.searchArchive.${state}`)}</option>)}
+                </select>
+              </div>
+              <label className="flex min-h-8 items-center gap-2 px-1.5">
+                <input type="checkbox" checked={searchOldBranches}
+                  onChange={(event) => { setSearchOldBranches(event.currentTarget.checked); resetSearchResults(); }} />
+                {t("sidebar.searchIncludeOldBranches")}
+              </label>
+              <button type="button" disabled={messageSearch === "loading"} onClick={() => void searchMessages()}
+                className="min-h-8 rounded-md px-2 text-xs text-tx-secondary hover:bg-hover hover:text-tx-primary focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-60">
+                {t("sidebar.searchMessages")}
+              </button>
+            </div>
           )}
         </div>
       )}
@@ -814,14 +874,16 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   {messageSearch.hits.length === 0 ? t("sidebar.searchMessagesEmpty") : t("sidebar.searchMessages")}
                   {messageSearch.limited && <span className="block">{t("sidebar.searchMessagesLimited")}</span>}
                 </p>
+                <p className="px-2 pb-1 text-[11px] text-tx-muted">{t(searchOldBranches ? "sidebar.searchScopeAll" : "sidebar.searchScopeActive")}</p>
                 {messageSearch.hits.map((hit) => (
                   <button
                     type="button"
                     key={`${hit.sessionPath}:${hit.entryId}`}
-                    onClick={() => void handleOpenSession(hit.sessionPath, hit.entryId)}
+                    onClick={() => void openSearchHit(hit)}
                     className="block w-full min-w-0 rounded-lg px-2 py-1.5 text-left text-tx-primary hover:bg-hover"
                   >
                     <span className="block truncate text-[11px] text-tx-secondary">{hit.sessionName || hit.cwd}</span>
+                    {hit.branchLeafId && <span className="text-[11px] text-accent">{t("sidebar.searchOldBranch")}</span>}
                     <span className="block line-clamp-2 break-all text-xs">{hit.snippet}</span>
                   </button>
                 ))}

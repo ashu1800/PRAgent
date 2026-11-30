@@ -2,8 +2,9 @@
 // Every command in src/lib/tauri.ts resolves here; unknown commands warn and resolve null so the
 // UI stays up instead of white-screening.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import { getPresetModel, isPresetAvailable } from "@/lib/modelPresets";
-import type { NavigationRequest, NavigationResult, PullRequestLookup, TaskArtifactEdit, TaskArtifactLink, TaskArtifacts, TaskEvidence, TaskEvidenceTarget } from "@/types/ipc";
+import type { NavigationRequest, NavigationResult, PullRequestLookup, SessionSearchFilters, TaskArtifactEdit, TaskArtifactLink, TaskArtifacts, TaskEvidence, TaskEvidenceTarget } from "@/types/ipc";
 import type { AgentStreamEvent, BashJobSnapshot, DisplayEntry, GitFileDiff, GitWorkspaceDiff, McpServerConfig, McpState, McpToolExposure, ModelPreset, ModelPresetChoice, ModelPresets, ModelPresetSlot, QueuedInput, SessionLoadedState, TerminalEvent, UserQuestion, UserQuestionReply, UserQuestionResult } from "@/types/ipc";
 import {
   FILE_TREE,
@@ -249,6 +250,11 @@ export function installMockIpc() {
   const probe: MockProbe = { scenario, theme, calls: [], activeRuns: 0 };
   window.__PRAGENT_MOCK__ = probe;
   const session = buildSession(scenario);
+  const mockSearchBranch = new URLSearchParams(window.location.search).has("searchBranch");
+  const oldSearchEntry: DisplayEntry = {
+    kind: "message", id: "old-search-user", timestamp: new Date().toISOString(),
+    message: { role: "user", content: [{ type: "text", text: "旧版路由记录" }], timestamp: Date.now() },
+  };
   const mockTaskEvidence = new URLSearchParams(window.location.search).get("taskEvidence");
   const mockTaskArtifacts = new Map<string, TaskArtifacts>();
   const mockNavigation = new URLSearchParams(window.location.search).get("navigation");
@@ -853,14 +859,22 @@ export function installMockIpc() {
           })), ...(scenario === "empty" ? [] : buildSessionList(scenario))];
         case "session_search": {
           const query = String(p.query ?? "").trim().toLowerCase();
-          const hits = query ? session.linearEntries.flatMap((entry) => {
+          const filters = p.filters as SessionSearchFilters | undefined;
+          const archived = filters?.archivedSessionIds.includes(session.sessionId) ?? false;
+          if ((filters?.project && normalizeWorkspacePathKey(filters.project) !== normalizeWorkspacePathKey(session.cwd))
+            || (filters?.archive === "archived" ? !archived : filters?.archive !== "all" && archived)
+            || (filters?.updatedSince && Date.parse(filters.updatedSince) > Date.now())) return { hits: [], limited: false };
+          const entries = mockSearchBranch && filters?.includeOldBranches && session.activeLeafId !== oldSearchEntry.id
+            ? [...session.linearEntries, oldSearchEntry] : session.linearEntries;
+          const hits = query ? entries.flatMap((entry) => {
             if (entry.kind !== "message" || (entry.message.role !== "user" && entry.message.role !== "assistant")) return [];
             const part = entry.message.content.find((part) => part.type === "text" && part.text.toLowerCase().includes(query));
             if (!part || part.type !== "text") return [];
             return [{ sessionId: session.sessionId, sessionPath: session.sessionPath, cwd: session.cwd,
-              sessionName: session.name ?? null, entryId: entry.id, snippet: part.text }];
+              sessionName: session.name ?? null, entryId: entry.id, snippet: part.text,
+              branchLeafId: entry === oldSearchEntry && session.activeLeafId !== oldSearchEntry.id ? oldSearchEntry.id : null }];
           }) : [];
-          return { hits: hits.slice(0, 40), limited: hits.length > 40 };
+          return { hits: hits.slice(0, 30), limited: hits.length > 30 };
         }
         case "session_preview_file_rewind":
           if (!rewindScenario || p.sessionId !== session.sessionId || p.turnId !== "u1") throw new Error("Turn not recorded");
@@ -886,6 +900,12 @@ export function installMockIpc() {
           });
         }
         case "session_switch_branch":
+          if (mockSearchBranch && p.targetEntryId === oldSearchEntry.id && p.sessionId === session.sessionId) {
+            if (p.requiredEntryId !== oldSearchEntry.id || p.summarizeAbandoned) throw new Error("Invalid search jump");
+            session.activeLeafId = oldSearchEntry.id;
+            session.linearEntries = [oldSearchEntry];
+            session.totalEntries = 1;
+          }
           return session;
         case "session_fork": {
           const source = Array.from(addedSessions.values()).find((item) => item.sessionId === p.sessionId) ?? session;

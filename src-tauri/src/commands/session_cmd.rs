@@ -75,6 +75,7 @@ pub async fn session_list(
 #[tauri::command]
 pub async fn session_search(
     query: String,
+    filters: Option<crate::session::search::SessionSearchFilters>,
 ) -> AppResult<crate::session::search::SessionSearchResult> {
     static SEARCH_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
     let permit = SEARCH_SLOT
@@ -83,7 +84,7 @@ pub async fn session_search(
     let root = PiPaths::resolve().sessions_dir();
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        crate::session::search::search_sessions(&root, &query)
+        crate::session::search::search_sessions(&root, &query, &filters.unwrap_or_default())
     })
     .await
     .map_err(|err| AppError::Internal(format!("Session search worker failed: {err}")))?
@@ -366,6 +367,7 @@ pub async fn session_switch_branch(
     session_id: String,
     target_entry_id: String,
     summarize_abandoned: Option<bool>,
+    required_entry_id: Option<String>,
 ) -> AppResult<SessionLoadedState> {
     if state.is_running(&session_id) {
         return Err(AppError::Session(
@@ -474,6 +476,15 @@ pub async fn session_switch_branch(
         return Err(AppError::NotFound(format!(
             "Target entry not found: {target_entry_id}"
         )));
+    }
+    if required_entry_id.as_deref().is_some_and(|entry_id| {
+        !mgr.path_to_entry(Some(&target_entry_id))
+            .iter()
+            .any(|entry| entry.id == entry_id)
+    }) {
+        return Err(AppError::NotFound(
+            "The search hit is no longer on that branch".into(),
+        ));
     }
     if let (Some(old_leaf), Some((summary, details))) = (prev_leaf, summary_res) {
         mgr.append_payload_under(

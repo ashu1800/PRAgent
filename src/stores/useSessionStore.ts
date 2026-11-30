@@ -269,7 +269,7 @@ interface SessionStoreState {
     objective?: string,
     maxGoalRounds?: number
   ) => Promise<GoalState | null>;
-  switchBranch: (targetEntryId: string, summarizeAbandoned: boolean) => Promise<void>;
+  switchBranch: (targetEntryId: string, summarizeAbandoned: boolean, requiredEntryId?: string) => Promise<SessionLoadedState | undefined>;
   forkFrom: (entryId: string, draft?: DraftState, worktreeRevision?: string) => Promise<void>;
   setLabel: (targetId: string, label: string | null) => Promise<void>;
   sendPrompt: (
@@ -1023,14 +1023,15 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     return nextGoal;
   },
 
-  async switchBranch(targetEntryId, summarizeAbandoned) {
+  async switchBranch(targetEntryId, summarizeAbandoned, requiredEntryId) {
     const cur = get().current;
     if (!cur) return;
     const reqSeq = ++openSessionSeq;
     const loaded = await api.sessionSwitchBranch(
       cur.sessionId,
       targetEntryId,
-      summarizeAbandoned
+      summarizeAbandoned,
+      requiredEntryId,
     );
     // Summarizing can take seconds; drop the result if the user moved on.
     if (reqSeq !== openSessionSeq) return;
@@ -1040,6 +1041,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       ...updateSessionRun(s, cur.sessionId, () => createEmptyRunState()),
     }));
     void activateSessionWorkspace(loaded);
+    return loaded;
   },
 
   async forkFrom(entryId, draft, worktreeRevision) {

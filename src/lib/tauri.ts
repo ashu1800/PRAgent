@@ -39,6 +39,7 @@ import type {
   QueuedInput,
   ResourcesBundle,
   SessionLoadedState,
+  SessionSearchFilters,
   SessionSearchResult,
   SessionSummary,
   SessionTreeNode,
@@ -254,8 +255,8 @@ export const api = {
     });
   },
 
-  sessionSearch(query: string): Promise<SessionSearchResult> {
-    return invoke("session_search", { query });
+  sessionSearch(query: string, filters: SessionSearchFilters): Promise<SessionSearchResult> {
+    return invoke("session_search", { query, filters });
   },
 
   sessionPreviewFileRewind(sessionId: string, turnId: string): Promise<FileRewindPreview> {
@@ -277,12 +278,14 @@ export const api = {
   sessionSwitchBranch(
     sessionId: string,
     targetEntryId: string,
-    summarizeAbandoned = false
+    summarizeAbandoned = false,
+    requiredEntryId?: string,
   ): Promise<SessionLoadedState> {
     return invoke("session_switch_branch", {
       sessionId,
       targetEntryId,
       summarizeAbandoned,
+      requiredEntryId,
     });
   },
 

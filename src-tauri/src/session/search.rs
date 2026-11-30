@@ -1,14 +1,15 @@
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{ErrorKind, Read};
+use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::path::Path;
 
 use regex::{Match, Regex, RegexBuilder};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
 use crate::llm::{AgentMessage, AssistantContentPart, UserContentPart};
 use crate::session::manager::SessionManager;
-use crate::session::schema::SessionPayload;
+use crate::session::schema::{SessionHeader, SessionPayload};
 
 const MAX_QUERY_CHARS: usize = 128;
 const MAX_HITS: usize = 30;
@@ -16,6 +17,26 @@ const MAX_SESSIONS: usize = 100;
 const MAX_DIR_ENTRIES: usize = 4_096;
 const MAX_SESSION_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_HEADER_BYTES: u64 = 64 * 1024;
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SessionSearchFilters {
+    project: Option<String>,
+    updated_since: Option<chrono::DateTime<chrono::Utc>>,
+    archive: ArchiveFilter,
+    archived_session_ids: HashSet<String>,
+    include_old_branches: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum ArchiveFilter {
+    #[default]
+    Active,
+    Archived,
+    All,
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +46,7 @@ pub struct SessionSearchHit {
     cwd: String,
     session_name: Option<String>,
     entry_id: String,
+    branch_leaf_id: Option<String>,
     snippet: String,
 }
 
@@ -35,8 +57,11 @@ pub struct SessionSearchResult {
     limited: bool,
 }
 
-/// Searches only persisted active branches under the application's session root.
-pub fn search_sessions(root: &Path, query: &str) -> AppResult<SessionSearchResult> {
+pub fn search_sessions(
+    root: &Path,
+    query: &str,
+    filters: &SessionSearchFilters,
+) -> AppResult<SessionSearchResult> {
     let query = query.trim();
     let mut result = SessionSearchResult::default();
     if query.is_empty() {
@@ -93,6 +118,15 @@ pub fn search_sessions(root: &Path, query: &str) -> AppResult<SessionSearchResul
                 }
             } else if file_type.is_file() && path.extension().is_some_and(|ext| ext == "jsonl") {
                 let modified = entry.metadata().and_then(|meta| meta.modified()).ok();
+                if let Some(since) = filters.updated_since {
+                    let Some(modified) = modified else {
+                        result.limited = true;
+                        continue;
+                    };
+                    if chrono::DateTime::<chrono::Utc>::from(modified) < since {
+                        continue;
+                    }
+                }
                 candidates.push((modified, path));
             }
         }
@@ -100,10 +134,13 @@ pub fn search_sessions(root: &Path, query: &str) -> AppResult<SessionSearchResul
     candidates.sort_unstable_by(|(a_time, a_path), (b_time, b_path)| {
         b_time.cmp(a_time).then_with(|| b_path.cmp(a_path))
     });
-    result.limited |= candidates.len() > MAX_SESSIONS;
-
     let mut budget = MAX_TOTAL_BYTES;
-    for (_, path) in candidates.into_iter().take(MAX_SESSIONS) {
+    let mut sessions = 0;
+    for (_, path) in candidates {
+        if budget == 0 || sessions == MAX_SESSIONS {
+            result.limited = true;
+            break;
+        }
         let Ok(checked) = path.canonicalize() else {
             result.limited = true;
             continue;
@@ -115,17 +152,40 @@ pub fn search_sessions(root: &Path, query: &str) -> AppResult<SessionSearchResul
             result.limited = true;
             continue;
         };
-        let cap = MAX_SESSION_BYTES.min(budget);
-        if !file
-            .metadata()
-            .is_ok_and(|meta| meta.is_file() && meta.len() < cap)
-        {
+        let Ok(metadata) = file.metadata() else {
+            result.limited = true;
+            continue;
+        };
+        if !metadata.is_file() {
             result.limited = true;
             continue;
         }
+        let cap = MAX_SESSION_BYTES.min(budget);
+        let mut reader = BufReader::new(file.take(cap));
         let mut bytes = Vec::new();
-        let read = file.take(cap).read_to_end(&mut bytes);
+        let header_read = reader
+            .by_ref()
+            .take(MAX_HEADER_BYTES)
+            .read_until(b'\n', &mut bytes);
         budget -= bytes.len() as u64;
+        let Some(header) = header_read.ok().and_then(|_| parse_header(&bytes)) else {
+            budget -= reader.buffer().len() as u64;
+            result.limited = true;
+            continue;
+        };
+        if !matches_filters(&header, filters) {
+            budget -= reader.buffer().len() as u64;
+            continue;
+        }
+        sessions += 1;
+        if metadata.len() >= cap {
+            budget -= reader.buffer().len() as u64;
+            result.limited = true;
+            continue;
+        }
+        let header_length = bytes.len();
+        let read = reader.read_to_end(&mut bytes);
+        budget -= (bytes.len() - header_length) as u64;
         if read.is_err() || bytes.len() as u64 == cap {
             result.limited = true;
             continue;
@@ -137,11 +197,7 @@ pub fn search_sessions(root: &Path, query: &str) -> AppResult<SessionSearchResul
             result.limited = true;
             continue;
         };
-        if manager.header.record_type != "session"
-            || manager.header.origin.as_deref() == Some("subagent")
-        {
-            continue;
-        }
+        result.limited |= !manager.load_warnings.is_empty();
         let session_name = manager
             .session_name()
             .map(|name| name.chars().take(120).collect::<String>());
@@ -156,12 +212,34 @@ pub fn search_sessions(root: &Path, query: &str) -> AppResult<SessionSearchResul
             .chars()
             .take(256)
             .collect::<String>();
-        for entry in manager.active_path_entries().into_iter().rev() {
+        let active = manager.active_path_entries();
+        let active_ids: HashSet<_> = active.iter().map(|entry| entry.id.as_str()).collect();
+        let mut leaf_by_id = HashMap::new();
+        let entries: Box<dyn Iterator<Item = _>> = if filters.include_old_branches {
+            Box::new(manager.entries.iter().rev())
+        } else {
+            Box::new(active.into_iter().rev())
+        };
+        for entry in entries {
+            let active = active_ids.contains(entry.id.as_str());
+            let leaf = if !active {
+                let leaf = leaf_by_id
+                    .remove(entry.id.as_str())
+                    .unwrap_or(entry.id.as_str());
+                if !matches!(entry.payload, SessionPayload::Unknown) || leaf != entry.id {
+                    if let Some(parent) = entry.parent_id.as_deref() {
+                        leaf_by_id.entry(parent).or_insert(leaf);
+                    }
+                }
+                Some(leaf)
+            } else {
+                None
+            };
             let SessionPayload::Message { message } = &entry.payload else {
                 continue;
             };
             if let Some(snippet) = find_message_text(message, &needle) {
-                if entry.id.len() > 128 {
+                if entry.id.len() > 128 || leaf.is_some_and(|leaf| leaf.len() > 128) {
                     result.limited = true;
                     continue;
                 }
@@ -175,12 +253,49 @@ pub fn search_sessions(root: &Path, query: &str) -> AppResult<SessionSearchResul
                     cwd: cwd.clone(),
                     session_name: session_name.clone(),
                     entry_id: entry.id.clone(),
+                    branch_leaf_id: leaf.map(str::to_owned),
                     snippet,
                 });
             }
         }
     }
     Ok(result)
+}
+
+fn parse_header(bytes: &[u8]) -> Option<SessionHeader> {
+    if !bytes.ends_with(b"\n") {
+        return None;
+    }
+    let text = std::str::from_utf8(bytes)
+        .ok()?
+        .trim_start_matches('\u{feff}');
+    let header: SessionHeader = serde_json::from_str(text).ok()?;
+    (header.record_type == "session").then_some(header)
+}
+
+fn matches_filters(header: &SessionHeader, filters: &SessionSearchFilters) -> bool {
+    if header.origin.as_deref() == Some("subagent")
+        || filters.project.as_deref().is_some_and(|project| {
+            if cfg!(windows) {
+                let key = |path: &str| {
+                    path.trim_end_matches(['/', '\\'])
+                        .replace('/', "\\")
+                        .to_lowercase()
+                };
+                key(project) != key(header.project_cwd())
+            } else {
+                Path::new(project) != Path::new(header.project_cwd())
+            }
+        })
+    {
+        return false;
+    }
+    let archived = filters.archived_session_ids.contains(&header.id);
+    match filters.archive {
+        ArchiveFilter::Active => !archived,
+        ArchiveFilter::Archived => archived,
+        ArchiveFilter::All => true,
+    }
 }
 
 fn find_message_text(message: &AgentMessage, query: &Regex) -> Option<String> {
@@ -269,7 +384,7 @@ mod tests {
                 },
             })
             .unwrap();
-        session
+        let old = session
             .append_payload(SessionPayload::Message {
                 message: AgentMessage::User {
                     content: vec![UserContentPart::Text {
@@ -277,6 +392,11 @@ mod tests {
                     }],
                     timestamp: 1,
                 },
+            })
+            .unwrap();
+        let old_tip = session
+            .append_payload(SessionPayload::SessionInfo {
+                name: Some("old branch marker".into()),
             })
             .unwrap();
         let active = session
@@ -318,8 +438,53 @@ mod tests {
                 },
             })
             .unwrap();
-        let found = search_sessions(&root, "NéEdLe").unwrap();
-        let private = search_sessions(&root, "private").unwrap();
+        let filters = SessionSearchFilters::default();
+        let found = search_sessions(&root, "NéEdLe", &filters).unwrap();
+        let private = search_sessions(&root, "private", &filters).unwrap();
+        let archived = SessionSearchFilters {
+            project: Some(root.to_string_lossy().into_owned()),
+            updated_since: Some(chrono::Utc::now() - chrono::Duration::days(1)),
+            archive: ArchiveFilter::Archived,
+            archived_session_ids: HashSet::from([session.header.id.clone()]),
+            include_old_branches: true,
+        };
+        let old_match = search_sessions(&root, "旧", &archived).unwrap();
+        assert_eq!(old_match.hits.len(), 1);
+        assert_eq!(old_match.hits[0].entry_id, old.id);
+        assert_eq!(
+            old_match.hits[0].branch_leaf_id.as_deref(),
+            Some(old_tip.id.as_str())
+        );
+        assert!(search_sessions(&root, "附件", &archived)
+            .unwrap()
+            .hits
+            .is_empty());
+        let wrong_project = SessionSearchFilters {
+            project: Some("/elsewhere/project".into()),
+            ..archived
+        };
+        assert!(search_sessions(&root, "旧", &wrong_project)
+            .unwrap()
+            .hits
+            .is_empty());
+        let future = SessionSearchFilters {
+            project: None,
+            updated_since: Some(chrono::Utc::now() + chrono::Duration::days(1)),
+            ..wrong_project
+        };
+        assert!(search_sessions(&root, "旧", &future)
+            .unwrap()
+            .hits
+            .is_empty());
+        let active_only = SessionSearchFilters {
+            updated_since: None,
+            archive: ArchiveFilter::Active,
+            ..future
+        };
+        assert!(search_sessions(&root, "旧", &active_only)
+            .unwrap()
+            .hits
+            .is_empty());
         for i in 0..=MAX_HITS {
             session
                 .append_payload(SessionPayload::Message {
@@ -332,7 +497,7 @@ mod tests {
                 })
                 .unwrap();
         }
-        let limited = search_sessions(&root, "repeat-search").unwrap();
+        let limited = search_sessions(&root, "repeat-search", &filters).unwrap();
         fs::remove_dir_all(&root).unwrap();
         assert!(limited.limited);
         assert_eq!(limited.hits.len(), MAX_HITS);
