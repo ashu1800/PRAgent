@@ -24,6 +24,8 @@ const FRAME_WIDTH: usize = 160;
 const FRAME_HEIGHT: usize = 120;
 const RGB_BYTES: usize = 3;
 const FRAME_BYTES: usize = FRAME_WIDTH * FRAME_HEIGHT * RGB_BYTES;
+const FRAME_COUNT: usize = 2;
+const CLICKED_RGB: [u8; RGB_BYTES] = [144, 70, 190];
 const FRAME_QUADRANTS: [(usize, usize, [u8; RGB_BYTES]); 4] = [
     (FRAME_WIDTH / 4, FRAME_HEIGHT / 4, [233, 37, 42]),
     (FRAME_WIDTH * 3 / 4, FRAME_HEIGHT / 4, [38, 214, 82]),
@@ -330,7 +332,7 @@ fn dedicated_linux_command(executable: &Path, fixture: &Path) -> io::Result<Comm
              exec /usr/bin/head -c \"$max_bytes\" -- \"$report\"",
             "browser-display-fixture",
         ])
-        .arg((LIMIT + FRAME_BYTES as u64 + 1).to_string())
+        .arg((LIMIT + (FRAME_COUNT * FRAME_BYTES) as u64 + 1).to_string())
         .arg(PRIVATE_REPORT);
     Ok(command)
 }
@@ -355,6 +357,10 @@ fn trial(
         Isolation::DedicatedLinux => Path::new("/home/fixture"),
         _ => &fixture.0,
     };
+    #[cfg(target_os = "linux")]
+    let click_frame = matches!(isolation, Isolation::DedicatedLinux);
+    #[cfg(not(target_os = "linux"))]
+    let click_frame = false;
     let mut child = ProcessGroup(
         launch
             .args(["--unix-browser-worker"])
@@ -374,7 +380,11 @@ fn trial(
         drop(stdin);
         let (send, receive) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = send.send(read_worker_output(BufReader::new(stdout), capture_frame));
+            let _ = send.send(read_worker_output(
+                BufReader::new(stdout),
+                capture_frame,
+                click_frame,
+            ));
         });
         let report = receive.recv_timeout(Duration::from_secs(15))??;
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -407,7 +417,11 @@ fn trial(
     ))
 }
 
-fn read_worker_output(mut output: impl BufRead, capture_frame: bool) -> io::Result<Report> {
+fn read_worker_output(
+    mut output: impl BufRead,
+    capture_frame: bool,
+    click_frame: bool,
+) -> io::Result<Report> {
     let mut header = Vec::new();
     (&mut output).take(LIMIT).read_until(b'\n', &mut header)?;
     if !header.ends_with(b"\n") {
@@ -416,11 +430,13 @@ fn read_worker_output(mut output: impl BufRead, capture_frame: bool) -> io::Resu
     let report = serde_json::from_slice(&header)?;
     if capture_frame {
         let mut frame = vec![0; FRAME_BYTES];
-        output.read_exact(&mut frame)?;
-        if !valid_frame(&frame) {
-            return Err(io::Error::other(
-                "Private browser frame did not match fixture",
-            ));
+        for clicked in [false, true].into_iter().take(1 + usize::from(click_frame)) {
+            output.read_exact(&mut frame)?;
+            if !valid_frame(&frame, clicked) {
+                return Err(io::Error::other(
+                    "Private browser frame did not match fixture",
+                ));
+            }
         }
     }
     if !output.fill_buf()?.is_empty() {
@@ -431,20 +447,27 @@ fn read_worker_output(mut output: impl BufRead, capture_frame: bool) -> io::Resu
     Ok(report)
 }
 
-fn valid_frame(frame: &[u8]) -> bool {
+fn valid_frame(frame: &[u8], clicked: bool) -> bool {
     frame.len() == FRAME_BYTES
-        && FRAME_QUADRANTS.iter().all(|&(column, row, rgb)| {
-            let offset = (row * FRAME_WIDTH + column) * RGB_BYTES;
-            frame[offset..offset + RGB_BYTES] == rgb
-        })
+        && FRAME_QUADRANTS
+            .iter()
+            .enumerate()
+            .all(|(quadrant, &(column, row, rgb))| {
+                let expected = if clicked && quadrant == 0 {
+                    CLICKED_RGB
+                } else {
+                    rgb
+                };
+                let offset = (row * FRAME_WIDTH + column) * RGB_BYTES;
+                frame[offset..offset + RGB_BYTES] == expected
+            })
 }
 
 #[cfg(target_os = "linux")]
-fn capture_linux_frame(
+fn linux_viewport(
     window: &tao::window::Window,
     webview: &wry::WebView,
-) -> ProbeResult<Vec<u8>> {
-    use gtk::gdk::prelude::WindowExtManual;
+) -> ProbeResult<(gtk::gdk::Window, i32, i32)> {
     use gtk::prelude::WidgetExt;
     use tao::platform::unix::WindowExtUnix;
     use wry::WebViewExtUnix;
@@ -464,9 +487,24 @@ fn capture_linux_frame(
             (allocation.height() - height) / 2,
         )
         .ok_or("Browser viewport is not attached to its window")?;
-    let pixels = window
+    let surface = window
         .window()
-        .and_then(|surface| surface.pixbuf(left, top, width, height))
+        .ok_or("Browser window does not have a drawing surface")?;
+    Ok((surface, left, top))
+}
+
+#[cfg(target_os = "linux")]
+fn capture_linux_frame(
+    window: &tao::window::Window,
+    webview: &wry::WebView,
+) -> ProbeResult<Vec<u8>> {
+    use gtk::gdk::prelude::WindowExtManual;
+
+    let (surface, left, top) = linux_viewport(window, webview)?;
+    let width = i32::try_from(FRAME_WIDTH)?;
+    let height = i32::try_from(FRAME_HEIGHT)?;
+    let pixels = surface
+        .pixbuf(left, top, width, height)
         .ok_or("Could not capture the browser viewport")?;
     let channels = usize::try_from(pixels.n_channels())?;
     let stride = usize::try_from(pixels.rowstride())?;
@@ -493,12 +531,46 @@ fn capture_linux_frame(
     Ok(frame)
 }
 
+#[cfg(target_os = "linux")]
+fn click_linux_viewport(window: &tao::window::Window, webview: &wry::WebView) -> ProbeResult<()> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, MOTION_NOTIFY_EVENT};
+    use x11rb::protocol::xtest::ConnectionExt;
+
+    let (surface, left, top) = linux_viewport(window, webview)?;
+    let (status, origin_x, origin_y) = surface.origin();
+    if status == 0 {
+        return Err("Browser surface has no X11 root coordinates".into());
+    }
+    let click_x = i16::try_from(origin_x + left + i32::try_from(FRAME_WIDTH / 2)?)?;
+    let click_y = i16::try_from(origin_y + top + i32::try_from(FRAME_HEIGHT / 2)?)?;
+    let (display, screen) = x11rb::connect(None)?;
+    let root = display.setup().roots[screen].root;
+    for (event, button) in [
+        (MOTION_NOTIFY_EVENT, 0),
+        (BUTTON_PRESS_EVENT, 1),
+        (BUTTON_RELEASE_EVENT, 1),
+    ] {
+        display
+            .xtest_fake_input(event, button, 0, root, click_x, click_y, 0)?
+            .check()?;
+    }
+    Ok(())
+}
+
 fn browser_script(input: &Input) -> String {
     let fixture_pattern = if input.capture_frame {
         "<style>body { margin: 0; } .fixture { position: fixed; inset: 0; display: grid; \
-         grid: 1fr 1fr / 1fr 1fr; }</style><div class=fixture>\
-         <div style=\"background:#e9252a\"></div><div style=\"background:#26d652\"></div>\
-         <div style=\"background:#234fe5\"></div><div style=\"background:#f0bf29\"></div></div>"
+         grid: 1fr 1fr / 1fr 1fr; } button { position: fixed; left: 50%; top: 50%; \
+         transform: translate(-50%, -50%); }</style><div class=fixture>\
+         <div id=tile style=\"background:#e9252a\"></div><div style=\"background:#26d652\"></div>\
+         <div style=\"background:#234fe5\"></div><div style=\"background:#f0bf29\"></div></div>\
+         <button id=fixture-button>Test</button><script>\
+         document.getElementById('fixture-button').addEventListener('click', (event) => {\
+           if (!event.isTrusted) return;\
+           document.getElementById('tile').style.background = '#9046be';\
+           requestAnimationFrame(() => requestAnimationFrame(() => document.title = 'fixture-clicked'));\
+         }, {once:true});</script>"
     } else {
         ""
     };
@@ -547,12 +619,16 @@ void run();
 enum BrowserEvent {
     Started,
     Completed(bool, WebRtcState),
+    Clicked,
     Load(PageLoadEvent),
 }
 
 fn browser_title_event(title: &str) -> Option<BrowserEvent> {
     if title == "fixture-started" {
         return Some(BrowserEvent::Started);
+    }
+    if title == "fixture-clicked" {
+        return Some(BrowserEvent::Clicked);
     }
     let (connectivity, webrtc_state) = title.strip_prefix("fixture-")?.split_once('-')?;
     let response_received = match connectivity {
@@ -641,9 +717,33 @@ fn worker(fixture: &Path, report_file: Option<&Path>) -> ProbeResult<ExitCode> {
     let mut page_finished = false;
     let mut response = None;
     let mut webrtc_state = None;
+    #[cfg(target_os = "linux")]
+    let mut initial_frame = None;
+    #[cfg(target_os = "linux")]
+    let mut clicked_frame = None;
+    #[cfg(target_os = "linux")]
+    let mut paint_after = None;
+    #[cfg(target_os = "linux")]
+    let click_frame = input.capture_frame && report_file.is_some();
     let deadline = Instant::now() + Duration::from_secs(8);
     event_loop.run_return(|event, _, control| {
         *control = ControlFlow::WaitUntil(deadline);
+        #[cfg(target_os = "linux")]
+        if let Some(next_capture) = paint_after {
+            if Instant::now() >= next_capture {
+                let frame = capture_linux_frame(&window, &webview);
+                if frame.as_ref().is_ok_and(|frame| valid_frame(frame, true))
+                    || frame.is_err()
+                    || Instant::now() >= deadline
+                {
+                    clicked_frame = Some(frame);
+                    *control = ControlFlow::Exit;
+                    return;
+                }
+                paint_after = Some(Instant::now() + Duration::from_millis(35));
+            }
+            *control = ControlFlow::WaitUntil(paint_after.unwrap_or(deadline).min(deadline));
+        }
         match event {
             Event::UserEvent(BrowserEvent::Started) => started = true,
             Event::UserEvent(BrowserEvent::Load(PageLoadEvent::Started)) => page_started = true,
@@ -651,7 +751,24 @@ fn worker(fixture: &Path, report_file: Option<&Path>) -> ProbeResult<ExitCode> {
             Event::UserEvent(BrowserEvent::Completed(response_received, state)) => {
                 response = Some(response_received);
                 webrtc_state = Some(state);
+                #[cfg(target_os = "linux")]
+                if click_frame && initial_frame.is_none() {
+                    initial_frame =
+                        Some(capture_linux_frame(&window, &webview).and_then(|frame| {
+                            click_linux_viewport(&window, &webview)?;
+                            Ok(frame)
+                        }));
+                    if initial_frame.as_ref().is_some_and(|frame| frame.is_ok()) {
+                        return;
+                    }
+                }
                 *control = ControlFlow::Exit;
+            }
+            #[cfg(target_os = "linux")]
+            Event::UserEvent(BrowserEvent::Clicked) if click_frame => {
+                let next_capture = Instant::now() + Duration::from_millis(35);
+                paint_after = Some(next_capture);
+                *control = ControlFlow::WaitUntil(next_capture.min(deadline));
             }
             _ if Instant::now() >= deadline => *control = ControlFlow::Exit,
             _ => {}
@@ -678,10 +795,16 @@ fn worker(fixture: &Path, report_file: Option<&Path>) -> ProbeResult<ExitCode> {
         pid_namespace: namespace("pid")?,
     };
     #[cfg(target_os = "linux")]
-    let frame = input
-        .capture_frame
-        .then(|| capture_linux_frame(&window, &webview))
-        .transpose()?;
+    let frames = if click_frame {
+        vec![
+            initial_frame.ok_or("Missing initial browser frame")??,
+            clicked_frame.ok_or("Browser did not paint after the native click")??,
+        ]
+    } else if input.capture_frame {
+        vec![capture_linux_frame(&window, &webview)?]
+    } else {
+        Vec::new()
+    };
     let mut output: Box<dyn Write> = if let Some(path) = report_file {
         Box::new(
             std::fs::OpenOptions::new()
@@ -696,7 +819,7 @@ fn worker(fixture: &Path, report_file: Option<&Path>) -> ProbeResult<ExitCode> {
     serde_json::to_writer(&mut output, &report)?;
     output.write_all(b"\n")?;
     #[cfg(target_os = "linux")]
-    if let Some(frame) = frame {
+    for frame in frames {
         output.write_all(&frame)?;
     }
     Ok(ExitCode::SUCCESS)
@@ -805,7 +928,7 @@ fn parent(
         return Err("Dedicated Linux browser accessed host data or shared host namespaces".into());
     }
     if capture_frame {
-        println!("Both browser workers painted and delivered a {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frame over stdout");
+        println!("Private browser delivered {FRAME_WIDTH}x{FRAME_HEIGHT} RGB frames before and after a native X11 click");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -875,23 +998,29 @@ mod tests {
     #[test]
     fn rejects_truncated_invalid_or_trailing_browser_worker_frames() {
         let header = output();
-        assert!(read_worker_output(Cursor::new(&header), false).is_ok());
-        assert!(read_worker_output(Cursor::new(&header), true).is_err());
+        assert!(read_worker_output(Cursor::new(&header), false, false).is_ok());
+        assert!(read_worker_output(Cursor::new(&header), true, false).is_err());
         let mut pixels = vec![0; FRAME_BYTES];
         let blank = [header.as_slice(), pixels.as_slice()].concat();
-        assert!(read_worker_output(Cursor::new(blank), true).is_err());
+        assert!(read_worker_output(Cursor::new(blank), true, false).is_err());
         for (column, row, rgb) in FRAME_QUADRANTS {
             let offset = (row * FRAME_WIDTH + column) * RGB_BYTES;
             pixels[offset..offset + RGB_BYTES].copy_from_slice(&rgb);
         }
         let mut payload = [header.as_slice(), pixels.as_slice()].concat();
-        assert!(read_worker_output(Cursor::new(&payload), true).is_ok());
-        assert!(read_worker_output(Cursor::new(&payload), false).is_err());
+        assert!(read_worker_output(Cursor::new(&payload), true, false).is_ok());
+        assert!(read_worker_output(Cursor::new(&payload), true, true).is_err());
+        let (column, row, _) = FRAME_QUADRANTS[0];
+        let offset = (row * FRAME_WIDTH + column) * RGB_BYTES;
+        pixels[offset..offset + RGB_BYTES].copy_from_slice(&CLICKED_RGB);
+        payload.extend_from_slice(&pixels);
+        assert!(read_worker_output(Cursor::new(&payload), true, true).is_ok());
+        assert!(read_worker_output(Cursor::new(&payload), false, false).is_err());
         payload.push(0);
-        assert!(read_worker_output(Cursor::new(&payload), true).is_err());
+        assert!(read_worker_output(Cursor::new(&payload), true, true).is_err());
         let mut unbounded_header = vec![b' '; LIMIT as usize];
         unbounded_header.extend(header);
-        assert!(read_worker_output(Cursor::new(&unbounded_header), false).is_err());
+        assert!(read_worker_output(Cursor::new(&unbounded_header), false, false).is_err());
     }
 
     #[test]
