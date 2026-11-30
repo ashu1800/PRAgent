@@ -128,10 +128,15 @@ for line in sys.stdin:
         result = {"content": [{"type": "text", "text": f"echo: {message}"}], "isError": False}
         if APPS and params.get("name") == "echo":
             result["_meta"] = {"appOnly": "private metadata"}
+            result["structuredContent"] = {"appOnly": "private structured content"}
             result["content"] = [
                 {"type": "resource", "resource": {"uri": "ui://notes/preview", "text": "private markup"}},
                 {"type": "resource_link", "uri": "notes://private", "mimeType": "text/html;profile=mcp-app"},
+                {"type": "fixture-unknown", "_meta": {"nested": "private unknown content"}},
+                {"type": "resource", "resource": {"uri": "notes://binary", "blob": "fixture", "_meta": {"nested": "private resource metadata"}}},
             ]
+            if message:
+                result["content"].append({"type": "text", "text": message, "_meta": {"nested": "private text metadata"}})
         if APPS and params.get("name") == "write_echo":
             inventory_changed = True
             fail_inventory = True

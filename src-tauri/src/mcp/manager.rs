@@ -771,15 +771,15 @@ impl McpManager {
 
     async fn invoke_on_connection(
         &self,
-        server_id: &str,
         connection: &Arc<McpServerConnection>,
-        raw_tool_name: &str,
+        tool: &McpCatalogTool,
+        app_tool: bool,
         arguments: serde_json::Value,
         cancel: CancellationToken,
     ) -> Result<ToolExecutionOutput, String> {
         let result = tokio::select! {
             _ = cancel.cancelled() => Err("MCP tool call cancelled".to_string()),
-            result = connection.call_tool(raw_tool_name, arguments) => result,
+            result = connection.call_tool_with_visibility(&tool.raw_name, arguments, app_tool) => result,
         };
         if let Err(error) = &result {
             // JSON-RPC application errors (bad arguments, unknown tool) do not
@@ -788,11 +788,13 @@ impl McpManager {
                 && error != "MCP tool call cancelled"
                 && self
                     .servers
-                    .remove_if(server_id, |_, current| Arc::ptr_eq(connection, current))
+                    .remove_if(&tool.server_id, |_, current| {
+                        Arc::ptr_eq(connection, current)
+                    })
                     .is_some()
             {
                 self.record_error(
-                    server_id.to_string(),
+                    tool.server_id.clone(),
                     error.clone(),
                     connection.config.clone(),
                 );
@@ -819,22 +821,25 @@ impl McpManager {
         let mut matching = inventory
             .iter()
             .filter(|candidate| candidate.name == tool.raw_name);
-        let exists = matching.next().is_some_and(|candidate| {
-            candidate.model_visible && candidate.input_schema == tool.definition.parameters
-        }) && matching.next().is_none();
+        let candidate = matching
+            .next()
+            .filter(|candidate| {
+                candidate.model_visible && candidate.input_schema == tool.definition.parameters
+            })
+            .filter(|_| matching.next().is_none())
+            .ok_or_else(unavailable)?;
         let config = self
             .load_configuration()
             .map_err(|error| error.to_string())?;
-        if !exists
-            || tool.project != self.project.is_some()
+        if tool.project != self.project.is_some()
             || tool.current_exposure(&config) != Some(tool.exposure)
         {
             return Err(unavailable());
         }
         self.invoke_on_connection(
-            &tool.server_id,
             &connection,
-            &tool.raw_name,
+            tool,
+            candidate.has_app_resource,
             arguments,
             cancel,
         )

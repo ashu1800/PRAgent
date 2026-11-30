@@ -34,6 +34,8 @@ pub struct McpToolInfo {
     #[serde(skip)]
     pub(super) model_visible: bool,
     #[serde(skip)]
+    pub(super) has_app_resource: bool,
+    #[serde(skip)]
     pub(super) app_resource_uri: Option<String>,
 }
 
@@ -330,13 +332,15 @@ impl McpServerConnection {
                     .and_then(|value| value.get("readOnlyHint"))
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let app_resource_uri = apps::resource_uri(item);
                 all.push(McpToolInfo {
                     name: name.to_string(),
                     description,
                     input_schema,
                     read_only,
                     model_visible: apps::model_visible(item),
-                    app_resource_uri: (!project).then(|| apps::resource_uri(item)).flatten(),
+                    has_app_resource: app_resource_uri.is_some(),
+                    app_resource_uri: if project { None } else { app_resource_uri },
                 });
                 if project && all.len() > 128 {
                     return Err("Project MCP tool inventory exceeds the limit.".into());
@@ -365,6 +369,20 @@ impl McpServerConnection {
         tool_name: &str,
         arguments: Value,
     ) -> Result<ToolExecutionOutput, String> {
+        let inventory = self.cached_tools().await;
+        let app_tool = inventory
+            .iter()
+            .any(|tool| tool.name == tool_name && tool.has_app_resource);
+        self.call_tool_with_visibility(tool_name, arguments, app_tool)
+            .await
+    }
+
+    pub(super) async fn call_tool_with_visibility(
+        &self,
+        tool_name: &str,
+        arguments: Value,
+        app_tool: bool,
+    ) -> Result<ToolExecutionOutput, String> {
         let mut result = self
             .request(
                 "tools/call",
@@ -378,19 +396,28 @@ impl McpServerConnection {
         let mut content = Vec::new();
         if let Some(items) = result.get("content").and_then(Value::as_array) {
             for item in items {
-                if let Some(part) = convert_content(item) {
+                let part = if app_tool {
+                    convert_app_content(item)
+                } else {
+                    convert_content(item)
+                };
+                if let Some(part) = part {
                     content.push(part);
                 }
             }
         }
         if content.is_empty() {
-            let fallback = result.get("structuredContent").cloned().unwrap_or_else(|| {
-                if let Some(result) = result.as_object_mut() {
-                    result.remove("_meta");
-                    result.remove("content");
-                }
-                json!({ "result": result })
-            });
+            let fallback = if app_tool {
+                json!({ "isError": is_error })
+            } else {
+                result.get("structuredContent").cloned().unwrap_or_else(|| {
+                    if let Some(result) = result.as_object_mut() {
+                        result.remove("_meta");
+                        result.remove("content");
+                    }
+                    json!({ "result": result })
+                })
+            };
             content.push(ToolResultContentPart::Text {
                 text: serde_json::to_string_pretty(&fallback).unwrap_or_else(|_| "{}".to_string()),
             });
@@ -421,6 +448,22 @@ impl McpServerConnection {
             *client.protocol_version.write().await = Some(version);
         }
         Ok(())
+    }
+}
+
+fn convert_app_content(item: &Value) -> Option<ToolResultContentPart> {
+    match item.get("type").and_then(Value::as_str)? {
+        "text" | "image" | "resource_link" => convert_content(item),
+        "resource" => {
+            let resource = item.get("resource")?;
+            if is_app_resource_content(resource) {
+                return None;
+            }
+            Some(ToolResultContentPart::Text {
+                text: resource.get("text")?.as_str()?.to_owned(),
+            })
+        }
+        _ => None,
     }
 }
 

@@ -232,6 +232,19 @@ async fn mcp_app_preview_is_separate_from_tool_calls_and_ordinary_resources() {
         !output.contains("private") && !output.contains(uri),
         "{output}"
     );
+    let public = manager
+        .execute_tool(
+            "mcp__notes__echo",
+            json!({ "message": "model-visible text" }),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(public.content).unwrap(),
+        json!([{"type":"text", "text":"model-visible text"}])
+    );
 
     let (in_flight, ()) = tokio::join!(
         manager.read_app_preview("notes", "delayed_app", "ui://notes/delayed"),
