@@ -34,6 +34,7 @@ struct Input {
 struct Report {
     native_tcp_connected: bool,
     native_udp_sent: bool,
+    script_started: bool,
     script_completed: bool,
     response_received: bool,
     webview: String,
@@ -243,10 +244,23 @@ fn browser_script(input: &Input) -> String {
     format!(
         r#"<!doctype html><script>
 async function run() {{
+  document.title = 'fixture-started';
+  await new Promise(resolve => setTimeout(resolve, 50));
   const abort = new AbortController();
   let peer;
+  let received = false;
+  let finished = false;
+  const finish = () => {{
+    if (finished) return;
+    finished = true;
+    peer?.close();
+    abort.abort();
+    document.title = received ? 'fixture-online' : 'fixture-offline';
+  }};
   const reply = fetch('http://{}/fixture', {{signal: abort.signal}})
-    .then(response => response.text()).catch(() => '');
+    .then(response => response.text())
+    .then(body => {{ received = body === 'fixture'; }}).catch(() => {{}});
+  const deadline = setTimeout(finish, 3000);
   try {{
     if (typeof RTCPeerConnection === 'function') {{
       peer = new RTCPeerConnection({{iceServers: [{{urls: 'stun:{}'}}]}});
@@ -255,15 +269,20 @@ async function run() {{
     }}
   }} catch {{}} finally {{
     await new Promise(resolve => setTimeout(resolve, 1000));
-    peer?.close();
-    abort.abort();
-    document.title = await reply === 'fixture' ? 'fixture-online' : 'fixture-offline';
+    await reply;
+    clearTimeout(deadline);
+    finish();
   }}
 }}
 void run();
 </script>"#,
         input.browser_http, input.browser_udp
     )
+}
+
+enum BrowserEvent {
+    Started,
+    Completed { response_received: bool },
 }
 
 fn worker(fixture: &Path) -> ProbeResult<ExitCode> {
@@ -275,7 +294,7 @@ fn worker(fixture: &Path) -> ProbeResult<ExitCode> {
     let native_udp_sent = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
         .and_then(|socket| socket.send_to(b"fixture", input.native_udp))
         .is_ok();
-    let mut event_loop = EventLoopBuilder::<bool>::with_user_event().build();
+    let mut event_loop = EventLoopBuilder::<BrowserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let window = WindowBuilder::new()
         .with_title("MCP App Unix process fixture")
@@ -287,9 +306,14 @@ fn worker(fixture: &Path) -> ProbeResult<ExitCode> {
         .with_permission_handler(|_| PermissionResponse::Deny)
         .with_download_started_handler(|_, _| false)
         .with_document_title_changed_handler(move |title| {
-            if title == "fixture-online" || title == "fixture-offline" {
-                let _ = proxy.send_event(title == "fixture-online");
-            }
+            let event = match title.as_str() {
+                "fixture-started" => BrowserEvent::Started,
+                "fixture-online" | "fixture-offline" => BrowserEvent::Completed {
+                    response_received: title == "fixture-online",
+                },
+                _ => return,
+            };
+            let _ = proxy.send_event(event);
         });
     #[cfg(target_os = "linux")]
     let webview = {
@@ -300,20 +324,25 @@ fn worker(fixture: &Path) -> ProbeResult<ExitCode> {
     #[cfg(target_os = "macos")]
     let webview = builder.build(&window)?;
     webview.load_html(&browser_script(&input))?;
+    let mut started = false;
     let mut response = None;
     let deadline = Instant::now() + Duration::from_secs(8);
     event_loop.run_return(|event, _, control| {
         *control = ControlFlow::WaitUntil(deadline);
-        if let Event::UserEvent(online) = event {
-            response = Some(online);
-            *control = ControlFlow::Exit;
-        } else if Instant::now() >= deadline {
-            *control = ControlFlow::Exit;
+        match event {
+            Event::UserEvent(BrowserEvent::Started) => started = true,
+            Event::UserEvent(BrowserEvent::Completed { response_received }) => {
+                response = Some(response_received);
+                *control = ControlFlow::Exit;
+            }
+            _ if Instant::now() >= deadline => *control = ControlFlow::Exit,
+            _ => {}
         }
     });
     let report = Report {
         native_tcp_connected,
         native_udp_sent,
+        script_started: started,
         script_completed: response.is_some(),
         response_received: response == Some(true),
         webview: wry::webview_version()?,
@@ -335,6 +364,7 @@ fn parent(isolation: Isolation<'_>) -> ProbeResult<ExitCode> {
     println!("Unix browser control: {}; observed native TCP/UDP and browser HTTP/UDP: {control_packets:?}", serde_json::to_string(&control)?);
     if !control.native_tcp_connected
         || !control.native_udp_sent
+        || !control.script_started
         || !control.script_completed
         || !control.response_received
         || control_packets[..3].contains(&0)
@@ -347,6 +377,7 @@ fn parent(isolation: Isolation<'_>) -> ProbeResult<ExitCode> {
     let (restricted, restricted_packets) = trial(isolation, isolated_receivers)?;
     println!("Unix browser isolated ({isolation:?}): {}; observed native TCP/UDP and browser HTTP/UDP: {restricted_packets:?}", serde_json::to_string(&restricted)?);
     if restricted.native_tcp_connected
+        || !restricted.script_started
         || !restricted.script_completed
         || restricted.response_received
         || restricted_packets != [0; 4]
