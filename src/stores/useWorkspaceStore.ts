@@ -17,7 +17,7 @@ interface WorkspaceStoreState {
   setCwd: (cwd: string, projectCwd?: string) => Promise<void>;
   refreshTree: () => Promise<void>;
   expandDir: (relPath: string) => Promise<FileTreeNode[]>;
-  openFilePreview: (path: string, range?: FileLineRange) => Promise<void>;
+  openFilePreview: (path: string, range?: FileLineRange) => Promise<boolean>;
   refreshGitDiff: () => Promise<void>;
 }
 
@@ -77,16 +77,18 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
 
   async openFilePreview(path, range) {
     const cwd = get().cwd;
-    if (!cwd) return;
+    if (!cwd) return false;
     const seq = ++previewSeq;
     const activeCwdSeq = cwdSeq;
     set({ loadingPreview: true });
     try {
       const payload = await api.workspaceReadFilePreview(cwd, path);
-      if (seq !== previewSeq || activeCwdSeq !== cwdSeq || get().cwd !== cwd) return;
+      if (seq !== previewSeq || activeCwdSeq !== cwdSeq || get().cwd !== cwd) return false;
       set({ selectedFile: payload, selectedFileRange: range, loadingPreview: false });
+      return true;
     } catch {
       if (seq === previewSeq) set({ loadingPreview: false });
+      return false;
     }
   },
 

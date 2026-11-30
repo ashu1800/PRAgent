@@ -8,6 +8,7 @@ pub mod manager;
 pub mod path;
 pub mod schema;
 pub mod search;
+pub mod task_artifacts;
 pub mod task_evidence;
 pub mod team;
 pub mod timeline;

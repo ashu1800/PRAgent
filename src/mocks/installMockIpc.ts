@@ -3,7 +3,7 @@
 // UI stays up instead of white-screening.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { getPresetModel, isPresetAvailable } from "@/lib/modelPresets";
-import type { NavigationRequest, NavigationResult, PullRequestLookup, TaskEvidence, TaskEvidenceTarget } from "@/types/ipc";
+import type { NavigationRequest, NavigationResult, PullRequestLookup, TaskArtifactEdit, TaskArtifactLink, TaskArtifacts, TaskEvidence, TaskEvidenceTarget } from "@/types/ipc";
 import type { AgentStreamEvent, BashJobSnapshot, DisplayEntry, GitFileDiff, GitWorkspaceDiff, McpServerConfig, McpState, McpToolExposure, ModelPreset, ModelPresetChoice, ModelPresets, ModelPresetSlot, QueuedInput, SessionLoadedState, TerminalEvent, UserQuestion, UserQuestionReply, UserQuestionResult } from "@/types/ipc";
 import {
   FILE_TREE,
@@ -250,6 +250,7 @@ export function installMockIpc() {
   window.__PRAGENT_MOCK__ = probe;
   const session = buildSession(scenario);
   const mockTaskEvidence = new URLSearchParams(window.location.search).get("taskEvidence");
+  const mockTaskArtifacts = new Map<string, TaskArtifacts>();
   const mockNavigation = new URLSearchParams(window.location.search).get("navigation");
   const mockRust: Record<string, string> = {
     "main.rs": "fn main() {\r\n    let _ = \"😀\"; helper();\r\n}\r\n",
@@ -942,6 +943,31 @@ export function installMockIpc() {
           const nextTeam = { ...(session.teamView ?? { tasks: [] }), enabled: nextEnabled };
           session.teamView = nextTeam;
           return nextTeam;
+        }
+        case "task_list_artifacts":
+        case "task_edit_artifact":
+        case "task_artifact_destination": {
+          const target = p.target as TaskEvidenceTarget;
+          const key = JSON.stringify([p.sessionId, target]);
+          const snapshot = mockTaskArtifacts.get(key) ?? { revision: "artifacts-initial", cwd: session.cwd, items: [] };
+          if (cmd === "task_list_artifacts") return structuredClone(snapshot);
+          if (p.revision !== snapshot.revision) throw new Error("The active branch changed.");
+          if (cmd === "task_artifact_destination") {
+            const item = snapshot.items.find((entry) => entry.id === p.id);
+            if (!item) throw new Error("Artifact not found");
+            return (item.kind === "file" ? { kind: item.kind, path: item.path } : { kind: item.kind, url: item.url }) satisfies TaskArtifactLink;
+          }
+          const edit = p.edit as TaskArtifactEdit;
+          if (edit.action === "add") {
+            if (edit.link.kind === "file" && edit.link.path !== "src/lib/format.ts") throw new Error("The artifact file is not available in this workspace");
+            if (edit.link.kind === "link" && !/^https:\/\/[^?]+$/.test(edit.link.url)) throw new Error("Use an HTTPS link without credentials or query parameters");
+            snapshot.items.push({ ...edit.link, id: crypto.randomUUID(), label: edit.label });
+          } else {
+            snapshot.items = snapshot.items.filter((entry) => entry.id !== edit.id);
+          }
+          snapshot.revision = crypto.randomUUID();
+          mockTaskArtifacts.set(key, snapshot);
+          return structuredClone(snapshot);
         }
         case "task_get_evidence": return (async () => {
           if (mockTaskEvidence === "slow") await sleep(650);

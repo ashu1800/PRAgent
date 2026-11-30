@@ -4,6 +4,7 @@ import { DiffView } from "@/components/tools/DiffView";
 import { useI18n } from "@/lib/i18n";
 import { api } from "@/lib/tauri";
 import type { TaskEvidence, TaskEvidenceTarget } from "@/types/ipc";
+import { TaskArtifacts } from "./TaskArtifacts";
 
 export function TaskEvidenceSection({ sessionId, target }: {
   sessionId: string;
@@ -54,6 +55,7 @@ function TaskEvidenceContent({ sessionId, target }: { sessionId: string; target:
 
   return (
     <div className="space-y-2 border-t border-bd-subtle px-2 py-2 text-xs">
+      <TaskArtifacts sessionId={sessionId} target={target} />
       {error ? (
         <div className="flex flex-wrap items-center gap-2">
           <p role="alert" className="text-danger">{t("taskEvidence.loadError")}</p>

@@ -307,6 +307,18 @@ export type TaskEvidenceTarget =
   | { kind: "timeline"; treeId: string; taskId: string }
   | { kind: "team"; taskId: string };
 
+export type TaskArtifactLink = { kind: "file"; path: string } | { kind: "link"; url: string };
+export type TaskArtifact = TaskArtifactLink & { id: string; label: string };
+export type TaskArtifactEdit =
+  | { action: "add"; label: string; link: TaskArtifactLink }
+  | { action: "remove"; id: string };
+
+export interface TaskArtifacts {
+  revision: string;
+  cwd: string;
+  items: TaskArtifact[];
+}
+
 export interface TaskEvidence {
   sourceAgent: string | null;
   edits: Array<{

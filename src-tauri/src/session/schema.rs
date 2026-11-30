@@ -275,6 +275,10 @@ pub enum SessionPayload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         completion: Option<crate::session::task_evidence::TeamCompletion>,
     },
+    TaskArtifactChange {
+        target: crate::session::task_evidence::TaskEvidenceTarget,
+        change: crate::session::task_artifacts::ArtifactChange,
+    },
     /// Preserves unknown custom/extension JSONL entries without breaking the parentId chain
     #[serde(other)]
     Unknown,

@@ -192,10 +192,8 @@ export const TeamBoard: React.FC = () => {
                     </span>
                   </div>
                 )}
-                {task.status === "completed" && (
-                  <TaskEvidenceSection key={JSON.stringify([current.sessionId, current.activeLeafId, task.id, task.revision])}
-                    sessionId={current.sessionId} target={{ kind: "team", taskId: task.id }} />
-                )}
+                <TaskEvidenceSection key={JSON.stringify([current.sessionId, current.activeLeafId, task.id, task.revision])}
+                  sessionId={current.sessionId} target={{ kind: "team", taskId: task.id }} />
               </div>
             );
           })}

@@ -8,6 +8,7 @@ use crate::config::paths::PiPaths;
 use crate::error::{AppError, AppResult};
 use crate::session::manager::SessionManager;
 use crate::session::schema::{SessionLine, SessionPayload};
+use crate::session::task_artifacts::{self, ArtifactEdit, ArtifactLink, TaskArtifacts};
 use crate::session::task_evidence::{
     team_completion, team_evidence, timeline_evidence, TaskEvidence, TaskEvidenceTarget,
 };
@@ -27,17 +28,77 @@ pub async fn task_get_evidence(
     .await
 }
 
+#[tauri::command]
+pub async fn task_list_artifacts(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+    target: TaskEvidenceTarget,
+) -> AppResult<TaskArtifacts> {
+    let session = loaded_session(&state, &session_id)?;
+    let mgr = session.lock().await;
+    task_artifacts::list(&mgr, &target)
+}
+
+#[tauri::command]
+pub async fn task_edit_artifact(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+    target: TaskEvidenceTarget,
+    revision: String,
+    edit: ArtifactEdit,
+) -> AppResult<TaskArtifacts> {
+    let session = loaded_session(&state, &session_id)?;
+    let mut mgr = session.lock().await;
+    ensure_branch_idle(&state, &session_id)?;
+    if state.is_running(&session_id) {
+        return Err(AppError::Session(
+            "Wait for the agent to finish before editing linked artifacts".into(),
+        ));
+    }
+    task_artifacts::edit(&mut mgr, target, &revision, edit)
+}
+
+#[tauri::command]
+pub async fn task_artifact_destination(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+    target: TaskEvidenceTarget,
+    revision: String,
+    id: String,
+) -> AppResult<ArtifactLink> {
+    let session = loaded_session(&state, &session_id)?;
+    let mgr = session.lock().await;
+    ensure_branch_idle(&state, &session_id)?;
+    task_artifacts::destination(&mgr, &target, &revision, &id)
+}
+
+fn ensure_branch_idle(state: &AppRuntimeState, session_id: &str) -> AppResult<()> {
+    if state.is_branch_switching(session_id) {
+        return Err(AppError::Session(
+            "The session is switching branches".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn loaded_session(
+    state: &AppRuntimeState,
+    session_id: &str,
+) -> AppResult<Arc<tokio::sync::Mutex<SessionManager>>> {
+    state
+        .sessions
+        .get(session_id)
+        .map(|entry| Arc::clone(entry.value()))
+        .ok_or_else(|| AppError::NotFound(format!("Session not loaded: {session_id}")))
+}
+
 async fn resolve_task_evidence(
     state: &AppRuntimeState,
     session_id: &str,
     target: TaskEvidenceTarget,
     sessions_dir: &Path,
 ) -> AppResult<Option<TaskEvidence>> {
-    let session = state
-        .sessions
-        .get(session_id)
-        .map(|entry| Arc::clone(entry.value()))
-        .ok_or_else(|| AppError::NotFound(format!("Session not loaded: {session_id}")))?;
+    let session = loaded_session(state, session_id)?;
     let mgr = session.lock().await;
     let path = mgr.active_path_entries();
     let task_id = match target {

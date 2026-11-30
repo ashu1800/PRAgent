@@ -43,3 +43,46 @@ test("a task receipt response does not leak into another session", async ({ page
   await expect(receipt.getByText("当前分支没有可关联的任务更新记录。")).toBeVisible();
   await expect(receipt.getByText("完成代理：build-worker")).toHaveCount(0);
 });
+
+test("task artifacts are explicit, scoped to the task, and open via the workbench", async ({ page }) => {
+  await page.goto("/?scenario=session&taskEvidence=sample");
+  await page.getByRole("button", { name: "任务", exact: true }).first().click();
+  const team = page.getByRole("region", { name: "任务收据" }).first();
+  await team.getByRole("button", { name: "任务收据" }).click();
+  await team.getByRole("button", { name: "关联产物" }).click();
+  await team.getByLabel("产物名称").fill("格式化源码");
+  await team.getByLabel("工作区相对路径").fill("../outside.txt");
+  await team.getByRole("button", { name: "保存关联" }).click();
+  await expect(team.getByRole("alert")).toContainText("not available in this workspace");
+  await team.getByLabel("工作区相对路径").fill("src/lib/format.ts");
+  await team.getByRole("button", { name: "保存关联" }).click();
+  const file = team.getByRole("button", { name: /格式化源码.*src\/lib\/format\.ts/ });
+  await expect(file).toBeVisible();
+  await file.click();
+  await expect(page.getByText("export function formatDuration", { exact: false }).first()).toBeVisible();
+  await page.getByRole("button", { name: "任务", exact: true }).first().click();
+  await team.getByRole("button", { name: "任务收据" }).click();
+  await team.getByRole("button", { name: "解除关联：格式化源码" }).click();
+  await expect(team.getByText("尚未关联交付产物。")).toBeVisible();
+
+  await page.getByRole("button", { name: /核对格式化测试/ }).click();
+  const timeline = page.locator("article").getByRole("region", { name: "任务收据" });
+  await timeline.getByRole("button", { name: "任务收据" }).click();
+  await timeline.getByRole("button", { name: "关联产物" }).click();
+  await timeline.getByLabel("类型").selectOption("link");
+  await timeline.getByLabel("产物名称").fill("审查记录");
+  await timeline.getByLabel("链接地址").fill("https://example.invalid/review#summary");
+  await timeline.getByRole("button", { name: "保存关联" }).click();
+  const link = timeline.getByRole("button", { name: /^审查记录 https:\/\/example\.invalid/ });
+  await expect(link).toBeVisible();
+  expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls)).not.toContain("plugin:opener|open_url");
+  await page.context().route("https://example.invalid/review", (route) => route.fulfill({ body: "review fixture" }));
+  const [opened] = await Promise.all([page.context().waitForEvent("page"), link.click()]);
+  await expect(opened).toHaveURL("https://example.invalid/review#summary");
+  await opened.close();
+  await page.getByRole("button", { name: "返回", exact: true }).click();
+  if (await team.getByRole("button", { name: "任务收据", expanded: false }).count()) {
+    await team.getByRole("button", { name: "任务收据" }).click();
+  }
+  await expect(team.getByText("尚未关联交付产物。")).toBeVisible();
+});

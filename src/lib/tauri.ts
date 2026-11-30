@@ -52,6 +52,9 @@ import type {
   SubagentTreeSnapshot,
   TaskEvidence,
   TaskEvidenceTarget,
+  TaskArtifactEdit,
+  TaskArtifactLink,
+  TaskArtifacts,
   TeamView,
   TerminalEvent,
   ThinkingLevel,
@@ -349,6 +352,18 @@ export const api = {
 
   taskGetEvidence(sessionId: string, target: TaskEvidenceTarget): Promise<TaskEvidence | null> {
     return invoke("task_get_evidence", { sessionId, target });
+  },
+
+  taskListArtifacts(sessionId: string, target: TaskEvidenceTarget): Promise<TaskArtifacts> {
+    return invoke("task_list_artifacts", { sessionId, target });
+  },
+
+  taskEditArtifact(sessionId: string, target: TaskEvidenceTarget, revision: string, edit: TaskArtifactEdit): Promise<TaskArtifacts> {
+    return invoke("task_edit_artifact", { sessionId, target, revision, edit });
+  },
+
+  taskArtifactDestination(sessionId: string, target: TaskEvidenceTarget, revision: string, id: string): Promise<TaskArtifactLink> {
+    return invoke("task_artifact_destination", { sessionId, target, revision, id });
   },
 
   // Config & Resources
