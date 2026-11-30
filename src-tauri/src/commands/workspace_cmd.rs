@@ -1,10 +1,12 @@
 use std::path::PathBuf;
 
+use serde::Serialize;
 use tauri_plugin_dialog::DialogExt;
 
 use crate::error::{AppError, AppResult};
 use crate::workspace::git::{
-    git_commit_snapshot, git_stage_file, git_status_and_diff, git_unstage_file, GitWorkspaceDiff,
+    git_commit_snapshot, git_stage_file, git_status_and_diff, git_unstage_file, GitCommitError,
+    GitReviewIssue, GitWorkspaceDiff,
 };
 use crate::workspace::navigation::{navigate, NavigationRequest, NavigationResult};
 use crate::workspace::pull_request::{lookup_pull_request, PullRequestLookup};
@@ -105,10 +107,22 @@ pub async fn workspace_git_commit(
     cwd: String,
     message: String,
     snapshot: String,
-) -> AppResult<String> {
-    tokio::task::spawn_blocking(move || {
+) -> AppResult<GitCommitOutcome> {
+    let outcome = tokio::task::spawn_blocking(move || {
         git_commit_snapshot(&PathBuf::from(cwd), &message, &snapshot)
     })
     .await
-    .map_err(|e| AppError::Tool(format!("git commit worker failed: {e}")))?
+    .map_err(|e| AppError::Tool(format!("git commit worker failed: {e}")))?;
+    match outcome {
+        Ok(id) => Ok(GitCommitOutcome::Committed { id }),
+        Err(GitCommitError::Review(issue)) => Ok(GitCommitOutcome::Rejected { issue }),
+        Err(GitCommitError::App(error)) => Err(error),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum GitCommitOutcome {
+    Committed { id: String },
+    Rejected { issue: GitReviewIssue },
 }

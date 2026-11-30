@@ -314,11 +314,16 @@ export function installMockIpc() {
     gitDiff.files = Array.from(new Map([...gitDiff.staged, ...gitDiff.unstaged].map((diff) => [diff.path, diff])).values());
     gitDiff.commitSnapshot = gitDiff.staged.length ? `mock-review-${++gitRevision}` : null;
   };
-  if (gitScenario === "review" || rejectGitCommit) {
+  if (gitScenario === "review" || gitScenario === "hunks" || rejectGitCommit) {
     const change: GitFileDiff = { path: "docs/new-notes.md", status: "??", addedLines: 1, removedLines: 0,
       hunks: [{ oldStart: 1, oldLines: 0, newStart: 1, newLines: 1,
         lines: [{ kind: "add", newLine: 1, content: "notes from the worktree" }] }] };
     gitDiff.unstaged = [change, ...gitDiff.unstaged];
+    if (gitScenario === "hunks") {
+      change.hunks.push({ oldStart: 20, oldLines: 0, newStart: 21, newLines: 1,
+        lines: [{ kind: "add", newLine: 21, content: "second section of notes" }] });
+      change.addedLines += 1;
+    }
     updateGitDiff();
   }
   const mockSkills = [
@@ -1183,16 +1188,13 @@ export function installMockIpc() {
           return null;
         }
         case "workspace_git_commit": {
-          if (rejectGitCommit) {
-            rejectGitCommit = false;
-            updateGitDiff();
-          }
+          if (rejectGitCommit) { rejectGitCommit = false; updateGitDiff(); }
           if (p.cwd !== MOCK_CWD || !p.message?.trim() || !gitDiff.commitSnapshot || p.snapshot !== gitDiff.commitSnapshot) {
-            throw new Error("Staged changes differ from the reviewed snapshot. Review again before committing.");
+            return { status: "rejected", issue: "indexChanged" };
           }
           gitDiff.staged = [];
           updateGitDiff();
-          return "abc1234";
+          return { status: "committed", id: "abc1234" };
         }
         case "workspace_pick_directory":
           return MOCK_CWD;

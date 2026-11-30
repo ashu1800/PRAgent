@@ -86,6 +86,37 @@ pub struct GitWorkspaceDiff {
     pub unstaged: Vec<GitFileDiff>,
     #[serde(default)]
     pub commit_snapshot: Option<String>,
+    #[serde(default)]
+    pub commit_issue: Option<GitReviewIssue>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[serde(rename_all = "camelCase")]
+pub enum GitReviewIssue {
+    #[error("The workspace is not the Git repository root")]
+    NotRepositoryRoot,
+    #[error("HEAD is detached")]
+    DetachedHead,
+    #[error("A Git operation is in progress")]
+    OperationInProgress,
+    #[error("The Git index is locked")]
+    IndexLocked,
+    #[error("The checked-out branch changed")]
+    BranchChanged,
+    #[error("The branch tip changed")]
+    HeadChanged,
+    #[error("The staged contents changed")]
+    IndexChanged,
+    #[error("The staged snapshot could not be verified")]
+    Unavailable,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum GitCommitError {
+    #[error(transparent)]
+    Review(#[from] GitReviewIssue),
+    #[error(transparent)]
+    App(#[from] AppError),
 }
 
 #[derive(PartialEq, Eq)]
@@ -118,6 +149,38 @@ impl Head {
             "v1:{branch}:{}:{tree}",
             self.parent.as_deref().unwrap_or("-")
         ))
+    }
+
+    fn check_snapshot(&self, tree: &str, snapshot: &str) -> Result<(), GitReviewIssue> {
+        let branch = self
+            .reference
+            .as_deref()
+            .and_then(|reference| reference.strip_prefix("refs/heads/"))
+            .ok_or(GitReviewIssue::DetachedHead)?;
+        let mut fields = snapshot.split(':');
+        let (Some("v1"), Some(reviewed_branch), Some(parent), Some(reviewed_tree), None) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
+            return Err(GitReviewIssue::Unavailable);
+        };
+        if reviewed_branch.is_empty()
+            || (parent != "-" && !is_oid(parent))
+            || !is_oid(reviewed_tree)
+        {
+            Err(GitReviewIssue::Unavailable)
+        } else if branch != reviewed_branch {
+            Err(GitReviewIssue::BranchChanged)
+        } else if self.parent.as_deref().unwrap_or("-") != parent {
+            Err(GitReviewIssue::HeadChanged)
+        } else if tree != reviewed_tree {
+            Err(GitReviewIssue::IndexChanged)
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -245,6 +308,14 @@ fn operation_in_progress(root: &Path) -> Option<bool> {
         }
     }
     Some(false)
+}
+
+fn verify_operation(root: &Path) -> Result<(), GitReviewIssue> {
+    match operation_in_progress(root) {
+        Some(false) => Ok(()),
+        Some(true) => Err(GitReviewIssue::OperationInProgress),
+        None => Err(GitReviewIssue::Unavailable),
+    }
 }
 
 fn staged_raw(root: &Path, head: &Head, tree: &str) -> Option<Vec<u8>> {
@@ -450,12 +521,19 @@ pub fn git_status_and_diff(cwd: &Path) -> GitWorkspaceDiff {
     if let (Some(head), Some(tree)) = (&head, &tree) {
         if let Some(raw) = staged_raw(&root, head, tree) {
             let (staged, complete) = staged_diffs(&root, &cwd, &raw);
-            if cwd == root
-                && complete
-                && !staged.is_empty()
-                && operation_in_progress(&root) == Some(false)
-            {
-                result.commit_snapshot = head.snapshot(tree);
+            if !staged.is_empty() {
+                let review = if cwd != root {
+                    Err(GitReviewIssue::NotRepositoryRoot)
+                } else if !complete {
+                    Err(GitReviewIssue::Unavailable)
+                } else {
+                    verify_operation(&root)
+                        .and_then(|()| head.snapshot(tree).ok_or(GitReviewIssue::DetachedHead))
+                };
+                match review {
+                    Ok(snapshot) => result.commit_snapshot = Some(snapshot),
+                    Err(issue) => result.commit_issue = Some(issue),
+                }
             }
             result.staged = staged;
         }
@@ -608,33 +686,40 @@ pub fn git_unstage_file(cwd: &Path, rel_path: &str) -> AppResult<()> {
     Ok(())
 }
 
-pub fn git_commit_snapshot(cwd: &Path, message: &str, snapshot: &str) -> AppResult<String> {
+pub fn git_commit_snapshot(
+    cwd: &Path,
+    message: &str,
+    snapshot: &str,
+) -> Result<String, GitCommitError> {
     let message = message.trim();
     if message.is_empty() {
-        return Err(AppError::InvalidArg("Commit message is required".into()));
+        return Err(AppError::InvalidArg("Commit message is required".into()).into());
     }
-    let stale = || {
-        AppError::InvalidArg("The branch or staged changes differ from the reviewed snapshot. Review again before committing.".into())
-    };
-    let root = repo_root(cwd).ok_or_else(stale)?;
-    if fs::canonicalize(cwd).ok().as_ref() != Some(&root)
-        || operation_in_progress(&root) != Some(false)
-    {
-        return Err(stale());
+    let root = repo_root(cwd).ok_or(GitReviewIssue::NotRepositoryRoot)?;
+    if fs::canonicalize(cwd).ok().as_ref() != Some(&root) {
+        return Err(GitReviewIssue::NotRepositoryRoot.into());
     }
-    let index = index_path(&root).ok_or_else(stale)?;
-    let _lock = IndexLock::acquire(&index)
-        .map_err(|error| AppError::Tool(format!("Could not lock Git index: {error}")))?;
-    let head = Head::read(&root).ok_or_else(stale)?;
-    let tree = index_tree(&root, &index).ok_or_else(stale)?;
-    if head.snapshot(&tree).as_deref() != Some(snapshot) {
-        return Err(stale());
+    verify_operation(&root)?;
+    let index = index_path(&root).ok_or(GitReviewIssue::Unavailable)?;
+    let _lock = IndexLock::acquire(&index).map_err(|error| {
+        if error.kind() == io::ErrorKind::AlreadyExists {
+            GitCommitError::Review(GitReviewIssue::IndexLocked)
+        } else {
+            AppError::Tool(format!("Could not lock Git index: {error}")).into()
+        }
+    })?;
+    let head = Head::read(&root).ok_or(GitReviewIssue::Unavailable)?;
+    let tree = index_tree(&root, &index).ok_or(GitReviewIssue::Unavailable)?;
+    head.check_snapshot(&tree, snapshot)?;
+    let raw = staged_raw(&root, &head, &tree).ok_or(GitReviewIssue::Unavailable)?;
+    if raw.is_empty() {
+        return Err(GitReviewIssue::Unavailable.into());
     }
-    let raw = staged_raw(&root, &head, &tree).ok_or_else(stale)?;
-    if raw.is_empty() || operation_in_progress(&root) != Some(false) {
-        return Err(stale());
-    }
-    let branch = head.reference.as_deref().ok_or_else(stale)?;
+    verify_operation(&root)?;
+    let branch = head
+        .reference
+        .as_deref()
+        .ok_or(GitReviewIssue::DetachedHead)?;
     let hooks = TempDir::new()
         .map_err(|error| AppError::Tool(format!("Could not disable Git hooks: {error}")))?;
     let hooks_config = format!("core.hooksPath={}", hooks.0.display());
@@ -654,15 +739,16 @@ pub fn git_commit_snapshot(cwd: &Path, message: &str, snapshot: &str) -> AppResu
     let sha = object_id(&out.stdout)
         .ok_or_else(|| AppError::Internal("Git returned an invalid commit id".into()))?;
 
-    if Head::read(&root).as_ref() != Some(&head) || operation_in_progress(&root) != Some(false) {
-        return Err(stale());
-    }
+    verify_operation(&root)?;
+    Head::read(&root)
+        .ok_or(GitReviewIssue::Unavailable)?
+        .check_snapshot(&tree, snapshot)?;
     let old = head
         .parent
         .as_deref()
         .map(str::to_owned)
         .unwrap_or_else(|| "0".repeat(sha.len()));
-    run_git(git_command(&root).args([
+    let update = run_git(git_command(&root).args([
         "-c",
         &hooks_config,
         "update-ref",
@@ -670,7 +756,13 @@ pub fn git_commit_snapshot(cwd: &Path, message: &str, snapshot: &str) -> AppResu
         branch,
         &sha,
         &old,
-    ]))?;
+    ]));
+    if let Err(error) = update {
+        if let Some(current) = Head::read(&root) {
+            current.check_snapshot(&tree, snapshot)?;
+        }
+        return Err(error.into());
+    }
     Ok(sha)
 }
 
@@ -862,7 +954,10 @@ mod tests {
         let original = repo.review().commit_snapshot.unwrap();
         repo.write("tracked.txt", "different staged content\n");
         repo.stage("tracked.txt");
-        assert!(git_commit_snapshot(repo.path(), "stale index", &original).is_err());
+        assert!(matches!(
+            git_commit_snapshot(repo.path(), "stale index", &original),
+            Err(GitCommitError::Review(GitReviewIssue::IndexChanged))
+        ));
         assert_eq!(repo.git(&["rev-parse", "HEAD"]), parent);
         assert_eq!(
             repo.git(&["show", ":tracked.txt"]),
@@ -871,12 +966,18 @@ mod tests {
 
         let reviewed = repo.review().commit_snapshot.unwrap();
         repo.git(&["switch", "--quiet", "-c", "other"]);
-        assert!(git_commit_snapshot(repo.path(), "stale branch", &reviewed).is_err());
+        assert!(matches!(
+            git_commit_snapshot(repo.path(), "stale branch", &reviewed),
+            Err(GitCommitError::Review(GitReviewIssue::BranchChanged))
+        ));
         repo.git(&["switch", "--quiet", "main"]);
         let tree = repo.git(&["rev-parse", "HEAD^{tree}"]);
         let moved = repo.git(&["commit-tree", &tree, "-p", &parent, "-m", "outside commit"]);
         repo.git(&["update-ref", "refs/heads/main", &moved, &parent]);
-        assert!(git_commit_snapshot(repo.path(), "stale parent", &reviewed).is_err());
+        assert!(matches!(
+            git_commit_snapshot(repo.path(), "stale parent", &reviewed),
+            Err(GitCommitError::Review(GitReviewIssue::HeadChanged))
+        ));
         assert_eq!(repo.git(&["rev-parse", "HEAD"]), moved);
     }
 
@@ -975,16 +1076,29 @@ mod tests {
         let marker = Path::new(&git_dir).join("MERGE_HEAD");
         fs::write(&marker, repo.git(&["rev-parse", "HEAD"])).unwrap();
         assert!(git_status_and_diff(&worktree).commit_snapshot.is_none());
-        assert!(git_commit_snapshot(&worktree, "during merge", &reviewed).is_err());
+        assert_eq!(
+            git_status_and_diff(&worktree).commit_issue,
+            Some(GitReviewIssue::OperationInProgress)
+        );
+        assert!(matches!(
+            git_commit_snapshot(&worktree, "during merge", &reviewed),
+            Err(GitCommitError::Review(GitReviewIssue::OperationInProgress))
+        ));
         fs::remove_file(marker).unwrap();
 
         let sub = worktree.join("sub");
         fs::create_dir(&sub).unwrap();
         assert!(git_status_and_diff(&sub).commit_snapshot.is_none());
-        assert!(git_commit_snapshot(&sub, "not repo root", &reviewed).is_err());
+        assert!(matches!(
+            git_commit_snapshot(&sub, "not repo root", &reviewed),
+            Err(GitCommitError::Review(GitReviewIssue::NotRepositoryRoot))
+        ));
         let index = index_path(&worktree).unwrap();
         let lock = IndexLock::acquire(&index).unwrap();
-        assert!(git_commit_snapshot(&worktree, "locked index", &reviewed).is_err());
+        assert!(matches!(
+            git_commit_snapshot(&worktree, "locked index", &reviewed),
+            Err(GitCommitError::Review(GitReviewIssue::IndexLocked))
+        ));
         drop(lock);
         assert!(git_commit_snapshot(&worktree, "reviewed", &reviewed).is_ok());
     }

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-async function openChanges(page: Page, git: "review" | "stale") {
+async function openChanges(page: Page, git: "review" | "stale" | "hunks") {
   await page.goto(`/?scenario=session&git=${git}`);
   await expect(page.locator("[data-turn-id]").first()).toBeVisible();
   await page.keyboard.press("Control+Backslash");
@@ -46,11 +46,28 @@ test("reports a stale review and refreshes without losing staged changes", async
   await openChanges(page, "stale");
   await stageNotes(page);
   await confirmCommit(page);
-  await expect(page.getByRole("alert")).toContainText("Review again before committing");
+  await expect(page.getByRole("alert")).toContainText("暂存内容已变化，请重新审查再提交");
   await expect(page.getByRole("tab", { name: "已暂存 (1)" })).toBeVisible();
   await expect(page.getByText("docs/new-notes.md (A)")).toBeVisible();
   await confirmCommit(page);
   await expect(page.getByRole("status").filter({ hasText: "提交成功：abc1234" })).toBeVisible();
+});
+
+test("locates a selected hunk and adds only its reference to the unsent chat draft", async ({ page }) => {
+  await openChanges(page, "hunks");
+  await page.getByRole("button", { name: /docs\/new-notes\.md/ }).click();
+  const composer = page.locator("[data-composer-input]");
+  await composer.fill("原有草稿");
+  await expect(page.getByText("notes from the worktree")).toBeVisible();
+  await page.getByLabel("差异块", { exact: true }).selectOption("1");
+  await expect(page.getByText("second section of notes")).toBeVisible();
+  await expect(page.getByText("notes from the worktree")).toHaveCount(0);
+  await page.getByRole("button", { name: "引用到草稿" }).click();
+  await expect(composer).toHaveValue('原有草稿\n\n请查看未暂存差异："docs/new-notes.md" -20,0 +21,1（以审查时的行号定位）。');
+  await expect(page.getByRole("status").filter({ hasText: "引用已添加到当前对话草稿，未发送。" })).toBeVisible();
+  const calls = await page.evaluate(() => window.__PRAGENT_MOCK__?.calls);
+  expect(calls).not.toContain("agent_prompt");
+  expect(calls).not.toContain("workspace_git_stage");
 });
 
 test("unstages a single file without discarding its worktree diff", async ({ page }) => {

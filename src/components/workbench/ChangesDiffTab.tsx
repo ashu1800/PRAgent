@@ -6,7 +6,9 @@ import { useI18n } from "@/lib/i18n";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { DiffView } from "@/components/tools/DiffView";
 import { appPrompt } from "@/components/ui/AppDialog";
+import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import { api } from "@/lib/tauri";
+import type { DiffHunk, GitFileDiff } from "@/types/ipc";
 import { PullRequestPanel } from "./PullRequestPanel";
 
 type DiffGroup = "staged" | "unstaged";
@@ -62,6 +64,7 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
   const hasChanges = staged.length + unstaged.length > 0;
   const activeDiff = files.find((f) => f.path === selectedFile) ?? files[0] ?? null;
   const snapshot = gitDiff?.commitSnapshot;
+  const commitIssue = gitDiff?.commitIssue ?? "unavailable";
 
   const runAction = async (action: () => Promise<void>) => {
     if (busy) return;
@@ -88,7 +91,12 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
         confirmLabel: t("changes.commit"),
       });
       if (!message?.trim() || useWorkspaceStore.getState().cwd !== cwd) return;
-      setCommitted(await api.workspaceGitCommit(cwd, message.trim(), snapshot));
+      const result = await api.workspaceGitCommit(cwd, message.trim(), snapshot);
+      if (result.status === "committed") {
+        setCommitted(result.id);
+      } else {
+        setError(t(`changes.reviewIssue.${result.issue}`));
+      }
     });
   };
 
@@ -191,9 +199,7 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
                 )}
               </div>
               <div className="flex-1 overflow-auto">
-                {activeDiff.hunks.length > 0
-                  ? <DiffView hunks={activeDiff.hunks} maxHeightClass="max-h-none" />
-                  : <p className="p-3 text-xs text-tx-muted">{t("changes.diffUnavailable")}</p>}
+                <GitHunkReview key={JSON.stringify([effectiveGroup, activeDiff.path])} cwd={cwd} group={effectiveGroup} file={activeDiff} />
               </div>
             </div>
           )}
@@ -206,14 +212,61 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
             type="button"
             disabled={busy || !snapshot}
             onClick={commit}
-            title={snapshot ? undefined : t("changes.diffUnavailable")}
             className="w-full rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
           >
             {t("changes.commit")}
           </button>
+          {!snapshot && <p className="mt-1.5 text-xs text-tx-muted">{t(`changes.reviewIssue.${commitIssue}`)}</p>}
         </div>
       )}
       </>}
     </div>
+  );
+}
+
+function hunkRange(hunk: DiffHunk) {
+  return `-${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines}`;
+}
+
+function GitHunkReview({ cwd, group, file }: { cwd: string; group: DiffGroup; file: GitFileDiff }) {
+  const { t } = useI18n();
+  const [selected, setSelected] = useState(0);
+  const [notice, setNotice] = useState("");
+  const sessionId = useSessionStore((state) => state.current?.sessionId);
+  const sessionCwd = useSessionStore((state) => state.current?.cwd);
+  const canQuote = Boolean(sessionId && normalizeWorkspacePathKey(sessionCwd ?? "") === normalizeWorkspacePathKey(cwd));
+  const index = Math.min(selected, file.hunks.length - 1);
+  const hunk = file.hunks[index];
+  if (!hunk) return <p className="p-3 text-xs text-tx-muted">{t("changes.diffUnavailable")}</p>;
+
+  const quote = () => {
+    const session = useSessionStore.getState();
+    if (!canQuote || session.current?.sessionId !== sessionId || useWorkspaceStore.getState().cwd !== cwd) return;
+    const path = JSON.stringify(file.path).replaceAll("@", "\\u0040");
+    const reference = t(group === "staged" ? "changes.hunkReference.staged" : "changes.hunkReference.unstaged", { path, range: hunkRange(hunk) });
+    const draft = session.composerDraft;
+    session.setComposerDraft(draft ? `${draft}\n\n${reference}` : reference);
+    setNotice(t("changes.hunkQuoted"));
+  };
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2 border-b border-bd-subtle px-3 py-1.5 text-xs">
+        <label className="flex min-w-0 flex-1 items-center gap-2 text-tx-secondary">
+          <span className="shrink-0">{t("changes.hunk")}</span>
+          <select value={index} onChange={(event) => { setSelected(Number(event.currentTarget.value)); setNotice(""); }}
+            aria-label={t("changes.hunk")}
+            className="min-h-8 min-w-0 flex-1 rounded border border-bd-subtle bg-surface px-1 font-mono focus-visible:ring-1 focus-visible:ring-accent">
+            {file.hunks.map((item, position) => <option key={position} value={position}>{position + 1}/{file.hunks.length} · @@ {hunkRange(item)} @@</option>)}
+          </select>
+        </label>
+        <button type="button" disabled={!canQuote} onClick={quote}
+          className="min-h-8 rounded border border-bd-subtle px-2 text-tx-secondary hover:bg-hover focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-50">
+          {t("changes.hunkQuote")}
+        </button>
+        {notice && <p role="status" className="basis-full text-tx-muted">{notice}</p>}
+      </div>
+      <DiffView key={index} hunks={[hunk]} maxHeightClass="max-h-none" />
+    </>
   );
 }

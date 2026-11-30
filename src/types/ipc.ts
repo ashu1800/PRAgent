@@ -1169,7 +1169,12 @@ export interface GitWorkspaceDiff {
   staged: GitFileDiff[];
   unstaged: GitFileDiff[];
   commitSnapshot?: string | null;
+  commitIssue?: GitReviewIssue | null;
 }
+
+export type GitReviewIssue = "notRepositoryRoot" | "detachedHead" | "operationInProgress" | "indexLocked" | "branchChanged" | "headChanged" | "indexChanged" | "unavailable";
+
+export type GitCommitOutcome = { status: "committed"; id: string } | { status: "rejected"; issue: GitReviewIssue };
 
 export type AgentStreamEvent =
   | { type: "runStarted"; sessionId: string; runId: string }

@@ -10,6 +10,7 @@ import type {
   DoctorReport,
   FilePreviewPayload,
   FileTreeNode,
+  GitCommitOutcome,
   GitWorkspaceDiff,
   GoalState,
   ImageAttachment,
@@ -623,7 +624,7 @@ export const api = {
     return invoke("workspace_git_unstage", { cwd, path });
   },
 
-  workspaceGitCommit(cwd: string, message: string, snapshot: string): Promise<string> {
+  workspaceGitCommit(cwd: string, message: string, snapshot: string): Promise<GitCommitOutcome> {
     return invoke("workspace_git_commit", { cwd, message, snapshot });
   },
 
