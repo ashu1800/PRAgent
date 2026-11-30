@@ -7,7 +7,7 @@ use crate::agent::state::AppRuntimeState;
 use crate::config::paths::PiPaths;
 use crate::error::{AppError, AppResult};
 use crate::session::manager::SessionManager;
-use crate::session::schema::{SessionLine, SessionPayload};
+use crate::session::schema::{SessionHeader, SessionLine, SessionPayload};
 use crate::session::task_artifacts::{self, ArtifactEdit, ArtifactLink, TaskArtifacts};
 use crate::session::task_evidence::{
     team_completion, team_evidence, timeline_evidence, TaskEvidence, TaskEvidenceTarget,
@@ -19,11 +19,13 @@ pub async fn task_get_evidence(
     session_id: String,
     target: TaskEvidenceTarget,
 ) -> AppResult<Option<TaskEvidence>> {
+    let paths = PiPaths::resolve();
     resolve_task_evidence(
         &state,
         &session_id,
         target,
-        &PiPaths::resolve().sessions_dir(),
+        &paths.sessions_dir(),
+        Some(&paths.file_rewind_dir()),
     )
     .await
 }
@@ -97,13 +99,26 @@ async fn resolve_task_evidence(
     session_id: &str,
     target: TaskEvidenceTarget,
     sessions_dir: &Path,
+    rewind_dir: Option<&Path>,
 ) -> AppResult<Option<TaskEvidence>> {
     let session = loaded_session(state, session_id)?;
     let mgr = session.lock().await;
     let path = mgr.active_path_entries();
+    let local_evidence = |evidence, header, leaf| {
+        let session = Arc::clone(&session);
+        async move {
+            let evidence = attach_net_changes(evidence, header, rewind_dir).await?;
+            let is_current = session.lock().await.active_leaf_id == leaf;
+            Ok(evidence.filter(|_| is_current))
+        }
+    };
     let task_id = match target {
         TaskEvidenceTarget::Timeline { tree_id, task_id } => {
-            return Ok(timeline_evidence(&path, &tree_id, &task_id));
+            let evidence = timeline_evidence(&path, &tree_id, &task_id);
+            let header = mgr.header.clone();
+            let leaf = mgr.active_leaf_id.clone();
+            drop(mgr);
+            return local_evidence(evidence, header, leaf).await;
         }
         TaskEvidenceTarget::Team { task_id } => task_id,
     };
@@ -112,7 +127,11 @@ async fn resolve_task_evidence(
         return Ok(None);
     };
     if completion.session_id == mgr.header.id {
-        return Ok(team_evidence(&path, completion, &task_id, Some(index)));
+        let evidence = team_evidence(&path, completion, &task_id, Some(index));
+        let header = mgr.header.clone();
+        let leaf = mgr.active_leaf_id.clone();
+        drop(mgr);
+        return local_evidence(evidence, header, leaf).await;
     }
     let completion = completion.clone();
     let folder = mgr.file_path.parent().map(Path::to_path_buf);
@@ -136,7 +155,8 @@ async fn resolve_task_evidence(
                 return Ok(None);
             }
         } else {
-            evidence = team_evidence(&path, &completion, &task_id, None);
+            evidence = team_evidence(&path, &completion, &task_id, None)
+                .map(|value| (value, child.header.clone()));
             if evidence.is_none() {
                 return Ok(None);
             }
@@ -146,6 +166,10 @@ async fn resolve_task_evidence(
         };
         if parent == session_id {
             drop(child);
+            let Some((evidence, header)) = evidence else {
+                return Ok(None);
+            };
+            let evidence = attach_net_changes(Some(evidence), header, rewind_dir).await?;
             let mgr = session.lock().await;
             let path = mgr.active_path_entries();
             let is_current =
@@ -161,6 +185,25 @@ async fn resolve_task_evidence(
         child_id = parent.clone();
     }
     Ok(None)
+}
+
+async fn attach_net_changes(
+    evidence: Option<TaskEvidence>,
+    header: SessionHeader,
+    rewind_dir: Option<&Path>,
+) -> AppResult<Option<TaskEvidence>> {
+    let Some(mut evidence) = evidence else {
+        return Ok(None);
+    };
+    let Some(rewind_dir) = rewind_dir.map(Path::to_owned) else {
+        return Ok(Some(evidence));
+    };
+    tokio::task::spawn_blocking(move || {
+        evidence.add_net_changes(&header, &rewind_dir);
+        Some(evidence)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("Task evidence worker failed: {err}")))
 }
 
 fn owns_child(path: &[&SessionLine], id: &str) -> bool {
@@ -395,6 +438,7 @@ mod tests {
                     task_id: "task-1".into(),
                 },
                 &directory,
+                None,
             )
         };
         let evidence = receipt().await.unwrap().unwrap();

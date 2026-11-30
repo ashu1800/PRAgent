@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 
@@ -10,11 +10,11 @@ use crate::config::{write_file_atomic, write_file_atomic_private};
 use crate::error::{AppError, AppResult};
 use crate::llm::{AgentMessage, AssistantContentPart};
 use crate::session::manager::SessionManager;
-use crate::session::schema::SessionPayload;
+use crate::session::schema::{SessionHeader, SessionPayload};
 use crate::workspace::format_display_path;
 
 const MAX_FILE_BYTES: u64 = 256 * 1024;
-const MAX_RECORD_BYTES: u64 = MAX_FILE_BYTES * 7;
+const MAX_RECORD_BYTES: u64 = MAX_FILE_BYTES * 13;
 const MAX_OPERATIONS: usize = 32;
 const MAX_SESSION_RECORDS: usize = 256;
 
@@ -79,6 +79,8 @@ struct Record {
     relative: String,
     before: Option<Snapshot>,
     after: FileStamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after_text: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -184,14 +186,35 @@ fn identity(file: &File, _meta: &fs::Metadata) -> std::io::Result<(u64, u64)> {
     ))
 }
 
+fn open_regular_candidate(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    options.open(path)
+}
+
 fn snapshot(path: &Path) -> AppResult<Option<Snapshot>> {
-    let file = match File::open(path) {
+    let file = match open_regular_candidate(path) {
         Ok(file) => file,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(err.into()),
     };
+    snapshot_open(file).map(Some)
+}
+
+fn snapshot_open(file: File) -> AppResult<Snapshot> {
     let meta = file.metadata()?;
-    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+    if !meta.is_file() || is_link(&meta) || meta.len() > MAX_FILE_BYTES {
         return Err(unsupported());
     }
     let identity = identity(&file, &meta)?;
@@ -202,14 +225,69 @@ fn snapshot(path: &Path) -> AppResult<Option<Snapshot>> {
         return Err(unsupported());
     }
     let hash = Sha256::digest(text.as_bytes()).into();
-    Ok(Some(Snapshot {
+    Ok(Snapshot {
         stamp: FileStamp {
             hash,
             identity,
             modified,
         },
         text,
-    }))
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn opened_path(file: &File) -> std::io::Result<PathBuf> {
+    use std::os::fd::AsRawFd;
+    fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
+#[cfg(target_os = "macos")]
+fn opened_path(file: &File) -> std::io::Result<PathBuf> {
+    use std::ffi::OsStr;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut path = [0u8; libc::MAXPATHLEN as usize];
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, path.as_mut_ptr()) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let length = path
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(path.len());
+    Ok(PathBuf::from(OsStr::from_bytes(&path[..length])))
+}
+
+#[cfg(windows)]
+fn opened_path(file: &File) -> std::io::Result<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFinalPathNameByHandleW, FILE_NAME_NORMALIZED, VOLUME_NAME_DOS,
+    };
+
+    let mut path = vec![0; 32_768];
+    let length = unsafe {
+        GetFinalPathNameByHandleW(
+            file.as_raw_handle() as _,
+            path.as_mut_ptr(),
+            path.len() as u32,
+            FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
+        )
+    } as usize;
+    if length == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if length >= path.len() {
+        return Err(std::io::Error::other("Opened path is too long"));
+    }
+    Ok(PathBuf::from(OsString::from_wide(&path[..length])))
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn opened_path(_file: &File) -> std::io::Result<PathBuf> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 impl FileRewindRecorder {
@@ -272,6 +350,7 @@ impl FileRewindRecorder {
             relative: relative.to_str()?.to_owned(),
             before: pending.before,
             after: actual.stamp,
+            after_text: Some(actual.text),
         };
         let data = serde_json::to_vec(&record).ok()?;
         if write_file_atomic_private(&self.directory.join(&key), &data).is_err() {
@@ -279,6 +358,139 @@ impl FileRewindRecorder {
         }
         Some((key, record.relative))
     }
+}
+
+fn checked_record_dir(base: &Path, session_id: &str) -> AppResult<PathBuf> {
+    let directory = record_directory(base, session_id);
+    let metadata = fs::symlink_metadata(&directory).map_err(|_| unsupported())?;
+    if !metadata.is_dir() || is_link(&metadata) {
+        return Err(unsupported());
+    }
+    Ok(directory)
+}
+
+fn load_record(directory: &Path, key: &str, session_id: &str, call_id: &str) -> AppResult<Record> {
+    if uuid::Uuid::parse_str(key)
+        .map(|id| id.to_string())
+        .as_deref()
+        != Ok(key)
+    {
+        return Err(unsupported());
+    }
+    let path = directory.join(key);
+    let metadata = fs::symlink_metadata(&path).map_err(|_| unsupported())?;
+    if !metadata.is_file() || is_link(&metadata) || metadata.len() > MAX_RECORD_BYTES {
+        return Err(unsupported());
+    }
+    let mut data = Vec::new();
+    let file = open_regular_candidate(&path).map_err(|_| unsupported())?;
+    let opened_metadata = file.metadata()?;
+    if !opened_metadata.is_file() || is_link(&opened_metadata) {
+        return Err(unsupported());
+    }
+    file.take(MAX_RECORD_BYTES + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > MAX_RECORD_BYTES {
+        return Err(unsupported());
+    }
+    let record: Record = serde_json::from_slice(&data)?;
+    if record.session_id != session_id || record.call_id != call_id {
+        return Err(unsupported());
+    }
+    Ok(record)
+}
+
+pub(crate) struct ReceiptRecord {
+    pub path: String,
+    pub before: Option<String>,
+    pub after: String,
+    before_stamp: Option<FileStamp>,
+    after_stamp: FileStamp,
+}
+
+impl ReceiptRecord {
+    pub(crate) fn follows(&self, previous: &Self) -> bool {
+        self.path == previous.path && self.before_stamp.as_ref() == Some(&previous.after_stamp)
+    }
+
+    pub(crate) fn observe(&self, root: &Path) -> AppResult<ReceiptObservation> {
+        let target = checked_path(root, Path::new(&self.path))?;
+        let file = match open_regular_candidate(&target) {
+            Ok(file) => file,
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                return Ok(ReceiptObservation::Removed)
+            }
+            Err(err) => return Err(err.into()),
+        };
+        if opened_path(&file)? != target {
+            return Err(unsupported());
+        }
+        let actual = snapshot_open(file)?;
+        if actual.stamp.hash == self.after_stamp.hash {
+            return Ok(ReceiptObservation::Unchanged);
+        }
+        Ok(ReceiptObservation::Changed(actual.text))
+    }
+}
+
+pub(crate) enum ReceiptObservation {
+    Unchanged,
+    Changed(String),
+    Removed,
+}
+
+pub(crate) struct ReceiptReader {
+    pub root: PathBuf,
+    directory: PathBuf,
+    session_id: String,
+}
+
+impl ReceiptReader {
+    pub(crate) fn new(header: &SessionHeader, base: &Path) -> AppResult<Self> {
+        header.ensure_workspace_available()?;
+        let cwd = Path::new(&header.cwd);
+        if !cwd.is_absolute() {
+            return Err(unsupported());
+        }
+        Ok(Self {
+            root: cwd.canonicalize()?,
+            directory: checked_record_dir(base, &header.id)?,
+            session_id: header.id.clone(),
+        })
+    }
+
+    pub(crate) fn load(&self, key: &str, call_id: &str, path: &str) -> Option<ReceiptRecord> {
+        let record = load_record(&self.directory, key, &self.session_id, call_id).ok()?;
+        let after = record.after_text?;
+        if record.root != format_display_path(&self.root)
+            || record.relative != path
+            || !Path::new(path)
+                .components()
+                .all(|component| matches!(component, Component::Normal(_)))
+            || !matches_text(&after, &record.after)
+            || record
+                .before
+                .as_ref()
+                .is_some_and(|before| !matches_text(&before.text, &before.stamp))
+        {
+            return None;
+        }
+        let (before, before_stamp) = record.before.map_or((None, None), |before| {
+            (Some(before.text), Some(before.stamp))
+        });
+        Some(ReceiptRecord {
+            path: record.relative,
+            before,
+            after,
+            before_stamp,
+            after_stamp: record.after,
+        })
+    }
+}
+
+fn matches_text(content: &str, stamp: &FileStamp) -> bool {
+    content.len() as u64 <= MAX_FILE_BYTES
+        && !content.contains('\0')
+        && stamp.hash == <[u8; 32]>::from(Sha256::digest(content.as_bytes()))
 }
 
 fn prepare(
@@ -298,11 +510,7 @@ fn prepare(
     let cwd = Path::new(&session.header.cwd);
     let root = cwd.canonicalize()?;
     let root_name = format_display_path(&root);
-    let directory = record_directory(directory, &session.header.id);
-    let record_meta = fs::symlink_metadata(&directory).map_err(|_| unsupported())?;
-    if !record_meta.is_dir() || is_link(&record_meta) {
-        return Err(unsupported());
-    }
+    let directory = checked_record_dir(directory, &session.header.id)?;
     let mut files = BTreeMap::<String, Record>::new();
     let mut keys = Vec::new();
     let mut awaiting_results = std::collections::HashSet::new();
@@ -356,32 +564,11 @@ fn prepare(
             .get("fileRewindId")
             .and_then(serde_json::Value::as_str)
             .ok_or_else(unsupported)?;
-        if keys.len() == MAX_OPERATIONS
-            || uuid::Uuid::parse_str(key)
-                .map(|id| id.to_string())
-                .as_deref()
-                != Ok(key)
-        {
+        if keys.len() == MAX_OPERATIONS {
             return Err(unsupported());
         }
-        let record_path = directory.join(key);
-        let meta = fs::symlink_metadata(&record_path).map_err(|_| unsupported())?;
-        if !meta.is_file() || is_link(&meta) || meta.len() > MAX_RECORD_BYTES {
-            return Err(unsupported());
-        }
-        let mut data = Vec::new();
-        File::open(record_path)
-            .map_err(|_| unsupported())?
-            .take(MAX_RECORD_BYTES + 1)
-            .read_to_end(&mut data)?;
-        if data.len() as u64 > MAX_RECORD_BYTES {
-            return Err(unsupported());
-        }
-        let mut record: Record = serde_json::from_slice(&data)?;
-        if record.session_id != session.header.id
-            || record.call_id != *tool_call_id
-            || record.root != root_name
-        {
+        let mut record = load_record(&directory, key, &session.header.id, tool_call_id)?;
+        if record.root != root_name {
             return Err(unsupported());
         }
         if let Some(previous) = files.remove(&record.relative) {

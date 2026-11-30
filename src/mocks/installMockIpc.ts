@@ -974,10 +974,19 @@ export function installMockIpc() {
           if (!mockTaskEvidence || p.sessionId !== session.sessionId) return null;
           const target = p.target as TaskEvidenceTarget;
           if (target.kind === "timeline" && target.treeId === "receipt-tree" && target.taskId === "timeline-test") {
+            const edit = (tool: string, content: string) => ({
+              id: "file-format", path: "src/lib/format.ts", tool, addedLines: 1, removedLines: 0, truncated: false,
+              hunks: [{ oldStart: 1, oldLines: 0, newStart: 1, newLines: 1, lines: [{ kind: "add" as const, newLine: 1, content }] }],
+            });
             return {
               sourceAgent: null, truncated: false,
-              edits: [{ id: "file-format", path: "src/lib/format.ts", tool: "edit", addedLines: 1, removedLines: 0, truncated: false,
-                hunks: [{ oldStart: 1, oldLines: 0, newStart: 1, newLines: 1, lines: [{ kind: "add", newLine: 1, content: "return formattedDuration;" }] }] }],
+              edits: [edit("edit", "return formattedDuration;")],
+              ...(mockTaskEvidence === "net" ? {
+                netChanges: [edit("net", "return finalDuration;")],
+                observedChanges: [edit("observed", "return externalDuration;")],
+                unverifiedEdits: true,
+                limitedObservations: true,
+              } : {}),
               commands: [{ id: "test-format", command: "pnpm test", output: "format suite: 12 passed", exitCode: 0, outcome: "succeeded", isTest: true, truncated: false }],
             } satisfies TaskEvidence;
           }

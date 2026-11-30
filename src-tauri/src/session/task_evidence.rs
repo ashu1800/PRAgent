@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::schema::{SessionLine, SessionPayload};
+use super::file_rewind::{ReceiptObservation, ReceiptReader};
+use super::schema::{SessionHeader, SessionLine, SessionPayload};
 use super::team::TeamTaskStatus;
 use crate::llm::{AgentMessage, AssistantContentPart, ToolResultContentPart};
 use crate::tools::{DiffHunk, DiffLine};
@@ -13,6 +14,7 @@ const MAX_COMMANDS: usize = 16;
 const MAX_DIFF_LINES: usize = 120;
 const MAX_DIFF_LINE_BYTES: usize = 320;
 const MAX_OUTPUT_BYTES: usize = 8 * 1024;
+const MAX_NET_INPUT_LINES: usize = 4_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -42,6 +44,24 @@ pub struct TaskEvidence {
     pub edits: Vec<TaskEdit>,
     pub commands: Vec<TaskCommand>,
     pub truncated: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub net_changes: Vec<TaskEdit>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub observed_changes: Vec<TaskEdit>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unverified_edits: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub limited_observations: bool,
+    #[serde(skip)]
+    records: Vec<Option<EditRecord>>,
+}
+
+#[derive(Debug)]
+struct EditRecord {
+    entry_id: String,
+    call_id: String,
+    path: String,
+    key: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -54,6 +74,111 @@ pub struct TaskEdit {
     pub removed_lines: u64,
     pub hunks: Vec<DiffHunk>,
     pub truncated: bool,
+}
+
+impl TaskEvidence {
+    pub(crate) fn add_net_changes(&mut self, header: &SessionHeader, base: &std::path::Path) {
+        let records = std::mem::take(&mut self.records);
+        if records.is_empty() && !self.unverified_edits {
+            return;
+        }
+        if self.unverified_edits || records.iter().any(Option::is_none) {
+            self.unverified_edits = true;
+            return;
+        }
+        let Ok(reader) = ReceiptReader::new(header, base) else {
+            self.unverified_edits = true;
+            return;
+        };
+        let mut by_file = std::collections::BTreeMap::<_, Vec<_>>::new();
+        for record in records.into_iter().flatten() {
+            let Some(loaded) = reader.load(&record.key, &record.call_id, &record.path) else {
+                self.unverified_edits = true;
+                return;
+            };
+            by_file
+                .entry(record.path)
+                .or_default()
+                .push((record.entry_id, loaded));
+        }
+        for (path, series) in by_file {
+            let Some((_, first)) = series.first() else {
+                continue;
+            };
+            let Some((last_id, last)) = series.last() else {
+                continue;
+            };
+            if !series.windows(2).all(|pair| pair[1].1.follows(&pair[0].1)) {
+                self.unverified_edits = true;
+                continue;
+            }
+            let before = first.before.as_deref().unwrap_or_default();
+            if let Some(net) = receipt_diff(last_id, &path, "net", before, &last.after) {
+                self.net_changes.push(net);
+            } else {
+                self.unverified_edits = true;
+            }
+            let observed = match last.observe(&reader.root) {
+                Ok(ReceiptObservation::Unchanged) => continue,
+                Ok(ReceiptObservation::Changed(current)) => {
+                    receipt_diff(last_id, &path, "observed", &last.after, &current)
+                }
+                Ok(ReceiptObservation::Removed) => {
+                    receipt_diff(last_id, &path, "removed", &last.after, "")
+                }
+                Err(_) => None,
+            };
+            if let Some(observed) = observed {
+                self.observed_changes.push(observed);
+            } else {
+                self.limited_observations = true;
+            }
+        }
+    }
+}
+
+fn receipt_diff(id: &str, path: &str, tool: &str, before: &str, after: &str) -> Option<TaskEdit> {
+    if before
+        .split_inclusive(['\n', '\r'])
+        .chain(after.split_inclusive(['\n', '\r']))
+        .take(MAX_NET_INPUT_LINES + 1)
+        .count()
+        > MAX_NET_INPUT_LINES
+    {
+        return None;
+    }
+    let normalize = |text: &str| {
+        text.strip_prefix('\u{feff}')
+            .unwrap_or(text)
+            .replace("\r\n", "\n")
+    };
+    let (_, mut hunks, added, removed, _) =
+        crate::tools::build_structured_diff(&normalize(before), &normalize(after));
+    let mut remaining = MAX_DIFF_LINES;
+    let mut truncated = false;
+    hunks.retain_mut(|hunk| {
+        truncated |= hunk.lines.len() > remaining;
+        hunk.lines.truncate(remaining);
+        remaining -= hunk.lines.len();
+        for line in &mut hunk.lines {
+            if line.content.len() > MAX_DIFF_LINE_BYTES {
+                line.content.truncate(
+                    crate::tools::truncate_utf8_prefix(&line.content, MAX_DIFF_LINE_BYTES).len(),
+                );
+                truncated = true;
+            }
+        }
+        !hunk.lines.is_empty()
+    });
+    Some(TaskEdit {
+        id: id.into(),
+        path: bounded(path, 1024, &mut truncated),
+        tool: tool.into(),
+        added_lines: added as u64,
+        removed_lines: removed as u64,
+        hunks,
+        truncated,
+    })
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -209,6 +334,7 @@ fn collect_turn(path: &[&SessionLine], end: usize) -> TaskEvidence {
     let mut evidence = TaskEvidence::default();
     let mut shell_calls = HashMap::new();
     let mut jobs = HashMap::new();
+    let mut pending_edits = std::collections::HashSet::new();
 
     for entry in &path[start..end] {
         match &entry.payload {
@@ -224,6 +350,8 @@ fn collect_turn(path: &[&SessionLine], end: usize) -> TaskEvidence {
                     {
                         if name == "bash" {
                             shell_calls.insert(id.as_str(), arguments);
+                        } else if matches!(name.as_str(), "write" | "edit") {
+                            pending_edits.insert((id.as_str(), name.as_str()));
                         }
                     }
                 }
@@ -232,11 +360,38 @@ fn collect_turn(path: &[&SessionLine], end: usize) -> TaskEvidence {
                 message:
                     AgentMessage::ToolResult {
                         tool_name,
+                        tool_call_id,
                         details,
                         is_error,
                         ..
                     },
-            } if matches!(tool_name.as_str(), "write" | "edit") && !is_error => {
+            } if matches!(tool_name.as_str(), "write" | "edit") => {
+                let paired = pending_edits.remove(&(tool_call_id.as_str(), tool_name.as_str()));
+                if *is_error {
+                    continue;
+                }
+                if details
+                    .as_ref()
+                    .and_then(|details| details.get("fileUnchanged"))
+                    .and_then(Value::as_bool)
+                    == Some(true)
+                {
+                    continue;
+                }
+                if evidence.records.len() < MAX_EDITS {
+                    evidence
+                        .records
+                        .push(details.as_ref().filter(|_| paired).and_then(|details| {
+                            Some(EditRecord {
+                                entry_id: entry.id.clone(),
+                                call_id: tool_call_id.clone(),
+                                path: details.get("recordedPath")?.as_str()?.to_owned(),
+                                key: details.get("fileRewindId")?.as_str()?.to_owned(),
+                            })
+                        }));
+                } else {
+                    evidence.unverified_edits = true;
+                }
                 let Some(edit) = details
                     .as_ref()
                     .and_then(|details| recorded_edit(entry, tool_name, details))
@@ -330,6 +485,7 @@ fn collect_turn(path: &[&SessionLine], end: usize) -> TaskEvidence {
             evidence.truncated = true;
         }
     }
+    evidence.unverified_edits |= !pending_edits.is_empty();
     evidence
 }
 
@@ -528,6 +684,119 @@ mod tests {
     fn session() -> SessionManager {
         SessionManager::create_in_memory(Path::new("."), "test", "model", ThinkingLevel::Off, None)
             .unwrap()
+    }
+
+    #[test]
+    fn net_changes_merge_verified_history_without_attributing_current_workspace_edits() {
+        use crate::session::file_rewind::{record_directory, FileRewindRecorder};
+
+        let temp = std::env::temp_dir().join(format!("pragent-net-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(temp.join("project")).unwrap();
+        let root = temp.join("project").canonicalize().unwrap();
+        let base = temp.join("records");
+        let mut mgr = SessionManager::create_with_options(
+            &root,
+            Some(&temp),
+            true,
+            "test",
+            "model",
+            ThinkingLevel::Off,
+            None,
+        )
+        .unwrap();
+        user(&mut mgr, "change a file twice");
+        let file = root.join("验收.txt");
+        std::fs::write(&file, "start\r\n").unwrap();
+        let mut append_edit = |call: &str, before: &str, after: &str| {
+            let recorder = FileRewindRecorder {
+                directory: record_directory(&base, &mgr.header.id),
+                session_id: mgr.header.id.clone(),
+                call_id: call.into(),
+            };
+            let pending = FileRewindRecorder::capture(&root, &file, Some(before), after).unwrap();
+            std::fs::write(&file, after).unwrap();
+            let (key, relative) = recorder.finish(&root, pending, after).unwrap();
+            mgr.append_payload(SessionPayload::Message {
+                message: AgentMessage::Assistant {
+                    content: vec![AssistantContentPart::ToolCall {
+                        id: call.into(),
+                        name: "edit".into(),
+                        arguments: json!({}),
+                    }],
+                    api: ApiProtocol::OpenaiCompletions,
+                    provider: "test".into(),
+                    model: "model".into(),
+                    usage: None,
+                    stop_reason: None,
+                    error_message: None,
+                    timestamp: 1,
+                },
+            })
+            .unwrap();
+            mgr.append_payload(SessionPayload::Message {
+                message: AgentMessage::ToolResult {
+                    tool_call_id: call.into(),
+                    tool_name: "edit".into(),
+                    content: vec![],
+                    is_error: false,
+                    timestamp: 1,
+                    details: Some(json!({"fileRewindId":key,"recordedPath":relative})),
+                },
+            })
+            .unwrap();
+            key
+        };
+        let first = append_edit("first", "start\r\n", "middle\r\n");
+        let second = append_edit("second", "middle\r\n", "final\r\n");
+        std::fs::write(&file, "external\r\n").unwrap();
+        let path = mgr.active_path_entries();
+        let evidence = || {
+            let mut evidence = collect_turn(&path, path.len());
+            evidence.add_net_changes(&mgr.header, &base);
+            evidence
+        };
+        let result = evidence();
+        assert_eq!(result.edits.len(), 2);
+        assert_eq!(result.net_changes.len(), 1);
+        assert_eq!(result.observed_changes.len(), 1);
+        assert!(!result.unverified_edits);
+        let historical: Vec<_> = result.net_changes[0].hunks[0]
+            .lines
+            .iter()
+            .map(|line| line.content.as_str())
+            .collect();
+        assert_eq!(historical, ["start", "final"]);
+        assert_eq!(
+            result.observed_changes[0].hunks[0].lines[1].content,
+            "external"
+        );
+        assert!(!result.limited_observations);
+
+        std::fs::write(&file, [0]).unwrap();
+        let binary = evidence();
+        assert_eq!(binary.net_changes.len(), 1);
+        assert!(binary.observed_changes.is_empty());
+        assert!(binary.limited_observations);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(evidence().observed_changes[0].tool, "removed");
+
+        let second_path = record_directory(&base, &mgr.header.id).join(second);
+        let mut record: Value =
+            serde_json::from_slice(&std::fs::read(&second_path).unwrap()).unwrap();
+        record["before"]["stamp"]["modified"] =
+            json!({"secs_since_epoch": 1, "nanos_since_epoch": 0});
+        std::fs::write(&second_path, serde_json::to_vec(&record).unwrap()).unwrap();
+        let discontinuous = evidence();
+        assert!(discontinuous.unverified_edits);
+        assert!(discontinuous.net_changes.is_empty());
+        assert!(discontinuous.observed_changes.is_empty());
+        record.as_object_mut().unwrap().remove("after_text");
+        std::fs::write(&second_path, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(evidence().unverified_edits);
+        let first_path = record_directory(&base, &mgr.header.id).join(first);
+        std::fs::remove_file(first_path).unwrap();
+        assert!(evidence().unverified_edits);
+        std::fs::remove_dir_all(temp).unwrap();
     }
 
     fn user(mgr: &mut SessionManager, text: &str) {

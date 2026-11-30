@@ -14,6 +14,25 @@ test("Timeline task opens its historical diff, passing test and recorded output"
   expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls)).not.toContain("agent_bash");
 });
 
+test("a receipt distinguishes verified net changes, historical edits and current observations", async ({ page }) => {
+  await page.goto("/?scenario=session&taskEvidence=net");
+  await page.getByRole("button", { name: "任务", exact: true }).first().click();
+  await page.getByRole("button", { name: /核对格式化测试/ }).click();
+  const receipt = page.locator("article").getByRole("region", { name: "任务收据" });
+  await receipt.getByRole("button", { name: "任务收据" }).click();
+  const net = receipt.getByRole("region", { name: "已验证的历史净差异" });
+  const observed = receipt.getByRole("region", { name: "当前文件与历史快照的差异" });
+  await net.getByRole("button", { name: /format\.ts/ }).click();
+  await expect(net.getByText("return finalDuration;")).toBeVisible();
+  await expect(net.getByText("return externalDuration;")).toHaveCount(0);
+  await expect(receipt.getByText(/无法验证连续快照/)).toBeVisible();
+  await expect(receipt.getByText(/部分当前文件无法安全比较/)).toBeVisible();
+  await observed.getByRole("button", { name: /format\.ts/ }).click();
+  await expect(observed.getByText(/观察到的变化来源未知/)).toBeVisible();
+  await expect(observed.getByText("return externalDuration;")).toBeVisible();
+  await expect(net.getByRole("button", { name: /format\.ts/ })).toHaveAttribute("aria-expanded", "false");
+});
+
 test("Team distinguishes a failed test from a missing result or legacy receipt", async ({ page }) => {
   await page.goto("/?scenario=session&taskEvidence=sample");
   await page.getByRole("button", { name: "任务", exact: true }).first().click();

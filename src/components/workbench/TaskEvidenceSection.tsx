@@ -3,7 +3,7 @@ import { ChevronRight, FileDiff, ReceiptText, Terminal } from "lucide-react";
 import { DiffView } from "@/components/tools/DiffView";
 import { useI18n } from "@/lib/i18n";
 import { api } from "@/lib/tauri";
-import type { TaskEvidence, TaskEvidenceTarget } from "@/types/ipc";
+import type { TaskEvidence, TaskEvidenceEdit, TaskEvidenceTarget } from "@/types/ipc";
 import { TaskArtifacts } from "./TaskArtifacts";
 
 export function TaskEvidenceSection({ sessionId, target }: {
@@ -52,6 +52,34 @@ function TaskEvidenceContent({ sessionId, target }: { sessionId: string; target:
   }, [sessionId, kind, taskId, treeId, attempt]);
 
   const rowClass = "flex min-h-8 w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-2 py-1 text-left text-xs hover:bg-hover focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent";
+  const renderDiffs = (kind: "diffs" | "net" | "observed", edits?: TaskEvidenceEdit[]) => !edits?.length ? null : (
+    <section aria-label={t(`taskEvidence.${kind}`)} className="space-y-1">
+      <h4 className="flex items-center gap-1.5 font-medium text-tx-secondary"><FileDiff aria-hidden="true" className="size-3.5" />{t(`taskEvidence.${kind}`)}</h4>
+      {kind === "observed" && <p className="leading-relaxed text-tx-muted">{t("taskEvidence.observedScope")}</p>}
+      {edits.map((edit) => {
+        const rowKey = `${kind}:${edit.id}`;
+        return (
+          <div key={rowKey} className="min-w-0 overflow-hidden rounded-md border border-bd-subtle">
+            <button type="button" aria-expanded={selected === rowKey} className={rowClass} onClick={() => setSelected(selected === rowKey ? undefined : rowKey)}>
+              <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 ${selected === rowKey ? "rotate-90" : ""}`} />
+              <code className="min-w-0 flex-1 break-all">{edit.path}</code>
+              <span className="shrink-0 font-mono tabular-nums"><span className="text-success">+{edit.addedLines}</span> <span className="text-danger">−{edit.removedLines}</span></span>
+            </button>
+            {selected === rowKey && (
+              <div className="border-t border-bd-subtle">
+                {kind === "diffs" && <p className="px-2 py-1 font-mono text-[11px] text-tx-muted">{edit.tool}{edit.truncated ? ` · ${t("taskEvidence.partial")}` : ""}</p>}
+                {kind !== "diffs" && edit.truncated && <p className="px-2 py-1 text-tx-muted">{t("taskEvidence.partial")}</p>}
+                {edit.tool === "removed" && <p className="px-2 py-1 text-tx-muted">{t("taskEvidence.observedRemoved")}</p>}
+                {kind !== "diffs" && edit.hunks.length === 0 && edit.tool !== "removed"
+                  ? <p className="px-2 py-1 text-tx-muted">{t("taskEvidence.netNoText")}</p>
+                  : <DiffView hunks={edit.hunks} maxHeightClass="max-h-52" />}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </section>
+  );
 
   return (
     <div className="space-y-2 border-t border-bd-subtle px-2 py-2 text-xs">
@@ -74,29 +102,11 @@ function TaskEvidenceContent({ sessionId, target }: { sessionId: string; target:
           {evidence.sourceAgent && <p className="break-words text-tx-secondary">{t("taskEvidence.source", { agent: evidence.sourceAgent })}</p>}
           {evidence.truncated && <p className="text-tx-muted">{t("taskEvidence.limited")}</p>}
           {!evidence.commands.some((command) => command.isTest) && !evidence.truncated && <p className="text-tx-secondary">{t("taskEvidence.noTests")}</p>}
-          {evidence.edits.length > 0 && (
-            <div className="space-y-1">
-              <h4 className="flex items-center gap-1.5 font-medium text-tx-secondary"><FileDiff aria-hidden="true" className="size-3.5" />{t("taskEvidence.diffs")}</h4>
-              {evidence.edits.map((edit) => {
-                const rowKey = `diff:${edit.id}`;
-                return (
-                  <div key={rowKey} className="min-w-0 overflow-hidden rounded-md border border-bd-subtle">
-                    <button type="button" aria-expanded={selected === rowKey} className={rowClass} onClick={() => setSelected(selected === rowKey ? undefined : rowKey)}>
-                      <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 ${selected === rowKey ? "rotate-90" : ""}`} />
-                      <code className="min-w-0 flex-1 break-all">{edit.path}</code>
-                      <span className="shrink-0 font-mono tabular-nums"><span className="text-success">+{edit.addedLines}</span> <span className="text-danger">−{edit.removedLines}</span></span>
-                    </button>
-                    {selected === rowKey && (
-                      <div className="border-t border-bd-subtle">
-                        <p className="px-2 py-1 font-mono text-[11px] text-tx-muted">{edit.tool}{edit.truncated ? ` · ${t("taskEvidence.partial")}` : ""}</p>
-                        <DiffView hunks={edit.hunks} maxHeightClass="max-h-52" />
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
+          {renderDiffs("net", evidence.netChanges)}
+          {evidence.unverifiedEdits && <p className="leading-relaxed text-tx-muted">{t("taskEvidence.unverified")}</p>}
+          {renderDiffs("diffs", evidence.edits)}
+          {renderDiffs("observed", evidence.observedChanges)}
+          {evidence.limitedObservations && <p className="leading-relaxed text-tx-muted">{t("taskEvidence.observedLimited")}</p>}
           {evidence.commands.length > 0 && (
             <div className="space-y-1">
               <h4 className="flex items-center gap-1.5 font-medium text-tx-secondary"><Terminal aria-hidden="true" className="size-3.5" />{t("turn.commands")}</h4>

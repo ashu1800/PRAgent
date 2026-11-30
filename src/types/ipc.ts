@@ -319,17 +319,23 @@ export interface TaskArtifacts {
   items: TaskArtifact[];
 }
 
+export interface TaskEvidenceEdit {
+  id: string;
+  path: string;
+  tool: string;
+  addedLines: number;
+  removedLines: number;
+  hunks: DiffHunk[];
+  truncated: boolean;
+}
+
 export interface TaskEvidence {
   sourceAgent: string | null;
-  edits: Array<{
-    id: string;
-    path: string;
-    tool: string;
-    addedLines: number;
-    removedLines: number;
-    hunks: DiffHunk[];
-    truncated: boolean;
-  }>;
+  edits: TaskEvidenceEdit[];
+  netChanges?: TaskEvidenceEdit[];
+  observedChanges?: TaskEvidenceEdit[];
+  unverifiedEdits?: boolean;
+  limitedObservations?: boolean;
   commands: Array<{
     id: string;
     command: string;
