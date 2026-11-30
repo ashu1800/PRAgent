@@ -103,14 +103,20 @@ jobs:
           fixture=src-tauri/tests/fixtures/mcp-app-browser
           preflight=src-tauri/target/debug/examples/mcp_app_browser_preflight
           fixture_dir="$(mktemp -d "$RUNNER_TEMP/pragent-app-sandbox.XXXXXXXX")"
-          bundle="$fixture_dir/BrowserWorker.app"
-          worker="$bundle/Contents/MacOS/BrowserWorker"
-          mkdir -p "$bundle/Contents/MacOS"
-          cp "$fixture/macos-worker-info.plist" "$bundle/Contents/Info.plist"
-          cp "$preflight" "$worker"
-          codesign --force --sign - --entitlements "$fixture/macos-worker.entitlements" "$bundle"
-          codesign --verify --strict "$bundle"
-          "$preflight" --macos-app-sandbox "$worker"
+          for variant in isolated network-control; do
+            bundle="$fixture_dir/$variant.app"
+            mkdir -p "$bundle/Contents/MacOS"
+            cp "$fixture/macos-worker-info.plist" "$bundle/Contents/Info.plist"
+            cp "$preflight" "$bundle/Contents/MacOS/BrowserWorker"
+            entitlements="$fixture/macos-worker.entitlements"
+            if [[ "$variant" == 'network-control' ]]; then
+              /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier ai.pragent.preflight.browser-network-control' "$bundle/Contents/Info.plist"
+              entitlements="$fixture/macos-worker-network-control.entitlements"
+            fi
+            codesign --force --sign - --entitlements "$entitlements" "$bundle"
+            codesign --verify --strict "$bundle"
+          done
+          "$preflight" --macos-app-sandbox "$fixture_dir/isolated.app/Contents/MacOS/BrowserWorker" "$fixture_dir/network-control.app/Contents/MacOS/BrowserWorker"
       - name: Observe WebKitGTK with a private X server and filesystem
         if: ${{ !cancelled() && steps.build-fixture.outcome == 'success' && runner.os == 'Linux' }}
         id: dedicated-linux-browser

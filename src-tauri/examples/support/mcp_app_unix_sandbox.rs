@@ -14,7 +14,7 @@ use tao::event::Event;
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::platform::run_return::EventLoopExtRunReturn;
 use tao::window::WindowBuilder;
-use wry::{NewWindowResponse, PermissionResponse, WebContext, WebViewBuilder};
+use wry::{NewWindowResponse, PageLoadEvent, PermissionResponse, WebContext, WebViewBuilder};
 
 use super::{route_address, FixtureDir};
 
@@ -40,6 +40,8 @@ struct Report {
     native_udp_sent: bool,
     script_started: bool,
     script_completed: bool,
+    page_started: bool,
+    page_finished: bool,
     response_received: bool,
     private_file_read: bool,
     private_file_write: bool,
@@ -153,7 +155,7 @@ fn command(isolation: Isolation<'_>, executable: &Path, fixture: &Path) -> io::R
         Isolation::Control => return Ok(Command::new(executable)),
         Isolation::SignedWorker(worker) => {
             let mut command = Command::new(worker);
-            command.current_dir("/");
+            command.env_clear().current_dir("/");
             return Ok(command);
         }
         #[cfg(target_os = "linux")]
@@ -163,7 +165,7 @@ fn command(isolation: Isolation<'_>, executable: &Path, fixture: &Path) -> io::R
     #[cfg(target_os = "linux")]
     {
         let mut command = Command::new("/usr/bin/bwrap");
-        Ok(command)
+        command
             .args([
                 "--die-with-parent",
                 "--unshare-user",
@@ -189,7 +191,7 @@ fn command(isolation: Isolation<'_>, executable: &Path, fixture: &Path) -> io::R
         command
             .args(["-p", "(version 1) (allow default) (deny network*)"])
             .arg(executable);
-        command
+        Ok(command)
     }
 }
 
@@ -312,7 +314,9 @@ fn trial(isolation: Isolation<'_>, receivers: Receivers) -> ProbeResult<(Report,
     let observations = Arc::new(Observation::default());
     let stop = Arc::new(AtomicBool::new(false));
     let mut launch = command(isolation, &std::env::current_exe()?, &fixture.0)?;
-    launch.env(PRIVATE_ENV, PRIVATE_DATA);
+    if !matches!(isolation, Isolation::SignedWorker(_)) {
+        launch.env(PRIVATE_ENV, PRIVATE_DATA);
+    }
     let profile = match isolation {
         #[cfg(target_os = "linux")]
         Isolation::DedicatedLinux => Path::new("/home/fixture"),
@@ -419,6 +423,7 @@ void run();
 enum BrowserEvent {
     Started,
     Completed { response_received: bool },
+    Load(PageLoadEvent),
 }
 
 fn canary_access(path: &Path) -> (bool, bool) {
@@ -461,6 +466,7 @@ fn worker(fixture: &Path) -> ProbeResult<ExitCode> {
         .is_ok();
     let mut event_loop = EventLoopBuilder::<BrowserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+    let load_proxy = proxy.clone();
     let window = WindowBuilder::new()
         .with_title("MCP App Unix process fixture")
         .build(&event_loop)?;
@@ -470,6 +476,9 @@ fn worker(fixture: &Path) -> ProbeResult<ExitCode> {
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_permission_handler(|_| PermissionResponse::Deny)
         .with_download_started_handler(|_, _| false)
+        .with_on_page_load_handler(move |event, _| {
+            let _ = load_proxy.send_event(BrowserEvent::Load(event));
+        })
         .with_document_title_changed_handler(move |title| {
             let event = match title.as_str() {
                 "fixture-started" => BrowserEvent::Started,
@@ -490,12 +499,16 @@ fn worker(fixture: &Path) -> ProbeResult<ExitCode> {
     let webview = builder.build(&window)?;
     webview.load_html(&browser_script(&input))?;
     let mut started = false;
+    let mut page_started = false;
+    let mut page_finished = false;
     let mut response = None;
     let deadline = Instant::now() + Duration::from_secs(8);
     event_loop.run_return(|event, _, control| {
         *control = ControlFlow::WaitUntil(deadline);
         match event {
             Event::UserEvent(BrowserEvent::Started) => started = true,
+            Event::UserEvent(BrowserEvent::Load(PageLoadEvent::Started)) => page_started = true,
+            Event::UserEvent(BrowserEvent::Load(PageLoadEvent::Finished)) => page_finished = true,
             Event::UserEvent(BrowserEvent::Completed { response_received }) => {
                 response = Some(response_received);
                 *control = ControlFlow::Exit;
@@ -509,6 +522,8 @@ fn worker(fixture: &Path) -> ProbeResult<ExitCode> {
         native_udp_sent,
         script_started: started,
         script_completed: response.is_some(),
+        page_started,
+        page_finished,
         response_received: response == Some(true),
         private_file_read,
         private_file_write,
@@ -533,9 +548,10 @@ fn namespace(name: &str) -> io::Result<String> {
         .map(|path| path.to_string_lossy().into_owned())
 }
 
-fn parent(isolation: Isolation<'_>) -> ProbeResult<ExitCode> {
+fn parent(isolation: Isolation<'_>, signed_control: Option<&Path>) -> ProbeResult<ExitCode> {
     let control_receivers = Receivers::new()?;
     let isolated_receivers = Receivers::new()?;
+    let signed_receivers = signed_control.map(|_| Receivers::new()).transpose()?;
     let (control, control_packets) = trial(Isolation::Control, control_receivers)?;
     println!("Unix browser control: {}; observed native TCP/UDP and browser HTTP/UDP: {control_packets:?}", serde_json::to_string(&control)?);
     if !control.native_tcp_connected
@@ -553,6 +569,28 @@ fn parent(isolation: Isolation<'_>) -> ProbeResult<ExitCode> {
             "Unrestricted Unix fixture did not exercise its native and browser observers".into(),
         );
     }
+    let signed_positive = if let Some((worker, receivers)) = signed_control.zip(signed_receivers) {
+        match trial(Isolation::SignedWorker(worker), receivers) {
+            Ok((report, packets)) => {
+                println!("Signed Unix network-enabled control: {}; observed native TCP/UDP and browser HTTP/UDP: {packets:?}", serde_json::to_string(&report)?);
+                report.native_tcp_connected
+                    && report.native_udp_sent
+                    && report.script_started
+                    && report.script_completed
+                    && report.response_received
+                    && !report.private_file_read
+                    && !report.private_file_write
+                    && !report.private_env_present
+                    && !packets.contains(&0)
+            }
+            Err(error) => {
+                eprintln!("Signed Unix network-enabled control failed: {error}");
+                false
+            }
+        }
+    } else {
+        true
+    };
     let (restricted, restricted_packets) = trial(isolation, isolated_receivers)?;
     println!("Unix browser isolated ({isolation:?}): {}; observed native TCP/UDP and browser HTTP/UDP: {restricted_packets:?}", serde_json::to_string(&restricted)?);
     if restricted.native_tcp_connected
@@ -560,9 +598,18 @@ fn parent(isolation: Isolation<'_>) -> ProbeResult<ExitCode> {
         || !restricted.script_completed
         || restricted.response_received
         || restricted_packets != [0; 4]
+        || matches!(isolation, Isolation::SignedWorker(_))
+            && (restricted.private_file_read
+                || restricted.private_file_write
+                || restricted.private_env_present)
     {
         return Err(
             "Unix OS isolation did not block the observed browser and native destinations".into(),
+        );
+    }
+    if !signed_positive {
+        return Err(
+            "Network-enabled signed browser control did not exercise all destinations".into(),
         );
     }
     #[cfg(target_os = "linux")]
@@ -585,10 +632,15 @@ fn parent(isolation: Isolation<'_>) -> ProbeResult<ExitCode> {
 pub(super) fn run(args: &[OsString]) -> Option<ProbeResult<ExitCode>> {
     match args {
         #[cfg(target_os = "linux")]
-        [mode] if mode == "--linux-dedicated-browser" => Some(parent(Isolation::DedicatedLinux)),
-        [mode] if mode == "--unix-browser-isolation" => Some(parent(Isolation::Platform)),
-        [mode, worker] if mode == "--macos-app-sandbox" && cfg!(target_os = "macos") => {
-            Some(parent(Isolation::SignedWorker(Path::new(worker))))
+        [mode] if mode == "--linux-dedicated-browser" => {
+            Some(parent(Isolation::DedicatedLinux, None))
+        }
+        [mode] if mode == "--unix-browser-isolation" => Some(parent(Isolation::Platform, None)),
+        [mode, worker, control] if mode == "--macos-app-sandbox" && cfg!(target_os = "macos") => {
+            Some(parent(
+                Isolation::SignedWorker(Path::new(worker)),
+                Some(Path::new(control)),
+            ))
         }
         [mode, path] if mode == "--unix-browser-worker" => Some(worker(Path::new(path))),
         _ => None,
