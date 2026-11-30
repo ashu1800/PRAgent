@@ -151,7 +151,8 @@ jobs:
         env:
           OUTCOME: ${{ steps.macos-local-render.outcome }}
         shell: bash
-        run: printf 'Local WKWebView comparison: `%s`; this is not product admission.\n' "$OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          printf 'Local WKWebView comparison: `%s`; this is not product admission.\n' "$OUTCOME" >> "$GITHUB_STEP_SUMMARY"
       - name: Observe WebKitGTK with a private X server and filesystem
         if: ${{ !cancelled() && steps.build-fixture.outcome == 'success' && runner.os == 'Linux' }}
         id: dedicated-linux-browser
