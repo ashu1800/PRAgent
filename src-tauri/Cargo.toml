@@ -67,6 +67,7 @@ wry = { version = "0.57", default-features = false, features = ["os-webview"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 gtk = "0.18"
+webkit2gtk = { version = "2", features = ["v2_38"] }
 x11rb = { version = "0.13", features = ["xtest"] }
 
 [target.'cfg(windows)'.dev-dependencies]

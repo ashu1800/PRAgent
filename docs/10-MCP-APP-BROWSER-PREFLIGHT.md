@@ -30,7 +30,7 @@ Linux 的 `-- --linux-dedicated-browser` 进一步启动沙箱内的 Xvfb 和 D-
 
 同一夹具验证隔离侧能够画出页面，并经标准输出返回固定 `160×120` 的 RGB 帧。隔离进程在私有 Xvfb 内用 XTEST 点击合成页面的按钮，要求浏览器报告受信任事件并重绘，再读取第二帧；非隔离对照只截图，不发送输入。隔离组把报告和像素暂存在私有 `/run`，诊断单独写入 stderr，父进程不接入沙箱的显示或 D-Bus 套接字。父进程限制 JSON 报告和像素长度，校验点击前后四个象限；截断、超限、颜色不匹配和附加数据均拒绝。这里还没有宿主输入转发、持续帧或生产界面。
 
-在 Linux 安装支持 WebRTC 的 WebKitGTK 后，可追加 `--require-webrtc`：两组页面都必须创建 WebRTC offer，且非隔离端点必须实际收到浏览器 UDP，缺任一条件即拒绝。正常夹具会另行报告浏览器不提供 API、创建 offer 失败或 offer 成功；这些状态不替代端点送达证据。Debian 13 的 WebKitGTK 2.54.3 实测未提供 `RTCPeerConnection`，即使在专用 VM 安装 `gstreamer1.0-nice` 并在临时夹具启用 WebKitGTK 的 WebRTC 设置，仍没有正对照；未保留实验设置。
+在 Linux 可追加 `--require-webrtc`：仅在这个合成夹具中对两组 WebView 请求开启 WebRTC，两组都必须创建 offer，且非隔离端点必须实际收到浏览器 UDP，缺任一条件即拒绝。普通探针保留引擎默认值，CI 分开报告两种结果。Debian 13 的 WebKitGTK 2.54.3 实测未提供 `RTCPeerConnection`，即使在专用 VM 安装 `gstreamer1.0-nice` 并临时请求开启 WebRTC 也未能建立正对照。上游 [2.54.3 GTK 构建配置](https://github.com/WebKit/WebKit/blob/webkitgtk-2.54.3/Source/cmake/OptionsGTK.cmake) 默认不编译 WebRTC；运行时设置不能补回编译时关闭的功能，因此严格验收需要明确编译了 WebRTC 的构建。
 
 `--linux-dedicated-app` 在宿主通过真实 `McpManager` 的页面绑定接口从合成 stdio 服务读取 `ui://` 资源，经限长的匿名管道传入同一独立进程，不挂载资源文件或创建可访问的宿主 HTTP 服务。隔离 WebView 本地协议只接受精确的两个 GET 路径，以响应头 CSP 和不透明子框架加载页面；检查父文档、存储、文件、HTTP、弹窗和 Tauri 桥接，并独立统计监听器和校验命名空间。沙箱内更换子框架后必须重新握手，拒绝错误服务器、错误工具和逻辑关闭后仍在队列中的消息；收到探针后物理移除子框架。宿主单独验证真实页面绑定关闭和重建后旧 ID 无效。这里未建立 App 工具侧通道，也不代表生产会话或工具审批已接入。
 

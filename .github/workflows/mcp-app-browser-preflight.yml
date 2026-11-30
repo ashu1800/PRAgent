@@ -168,6 +168,11 @@ jobs:
         id: dedicated-linux-browser
         continue-on-error: true
         run: xvfb-run -a dbus-run-session -- src-tauri/target/debug/examples/mcp_app_browser_preflight --linux-dedicated-browser
+      - name: Require a real WebKitGTK WebRTC UDP positive control
+        if: ${{ !cancelled() && steps.build-fixture.outcome == 'success' && runner.os == 'Linux' }}
+        id: linux-webrtc-control
+        continue-on-error: true
+        run: xvfb-run -a dbus-run-session -- src-tauri/target/debug/examples/mcp_app_browser_preflight --linux-dedicated-browser --require-webrtc
       - name: Verify the Unix browser worker output boundaries
         if: ${{ !cancelled() && steps.build-fixture.outcome == 'success' && runner.os != 'Windows' }}
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --example mcp_app_browser_preflight unix_sandbox::tests
@@ -178,8 +183,10 @@ jobs:
         if: ${{ !cancelled() && steps.build-fixture.outcome == 'success' && runner.os == 'Linux' }}
         env:
           OUTCOME: ${{ steps.dedicated-linux-browser.outcome }}
+          WEBRTC_OUTCOME: ${{ steps.linux-webrtc-control.outcome }}
         run: |
           printf 'Dedicated Linux browser fixture: `%s`; this is not product admission.\n' "$OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+          printf 'WebKitGTK WebRTC positive control: `%s`; absence of traffic without a positive control is not isolation evidence.\n' "$WEBRTC_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
       - name: Record signed App Sandbox result
         if: runner.os == 'macOS' && always()
         env:

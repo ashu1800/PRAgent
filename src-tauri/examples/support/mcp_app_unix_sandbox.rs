@@ -56,6 +56,7 @@ struct Input {
     browser_udp: SocketAddr,
     private_file: PathBuf,
     capture_frame: bool,
+    enable_webrtc: bool,
     app_html: Option<String>,
 }
 
@@ -130,7 +131,12 @@ impl Receivers {
         })
     }
 
-    fn input(&self, private_file: PathBuf, capture_frame: bool) -> io::Result<Input> {
+    fn input(
+        &self,
+        private_file: PathBuf,
+        capture_frame: bool,
+        enable_webrtc: bool,
+    ) -> io::Result<Input> {
         Ok(Input {
             native_tcp: self.native_tcp.local_addr()?,
             native_udp: self.native_udp.local_addr()?,
@@ -138,6 +144,7 @@ impl Receivers {
             browser_udp: self.browser_udp.local_addr()?,
             private_file,
             capture_frame,
+            enable_webrtc,
             app_html: None,
         })
     }
@@ -355,11 +362,12 @@ fn trial(
     receivers: Receivers,
     capture_frame: bool,
     probe_app: bool,
+    enable_webrtc: bool,
 ) -> ProbeResult<(Report, [usize; 4])> {
     let fixture = FixtureDir::new()?;
     let private_file = fixture.0.join("host-only.txt");
     std::fs::write(&private_file, PRIVATE_DATA)?;
-    let input = receivers.input(private_file, capture_frame)?;
+    let input = receivers.input(private_file, capture_frame, enable_webrtc)?;
     #[cfg(target_os = "linux")]
     let (input, app_binding) = if probe_app {
         let file = url::Url::from_file_path(&input.private_file)
@@ -829,8 +837,17 @@ fn worker(fixture: &Path, report_file: Option<&Path>) -> ProbeResult<ExitCode> {
     #[cfg(target_os = "linux")]
     let webview = {
         use tao::platform::unix::WindowExtUnix;
-        use wry::WebViewBuilderExtUnix;
-        builder.build_gtk(window.default_vbox().ok_or("missing GTK container")?)?
+        use webkit2gtk::{SettingsExt, WebViewExt};
+        use wry::{WebViewBuilderExtUnix, WebViewExtUnix};
+        let webview = builder.build_gtk(window.default_vbox().ok_or("missing GTK container")?)?;
+        if input.enable_webrtc {
+            webview
+                .webview()
+                .settings()
+                .ok_or("missing WebKitGTK settings for the WebRTC control")?
+                .set_enable_webrtc(true);
+        }
+        webview
     };
     #[cfg(target_os = "macos")]
     let webview = builder.build(&window)?;
@@ -974,7 +991,13 @@ fn namespace(name: &str) -> io::Result<String> {
 
 #[cfg(target_os = "linux")]
 fn dedicated_app() -> ProbeResult<ExitCode> {
-    let (report, packets) = trial(Isolation::DedicatedLinux, Receivers::new()?, false, true)?;
+    let (report, packets) = trial(
+        Isolation::DedicatedLinux,
+        Receivers::new()?,
+        false,
+        true,
+        false,
+    )?;
     println!(
         "Dedicated MCP resource: {}; observed native TCP/UDP and browser HTTP/UDP: {packets:?}",
         serde_json::to_string(&report)?
@@ -1008,8 +1031,14 @@ fn parent(
     let capture_frame = matches!(isolation, Isolation::DedicatedLinux);
     #[cfg(not(target_os = "linux"))]
     let capture_frame = false;
-    let (control, control_packets) =
-        trial(Isolation::Control, control_receivers, capture_frame, false)?;
+    let enable_webrtc = cfg!(target_os = "linux") && require_webrtc;
+    let (control, control_packets) = trial(
+        Isolation::Control,
+        control_receivers,
+        capture_frame,
+        false,
+        enable_webrtc,
+    )?;
     println!("Unix browser control: {}; observed native TCP/UDP and browser HTTP/UDP: {control_packets:?}", serde_json::to_string(&control)?);
     if !control.native_tcp_connected
         || !control.native_udp_sent
@@ -1026,7 +1055,13 @@ fn parent(
         );
     }
     let signed_positive = if let Some((worker, receivers)) = signed_control.zip(signed_receivers) {
-        match trial(Isolation::SignedWorker(worker), receivers, false, false) {
+        match trial(
+            Isolation::SignedWorker(worker),
+            receivers,
+            false,
+            false,
+            false,
+        ) {
             Ok((report, packets)) => {
                 println!("Signed Unix network-enabled control: {}; observed native TCP/UDP and browser HTTP/UDP: {packets:?}", serde_json::to_string(&report)?);
                 report.native_tcp_connected
@@ -1048,8 +1083,13 @@ fn parent(
     } else {
         true
     };
-    let (restricted, restricted_packets) =
-        trial(isolation, isolated_receivers, capture_frame, false)?;
+    let (restricted, restricted_packets) = trial(
+        isolation,
+        isolated_receivers,
+        capture_frame,
+        false,
+        enable_webrtc,
+    )?;
     println!("Unix browser isolated ({isolation:?}): {}; observed native TCP/UDP and browser HTTP/UDP: {restricted_packets:?}", serde_json::to_string(&restricted)?);
     if restricted.native_tcp_connected
         || !restricted.script_started
