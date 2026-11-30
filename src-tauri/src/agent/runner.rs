@@ -336,6 +336,7 @@ pub struct SubagentRunMeta {
 
 #[derive(Clone)]
 pub struct AgentRunOptions {
+    pub workspace_read_only: bool,
     pub tools_override: Option<Vec<String>>,
     pub custom_system_prompt: Option<String>,
     pub append_system_prompt: Option<String>,
@@ -354,6 +355,7 @@ pub struct AgentRunOptions {
 impl Default for AgentRunOptions {
     fn default() -> Self {
         Self {
+            workspace_read_only: false,
             tools_override: None,
             custom_system_prompt: None,
             append_system_prompt: None,
@@ -370,6 +372,8 @@ impl Default for AgentRunOptions {
         }
     }
 }
+
+pub(crate) const WORKSPACE_READ_TOOLS: &[&str] = &["read", "ls", "find", "grep"];
 
 pub enum InitialUserMessage {
     New(AgentMessage),
@@ -558,6 +562,11 @@ async fn resolve_turn_llm_setup(
         )
     };
     let global_settings = load_settings(&paths.global_settings_path())?;
+    if options.workspace_read_only && cwd.canonicalize()? != cwd {
+        return Err(AppError::InvalidArg(
+            "The remote workspace path changed".into(),
+        ));
+    }
     let project_trust = ProjectTrust::inspect(&paths, &cwd).ok();
     let proj_settings = load_project_settings_for_trust(&paths, &cwd, project_trust.as_ref())?;
     let settings = merge_settings(&global_settings, proj_settings.as_ref());
@@ -1226,9 +1235,10 @@ async fn run_loop(
             .clone()
             .or_else(|| settings.default_tools.clone());
         let tools_impl = Arc::new(tools_for_selection(effective_tool_selection.as_deref()));
-        let allow_special_tools = effective_tool_selection
-            .as_ref()
-            .is_none_or(|s| !s.is_empty());
+        let allow_special_tools = !options.workspace_read_only
+            && effective_tool_selection
+                .as_ref()
+                .is_none_or(|s| !s.is_empty());
         let perm_mode = options
             .permission_mode_override
             .as_deref()
@@ -1324,17 +1334,21 @@ async fn run_loop(
             options.append_system_prompt.clone(),
         );
         if cached_system_key.as_ref() != Some(&sys_key) {
-            cached_system_prompt = build_system_prompt_for_trust(
-                &paths,
-                &cwd,
-                project_trust.as_ref(),
-                SystemPromptOptions {
-                    shell_override: settings.shell_path.as_deref(),
-                    selected_tools: effective_tool_selection.as_deref(),
-                    custom_system_prompt: options.custom_system_prompt.as_deref(),
-                    append_system_prompt: options.append_system_prompt.as_deref(),
-                },
-            );
+            cached_system_prompt = if options.workspace_read_only {
+                "You are a read-only workspace assistant. Use read, ls, find and grep to inspect this workspace. Use workspace-relative paths. Do not claim to run commands or modify files.".into()
+            } else {
+                build_system_prompt_for_trust(
+                    &paths,
+                    &cwd,
+                    project_trust.as_ref(),
+                    SystemPromptOptions {
+                        shell_override: settings.shell_path.as_deref(),
+                        selected_tools: effective_tool_selection.as_deref(),
+                        custom_system_prompt: options.custom_system_prompt.as_deref(),
+                        append_system_prompt: options.append_system_prompt.as_deref(),
+                    },
+                )
+            };
             cached_system_key = Some(sys_key);
         }
         let system_prompt = &cached_system_prompt;
@@ -2303,7 +2317,13 @@ async fn run_loop(
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
 
-            let exec_res = if let Some(parse_err) = malformed_json_err {
+            let exec_res = if options.workspace_read_only
+                && !WORKSPACE_READ_TOOLS.contains(&tc_name.as_str())
+            {
+                Ok(error_tool_output(
+                    "This tool is unavailable in the read-only workspace session.".into(),
+                ))
+            } else if let Some(parse_err) = malformed_json_err {
                 Ok(error_tool_output(format!(
                     "Malformed JSON arguments for tool `{tc_name}`: {parse_err}. Re-emit valid JSON matching the tool parameters schema."
                 )))
@@ -2791,7 +2811,7 @@ fn append_transient_user_reminder(messages: &mut Vec<AgentMessage>, reminder: St
 }
 
 fn is_parallel_readonly_tool(name: &str) -> bool {
-    matches!(name, "read" | "grep" | "find" | "ls")
+    WORKSPACE_READ_TOOLS.contains(&name)
 }
 
 fn error_tool_output(text: String) -> ToolExecutionOutput {

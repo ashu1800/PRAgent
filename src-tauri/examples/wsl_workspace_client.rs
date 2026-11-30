@@ -2,8 +2,11 @@ use std::io::{Read, Write};
 use std::time::Duration;
 
 use portable_pty::{native_pty_system, PtySize};
-use pragent_lib::workspace::remote::{WorkspaceQuery, WslWorkspace};
+use pragent_lib::workspace::remote::{
+    WorkspaceAgentEvent, WorkspaceAgentStatus, WorkspaceQuery, WslWorkspace,
+};
 use serde_json::json;
+use tokio_util::sync::CancellationToken;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -38,6 +41,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .is_err());
     let git = connection.query(WorkspaceQuery::GitStatus).await?;
     assert_eq!(git["branch"], "wsl-fixture");
+    let mut answer = String::new();
+    let mut read = false;
+    let status = connection
+        .prompt(
+            "Read the workspace fixture",
+            &CancellationToken::new(),
+            |event| {
+                match event {
+                    WorkspaceAgentEvent::Text { delta } => answer.push_str(&delta),
+                    WorkspaceAgentEvent::Inspect { tool } => read |= tool == "read",
+                }
+                Ok(())
+            },
+        )
+        .await?;
+    assert_eq!(status, WorkspaceAgentStatus::Completed);
+    assert_eq!(answer, "Read confirmed inside WSL2");
+    assert!(read);
     let second = target.connect().await?;
     assert_eq!(second.identity()?.cwd, identity.cwd);
     let pair = native_pty_system().openpty(PtySize {
@@ -81,6 +102,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         verified,
         "WSL PTY did not confirm the same workspace and Git branch"
     );
-    println!("Desktop WSL client: verified files, Git, explicit reconnect and same-directory PTY");
+    println!("Desktop WSL client: verified files, Git, same-directory read-only Agent, reconnect and PTY");
     Ok(())
 }

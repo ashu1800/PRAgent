@@ -8,6 +8,9 @@ on:
       - scripts/wsl-workspace-preflight.mjs
       - src-tauri/examples/wsl_workspace_client.rs
       - src-tauri/src/workspace/remote.rs
+      - src-tauri/src/commands/remote_workspace_cmd.rs
+      - src-tauri/src/cli/mod.rs
+      - src-tauri/src/agent/runner.rs
   workflow_dispatch:
 
 permissions:
@@ -32,7 +35,7 @@ jobs:
         with:
           distribution: Debian-13
           wsl-version: '2'
-          additional-packages: build-essential curl ca-certificates git libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev pkg-config
+          additional-packages: build-essential curl ca-certificates git libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev pkg-config python3
       - name: Archive sources and frontend dist
         shell: pwsh
         run: |
@@ -45,6 +48,9 @@ jobs:
           tar.exe -cf pragent-wsl-dist.tar dist
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Write-Host "Source and frontend dist archives ready for WSL copy"
+      - name: Build Windows desktop client fixture
+        shell: pwsh
+        run: cargo build --locked --manifest-path src-tauri/Cargo.toml --target-dir src-tauri/target --example wsl_workspace_client
       - name: Build Linux CLI inside WSL2
         shell: wsl-bash {0}
         run: |
@@ -60,10 +66,7 @@ jobs:
           tar -xf pragent-wsl-source.tar
           tar -xf pragent-wsl-dist.tar
           CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo build --locked --manifest-path src-tauri/Cargo.toml --target-dir /tmp/pragent-wsl-target --bin pragent-cli
-          test -x /tmp/pragent-wsl-target/debug/pragent-cli
+          install -m 700 /tmp/pragent-wsl-target/debug/pragent-cli /var/tmp/pragent-wsl-fixture-cli
       - name: Verify host-to-WSL workspace identity
         shell: pwsh
-        run: |
-          cargo build --locked --manifest-path src-tauri/Cargo.toml --target-dir src-tauri/target --example wsl_workspace_client
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node scripts/wsl-workspace-preflight.mjs Debian-13 /tmp/pragent-wsl-target/debug/pragent-cli src-tauri/target/debug/examples/wsl_workspace_client.exe
+        run: node scripts/wsl-workspace-preflight.mjs Debian-13 /var/tmp/pragent-wsl-fixture-cli src-tauri/target/debug/examples/wsl_workspace_client.exe

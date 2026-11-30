@@ -1872,6 +1872,173 @@ async fn e2e_json_v1_cli_emits_header_and_terminal_event_on_stdout() {
 }
 
 #[tokio::test]
+async fn e2e_workspace_rpc_keeps_agent_and_read_tools_in_the_selected_workspace() {
+    let (base, agent_dir, workspace) = new_temp_env("workspace_rpc");
+    let other_cwd = base.join("unrelated-cwd");
+    std::fs::create_dir(&other_cwd).unwrap();
+    let server = MockServer::start(vec![
+        openai_chat_tool_sse(vec![
+            ("local-read", "read", json!({"path":"inside.txt"})),
+            ("outside-read", "read", json!({"path":"../outside.txt"})),
+            (
+                "denied-write",
+                "write",
+                json!({"path":"marker","content":"not allowed"}),
+            ),
+            (
+                "denied-goal",
+                "create_goal",
+                json!({"objective":"not allowed"}),
+            ),
+        ]),
+        openai_chat_text_sse("Workspace response"),
+        MockHttpReply::Sse {
+            chunks: vec!["data: [DONE]\n\n".into()],
+            delay_per_chunk_ms: 5_000,
+        },
+    ])
+    .await;
+    std::fs::write(workspace.join("inside.txt"), "workspace canary").unwrap();
+    std::fs::write(workspace.join("AGENTS.md"), "implicit project canary").unwrap();
+    std::fs::write(base.join("outside.txt"), "out of scope canary").unwrap();
+    std::fs::write(other_cwd.join("inside.txt"), "local cwd canary").unwrap();
+    write_mock_provider_config(
+        &agent_dir,
+        "oai",
+        &server.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m",
+        65_536,
+    );
+    let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
+    save_settings(
+        &paths.global_settings_path(),
+        &PiSettings {
+            default_provider: Some("oai".into()),
+            default_model: Some("m".into()),
+            permission_mode: Some("full".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_pragent-cli"))
+        .args(["workspace-rpc", "--cwd", workspace.to_str().unwrap()])
+        .current_dir(&other_cwd)
+        .env("PRAGENT_AGENT_DIR", &agent_dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+    async fn receive(
+        output: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    ) -> Value {
+        let line = tokio::time::timeout(std::time::Duration::from_secs(10), output.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let value: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["protocolVersion"], 1);
+        value
+    }
+    for command in [
+        json!({"id":"identity","type":"workspace_info"}),
+        json!({"id":"switch","type":"new_session","cwd":other_cwd}),
+        json!({"id":"shell","type":"bash","command":"exit"}),
+        json!({"id":"export","type":"export_html","outputPath":workspace.join("marker")}),
+        json!({"id":"queue","type":"prompt","message":"queue","streamingBehavior":"followUp"}),
+    ] {
+        input
+            .write_all(format!("{command}\n").as_bytes())
+            .await
+            .unwrap();
+        let reply = receive(&mut output).await;
+        assert_eq!(reply["id"], command["id"]);
+        if command["id"] == "identity" {
+            assert_eq!(reply["data"]["agentMode"], "readOnly");
+            assert_eq!(
+                reply["data"]["cwd"],
+                pragent_lib::workspace::format_display_path(&workspace.canonicalize().unwrap())
+            );
+        } else {
+            assert_eq!(reply["success"], false);
+        }
+    }
+    input
+        .write_all(b"{\"id\":\"run\",\"type\":\"prompt\",\"message\":\"Inspect @AGENTS.md\"}\n")
+        .await
+        .unwrap();
+    let mut complete = false;
+    let mut acknowledged = false;
+    let mut answer = String::new();
+    while !complete || !acknowledged {
+        let event = receive(&mut output).await;
+        match event["type"].as_str().unwrap() {
+            "response" => {
+                assert_eq!(event["success"], true);
+                acknowledged = true;
+            }
+            "textDelta" => answer.push_str(event["delta"].as_str().unwrap()),
+            "runFinished" => {
+                assert_eq!(event["status"], "completed");
+                complete = true;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(answer, "Workspace response");
+    {
+        let requests = server.requests.lock().await;
+        assert_eq!(requests.len(), 2);
+        let tools = requests[0]["tools"].as_array().unwrap();
+        let names: std::collections::BTreeSet<_> = tools
+            .iter()
+            .map(|tool| tool["function"]["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["find", "grep", "ls", "read"].into_iter().collect());
+        let messages = requests[1]["messages"].to_string();
+        assert!(messages.contains("workspace canary"));
+        for private in [
+            "out of scope canary",
+            "local cwd canary",
+            "implicit project canary",
+        ] {
+            assert!(!messages.contains(private));
+        }
+    }
+    assert!(!workspace.join("marker").exists());
+    assert!(!paths.sessions_dir().exists());
+    input
+        .write_all(b"{\"id\":\"second\",\"type\":\"prompt\",\"message\":\"Follow up\"}\n")
+        .await
+        .unwrap();
+    while receive(&mut output).await["type"] != "runStarted" {}
+    input
+        .write_all(b"{\"id\":\"stop\",\"type\":\"abort\"}\n")
+        .await
+        .unwrap();
+    loop {
+        let event = receive(&mut output).await;
+        if event["type"] == "runFinished" {
+            assert_eq!(event["status"], "aborted");
+            break;
+        }
+    }
+    drop(input);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
 async fn e2e_rpc_v1_interleaves_versioned_records_and_keeps_running_after_errors() {
     let (base, agent_dir, workspace) = new_temp_env("rpc_v1");
     let server = MockServer::start(vec![openai_chat_text_sse("Fixture response")]).await;

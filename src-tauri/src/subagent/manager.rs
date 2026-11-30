@@ -698,6 +698,7 @@ impl SubagentRuntime {
         self.emit_tree_update(&root_id).await;
 
         let child_opts = AgentRunOptions {
+            workspace_read_only: false,
             tools_override: spec.parent_run_options.tools_override.clone(),
             custom_system_prompt: None,
             append_system_prompt: None,
@@ -1399,6 +1400,7 @@ impl SubagentRuntime {
         };
 
         let child_opts = AgentRunOptions {
+            workspace_read_only: false,
             tools_override: resume_scope.tools_override,
             custom_system_prompt: None,
             append_system_prompt: None,

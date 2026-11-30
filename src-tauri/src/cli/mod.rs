@@ -101,6 +101,7 @@ pub struct CliArgs {
     pub session_dir: Option<String>,
     pub fork: Option<String>,
     pub no_session: bool,
+    pub workspace_rpc: bool,
     pub provider: Option<String>,
     pub model: Option<String>,
     pub thinking: Option<ThinkingLevel>,
@@ -164,7 +165,7 @@ impl CliArgs {
     }
 
     pub fn uses_file_logging(&self) -> bool {
-        self.pi_session.is_none() && self.schedule.is_none()
+        self.pi_session.is_none() && self.schedule.is_none() && !self.workspace_rpc
     }
 
     pub fn to_startup_options(&self) -> CliStartupOptions {
@@ -208,6 +209,21 @@ pub fn parse_thinking_level(raw: &str) -> Result<ThinkingLevel, String> {
 
 pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
     let mut parsed = CliArgs::default();
+    if args.first().is_some_and(|arg| arg == "workspace-rpc") {
+        let [_, flag, cwd] = args else {
+            return Err("Usage: pragent-cli workspace-rpc --cwd <dir>".into());
+        };
+        if flag != "--cwd" || cwd.trim().is_empty() || !Path::new(cwd).is_absolute() {
+            return Err("workspace-rpc requires an absolute --cwd".into());
+        }
+        return Ok(CliArgs {
+            workspace_rpc: true,
+            mode: Some("rpc".into()),
+            no_session: true,
+            cwd: Some(cwd.into()),
+            ..Default::default()
+        });
+    }
     if args.first().is_some_and(|arg| arg == "session")
         && args
             .get(1)
@@ -521,6 +537,7 @@ USAGE:
   pragent [options] [@files...] [prompt...]
   pragent-cli [options] [@files...] [prompt...]
   pragent-cli doctor [--json] [--cwd <dir>]
+  pragent-cli workspace-rpc --cwd <absolute-dir>
   pragent-cli trust <status|allow|revoke> [--cwd <dir>]
   pragent-cli session preflight <file.jsonl>
   pragent-cli session import <file.jsonl> --cwd <dir> --session-dir <dir>
@@ -1224,7 +1241,26 @@ pub fn run_cli(args: CliArgs) -> AppResult<i32> {
         }
 
         if mode == CliMode::Rpc {
-            let (mgr, run_opts) = open_or_create_cli_session(&args, &cwd, None)?;
+            let cwd = if args.workspace_rpc {
+                cwd.canonicalize()?
+            } else {
+                cwd
+            };
+            let (mgr, mut run_opts) = open_or_create_cli_session(&args, &cwd, None)?;
+            if args.workspace_rpc {
+                run_opts.workspace_read_only = true;
+                run_opts.tools_override = Some(
+                    crate::agent::runner::WORKSPACE_READ_TOOLS
+                        .iter()
+                        .map(|name| name.to_string())
+                        .collect(),
+                );
+                run_opts.permission_mode_override = Some("readOnly".into());
+                run_opts.mcp_manager = None;
+                run_opts.non_interactive = true;
+                run_opts.include_goal_tools = false;
+                run_opts.include_timeline_tools = false;
+            }
             let stdin = tokio::io::stdin();
             let stdout = tokio::io::stdout();
             run_rpc_io(stdin, stdout, mgr, run_opts, None).await?;
@@ -1589,6 +1625,24 @@ pub enum RpcCommand {
 }
 
 impl RpcCommand {
+    fn allowed_in_workspace(&self) -> bool {
+        match self {
+            Self::Prompt {
+                message,
+                images: None,
+                streaming_behavior: None,
+                ..
+            } => !message.trim().is_empty() && message.len() <= 32_768,
+            Self::GetProtocol { .. }
+            | Self::WorkspaceInfo { .. }
+            | Self::WorkspaceTree { .. }
+            | Self::WorkspacePreview { .. }
+            | Self::WorkspaceGitStatus { .. }
+            | Self::Abort { .. } => true,
+            _ => false,
+        }
+    }
+
     fn id(&self) -> Option<String> {
         match self {
             RpcCommand::Prompt { id, .. }
@@ -1781,6 +1835,15 @@ where
         let cmd_id = cmd.id();
         let cmd_name = cmd.command_name();
 
+        if run_opts.workspace_read_only && !cmd.allowed_in_workspace() {
+            let _ = line_tx.send(rpc_err(
+                cmd_name,
+                cmd_id,
+                "Command unavailable in workspace RPC".into(),
+            ));
+            continue;
+        }
+
         let res: AppResult<Option<Value>> = async {
             match cmd {
             RpcCommand::Prompt {
@@ -1867,7 +1930,8 @@ where
                 RpcCommand::WorkspacePreview { .. } | RpcCommand::WorkspaceGitStatus { .. }) => {
                 let session_arc = get_rpc_session(&state, &current_session_id)?;
                 let header = session_arc.lock().await.header.clone();
-                let response = tokio::task::spawn_blocking(move || workspace_query(command, &header))
+                let read_only = run_opts.workspace_read_only;
+                let response = tokio::task::spawn_blocking(move || workspace_query(command, &header, read_only))
                     .await.map_err(|_| AppError::Internal("Workspace query did not finish".into()))??;
                 Ok(Some(response))
             }
@@ -2345,6 +2409,11 @@ where
         let _ = line_tx.send(reply_line);
     }
 
+    if run_opts.workspace_read_only {
+        for handle in state.active_runs.iter() {
+            handle.cancel.cancel();
+        }
+    }
     for h in active_run_handles {
         let _ = h.await;
     }
@@ -2360,6 +2429,7 @@ where
 fn workspace_query(
     command: RpcCommand,
     header: &crate::session::schema::SessionHeader,
+    read_only: bool,
 ) -> AppResult<Value> {
     use std::path::Component;
 
@@ -2386,12 +2456,23 @@ fn workspace_query(
             "The workspace directory is unavailable".into(),
         ));
     }
+    if read_only && cwd != Path::new(&header.cwd) {
+        return Err(AppError::InvalidArg(
+            "The remote workspace path changed".into(),
+        ));
+    }
     match command {
-        RpcCommand::WorkspaceInfo { .. } => Ok(json!({
-            "cwd": crate::workspace::format_display_path(&cwd), "os": std::env::consts::OS,
-            "arch": std::env::consts::ARCH,
-            "workspaceProtocol": 1,
-        })),
+        RpcCommand::WorkspaceInfo { .. } => {
+            let mut identity = json!({
+                "cwd": crate::workspace::format_display_path(&cwd), "os": std::env::consts::OS,
+                "arch": std::env::consts::ARCH,
+                "workspaceProtocol": 1,
+            });
+            if read_only {
+                identity["agentMode"] = json!("readOnly");
+            }
+            Ok(identity)
+        }
         RpcCommand::WorkspaceTree { path, .. } => {
             path.as_deref().map(path_check).transpose()?;
             Ok(json!({"files": crate::workspace::list_workspace_tree(&cwd, path.as_deref(), 1)?}))
@@ -2435,10 +2516,19 @@ async fn handle_rpc_prompt(
         mgr.header.ensure_workspace_available()?;
         PathBuf::from(&mgr.header.cwd)
     };
-    let paths = PiPaths::resolve_with_dir(run_opts.agent_dir_override.as_deref());
-    let expanded =
-        expand_resource_prompt(&paths, &cwd, message).unwrap_or_else(|| message.to_string());
-    let (prepared_text, prepared_imgs) = prepare_user_prompt_parts(&cwd, &expanded, images);
+    if run_opts.workspace_read_only && cwd.canonicalize()? != cwd {
+        return Err(AppError::InvalidArg(
+            "The remote workspace path changed".into(),
+        ));
+    }
+    let (prepared_text, prepared_imgs) = if run_opts.workspace_read_only {
+        (message.to_owned(), Vec::new())
+    } else {
+        let paths = PiPaths::resolve_with_dir(run_opts.agent_dir_override.as_deref());
+        let expanded =
+            expand_resource_prompt(&paths, &cwd, message).unwrap_or_else(|| message.to_string());
+        prepare_user_prompt_parts(&cwd, &expanded, images)
+    };
     let mut mgr = session_arc.lock().await;
 
     if let Some(active) = state.active_runs.get(session_id) {
@@ -2540,7 +2630,7 @@ fn spawn_rpc_run(
     let run_id = handle.run_id.clone();
     let run_id_ret = run_id.clone();
     let mut opts = run_opts.clone();
-    opts.non_interactive = false; // RPC client can respond to exit_plan_mode interactively!
+    opts.non_interactive = opts.workspace_read_only;
     let sink = EventSink::Channel(ev_tx.clone());
 
     let jh = tokio::spawn(async move {

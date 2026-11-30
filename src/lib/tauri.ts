@@ -76,6 +76,8 @@ import type {
   UpdateDownloadEvent,
   UsageStatsReport,
   UserQuestionReply,
+  WorkspaceAgentEvent,
+  WorkspaceAgentStatus,
   WslWorkspaceTarget,
 } from "@/types/ipc";
 
@@ -630,6 +632,14 @@ export const api = {
 
   remoteWorkspaceDisconnect(connectionId: string): Promise<void> {
     return invoke("remote_workspace_disconnect", { connectionId });
+  },
+
+  remoteWorkspacePrompt(connectionId: string, message: string, onEvent: (event: WorkspaceAgentEvent) => void): Promise<WorkspaceAgentStatus> {
+    return invokeWithChannel("remote_workspace_prompt", { connectionId, message }, "onEvent", onEvent);
+  },
+
+  remoteWorkspaceStopPrompt(connectionId: string): Promise<void> {
+    return invoke("remote_workspace_stop_prompt", { connectionId });
   },
 
   remoteWorkspaceTerminal(connectionId: string, cols: number, rows: number, onData: (event: TerminalEvent) => void): Promise<{ terminalId: string; shellName: string }> {

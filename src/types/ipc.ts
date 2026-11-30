@@ -1123,6 +1123,12 @@ export interface RemoteWorkspaceConnection {
   identity: { workspaceProtocol: number; cwd: string; os: string; arch: string };
 }
 
+export type WorkspaceAgentEvent =
+  | { type: "text"; delta: string }
+  | { type: "inspect"; tool: string };
+
+export type WorkspaceAgentStatus = "completed" | "aborted" | "error";
+
 export interface RemoteGitStatus {
   isGitRepo: boolean;
   branch?: string | null;

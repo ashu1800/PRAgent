@@ -7,7 +7,8 @@ use tauri::State;
 use crate::error::AppResult;
 use crate::terminal::pty::{TerminalEvent, TerminalManager};
 use crate::workspace::remote::{
-    RemoteWorkspaceConnection, RemoteWorkspaceManager, WorkspaceQuery, WslWorkspace,
+    RemoteWorkspaceConnection, RemoteWorkspaceManager, WorkspaceAgentEvent, WorkspaceAgentStatus,
+    WorkspaceQuery, WslWorkspace,
 };
 
 #[tauri::command]
@@ -34,6 +35,30 @@ pub async fn remote_workspace_disconnect(
 ) -> AppResult<()> {
     manager.disconnect(&connection_id).await;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn remote_workspace_prompt(
+    manager: State<'_, RemoteWorkspaceManager>,
+    connection_id: String,
+    message: String,
+    on_event: Channel<WorkspaceAgentEvent>,
+) -> AppResult<WorkspaceAgentStatus> {
+    manager
+        .prompt(&connection_id, message, |event| {
+            on_event
+                .send(event)
+                .map_err(|_| crate::error::AppError::Aborted)
+        })
+        .await
+}
+
+#[tauri::command]
+pub async fn remote_workspace_stop_prompt(
+    manager: State<'_, RemoteWorkspaceManager>,
+    connection_id: String,
+) -> AppResult<()> {
+    manager.stop_prompt(&connection_id).await
 }
 
 #[tauri::command]

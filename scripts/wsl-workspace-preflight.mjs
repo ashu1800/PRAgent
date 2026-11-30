@@ -21,6 +21,36 @@ function run(program, args, { cwd = '/', input } = {}) {
   return result.stdout;
 }
 
+const modelFixture = String.raw`
+import http.server, json, sys
+
+class Model(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        tools = {tool['function']['name'] for tool in request['tools']}
+        assert tools == {'read', 'ls', 'find', 'grep'}
+        messages = request['messages']
+        result = next((message for message in reversed(messages) if message['role'] == 'tool'), None)
+        if result is None:
+            calls = [{'index': 0, 'id': 'wsl-read', 'type': 'function', 'function': {
+                'name': 'read', 'arguments': json.dumps({'path': 'wsl runtime.txt'})}}]
+            delta, reason = {'tool_calls': calls}, 'tool_calls'
+        else:
+            assert 'WSL runtime canary' in result['content']
+            delta, reason = {'content': 'Read confirmed inside WSL2'}, 'stop'
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.end_headers()
+        for payload in [{'delta': delta}, {'delta': {}, 'finish_reason': reason}]:
+            self.wfile.write(('data: ' + json.dumps({'choices': [{'index': 0, **payload}]}) + '\n\n').encode())
+        self.wfile.write(b'data: [DONE]\n\n')
+
+server = http.server.HTTPServer(('127.0.0.1', 0), Model)
+with open(sys.argv[1], 'w') as port:
+    print(server.server_port, file=port)
+server.serve_forever()
+`;
+
 const kernel = run('cat', ['/proc/sys/kernel/osrelease']).trim();
 assert.match(kernel, /microsoft-standard.*wsl2/i);
 run('mkdir', ['--', fixture]);
@@ -62,7 +92,19 @@ try {
   assert.deepEqual(replies.get('bash').output.trim().split('\n'), [workspace, kernel, 'wsl-fixture']);
   console.log('WSL2 workspace preflight: CLI, files, Git and Shell agree');
   if (desktopFixture) {
-    const desktop = spawnSync(desktopFixture, [distro, cli, workspace, filename], {
+    const model = `${fixture}/model.py`;
+    const portFile = `${fixture}/port`;
+    const pidFile = `${fixture}/pid`;
+    const wrappedCli = `${fixture}/pragent-cli`;
+    const quote = (value) => `'${value.replaceAll("'", "'\"'\"'")}'`;
+    run('tee', [model], { input: modelFixture });
+    run('tee', [wrappedCli], { input: `#!/bin/sh\nexec env PRAGENT_AGENT_DIR=${quote(config)} ${quote(cli)} "$@"\n` });
+    run('chmod', ['700', wrappedCli]);
+    const port = run('/bin/sh', ['-c', 'python3 "$1" "$2" </dev/null >"$3" 2>&1 & echo $! >"$4"; for i in $(seq 1 50); do if test -s "$2"; then cat "$2"; exit 0; fi; sleep .1; done; cat "$3" >&2; exit 1', 'fixture', model, portFile, `${fixture}/model.log`, pidFile]).trim();
+    assert.match(port, /^\d{1,5}$/);
+    run('tee', [`${config}/settings.json`], { input: JSON.stringify({ defaultProvider: 'fixture', defaultModel: 'm', permissionMode: 'full' }) });
+    run('tee', [`${config}/models.json`], { input: JSON.stringify({ providers: { fixture: { baseUrl: `http://127.0.0.1:${port}`, api: 'openai-completions', apiKey: 'test-only-key', models: [{ id: 'm', contextWindow: 65536 }] } } }) });
+    const desktop = spawnSync(desktopFixture, [distro, wrappedCli, workspace, filename], {
       encoding: 'utf8', timeout: 65_000, windowsHide: true,
     });
     if (desktop.error) throw desktop.error;
@@ -71,5 +113,6 @@ try {
   }
 } finally {
   assert.match(fixture, /^\/tmp\/pragent-wsl-[\da-f-]{36}$/);
+  if (desktopFixture) run('/bin/sh', ['-c', 'if test -s "$1"; then kill "$(cat "$1")" 2>/dev/null || :; fi', 'fixture', `${fixture}/pid`]);
   run('rm', ['-rf', '--', fixture]);
 }

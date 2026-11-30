@@ -15,6 +15,7 @@ use crate::error::{AppError, AppResult};
 
 const MAX_LINE_BYTES: u64 = 4 * 1024 * 1024;
 const RPC_TIMEOUT: Duration = Duration::from_secs(20);
+const AGENT_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -61,14 +62,17 @@ impl WslWorkspace {
         let mut command = Command::new(wsl_program()?);
         command.args(self.base_args()).args([
             self.executable.as_str(),
-            "--mode",
-            "rpc",
-            "--no-session",
-            "--no-tools",
+            "workspace-rpc",
             "--cwd",
             &self.cwd,
         ]);
-        WorkspaceRpc::connect(command, &self.cwd).await
+        let connection = WorkspaceRpc::connect(command, &self.cwd).await?;
+        if connection.identity()?.agent_mode.as_deref() != Some("readOnly") {
+            return Err(AppError::Config(
+                "Remote CLI does not support restricted workspace sessions".into(),
+            ));
+        }
+        Ok(connection)
     }
 
     pub fn terminal(&self) -> AppResult<portable_pty::CommandBuilder> {
@@ -123,6 +127,8 @@ pub struct RemoteWorkspaceInfo {
     pub cwd: String,
     pub os: String,
     pub arch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_mode: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -160,6 +166,7 @@ struct ActiveWorkspace {
     target: WslWorkspace,
     connection: Arc<Mutex<WorkspaceRpc>>,
     cancel: CancellationToken,
+    prompt: Option<CancellationToken>,
 }
 
 impl Drop for ActiveWorkspace {
@@ -175,6 +182,21 @@ pub struct RemoteWorkspaceConnection {
     identity: RemoteWorkspaceInfo,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum WorkspaceAgentEvent {
+    Text { delta: String },
+    Inspect { tool: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkspaceAgentStatus {
+    Completed,
+    Aborted,
+    Error,
+}
+
 impl RemoteWorkspaceManager {
     pub async fn connect_wsl(&self, target: WslWorkspace) -> AppResult<RemoteWorkspaceConnection> {
         let mut active = self.active.lock().await;
@@ -186,6 +208,7 @@ impl RemoteWorkspaceManager {
             target,
             connection: Arc::new(Mutex::new(connection)),
             cancel: CancellationToken::new(),
+            prompt: None,
         });
         Ok(RemoteWorkspaceConnection {
             connection_id,
@@ -224,6 +247,69 @@ impl RemoteWorkspaceManager {
         }
     }
 
+    pub async fn prompt(
+        &self,
+        id: &str,
+        message: String,
+        mut emit: impl FnMut(WorkspaceAgentEvent) -> AppResult<()>,
+    ) -> AppResult<WorkspaceAgentStatus> {
+        if message.trim().is_empty() || message.len() > 32_768 {
+            return Err(AppError::InvalidArg(
+                "Enter a prompt of at most 32 KiB".into(),
+            ));
+        }
+        let (connection, lifetime, stop) = {
+            let mut active = self.active.lock().await;
+            let active = active
+                .as_mut()
+                .filter(|active| active.id == id)
+                .ok_or_else(connection_lost)?;
+            if active.prompt.is_some() {
+                return Err(AppError::InvalidArg(
+                    "A remote prompt is already running".into(),
+                ));
+            }
+            let stop = CancellationToken::new();
+            active.prompt = Some(stop.clone());
+            (Arc::clone(&active.connection), active.cancel.clone(), stop)
+        };
+        let (result, connected) = tokio::select! {
+            biased;
+            _ = lifetime.cancelled() => return Err(connection_lost()),
+            result = async {
+                let mut connection = connection.lock().await;
+                let result = connection.prompt(&message, &stop, &mut emit).await;
+                (result, connection.is_connected())
+            } => result,
+        };
+        let mut active = self.active.lock().await;
+        if active.as_ref().is_some_and(|active| active.id == id) {
+            if connected {
+                if let Some(active) = active.as_mut() {
+                    active.prompt = None;
+                }
+            } else {
+                active.take();
+            }
+        }
+        if lifetime.is_cancelled() && connected {
+            return Err(connection_lost());
+        }
+        result
+    }
+
+    pub async fn stop_prompt(&self, id: &str) -> AppResult<()> {
+        let active = self.active.lock().await;
+        let active = active
+            .as_ref()
+            .filter(|active| active.id == id)
+            .ok_or_else(connection_lost)?;
+        if let Some(stop) = &active.prompt {
+            stop.cancel();
+        }
+        Ok(())
+    }
+
     pub async fn terminal_command(
         &self,
         id: &str,
@@ -250,19 +336,14 @@ impl RemoteWorkspaceManager {
         let confirmed = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(connection_lost()),
-            result = connection.exchange("workspace_info", json!({})) => result,
+            result = connection.confirm_workspace() => result,
         };
         if !connection.is_connected() {
             drop(connection);
             self.disconnect(id).await;
             return Err(connection_lost());
         }
-        let confirmed = confirmed?;
-        if confirmed["cwd"] != target.cwd || confirmed["os"] != "linux" {
-            drop(connection);
-            self.disconnect(id).await;
-            return Err(connection_lost());
-        }
+        confirmed?;
         Ok((target.terminal()?, cancel))
     }
 }
@@ -321,7 +402,7 @@ impl WorkspaceRpc {
     }
 
     pub async fn query(&mut self, query: WorkspaceQuery) -> AppResult<Value> {
-        self.identity()?;
+        self.confirm_workspace().await?;
         let (method, payload) = query.request();
         if payload["path"]
             .as_str()
@@ -330,6 +411,197 @@ impl WorkspaceRpc {
             return Err(AppError::InvalidArg("Remote path is too long".into()));
         }
         self.exchange(method, payload).await
+    }
+
+    async fn confirm_workspace(&mut self) -> AppResult<()> {
+        let expected = self.identity()?.clone();
+        let actual = self.exchange("workspace_info", json!({})).await;
+        let verified = actual.is_ok_and(|actual| {
+            actual["workspaceProtocol"] == expected.workspace_protocol
+                && actual["cwd"] == expected.cwd
+                && actual["os"] == expected.os
+                && actual["arch"] == expected.arch
+                && actual["agentMode"].as_str() == expected.agent_mode.as_deref()
+        });
+        if !verified {
+            self.close();
+            return Err(connection_lost());
+        }
+        Ok(())
+    }
+
+    pub async fn prompt(
+        &mut self,
+        message: &str,
+        stop: &CancellationToken,
+        mut emit: impl FnMut(WorkspaceAgentEvent) -> AppResult<()>,
+    ) -> AppResult<WorkspaceAgentStatus> {
+        if self.identity()?.agent_mode.as_deref() != Some("readOnly") {
+            return Err(AppError::Config(
+                "Remote CLI does not support restricted workspace sessions".into(),
+            ));
+        }
+        if stop.is_cancelled() {
+            return Ok(WorkspaceAgentStatus::Aborted);
+        }
+        self.confirm_workspace().await?;
+        if stop.is_cancelled() {
+            return Ok(WorkspaceAgentStatus::Aborted);
+        }
+        let result = timeout(AGENT_TIMEOUT, self.stream_prompt(message, stop, &mut emit)).await;
+        match result {
+            Ok(Ok(status)) => Ok(status),
+            _ => {
+                self.close();
+                Err(connection_lost())
+            }
+        }
+    }
+
+    async fn stream_prompt(
+        &mut self,
+        message: &str,
+        stop: &CancellationToken,
+        emit: &mut impl FnMut(WorkspaceAgentEvent) -> AppResult<()>,
+    ) -> AppResult<WorkspaceAgentStatus> {
+        let prompt_id = uuid::Uuid::new_v4().to_string();
+        let abort_id = uuid::Uuid::new_v4().to_string();
+        timeout(
+            RPC_TIMEOUT,
+            self.write_record(json!({"id":prompt_id,"type":"prompt","message":message})),
+        )
+        .await
+        .map_err(|_| connection_lost())??;
+        let mut abort_deadline = None;
+        let mut abort_received = false;
+        let mut acknowledged = false;
+        let mut run_id: Option<String> = None;
+        let mut outcome = None;
+        let mut text_bytes = 0usize;
+        let mut inspections = 0usize;
+        let mut bytes = Vec::new();
+        loop {
+            let record = {
+                let remaining = MAX_LINE_BYTES.saturating_sub(bytes.len() as u64);
+                let mut limited = (&mut self.output).take(remaining);
+                tokio::select! {
+                    biased;
+                    _ = stop.cancelled(), if abort_deadline.is_none() && outcome.is_none() => None,
+                    _ = async {
+                        if let Some(deadline) = abort_deadline {
+                            tokio::time::sleep_until(deadline).await;
+                        }
+                    }, if abort_deadline.is_some() => return Err(connection_lost()),
+                    read = limited.read_until(b'\n', &mut bytes) => {
+                        read?;
+                        if bytes.last() != Some(&b'\n') {
+                            return Err(connection_lost());
+                        }
+                        Some(serde_json::from_slice::<Value>(&bytes)?)
+                    }
+                }
+            };
+            let Some(record) = record else {
+                timeout(
+                    RPC_TIMEOUT,
+                    self.write_record(json!({"id":abort_id,"type":"abort"})),
+                )
+                .await
+                .map_err(|_| connection_lost())??;
+                abort_deadline = Some(tokio::time::Instant::now() + RPC_TIMEOUT);
+                continue;
+            };
+            bytes.clear();
+            if record["protocolVersion"] != 1 {
+                return Err(connection_lost());
+            }
+            match record["type"].as_str() {
+                Some("response")
+                    if record["id"] == prompt_id
+                        && record["command"] == "prompt"
+                        && !acknowledged =>
+                {
+                    acknowledged = true;
+                    if record["success"] == false && run_id.is_none() {
+                        outcome = Some(WorkspaceAgentStatus::Error);
+                    } else if record["success"] != true || record["data"]["queued"] != false {
+                        return Err(connection_lost());
+                    } else {
+                        confirm_run_id(&mut run_id, &record["data"]["runId"])?;
+                    }
+                }
+                Some("response")
+                    if abort_deadline.is_some()
+                        && !abort_received
+                        && record["id"] == abort_id
+                        && record["command"] == "abort"
+                        && record["success"] == true =>
+                {
+                    abort_received = true;
+                }
+                Some("response") => return Err(connection_lost()),
+                Some("runStarted") if outcome.is_none() => {
+                    confirm_run_id(&mut run_id, &record["runId"])?
+                }
+                Some("runFinished") if outcome.is_none() && run_id.is_some() => {
+                    confirm_run_id(&mut run_id, &record["runId"])?;
+                    outcome = Some(match record["status"].as_str() {
+                        Some("completed") => WorkspaceAgentStatus::Completed,
+                        Some("aborted") => WorkspaceAgentStatus::Aborted,
+                        Some("error") => WorkspaceAgentStatus::Error,
+                        _ => return Err(connection_lost()),
+                    });
+                }
+                Some("textDelta")
+                    if run_id.is_some() && outcome.is_none() && abort_deadline.is_none() =>
+                {
+                    let delta = record["delta"].as_str().ok_or_else(connection_lost)?;
+                    text_bytes += delta.len();
+                    if text_bytes > 256 * 1024 {
+                        return Err(connection_lost());
+                    }
+                    if !delta.is_empty() {
+                        emit(WorkspaceAgentEvent::Text {
+                            delta: delta.into(),
+                        })?;
+                    }
+                }
+                Some("toolExecStart")
+                    if run_id.is_some()
+                        && outcome.is_none()
+                        && abort_deadline.is_none()
+                        && inspections < 128 =>
+                {
+                    if let Some(tool) = record["toolName"]
+                        .as_str()
+                        .filter(|tool| crate::agent::runner::WORKSPACE_READ_TOOLS.contains(tool))
+                    {
+                        inspections += 1;
+                        emit(WorkspaceAgentEvent::Inspect { tool: tool.into() })?;
+                    }
+                }
+                Some(_) => {}
+                None => return Err(connection_lost()),
+            }
+            if acknowledged && (abort_deadline.is_none() || abort_received) {
+                if let Some(outcome) = outcome.take() {
+                    return Ok(outcome);
+                }
+            }
+        }
+    }
+
+    async fn write_record(&mut self, record: Value) -> AppResult<()> {
+        let mut bytes = serde_json::to_vec(&record)?;
+        bytes.push(b'\n');
+        self.input.write_all(&bytes).await?;
+        self.input.flush().await?;
+        Ok(())
+    }
+
+    fn close(&mut self) {
+        self.identity = None;
+        let _ = self.child.start_kill();
     }
 
     async fn exchange(&mut self, method: &str, mut payload: Value) -> AppResult<Value> {
@@ -345,8 +617,7 @@ impl WorkspaceRpc {
                 "Remote workspace request was rejected".into(),
             )),
             _ => {
-                self.identity = None;
-                let _ = self.child.start_kill();
+                self.close();
                 Err(connection_lost())
             }
         }
@@ -386,6 +657,17 @@ impl WorkspaceRpc {
             None => Err(connection_lost()),
         }
     }
+}
+
+fn confirm_run_id(run_id: &mut Option<String>, value: &Value) -> AppResult<()> {
+    let id = value.as_str().ok_or_else(connection_lost)?;
+    if uuid::Uuid::parse_str(id).is_err() || run_id.as_ref().is_some_and(|known| known != id) {
+        return Err(connection_lost());
+    }
+    if run_id.is_none() {
+        *run_id = Some(id.into());
+    }
+    Ok(())
 }
 
 fn connection_lost() -> AppError {

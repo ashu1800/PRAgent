@@ -5,6 +5,7 @@ import { api } from "@/lib/tauri";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { useI18n } from "@/lib/i18n";
 import type { FilePreviewPayload, FileTreeNode, RemoteGitStatus, RemoteWorkspaceConnection, WslWorkspaceTarget } from "@/types/ipc";
+import RemoteAgentSession from "./RemoteAgentSession";
 
 const inputClass = "w-full rounded-lg border border-bd-strong bg-composer px-3 py-2 text-sm text-tx-primary focus-visible:outline focus-visible:outline-bd-focus";
 const buttonClass = "rounded-lg border border-bd-subtle px-3 py-2 text-xs text-tx-primary hover:bg-hover disabled:opacity-50";
@@ -22,6 +23,8 @@ export default function WslWorkspaceDialog({ onClose }: { onClose: () => void })
   const [git, setGit] = useState<RemoteGitStatus>();
   const [preview, setPreview] = useState<FilePreviewPayload>();
   const [terminalOpen, setTerminalOpen] = useState(false);
+  const [agentOpen, setAgentOpen] = useState(false);
+  const [agentBusy, setAgentBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const closed = useRef(false);
@@ -48,6 +51,8 @@ export default function WslWorkspaceDialog({ onClose }: { onClose: () => void })
         setGit(undefined);
         setFiles([]);
         setTerminalOpen(false);
+        setAgentOpen(false);
+        setAgentBusy(false);
       }
     } finally {
       if (!closed.current) setBusy(false);
@@ -65,6 +70,8 @@ export default function WslWorkspaceDialog({ onClose }: { onClose: () => void })
       activeId.current = next.connectionId;
       setConnection(next);
       setTerminalOpen(false);
+      setAgentOpen(false);
+      setAgentBusy(false);
       setDirectory(undefined);
       setPreview(undefined);
       setFiles([]);
@@ -104,10 +111,23 @@ export default function WslWorkspaceDialog({ onClose }: { onClose: () => void })
       activeId.current = undefined;
       setConnection(undefined);
       setTerminalOpen(false);
+      setAgentOpen(false);
+      setAgentBusy(false);
       setFiles([]);
       setGit(undefined);
       setPreview(undefined);
     });
+  }
+
+  function agentDisconnected(id: string, cause: string) {
+    if (closed.current || activeId.current !== id) return;
+    setError(cause);
+    setAgentOpen(false);
+    setAgentBusy(false);
+    setTerminalOpen(false);
+    setPreview(undefined);
+    setGit(undefined);
+    setFiles([]);
   }
 
   return createPortal(
@@ -145,17 +165,24 @@ export default function WslWorkspaceDialog({ onClose }: { onClose: () => void })
           {connection && (
             <section className="space-y-3">
               <p className="break-all text-xs text-tx-secondary">WSL · {target.distribution} · {connection.identity.cwd} · {connection.identity.arch}</p>
-              <button className={buttonClass} type="button" aria-expanded={terminalOpen} disabled={busy}
-                onClick={() => setTerminalOpen((open) => !open)}>{t("remote.wsl.terminal")}</button>
+              <div className="flex flex-wrap gap-2">
+                <button className={buttonClass} type="button" aria-expanded={terminalOpen} disabled={busy || agentBusy}
+                  onClick={() => setTerminalOpen((open) => !open)}>{t("remote.wsl.terminal")}</button>
+                <button className={buttonClass} type="button" aria-expanded={agentOpen} disabled={busy || agentOpen}
+                  onClick={() => setAgentOpen(true)}>{t("remote.agent.title")}</button>
+              </div>
               {terminalOpen && <Suspense fallback={<p role="status">{t("remote.wsl.terminal.connecting")}</p>}><RemoteTerminal key={connection.connectionId} connectionId={connection.connectionId} /></Suspense>}
+              {agentOpen && <RemoteAgentSession key={connection.connectionId} connectionId={connection.connectionId}
+                onDisconnected={(cause) => agentDisconnected(connection.connectionId, cause)}
+                onBusyChange={(next) => { if (!closed.current && activeId.current === connection.connectionId) setAgentBusy(next); }} />}
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="rounded-lg border border-bd-subtle p-2">
-                  <button className={buttonClass} type="button" disabled={busy} onClick={() => void open()}>{t("remote.wsl.root")}</button>
+                  <button className={buttonClass} type="button" disabled={busy || agentBusy} onClick={() => void open()}>{t("remote.wsl.root")}</button>
                   {directory && <p className="mt-1 break-all text-xs text-tx-secondary">{directory}</p>}
                   <ul className="mt-1 max-h-48 overflow-auto">
                     {files.map((file) => (
                       <li key={file.relPath}>
-                        <button type="button" disabled={busy} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-hover disabled:opacity-50"
+                        <button type="button" disabled={busy || agentBusy} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-hover disabled:opacity-50"
                           onClick={() => void open(file.relPath, file.isDir)}>
                           {file.isDir ? <Folder className="size-4 shrink-0" /> : <File className="size-4 shrink-0" />}
                           <span className="break-all">{file.name}</span>

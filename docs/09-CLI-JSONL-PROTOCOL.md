@@ -50,6 +50,10 @@ RPC 不提供桌面的结构化问答回复、项目信任审批、MCP 登录或
 
 `workspace_*` 命令是同一 CLI 进程的只读工作区接口：文件与 Git 都以活动会话的 cwd 为准。客户端可用 `workspace_info` 验证运行端和目录，不得在远端失联时回退到本地同名路径。只读查询并不把整条 RPC 连接变为只读，也不代表 WSL／SSH 桌面功能已交付。
 
+### 受限工作区会话
+
+`pragent-cli workspace-rpc --cwd <绝对路径>` 使用相同 JSONL v1，但固定到启动时的规范目录，`workspace_info` 额外返回 `agentMode: "readOnly"`。只接受协议探测、工作区查询、纯文本 `prompt`（最多 32 KiB）和 `abort`。不会展开 `@文件` 或项目提示模板，也不加载项目提示词。Agent 使用运行端配置的模型，仅可通过 `read`、`ls`、`find`、`grep` 读取工作区，所读内容可能发送给该模型。不允许 Shell、编辑、MCP、排队、切换目录或导出会话。此限制不是操作系统沙箱；连接方必须信任所运行的 CLI 与运行端。会话只保留在连接对应进程的内存中，stdin 关闭后停止运行，重连不重放提示。
+
 ## 事件
 
 事件的 `type` 为 `camelCase`，不是 RPC 命令的确认，通常没有 `id`。同一进程内按 stdout 顺序读取；多任务之间事件可以交错。以下省略每行共同的 `protocolVersion` 和 `type`：
