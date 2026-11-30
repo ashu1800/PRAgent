@@ -26,6 +26,7 @@ const FRAME_WIDTH: usize = 160;
 const FRAME_HEIGHT: usize = 120;
 const RGB_BYTES: usize = 3;
 const FRAME_BYTES: usize = FRAME_WIDTH * FRAME_HEIGHT * RGB_BYTES;
+#[cfg(target_os = "linux")]
 const FRAME_COUNT: usize = 2;
 const CLICKED_RGB: [u8; RGB_BYTES] = [144, 70, 190];
 const FRAME_QUADRANTS: [(usize, usize, [u8; RGB_BYTES]); 4] = [
