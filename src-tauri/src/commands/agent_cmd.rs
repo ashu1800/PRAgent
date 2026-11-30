@@ -894,7 +894,7 @@ mod model_preset_tests {
             let path =
                 std::env::temp_dir().join(format!("pragent-presets-{}", uuid::Uuid::new_v4()));
             fs::create_dir(&path).unwrap();
-            Self(path)
+            Self(path.canonicalize().unwrap())
         }
     }
 
