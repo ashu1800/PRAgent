@@ -48,6 +48,7 @@ jobs:
       - name: Build Linux CLI inside WSL2
         shell: wsl-bash {0}
         run: |
+          set -eu
           test -n "$WSL_DISTRO_NAME"
           grep -qi 'microsoft-standard.*wsl2' /proc/sys/kernel/osrelease
           curl --proto '=https' --tlsv1.2 -fsSLo /tmp/pragent-wsl-rustup.sh https://sh.rustup.rs
@@ -58,10 +59,11 @@ jobs:
           cd /tmp/pragent-wsl-source
           tar -xf pragent-wsl-source.tar
           tar -xf pragent-wsl-dist.tar
-          CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo build --locked --manifest-path src-tauri/Cargo.toml --bin pragent-cli
+          CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo build --locked --manifest-path src-tauri/Cargo.toml --target-dir /tmp/pragent-wsl-target --bin pragent-cli
+          test -x /tmp/pragent-wsl-target/debug/pragent-cli
       - name: Verify host-to-WSL workspace identity
         shell: pwsh
         run: |
-          cargo build --locked --manifest-path src-tauri/Cargo.toml --example wsl_workspace_client
+          cargo build --locked --manifest-path src-tauri/Cargo.toml --target-dir src-tauri/target --example wsl_workspace_client
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node scripts/wsl-workspace-preflight.mjs Debian-13 /tmp/pragent-wsl-source/src-tauri/target/debug/pragent-cli src-tauri/target/debug/examples/wsl_workspace_client.exe
+          node scripts/wsl-workspace-preflight.mjs Debian-13 /tmp/pragent-wsl-target/debug/pragent-cli src-tauri/target/debug/examples/wsl_workspace_client.exe
