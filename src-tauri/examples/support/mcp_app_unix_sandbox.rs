@@ -126,9 +126,22 @@ impl Drop for ProcessGroup {
     }
 }
 
-fn command(isolated: bool, executable: &Path, fixture: &Path) -> Command {
-    if !isolated {
-        return Command::new(executable);
+#[derive(Clone, Copy, Debug)]
+enum Isolation<'a> {
+    Control,
+    Platform,
+    SignedWorker(&'a Path),
+}
+
+fn command(isolation: Isolation<'_>, executable: &Path, fixture: &Path) -> Command {
+    match isolation {
+        Isolation::Control => return Command::new(executable),
+        Isolation::SignedWorker(worker) => {
+            let mut command = Command::new(worker);
+            command.current_dir("/");
+            return command;
+        }
+        Isolation::Platform => {}
     }
     #[cfg(target_os = "linux")]
     {
@@ -163,14 +176,13 @@ fn command(isolated: bool, executable: &Path, fixture: &Path) -> Command {
     }
 }
 
-fn trial(isolated: bool) -> ProbeResult<(Report, [usize; 4])> {
+fn trial(isolation: Isolation<'_>, receivers: Receivers) -> ProbeResult<(Report, [usize; 4])> {
     let fixture = FixtureDir::new()?;
-    let receivers = Receivers::new()?;
     let input = receivers.input()?;
     let observations = Arc::new(Observation::default());
     let stop = Arc::new(AtomicBool::new(false));
     let mut child = ProcessGroup(
-        command(isolated, &std::env::current_exe()?, &fixture.0)
+        command(isolation, &std::env::current_exe()?, &fixture.0)
             .args(["--unix-browser-worker"])
             .arg(&fixture.0)
             .process_group(0)
@@ -208,9 +220,7 @@ fn trial(isolated: bool) -> ProbeResult<(Report, [usize; 4])> {
             std::thread::sleep(Duration::from_millis(20));
         };
         if !status.success() {
-            return Err(
-                format!("Unix render worker (isolated={isolated}) exited with {status}").into(),
-            );
+            return Err(format!("Unix render worker ({isolation:?}) exited with {status}").into());
         }
         Ok(serde_json::from_slice(&bytes)?)
     })();
@@ -318,21 +328,24 @@ fn worker(fixture: &Path) -> ProbeResult<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn parent() -> ProbeResult<ExitCode> {
-    let (control, control_packets) = trial(false)?;
+fn parent(isolation: Isolation<'_>) -> ProbeResult<ExitCode> {
+    let control_receivers = Receivers::new()?;
+    let isolated_receivers = Receivers::new()?;
+    let (control, control_packets) = trial(Isolation::Control, control_receivers)?;
     println!("Unix browser control: {}; observed native TCP/UDP and browser HTTP/UDP: {control_packets:?}", serde_json::to_string(&control)?);
     if !control.native_tcp_connected
         || !control.native_udp_sent
         || !control.script_completed
         || !control.response_received
         || control_packets[..3].contains(&0)
+        || matches!(isolation, Isolation::SignedWorker(_)) && control_packets[3] == 0
     {
         return Err(
             "Unrestricted Unix fixture did not exercise its native and browser observers".into(),
         );
     }
-    let (restricted, restricted_packets) = trial(true)?;
-    println!("Unix browser isolated: {}; observed native TCP/UDP and browser HTTP/UDP: {restricted_packets:?}", serde_json::to_string(&restricted)?);
+    let (restricted, restricted_packets) = trial(isolation, isolated_receivers)?;
+    println!("Unix browser isolated ({isolation:?}): {}; observed native TCP/UDP and browser HTTP/UDP: {restricted_packets:?}", serde_json::to_string(&restricted)?);
     if restricted.native_tcp_connected
         || !restricted.script_completed
         || restricted.response_received
@@ -351,7 +364,10 @@ fn parent() -> ProbeResult<ExitCode> {
 
 pub(super) fn run(args: &[OsString]) -> Option<ProbeResult<ExitCode>> {
     match args {
-        [mode] if mode == "--unix-browser-isolation" => Some(parent()),
+        [mode] if mode == "--unix-browser-isolation" => Some(parent(Isolation::Platform)),
+        [mode, worker] if mode == "--macos-app-sandbox" && cfg!(target_os = "macos") => {
+            Some(parent(Isolation::SignedWorker(Path::new(worker))))
+        }
         [mode, path] if mode == "--unix-browser-worker" => Some(worker(Path::new(path))),
         _ => None,
     }

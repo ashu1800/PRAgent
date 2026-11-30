@@ -78,6 +78,30 @@ jobs:
           else
             src-tauri/target/debug/examples/mcp_app_browser_preflight --unix-browser-isolation
           fi
+      - name: Observe WKWebView with signed App Sandbox entitlements
+        if: runner.os == 'macOS'
+        id: signed-app-sandbox
+        continue-on-error: true
+        shell: bash
+        run: |
+          fixture=src-tauri/tests/fixtures/mcp-app-browser
+          preflight=src-tauri/target/debug/examples/mcp_app_browser_preflight
+          fixture_dir="$(mktemp -d "$RUNNER_TEMP/pragent-app-sandbox.XXXXXXXX")"
+          bundle="$fixture_dir/BrowserWorker.app"
+          worker="$bundle/Contents/MacOS/BrowserWorker"
+          mkdir -p "$bundle/Contents/MacOS"
+          cp "$fixture/macos-worker-info.plist" "$bundle/Contents/Info.plist"
+          cp "$preflight" "$worker"
+          codesign --force --sign - --entitlements "$fixture/macos-worker.entitlements" "$bundle"
+          codesign --verify --strict "$bundle"
+          "$preflight" --macos-app-sandbox "$worker"
+      - name: Record signed App Sandbox result
+        if: runner.os == 'macOS' && always()
+        env:
+          OUTCOME: ${{ steps.signed-app-sandbox.outcome }}
+        shell: bash
+        run: |
+          printf 'Signed App Sandbox fixture: `%s`; this is not product admission.\n' "$OUTCOME" >> "$GITHUB_STEP_SUMMARY"
       - name: Record network admission evidence
         shell: bash
         run: |
