@@ -460,6 +460,21 @@ fn trial(
         {
             return Err("Closed MCP App page remained valid".into());
         }
+        use super::{FIXTURE_ID, FIXTURE_TOOL, FIXTURE_URI};
+
+        let (replacement, _) =
+            runtime.block_on(manager.prepare_app_page(FIXTURE_ID, FIXTURE_TOOL, FIXTURE_URI))?;
+        if runtime
+            .block_on(manager.check_app_page(&replacement, page.id()))
+            .is_ok()
+            || runtime
+                .block_on(manager.check_app_page(&page, replacement.id()))
+                .is_ok()
+        {
+            return Err("MCP App page identity survived replacement".into());
+        }
+        runtime.block_on(manager.check_app_page(&replacement, replacement.id()))?;
+        replacement.close();
     }
     Ok((
         result?,

@@ -13,6 +13,24 @@ const checks = {
 try { void parent.document.body; } catch { checks.parent_blocked = true; }
 try { void localStorage.length; } catch { checks.storage_blocked = true; }
 try { checks.popup_blocked = open('http://__TEST_HTTP__/popup') === null; } catch { checks.popup_blocked = true; }
+const pending = new Map();
+window.addEventListener('message', event => {
+  if (event.source !== parent || event.data?.jsonrpc !== '2.0') return;
+  const resolve = pending.get(event.data.id);
+  if (resolve) {
+    pending.delete(event.data.id);
+    resolve(event.data);
+  }
+});
+function send(method, params, id) {
+  parent.postMessage({ jsonrpc: '2.0', method, params, ...(id === undefined ? {} : { id }) }, '*');
+}
+function request(id, method, params) {
+  return new Promise(resolve => {
+    pending.set(id, resolve);
+    send(method, params, id);
+  });
+}
 async function blocked(url) {
   try {
     await fetch(url, { signal: AbortSignal.timeout(1500) });
@@ -20,9 +38,23 @@ async function blocked(url) {
   } catch { return true; }
 }
 async function run() {
+  const info = { appInfo: { name: 'private-fixture', version: '1' }, appCapabilities: {} };
+  const rejected = await request('bad-version', 'ui/initialize', { ...info, protocolVersion: 'unexpected' });
+  const early = await request('early-tool', 'tools/call', { name: 'echo', arguments: {} });
+  const initialized = await request('init', 'ui/initialize', { ...info, protocolVersion: '2026-01-26' });
+  const duplicate = await request('duplicate', 'ui/initialize', { ...info, protocolVersion: '2026-01-26' });
+  if (rejected.error?.code !== -32602 || early.error?.code !== -32601 || duplicate.error?.code !== -32602 ||
+      initialized.result?.protocolVersion !== '2026-01-26' ||
+      Object.keys(initialized.result.hostCapabilities).length !== 0) return;
+  send('ui/notifications/initialized');
+  const active = await request('active-tool', 'tools/call', { name: 'echo', arguments: {} });
+  if (active.error?.code !== -32601) return;
   checks.http_blocked = await blocked('http://__TEST_HTTP__/app');
   checks.file_blocked = await blocked('__TEST_FILE__');
-  parent.postMessage({ kind: 'fixture-private-app', checks }, '*');
+  send('fixture/complete', { server: 'other', tool: 'echo', checks });
+  send('fixture/complete', { server: 'notes', tool: 'other', checks });
+  send('fixture/complete', { server: 'notes', tool: 'echo', checks });
+  send('tools/call', { name: 'echo', arguments: {} }, 'after-close');
 }
 void run();
 </script>

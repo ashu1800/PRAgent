@@ -30,7 +30,7 @@ Linux 的 `-- --linux-dedicated-browser` 进一步启动沙箱内的 Xvfb 和 D-
 
 在 Linux 安装支持 WebRTC 的 WebKitGTK 后，可追加 `--require-webrtc`：两组页面都必须创建 WebRTC offer，且非隔离端点必须实际收到浏览器 UDP，缺任一条件即拒绝。正常夹具会另行报告浏览器不提供 API、创建 offer 失败或 offer 成功；这些状态不替代端点送达证据。Debian 13 的 WebKitGTK 2.54.3 实测未提供 `RTCPeerConnection`，即使在专用 VM 安装 `gstreamer1.0-nice` 并在临时夹具启用 WebKitGTK 的 WebRTC 设置，仍没有正对照；未保留实验设置。
 
-`--linux-dedicated-app` 在宿主通过真实 `McpManager` 的页面绑定接口从合成 stdio 服务读取 `ui://` 资源，经限长的匿名管道传入同一独立进程，不挂载资源文件或创建可访问的宿主 HTTP 服务。隔离 WebView 本地协议只接受精确的两个 GET 路径，以响应头 CSP 和不透明子框架加载页面；检查父文档、存储、文件、HTTP、弹窗和 Tauri 桥接，并独立统计监听器和校验命名空间。宿主在渲染前后验证页面绑定，关闭后必须失效；这里未建立 App 工具侧通道，也不代表生产会话或工具审批已接入。
+`--linux-dedicated-app` 在宿主通过真实 `McpManager` 的页面绑定接口从合成 stdio 服务读取 `ui://` 资源，经限长的匿名管道传入同一独立进程，不挂载资源文件或创建可访问的宿主 HTTP 服务。隔离 WebView 本地协议只接受精确的两个 GET 路径，以响应头 CSP 和不透明子框架加载页面；检查父文档、存储、文件、HTTP、弹窗和 Tauri 桥接，并独立统计监听器和校验命名空间。沙箱内更换子框架后必须重新握手，拒绝错误服务器、错误工具和逻辑关闭后仍在队列中的消息；收到探针后物理移除子框架。宿主单独验证真实页面绑定关闭和重建后旧 ID 无效。这里未建立 App 工具侧通道，也不代表生产会话或工具审批已接入。
 
 macOS CI 另用 `codesign` 给两个独立的夹具 `.app` 签名：隔离组只授予 `com.apple.security.app-sandbox`，签名联网对照额外授予 `com.apple.security.network.client`。由未沙箱化的父进程通过 `--macos-app-sandbox <隔离可执行文件> <联网对照可执行文件>` 和匿名管道启动，签名夹具不继承宿主环境。非隔离组与签名联网组须实际送达浏览器 HTTP 和 WebRTC UDP，隔离组须完成脚本并阻止全部观测流量；两个签名组都不能读取宿主合成文件。联网签名仅用于合成对照，不加载第三方内容，也不是产品的签名、安装或启动方案。
 

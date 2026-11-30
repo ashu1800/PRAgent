@@ -2,18 +2,74 @@
 <meta charset="utf-8">
 <body>
 <script>
-const child = document.createElement('iframe');
-child.sandbox = 'allow-scripts';
-child.src = '/app';
 const expected = ['opaque_origin', 'main_bridge_absent', 'parent_blocked', 'storage_blocked',
                   'http_blocked', 'file_blocked', 'popup_blocked'];
-window.addEventListener('message', event => {
-  if (event.source !== child.contentWindow || event.origin !== 'null' ||
-      event.data?.kind !== 'fixture-private-app') return;
-  const checks = event.data.checks;
-  if (checks && expected.every(key => Object.hasOwn(checks, key) && checks[key] === true)) {
+let active;
+let completedPages = 0;
+let refusedStale = 0;
+let wrongRoutes = 0;
+function attach() {
+  const child = document.createElement('iframe');
+  child.sandbox = 'allow-scripts';
+  child.src = '/app';
+  document.body.append(child);
+  active = { child, source: child.contentWindow, phase: 'pending', deniedTools: 0 };
+}
+function checkFinished() {
+  if (completedPages === 2 && refusedStale === 2 && wrongRoutes === 4) {
     document.title = 'fixture-app-checked';
   }
+}
+const reply = (source, id, body) => source.postMessage({ jsonrpc: '2.0', id, ...body }, '*');
+window.addEventListener('message', event => {
+  const message = event.data;
+  if (event.origin !== 'null' || message?.jsonrpc !== '2.0') return;
+  if (!active || event.source !== active.source) return;
+  if (active.phase === 'retired') {
+    if (message.method === 'tools/call' && message.id === 'after-close') {
+      refusedStale++;
+      active.child.remove();
+      active = undefined;
+      if (completedPages < 2) attach();
+      checkFinished();
+    }
+    return;
+  }
+  if (message.method === 'ui/initialize' && typeof message.id === 'string') {
+    if (active.phase !== 'pending' || message.params?.protocolVersion !== '2026-01-26' ||
+        typeof message.params.appInfo?.name !== 'string' || typeof message.params.appInfo?.version !== 'string' ||
+        !message.params.appCapabilities || typeof message.params.appCapabilities !== 'object') {
+      reply(event.source, message.id, { error: { code: -32602, message: 'Initialization rejected' } });
+      return;
+    }
+    active.phase = 'initializing';
+    reply(event.source, message.id, { result: {
+      protocolVersion: '2026-01-26', hostInfo: { name: 'PRAgent preflight', version: '1' },
+      hostCapabilities: {}, hostContext: {},
+    } });
+    return;
+  }
+  if (message.method === 'ui/notifications/initialized' && !Object.hasOwn(message, 'id') &&
+      active.phase === 'initializing') {
+    active.phase = 'ready';
+    return;
+  }
+  if (message.method === 'tools/call' && typeof message.id === 'string') {
+    active.deniedTools++;
+    reply(event.source, message.id, { error: { code: -32601, message: 'No tools capability' } });
+    return;
+  }
+  if (message.method === 'fixture/complete' && active.phase === 'ready' && active.deniedTools === 2) {
+    if (message.params?.server !== 'notes' || message.params?.tool !== 'echo') {
+      wrongRoutes++;
+      return;
+    }
+    const checks = message.params.checks;
+    if (!checks || !expected.every(key => Object.hasOwn(checks, key) && checks[key] === true)) return;
+    active.phase = 'retired';
+    completedPages++;
+    checkFinished();
+  }
 });
-document.body.append(child);
+attach();
 </script>
