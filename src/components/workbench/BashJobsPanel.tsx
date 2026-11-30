@@ -44,9 +44,12 @@ function usePoll<T>(load: () => Promise<T>, delay?: number) {
 }
 
 export function BashJobsPanel({ sessionId }: { sessionId: string }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const load = useCallback(() => api.jobsList(sessionId), [sessionId]);
   const { value: jobs, error } = usePoll(load, 1000);
+  const loadReceipts = useCallback(() => api.jobsReceipts(sessionId), [sessionId]);
+  const { value: receipts, error: receiptError } = usePoll(loadReceipts, 5000);
+  const previousReceipts = jobs && receipts?.filter((receipt) => !jobs.some((job) => job.jobId === receipt.jobId));
   const [selected, setSelected] = useState<string | null>(null);
   const panelId = useId();
 
@@ -67,6 +70,27 @@ export function BashJobsPanel({ sessionId }: { sessionId: string }) {
         <BashJobRow key={job.jobId} job={job} sessionId={sessionId} expanded={selected === job.jobId}
           onToggle={() => setSelected(selected === job.jobId ? null : job.jobId)} />
       ))}
+      {receiptError && <p role="alert" className="text-danger">{t("jobs.receiptsFailed")}</p>}
+      {previousReceipts && previousReceipts.length > 0 && (
+        <section aria-label={t("jobs.receiptsTitle")} className="space-y-1 border-t border-bd-subtle pt-2">
+          <h4 className="font-medium text-tx-primary">{t("jobs.receiptsTitle")}</h4>
+          <p className="text-tx-muted">{t("jobs.receiptsScope")}</p>
+          <ul className="space-y-1">
+            {previousReceipts.map((receipt) => (
+              <li key={receipt.jobId} className="space-y-1 rounded-md border border-bd-subtle p-2 text-tx-secondary">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className={`rounded-full px-1.5 ${statusTone[receipt.status]}`}>{t(`jobs.status.${receipt.status}`)}</span>
+                  {receipt.exitCode !== null && <span>{t("jobs.exitCode", { code: receipt.exitCode })}</span>}
+                  <span>{formatElapsedDuration(receipt.elapsedMs, locale)}</span>
+                  <time dateTime={new Date(receipt.finishedAt).toISOString()}>{new Date(receipt.finishedAt).toLocaleString(locale)}</time>
+                </div>
+                <code className="block break-all text-[10px]">{receipt.jobId}</code>
+                <p className="break-all text-[10px]">{t("jobs.runId")} <code>{receipt.runId}</code></p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </section>
   );
 }

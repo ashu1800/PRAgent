@@ -847,6 +847,15 @@ export interface BashJobSnapshot extends BashJobSummary {
   signal?: number | null;
 }
 
+export interface BashJobReceipt {
+  jobId: string;
+  runId: string;
+  status: Exclude<BashJobStatus, "running" | "stopping">;
+  elapsedMs: number;
+  exitCode: number | null;
+  finishedAt: number;
+}
+
 export type UserContentPart =
   | { type: "text"; text: string }
   | { type: "image"; data: string; mimeType: string };
@@ -1185,6 +1194,18 @@ export type GitReviewIssue = "notRepositoryRoot" | "detachedHead" | "operationIn
 
 export type GitCommitOutcome = { status: "committed"; id: string } | { status: "rejected"; issue: GitReviewIssue };
 
+export type RunErrorKind = "authentication" | "timeout" | "network" | "provider" | "configuration" | "session" | "tool" | "storage" | "internal";
+
+export interface RunReport {
+  schemaVersion: number;
+  appVersion: string;
+  runId: string;
+  protocol: ApiProtocol | null;
+  errorKind: RunErrorKind | null;
+  droppedRows: number;
+  rows: import("../lib/runTrace").TraceRow[];
+}
+
 export type AgentStreamEvent =
   | { type: "runStarted"; sessionId: string; runId: string }
   | { type: "turnStarted"; turnIndex: number }
@@ -1235,7 +1256,7 @@ export type AgentStreamEvent =
   | { type: "subagentInboxAppended"; sessionId: string; entry: DisplayEntry }
   | { type: "userMessageAppended"; entry: DisplayEntry }
   | { type: "sessionRenamed"; sessionId: string; name: string }
-  | { type: "runFinished"; sessionId: string; runId: string; status: "completed" | "aborted" | "error"; error?: string };
+  | { type: "runFinished"; sessionId: string; runId: string; status: "completed" | "aborted" | "error"; error?: string; errorKind?: RunErrorKind };
 
 export type TerminalEvent =
   | { type: "data"; chunk: string }

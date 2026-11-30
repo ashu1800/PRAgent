@@ -3,8 +3,9 @@ use std::sync::Arc;
 use tauri::State;
 
 use crate::agent::state::AppRuntimeState;
+use crate::config::paths::PiPaths;
 use crate::error::{AppError, AppResult};
-use crate::tools::jobs::{JobSnapshot, JobSummary};
+use crate::tools::jobs::{load_receipts, JobReceipt, JobSnapshot, JobSummary};
 
 fn require_session(state: &AppRuntimeState, session_id: &str) -> AppResult<()> {
     if state.sessions.contains_key(session_id) {
@@ -21,6 +22,18 @@ pub fn jobs_list(
 ) -> AppResult<Vec<JobSummary>> {
     require_session(&state, &session_id)?;
     Ok(state.jobs.list(&session_id))
+}
+
+#[tauri::command]
+pub async fn jobs_receipts(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+) -> AppResult<Vec<JobReceipt>> {
+    require_session(&state, &session_id)?;
+    let directory = PiPaths::resolve().job_receipts_dir();
+    tokio::task::spawn_blocking(move || load_receipts(&directory, &session_id))
+        .await
+        .map_err(|error| AppError::Internal(format!("Job receipt worker failed: {error}")))?
 }
 
 #[tauri::command]

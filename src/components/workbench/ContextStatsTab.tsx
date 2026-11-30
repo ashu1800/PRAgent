@@ -1,28 +1,52 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Scissors, FileText, Sparkles, Terminal } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useI18n } from "@/lib/i18n";
 import { computeCacheHitRatePct, formatCacheHitRate } from "@/lib/agentHelpers";
 import { safeCopyText } from "@/lib/clipboard";
+import { api } from "@/lib/tauri";
+import type { RunReport } from "@/types/ipc";
 
-function RunTracePanel() {
+function RunTracePanel({ sessionId }: { sessionId: string }) {
   const { t } = useI18n();
-  const trace = useSessionStore((s) => s.current ? s.runStates[s.current.sessionId]?.trace : undefined);
-  const [copied, setCopied] = useState<boolean | null>(null);
-  if (!trace?.length) return null;
+  const trace = useSessionStore((s) => s.runStates[sessionId]?.trace);
+  const runId = useSessionStore((s) => s.runStates[sessionId]?.runId);
+  const running = useSessionStore((s) => Boolean(s.runStates[sessionId]?.isRunning));
+  const [report, setReport] = useState<RunReport | null>(null);
+  const [copyResult, setCopyResult] = useState<{ runId: string; ok: boolean }>();
+  useEffect(() => {
+    if (running) return;
+    let aborted = false;
+    void api.agentRunReport(sessionId).then(
+      (value) => { if (!aborted) setReport(value); },
+      () => { if (!aborted) setReport(null); },
+    );
+    return () => { aborted = true; };
+  }, [sessionId, runId, running]);
+  const visibleReport = !running && (!runId || runId === report?.runId) ? report : null;
+  const rows = visibleReport?.rows ?? trace;
+  const copied = copyResult?.runId === visibleReport?.runId ? copyResult?.ok : undefined;
+  if (!rows?.length) return null;
   return (
     <section className="rounded-lg border border-bd-subtle bg-elevated p-3 space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-medium text-tx-primary">{t("trace.title")}</h3>
-        <button type="button" className="rounded-md px-2 py-1 text-tx-secondary hover:bg-hover"
-          onClick={async () => setCopied(await safeCopyText(JSON.stringify(trace, null, 2)))}>
+        <button type="button" disabled={!visibleReport} className="min-h-8 rounded-md px-2 py-1 text-tx-secondary hover:bg-hover focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-50"
+          onClick={async () => {
+            if (!visibleReport) return;
+            const ok = await safeCopyText(JSON.stringify(visibleReport, null, 2));
+            setCopyResult({ runId: visibleReport.runId, ok });
+          }}>
           {t("trace.copy")}
         </button>
       </div>
-      {copied !== null && <p role="status">{t(copied ? "trace.copied" : "trace.copyFailed")}</p>}
+      {visibleReport && <p className="break-all text-tx-muted">{t("jobs.runId")} <code>{visibleReport.runId}</code>{visibleReport.protocol && ` · ${visibleReport.protocol}`}</p>}
+      {visibleReport?.errorKind && <p className="text-danger">{t(`trace.errorKind.${visibleReport.errorKind}`)}</p>}
+      {visibleReport && visibleReport.droppedRows > 0 && <p className="text-tx-muted">{t("trace.limited", { count: visibleReport.droppedRows })}</p>}
+      {visibleReport && copied !== undefined && <p role="status">{t(copied ? "trace.copied" : "trace.copyFailed")}</p>}
       <ol className="max-h-56 space-y-1 overflow-y-auto text-[11px]">
-        {trace.map((row, index) => (
+        {rows.map((row, index) => (
           <li key={index} className="flex items-start justify-between gap-2 text-tx-secondary">
             <span>{t(`trace.${row.phase}`)}{row.status && row.status !== "retry" ? ` · ${t(`trace.${row.status}`)}` : ""}</span>
             <span className="shrink-0 tabular-nums">+{row.elapsedMs} ms{row.durationMs !== undefined && ` (${row.durationMs} ms)`}</span>
@@ -34,6 +58,7 @@ function RunTracePanel() {
 }
 
 export const ContextStatsTab: React.FC = () => {
+  const sessionId = useSessionStore((s) => s.current?.sessionId);
   const contextStats = useSessionStore((s) => s.current?.contextStats);
   const isRunning = useSessionStore((s) => s.isRunning);
   const isCompacting = useSessionStore((s) => s.isCompacting);
@@ -62,7 +87,7 @@ export const ContextStatsTab: React.FC = () => {
 
   return (
     <div className="h-full overflow-y-auto p-3 space-y-4 text-xs">
-      <RunTracePanel />
+      {sessionId && <RunTracePanel key={sessionId} sessionId={sessionId} />}
       {/* Context Window Bar */}
       <div className="rounded-lg border border-bd-subtle bg-elevated p-3 space-y-2">
         <div className="flex items-center justify-between">

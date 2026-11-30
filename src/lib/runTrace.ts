@@ -1,6 +1,6 @@
 import type { AgentStreamEvent } from "../types/ipc";
 
-export type TracePhase = "start" | "waiting" | "firstOutput" | "retry" | "model" | "tool" | "mcp" | "compaction" | "finish";
+export type TracePhase = "start" | "waiting" | "firstOutput" | "retry" | "model" | "tool" | "mcp" | "approval" | "question" | "compaction" | "finish";
 export type TraceStatus = "completed" | "error" | "aborted" | "retry";
 export interface TraceRow {
   phase: TracePhase;

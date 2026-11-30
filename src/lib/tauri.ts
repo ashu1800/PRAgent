@@ -4,6 +4,7 @@ import type {
   AgentStreamEvent,
   BashJobSummary,
   BashJobSnapshot,
+  BashJobReceipt,
   CliStartupOptions,
   ConfigBundle,
   DisplayEntry,
@@ -38,6 +39,7 @@ import type {
   NavigationResult,
   QueuedInput,
   ResourcesBundle,
+  RunReport,
   SessionLoadedState,
   SessionSearchFilters,
   SessionSearchResult,
@@ -188,6 +190,14 @@ export const api = {
 
   jobsList(sessionId: string): Promise<BashJobSummary[]> {
     return invoke("jobs_list", { sessionId });
+  },
+
+  jobsReceipts(sessionId: string): Promise<BashJobReceipt[]> {
+    return invoke("jobs_receipts", { sessionId });
+  },
+
+  agentRunReport(sessionId: string): Promise<RunReport | null> {
+    return invoke("agent_run_report", { sessionId });
   },
 
   jobsSnapshot(sessionId: string, jobId: string): Promise<BashJobSnapshot> {

@@ -669,13 +669,14 @@ impl AgentTool for BashTool {
                     }
                     Err(err) => (JobStatus::Failed, None, None, Some(err.to_string())),
                 };
-                job.completion.send_replace(Some(JobCompletion {
+                job.finish(JobCompletion {
                     finished_at: Instant::now(),
                     status,
                     exit_code,
                     signal,
                     error,
-                }));
+                })
+                .await;
             });
             let cwd_display = format_display_path(&cwd);
             return Ok(ToolExecutionOutput {

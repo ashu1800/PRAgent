@@ -2177,6 +2177,7 @@ function handleStreamEvent(
         const updated = updateSessionRun(s, originSessionId, (rs) => ({
           ...createEmptyRunState(),
           trace: rs.trace,
+          runId: ev.runId,
           lastRunStatus: ev.status,
           lastError: errMsg,
         }));

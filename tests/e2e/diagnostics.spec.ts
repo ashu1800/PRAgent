@@ -28,6 +28,8 @@ test("shows the metadata-only trace after a run completes", async ({ page, conte
   await trace.getByRole("button", { name: "复制脱敏轨迹" }).click();
   await expect(trace.getByRole("status")).toHaveText("已复制");
   const copied = await page.evaluate(() => navigator.clipboard.readText());
-  expect(JSON.parse(copied)).toContainEqual(expect.objectContaining({ phase: "finish", status: "completed" }));
+  const report = JSON.parse(copied);
+  expect(report).toMatchObject({ schemaVersion: 1, protocol: "anthropic-messages", runId: expect.stringMatching(/^run-/) });
+  expect(report.rows).toContainEqual(expect.objectContaining({ phase: "finish", status: "completed" }));
   expect(copied).not.toContain("这段测试请求不属于运行轨迹");
 });

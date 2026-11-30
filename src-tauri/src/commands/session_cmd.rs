@@ -850,6 +850,10 @@ pub async fn session_delete(
     })?;
     for sid in &keys {
         state.sessions.remove(sid);
+        state.run_reports.remove(sid);
+        if let Err(err) = crate::tools::jobs::remove_receipts(&paths.job_receipts_dir(), sid) {
+            tracing::warn!("Could not remove local job receipts: {err}");
+        }
         if let Err(err) =
             crate::session::file_rewind::remove_session_records(&paths.file_rewind_dir(), sid)
         {

@@ -4,7 +4,8 @@
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import { getPresetModel, isPresetAvailable } from "@/lib/modelPresets";
-import type { NavigationRequest, NavigationResult, PullRequestLookup, SessionSearchFilters, TaskArtifactEdit, TaskArtifactLink, TaskArtifacts, TaskEvidence, TaskEvidenceTarget } from "@/types/ipc";
+import type { NavigationRequest, NavigationResult, PullRequestLookup, RunReport, SessionSearchFilters, TaskArtifactEdit, TaskArtifactLink, TaskArtifacts, TaskEvidence, TaskEvidenceTarget } from "@/types/ipc";
+import { appendTraceEvent, type TraceRow } from "@/lib/runTrace";
 import type { AgentStreamEvent, BashJobSnapshot, DisplayEntry, GitFileDiff, GitWorkspaceDiff, McpServerConfig, McpState, McpToolExposure, ModelPreset, ModelPresetChoice, ModelPresets, ModelPresetSlot, QueuedInput, SessionLoadedState, TerminalEvent, UserQuestion, UserQuestionReply, UserQuestionResult } from "@/types/ipc";
 import {
   FILE_TREE,
@@ -89,8 +90,16 @@ function queuedEntry(item: QueuedInput): DisplayEntry {
 
 async function streamReply(sessionId: string, text: string, ch: ChannelRef, save: (entries: DisplayEntry[]) => void, initial?: DisplayEntry) {
   const out = channelSender(ch);
-  const emit = (ev: AgentStreamEvent) => out.send(ev);
   const runId = `run-${++runSeq}`;
+  const startedAt = performance.now();
+  let rows: TraceRow[] = [];
+  const emit = (ev: AgentStreamEvent) => {
+    rows = appendTraceEvent(rows, ev, Math.round(performance.now() - startedAt));
+    if (ev.type === "runFinished") {
+      mockRunReports.set(sessionId, { schemaVersion: 1, appVersion: "0.4.10", runId, protocol: "anthropic-messages", errorKind: ev.errorKind ?? null, droppedRows: 0, rows });
+    }
+    out.send(ev);
+  };
   const run = { runId, items: [] as QueuedInput[], emit };
   mockRuns.set(sessionId, run);
   const entryId = `live-${runSeq}`;
@@ -213,6 +222,8 @@ async function streamReply(sessionId: string, text: string, ch: ChannelRef, save
   out.end();
   probe.activeRuns--;
 }
+
+const mockRunReports = new Map<string, RunReport>();
 
 function terminalSession(ch: ChannelRef, cwd: string) {
   const out = channelSender(ch);
@@ -1032,6 +1043,10 @@ export function installMockIpc() {
         case "jobs_list":
           return Array.from(mockJobs.values()).filter((record) => record.root === p.sessionId).map(({ job, startedAt }) =>
             mockJobSummary(job.status === "running" ? { ...job, elapsedMs: Date.now() - startedAt } : job));
+        case "jobs_receipts":
+          return p.sessionId === session.sessionId && new URLSearchParams(window.location.search).get("jobs") === "receipts"
+            ? [{ jobId: "bash-previous-result", runId: "previous-run-id", status: "failed", elapsedMs: 1250, exitCode: 9, finishedAt: 1796000000000 }]
+            : [];
         case "jobs_snapshot":
         case "jobs_stop": {
           const record = mockJobs.get(p.jobId);
@@ -1053,6 +1068,7 @@ export function installMockIpc() {
         }
 
         // Agent
+        case "agent_run_report": return mockRunReports.get(p.sessionId) ?? null;
         case "agent_prompt": {
           const run = mockRuns.get(p.sessionId);
           if (run) {

@@ -2046,6 +2046,7 @@ async fn e2e_desktop_question_round_trip_does_not_approve_or_run_sibling_tools()
                 assert_eq!(question.question, "Which path?");
                 assert!(!workspace.join("early.txt").exists());
                 assert!(!workspace.join("late.txt").exists());
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
                 user_question::resolve(
                     &handle,
                     &run_id,
@@ -2122,6 +2123,25 @@ async fn e2e_desktop_question_round_trip_does_not_approve_or_run_sibling_tools()
                     .as_str()
                     .is_some_and(|text| text.contains("Keep the old API."))
         }));
+    let report = serde_json::to_value(state.run_reports.latest(&session_id).unwrap()).unwrap();
+    assert_eq!(report["runId"], handle.run_id.as_str());
+    assert_eq!(report["protocol"], "openai-completions");
+    let rows = report["rows"].as_array().unwrap();
+    let timing = |phase: &str| {
+        rows.iter()
+            .find(|row| row["phase"] == phase)
+            .and_then(|row| row["durationMs"].as_u64())
+            .unwrap()
+    };
+    let question_ms = timing("question");
+    assert!(question_ms >= 25);
+    assert_eq!(rows.last().unwrap()["status"], "completed");
+    assert!(!report.to_string().contains("Keep the old API"));
+    eprintln!(
+        "diagnostics baseline: first output {} ms; question wait {question_ms} ms; first request tool schema {} bytes",
+        timing("firstOutput"),
+        serde_json::to_vec(&requests[0]["tools"]).unwrap().len()
+    );
     assert!(
         session
             .lock()

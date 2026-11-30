@@ -38,6 +38,14 @@ pub struct PromptAck {
 }
 
 #[tauri::command]
+pub fn agent_run_report(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+) -> Option<crate::agent::diagnostics::RunReport> {
+    state.run_reports.latest(&session_id)
+}
+
+#[tauri::command]
 pub async fn agent_prompt(
     state: State<'_, Arc<AppRuntimeState>>,
     session_id: String,

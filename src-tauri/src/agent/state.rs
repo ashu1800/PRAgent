@@ -236,6 +236,7 @@ pub struct AppRuntimeState {
     pub mcp: Arc<crate::mcp::McpManager>,
     pub subagents: Arc<crate::subagent::SubagentRuntime>,
     pub jobs: Arc<crate::tools::jobs::JobRegistry>,
+    pub run_reports: crate::agent::diagnostics::RunReports,
 }
 
 impl AppRuntimeState {
@@ -249,6 +250,7 @@ impl AppRuntimeState {
             mcp: Arc::new(crate::mcp::McpManager::new(paths.mcp_path())),
             subagents: Arc::new(crate::subagent::SubagentRuntime::new()),
             jobs: Arc::new(crate::tools::jobs::JobRegistry::default()),
+            run_reports: crate::agent::diagnostics::RunReports::default(),
         }
     }
 

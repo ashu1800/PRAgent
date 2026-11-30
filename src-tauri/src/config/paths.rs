@@ -98,6 +98,10 @@ impl PiPaths {
         self.agent_dir.join("file-rewind")
     }
 
+    pub fn job_receipts_dir(&self) -> PathBuf {
+        self.agent_dir.join("job-receipts")
+    }
+
     pub fn worktrees_dir(&self) -> PathBuf {
         self.agent_dir.join("worktrees")
     }

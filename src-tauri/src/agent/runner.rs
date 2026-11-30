@@ -8,6 +8,7 @@ use tauri::ipc::Channel;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use crate::agent::diagnostics::{RunErrorKind, RunRecorder};
 use crate::agent::state::{
     ActiveRunHandle, AppRuntimeState, PendingPlanReview, PendingSubagentInput, PendingToolApproval,
     PlanReviewDecision, QueuedInput, ToolApprovalDecision,
@@ -275,6 +276,8 @@ pub enum AgentStreamEvent {
         run_id: String,
         status: String,
         error: Option<String>,
+        #[serde(default, rename = "errorKind", skip_serializing_if = "Option::is_none")]
+        error_kind: Option<RunErrorKind>,
     },
 }
 
@@ -289,6 +292,7 @@ pub struct ToolExecResultPayload {
 pub enum EventSink {
     Tauri(Channel<AgentStreamEvent>),
     Channel(mpsc::UnboundedSender<AgentStreamEvent>),
+    Recorded(Box<EventSink>, Arc<RunRecorder>),
 }
 
 impl EventSink {
@@ -300,6 +304,18 @@ impl EventSink {
         match self {
             EventSink::Tauri(ch) => ch.send(event).is_ok(),
             EventSink::Channel(tx) => tx.send(event).is_ok(),
+            EventSink::Recorded(sink, recorder) => {
+                recorder.observe(&event);
+                sink.try_send(event)
+            }
+        }
+    }
+
+    fn is_tauri(&self) -> bool {
+        match self {
+            Self::Tauri(_) => true,
+            Self::Channel(_) => false,
+            Self::Recorded(sink, _) => sink.is_tauri(),
         }
     }
 }
@@ -399,6 +415,9 @@ pub async fn start_agent_run_with_sink(
     options: AgentRunOptions,
     sink: EventSink,
 ) {
+    let recorder = Arc::new(RunRecorder::new(&run_id));
+    let transport = sink;
+    let sink = EventSink::Recorded(Box::new(transport.clone()), Arc::clone(&recorder));
     handle.set_sink(sink.clone());
     sink.send(AgentStreamEvent::RunStarted {
         session_id: session_id.clone(),
@@ -449,7 +468,7 @@ pub async fn start_agent_run_with_sink(
         Ok(result) => result,
         Err(_) => {
             tracing::error!("Agent run {run_id} for session {session_id} panicked");
-            Err(AppError::Session("agent run panicked".to_string()))
+            Err(AppError::Internal("agent run panicked".to_string()))
         }
     };
 
@@ -482,36 +501,27 @@ pub async fn start_agent_run_with_sink(
         recovered: mgr.recovered_inputs(None),
     });
 
-    match result {
-        Ok(aborted) => {
-            sink.send(AgentStreamEvent::RunFinished {
-                session_id,
-                run_id,
-                status: if aborted {
-                    "aborted".to_string()
-                } else {
-                    "completed".to_string()
-                },
-                error: None,
-            });
-        }
-        Err(AppError::Aborted) => {
-            sink.send(AgentStreamEvent::RunFinished {
-                session_id,
-                run_id,
-                status: "aborted".to_string(),
-                error: None,
-            });
-        }
-        Err(e) => {
-            sink.send(AgentStreamEvent::RunFinished {
-                session_id,
-                run_id,
-                status: "error".to_string(),
-                error: Some(e.to_string()),
-            });
-        }
-    }
+    let (status, error, error_kind) = match result {
+        Ok(false) => ("completed", None, None),
+        Ok(true) | Err(AppError::Aborted) => ("aborted", None, None),
+        Err(error) => (
+            "error",
+            Some(error.to_string()),
+            Some(RunErrorKind::from(&error)),
+        ),
+    };
+    let finished = AgentStreamEvent::RunFinished {
+        session_id: session_id.clone(),
+        run_id,
+        status: status.to_string(),
+        error,
+        error_kind,
+    };
+    recorder.observe(&finished);
+    state
+        .run_reports
+        .retain_latest(&session_id, recorder.snapshot());
+    transport.send(finished);
 }
 
 struct TurnLlmSetup {
@@ -823,14 +833,11 @@ async fn run_loop(
     }
 
     let registry = ProviderRegistry::new();
-    let (session_id, record_file_rewind) = {
+    let (session_id, persist_session) = {
         let mgr = session_arc.lock().await;
-        (
-            mgr.header.id.clone(),
-            mgr.persist && options.subagent_meta.is_none(),
-        )
+        (mgr.header.id.clone(), mgr.persist)
     };
-    let file_rewind_dir = record_file_rewind.then(|| {
+    let file_rewind_dir = (persist_session && options.subagent_meta.is_none()).then(|| {
         let paths = PiPaths::resolve_with_dir(options.agent_dir_override.as_deref());
         crate::session::file_rewind::record_directory(&paths.file_rewind_dir(), &session_id)
     });
@@ -1053,7 +1060,7 @@ async fn run_loop(
         let allow_user_questions = allow_special_tools
             && !options.non_interactive
             && options.subagent_meta.is_none()
-            && matches!(channel, EventSink::Tauri(_));
+            && channel.is_tauri();
         let mut turn_tools = tool_definitions_for_run(
             effective_tool_selection.as_deref(),
             include_goal_tools,
@@ -1939,7 +1946,7 @@ async fn run_loop(
                 output_tx: Some(out_tx),
                 allow_outside_workspace,
                 jobs: (tc_name == "bash").then(|| {
-                    crate::tools::jobs::JobContext::new(
+                    let context = crate::tools::jobs::JobContext::new(
                         Arc::clone(&state.jobs),
                         session_id.clone(),
                         cwd.clone(),
@@ -1948,7 +1955,12 @@ async fn run_loop(
                             .subagent_meta
                             .as_ref()
                             .map(|meta| (meta.root_session_id.as_str(), meta.self_name.as_str())),
-                    )
+                    );
+                    if persist_session {
+                        context.with_receipts(paths.job_receipts_dir())
+                    } else {
+                        context
+                    }
                 }),
                 file_rewind: file_rewind_dir
                     .as_ref()

@@ -35,3 +35,13 @@ test("task panel shows owned jobs, refreshes logs and stops only the selected jo
   await expect(output).toContainText("build failed");
   await expect(jobs.getByText("仅显示最近的 32 KiB 输出。")).toBeVisible();
 });
+
+test("shows an expired-job receipt without output or stop controls", async ({ page }) => {
+  await page.goto("/?scenario=session&jobs=receipts");
+  await page.getByRole("button", { name: "任务", exact: true }).first().click();
+  const receipts = page.getByRole("region", { name: "已保存的结束回执" });
+  await expect(receipts).toContainText("退出码 9");
+  await expect(receipts).toContainText("previous-run-id");
+  await expect(receipts.getByRole("button")).toHaveCount(0);
+  await expect(receipts.getByLabel("作业输出")).toHaveCount(0);
+});

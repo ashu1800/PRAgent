@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
@@ -14,6 +16,9 @@ pub(super) const JOB_OUTPUT_BYTES: usize = 32 * 1024;
 const JOB_TTL: Duration = Duration::from_secs(3600);
 const MAX_FINISHED: usize = 100;
 const MAX_ACTIVE: usize = 32;
+const MAX_RECEIPTS: usize = 32;
+const MAX_RECEIPT_BYTES: u64 = 16 * 1024;
+static RECEIPT_WRITE: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone)]
 pub struct JobContext {
@@ -28,6 +33,7 @@ struct JobOwner {
     workspace: PathBuf,
     run_id: String,
     agent_name: Option<String>,
+    receipt_directory: Option<PathBuf>,
 }
 
 impl JobContext {
@@ -47,8 +53,14 @@ impl JobContext {
                 workspace,
                 run_id,
                 agent_name: subagent.map(|(_, name)| name.to_string()),
+                receipt_directory: None,
             },
         }
+    }
+
+    pub(crate) fn with_receipts(mut self, directory: PathBuf) -> Self {
+        self.owner.receipt_directory = Some(directory);
+        self
     }
 
     pub(super) fn launch<T>(
@@ -98,7 +110,7 @@ impl JobContext {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobStatus {
     Running,
@@ -107,6 +119,87 @@ pub enum JobStatus {
     Failed,
     TimedOut,
     Cancelled,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobReceipt {
+    job_id: String,
+    run_id: String,
+    status: JobStatus,
+    elapsed_ms: u64,
+    exit_code: Option<i32>,
+    finished_at: i64,
+}
+
+fn receipt_path(directory: &Path, session_id: &str) -> PathBuf {
+    directory.join(format!("{:x}.json", Sha256::digest(session_id.as_bytes())))
+}
+
+pub(crate) fn load_receipts(directory: &Path, session_id: &str) -> AppResult<Vec<JobReceipt>> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = match options.open(receipt_path(directory, session_id)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let metadata = file.metadata()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(AppError::InvalidArg(
+                "Invalid background job receipt file".into(),
+            ));
+        }
+    }
+    if !metadata.is_file() || metadata.len() > MAX_RECEIPT_BYTES {
+        return Err(AppError::InvalidArg(
+            "Invalid background job receipt file".into(),
+        ));
+    }
+    let mut data = Vec::new();
+    file.take(MAX_RECEIPT_BYTES + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > MAX_RECEIPT_BYTES {
+        return Err(AppError::InvalidArg(
+            "Background job receipt file exceeds its limit".into(),
+        ));
+    }
+    let mut receipts: Vec<JobReceipt> = serde_json::from_slice(&data)?;
+    receipts.retain(|receipt| {
+        !matches!(receipt.status, JobStatus::Running | JobStatus::Stopping)
+            && receipt
+                .job_id
+                .strip_prefix("bash-")
+                .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+            && uuid::Uuid::parse_str(&receipt.run_id).is_ok()
+            && (0..=8_640_000_000_000_000).contains(&receipt.finished_at)
+    });
+    receipts.truncate(MAX_RECEIPTS);
+    Ok(receipts)
+}
+
+pub(crate) fn remove_receipts(directory: &Path, session_id: &str) -> std::io::Result<()> {
+    let _guard = RECEIPT_WRITE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    match std::fs::remove_file(receipt_path(directory, session_id)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -172,6 +265,42 @@ pub(super) struct BackgroundJob {
 }
 
 impl BackgroundJob {
+    pub(super) async fn finish(self: &Arc<Self>, completion: JobCompletion) {
+        if let Some(directory) = &self.owner.receipt_directory {
+            let directory = directory.clone();
+            let session_id = self.owner.root_session_id.clone();
+            let receipt = JobReceipt {
+                job_id: self.id.clone(),
+                run_id: self.owner.run_id.clone(),
+                status: completion.status,
+                elapsed_ms: completion
+                    .finished_at
+                    .duration_since(self.started_at)
+                    .as_millis() as u64,
+                exit_code: completion.exit_code,
+                finished_at: chrono::Utc::now().timestamp_millis(),
+            };
+            let persisted = tokio::task::spawn_blocking(move || -> AppResult<()> {
+                let _guard = RECEIPT_WRITE
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                let mut receipts = load_receipts(&directory, &session_id)?;
+                receipts.retain(|entry| entry.job_id != receipt.job_id);
+                receipts.insert(0, receipt);
+                receipts.truncate(MAX_RECEIPTS);
+                crate::config::write_file_atomic_private(
+                    &receipt_path(&directory, &session_id),
+                    &serde_json::to_vec(&receipts)?,
+                )
+            })
+            .await;
+            if !matches!(persisted, Ok(Ok(()))) {
+                tracing::warn!(job_id = %self.id, "Could not save background job receipt");
+            }
+        }
+        self.completion.send_replace(Some(completion));
+    }
+
     pub(super) fn is_finished(&self) -> bool {
         self.completion.borrow().is_some()
     }
@@ -374,6 +503,53 @@ impl JobRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_finished_job_metadata_survives_a_cold_registry() {
+        let directory =
+            std::env::temp_dir().join(format!("pragent-receipts-{}", uuid::Uuid::new_v4()));
+        let registry = Arc::new(JobRegistry::default());
+        let context = JobContext::new(
+            Arc::clone(&registry),
+            "child".into(),
+            PathBuf::new(),
+            uuid::Uuid::new_v4().to_string(),
+            Some(("root", "private-child-name")),
+        )
+        .with_receipts(directory.clone());
+        let output = Arc::new(Mutex::new(JobOutput::default()));
+        output.lock().unwrap().push(b"private-shell-output");
+        let (job, ()) = context
+            .launch(
+                "private-command",
+                Path::new("private-path"),
+                output,
+                CancellationToken::new(),
+                || Ok(()),
+            )
+            .unwrap();
+        assert!(load_receipts(&directory, "root").unwrap().is_empty());
+        job.finish(JobCompletion {
+            finished_at: Instant::now(),
+            status: JobStatus::Failed,
+            exit_code: Some(7),
+            signal: None,
+            error: Some("private-error".into()),
+        })
+        .await;
+        assert_eq!(registry.list("root").len(), 1);
+        assert!(JobRegistry::default().list("root").is_empty());
+        assert!(load_receipts(&directory, "child").unwrap().is_empty());
+        let receipts = load_receipts(&directory, "root").unwrap();
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].status, JobStatus::Failed);
+        assert_eq!(receipts[0].exit_code, Some(7));
+        let raw = std::fs::read_to_string(receipt_path(&directory, "root")).unwrap();
+        assert!(!raw.contains("private"));
+        remove_receipts(&directory, "root").unwrap();
+        assert!(load_receipts(&directory, "root").unwrap().is_empty());
+        std::fs::remove_dir(directory).unwrap();
+    }
 
     #[test]
     fn snapshot_keeps_only_the_latest_bounded_output() {

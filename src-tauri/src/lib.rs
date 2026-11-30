@@ -44,6 +44,7 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
         .manage(terminal_mgr)
         .invoke_handler(tauri::generate_handler![
             commands::agent_cmd::agent_prompt,
+            commands::agent_cmd::agent_run_report,
             commands::agent_cmd::agent_abort,
             commands::agent_cmd::agent_remove_queued,
             commands::agent_cmd::agent_send_recovered,
@@ -58,6 +59,7 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::agent_cmd::agent_goal_command,
             commands::agent_cmd::agent_run_inline_bash,
             commands::jobs_cmd::jobs_list,
+            commands::jobs_cmd::jobs_receipts,
             commands::jobs_cmd::jobs_snapshot,
             commands::jobs_cmd::jobs_stop,
             commands::session_cmd::session_list,
