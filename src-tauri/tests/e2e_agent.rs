@@ -456,8 +456,26 @@ async fn e2e_schedule_claims_once_disables_tools_and_preserves_activity() {
         .unwrap()
         .status
         .success());
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(agent_dir.join("schedules.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    for (subcommand, expected) in [("list", 1), ("history", 0)] {
+        let output = command(&["schedule", subcommand]).output().await.unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let rows: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(rows.len(), expected);
+    }
+    lock.unlock().unwrap();
     let storage = agent_dir.join("schedules.json");
     let stage = |due, append_running: bool| {
+        lock.lock().unwrap();
         let mut file: Value = serde_json::from_slice(&std::fs::read(&storage).unwrap()).unwrap();
         file["tasks"][0]["nextAt"] = json!(due);
         if append_running {
@@ -468,6 +486,7 @@ async fn e2e_schedule_claims_once_disables_tools_and_preserves_activity() {
             &serde_json::to_vec(&file).unwrap(),
         )
         .unwrap();
+        lock.unlock().unwrap();
     };
     let start = chrono::Utc::now().timestamp();
     stage(start - 10, true);

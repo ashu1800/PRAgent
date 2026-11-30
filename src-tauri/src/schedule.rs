@@ -263,8 +263,21 @@ fn transaction<T>(
         })
         .transpose()?
         .ok_or_else(|| AppError::Config("Schedule data is busy; try again shortly".into()))?;
-    let path = paths.agent_dir.join("schedules.json");
-    let mut store: Store = match File::open(&path) {
+    let mut store = read_store(paths)?;
+    let (result, changed) = apply(&mut store)?;
+    if changed {
+        let data = serde_json::to_vec(&store)?;
+        if data.len() as u64 > MAX_STORE {
+            return Err(AppError::Config("Schedule storage limit exceeded".into()));
+        }
+        write_file_atomic_private(&paths.agent_dir.join("schedules.json"), &data)?;
+    }
+    lock.unlock()?;
+    Ok(result)
+}
+
+fn read_store(paths: &PiPaths) -> AppResult<Store> {
+    let store: Store = match File::open(paths.agent_dir.join("schedules.json")) {
         Ok(file) => {
             let mut data = Vec::new();
             file.take(MAX_STORE + 1).read_to_end(&mut data)?;
@@ -285,16 +298,7 @@ fn transaction<T>(
     {
         return Err(AppError::Config("Invalid schedule store".into()));
     }
-    let (result, changed) = apply(&mut store)?;
-    if changed {
-        let data = serde_json::to_vec(&store)?;
-        if data.len() as u64 > MAX_STORE {
-            return Err(AppError::Config("Schedule storage limit exceeded".into()));
-        }
-        write_file_atomic_private(&path, &data)?;
-    }
-    lock.unlock()?;
-    Ok(result)
+    Ok(store)
 }
 
 impl Store {
@@ -419,23 +423,17 @@ pub fn execute(paths: PiPaths, command: ScheduleCommand) -> AppResult<i32> {
                 Ok((view, true))
             })?
         }
-        ScheduleCommand::List => transaction(&paths, |store| {
-            Ok((
-                json!(store.tasks.iter().map(Task::summary).collect::<Vec<_>>()),
-                false,
-            ))
-        })?,
-        ScheduleCommand::History => transaction(&paths, |store| {
-            Ok((
-                json!(store
-                    .activity
-                    .iter()
-                    .rev()
-                    .map(Activity::summary)
-                    .collect::<Vec<_>>()),
-                false,
-            ))
-        })?,
+        ScheduleCommand::List => json!(read_store(&paths)?
+            .tasks
+            .iter()
+            .map(Task::summary)
+            .collect::<Vec<_>>()),
+        ScheduleCommand::History => json!(read_store(&paths)?
+            .activity
+            .iter()
+            .rev()
+            .map(Activity::summary)
+            .collect::<Vec<_>>()),
         ScheduleCommand::Run => {
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
