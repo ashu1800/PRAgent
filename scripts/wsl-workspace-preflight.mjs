@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 
-const [distro, cli] = process.argv.slice(2);
+const [distro, cli, desktopFixture] = process.argv.slice(2);
 assert.equal(process.platform, 'win32', 'This check must launch WSL from Windows');
 assert.match(distro ?? '', /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/);
 assert.ok(cli?.startsWith('/') && !cli.startsWith('/mnt/'), 'Use a Linux CLI path in the distribution');
@@ -61,6 +61,14 @@ try {
   assert.equal(replies.get('bash').exitCode, 0);
   assert.deepEqual(replies.get('bash').output.trim().split('\n'), [workspace, kernel, 'wsl-fixture']);
   console.log('WSL2 workspace preflight: CLI, files, Git and Shell agree');
+  if (desktopFixture) {
+    const desktop = spawnSync(desktopFixture, [distro, cli, workspace, filename], {
+      encoding: 'utf8', timeout: 65_000, windowsHide: true,
+    });
+    if (desktop.error) throw desktop.error;
+    assert.equal(desktop.status, 0, desktop.stderr || desktop.stdout);
+    console.log(desktop.stdout.trim());
+  }
 } finally {
   assert.match(fixture, /^\/tmp\/pragent-wsl-[\da-f-]{36}$/);
   run('rm', ['-rf', '--', fixture]);

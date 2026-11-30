@@ -40,6 +40,8 @@ import type {
   NavigationResult,
   QueuedInput,
   ResourcesBundle,
+  RemoteGitStatus,
+  RemoteWorkspaceConnection,
   RunReport,
   SessionLoadedState,
   SessionSearchFilters,
@@ -74,6 +76,7 @@ import type {
   UpdateDownloadEvent,
   UsageStatsReport,
   UserQuestionReply,
+  WslWorkspaceTarget,
 } from "@/types/ipc";
 
 /**
@@ -606,6 +609,29 @@ export const api = {
   },
 
   // Workspace
+  remoteWorkspaceConnectWsl(target: WslWorkspaceTarget): Promise<RemoteWorkspaceConnection> {
+    return invoke("remote_workspace_connect_wsl", { target });
+  },
+
+  async remoteWorkspaceTree(connectionId: string, path?: string): Promise<FileTreeNode[]> {
+    const result = await invoke<{ files: FileTreeNode[] }>("remote_workspace_query", {
+      connectionId, query: { kind: "tree", path },
+    });
+    return result.files;
+  },
+
+  remoteWorkspacePreview(connectionId: string, path: string): Promise<FilePreviewPayload> {
+    return invoke("remote_workspace_query", { connectionId, query: { kind: "preview", path } });
+  },
+
+  remoteWorkspaceGitStatus(connectionId: string): Promise<RemoteGitStatus> {
+    return invoke("remote_workspace_query", { connectionId, query: { kind: "gitStatus" } });
+  },
+
+  remoteWorkspaceDisconnect(connectionId: string): Promise<void> {
+    return invoke("remote_workspace_disconnect", { connectionId });
+  },
+
   workspacePickDirectory(): Promise<string | null> {
     return invoke("workspace_pick_directory");
   },

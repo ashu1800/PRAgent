@@ -1,6 +1,7 @@
 pub mod git;
 pub mod navigation;
 pub mod pull_request;
+pub mod remote;
 pub mod worktree;
 
 pub(super) const MAX_TEXT_PREVIEW_BYTES: usize = 512 * 1024;

@@ -1112,6 +1112,24 @@ export interface ResourcesBundle {
   agentsMdFiles: string[];
 }
 
+export interface WslWorkspaceTarget {
+  distribution: string;
+  cwd: string;
+  executable: string;
+}
+
+export interface RemoteWorkspaceConnection {
+  connectionId: string;
+  identity: { workspaceProtocol: number; cwd: string; os: string; arch: string };
+}
+
+export interface RemoteGitStatus {
+  isGitRepo: boolean;
+  branch?: string | null;
+  files: { path: string; index: string; worktree: string }[];
+  omitted?: boolean;
+}
+
 export interface FileTreeNode {
   name: string;
   relPath: string;

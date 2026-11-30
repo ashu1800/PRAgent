@@ -3,6 +3,7 @@ pub mod config_cmd;
 pub mod instructions_cmd;
 pub mod jobs_cmd;
 pub mod mcp_cmd;
+pub mod remote_workspace_cmd;
 pub mod session_cmd;
 pub mod skills_cmd;
 pub mod subagent_cmd;

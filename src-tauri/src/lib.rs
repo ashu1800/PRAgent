@@ -43,7 +43,11 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
         .plugin(tauri_plugin_process::init())
         .manage(runtime_state)
         .manage(terminal_mgr)
+        .manage(workspace::remote::RemoteWorkspaceManager::default())
         .invoke_handler(tauri::generate_handler![
+            commands::remote_workspace_cmd::remote_workspace_connect_wsl,
+            commands::remote_workspace_cmd::remote_workspace_query,
+            commands::remote_workspace_cmd::remote_workspace_disconnect,
             commands::agent_cmd::agent_prompt,
             commands::agent_cmd::agent_run_report,
             commands::agent_cmd::agent_abort,
