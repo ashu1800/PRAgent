@@ -21,6 +21,7 @@ export function SourceNavigation({ cwd, path, revision, content, initialLine, on
   const [result, setResult] = useState<NavigationResult>();
   const [pending, setPending] = useState<NavigationMode>();
   const [queryPosition, setQueryPosition] = useState(position);
+  const server = path.endsWith(".rs") ? "rust-analyzer" : path.endsWith(".go") ? "gopls" : "pyright-langserver";
 
   useEffect(() => {
     const input = source.current;
@@ -62,7 +63,7 @@ export function SourceNavigation({ cwd, path, revision, content, initialLine, on
 
   return (
     <section aria-label={t("navigation.title")} className="space-y-2 text-xs">
-      <p className="leading-relaxed text-tx-muted">{t("navigation.scope")}</p>
+      <p className="leading-relaxed text-tx-muted">{t("navigation.scope", { server })}</p>
       <textarea ref={source} aria-label={t("navigation.source")} readOnly value={content} rows={8} wrap="off" spellCheck={false}
         onSelect={() => setPosition(readPosition())}
         className="block min-h-32 w-full resize-y rounded border border-bd-subtle bg-code p-2 font-mono text-[11px] leading-5 text-tx-primary focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent" />
@@ -75,7 +76,7 @@ export function SourceNavigation({ cwd, path, revision, content, initialLine, on
         <span className="font-mono tabular-nums text-tx-muted">{t("navigation.position", position)}</span>
       </div>
       {pending && <p role="status" className="text-tx-secondary">{t(pending === "text" ? "navigation.searching" : "navigation.loading")}</p>}
-      {result && result.status !== "found" && <p role="alert" className="leading-relaxed text-warning">{t(`navigation.${result.status}`)}</p>}
+      {result && result.status !== "found" && <p role="alert" className="leading-relaxed text-warning">{t(`navigation.${result.status}`, { server })}</p>}
       {result?.status === "found" && (
         <div className="space-y-1.5 rounded border border-bd-subtle p-2">
           <p role="status" className="font-medium text-tx-primary">{t(`navigation.result.${result.mode}`, { count: result.locations.length })}</p>

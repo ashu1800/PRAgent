@@ -42,7 +42,7 @@ export const FileTreeTab: React.FC = () => {
     selectedFile?.relPath.toLowerCase().endsWith(".md") ||
     selectedFile?.relPath.toLowerCase().endsWith(".mdx");
   const range = selectedFile?.kind === "text" ? selectedFileRange : undefined;
-  const canNavigate = selectedFile?.kind === "text" && selectedFile.relPath.endsWith(".rs") && Boolean(selectedFile.revision);
+  const canNavigate = selectedFile?.kind === "text" && /\.(rs|go|pyi?)$/.test(selectedFile.relPath) && Boolean(selectedFile.revision);
   const fileKey = JSON.stringify([cwd, selectedFile?.relPath, selectedFile?.revision]);
   const navigationOpen = canNavigate && navigationKey === fileKey;
 

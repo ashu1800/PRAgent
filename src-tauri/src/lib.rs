@@ -169,6 +169,7 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
                     entry.value().cancel.cancel();
                 }
                 tauri::async_runtime::block_on(rt_for_exit.jobs.shutdown());
+                tauri::async_runtime::block_on(workspace::navigation::shutdown());
                 tm_for_exit.kill_all();
             }
         });

@@ -295,7 +295,10 @@ export function installMockIpc() {
   const mockTaskReminders = new URLSearchParams(window.location.search).has("taskReminders");
   const mockTaskArtifacts = new Map<string, TaskArtifacts>();
   const mockNavigation = new URLSearchParams(window.location.search).get("navigation");
-  const mockRust: Record<string, string> = {
+  const mockSources: Record<string, string> = mockNavigation === "go" ? {
+    "main.go": "package main\nfunc main() { helper() }\n",
+    "support.go": "package main\n\nfunc helper() {}\n",
+  } : {
     "main.rs": "fn main() {\r\n    let _ = \"😀\"; helper();\r\n}\r\n",
     "support.rs": "// helper fixture\n\npub fn helper() {}\n",
   };
@@ -1202,7 +1205,7 @@ export function installMockIpc() {
 
         // Workspace
         case "workspace_list_tree": {
-          if (mockNavigation) return [...FILE_TREE, ...Object.keys(mockRust).map((path) => ({ name: path, relPath: path, isDir: false }))];
+          if (mockNavigation) return [...FILE_TREE, ...Object.keys(mockSources).map((path) => ({ name: path, relPath: path, isDir: false }))];
           const isolated = Array.from(addedSessions.values()).find((item) => item.worktree && item.cwd === p.cwd);
           if (isolated) return [...FILE_TREE, { name: "isolated-only.txt", relPath: "isolated-only.txt", isDir: false }];
           return FILE_TREE;
@@ -1210,17 +1213,19 @@ export function installMockIpc() {
         case "workspace_search_files":
           return ["src/lib/format.ts", "tests/format.test.ts", "package.json"].filter((f) => f.includes(String(p.query ?? "")));
         case "workspace_read_file_preview":
-          if (mockNavigation && Object.prototype.hasOwnProperty.call(mockRust, p.path)) {
-            return { relPath: p.path, kind: "text", content: mockRust[p.path], size: mockRust[p.path].length, truncated: false, revision: `rust-${p.path}` };
+          if (mockNavigation && Object.prototype.hasOwnProperty.call(mockSources, p.path)) {
+            return { relPath: p.path, kind: "text", content: mockSources[p.path], size: mockSources[p.path].length, truncated: false, revision: `source-${p.path}` };
           }
           return { relPath: p.path, kind: "text", content: "export function formatDuration(ms: number): string {\n  // …\n}\n", size: 64, truncated: false };
         case "workspace_navigate": {
           const request = p.request as NavigationRequest;
-          if (!mockNavigation || request.path !== "main.rs" || request.line !== 2 || request.column !== 20 || request.revision !== "rust-main.rs") return { status: "invalidPosition" } satisfies NavigationResult;
+          const extension = mockNavigation === "go" ? "go" : "rs";
+          const main = `main.${extension}`;
+          if (!mockNavigation || request.path !== main || request.line !== 2 || request.column !== (extension === "go" ? 16 : 20) || request.revision !== `source-${main}`) return { status: "invalidPosition" } satisfies NavigationResult;
           if (request.mode !== "text" && mockNavigation === "missing") return { status: "missingServer" } satisfies NavigationResult;
           return { status: "found", mode: request.mode, omitted: false, limited: false,
-            locations: request.mode === "definition" ? [{ path: "support.rs", line: 3, column: 8 }]
-              : [{ path: "main.rs", line: 2, column: 19 }],
+            locations: request.mode === "definition" ? [{ path: `support.${extension}`, line: 3, column: extension === "go" ? 6 : 8 }]
+              : [{ path: main, line: 2, column: extension === "go" ? 15 : 19 }],
           } satisfies NavigationResult;
         }
         case "workspace_git_status_and_diff": {

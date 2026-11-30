@@ -1,19 +1,32 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStdin, ChildStdout, Command};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::Mutex;
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use super::{Mode, NavigationResult, Source};
+use super::{Language, Mode, NavigationResult, Source};
+use crate::config::{paths::PiPaths, project_trust::ProjectTrust};
 use crate::tools::bash::sanitize_child_env;
 
 const MAX_HEADER: usize = 4096;
 const MAX_MESSAGE: usize = 2 * 1024 * 1024;
 const MAX_MESSAGES: usize = 2048;
-const SETTINGS: &str = r#"{"cargo":{"buildScripts":{"enable":false},"extraArgs":["--offline"],"extraEnv":{"CARGO_NET_OFFLINE":"true"}},"procMacro":{"enable":false},"checkOnSave":false,"cachePriming":{"enable":false},"diagnostics":{"enable":false},"numThreads":4}"#;
+const RUST_SETTINGS: &str = r#"{"cargo":{"buildScripts":{"enable":false},"extraArgs":["--offline"],"extraEnv":{"CARGO_NET_OFFLINE":"true"}},"procMacro":{"enable":false},"checkOnSave":false,"cachePriming":{"enable":false},"diagnostics":{"enable":false},"numThreads":4}"#;
+const QUERY_TIMEOUT: Duration = Duration::from_secs(20);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
+const TRUST_INTERVAL: Duration = Duration::from_millis(400);
+
+static SERVER_SLOT: Mutex<Option<Server>> = Mutex::const_new(None);
+static STOP: LazyLock<CancellationToken> = LazyLock::new(CancellationToken::new);
 
 #[cfg(unix)]
 struct ProcessGroup(u32);
@@ -31,6 +44,62 @@ struct Connection {
     messages: usize,
     ready: bool,
     settings: Value,
+    language: Language,
+    next_id: u64,
+}
+
+#[derive(PartialEq, Eq)]
+struct Binding {
+    program: PathBuf,
+    agent_dir: PathBuf,
+    cwd: PathBuf,
+    trust: ProjectTrust,
+    language: Language,
+}
+
+struct Server {
+    #[cfg(unix)]
+    _group: ProcessGroup,
+    #[cfg(windows)]
+    _job: crate::tools::bash::win_job::Job,
+    child: Child,
+    connection: Connection,
+    binding: Binding,
+    watch: Option<RecommendedWatcher>,
+    changed: Arc<AtomicBool>,
+    idle_until: Instant,
+}
+
+fn watch_changes(path: &Path, changed: Arc<AtomicBool>) -> Option<RecommendedWatcher> {
+    let root = crate::workspace::format_display_path(path);
+    let mut watcher = RecommendedWatcher::new(
+        move |event: notify::Result<notify::Event>| {
+            let irrelevant = |event: notify::Event| {
+                !event.need_rescan()
+                    && (event.kind.is_access()
+                        || (!event.paths.is_empty()
+                            && event.paths.iter().all(|path| {
+                                Path::new(&crate::workspace::format_display_path(path))
+                                    .strip_prefix(&root)
+                                    .is_ok_and(|relative| {
+                                        relative.components().any(|part| {
+                                            matches!(
+                                                part.as_os_str().to_str(),
+                                                Some(".git" | "target" | "__pycache__")
+                                            )
+                                        })
+                                    })
+                            })))
+            };
+            if !event.is_ok_and(irrelevant) {
+                changed.store(true, Ordering::Release);
+            }
+        },
+        notify::Config::default().with_follow_symlinks(false),
+    )
+    .ok()?;
+    watcher.watch(path, RecursiveMode::Recursive).ok()?;
+    Some(watcher)
 }
 
 async fn read_frame(reader: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> std::io::Result<Value> {
@@ -124,7 +193,10 @@ impl Connection {
                                     self.settings.clone(),
                                     |section| {
                                         let key = section
-                                            .strip_prefix("rust-analyzer")
+                                            .strip_prefix(self.language.program())
+                                            .filter(|suffix| {
+                                                suffix.is_empty() || suffix.starts_with('.')
+                                            })
                                             .unwrap_or(section)
                                             .trim_start_matches('.');
                                         if key.is_empty() {
@@ -178,58 +250,80 @@ fn file_uri(path: &Path) -> Result<Url, NavigationResult> {
         .map_err(|_| NavigationResult::Unavailable)
 }
 
-pub(super) async fn query(
-    server: &Path,
-    project: &Path,
-    source: &Source,
-    mode: Mode,
-) -> Result<Value, NavigationResult> {
-    let root_uri = file_uri(project)?;
-    let file_url = file_uri(&source.file)?;
-    let settings: Value =
-        serde_json::from_str(SETTINGS).map_err(|_| NavigationResult::Unavailable)?;
-    let mut command = Command::new(server);
-    sanitize_child_env(&mut command);
-    command
-        .current_dir(project)
-        .env("CARGO_NET_OFFLINE", "true")
-        .kill_on_drop(true)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    command.creation_flags(0x08000000);
-    #[cfg(unix)]
-    command.process_group(0);
-    #[cfg(windows)]
-    let job = crate::tools::bash::win_job::Job::new().ok_or(NavigationResult::Unavailable)?;
-    let mut child = command.spawn().map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            NavigationResult::MissingServer
-        } else {
-            NavigationResult::Unavailable
+impl Server {
+    async fn start(binding: Binding) -> Result<Self, NavigationResult> {
+        let project = binding
+            .trust
+            .trusted_root()
+            .ok_or(NavigationResult::Untrusted)?;
+        let root_uri = file_uri(project)?;
+        let language = binding.language;
+        let settings = match language {
+            Language::Rust => {
+                serde_json::from_str(RUST_SETTINGS).map_err(|_| NavigationResult::Unavailable)?
+            }
+            Language::Go | Language::Python => json!({}),
+        };
+        let changed = Arc::new(AtomicBool::new(false));
+        let watch = watch_changes(project, Arc::clone(&changed));
+        let mut command = Command::new(&binding.program);
+        sanitize_child_env(&mut command);
+        command
+            .current_dir(project)
+            .kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        match language {
+            Language::Rust => {
+                command.env("CARGO_NET_OFFLINE", "true");
+            }
+            Language::Go => {
+                command.envs([
+                    ("GOPROXY", "off"),
+                    ("GOSUMDB", "off"),
+                    ("GOTOOLCHAIN", "local"),
+                    ("GOTELEMETRY", "off"),
+                ]);
+            }
+            Language::Python => {
+                command.arg("--stdio");
+            }
         }
-    })?;
-    let pid = child.id().ok_or(NavigationResult::Unavailable)?;
-    #[cfg(windows)]
-    if !job.assign(pid) {
-        return Err(NavigationResult::Unavailable);
-    }
-    #[cfg(unix)]
-    let _group = ProcessGroup(pid);
-    let mut connection = Connection {
-        input: child.stdin.take().ok_or(NavigationResult::Unavailable)?,
-        output: BufReader::new(child.stdout.take().ok_or(NavigationResult::Unavailable)?),
-        messages: 0,
-        ready: false,
-        settings,
-    };
-    let run = async {
+        #[cfg(windows)]
+        command.creation_flags(0x08000000);
+        #[cfg(unix)]
+        command.process_group(0);
+        #[cfg(windows)]
+        let job = crate::tools::bash::win_job::Job::new().ok_or(NavigationResult::Unavailable)?;
+        let mut child = command.spawn().map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                NavigationResult::MissingServer
+            } else {
+                NavigationResult::Unavailable
+            }
+        })?;
+        let pid = child.id().ok_or(NavigationResult::Unavailable)?;
+        #[cfg(windows)]
+        if !job.assign(pid) {
+            return Err(NavigationResult::Unavailable);
+        }
+        #[cfg(unix)]
+        let group = ProcessGroup(pid);
+        let mut connection = Connection {
+            input: child.stdin.take().ok_or(NavigationResult::Unavailable)?,
+            output: BufReader::new(child.stdout.take().ok_or(NavigationResult::Unavailable)?),
+            messages: 0,
+            ready: language != Language::Rust,
+            settings,
+            language,
+            next_id: 2,
+        };
         connection.send(json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{
             "processId":std::process::id(), "rootUri":root_uri.as_str(),
             "workspaceFolders":[{"uri":root_uri.as_str(),"name":project.file_name().and_then(|name| name.to_str()).unwrap_or("workspace")}],
             "capabilities":{
-                "experimental":{"serverStatusNotification":true}, "general":{"positionEncodings":["utf-16"]},
+                "experimental":{"serverStatusNotification":language == Language::Rust}, "general":{"positionEncodings":["utf-16"]},
                 "workspace":{"configuration":true}, "window":{"workDoneProgress":true},
                 "textDocument":{"definition":{"linkSupport":true}}
             }, "initializationOptions":connection.settings
@@ -245,10 +339,28 @@ pub(super) async fn query(
         connection
             .send(json!({"jsonrpc":"2.0", "method":"initialized", "params":{}}))
             .await?;
+        Ok(Self {
+            #[cfg(unix)]
+            _group: group,
+            #[cfg(windows)]
+            _job: job,
+            child,
+            connection,
+            binding,
+            watch,
+            changed,
+            idle_until: Instant::now() + IDLE_TIMEOUT,
+        })
+    }
+
+    async fn request(&mut self, source: &Source, mode: Mode) -> Result<Value, NavigationResult> {
+        let connection = &mut self.connection;
+        connection.messages = 0;
+        let file_url = file_uri(&source.file)?;
         connection
             .send(
                 json!({"jsonrpc":"2.0", "method":"textDocument/didOpen", "params":{"textDocument":{
-                    "uri":file_url.as_str(), "languageId":"rust", "version":1, "text":source.text
+                    "uri":file_url.as_str(), "languageId":source.language.id(), "version":1, "text":source.text
                 }}}),
             )
             .await?;
@@ -264,30 +376,116 @@ pub(super) async fn query(
         if mode == Mode::References {
             params["context"] = json!({"includeDeclaration":false});
         }
+        let id = connection.next_id;
+        connection.next_id += 1;
         connection
-            .send(json!({"jsonrpc":"2.0", "id":2, "method":method, "params":params}))
+            .send(json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params}))
             .await?;
-        connection.reply(2).await
-    };
-    let result = tokio::time::timeout(Duration::from_secs(20), run).await;
-    if matches!(&result, Ok(Ok(_))) {
-        let _ = tokio::time::timeout(Duration::from_millis(350), async {
-            connection
-                .send(json!({"jsonrpc":"2.0", "id":3, "method":"shutdown"}))
-                .await?;
-            connection.reply(3).await?;
-            connection
-                .send(json!({"jsonrpc":"2.0", "method":"exit"}))
-                .await?;
-            child
-                .wait()
-                .await
-                .map(|_| ())
-                .map_err(|_| NavigationResult::Unavailable)
-        })
-        .await;
+        let result = connection.reply(id).await?;
+        connection.send(json!({"jsonrpc":"2.0", "method":"textDocument/didClose", "params":{"textDocument":{"uri":file_url.as_str()}}})).await?;
+        Ok(result)
     }
-    result.map_err(|_| NavigationResult::TimedOut)?
+
+    fn reusable(&mut self) -> bool {
+        self.watch.is_some()
+            && Instant::now() < self.idle_until
+            && !self.changed.load(Ordering::Acquire)
+            && self.child.try_wait().is_ok_and(|status| status.is_none())
+    }
+}
+
+#[cfg(test)]
+pub(super) async fn cached_process(cwd: &Path) -> Option<u32> {
+    SERVER_SLOT
+        .lock()
+        .await
+        .as_ref()
+        .filter(|server| server.binding.cwd == cwd)?
+        .child
+        .id()
+}
+
+async fn evict_when_invalid(marker: Arc<AtomicBool>, paths: PiPaths) {
+    loop {
+        tokio::time::sleep(TRUST_INTERVAL).await;
+        let mut slot = SERVER_SLOT.lock().await;
+        let Some(server) = slot
+            .as_mut()
+            .filter(|server| Arc::ptr_eq(&server.changed, &marker))
+        else {
+            return;
+        };
+        if !server.reusable()
+            || !server
+                .binding
+                .trust
+                .still_trusted(&paths, &server.binding.cwd)
+        {
+            *slot = None;
+            return;
+        }
+    }
+}
+
+pub(super) async fn query(
+    program: &Path,
+    paths: &PiPaths,
+    cwd: &Path,
+    trust: &ProjectTrust,
+    source: &Source,
+    mode: Mode,
+) -> Result<Value, NavigationResult> {
+    let mut slot = SERVER_SLOT.lock().await;
+    let binding = Binding {
+        program: program.to_path_buf(),
+        agent_dir: paths.agent_dir.clone(),
+        cwd: source.root.clone(),
+        trust: trust.clone(),
+        language: source.language,
+    };
+    let mut cached = slot.take().filter(|server| server.binding == binding);
+    if !cached.as_mut().is_some_and(Server::reusable) {
+        cached = None;
+    }
+    let existing = cached.is_some();
+    let check_trust = async {
+        while trust.still_trusted(paths, cwd) {
+            tokio::time::sleep(TRUST_INTERVAL).await;
+        }
+    };
+    let transaction = async {
+        let mut server = match cached {
+            Some(server) => server,
+            None => Server::start(binding).await?,
+        };
+        let result = server.request(source, mode).await?;
+        if existing && server.changed.load(Ordering::Acquire) {
+            return Err(NavigationResult::Stale);
+        }
+        Ok((result, server))
+    };
+    let (result, mut server) = tokio::select! {
+        biased;
+        _ = STOP.cancelled() => return Err(NavigationResult::Unavailable),
+        _ = check_trust => return Err(NavigationResult::Untrusted),
+        result = tokio::time::timeout(QUERY_TIMEOUT, transaction) => result.map_err(|_| NavigationResult::TimedOut)??,
+    };
+    server.idle_until = Instant::now() + IDLE_TIMEOUT;
+    if server.reusable() && trust.still_trusted(paths, cwd) {
+        if !existing {
+            tokio::spawn(evict_when_invalid(
+                Arc::clone(&server.changed),
+                paths.clone(),
+            ));
+        }
+        *slot = Some(server);
+    }
+    Ok(result)
+}
+
+pub(super) async fn shutdown() {
+    STOP.cancel();
+    SERVER_SLOT.lock().await.take();
 }
 
 #[cfg(test)]

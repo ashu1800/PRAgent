@@ -20,6 +20,40 @@ const SEARCH_TIMEOUT: Duration = Duration::from_secs(2);
 static SEMANTIC_SLOT: Semaphore = Semaphore::const_new(1);
 static SEARCH_SLOT: Semaphore = Semaphore::const_new(1);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Language {
+    Rust,
+    Go,
+    Python,
+}
+
+impl Language {
+    fn of(path: &Path) -> Option<Self> {
+        match path.extension()?.to_str()? {
+            "rs" => Some(Self::Rust),
+            "go" => Some(Self::Go),
+            "py" | "pyi" => Some(Self::Python),
+            _ => None,
+        }
+    }
+
+    fn program(self) -> &'static str {
+        match self {
+            Self::Rust => "rust-analyzer",
+            Self::Go => "gopls",
+            Self::Python => "pyright-langserver",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Rust => "rust",
+            Self::Go => "go",
+            Self::Python => "python",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 enum Mode {
@@ -100,6 +134,7 @@ struct Source {
     text: String,
     position: Position,
     symbol: String,
+    language: Language,
 }
 
 pub(super) fn revision(text: &str) -> String {
@@ -176,6 +211,7 @@ fn source_at(cwd: &Path, request: &NavigationRequest) -> Result<Source, Navigati
         .ok()
         .filter(|file| file.starts_with(&root))
         .ok_or(NavigationResult::Unavailable)?;
+    let language = Language::of(&file).ok_or(NavigationResult::Unsupported)?;
     let text = read_source(&file).ok_or(NavigationResult::Stale)?;
     if request.revision != revision(&text) {
         return Err(NavigationResult::Stale);
@@ -199,14 +235,20 @@ fn source_at(cwd: &Path, request: &NavigationRequest) -> Result<Source, Navigati
         text,
         position,
         symbol,
+        language,
     })
 }
 
-fn location(root: &Path, file: &Path, position: Position) -> Option<NavigationLocation> {
+fn location(
+    root: &Path,
+    language: Language,
+    file: &Path,
+    position: Position,
+) -> Option<NavigationLocation> {
     let target = file.canonicalize().ok()?;
     let relative = target.strip_prefix(root).ok()?;
     if relative.as_os_str().is_empty()
-        || target.extension()?.to_str()? != "rs"
+        || Language::of(&target) != Some(language)
         || !target
             .metadata()
             .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_SOURCE_BYTES as u64)
@@ -224,7 +266,12 @@ fn location(root: &Path, file: &Path, position: Position) -> Option<NavigationLo
     })
 }
 
-fn semantic_result(mode: Mode, root: &Path, result: serde_json::Value) -> NavigationResult {
+fn semantic_result(
+    mode: Mode,
+    root: &Path,
+    language: Language,
+    result: serde_json::Value,
+) -> NavigationResult {
     let values = match result {
         serde_json::Value::Null => Vec::new(),
         serde_json::Value::Array(values) => values,
@@ -250,7 +297,7 @@ fn semantic_result(mode: Mode, root: &Path, result: serde_json::Value) -> Naviga
                 {
                     return None;
                 }
-                location(root, &url.to_file_path().ok()?, range.start)
+                location(root, language, &url.to_file_path().ok()?, range.start)
             });
         if let Some(target) = target {
             if seen.insert(target.clone()) {
@@ -300,7 +347,7 @@ fn search(source: Source) -> NavigationResult {
         }
         let Ok(entry) = entry else { continue };
         if !entry.file_type().is_some_and(|kind| kind.is_file())
-            || entry.path().extension().and_then(|ext| ext.to_str()) != Some("rs")
+            || Language::of(entry.path()) != Some(source.language)
         {
             continue;
         }
@@ -354,6 +401,7 @@ fn search(source: Source) -> NavigationResult {
                 }
                 if let Some(target) = location(
                     &source.root,
+                    source.language,
                     &file,
                     Position {
                         line: line_index,
@@ -375,17 +423,21 @@ fn search(source: Source) -> NavigationResult {
 }
 
 pub async fn navigate(cwd: PathBuf, request: NavigationRequest) -> NavigationResult {
-    navigate_with(cwd, request, PiPaths::resolve(), |project| {
-        super::path_program("rust-analyzer", project)
+    navigate_with(cwd, request, PiPaths::resolve(), |project, language| {
+        super::path_program(language.program(), project)
     })
     .await
+}
+
+pub(crate) async fn shutdown() {
+    lsp::shutdown().await;
 }
 
 async fn navigate_with(
     cwd: PathBuf,
     request: NavigationRequest,
     paths: PiPaths,
-    find_server: impl FnOnce(&Path) -> Option<PathBuf>,
+    find_server: impl FnOnce(&Path, Language) -> Option<PathBuf>,
 ) -> NavigationResult {
     let slot = if request.mode == Mode::Text {
         &SEARCH_SLOT
@@ -399,10 +451,7 @@ async fn navigate_with(
     let cwd_to_read = cwd.clone();
     let source = match tokio::task::spawn_blocking(move || source_at(&cwd_to_read, &request)).await
     {
-        Ok(Ok(source)) if source.file.extension().and_then(|ext| ext.to_str()) == Some("rs") => {
-            source
-        }
-        Ok(Ok(_)) => return NavigationResult::Unsupported,
+        Ok(Ok(source)) => source,
         Ok(Err(result)) => return result,
         Err(_) => return NavigationResult::Unavailable,
     };
@@ -429,14 +478,14 @@ async fn navigate_with(
     if !source.root.starts_with(project) || nested_project {
         return NavigationResult::Untrusted;
     }
-    let server = find_server(project);
+    let server = find_server(project, source.language);
     let Some(server) = server else {
         return NavigationResult::MissingServer;
     };
     if !trust.still_trusted(&paths, &cwd) {
         return NavigationResult::Untrusted;
     }
-    let result = match lsp::query(&server, project, &source, mode).await {
+    let result = match lsp::query(&server, &paths, &cwd, &trust, &source, mode).await {
         Ok(locations) => locations,
         Err(result) => return result,
     };
@@ -446,7 +495,7 @@ async fn navigate_with(
     if read_source(&source.file).as_ref() != Some(&source.text) {
         return NavigationResult::Stale;
     }
-    semantic_result(mode, &source.root, result)
+    semantic_result(mode, &source.root, source.language, result)
 }
 
 #[cfg(test)]
@@ -562,6 +611,7 @@ mod tests {
         } = semantic_result(
             Mode::Definition,
             &root,
+            Language::Rust,
             json!([
                 {"targetUri":uri, "targetSelectionRange":range}, {"uri":uri, "range":range},
                 {"uri":"file://remote/share/target.rs", "range":range}, {"uri":outside, "range":range}
@@ -603,7 +653,7 @@ mod tests {
             workspace.clone(),
             request(Mode::Definition),
             paths.clone(),
-            |_| panic!("untrusted workspace must not resolve a server"),
+            |_, _| panic!("untrusted workspace must not resolve a server"),
         )
         .await;
         assert!(matches!(denied, NavigationResult::Untrusted));
@@ -613,7 +663,7 @@ mod tests {
             workspace.clone(),
             request(Mode::Definition),
             paths.clone(),
-            |_| None,
+            |_, _| None,
         )
         .await;
         assert!(
@@ -622,13 +672,14 @@ mod tests {
         );
 
         let Some(server) = std::env::var_os("PRAGENT_TEST_RUST_ANALYZER").map(PathBuf::from) else {
+            check_external_servers().await;
             return;
         };
         let result = navigate_with(
             workspace.clone(),
             request(Mode::Definition),
             paths.clone(),
-            |_| Some(server.clone()),
+            |_, _| Some(server.clone()),
         )
         .await;
         assert!(
@@ -646,12 +697,138 @@ mod tests {
                 mode: Mode::References,
             },
             paths,
-            |_| Some(server),
+            |_, _| Some(server),
         )
         .await;
         assert!(
             matches!(&references, NavigationResult::Found { locations, .. } if locations.iter().any(|hit| hit.path == "src/main.rs" && hit.line == 2)),
             "{references:?}"
         );
+        check_external_servers().await;
+    }
+
+    async fn check_external_servers() {
+        for (key, language, main_name, helper_name, main_text, helper_text) in [
+            (
+                "PRAGENT_TEST_GOPLS",
+                Language::Go,
+                "main.go",
+                "helper.go",
+                "package main\nfunc main() { helper() }\n",
+                "package main\nfunc helper() {}\n",
+            ),
+            (
+                "PRAGENT_TEST_PYRIGHT",
+                Language::Python,
+                "main.py",
+                "helper.py",
+                "from helper import helper\nhelper()\n",
+                "def helper():\n    pass\n",
+            ),
+        ] {
+            let Some(program) = std::env::var_os(key).map(PathBuf::from) else {
+                continue;
+            };
+            let (temp, workspace, paths) = fixture();
+            let root = workspace.canonicalize().unwrap();
+            if language == Language::Go {
+                std::fs::write(
+                    root.join("go.mod"),
+                    "module example.invalid/navigation\n\ngo 1.21\n",
+                )
+                .unwrap();
+            }
+            std::fs::write(root.join(main_name), main_text).unwrap();
+            std::fs::write(root.join(helper_name), helper_text).unwrap();
+            let other = temp.0.join(helper_name);
+            std::fs::write(&other, helper_text).unwrap();
+            assert!(location(
+                &root,
+                language,
+                &other,
+                Position {
+                    line: 0,
+                    character: 0
+                }
+            )
+            .is_none());
+            let original_trust = ProjectTrust::inspect(&paths, &root).unwrap().status();
+            set_project_trust(&paths, &root, &original_trust.revision, true).unwrap();
+            let request = |mode| NavigationRequest {
+                path: main_name.into(),
+                revision: revision(main_text),
+                line: 2,
+                column: if language == Language::Go { 15 } else { 1 },
+                mode,
+            };
+            for mode in [Mode::Definition, Mode::Text] {
+                let found =
+                    navigate_with(root.clone(), request(mode), paths.clone(), |_, actual| {
+                        assert_eq!(actual, language);
+                        assert_eq!(mode, Mode::Definition);
+                        Some(program.clone())
+                    })
+                    .await;
+                assert!(
+                    matches!(&found, NavigationResult::Found {locations, ..} if locations.iter().any(|hit| hit.path == helper_name)),
+                    "{language:?}: {found:?}"
+                );
+            }
+            let process = lsp::cached_process(&root)
+                .await
+                .expect("read-only query should cache its server");
+            let references = navigate_with(
+                root.clone(),
+                NavigationRequest {
+                    path: helper_name.into(),
+                    revision: revision(helper_text),
+                    line: if language == Language::Go { 2 } else { 1 },
+                    column: if language == Language::Go { 6 } else { 5 },
+                    mode: Mode::References,
+                },
+                paths.clone(),
+                |_, _| Some(program.clone()),
+            )
+            .await;
+            assert!(
+                matches!(&references, NavigationResult::Found { locations, .. } if locations.iter().any(|hit| hit.path == main_name && hit.line == 2)),
+                "{language:?}: {references:?}"
+            );
+            assert_eq!(lsp::cached_process(&root).await, Some(process));
+            std::fs::write(root.join(helper_name), format!("\n{helper_text}")).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while lsp::cached_process(&root).await.is_some() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("file changes must evict an idle server");
+            let found = navigate_with(
+                root.clone(),
+                request(Mode::Definition),
+                paths.clone(),
+                |_, _| Some(program.clone()),
+            )
+            .await;
+            let expected_line = if language == Language::Go { 3 } else { 2 };
+            assert!(
+                matches!(&found, NavigationResult::Found { locations, .. } if locations.iter().any(|hit| hit.path == helper_name && hit.line == expected_line)),
+                "{language:?}: {found:?}"
+            );
+            assert!(lsp::cached_process(&root).await.is_some());
+            set_project_trust(&paths, &root, &original_trust.revision, false).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while lsp::cached_process(&root).await.is_some() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("trust revocation must evict an idle server");
+            let denied = navigate_with(root, request(Mode::Definition), paths, |_, _| {
+                panic!("revoked trust must not start the server")
+            })
+            .await;
+            assert!(matches!(denied, NavigationResult::Untrusted));
+        }
     }
 }
