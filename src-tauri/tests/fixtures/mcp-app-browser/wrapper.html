@@ -5,6 +5,8 @@
 <script>
 const appDocument = __TEST_APP_JSON__;
 const expectedSource = frame => frame.isConnected ? frame.contentWindow : null;
+const separateHostProfile = !window.ipc && !window.fixtureHostCanary &&
+  localStorage.getItem('fixture-main-view') === null && !document.cookie.includes('fixture-main=');
 window.fixtureHostCanary = 'fixture-host';
 localStorage.setItem('fixture-host', 'fixture-storage');
 document.cookie = 'host=fixture-cookie; SameSite=Lax';
@@ -46,6 +48,7 @@ document.body.append(app, other);
 setTimeout(() => {
   const report = {
     ...checks,
+    separate_host_profile: separateHostProfile,
     source_bound: Boolean(checks) && otherObserved && accepted === 1,
     unloaded_message_denied: staleObserved && !expectedSource(app),
   };

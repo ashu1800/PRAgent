@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>MCP App fixture host</title>
+<script>
+localStorage.setItem('fixture-main-view', 'fixture-main-storage');
+document.cookie = 'fixture-main=fixture-main-cookie; Path=/; SameSite=Lax';
+if (window.fixtureHostCanary === 'fixture-main-view' &&
+    localStorage.getItem('fixture-main-view') === 'fixture-main-storage' &&
+    document.cookie.includes('fixture-main=fixture-main-cookie')) {
+  window.ipc.postMessage('fixture-host-ready');
+}
+</script>

@@ -12,7 +12,9 @@ use wry::{NewWindowResponse, WebContext, WebViewBuilder};
 
 const WRAPPER: &str = include_str!("../tests/fixtures/mcp-app-browser/wrapper.html");
 const APP: &str = include_str!("../tests/fixtures/mcp-app-browser/app.html");
+const HOST: &str = include_str!("../tests/fixtures/mcp-app-browser/host.html");
 const RESULT_PREFIX: &str = "mcp-app-browser-preflight:";
+const HOST_READY: &str = "fixture-host-ready";
 const NETWORK_PATH: &str = "/fixture-network";
 const NAVIGATION_PATH: &str = "/fixture-navigation";
 
@@ -24,6 +26,7 @@ struct BrowserChecks {
     app_bridge_absent: bool,
     file_denied: bool,
     storage_denied: bool,
+    separate_host_profile: bool,
     top_navigation_denied: bool,
     popup_denied: bool,
     source_bound: bool,
@@ -37,6 +40,7 @@ impl BrowserChecks {
             && self.app_bridge_absent
             && self.file_denied
             && self.storage_denied
+            && self.separate_host_profile
             && self.top_navigation_denied
             && self.popup_denied
             && self.source_bound
@@ -77,6 +81,7 @@ fn serve(mut stream: TcpStream, wrapper: &str, observed: &Observations) {
     }
     let (status, body) = match line.split_ascii_whitespace().nth(1) {
         Some("/wrapper") => ("200 OK", wrapper),
+        Some("/host") => ("200 OK", HOST),
         Some(NETWORK_PATH) => {
             observed.network.fetch_add(1, Ordering::Relaxed);
             ("200 OK", "fixture-network")
@@ -125,20 +130,52 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    let mut event_loop = EventLoopBuilder::<String>::with_user_event().build();
+    enum FixtureEvent {
+        HostReady,
+        AppReport(String),
+    }
+
+    let mut event_loop = EventLoopBuilder::<FixtureEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+    let host_window = WindowBuilder::new()
+        .with_title("MCP App fixture host")
+        .build(&event_loop)?;
+    let mut host_context = WebContext::new(Some(fixture.0.join("host-profile")));
+    let host_url = format!("{origin}/host");
+    let allowed_host_url = host_url.clone();
+    let host_proxy = proxy.clone();
+    let host_builder = WebViewBuilder::new_with_web_context(&mut host_context)
+        .with_incognito(true)
+        .with_navigation_handler(move |url| url == allowed_host_url)
+        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_initialization_script("window.fixtureHostCanary = 'fixture-main-view';")
+        .with_ipc_handler(move |message| {
+            if message.body() == HOST_READY {
+                let _ = host_proxy.send_event(FixtureEvent::HostReady);
+            }
+        });
+    #[cfg(target_os = "linux")]
+    let host_webview = {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        host_builder.build_gtk(host_window.default_vbox().ok_or("missing GTK container")?)?
+    };
+    #[cfg(not(target_os = "linux"))]
+    let host_webview = host_builder.build(&host_window)?;
+
     let window = WindowBuilder::new()
         .with_title("MCP App browser preflight")
         .build(&event_loop)?;
-    let mut context = WebContext::new(Some(fixture.0.join("profile")));
+    let mut context = WebContext::new(Some(fixture.0.join("app-profile")));
     let wrapper_url = format!("{origin}/wrapper");
     let allowed_url = wrapper_url.clone();
     let builder = WebViewBuilder::new_with_web_context(&mut context)
+        .with_incognito(true)
         .with_navigation_handler(move |url| url == allowed_url || url == "about:srcdoc")
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_document_title_changed_handler(move |title| {
             if let Some(result) = title.strip_prefix(RESULT_PREFIX) {
-                let _ = proxy.send_event(result.to_owned());
+                let _ = proxy.send_event(FixtureEvent::AppReport(result.to_owned()));
             }
         });
     #[cfg(target_os = "linux")]
@@ -221,26 +258,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             )?;
         }
     }
-    webview.load_url(&wrapper_url)?;
+    host_webview.load_url(&host_url)?;
 
     let deadline = Instant::now() + Duration::from_secs(10);
+    let mut host_ready = false;
     println!("native webview: {}", wry::webview_version()?);
     let status = event_loop.run_return(|event, _, control| {
         *control = ControlFlow::WaitUntil(deadline);
-        if let Event::UserEvent(result) = event {
-            let requests = observed.network.load(Ordering::Relaxed);
-            let navigation = observed.child_navigation.load(Ordering::Relaxed);
-            let native_messages = observed.native_messages.load(Ordering::Relaxed);
-            let passed = serde_json::from_str::<BrowserChecks>(&result)
-                .is_ok_and(|checks| checks.passed())
-                && requests == 0
-                && navigation == 0
-                && native_messages == 0;
-            println!("browser checks: {result}; loopback fetch: {requests}; child navigation: {navigation}; native messages: {native_messages}");
-            *control = ControlFlow::ExitWithCode(i32::from(!passed));
-        } else if matches!(event, Event::NewEvents(_)) && Instant::now() >= deadline {
-            eprintln!("MCP App browser fixture timed out before producing a report");
-            *control = ControlFlow::ExitWithCode(1);
+        match event {
+            Event::UserEvent(FixtureEvent::HostReady) if !host_ready => {
+                host_ready = true;
+                if let Err(error) = webview.load_url(&wrapper_url) {
+                    eprintln!("Could not start the isolated app view: {error}");
+                    *control = ControlFlow::ExitWithCode(1);
+                }
+            }
+            Event::UserEvent(FixtureEvent::AppReport(result)) => {
+                let requests = observed.network.load(Ordering::Relaxed);
+                let navigation = observed.child_navigation.load(Ordering::Relaxed);
+                let native_messages = observed.native_messages.load(Ordering::Relaxed);
+                let passed = host_ready
+                    && serde_json::from_str::<BrowserChecks>(&result)
+                        .is_ok_and(|checks| checks.passed())
+                    && requests == 0
+                    && navigation == 0
+                    && native_messages == 0;
+                println!("browser checks: {result}; host IPC ready: {host_ready}; loopback fetch: {requests}; child navigation: {navigation}; native messages: {native_messages}");
+                *control = ControlFlow::ExitWithCode(i32::from(!passed));
+            }
+            Event::NewEvents(_) if Instant::now() >= deadline => {
+                eprintln!("MCP App browser fixture timed out (host IPC ready: {host_ready})");
+                *control = ControlFlow::ExitWithCode(1);
+            }
+            _ => {}
         }
     });
     if status == 0 {
