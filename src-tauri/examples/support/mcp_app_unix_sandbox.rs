@@ -248,6 +248,12 @@ fn dedicated_linux_command(executable: &Path) -> Command {
             command.args(["--ro-bind", path, path]);
         }
     }
+    if let Ok(awk) = Path::new("/etc/alternatives/awk").canonicalize() {
+        command
+            .arg("--ro-bind")
+            .arg(awk)
+            .arg("/etc/alternatives/awk");
+    }
     command.arg("--ro-bind").arg(executable).args([
         "/browser-fixture",
         "--",
