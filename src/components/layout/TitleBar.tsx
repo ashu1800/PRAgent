@@ -43,7 +43,7 @@ import { Tooltip } from "@/components/ui/Tooltip";
 import { useI18n } from "@/lib/i18n";
 import { TaskReminders } from "./TaskReminders";
 
-const WslWorkspaceDialog = lazy(() => import("@/components/workbench/WslWorkspaceDialog"));
+const RemoteWorkspaceDialog = lazy(() => import("@/components/workbench/RemoteWorkspaceDialog"));
 const supportsWsl = /Windows/i.test(navigator.userAgent);
 
 export const TitleBar: React.FC = () => {
@@ -91,7 +91,7 @@ export const TitleBar: React.FC = () => {
 
   const [maximized, setMaximized] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [wslOpen, setWslOpen] = useState(false);
+  const [remoteWorkspace, setRemoteWorkspace] = useState<"wsl" | "ssh" | undefined>();
   const [titleMenuOpen, setTitleMenuOpen] = useState(false);
   const [openInOpen, setOpenInOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -231,7 +231,7 @@ export const TitleBar: React.FC = () => {
 
   return (
     <div className="relative flex h-[var(--ui-titlebar-h)] shrink-0 items-center bg-canvas select-none z-40">
-      {wslOpen && <Suspense fallback={null}><WslWorkspaceDialog onClose={() => setWslOpen(false)} /></Suspense>}
+      {remoteWorkspace && <Suspense fallback={null}><RemoteWorkspaceDialog key={remoteWorkspace} mode={remoteWorkspace} onClose={() => setRemoteWorkspace(undefined)} /></Suspense>}
       {/* Left segment matches sidebar width & surface */}
       <div
         className={`flex h-full shrink-0 items-center gap-0.5 pl-3 pr-2 ${
@@ -277,13 +277,21 @@ export const TitleBar: React.FC = () => {
                 {supportsWsl && (
                   <button
                     type="button"
-                    onClick={() => { setMenuOpen(false); setWslOpen(true); }}
+                    onClick={() => { setMenuOpen(false); setRemoteWorkspace("wsl"); }}
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
                   >
                     <Terminal className="h-3.5 w-3.5 text-tx-tertiary" />
                     <span>{t("remote.wsl.title")}</span>
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => { setMenuOpen(false); setRemoteWorkspace("ssh"); }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+                >
+                  <Terminal className="h-3.5 w-3.5 text-tx-tertiary" />
+                  <span>{t("remote.ssh.title")}</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {

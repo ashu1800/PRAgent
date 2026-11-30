@@ -3,6 +3,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -16,6 +17,9 @@ use crate::error::{AppError, AppResult};
 const MAX_LINE_BYTES: u64 = 4 * 1024 * 1024;
 const RPC_TIMEOUT: Duration = Duration::from_secs(20);
 const AGENT_TIMEOUT: Duration = Duration::from_secs(300);
+
+const REMOTE_SHELL: &str =
+    "test \"$(pwd -P)\" = \"$1\" || exit 125; exec /bin/bash --noprofile --norc -i";
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -66,13 +70,7 @@ impl WslWorkspace {
             "--cwd",
             &self.cwd,
         ]);
-        let connection = WorkspaceRpc::connect(command, &self.cwd).await?;
-        if connection.identity()?.agent_mode.as_deref() != Some("readOnly") {
-            return Err(AppError::Config(
-                "Remote CLI does not support restricted workspace sessions".into(),
-            ));
-        }
-        Ok(connection)
+        WorkspaceRpc::connect_restricted(command, &self.cwd).await
     }
 
     pub fn terminal(&self) -> AppResult<portable_pty::CommandBuilder> {
@@ -82,12 +80,181 @@ impl WslWorkspace {
         command.args([
             "/bin/sh",
             "-c",
-            "test \"$(pwd -P)\" = \"$1\" || exit 125; exec /bin/bash --noprofile --norc -i",
+            REMOTE_SHELL,
             "pragent-wsl-terminal",
             &self.cwd,
         ]);
         Ok(command)
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SshWorkspace {
+    host: String,
+    user: String,
+    port: u16,
+    host_key: String,
+    cwd: String,
+    executable: String,
+}
+
+#[derive(Clone)]
+pub struct PinnedSshWorkspace {
+    program: PathBuf,
+    arguments: Vec<String>,
+    cwd: String,
+    executable: String,
+    _pin_directory: Arc<super::git::TempDir>,
+}
+
+impl SshWorkspace {
+    pub fn pin(self) -> AppResult<PinnedSshWorkspace> {
+        let valid_host = self.host.len() <= 253
+            && (self.host.parse::<std::net::IpAddr>().is_ok()
+                || self.host.split('.').all(|label| {
+                    !label.is_empty()
+                        && label.len() <= 63
+                        && label.as_bytes()[0].is_ascii_alphanumeric()
+                        && label.as_bytes()[label.len() - 1].is_ascii_alphanumeric()
+                        && label
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                }));
+        let valid_user = !self.user.is_empty()
+            && self.user.len() <= 64
+            && self.user.as_bytes()[0] != b'-'
+            && self
+                .user
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'));
+        let mut parts = self.host_key.split_ascii_whitespace();
+        let algorithm = parts.next();
+        let key = parts.next().unwrap_or_default();
+        let expected_header = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20";
+        let valid_key = algorithm == Some("ssh-ed25519")
+            && key.len() == 68
+            && STANDARD.decode(key).is_ok_and(|bytes| {
+                bytes.len() == expected_header.len() + 32 && bytes.starts_with(expected_header)
+            });
+        if !valid_host
+            || !valid_user
+            || self.port == 0
+            || !valid_key
+            || self.host_key.len() > 4096
+            || self.host_key.chars().any(char::is_control)
+            || !valid_linux_absolute(&self.cwd, true)
+            || !valid_linux_absolute(&self.executable, false)
+        {
+            return Err(AppError::InvalidArg("Expected an SSH host, user, port, verified Ed25519 host public key, and absolute Linux paths".into()));
+        }
+        let program = ssh_program()?;
+        let pin_directory = Arc::new(super::git::TempDir::new()?);
+        let path = pin_directory.0.join("known_hosts");
+        let path_arg = super::format_display_path(&path).replace('\\', "/");
+        if path_arg
+            .chars()
+            .any(|character| character.is_control() || matches!(character, '"' | '%' | '$' | '~'))
+        {
+            return Err(AppError::Config(
+                "The temporary SSH pin path cannot be passed safely to OpenSSH".into(),
+            ));
+        }
+        use std::io::Write;
+        let mut pin = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        writeln!(pin, "pragent-pinned ssh-ed25519 {key}")?;
+        let mut arguments = vec!["-F".into(), "none".into()];
+        for option in [
+            "BatchMode=yes",
+            "StrictHostKeyChecking=yes",
+            "HostKeyAlias=pragent-pinned",
+            "HostKeyAlgorithms=ssh-ed25519",
+            "GlobalKnownHostsFile=none",
+            "UpdateHostKeys=no",
+            "ClearAllForwardings=yes",
+            "ForwardAgent=no",
+            "ForwardX11=no",
+            "PermitLocalCommand=no",
+            "PreferredAuthentications=publickey",
+            "GSSAPIAuthentication=no",
+            "ConnectTimeout=10",
+            "ServerAliveInterval=5",
+            "ServerAliveCountMax=2",
+        ] {
+            arguments.extend(["-o".into(), option.into()]);
+        }
+        arguments.extend([
+            "-o".into(),
+            format!("UserKnownHostsFile=\"{path_arg}\""),
+            "-l".into(),
+            self.user,
+            "-p".into(),
+            self.port.to_string(),
+            "--".into(),
+            self.host,
+        ]);
+        Ok(PinnedSshWorkspace {
+            program,
+            arguments,
+            cwd: self.cwd,
+            executable: self.executable,
+            _pin_directory: pin_directory,
+        })
+    }
+}
+
+impl PinnedSshWorkspace {
+    pub async fn connect(&self) -> AppResult<WorkspaceRpc> {
+        let mut command = Command::new(&self.program);
+        command.arg("-T").args(&self.arguments).arg(format!(
+            "cd {} && test \"$(pwd -P)\" = {} && exec {} workspace-rpc --cwd {}",
+            shell_literal(&self.cwd),
+            shell_literal(&self.cwd),
+            shell_literal(&self.executable),
+            shell_literal(&self.cwd),
+        ));
+        WorkspaceRpc::connect_restricted(command, &self.cwd).await
+    }
+
+    pub fn terminal(&self) -> portable_pty::CommandBuilder {
+        let mut command = portable_pty::CommandBuilder::new(&self.program);
+        command.arg("-tt");
+        command.args(&self.arguments);
+        command.arg(format!(
+            "cd {} && exec /bin/sh -c {} pragent-ssh-terminal {}",
+            shell_literal(&self.cwd),
+            shell_literal(REMOTE_SHELL),
+            shell_literal(&self.cwd),
+        ));
+        command
+    }
+}
+
+fn shell_literal(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\"'\"'"))
+}
+
+fn ssh_program() -> AppResult<PathBuf> {
+    let candidates = if cfg!(windows) {
+        std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .filter(|root| root.is_absolute())
+            .map(|root| root.join("System32/OpenSSH/ssh.exe"))
+            .into_iter()
+            .collect::<Vec<_>>()
+    } else {
+        vec![
+            PathBuf::from("/usr/bin/ssh"),
+            PathBuf::from("/usr/local/bin/ssh"),
+        ]
+    };
+    candidates
+        .into_iter()
+        .find(|path| path.is_file())
+        .ok_or_else(|| AppError::Config("The system OpenSSH client is not installed".into()))
 }
 
 fn wsl_program() -> AppResult<PathBuf> {
@@ -159,14 +326,21 @@ pub struct WorkspaceRpc {
 #[derive(Default)]
 pub struct RemoteWorkspaceManager {
     active: Mutex<Option<ActiveWorkspace>>,
+    connecting: Mutex<()>,
 }
 
 struct ActiveWorkspace {
     id: String,
-    target: WslWorkspace,
+    target: RemoteTarget,
     connection: Arc<Mutex<WorkspaceRpc>>,
     cancel: CancellationToken,
     prompt: Option<CancellationToken>,
+}
+
+#[derive(Clone)]
+enum RemoteTarget {
+    Wsl(WslWorkspace),
+    Ssh(PinnedSshWorkspace),
 }
 
 impl Drop for ActiveWorkspace {
@@ -199,8 +373,24 @@ pub enum WorkspaceAgentStatus {
 
 impl RemoteWorkspaceManager {
     pub async fn connect_wsl(&self, target: WslWorkspace) -> AppResult<RemoteWorkspaceConnection> {
-        let mut active = self.active.lock().await;
+        let _connecting = self.connecting.lock().await;
         let connection = target.connect().await?;
+        self.activate(RemoteTarget::Wsl(target), connection).await
+    }
+
+    pub async fn connect_ssh(&self, target: SshWorkspace) -> AppResult<RemoteWorkspaceConnection> {
+        let _connecting = self.connecting.lock().await;
+        let target = target.pin()?;
+        let connection = target.connect().await?;
+        self.activate(RemoteTarget::Ssh(target), connection).await
+    }
+
+    async fn activate(
+        &self,
+        target: RemoteTarget,
+        connection: WorkspaceRpc,
+    ) -> AppResult<RemoteWorkspaceConnection> {
+        let mut active = self.active.lock().await;
         let identity = connection.identity()?.clone();
         let connection_id = uuid::Uuid::new_v4().to_string();
         *active = Some(ActiveWorkspace {
@@ -313,7 +503,12 @@ impl RemoteWorkspaceManager {
     pub async fn terminal_command(
         &self,
         id: &str,
-    ) -> AppResult<(portable_pty::CommandBuilder, CancellationToken)> {
+    ) -> AppResult<(
+        portable_pty::CommandBuilder,
+        String,
+        CancellationToken,
+        impl Send + 'static,
+    )> {
         let (target, cancel, connection) = self
             .active
             .lock()
@@ -344,11 +539,25 @@ impl RemoteWorkspaceManager {
             return Err(connection_lost());
         }
         confirmed?;
-        Ok((target.terminal()?, cancel))
+        let (command, name) = match &target {
+            RemoteTarget::Wsl(wsl) => (wsl.terminal()?, "WSL Bash"),
+            RemoteTarget::Ssh(ssh) => (ssh.terminal(), "SSH Bash"),
+        };
+        Ok((command, name.into(), cancel, target))
     }
 }
 
 impl WorkspaceRpc {
+    async fn connect_restricted(command: Command, cwd: &str) -> AppResult<Self> {
+        let connection = Self::connect(command, cwd).await?;
+        if connection.identity()?.agent_mode.as_deref() != Some("readOnly") {
+            return Err(AppError::Config(
+                "Remote CLI does not support restricted workspace sessions".into(),
+            ));
+        }
+        Ok(connection)
+    }
+
     async fn connect(mut command: Command, cwd: &str) -> AppResult<Self> {
         #[cfg(windows)]
         command.creation_flags(0x08000000);

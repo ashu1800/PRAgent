@@ -1,0 +1,45 @@
+name: SSH Workspace Preflight
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - .github/workflows/ssh-workspace-preflight.yml
+      - scripts/ssh-workspace-preflight.sh
+      - scripts/remote-workspace-model-fixture.py
+      - src-tauri/examples/remote_workspace_client.rs
+      - src-tauri/src/workspace/remote.rs
+      - src-tauri/src/commands/remote_workspace_cmd.rs
+      - src-tauri/src/cli/mod.rs
+      - src-tauri/src/agent/runner.rs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  openssh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - name: Install Tauri and OpenSSH dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev pkg-config openssh-server
+      - name: Build CLI and SSH desktop client fixture
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          cargo build --locked --manifest-path src-tauri/Cargo.toml --bin pragent-cli --example remote_workspace_client
+      - name: Verify the SSH workspace through native OpenSSH and PTY
+        run: bash scripts/ssh-workspace-preflight.sh src-tauri/target/debug/pragent-cli src-tauri/target/debug/examples/remote_workspace_client

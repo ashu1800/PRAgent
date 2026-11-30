@@ -2,10 +2,12 @@ import { expect, test } from "@playwright/test";
 
 test.use({ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" });
 
-test("WSL preview stays bound to the remote connection and clears stale content", async ({ page }) => {
+for (const mode of ["wsl", "ssh"] as const) {
+test(`${mode.toUpperCase()} preview stays bound to the remote connection and clears stale content`, async ({ page }) => {
+  const name = mode === "wsl" ? "WSL 工作区预览" : "SSH 工作区";
   await page.goto("/");
   await page.getByRole("button", { name: "应用", exact: true }).waitFor();
-  const calls = await page.evaluateHandle(() => {
+  const calls = await page.evaluateHandle((mode) => {
     const ipc = (window as unknown as {
       __TAURI_INTERNALS__: {
         invoke(command: string, args?: Record<string, unknown>): Promise<unknown>;
@@ -22,9 +24,9 @@ test("WSL preview stays bound to the remote connection and clears stale content"
       }
       if (!command.startsWith("remote_workspace_")) return original(command, args);
       received.push({ command, args });
-      if (command === "remote_workspace_connect_wsl") {
+      if (command === `remote_workspace_connect_${mode}`) {
         const count = received.filter((call) => call.command === command).length;
-        return { connectionId: `wsl-${count}`, identity: { workspaceProtocol: 1, cwd: "/home/fixture/project", arch: "x86_64", os: "linux" } };
+        return { connectionId: `${mode}-${count}`, identity: { workspaceProtocol: 1, cwd: "/home/fixture/project", arch: "x86_64", os: "linux" } };
       }
       if (command === "remote_workspace_disconnect") { finishPrompt?.("aborted"); return; }
       if (command === "remote_workspace_terminal") return { terminalId: "remote-pty", shellName: "WSL Bash" };
@@ -46,20 +48,26 @@ test("WSL preview stays bound to the remote connection and clears stale content"
         return { files: ["remote.txt", "offline.txt"].map((name) => ({ name, relPath: name, isDir: false })) };
       }
       if (query.kind === "gitStatus") return { isGitRepo: true, branch: "remote-branch", files: [] };
-      if (query.path === "offline.txt") throw new Error("Disconnected WSL fixture");
+      if (query.path === "offline.txt") throw new Error("Disconnected remote fixture");
       return { relPath: query.path, kind: "text", content: "Remote only fixture" };
     };
     return received;
-  });
+  }, mode);
   await page.getByRole("button", { name: "应用", exact: true }).click();
-  await page.getByRole("button", { name: "WSL 工作区预览" }).click();
-  const dialog = page.getByRole("dialog", { name: "WSL 工作区预览" });
-  await dialog.getByLabel("发行版名称").fill("Debian-13");
+  await page.getByRole("button", { name }).click();
+  const dialog = page.getByRole("dialog", { name });
+  if (mode === "wsl") await dialog.getByLabel("发行版名称").fill("Debian-13");
+  else {
+    await dialog.getByLabel("主机名或 IP").fill("fixture.example");
+    await dialog.getByLabel("SSH 用户名").fill("tester");
+    await dialog.getByLabel("SSH 端口").fill("2222");
+    await dialog.getByLabel("已核对的 SSH 主机公钥").fill("ssh-ed25519 fixture-public-key");
+  }
   await dialog.getByLabel("工作区绝对路径").fill("/home/fixture/project");
   await dialog.getByRole("button", { name: "连接", exact: true }).click();
   await expect(dialog.getByText("remote-branch")).toBeVisible();
-  await dialog.getByRole("button", { name: "WSL 终端", exact: true }).click();
-  await expect(dialog.getByText("终端在线，命令在 WSL 内执行")).toBeVisible();
+  await dialog.getByRole("button", { name: `${mode.toUpperCase()} 终端`, exact: true }).click();
+  await expect(dialog.getByText(mode === "wsl" ? "终端在线，命令在 WSL 内执行" : "终端在线，命令在 SSH 主机执行")).toBeVisible();
   await dialog.getByRole("button", { name: "remote.txt" }).click();
   await expect(dialog.getByText("Remote only fixture")).toBeVisible();
   await dialog.getByRole("button", { name: "远端只读 Agent", exact: true }).click();
@@ -70,7 +78,7 @@ test("WSL preview stays bound to the remote connection and clears stale content"
   await dialog.getByRole("button", { name: "停止回答" }).click();
   await expect(dialog.getByText("已停止 · read")).toBeVisible();
   await dialog.getByRole("button", { name: "offline.txt" }).click();
-  await expect(dialog.getByRole("alert")).toContainText("Disconnected WSL fixture");
+  await expect(dialog.getByRole("alert")).toContainText("Disconnected remote fixture");
   await expect(dialog.getByText("Remote only fixture")).toHaveCount(0);
   await expect(dialog.getByText("Remote Agent fixture")).toHaveCount(0);
   await expect.poll(async () => (await calls.jsonValue()).some((call) => call.command === "terminal_kill")).toBe(true);
@@ -78,12 +86,16 @@ test("WSL preview stays bound to the remote connection and clears stale content"
   await expect(dialog.getByText("remote-branch")).toBeVisible();
   await dialog.getByRole("button", { name: "关闭", exact: true }).click();
   await expect(dialog).toHaveCount(0);
-  await expect.poll(async () => (await calls.jsonValue()).at(-1)?.args?.connectionId).toBe("wsl-2");
+  await expect.poll(async () => (await calls.jsonValue()).at(-1)?.args?.connectionId).toBe(`${mode}-2`);
   const recorded = await calls.jsonValue();
-  expect(recorded[0]?.args?.target).toEqual({ distribution: "Debian-13", cwd: "/home/fixture/project", executable: "/usr/local/bin/pragent-cli" });
-  expect(recorded.find((call) => (call.args?.query as { path?: string } | undefined)?.path === "remote.txt")?.args?.connectionId).toBe("wsl-1");
-  expect(recorded.find((call) => call.command === "remote_workspace_terminal")?.args?.connectionId).toBe("wsl-1");
-  expect(recorded.filter((call) => call.command === "remote_workspace_prompt").map((call) => [call.args?.connectionId, call.args?.message])).toEqual([["wsl-1", "Read remote.txt"]]);
-  expect(recorded.find((call) => call.command === "remote_workspace_stop_prompt")?.args?.connectionId).toBe("wsl-1");
+  expect(recorded[0]?.args?.target).toEqual({
+    ...(mode === "wsl" ? { distribution: "Debian-13" } : { host: "fixture.example", user: "tester", port: 2222, hostKey: "ssh-ed25519 fixture-public-key" }),
+    cwd: "/home/fixture/project", executable: "/usr/local/bin/pragent-cli",
+  });
+  expect(recorded.find((call) => (call.args?.query as { path?: string } | undefined)?.path === "remote.txt")?.args?.connectionId).toBe(`${mode}-1`);
+  expect(recorded.find((call) => call.command === "remote_workspace_terminal")?.args?.connectionId).toBe(`${mode}-1`);
+  expect(recorded.filter((call) => call.command === "remote_workspace_prompt").map((call) => [call.args?.connectionId, call.args?.message])).toEqual([[`${mode}-1`, "Read remote.txt"]]);
+  expect(recorded.find((call) => call.command === "remote_workspace_stop_prompt")?.args?.connectionId).toBe(`${mode}-1`);
   expect(recorded.at(-1)?.command).toBe("remote_workspace_disconnect");
 });
+}

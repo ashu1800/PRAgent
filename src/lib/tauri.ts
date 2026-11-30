@@ -41,6 +41,7 @@ import type {
   QueuedInput,
   ResourcesBundle,
   RemoteGitStatus,
+  SshWorkspaceTarget,
   RemoteWorkspaceConnection,
   RunReport,
   SessionLoadedState,
@@ -613,6 +614,10 @@ export const api = {
   // Workspace
   remoteWorkspaceConnectWsl(target: WslWorkspaceTarget): Promise<RemoteWorkspaceConnection> {
     return invoke("remote_workspace_connect_wsl", { target });
+  },
+
+  remoteWorkspaceConnectSsh(target: SshWorkspaceTarget): Promise<RemoteWorkspaceConnection> {
+    return invoke("remote_workspace_connect_ssh", { target });
   },
 
   async remoteWorkspaceTree(connectionId: string, path?: string): Promise<FileTreeNode[]> {

@@ -46,6 +46,7 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
         .manage(workspace::remote::RemoteWorkspaceManager::default())
         .invoke_handler(tauri::generate_handler![
             commands::remote_workspace_cmd::remote_workspace_connect_wsl,
+            commands::remote_workspace_cmd::remote_workspace_connect_ssh,
             commands::remote_workspace_cmd::remote_workspace_query,
             commands::remote_workspace_cmd::remote_workspace_disconnect,
             commands::remote_workspace_cmd::remote_workspace_prompt,

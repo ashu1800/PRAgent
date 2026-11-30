@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 const [distro, cli, desktopFixture] = process.argv.slice(2);
 assert.equal(process.platform, 'win32', 'This check must launch WSL from Windows');
@@ -10,8 +11,8 @@ assert.ok(cli?.startsWith('/') && !cli.startsWith('/mnt/'), 'Use a Linux CLI pat
 const fixture = `/tmp/pragent-wsl-${randomUUID()}`;
 const workspace = `${fixture}/workspace`;
 const config = `${fixture}/profile`;
-const filename = 'wsl runtime.txt';
-const content = 'WSL runtime canary\r\n工作区\r\n';
+const filename = 'remote runtime.txt';
+const content = 'Remote runtime canary\r\n工作区\r\n';
 function run(program, args, { cwd = '/', input } = {}) {
   const result = spawnSync('wsl.exe', ['--distribution', distro, '--cd', cwd, '--exec', program, ...args], {
     input, encoding: 'utf8', timeout: 30_000, windowsHide: true,
@@ -21,36 +22,6 @@ function run(program, args, { cwd = '/', input } = {}) {
   return result.stdout;
 }
 
-const modelFixture = String.raw`
-import http.server, json, sys
-
-class Model(http.server.BaseHTTPRequestHandler):
-    def do_POST(self):
-        request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-        tools = {tool['function']['name'] for tool in request['tools']}
-        assert tools == {'read', 'ls', 'find', 'grep'}
-        messages = request['messages']
-        result = next((message for message in reversed(messages) if message['role'] == 'tool'), None)
-        if result is None:
-            calls = [{'index': 0, 'id': 'wsl-read', 'type': 'function', 'function': {
-                'name': 'read', 'arguments': json.dumps({'path': 'wsl runtime.txt'})}}]
-            delta, reason = {'tool_calls': calls}, 'tool_calls'
-        else:
-            assert 'WSL runtime canary' in result['content']
-            delta, reason = {'content': 'Read confirmed inside WSL2'}, 'stop'
-        self.send_response(200)
-        self.send_header('Content-Type', 'text/event-stream')
-        self.end_headers()
-        for payload in [{'delta': delta}, {'delta': {}, 'finish_reason': reason}]:
-            self.wfile.write(('data: ' + json.dumps({'choices': [{'index': 0, **payload}]}) + '\n\n').encode())
-        self.wfile.write(b'data: [DONE]\n\n')
-
-server = http.server.HTTPServer(('127.0.0.1', 0), Model)
-with open(sys.argv[1], 'w') as port:
-    print(server.server_port, file=port)
-server.serve_forever()
-`;
-
 const kernel = run('cat', ['/proc/sys/kernel/osrelease']).trim();
 assert.match(kernel, /microsoft-standard.*wsl2/i);
 run('mkdir', ['--', fixture]);
@@ -58,7 +29,7 @@ try {
   run('mkdir', ['--', workspace, config]);
   run('tee', [filename], { cwd: workspace, input: content });
   run('tee', [`${config}/settings.json`], { input: '{"shellPath":"/bin/bash"}' });
-  run('git', ['init', '-q', '-b', 'wsl-fixture'], { cwd: workspace });
+  run('git', ['init', '-q', '-b', 'remote-fixture'], { cwd: workspace });
   const commands = {
     protocol: { type: 'get_protocol' },
     workspace: { type: 'workspace_info' },
@@ -86,10 +57,10 @@ try {
   assert.equal(replies.get('workspace').cwd, workspace);
   assert.ok(replies.get('tree').files.some((file) => file.relPath === filename));
   assert.equal(replies.get('preview').content, content);
-  assert.equal(replies.get('git').branch, 'wsl-fixture');
+  assert.equal(replies.get('git').branch, 'remote-fixture');
   assert.deepEqual(replies.get('git').files, [{ path: filename, index: '?', worktree: '?' }]);
   assert.equal(replies.get('bash').exitCode, 0);
-  assert.deepEqual(replies.get('bash').output.trim().split('\n'), [workspace, kernel, 'wsl-fixture']);
+  assert.deepEqual(replies.get('bash').output.trim().split('\n'), [workspace, kernel, 'remote-fixture']);
   console.log('WSL2 workspace preflight: CLI, files, Git and Shell agree');
   if (desktopFixture) {
     const model = `${fixture}/model.py`;
@@ -97,7 +68,7 @@ try {
     const pidFile = `${fixture}/pid`;
     const wrappedCli = `${fixture}/pragent-cli`;
     const quote = (value) => `'${value.replaceAll("'", "'\"'\"'")}'`;
-    run('tee', [model], { input: modelFixture });
+    run('tee', [model], { input: readFileSync(new URL('./remote-workspace-model-fixture.py', import.meta.url), 'utf8') });
     run('tee', [wrappedCli], { input: `#!/bin/sh\nexec env PRAGENT_AGENT_DIR=${quote(config)} ${quote(cli)} "$@"\n` });
     run('chmod', ['700', wrappedCli]);
     const port = run('/bin/sh', ['-c', 'python3 "$1" "$2" </dev/null >"$3" 2>&1 & echo $! >"$4"; for i in $(seq 1 50); do if test -s "$2"; then cat "$2"; exit 0; fi; sleep .1; done; cat "$3" >&2; exit 1', 'fixture', model, portFile, `${fixture}/model.log`, pidFile]).trim();

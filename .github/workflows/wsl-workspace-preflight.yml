@@ -6,7 +6,8 @@ on:
     paths:
       - .github/workflows/wsl-workspace-preflight.yml
       - scripts/wsl-workspace-preflight.mjs
-      - src-tauri/examples/wsl_workspace_client.rs
+      - scripts/remote-workspace-model-fixture.py
+      - src-tauri/examples/remote_workspace_client.rs
       - src-tauri/src/workspace/remote.rs
       - src-tauri/src/commands/remote_workspace_cmd.rs
       - src-tauri/src/cli/mod.rs
@@ -50,7 +51,7 @@ jobs:
           Write-Host "Source and frontend dist archives ready for WSL copy"
       - name: Build Windows desktop client fixture
         shell: pwsh
-        run: cargo build --locked --manifest-path src-tauri/Cargo.toml --target-dir src-tauri/target --example wsl_workspace_client
+        run: cargo build --locked --manifest-path src-tauri/Cargo.toml --target-dir src-tauri/target --example remote_workspace_client
       - name: Build Linux CLI inside WSL2
         shell: wsl-bash {0}
         run: |
@@ -69,4 +70,4 @@ jobs:
           install -m 700 /tmp/pragent-wsl-target/debug/pragent-cli /var/tmp/pragent-wsl-fixture-cli
       - name: Verify host-to-WSL workspace identity
         shell: pwsh
-        run: node scripts/wsl-workspace-preflight.mjs Debian-13 /var/tmp/pragent-wsl-fixture-cli src-tauri/target/debug/examples/wsl_workspace_client.exe
+        run: node scripts/wsl-workspace-preflight.mjs Debian-13 /var/tmp/pragent-wsl-fixture-cli src-tauri/target/debug/examples/remote_workspace_client.exe

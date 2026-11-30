@@ -4,15 +4,21 @@ import { File, Folder, GitBranch, X } from "lucide-react";
 import { api } from "@/lib/tauri";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { useI18n } from "@/lib/i18n";
-import type { FilePreviewPayload, FileTreeNode, RemoteGitStatus, RemoteWorkspaceConnection, WslWorkspaceTarget } from "@/types/ipc";
+import type { FilePreviewPayload, FileTreeNode, RemoteGitStatus, RemoteWorkspaceConnection, SshWorkspaceTarget, WslWorkspaceTarget } from "@/types/ipc";
 import RemoteAgentSession from "./RemoteAgentSession";
 
 const inputClass = "w-full rounded-lg border border-bd-strong bg-composer px-3 py-2 text-sm text-tx-primary focus-visible:outline focus-visible:outline-bd-focus";
 const buttonClass = "rounded-lg border border-bd-subtle px-3 py-2 text-xs text-tx-primary hover:bg-hover disabled:opacity-50";
-const initialTarget: WslWorkspaceTarget = { distribution: "", cwd: "", executable: "/usr/local/bin/pragent-cli" };
+const initialTarget = { distribution: "", host: "", user: "", port: "22", hostKey: "", cwd: "", executable: "/usr/local/bin/pragent-cli" };
+const wslFields = ["distribution", "cwd", "executable"] as const;
+const sshFields = ["host", "user", "port", "hostKey", "cwd", "executable"] as const;
+const fieldLabel = {
+  distribution: "remote.wsl.distribution", cwd: "remote.wsl.cwd", executable: "remote.wsl.executable",
+  host: "remote.ssh.host", user: "remote.ssh.user", port: "remote.ssh.port", hostKey: "remote.ssh.hostKey",
+} as const;
 const RemoteTerminal = lazy(() => import("./RemoteTerminal"));
 
-export default function WslWorkspaceDialog({ onClose }: { onClose: () => void }) {
+export default function RemoteWorkspaceDialog({ mode, onClose }: { mode: "wsl" | "ssh"; onClose: () => void }) {
   const { t } = useI18n();
   const title = useId();
   const dialog = useFocusTrap<HTMLDivElement>(true);
@@ -62,7 +68,10 @@ export default function WslWorkspaceDialog({ onClose }: { onClose: () => void })
   async function connect(event: FormEvent) {
     event.preventDefault();
     await perform(async () => {
-      const next = await api.remoteWorkspaceConnectWsl(target);
+      const { distribution, host, user, port, hostKey, cwd, executable } = target;
+      const next = mode === "wsl"
+        ? await api.remoteWorkspaceConnectWsl({ distribution, cwd, executable } satisfies WslWorkspaceTarget)
+        : await api.remoteWorkspaceConnectSsh({ host: host.trim(), user: user.trim(), port: Number(port), hostKey: hostKey.trim(), cwd, executable } satisfies SshWorkspaceTarget);
       if (closed.current) {
         await api.remoteWorkspaceDisconnect(next.connectionId);
         return;
@@ -138,18 +147,20 @@ export default function WslWorkspaceDialog({ onClose }: { onClose: () => void })
         className="w-full max-w-3xl max-h-[85vh] overflow-auto rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-elevated text-tx-primary dsw-shadow-popover">
         <header className="flex items-start justify-between gap-4 border-b border-bd-subtle p-4">
           <div>
-            <h2 id={title} className="text-sm font-semibold">{t("remote.wsl.title")}</h2>
-            <p className="mt-1 text-xs text-tx-secondary">{t("remote.wsl.help")}</p>
+            <h2 id={title} className="text-sm font-semibold">{t(`remote.${mode}.title`)}</h2>
+            <p className="mt-1 text-xs text-tx-secondary">{t(`remote.${mode}.help`)}</p>
           </div>
           <button className={buttonClass} type="button" aria-label={t("chat.dismiss")} onClick={onClose}><X className="size-4" /></button>
         </header>
         <div className="space-y-4 p-4">
           <form onSubmit={(event) => void connect(event)} className="space-y-3">
             <fieldset disabled={busy || Boolean(connection)} className="grid gap-3 sm:grid-cols-2">
-              {(["distribution", "cwd", "executable"] as const).map((field) => (
+              {(mode === "wsl" ? wslFields : sshFields).map((field) => (
                 <label key={field} className="space-y-1 text-xs text-tx-secondary">
-                  <span>{t(`remote.wsl.${field}`)}</span>
+                  <span>{t(fieldLabel[field])}</span>
                   <input className={inputClass} value={target[field]} required autoComplete="off" spellCheck={false}
+                    type={field === "port" ? "number" : "text"}
+                    min={field === "port" ? 1 : undefined} max={field === "port" ? 65_535 : undefined}
                     maxLength={field === "distribution" ? 128 : 4096}
                     onChange={(event) => setTarget((old) => ({ ...old, [field]: event.target.value }))} />
                 </label>
@@ -164,14 +175,14 @@ export default function WslWorkspaceDialog({ onClose }: { onClose: () => void })
           {error && <p role="alert" className="break-words rounded-lg bg-danger-bg p-3 text-xs text-danger">{error}</p>}
           {connection && (
             <section className="space-y-3">
-              <p className="break-all text-xs text-tx-secondary">WSL · {target.distribution} · {connection.identity.cwd} · {connection.identity.arch}</p>
+              <p className="break-all text-xs text-tx-secondary">{mode === "wsl" ? `WSL · ${target.distribution}` : `SSH · ${target.user}@${target.host}:${target.port}`} · {connection.identity.cwd} · {connection.identity.arch}</p>
               <div className="flex flex-wrap gap-2">
                 <button className={buttonClass} type="button" aria-expanded={terminalOpen} disabled={busy || agentBusy}
-                  onClick={() => setTerminalOpen((open) => !open)}>{t("remote.wsl.terminal")}</button>
+                  onClick={() => setTerminalOpen((open) => !open)}>{t(`remote.${mode}.terminal`)}</button>
                 <button className={buttonClass} type="button" aria-expanded={agentOpen} disabled={busy || agentOpen}
                   onClick={() => setAgentOpen(true)}>{t("remote.agent.title")}</button>
               </div>
-              {terminalOpen && <Suspense fallback={<p role="status">{t("remote.wsl.terminal.connecting")}</p>}><RemoteTerminal key={connection.connectionId} connectionId={connection.connectionId} /></Suspense>}
+              {terminalOpen && <Suspense fallback={<p role="status">{t(`remote.${mode}.terminal.connecting`)}</p>}><RemoteTerminal key={connection.connectionId} connectionId={connection.connectionId} mode={mode} /></Suspense>}
               {agentOpen && <RemoteAgentSession key={connection.connectionId} connectionId={connection.connectionId}
                 onDisconnected={(cause) => agentDisconnected(connection.connectionId, cause)}
                 onBusyChange={(next) => { if (!closed.current && activeId.current === connection.connectionId) setAgentBusy(next); }} />}

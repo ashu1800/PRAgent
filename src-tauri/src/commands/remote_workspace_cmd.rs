@@ -7,8 +7,8 @@ use tauri::State;
 use crate::error::AppResult;
 use crate::terminal::pty::{TerminalEvent, TerminalManager};
 use crate::workspace::remote::{
-    RemoteWorkspaceConnection, RemoteWorkspaceManager, WorkspaceAgentEvent, WorkspaceAgentStatus,
-    WorkspaceQuery, WslWorkspace,
+    RemoteWorkspaceConnection, RemoteWorkspaceManager, SshWorkspace, WorkspaceAgentEvent,
+    WorkspaceAgentStatus, WorkspaceQuery, WslWorkspace,
 };
 
 #[tauri::command]
@@ -17,6 +17,14 @@ pub async fn remote_workspace_connect_wsl(
     target: WslWorkspace,
 ) -> AppResult<RemoteWorkspaceConnection> {
     manager.connect_wsl(target).await
+}
+
+#[tauri::command]
+pub async fn remote_workspace_connect_ssh(
+    manager: State<'_, RemoteWorkspaceManager>,
+    target: SshWorkspace,
+) -> AppResult<RemoteWorkspaceConnection> {
+    manager.connect_ssh(target).await
 }
 
 #[tauri::command]
@@ -70,7 +78,8 @@ pub async fn remote_workspace_terminal(
     rows: u16,
     on_data: Channel<TerminalEvent>,
 ) -> AppResult<super::terminal_cmd::TerminalSpawned> {
-    let (command, cancelled) = manager.terminal_command(&connection_id).await?;
+    let (command, shell_name, cancelled, launch_guard) =
+        manager.terminal_command(&connection_id).await?;
     let term_mgr = Arc::clone(terminals.inner());
     let exit = tokio_util::sync::CancellationToken::new();
     let observed_exit = exit.clone();
@@ -83,12 +92,13 @@ pub async fn remote_workspace_terminal(
     });
     let spawn_mgr = Arc::clone(&term_mgr);
     let (terminal_id, shell_name) = tauri::async_runtime::spawn_blocking(move || {
-        spawn_mgr.spawn_command(command, "WSL Bash".into(), cols, rows, channel)
+        spawn_mgr.spawn_command(command, shell_name, cols, rows, channel)
     })
     .await
     .map_err(|error| crate::error::AppError::Terminal(error.to_string()))??;
     let id = terminal_id.clone();
     tauri::async_runtime::spawn(async move {
+        let _launch_guard = launch_guard;
         tokio::select! {
             _ = cancelled.cancelled() => {
                 let _ = tauri::async_runtime::spawn_blocking(move || term_mgr.kill(&id)).await;

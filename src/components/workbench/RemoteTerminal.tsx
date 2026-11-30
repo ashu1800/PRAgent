@@ -5,7 +5,7 @@ import "@xterm/xterm/css/xterm.css";
 import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
 
-export default function RemoteTerminal({ connectionId }: { connectionId: string }) {
+export default function RemoteTerminal({ connectionId, mode }: { connectionId: string; mode: "wsl" | "ssh" }) {
   const { t } = useI18n();
   const host = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<"connecting" | "online" | "closed">("connecting");
@@ -75,9 +75,9 @@ export default function RemoteTerminal({ connectionId }: { connectionId: string 
 
   return (
     <div className="space-y-2 rounded-lg border border-bd-subtle p-2">
-      <p role="status" className="text-xs text-tx-secondary">{t(`remote.wsl.terminal.${status}`)}</p>
+      <p role="status" className="text-xs text-tx-secondary">{t(`remote.${mode}.terminal.${status}`)}</p>
       {error && <p role="alert" className="break-words text-xs text-danger">{error}</p>}
-      <div ref={host} className="h-56 overflow-hidden rounded" aria-label={t("remote.wsl.terminal")} />
+      <div ref={host} className="h-56 overflow-hidden rounded" aria-label={t(`remote.${mode}.terminal`)} />
     </div>
   );
 }

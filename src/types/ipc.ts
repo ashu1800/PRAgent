@@ -1118,6 +1118,15 @@ export interface WslWorkspaceTarget {
   executable: string;
 }
 
+export interface SshWorkspaceTarget {
+  host: string;
+  user: string;
+  port: number;
+  hostKey: string;
+  cwd: string;
+  executable: string;
+}
+
 export interface RemoteWorkspaceConnection {
   connectionId: string;
   identity: { workspaceProtocol: number; cwd: string; os: string; arch: string };
