@@ -1456,6 +1456,24 @@ pub enum RpcCommand {
         #[serde(default)]
         id: Option<String>,
     },
+    WorkspaceInfo {
+        #[serde(default)]
+        id: Option<String>,
+    },
+    WorkspaceTree {
+        #[serde(default)]
+        id: Option<String>,
+        path: Option<String>,
+    },
+    WorkspacePreview {
+        #[serde(default)]
+        id: Option<String>,
+        path: String,
+    },
+    WorkspaceGitStatus {
+        #[serde(default)]
+        id: Option<String>,
+    },
     GetMessages {
         #[serde(default)]
         id: Option<String>,
@@ -1581,6 +1599,10 @@ impl RpcCommand {
             | RpcCommand::Abort { id }
             | RpcCommand::GetProtocol { id }
             | RpcCommand::GetState { id }
+            | RpcCommand::WorkspaceInfo { id }
+            | RpcCommand::WorkspaceTree { id, .. }
+            | RpcCommand::WorkspacePreview { id, .. }
+            | RpcCommand::WorkspaceGitStatus { id }
             | RpcCommand::GetMessages { id }
             | RpcCommand::SetModel { id, .. }
             | RpcCommand::CycleModel { id }
@@ -1613,6 +1635,10 @@ impl RpcCommand {
             RpcCommand::Abort { .. } => "abort",
             RpcCommand::GetProtocol { .. } => "get_protocol",
             RpcCommand::GetState { .. } => "get_state",
+            RpcCommand::WorkspaceInfo { .. } => "workspace_info",
+            RpcCommand::WorkspaceTree { .. } => "workspace_tree",
+            RpcCommand::WorkspacePreview { .. } => "workspace_preview",
+            RpcCommand::WorkspaceGitStatus { .. } => "workspace_git_status",
             RpcCommand::GetMessages { .. } => "get_messages",
             RpcCommand::SetModel { .. } => "set_model",
             RpcCommand::CycleModel { .. } => "cycle_model",
@@ -1837,6 +1863,14 @@ where
                 "protocol": "pragent-cli",
                 "version": CLI_PROTOCOL_VERSION,
             }))),
+            command @ (RpcCommand::WorkspaceInfo { .. } | RpcCommand::WorkspaceTree { .. } |
+                RpcCommand::WorkspacePreview { .. } | RpcCommand::WorkspaceGitStatus { .. }) => {
+                let session_arc = get_rpc_session(&state, &current_session_id)?;
+                let header = session_arc.lock().await.header.clone();
+                let response = tokio::task::spawn_blocking(move || workspace_query(command, &header))
+                    .await.map_err(|_| AppError::Internal("Workspace query did not finish".into()))??;
+                Ok(Some(response))
+            }
             RpcCommand::GetState { .. } => {
                 let session_arc = get_rpc_session(&state, &current_session_id)?;
                 let mgr = session_arc.lock().await;
@@ -2321,6 +2355,56 @@ where
     let _ = writer_task.await;
 
     Ok(())
+}
+
+fn workspace_query(
+    command: RpcCommand,
+    header: &crate::session::schema::SessionHeader,
+) -> AppResult<Value> {
+    use std::path::Component;
+
+    let path_check = |path: &str| {
+        if path.is_empty()
+            || path.trim() != path
+            || path.len() > 4096
+            || path.chars().any(char::is_control)
+            || Path::new(path)
+                .components()
+                .any(|part| !matches!(part, Component::Normal(_)))
+        {
+            Err(AppError::InvalidArg(
+                "Use a relative path inside the current workspace".into(),
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    header.ensure_workspace_available()?;
+    let cwd = Path::new(&header.cwd).canonicalize()?;
+    if !cwd.is_dir() {
+        return Err(AppError::InvalidArg(
+            "The workspace directory is unavailable".into(),
+        ));
+    }
+    match command {
+        RpcCommand::WorkspaceInfo { .. } => Ok(json!({
+            "cwd": crate::workspace::format_display_path(&cwd), "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "workspaceProtocol": 1,
+        })),
+        RpcCommand::WorkspaceTree { path, .. } => {
+            path.as_deref().map(path_check).transpose()?;
+            Ok(json!({"files": crate::workspace::list_workspace_tree(&cwd, path.as_deref(), 1)?}))
+        }
+        RpcCommand::WorkspacePreview { path, .. } => {
+            path_check(&path)?;
+            Ok(serde_json::to_value(crate::workspace::read_rpc_preview(
+                &cwd, &path,
+            )?)?)
+        }
+        RpcCommand::WorkspaceGitStatus { .. } => crate::workspace::git::workspace_status(&cwd),
+        _ => Err(AppError::Internal("Unknown workspace query".into())),
+    }
 }
 
 fn get_rpc_session(

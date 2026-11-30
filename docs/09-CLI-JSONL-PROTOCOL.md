@@ -27,6 +27,9 @@ v1 保留已有顶层字段，只增加 `protocolVersion`，不会再套一层 `
 | --- | --- | --- |
 | `get_protocol` | 无 | `protocol`, `version` |
 | `get_state` | 无 | `sessionId`, `sessionFile`, `sessionName`, `cwd`, `isStreaming`, `pendingMessageCount`, `recoveredInputs`, `hasUnknownToolOutcomes`, `model`, `thinkingLevel`, `planMode`, `goalState`, `messageCount`, `contextStats` |
+| `workspace_info` | 无 | `workspaceProtocol: 1`、运行端 OS、架构和活动工作区的规范路径；旧版没有此能力 |
+| `workspace_tree` / `workspace_preview` | `path` 为工作区相对路径，只有 `workspace_tree` 可省略 | `{files}`（一层）／文件预览（最大 512 KiB；支持语义导航的完整文本含修订标识）；拒绝越界 |
+| `workspace_git_status` | 无 | `isGitRepo`、仓库的 `branch`、`headSha`、`files`（每项含 `path`、暂存和工作树状态字符）和 `omitted`；不生成提交快照 |
 | `get_messages` / `get_session_stats` / `get_commands` | 无 | `{messages}`（活动路径的显示记录）/ `contextStats` 对象 / `{commands}`（可用 Skills 和模板，不是 RPC 方法列表） |
 | `prompt` / `steer` / `follow_up` | `message`，可选 `images`（`data`, `mimeType`, 可选 `name`）；`prompt` 可选 `streamingBehavior`：`steer` / `followUp` | 已开始 `{runId, queued:false}` 或已排队 `{queued:true, mode}` |
 | `send_recovered` / `remove_recovered` | `itemId`；`remove_recovered` 需 `mode`：`steer` / `followUp` | 前者同启动运行，后者 `{removed}` |
@@ -44,6 +47,8 @@ v1 保留已有顶层字段，只增加 `protocolVersion`，不会再套一层 `
 | `export_html` | 可选 `outputPath` | `path` |
 
 RPC 不提供桌面的结构化问答回复、项目信任审批、MCP 登录或 Git 提交界面。`--no-tools` 只影响模型工具目录，不把显式 RPC 命令变成只读；`--no-session` 也不禁止 `export_html` 等显式写入。不要把拥有管理员权限的进程或不可信的输入直接接到此协议。
+
+`workspace_*` 命令是同一 CLI 进程的只读工作区接口：文件与 Git 都以活动会话的 cwd 为准。客户端可用 `workspace_info` 验证运行端和目录，不得在远端失联时回退到本地同名路径。只读查询并不把整条 RPC 连接变为只读，也不代表 WSL／SSH 桌面功能已交付。
 
 ## 事件
 
@@ -76,4 +81,4 @@ cargo build --manifest-path src-tauri/Cargo.toml --bin pragent-cli
 node scripts/cli-rpc-smoke.mjs
 ```
 
-脚本也接受一个已构建的 CLI 路径。它在临时目录启用只读配置，用 `--no-session --no-tools` 只发四个查询，校验版本、响应关联和空会话，不需要 API key，不启动模型、Shell 或 MCP，也不改仓库文件。
+脚本也接受一个已构建的 CLI 路径。它用 `--no-session --no-tools` 及临时 Git 仓库校验版本、空会话、同一工作区的文件和 Git 状态、中文路径、CRLF 及越界拒绝。不需要 API key，不启动模型、Shell 或 MCP，也不改项目仓库文件。

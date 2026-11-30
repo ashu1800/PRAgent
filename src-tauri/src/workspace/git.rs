@@ -127,9 +127,13 @@ struct Head {
 
 impl Head {
     fn read(root: &Path) -> Option<Self> {
-        let reference = git_string(root, &["symbolic-ref", "--quiet", "HEAD"]);
+        Self::read_with(root, OsStr::new("git"))
+    }
+
+    fn read_with(root: &Path, program: &OsStr) -> Option<Self> {
+        let reference = git_string_with(root, program, &["symbolic-ref", "--quiet", "HEAD"]);
         let target = reference.as_deref().unwrap_or("HEAD");
-        let out = git_command(root)
+        let out = git_command_with_program(root, program)
             .args(["rev-parse", "--quiet", "--verify", target])
             .output()
             .ok()?;
@@ -190,7 +194,14 @@ fn output_text(bytes: &[u8]) -> Option<&str> {
 }
 
 fn git_string(root: &Path, args: &[&str]) -> Option<String> {
-    let out = git_command(root).args(args).output().ok()?;
+    git_string_with(root, OsStr::new("git"), args)
+}
+
+fn git_string_with(root: &Path, program: &OsStr, args: &[&str]) -> Option<String> {
+    let out = git_command_with_program(root, program)
+        .args(args)
+        .output()
+        .ok()?;
     out.status
         .success()
         .then(|| output_text(&out.stdout).map(str::to_owned))?
@@ -411,24 +422,25 @@ fn staged_diffs(root: &Path, cwd: &Path, raw: &[u8]) -> (Vec<GitFileDiff>, bool)
 }
 
 fn worktree_status(root: &Path) -> Option<Vec<u8>> {
-    let filters = git_command(root)
-        .args([
-            "config",
-            "--null",
-            "--name-only",
-            "--get-regexp",
-            r"^filter\..*\.(clean|process|required)$",
-        ])
-        .output()
-        .ok()?;
-    if !filters.status.success() && filters.status.code() != Some(1) {
+    worktree_status_with(root, None)
+}
+
+fn worktree_status_with(root: &Path, bounded: Option<&OsStr>) -> Option<Vec<u8>> {
+    let command = || git_command_with_program(root, bounded.unwrap_or(OsStr::new("git")));
+    let mut filters = command();
+    filters.args([
+        "config",
+        "--null",
+        "--name-only",
+        "--get-regexp",
+        r"^filter\..*\.(clean|process|required)$",
+    ]);
+    let (status, keys) = capture_status(&mut filters, bounded.is_some())?;
+    if !status.success() && status.code() != Some(1) {
         return None;
     }
-    let mut cmd = git_command(root);
-    for key in std::str::from_utf8(&filters.stdout)
-        .ok()?
-        .split_terminator('\0')
-    {
+    let mut cmd = command();
+    for key in std::str::from_utf8(&keys).ok()?.split_terminator('\0') {
         let value = if key.ends_with(".required") {
             "false"
         } else {
@@ -436,19 +448,44 @@ fn worktree_status(root: &Path) -> Option<Vec<u8>> {
         };
         cmd.arg("-c").arg(format!("{key}={value}"));
     }
-    let out = cmd
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .args([
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=all",
-            "--no-renames",
-            "--ignore-submodules=dirty",
-        ])
-        .output()
+    cmd.env("GIT_OPTIONAL_LOCKS", "0").args([
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--no-renames",
+        "--ignore-submodules=dirty",
+    ]);
+    let (status, output) = capture_status(&mut cmd, bounded.is_some())?;
+    status.success().then_some(output)
+}
+
+fn capture_status(
+    command: &mut Command,
+    bounded: bool,
+) -> Option<(std::process::ExitStatus, Vec<u8>)> {
+    if !bounded {
+        let output = command.output().ok()?;
+        return Some((output.status, output.stdout));
+    }
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
         .ok()?;
-    out.status.success().then_some(out.stdout)
+    let mut output = Vec::new();
+    let read = child.stdout.take().and_then(|pipe| {
+        pipe.take((MAX_GIT_DIFF_BYTES + 1) as u64)
+            .read_to_end(&mut output)
+            .ok()
+    });
+    if read.is_none() || output.len() > MAX_GIT_DIFF_BYTES {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    }
+    Some((child.wait().ok()?, output))
 }
 
 fn display_path(root: &Path, cwd: &Path, path: &str) -> Option<String> {
@@ -459,6 +496,61 @@ fn display_path(root: &Path, cwd: &Path, path: &str) -> Option<String> {
     #[cfg(not(windows))]
     let relative = relative.to_owned();
     Some(relative)
+}
+
+pub(crate) fn workspace_status(cwd: &Path) -> AppResult<serde_json::Value> {
+    use serde_json::json;
+
+    let cwd = cwd.canonicalize()?;
+    let excluded = cwd
+        .ancestors()
+        .find(|dir| dir.join(".git").exists())
+        .unwrap_or(&cwd);
+    let program = super::path_program("git", excluded)
+        .ok_or_else(|| AppError::Tool("Git is unavailable".into()))?;
+    let root = git_string_with(&cwd, program.as_os_str(), &["rev-parse", "--show-toplevel"])
+        .and_then(|root| fs::canonicalize(root).ok());
+    let Some(root) = root.filter(|root| cwd.starts_with(root)) else {
+        return Ok(json!({"isGitRepo": false, "files": []}));
+    };
+    if program.canonicalize()?.starts_with(&root) {
+        return Err(AppError::Tool(
+            "Git executable must be outside the repository".into(),
+        ));
+    }
+    let status = worktree_status_with(&root, Some(program.as_os_str())).ok_or_else(|| {
+        AppError::Tool("Git status is unavailable or exceeds its output limit".into())
+    })?;
+    let head = Head::read_with(&root, program.as_os_str());
+    let mut files = Vec::new();
+    let mut omitted = false;
+    for record in status
+        .split(|byte| *byte == 0)
+        .filter(|record| !record.is_empty())
+    {
+        let [index, worktree, b' ', path @ ..] = record else {
+            omitted = true;
+            continue;
+        };
+        let Some(path) = std::str::from_utf8(path).ok() else {
+            omitted = true;
+            continue;
+        };
+        let Some(path) = display_path(&root, &cwd, path) else {
+            continue;
+        };
+        if files.len() >= 500 {
+            omitted = true;
+            break;
+        }
+        files.push(
+            json!({"path": path, "index": char::from(*index), "worktree": char::from(*worktree)}),
+        );
+    }
+    Ok(
+        json!({"isGitRepo": true, "branch": head.as_ref().and_then(|head| head.reference.as_deref()?.strip_prefix("refs/heads/")),
+        "headSha": head.as_ref().and_then(|head| head.parent.as_deref()), "files": files, "omitted": omitted }),
+    )
 }
 
 fn worktree_diffs(root: &Path, cwd: &Path, tree: Option<&str>, status: &[u8]) -> Vec<GitFileDiff> {

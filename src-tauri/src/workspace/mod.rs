@@ -364,6 +364,18 @@ pub fn search_workspace_files(cwd: &Path, query: &str, limit: usize) -> Vec<Stri
 }
 
 pub fn read_file_preview(cwd: &Path, rel_path: &str) -> AppResult<FilePreviewPayload> {
+    read_file_preview_with_limit(cwd, rel_path, None)
+}
+
+pub(crate) fn read_rpc_preview(cwd: &Path, rel_path: &str) -> AppResult<FilePreviewPayload> {
+    read_file_preview_with_limit(cwd, rel_path, Some(MAX_TEXT_PREVIEW_BYTES))
+}
+
+fn read_file_preview_with_limit(
+    cwd: &Path,
+    rel_path: &str,
+    strict_limit: Option<usize>,
+) -> AppResult<FilePreviewPayload> {
     let clean = rel_path.trim().trim_start_matches(['/', '\\']);
     let candidate = if Path::new(rel_path.trim()).is_absolute() {
         Path::new(rel_path.trim()).to_path_buf()
@@ -379,6 +391,29 @@ pub fn read_file_preview(cwd: &Path, rel_path: &str) -> AppResult<FilePreviewPay
     }
     let meta = std::fs::metadata(&full)?;
     let size = meta.len();
+    let too_large = || AppError::InvalidArg("Preview exceeds its size limit".into());
+    if strict_limit.is_some_and(|limit| size > limit as u64) {
+        return Err(too_large());
+    }
+
+    let read_bounded = |limit: usize| -> AppResult<Vec<u8>> {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        if strict_limit.is_some() {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+        }
+        let file = options.open(&full)?;
+        if !file.metadata()?.is_file() {
+            return Err(AppError::InvalidArg(
+                "Preview requires a regular file".into(),
+            ));
+        }
+        let mut bytes = Vec::new();
+        file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
 
     if let Some(mime) = detect_image_mime(&full) {
         if size > MAX_IMAGE_PREVIEW_BYTES {
@@ -392,7 +427,11 @@ pub fn read_file_preview(cwd: &Path, rel_path: &str) -> AppResult<FilePreviewPay
                 revision: None,
             });
         }
-        let bytes = std::fs::read(&full)?;
+        let limit = strict_limit.unwrap_or(MAX_IMAGE_PREVIEW_BYTES as usize);
+        let bytes = read_bounded(limit)?;
+        if bytes.len() > limit {
+            return Err(too_large());
+        }
         return Ok(FilePreviewPayload {
             rel_path: rel_path.to_string(),
             kind: "image".to_string(),
@@ -404,10 +443,10 @@ pub fn read_file_preview(cwd: &Path, rel_path: &str) -> AppResult<FilePreviewPay
         });
     }
 
-    let f = std::fs::File::open(&full)?;
-    let mut buf = Vec::new();
-    f.take((MAX_TEXT_PREVIEW_BYTES + 1) as u64)
-        .read_to_end(&mut buf)?;
+    let buf = read_bounded(strict_limit.unwrap_or(MAX_TEXT_PREVIEW_BYTES))?;
+    if strict_limit.is_some_and(|limit| buf.len() > limit) {
+        return Err(too_large());
+    }
     let truncated = buf.len() > MAX_TEXT_PREVIEW_BYTES;
     let slice_len = buf.len().min(MAX_TEXT_PREVIEW_BYTES);
     let slice = &buf[..slice_len];
