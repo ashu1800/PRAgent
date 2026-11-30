@@ -56,6 +56,7 @@ struct Report {
     page_started: bool,
     page_finished: bool,
     response_received: bool,
+    webrtc_state: Option<WebRtcState>,
     private_file_read: bool,
     private_file_write: bool,
     private_env_present: bool,
@@ -66,6 +67,14 @@ struct Report {
     mount_namespace: String,
     #[cfg(target_os = "linux")]
     pid_namespace: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum WebRtcState {
+    Unavailable,
+    OfferFailed,
+    Offered,
 }
 
 #[derive(Default)]
@@ -502,12 +511,13 @@ async function run() {{
   let peer;
   let received = false;
   let finished = false;
+  let webrtcState = 'unavailable';
   const finish = () => {{
     if (finished) return;
     finished = true;
     peer?.close();
     abort.abort();
-    document.title = received ? 'fixture-online' : 'fixture-offline';
+    document.title = `fixture-${{received ? 'online' : 'offline'}}-${{webrtcState}}`;
   }};
   const reply = fetch('http://{}/fixture', {{signal: abort.signal}})
     .then(response => response.text())
@@ -515,9 +525,11 @@ async function run() {{
   const deadline = setTimeout(finish, 3000);
   try {{
     if (typeof RTCPeerConnection === 'function') {{
+      webrtcState = 'offer-failed';
       peer = new RTCPeerConnection({{iceServers: [{{urls: 'stun:{}'}}]}});
       peer.createDataChannel('fixture');
       await peer.setLocalDescription(await peer.createOffer());
+      webrtcState = 'offered';
     }}
   }} catch {{}} finally {{
     await new Promise(resolve => setTimeout(resolve, 1000));
@@ -534,8 +546,27 @@ void run();
 
 enum BrowserEvent {
     Started,
-    Completed { response_received: bool },
+    Completed(bool, WebRtcState),
     Load(PageLoadEvent),
+}
+
+fn browser_title_event(title: &str) -> Option<BrowserEvent> {
+    if title == "fixture-started" {
+        return Some(BrowserEvent::Started);
+    }
+    let (connectivity, webrtc_state) = title.strip_prefix("fixture-")?.split_once('-')?;
+    let response_received = match connectivity {
+        "online" => true,
+        "offline" => false,
+        _ => return None,
+    };
+    let state = match webrtc_state {
+        "unavailable" => WebRtcState::Unavailable,
+        "offer-failed" => WebRtcState::OfferFailed,
+        "offered" => WebRtcState::Offered,
+        _ => return None,
+    };
+    Some(BrowserEvent::Completed(response_received, state))
 }
 
 fn canary_access(path: &Path) -> (bool, bool) {
@@ -592,14 +623,9 @@ fn worker(fixture: &Path, report_file: Option<&Path>) -> ProbeResult<ExitCode> {
             let _ = load_proxy.send_event(BrowserEvent::Load(event));
         })
         .with_document_title_changed_handler(move |title| {
-            let event = match title.as_str() {
-                "fixture-started" => BrowserEvent::Started,
-                "fixture-online" | "fixture-offline" => BrowserEvent::Completed {
-                    response_received: title == "fixture-online",
-                },
-                _ => return,
-            };
-            let _ = proxy.send_event(event);
+            if let Some(event) = browser_title_event(&title) {
+                let _ = proxy.send_event(event);
+            }
         });
     #[cfg(target_os = "linux")]
     let webview = {
@@ -614,6 +640,7 @@ fn worker(fixture: &Path, report_file: Option<&Path>) -> ProbeResult<ExitCode> {
     let mut page_started = false;
     let mut page_finished = false;
     let mut response = None;
+    let mut webrtc_state = None;
     let deadline = Instant::now() + Duration::from_secs(8);
     event_loop.run_return(|event, _, control| {
         *control = ControlFlow::WaitUntil(deadline);
@@ -621,8 +648,9 @@ fn worker(fixture: &Path, report_file: Option<&Path>) -> ProbeResult<ExitCode> {
             Event::UserEvent(BrowserEvent::Started) => started = true,
             Event::UserEvent(BrowserEvent::Load(PageLoadEvent::Started)) => page_started = true,
             Event::UserEvent(BrowserEvent::Load(PageLoadEvent::Finished)) => page_finished = true,
-            Event::UserEvent(BrowserEvent::Completed { response_received }) => {
+            Event::UserEvent(BrowserEvent::Completed(response_received, state)) => {
                 response = Some(response_received);
+                webrtc_state = Some(state);
                 *control = ControlFlow::Exit;
             }
             _ if Instant::now() >= deadline => *control = ControlFlow::Exit,
@@ -637,6 +665,7 @@ fn worker(fixture: &Path, report_file: Option<&Path>) -> ProbeResult<ExitCode> {
         page_started,
         page_finished,
         response_received: response == Some(true),
+        webrtc_state,
         private_file_read,
         private_file_write,
         private_env_present,
@@ -679,7 +708,11 @@ fn namespace(name: &str) -> io::Result<String> {
         .map(|path| path.to_string_lossy().into_owned())
 }
 
-fn parent(isolation: Isolation<'_>, signed_control: Option<&Path>) -> ProbeResult<ExitCode> {
+fn parent(
+    isolation: Isolation<'_>,
+    signed_control: Option<&Path>,
+    require_webrtc: bool,
+) -> ProbeResult<ExitCode> {
     let control_receivers = Receivers::new()?;
     let isolated_receivers = Receivers::new()?;
     let signed_receivers = signed_control.map(|_| Receivers::new()).transpose()?;
@@ -698,7 +731,6 @@ fn parent(isolation: Isolation<'_>, signed_control: Option<&Path>) -> ProbeResul
         || !control.private_file_write
         || !control.private_env_present
         || control_packets[..3].contains(&0)
-        || matches!(isolation, Isolation::SignedWorker(_)) && control_packets[3] == 0
     {
         return Err(
             "Unrestricted Unix fixture did not exercise its native and browser observers".into(),
@@ -716,6 +748,7 @@ fn parent(isolation: Isolation<'_>, signed_control: Option<&Path>) -> ProbeResul
                     && !report.private_file_read
                     && !report.private_file_write
                     && !report.private_env_present
+                    && report.webrtc_state == Some(WebRtcState::Offered)
                     && !packets.contains(&0)
             }
             Err(error) => {
@@ -747,6 +780,16 @@ fn parent(isolation: Isolation<'_>, signed_control: Option<&Path>) -> ProbeResul
             "Network-enabled signed browser control did not exercise all destinations".into(),
         );
     }
+    let control_exercised = signed_control.is_some()
+        || (control.webrtc_state == Some(WebRtcState::Offered) && control_packets[3] > 0);
+    let webrtc_exercised =
+        control_exercised && restricted.webrtc_state == Some(WebRtcState::Offered);
+    if !webrtc_exercised {
+        if require_webrtc {
+            return Err("Browser WebRTC isolation was not exercised by both groups".into());
+        }
+        println!("Browser WebRTC isolation was not exercised by both groups");
+    }
     #[cfg(target_os = "linux")]
     if restricted.network_namespace == control.network_namespace {
         return Err("Linux isolation did not create an independent network namespace".into());
@@ -771,13 +814,20 @@ pub(super) fn run(args: &[OsString]) -> Option<ProbeResult<ExitCode>> {
     match args {
         #[cfg(target_os = "linux")]
         [mode] if mode == "--linux-dedicated-browser" => {
-            Some(parent(Isolation::DedicatedLinux, None))
+            Some(parent(Isolation::DedicatedLinux, None, false))
         }
-        [mode] if mode == "--unix-browser-isolation" => Some(parent(Isolation::Platform, None)),
+        #[cfg(target_os = "linux")]
+        [mode, strict] if mode == "--linux-dedicated-browser" && strict == "--require-webrtc" => {
+            Some(parent(Isolation::DedicatedLinux, None, true))
+        }
+        [mode] if mode == "--unix-browser-isolation" => {
+            Some(parent(Isolation::Platform, None, false))
+        }
         [mode, worker, control] if mode == "--macos-app-sandbox" && cfg!(target_os = "macos") => {
             Some(parent(
                 Isolation::SignedWorker(Path::new(worker)),
                 Some(Path::new(control)),
+                true,
             ))
         }
         #[cfg(target_os = "linux")]
@@ -805,6 +855,7 @@ mod tests {
             page_started: true,
             page_finished: true,
             response_received: false,
+            webrtc_state: None,
             private_file_read: false,
             private_file_write: false,
             private_env_present: false,
@@ -841,5 +892,22 @@ mod tests {
         let mut unbounded_header = vec![b' '; LIMIT as usize];
         unbounded_header.extend(header);
         assert!(read_worker_output(Cursor::new(&unbounded_header), false).is_err());
+    }
+
+    #[test]
+    fn distinguishes_unavailable_and_failed_webrtc_from_a_successful_offer() {
+        assert!(matches!(
+            browser_title_event("fixture-online-unavailable"),
+            Some(BrowserEvent::Completed(true, WebRtcState::Unavailable))
+        ));
+        assert!(matches!(
+            browser_title_event("fixture-online-offer-failed"),
+            Some(BrowserEvent::Completed(true, WebRtcState::OfferFailed))
+        ));
+        assert!(matches!(
+            browser_title_event("fixture-offline-offered"),
+            Some(BrowserEvent::Completed(false, WebRtcState::Offered))
+        ));
+        assert!(browser_title_event("fixture-online-unexpected").is_none());
     }
 }

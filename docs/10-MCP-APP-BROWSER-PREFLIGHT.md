@@ -28,6 +28,8 @@ Linux 的 `-- --linux-dedicated-browser` 进一步启动沙箱内的 Xvfb 和 D-
 
 同一夹具验证隔离侧能够画出页面，并经标准输出返回固定 `160×120` 的 RGB 帧。X11 像素读取只在渲染进程内进行；隔离组把报告和像素暂存在私有 `/run`，诊断单独写入 stderr，父进程不接入沙箱的显示或 D-Bus 套接字。父进程限制 JSON 报告和像素长度，校验四个象限；截断、超限、颜色不匹配和附加数据均拒绝。这里只传一张合成画面，尚无持续帧、输入转发或生产界面。
 
+在 Linux 安装支持 WebRTC 的 WebKitGTK 后，可追加 `--require-webrtc`：两组页面都必须创建 WebRTC offer，且非隔离端点必须实际收到浏览器 UDP，缺任一条件即拒绝。正常夹具会另行报告浏览器不提供 API、创建 offer 失败或 offer 成功；这些状态不替代端点送达证据。Debian 13 的 WebKitGTK 2.54.3 实测未提供 `RTCPeerConnection`，即使在专用 VM 安装 `gstreamer1.0-nice` 并在临时夹具启用 WebKitGTK 的 WebRTC 设置，仍没有正对照；未保留实验设置。
+
 macOS CI 另用 `codesign` 给两个独立的夹具 `.app` 签名：隔离组只授予 `com.apple.security.app-sandbox`，签名联网对照额外授予 `com.apple.security.network.client`。由未沙箱化的父进程通过 `--macos-app-sandbox <隔离可执行文件> <联网对照可执行文件>` 和匿名管道启动，签名夹具不继承宿主环境。非隔离组与签名联网组须实际送达浏览器 HTTP 和 WebRTC UDP，隔离组须完成脚本并阻止全部观测流量；两个签名组都不能读取宿主合成文件。联网签名仅用于合成对照，不加载第三方内容，也不是产品的签名、安装或启动方案。
 
 夹具只使用编译时内置的合成 HTML、临时配置和本机随机回环端口。App HTML 经本地模拟 stdio MCP 服务器和真实 `McpManager` 的静态预览路由读取；错误服务器或工具不能读取资源。父页面种入假数据，子页面使用无同源权限的 `sandbox` 和拒绝网络的 CSP。预检读取浏览器报告，同时独立统计回环请求、子框架导航和 Windows 原生消息。未得结果、字段缺失、检查失败或计数非零均返回非零。它不读取用户配置、真实凭据或模型会话，也不会安装第三方 MCP。
