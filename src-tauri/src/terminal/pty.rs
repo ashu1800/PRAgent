@@ -53,6 +53,20 @@ impl TerminalManager {
                 cwd.display()
             )));
         }
+        let shell = resolve_interactive_shell(shell_override);
+        let mut command = CommandBuilder::new(&shell.0);
+        command.cwd(cwd);
+        self.spawn_command(command, shell.1, cols, rows, on_data)
+    }
+
+    pub(crate) fn spawn_command(
+        &self,
+        mut command: CommandBuilder,
+        name: String,
+        cols: u16,
+        rows: u16,
+        on_data: Channel<TerminalEvent>,
+    ) -> AppResult<(String, String)> {
         let pty_system = native_pty_system();
         let pair = pty_system
             .openpty(PtySize {
@@ -63,16 +77,13 @@ impl TerminalManager {
             })
             .map_err(|e| AppError::Terminal(format!("Failed to open PTY: {e}")))?;
 
-        let shell = resolve_interactive_shell(shell_override);
-        let mut cmd = CommandBuilder::new(&shell.0);
-        cmd.cwd(cwd);
-        cmd.env("TERM", "xterm-256color");
-        cmd.env("COLORTERM", "truecolor");
+        command.env("TERM", "xterm-256color");
+        command.env("COLORTERM", "truecolor");
 
         let child = pair
             .slave
-            .spawn_command(cmd)
-            .map_err(|e| AppError::Terminal(format!("Failed to spawn shell {}: {e}", shell.0)))?;
+            .spawn_command(command)
+            .map_err(|e| AppError::Terminal(format!("Failed to spawn terminal {name}: {e}")))?;
         drop(pair.slave);
 
         let mut reader = pair
@@ -182,7 +193,7 @@ impl TerminalManager {
             let _ = on_data.send(TerminalEvent::Exit { exit_code });
         });
 
-        Ok((id, shell.1))
+        Ok((id, name))
     }
 
     pub fn write(&self, terminal_id: &str, data: &str) -> AppResult<()> {

@@ -632,6 +632,10 @@ export const api = {
     return invoke("remote_workspace_disconnect", { connectionId });
   },
 
+  remoteWorkspaceTerminal(connectionId: string, cols: number, rows: number, onData: (event: TerminalEvent) => void): Promise<{ terminalId: string; shellName: string }> {
+    return invokeWithChannel("remote_workspace_terminal", { connectionId, cols, rows }, "onData", onData);
+  },
+
   workspacePickDirectory(): Promise<string | null> {
     return invoke("workspace_pick_directory");
   },

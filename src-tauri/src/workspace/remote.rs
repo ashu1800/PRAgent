@@ -70,6 +70,20 @@ impl WslWorkspace {
         ]);
         WorkspaceRpc::connect(command, &self.cwd).await
     }
+
+    pub fn terminal(&self) -> AppResult<portable_pty::CommandBuilder> {
+        self.validate()?;
+        let mut command = portable_pty::CommandBuilder::new(wsl_program()?);
+        command.args(self.base_args());
+        command.args([
+            "/bin/sh",
+            "-c",
+            "test \"$(pwd -P)\" = \"$1\" || exit 125; exec /bin/bash --noprofile --norc -i",
+            "pragent-wsl-terminal",
+            &self.cwd,
+        ]);
+        Ok(command)
+    }
 }
 
 fn wsl_program() -> AppResult<PathBuf> {
@@ -143,6 +157,7 @@ pub struct RemoteWorkspaceManager {
 
 struct ActiveWorkspace {
     id: String,
+    target: WslWorkspace,
     connection: Arc<Mutex<WorkspaceRpc>>,
     cancel: CancellationToken,
 }
@@ -168,6 +183,7 @@ impl RemoteWorkspaceManager {
         let connection_id = uuid::Uuid::new_v4().to_string();
         *active = Some(ActiveWorkspace {
             id: connection_id.clone(),
+            target,
             connection: Arc::new(Mutex::new(connection)),
             cancel: CancellationToken::new(),
         });
@@ -206,6 +222,48 @@ impl RemoteWorkspaceManager {
         if active.as_ref().is_some_and(|active| active.id == id) {
             active.take();
         }
+    }
+
+    pub async fn terminal_command(
+        &self,
+        id: &str,
+    ) -> AppResult<(portable_pty::CommandBuilder, CancellationToken)> {
+        let (target, cancel, connection) = self
+            .active
+            .lock()
+            .await
+            .as_ref()
+            .filter(|active| active.id == id)
+            .map(|active| {
+                (
+                    active.target.clone(),
+                    active.cancel.clone(),
+                    Arc::clone(&active.connection),
+                )
+            })
+            .ok_or_else(connection_lost)?;
+        let mut connection = connection.lock().await;
+        connection.identity()?;
+        if cancel.is_cancelled() {
+            return Err(connection_lost());
+        }
+        let confirmed = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(connection_lost()),
+            result = connection.exchange("workspace_info", json!({})) => result,
+        };
+        if !connection.is_connected() {
+            drop(connection);
+            self.disconnect(id).await;
+            return Err(connection_lost());
+        }
+        let confirmed = confirmed?;
+        if confirmed["cwd"] != target.cwd || confirmed["os"] != "linux" {
+            drop(connection);
+            self.disconnect(id).await;
+            return Err(connection_lost());
+        }
+        Ok((target.terminal()?, cancel))
     }
 }
 

@@ -1,3 +1,7 @@
+use std::io::{Read, Write};
+use std::time::Duration;
+
+use portable_pty::{native_pty_system, PtySize};
 use pragent_lib::workspace::remote::{WorkspaceQuery, WslWorkspace};
 use serde_json::json;
 
@@ -36,6 +40,47 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(git["branch"], "wsl-fixture");
     let second = target.connect().await?;
     assert_eq!(second.identity()?.cwd, identity.cwd);
-    println!("Desktop WSL client: validated identity, read-only routes and explicit reconnect");
+    let pair = native_pty_system().openpty(PtySize {
+        rows: 24,
+        cols: 100,
+        pixel_width: 0,
+        pixel_height: 0,
+    })?;
+    let mut reader = pair.master.try_clone_reader()?;
+    let mut writer = pair.master.take_writer()?;
+    let mut child = pair.slave.spawn_command(target.terminal()?)?;
+    drop(pair.slave);
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut chunk = [0; 1024];
+        while let Ok(size) = reader.read(&mut chunk) {
+            if size == 0 || send.send(chunk[..size].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    writer.write_all(
+        b"printf 'PRAGENT_%s=%s:%s\\n' PTY \"$(pwd -P)\" \"$(git branch --show-current)\"; exit\r",
+    )?;
+    writer.flush()?;
+    let expected = format!("PRAGENT_PTY={cwd}:wsl-fixture");
+    let deadline = std::time::Instant::now() + Duration::from_secs(12);
+    let mut output = Vec::new();
+    while let Ok(chunk) =
+        receive.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+    {
+        output.extend_from_slice(&chunk);
+        if output.len() > 64 * 1024 || String::from_utf8_lossy(&output).contains(&expected) {
+            break;
+        }
+    }
+    let verified = String::from_utf8_lossy(&output).contains(&expected);
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(
+        verified,
+        "WSL PTY did not confirm the same workspace and Git branch"
+    );
+    println!("Desktop WSL client: verified files, Git, explicit reconnect and same-directory PTY");
     Ok(())
 }

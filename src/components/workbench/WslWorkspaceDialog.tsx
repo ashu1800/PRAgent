@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { File, Folder, GitBranch, X } from "lucide-react";
 import { api } from "@/lib/tauri";
@@ -9,6 +9,7 @@ import type { FilePreviewPayload, FileTreeNode, RemoteGitStatus, RemoteWorkspace
 const inputClass = "w-full rounded-lg border border-bd-strong bg-composer px-3 py-2 text-sm text-tx-primary focus-visible:outline focus-visible:outline-bd-focus";
 const buttonClass = "rounded-lg border border-bd-subtle px-3 py-2 text-xs text-tx-primary hover:bg-hover disabled:opacity-50";
 const initialTarget: WslWorkspaceTarget = { distribution: "", cwd: "", executable: "/usr/local/bin/pragent-cli" };
+const RemoteTerminal = lazy(() => import("./RemoteTerminal"));
 
 export default function WslWorkspaceDialog({ onClose }: { onClose: () => void }) {
   const { t } = useI18n();
@@ -20,6 +21,7 @@ export default function WslWorkspaceDialog({ onClose }: { onClose: () => void })
   const [directory, setDirectory] = useState<string>();
   const [git, setGit] = useState<RemoteGitStatus>();
   const [preview, setPreview] = useState<FilePreviewPayload>();
+  const [terminalOpen, setTerminalOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const closed = useRef(false);
@@ -45,6 +47,7 @@ export default function WslWorkspaceDialog({ onClose }: { onClose: () => void })
         setPreview(undefined);
         setGit(undefined);
         setFiles([]);
+        setTerminalOpen(false);
       }
     } finally {
       if (!closed.current) setBusy(false);
@@ -61,6 +64,7 @@ export default function WslWorkspaceDialog({ onClose }: { onClose: () => void })
       }
       activeId.current = next.connectionId;
       setConnection(next);
+      setTerminalOpen(false);
       setDirectory(undefined);
       setPreview(undefined);
       setFiles([]);
@@ -99,6 +103,7 @@ export default function WslWorkspaceDialog({ onClose }: { onClose: () => void })
       if (closed.current) return;
       activeId.current = undefined;
       setConnection(undefined);
+      setTerminalOpen(false);
       setFiles([]);
       setGit(undefined);
       setPreview(undefined);
@@ -140,6 +145,9 @@ export default function WslWorkspaceDialog({ onClose }: { onClose: () => void })
           {connection && (
             <section className="space-y-3">
               <p className="break-all text-xs text-tx-secondary">WSL · {target.distribution} · {connection.identity.cwd} · {connection.identity.arch}</p>
+              <button className={buttonClass} type="button" aria-expanded={terminalOpen} disabled={busy}
+                onClick={() => setTerminalOpen((open) => !open)}>{t("remote.wsl.terminal")}</button>
+              {terminalOpen && <Suspense fallback={<p role="status">{t("remote.wsl.terminal.connecting")}</p>}><RemoteTerminal key={connection.connectionId} connectionId={connection.connectionId} /></Suspense>}
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="rounded-lg border border-bd-subtle p-2">
                   <button className={buttonClass} type="button" disabled={busy} onClick={() => void open()}>{t("remote.wsl.root")}</button>

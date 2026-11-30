@@ -1,7 +1,11 @@
+use std::sync::Arc;
+
 use serde_json::Value;
+use tauri::ipc::Channel;
 use tauri::State;
 
 use crate::error::AppResult;
+use crate::terminal::pty::{TerminalEvent, TerminalManager};
 use crate::workspace::remote::{
     RemoteWorkspaceConnection, RemoteWorkspaceManager, WorkspaceQuery, WslWorkspace,
 };
@@ -30,4 +34,45 @@ pub async fn remote_workspace_disconnect(
 ) -> AppResult<()> {
     manager.disconnect(&connection_id).await;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn remote_workspace_terminal(
+    manager: State<'_, RemoteWorkspaceManager>,
+    terminals: State<'_, Arc<TerminalManager>>,
+    connection_id: String,
+    cols: u16,
+    rows: u16,
+    on_data: Channel<TerminalEvent>,
+) -> AppResult<super::terminal_cmd::TerminalSpawned> {
+    let (command, cancelled) = manager.terminal_command(&connection_id).await?;
+    let term_mgr = Arc::clone(terminals.inner());
+    let exit = tokio_util::sync::CancellationToken::new();
+    let observed_exit = exit.clone();
+    let channel = Channel::new(move |body: tauri::ipc::InvokeResponseBody| {
+        let event = body.deserialize::<TerminalEvent>()?;
+        if matches!(event, TerminalEvent::Exit { .. }) {
+            observed_exit.cancel();
+        }
+        on_data.send(event)
+    });
+    let spawn_mgr = Arc::clone(&term_mgr);
+    let (terminal_id, shell_name) = tauri::async_runtime::spawn_blocking(move || {
+        spawn_mgr.spawn_command(command, "WSL Bash".into(), cols, rows, channel)
+    })
+    .await
+    .map_err(|error| crate::error::AppError::Terminal(error.to_string()))??;
+    let id = terminal_id.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::select! {
+            _ = cancelled.cancelled() => {
+                let _ = tauri::async_runtime::spawn_blocking(move || term_mgr.kill(&id)).await;
+            }
+            _ = exit.cancelled() => {}
+        }
+    });
+    Ok(super::terminal_cmd::TerminalSpawned {
+        terminal_id,
+        shell_name,
+    })
 }
