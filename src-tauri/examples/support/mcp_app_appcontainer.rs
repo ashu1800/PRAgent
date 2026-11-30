@@ -1104,6 +1104,44 @@ impl Drop for ComApartment {
     }
 }
 
+fn create_lpac_webview_environment(
+    profile_dir: &Path,
+) -> ProbeResult<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2EnvironmentOptions,
+    };
+    use webview2_com::{
+        CoreWebView2EnvironmentOptions, CreateCoreWebView2EnvironmentCompletedHandler,
+    };
+    use windows::core::{HSTRING, PCWSTR};
+
+    let (send, receive) = std::sync::mpsc::channel();
+    let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
+        move |status, environment| {
+            let _ = send.send((status, environment));
+            Ok(())
+        },
+    ));
+    let directory = HSTRING::from(profile_dir.as_os_str());
+    let options = CoreWebView2EnvironmentOptions::default();
+    unsafe {
+        options.set_additional_browser_arguments(
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required".into(),
+        );
+        CreateCoreWebView2EnvironmentWithOptions(
+            PCWSTR::null(),
+            &directory,
+            &ICoreWebView2EnvironmentOptions::from(options),
+            &handler,
+        )
+    }
+    .map_err(|error| format!("WebView2 environment request failed: {error}"))?;
+    let (status, environment) = webview2_com::wait_with_pump(receive)
+        .map_err(|error| format!("WebView2 environment callback could not be read: {error}"))?;
+    status.map_err(|error| format!("WebView2 environment completion failed: {error}"))?;
+    environment.ok_or_else(|| "WebView2 environment completion returned no environment".into())
+}
+
 fn run_browser(isolated: bool, less_privileged: bool, com: bool) -> ProbeResult<ExitCode> {
     use std::cell::Cell;
     use std::rc::Rc;
@@ -1118,7 +1156,8 @@ fn run_browser(isolated: bool, less_privileged: bool, com: bool) -> ProbeResult<
     };
     use windows::core::Interface;
     use wry::{
-        NewWindowResponse, PermissionResponse, WebContext, WebViewBuilder, WebViewExtWindows,
+        NewWindowResponse, PermissionResponse, WebContext, WebViewBuilder,
+        WebViewBuilderExtWindows, WebViewExtWindows,
     };
 
     let capability = com.then(ComCapability::derive).transpose()?;
@@ -1160,7 +1199,15 @@ fn run_browser(isolated: bool, less_privileged: bool, com: bool) -> ProbeResult<
     } else {
         "control-webview"
     };
-    let mut context = WebContext::new(Some(std::env::current_dir()?.join(profile_dir)));
+    let profile_dir = std::env::current_dir()?.join(profile_dir);
+    let diagnostic_environment = if less_privileged {
+        let environment = create_lpac_webview_environment(&profile_dir)?;
+        eprintln!("LPAC helper WebView2 environment created");
+        Some(environment)
+    } else {
+        None
+    };
+    let mut context = WebContext::new(Some(profile_dir));
     let script = format!(
         r#"<!doctype html><script>
 const complete = () => document.title = 'fixture-offline-executed';
@@ -1186,7 +1233,7 @@ void run();
 </script>"#,
         destination.tcp, destination.udp
     );
-    let view = WebViewBuilder::new_with_web_context(&mut context)
+    let builder = WebViewBuilder::new_with_web_context(&mut context)
         .with_incognito(true)
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_permission_handler(|_| PermissionResponse::Deny)
@@ -1195,12 +1242,18 @@ void run();
             if title == "fixture-offline-executed" {
                 let _ = proxy.send_event(());
             }
-        })
+        });
+    let builder = if let Some(environment) = diagnostic_environment {
+        builder.with_environment(environment)
+    } else {
+        builder
+    };
+    let view = builder
         .build(&window)
-        .map_err(|error| format!("WebView2 startup in the AppContainer control failed: {error}"))?;
+        .map_err(|error| format!("WebView2 view construction failed: {error}"))?;
     let mut browser_pid = 0;
     if less_privileged {
-        eprintln!("LPAC helper WebView2 controller created");
+        eprintln!("LPAC helper WebView2 view created");
     }
     let load_success = Rc::new(Cell::new(None));
     let web_error_status = Rc::new(Cell::new(None));
