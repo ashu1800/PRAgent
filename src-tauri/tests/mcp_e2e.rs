@@ -198,6 +198,46 @@ async fn mcp_app_preview_is_separate_from_tool_calls_and_ordinary_resources() {
             .unwrap(),
         "<h2>Note dashboard</h2>"
     );
+    let (first_page, html) = manager
+        .prepare_app_page("notes", "echo", uri)
+        .await
+        .unwrap();
+    assert_eq!(html, "<h2>Note dashboard</h2>");
+    let (second_page, _) = manager
+        .prepare_app_page("notes", "echo", uri)
+        .await
+        .unwrap();
+    assert_ne!(first_page.id(), second_page.id());
+    assert!(manager
+        .check_app_page(&first_page, second_page.id())
+        .await
+        .is_err());
+    manager
+        .check_app_page(&first_page, first_page.id())
+        .await
+        .unwrap();
+    first_page.close();
+    assert!(manager
+        .check_app_page(&first_page, first_page.id())
+        .await
+        .is_err());
+    manager
+        .check_app_page(&second_page, second_page.id())
+        .await
+        .unwrap();
+    manager.restart_server("notes").await.unwrap();
+    assert!(manager
+        .check_app_page(&second_page, second_page.id())
+        .await
+        .is_err());
+    let (new_page, _) = manager
+        .prepare_app_page("notes", "echo", uri)
+        .await
+        .unwrap();
+    manager
+        .check_app_page(&new_page, new_page.id())
+        .await
+        .unwrap();
     for (tool, uri) in [
         ("echo", "ui://notes/unlisted"),
         ("write_echo", uri),
@@ -262,9 +302,22 @@ async fn mcp_app_preview_is_separate_from_tool_calls_and_ordinary_resources() {
     );
     assert!(in_flight.unwrap_err().contains("disabled"));
     assert!(manager
+        .check_app_page(&new_page, new_page.id())
+        .await
+        .is_err());
+    assert!(manager
         .read_app_preview("notes", "echo", uri)
         .await
         .is_err());
+    std::fs::write(&config_path, config(true).to_string()).unwrap();
+    assert!(manager
+        .check_app_page(&new_page, new_page.id())
+        .await
+        .is_err());
+    let (withdrawn_page, _) = manager
+        .prepare_app_page("notes", "echo", uri)
+        .await
+        .unwrap();
     manager
         .execute_tool(
             "mcp__notes__write_echo",
@@ -281,6 +334,14 @@ async fn mcp_app_preview_is_separate_from_tool_calls_and_ordinary_resources() {
         .iter()
         .any(|tool| tool.name == "mcp__notes__write_echo"));
     assert!(!retried.iter().any(|tool| tool.name == "mcp__notes__echo"));
+    assert!(manager
+        .check_app_page(&withdrawn_page, withdrawn_page.id())
+        .await
+        .is_err());
+    assert!(manager
+        .prepare_app_page("notes", "echo", uri)
+        .await
+        .is_err());
     drop(manager);
     std::fs::remove_dir_all(root).unwrap();
 }

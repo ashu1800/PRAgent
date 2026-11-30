@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use dashmap::{mapref::entry::Entry, DashMap};
@@ -48,6 +48,25 @@ pub struct McpManager {
     errors: DashMap<String, McpServerError>,
     starting: DashMap<String, Arc<()>>,
     config_write: tokio::sync::Mutex<()>,
+}
+
+pub struct McpAppPage {
+    id: uuid::Uuid,
+    server: String,
+    tool: String,
+    uri: String,
+    connection: Weak<McpServerConnection>,
+    closed: CancellationToken,
+}
+
+impl McpAppPage {
+    pub fn id(&self) -> uuid::Uuid {
+        self.id
+    }
+
+    pub fn close(&self) {
+        self.closed.cancel();
+    }
 }
 
 struct Startup<'a> {
@@ -623,6 +642,37 @@ impl McpManager {
         tool: &str,
         uri: &str,
     ) -> Result<String, String> {
+        self.load_app_page(id, tool, uri)
+            .await
+            .map(|(html, _)| html)
+    }
+
+    pub async fn prepare_app_page(
+        &self,
+        id: &str,
+        tool: &str,
+        uri: &str,
+    ) -> Result<(McpAppPage, String), String> {
+        let (html, connection) = self.load_app_page(id, tool, uri).await?;
+        Ok((
+            McpAppPage {
+                id: uuid::Uuid::new_v4(),
+                server: id.into(),
+                tool: tool.into(),
+                uri: uri.into(),
+                connection: Arc::downgrade(&connection),
+                closed: CancellationToken::new(),
+            },
+            html,
+        ))
+    }
+
+    async fn load_app_page(
+        &self,
+        id: &str,
+        tool: &str,
+        uri: &str,
+    ) -> Result<(String, Arc<McpServerConnection>), String> {
         if self.project.is_some() || !resources::valid_server_id(id) || !apps::valid_uri(uri) {
             return Err("Invalid global MCP App preview request.".into());
         }
@@ -648,10 +698,41 @@ impl McpManager {
                 return Err(unavailable());
             }
             self.check_app_preview_route(id, &connection)?;
-            Ok(html)
+            Ok((html, connection))
         })
         .await
         .map_err(|_| "MCP App preview timed out.")?
+    }
+
+    pub async fn check_app_page(
+        &self,
+        binding: &McpAppPage,
+        page: uuid::Uuid,
+    ) -> Result<(), String> {
+        let unavailable = || "MCP App page is closed or its route changed".to_string();
+        if binding.id != page || binding.closed.is_cancelled() || self.project.is_some() {
+            return Err(unavailable());
+        }
+        let result = async {
+            let connection = binding.connection.upgrade().ok_or_else(unavailable)?;
+            self.check_app_preview_route(&binding.server, &connection)?;
+            if !connection.has_cached_app(&binding.tool, &binding.uri).await {
+                return Err(unavailable());
+            }
+            self.check_app_preview_route(&binding.server, &connection)
+        };
+        let verdict = tokio::select! {
+            biased;
+            _ = binding.closed.cancelled() => Err(unavailable()),
+            result = tokio::time::timeout(MCP_RESOURCE_TIMEOUT, result) => {
+                result.unwrap_or_else(|_| Err(unavailable()))
+            }
+        };
+        if verdict.is_err() || binding.closed.is_cancelled() {
+            binding.close();
+            return Err(unavailable());
+        }
+        Ok(())
     }
 
     pub(crate) async fn list_advertised_resources(
