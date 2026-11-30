@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::models::{build_resolved_providers, is_model_enabled, load_models_config};
+use super::models::{
+    build_resolved_providers, is_model_enabled, load_models_config, ResolvedModel, ResolvedProvider,
+};
 use super::paths::PiPaths;
 use super::settings::{load_project_settings, load_settings, merge_settings, ThinkingLevel};
 use crate::error::{AppError, AppResult};
@@ -35,6 +37,24 @@ pub struct ModelPreset {
     pub provider: String,
     pub model_id: String,
     pub thinking_level: ThinkingLevel,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelRoute {
+    pub provider: String,
+    pub model_id: String,
+}
+
+impl ModelRoute {
+    pub fn resolve<'a>(&self, providers: &'a [ResolvedProvider]) -> Option<&'a ResolvedModel> {
+        providers
+            .iter()
+            .find(|provider| provider.id == self.provider)?
+            .models
+            .iter()
+            .find(|model| model.id == self.model_id)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -86,15 +106,31 @@ impl ModelPresets {
     }
 
     pub fn load(&self, slot: ModelPresetSlot) -> AppResult<Option<ModelPreset>> {
-        match std::fs::read(self.directory.join(slot.filename())) {
+        self.load_file(slot.filename())
+    }
+
+    pub fn save(&self, slot: ModelPresetSlot, preset: Option<&ModelPreset>) -> AppResult<()> {
+        self.save_file(slot.filename(), preset)
+    }
+
+    pub fn load_fallback(&self) -> AppResult<Option<ModelRoute>> {
+        self.load_file("fallback.json")
+    }
+
+    pub fn save_fallback(&self, route: Option<&ModelRoute>) -> AppResult<()> {
+        self.save_file("fallback.json", route)
+    }
+
+    fn load_file<T: serde::de::DeserializeOwned>(&self, filename: &str) -> AppResult<Option<T>> {
+        match std::fs::read(self.directory.join(filename)) {
             Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
             Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
             Err(err) => Err(err.into()),
         }
     }
 
-    pub fn save(&self, slot: ModelPresetSlot, preset: Option<&ModelPreset>) -> AppResult<()> {
-        let path = self.directory.join(slot.filename());
+    fn save_file<T: Serialize>(&self, filename: &str, preset: Option<&T>) -> AppResult<()> {
+        let path = self.directory.join(filename);
         if let Some(preset) = preset {
             super::write_file_atomic_private(&path, &serde_json::to_vec_pretty(preset)?)
         } else {
@@ -126,30 +162,14 @@ impl ModelPreset {
 
     pub fn validate_model(&self, paths: &PiPaths) -> AppResult<u32> {
         let providers = build_resolved_providers(&load_models_config(&paths.models_path())?);
-        let model = providers
-            .iter()
-            .find(|provider| provider.id == self.provider)
-            .and_then(|provider| {
-                provider
-                    .models
-                    .iter()
-                    .find(|model| model.id == self.model_id)
-            })
+        let route = ModelRoute {
+            provider: self.provider.clone(),
+            model_id: self.model_id.clone(),
+        };
+        let model = route
+            .resolve(&providers)
             .ok_or_else(|| AppError::Config("The preset model is no longer configured".into()))?;
-        if self.thinking_level == ThinkingLevel::Off {
-            return Ok(model.context_window);
-        }
-        let supported = model.reasoning
-            && (model.reasoning_levels.is_empty()
-                || model.reasoning_levels.iter().any(|option| {
-                    let level = option.level.to_ascii_lowercase();
-                    level == self.thinking_level.as_str()
-                        || (matches!(
-                            self.thinking_level,
-                            ThinkingLevel::Xhigh | ThinkingLevel::Max
-                        ) && matches!(level.as_str(), "xhigh" | "max"))
-                }));
-        if !supported {
+        if !model.supports_thinking_level(self.thinking_level) {
             return Err(AppError::Config(
                 "The model does not support the preset thinking level".into(),
             ));

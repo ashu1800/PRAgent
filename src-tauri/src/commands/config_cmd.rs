@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::config::auth::{AuthCredential, AuthStore};
-use crate::config::model_presets::{ModelPreset, ModelPresetSlot, ModelPresets};
+use crate::config::model_presets::{ModelPreset, ModelPresetSlot, ModelPresets, ModelRoute};
 use crate::config::models::{
     build_resolved_providers, load_models_config, save_models_config, ApiProtocol, ModelDefinition,
     ModelsConfig,
@@ -54,6 +54,30 @@ pub async fn config_save_model_preset(
         preset.validate_model(&paths)?;
     }
     presets.save(slot, preset.as_ref())
+}
+
+#[tauri::command]
+pub async fn config_get_model_fallback(project_cwd: String) -> AppResult<Option<ModelRoute>> {
+    ModelPresets::for_project(&PiPaths::resolve(), &PathBuf::from(project_cwd))?.load_fallback()
+}
+
+#[tauri::command]
+pub async fn config_save_model_fallback(
+    project_cwd: String,
+    route: Option<ModelRoute>,
+) -> AppResult<()> {
+    let paths = PiPaths::resolve();
+    let project = PathBuf::from(project_cwd);
+    let presets = ModelPresets::for_project(&paths, &project)?;
+    if let Some(route) = &route {
+        let providers = build_resolved_providers(&load_models_config(&paths.models_path())?);
+        if route.resolve(&providers).is_none() {
+            return Err(AppError::Config(
+                "The fallback model is no longer configured".into(),
+            ));
+        }
+    }
+    presets.save_fallback(route.as_ref())
 }
 
 #[tauri::command]

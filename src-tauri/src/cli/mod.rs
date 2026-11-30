@@ -1287,6 +1287,12 @@ pub async fn run_oneshot_headless(
                     print!("{delta}");
                     let _ = std::io::stdout().flush();
                 }
+                AgentStreamEvent::ModelFallback { from, to } => {
+                    eprintln!(
+                        "Model fallback: {}/{} -> {}/{}",
+                        from.provider, from.model_id, to.provider, to.model_id
+                    );
+                }
                 AgentStreamEvent::RunFinished { status, error, .. } => {
                     if printed_any {
                         println!();

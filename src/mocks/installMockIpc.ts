@@ -6,7 +6,7 @@ import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import { getPresetModel, isPresetAvailable } from "@/lib/modelPresets";
 import type { NavigationRequest, NavigationResult, PullRequestLookup, RunReport, SessionSearchFilters, TaskArtifactEdit, TaskArtifactLink, TaskArtifacts, TaskEvidence, TaskEvidenceTarget } from "@/types/ipc";
 import { appendTraceEvent, type TraceRow } from "@/lib/runTrace";
-import type { AgentStreamEvent, BashJobSnapshot, DisplayEntry, GitFileDiff, GitWorkspaceDiff, McpServerConfig, McpState, McpToolExposure, ModelPreset, ModelPresetChoice, ModelPresets, ModelPresetSlot, QueuedInput, SessionLoadedState, TerminalEvent, UserQuestion, UserQuestionReply, UserQuestionResult } from "@/types/ipc";
+import type { AgentStreamEvent, BashJobSnapshot, DisplayEntry, GitFileDiff, GitWorkspaceDiff, McpServerConfig, McpState, McpToolExposure, ModelPreset, ModelPresetChoice, ModelPresets, ModelPresetSlot, ModelRoute, QueuedInput, SessionLoadedState, TerminalEvent, UserQuestion, UserQuestionReply, UserQuestionResult } from "@/types/ipc";
 import {
   FILE_TREE,
   GIT_DIFF,
@@ -88,7 +88,7 @@ function queuedEntry(item: QueuedInput): DisplayEntry {
   };
 }
 
-async function streamReply(sessionId: string, text: string, ch: ChannelRef, save: (entries: DisplayEntry[]) => void, initial?: DisplayEntry) {
+async function streamReply(sessionId: string, text: string, ch: ChannelRef, save: (entries: DisplayEntry[]) => void, initial?: DisplayEntry, fallback?: ModelRoute) {
   const out = channelSender(ch);
   const runId = `run-${++runSeq}`;
   const startedAt = performance.now();
@@ -113,6 +113,24 @@ async function streamReply(sessionId: string, text: string, ch: ChannelRef, save
   if (initial) emit({ type: "userMessageAppended", entry: initial });
   emit({ type: "turnStarted", turnIndex: 0 });
   emit({ type: "messageStart", entryId, role: "assistant" });
+  if (fallback && text === "测试备用模型") {
+    emit({ type: "modelFallback", from: { provider: MOCK_PROVIDER, modelId: MOCK_MODEL }, to: fallback });
+    await sleep(450);
+    emit({ type: "messageStart", entryId, role: "assistant" });
+    const reply = "备用模型已响应。";
+    emit({ type: "textDelta", contentIndex: 0, delta: reply });
+    emit({ type: "messageEnd", entryId, stopReason: "stop", api: "anthropic-messages", provider: fallback.provider, modelId: fallback.modelId });
+    const timestamp = Date.now();
+    save([
+      { kind: "message", id: `${entryId}-user`, timestamp: new Date(timestamp).toISOString(), message: { role: "user", content: [{ type: "text", text }], timestamp } },
+      { kind: "message", id: entryId, timestamp: new Date(timestamp).toISOString(), message: { role: "assistant", content: [{ type: "text", text: reply }], api: "anthropic-messages", provider: fallback.provider, model: fallback.modelId, timestamp } },
+    ]);
+    mockRuns.delete(sessionId);
+    emit({ type: "runFinished", sessionId, runId, status: "completed" });
+    out.end();
+    probe.activeRuns--;
+    return;
+  }
   if (text.startsWith("测试问答")) {
     const question: UserQuestion = {
       question: "这次变更优先兼容还是精简？",
@@ -405,6 +423,7 @@ export function installMockIpc() {
     models.push({ ...models[0], id: "mock-fast", name: "Mock Fast", reasoning: false, contextWindow: 32_000 });
   }
   const presetsByProject = new Map<string, ModelPresets>();
+  const fallbackByProject = new Map<string, ModelRoute>();
   const resolvePreset = (projectCwd: string, choice: ModelPresetChoice) => {
     const preset = presetsByProject.get(projectCwd)?.[choice.slot];
     if (!preset || preset.provider !== choice.expected.provider || preset.modelId !== choice.expected.modelId
@@ -460,6 +479,14 @@ export function installMockIpc() {
           if (preset) current[slot] = preset;
           else delete current[slot];
           presetsByProject.set(key, current);
+          return null;
+        }
+        case "config_get_model_fallback":
+          return fallbackByProject.get(String(p.projectCwd)) ?? null;
+        case "config_save_model_fallback": {
+          const key = String(p.projectCwd);
+          if (p.route) fallbackByProject.set(key, p.route as ModelRoute);
+          else fallbackByProject.delete(key);
           return null;
         }
         case "config_get_project_trust":
@@ -1081,7 +1108,7 @@ export function installMockIpc() {
           }
           void streamReply(p.sessionId, String(p.text ?? ""), p.onEvent as ChannelRef, (entries) => {
             questionEntries.set(p.sessionId, [...(questionEntries.get(p.sessionId) ?? []), ...entries]);
-          });
+          }, undefined, fallbackByProject.get(MOCK_CWD));
           return { runId: mockRuns.get(p.sessionId)?.runId, queued: false };
         }
         case "agent_send_recovered": {

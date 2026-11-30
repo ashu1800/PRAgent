@@ -121,6 +121,7 @@ export interface SessionRunState {
   lastRunStatus: "completed" | "aborted" | "error" | null;
   isCompacting: boolean;
   retryInfo: { attempt: number; maxAttempts: number; seconds: number } | null;
+  modelFallback: Extract<AgentStreamEvent, { type: "modelFallback" }> | null;
   lastError: string | null;
   steeringQueue: QueuedInput[];
   followUpQueue: QueuedInput[];
@@ -158,6 +159,7 @@ function createEmptyRunState(): SessionRunState {
     lastRunStatus: null,
     isCompacting: false,
     retryInfo: null,
+    modelFallback: null,
     lastError: null,
     steeringQueue: [],
     followUpQueue: [],
@@ -1660,6 +1662,7 @@ function handleStreamEvent(
           waitingForModel: true,
           lastRunStatus: null,
           retryInfo: null,
+          modelFallback: null,
           lastError: null,
         }))
       );
@@ -1961,6 +1964,10 @@ function handleStreamEvent(
       );
       break;
 
+    case "modelFallback":
+      set((s) => updateSessionRun(s, originSessionId, (rs) => ({ ...rs, modelFallback: ev, retryInfo: null })));
+      break;
+
     case "compactionStart":
       set((s) => updateSessionRun(s, originSessionId, (rs) => ({ ...rs, isCompacting: true })));
       break;
@@ -2177,6 +2184,7 @@ function handleStreamEvent(
         const updated = updateSessionRun(s, originSessionId, (rs) => ({
           ...createEmptyRunState(),
           trace: rs.trace,
+          modelFallback: rs.modelFallback,
           runId: ev.runId,
           lastRunStatus: ev.status,
           lastError: errMsg,

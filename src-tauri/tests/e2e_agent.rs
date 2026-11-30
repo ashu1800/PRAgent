@@ -18,6 +18,7 @@ use pragent_lib::agent::state::{
 use pragent_lib::agent::user_question::{self, UserQuestionReply};
 use pragent_lib::cli::{parse_cli_args, run_rpc_io};
 use pragent_lib::config::auth::{AuthCredential, AuthStore};
+use pragent_lib::config::model_presets::{ModelPresets, ModelRoute};
 use pragent_lib::config::models::{
     load_models_config, save_models_config, ApiProtocol, ModelDefinition, ModelsConfig,
     ProviderConfig,
@@ -133,6 +134,7 @@ async fn start_discovery_mcp() -> (String, Arc<tokio::sync::Mutex<Vec<String>>>)
 struct MockServer {
     base_url: String,
     requests: Arc<tokio::sync::Mutex<Vec<Value>>>,
+    authorization: Arc<tokio::sync::Mutex<Vec<Option<String>>>>,
 }
 
 impl MockServer {
@@ -142,6 +144,8 @@ impl MockServer {
         let queue = Arc::new(tokio::sync::Mutex::new(VecDeque::from(replies)));
         let requests = Arc::new(tokio::sync::Mutex::new(Vec::new()));
         let req_clone = Arc::clone(&requests);
+        let authorization = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let auth_clone = Arc::clone(&authorization);
 
         tokio::spawn(async move {
             loop {
@@ -150,10 +154,11 @@ impl MockServer {
                 };
                 let queue_arc = Arc::clone(&queue);
                 let req_arc = Arc::clone(&req_clone);
+                let auth_arc = Arc::clone(&auth_clone);
                 tokio::spawn(async move {
-                    let body = read_http_request_json(&mut socket).await;
-                    if let Some(v) = body {
-                        req_arc.lock().await.push(v);
+                    if let Some((body, auth)) = read_http_request(&mut socket).await {
+                        req_arc.lock().await.push(body);
+                        auth_arc.lock().await.push(auth);
                     }
                     let next_reply = queue_arc.lock().await.pop_front();
                     match next_reply {
@@ -198,15 +203,21 @@ impl MockServer {
         Self {
             base_url: format!("http://127.0.0.1:{port}/v1"),
             requests,
+            authorization,
         }
     }
 }
 
 async fn read_http_request_json(socket: &mut tokio::net::TcpStream) -> Option<Value> {
+    read_http_request(socket).await.map(|(body, _)| body)
+}
+
+async fn read_http_request(socket: &mut tokio::net::TcpStream) -> Option<(Value, Option<String>)> {
     let mut buf = Vec::new();
     let mut tmp = [0u8; 4096];
     let mut header_end = None;
     let mut content_length = 0usize;
+    let mut authorization = None;
 
     loop {
         let Ok(n) = socket.read(&mut tmp).await else {
@@ -225,6 +236,9 @@ async fn read_http_request_json(socket: &mut tokio::net::TcpStream) -> Option<Va
                         if k.trim().eq_ignore_ascii_case("content-length") {
                             content_length = v.trim().parse().unwrap_or(0);
                         }
+                        if k.trim().eq_ignore_ascii_case("authorization") {
+                            authorization = Some(v.trim().to_string());
+                        }
                     }
                 }
             }
@@ -232,7 +246,7 @@ async fn read_http_request_json(socket: &mut tokio::net::TcpStream) -> Option<Va
         if let Some(he) = header_end {
             if buf.len() >= he + content_length {
                 let body_slice = &buf[he..he + content_length];
-                return serde_json::from_slice(body_slice).ok();
+                return Some((serde_json::from_slice(body_slice).ok()?, authorization));
             }
         }
     }
@@ -352,6 +366,273 @@ fn openai_chat_text_sse(text: &str) -> MockHttpReply {
             "data: [DONE]\n\n".to_string(),
         ],
         delay_per_chunk_ms: 0,
+    }
+}
+
+#[tokio::test]
+async fn e2e_explicit_fallback_is_bounded_and_attributes_the_real_route() {
+    enum Scenario {
+        Success,
+        AfterTool,
+        PartialOutput,
+        Cancel,
+        OutsideScope,
+        IncompatibleImage,
+        NotConfigured,
+        KeyOverride,
+        RevokedDuringRetry,
+        NonRetryable,
+    }
+    for scenario in [
+        Scenario::Success,
+        Scenario::AfterTool,
+        Scenario::PartialOutput,
+        Scenario::Cancel,
+        Scenario::OutsideScope,
+        Scenario::IncompatibleImage,
+        Scenario::NotConfigured,
+        Scenario::KeyOverride,
+        Scenario::RevokedDuringRetry,
+        Scenario::NonRetryable,
+    ] {
+        let (base, agent_dir, workspace) = new_temp_env("fallback");
+        let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
+        let unavailable = || MockHttpReply::Error {
+            status: 503,
+            body: "temporarily unavailable".into(),
+        };
+        let write = || {
+            openai_chat_tool_sse(vec![(
+                "write1",
+                "write",
+                json!({"path": "written.txt", "content": "once"}),
+            )])
+        };
+        let primary = MockServer::start(match scenario {
+            Scenario::AfterTool => vec![write(), unavailable(), unavailable()],
+            Scenario::PartialOutput => {
+                let MockHttpReply::Sse { mut chunks, .. } = openai_chat_text_sse("partial") else {
+                    unreachable!()
+                };
+                chunks.truncate(1);
+                chunks.push(format!(
+                    "data: {}\n\n",
+                    json!({"error": {"code": "server_error", "message": "transient"}})
+                ));
+                vec![MockHttpReply::Sse {
+                    chunks,
+                    delay_per_chunk_ms: 0,
+                }]
+            }
+            Scenario::NonRetryable => vec![MockHttpReply::Error {
+                status: 401,
+                body: "rejected".into(),
+            }],
+            Scenario::Success => vec![
+                unavailable(),
+                unavailable(),
+                openai_chat_text_sse("primary again"),
+            ],
+            _ => vec![unavailable(), unavailable()],
+        })
+        .await;
+        let fallback =
+            MockServer::start(vec![write(), openai_chat_text_sse("backup answer")]).await;
+        write_mock_provider_config(
+            &agent_dir,
+            "backup",
+            &fallback.base_url,
+            ApiProtocol::OpenaiCompletions,
+            "secondary",
+            128_000,
+        );
+        let secondary = load_models_config(&paths.models_path())
+            .unwrap()
+            .providers
+            .remove("backup")
+            .unwrap();
+        write_mock_provider_config(
+            &agent_dir,
+            "primary",
+            &primary.base_url,
+            ApiProtocol::OpenaiCompletions,
+            "main",
+            128_000,
+        );
+        let mut config = load_models_config(&paths.models_path()).unwrap();
+        config.providers.insert("backup".into(), secondary);
+        save_models_config(&paths.models_path(), &config).unwrap();
+        let mut auth = AuthStore::load(&paths.auth_path()).unwrap();
+        auth.entries.insert(
+            "backup".into(),
+            AuthCredential::ApiKey {
+                key: "secondary-key".into(),
+            },
+        );
+        auth.save(&paths.auth_path()).unwrap();
+        let presets = ModelPresets::for_project(&paths, &workspace).unwrap();
+        assert_eq!(presets.load_fallback().unwrap(), None);
+        if !matches!(scenario, Scenario::NotConfigured) {
+            presets
+                .save_fallback(Some(&ModelRoute {
+                    provider: "backup".into(),
+                    model_id: "secondary".into(),
+                }))
+                .unwrap();
+        }
+        let scoped = matches!(scenario, Scenario::OutsideScope);
+        save_settings(
+            &paths.global_settings_path(),
+            &PiSettings {
+                retry: Some(RetrySettings {
+                    enabled: Some(true),
+                    max_retries: Some(1),
+                    base_delay_ms: Some(50),
+                    max_delay_ms: Some(80),
+                }),
+                enabled_models: scoped.then(|| vec!["primary/main".into()]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let manager = SessionManager::create_in_memory(
+            &workspace,
+            "primary",
+            "main",
+            ThinkingLevel::Off,
+            None,
+        )
+        .unwrap();
+        let session_id = manager.header.id.clone();
+        let session = Arc::new(tokio::sync::Mutex::new(manager));
+        let state = Arc::new(AppRuntimeState::new());
+        let options = AgentRunOptions {
+            agent_dir_override: Some(agent_dir),
+            api_key_override: matches!(scenario, Scenario::KeyOverride)
+                .then(|| "primary-override".into()),
+            ..Default::default()
+        };
+        let user = |with_image| AgentMessage::User {
+            content: if with_image {
+                vec![UserContentPart::Image {
+                    data: "aW1hZ2U=".into(),
+                    mime_type: "image/png".into(),
+                }]
+            } else {
+                vec![UserContentPart::Text {
+                    text: "test explicit fallback".into(),
+                }]
+            },
+            timestamp: Utc::now().timestamp_millis(),
+        };
+        let mut switches = 0;
+        let mut routes = Vec::new();
+        let mut received_retries = 0;
+        let rounds = if matches!(scenario, Scenario::Success) {
+            2
+        } else {
+            1
+        };
+        for index in 0..rounds {
+            let run_id = format!("fallback-run-{index}");
+            let handle = ActiveRunHandle::new(run_id.clone());
+            state.active_runs.insert(session_id.clone(), handle.clone());
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let task = tokio::spawn(start_agent_run_with_sink(
+                Arc::clone(&state),
+                Arc::clone(&session),
+                session_id.clone(),
+                run_id,
+                user(matches!(scenario, Scenario::IncompatibleImage)),
+                handle.clone(),
+                options.clone(),
+                EventSink::Channel(tx),
+            ));
+            let status = loop {
+                match recv_ev(&mut rx).await.expect("run finished event") {
+                    AgentStreamEvent::Retrying { .. } => {
+                        received_retries += 1;
+                        if matches!(scenario, Scenario::Cancel) {
+                            handle.cancel.cancel();
+                        }
+                        if matches!(scenario, Scenario::RevokedDuringRetry) {
+                            presets.save_fallback(None).unwrap();
+                        }
+                    }
+                    AgentStreamEvent::ModelFallback { from, to } => {
+                        assert_eq!(
+                            (from.provider.as_str(), from.model_id.as_str()),
+                            ("primary", "main")
+                        );
+                        assert_eq!(
+                            (to.provider.as_str(), to.model_id.as_str()),
+                            ("backup", "secondary")
+                        );
+                        switches += 1;
+                    }
+                    AgentStreamEvent::MessageEnd {
+                        provider, model_id, ..
+                    } => routes.push((provider, model_id)),
+                    AgentStreamEvent::RunFinished { status, .. } => break status,
+                    _ => {}
+                }
+            };
+            task.await.unwrap();
+            assert_eq!(
+                status,
+                match scenario {
+                    Scenario::Success => "completed",
+                    Scenario::Cancel => "aborted",
+                    _ => "error",
+                }
+            );
+        }
+        if matches!(scenario, Scenario::Success) {
+            assert_eq!(switches, 1);
+            assert_eq!(received_retries, 1);
+            assert_eq!(
+                routes
+                    .iter()
+                    .map(|(p, m)| (p.as_str(), m.as_str()))
+                    .collect::<Vec<_>>(),
+                [
+                    ("backup", "secondary"),
+                    ("backup", "secondary"),
+                    ("primary", "main")
+                ]
+            );
+            assert_eq!(
+                std::fs::read_to_string(workspace.join("written.txt")).unwrap(),
+                "once"
+            );
+            assert_eq!(
+                fallback.authorization.lock().await.as_slice(),
+                [
+                    Some("Bearer secondary-key".into()),
+                    Some("Bearer secondary-key".into())
+                ]
+            );
+            assert!(fallback.requests.lock().await[1]["messages"]
+                .to_string()
+                .contains("write1"));
+        } else {
+            assert_eq!(switches, 0);
+            assert!(fallback.requests.lock().await.is_empty());
+            if matches!(scenario, Scenario::AfterTool) {
+                assert_eq!(
+                    std::fs::read_to_string(workspace.join("written.txt")).unwrap(),
+                    "once"
+                );
+                assert_eq!(primary.requests.lock().await.len(), 3);
+            }
+            if matches!(
+                scenario,
+                Scenario::PartialOutput | Scenario::Cancel | Scenario::NonRetryable
+            ) {
+                assert_eq!(primary.requests.lock().await.len(), 1);
+            }
+        }
+        let _ = std::fs::remove_dir_all(base);
     }
 }
 

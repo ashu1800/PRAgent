@@ -2,9 +2,12 @@ export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhi
 
 export type ModelPresetSlot = "fast" | "deep" | "review";
 
-export interface ModelPreset {
+export interface ModelRoute {
   provider: string;
   modelId: string;
+}
+
+export interface ModelPreset extends ModelRoute {
   thinkingLevel: ThinkingLevel;
 }
 
@@ -1234,6 +1237,7 @@ export type AgentStreamEvent =
   | { type: "messageEnd"; entryId: string; usage?: TokenUsage; stopReason: StopReason; api: ApiProtocol; provider: string; modelId: string }
   | { type: "queueUpdated"; steering: QueuedInput[]; followUp: QueuedInput[]; recovered?: QueuedInput[] }
   | { type: "retrying"; attempt: number; maxAttempts: number; delayMs: number; reason: string }
+  | { type: "modelFallback"; from: ModelRoute; to: ModelRoute }
   | { type: "compactionStart"; reason: "auto" | "manual" }
   | { type: "compactionEnd"; entryId: string; summary: string; tokensBefore: number; firstKeptEntryId: string }
   | { type: "planModeChanged"; planMode: boolean }

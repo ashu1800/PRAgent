@@ -149,6 +149,19 @@ pub struct ResolvedModel {
 }
 
 impl ResolvedModel {
+    pub fn supports_thinking_level(&self, level: crate::config::settings::ThinkingLevel) -> bool {
+        use crate::config::settings::ThinkingLevel;
+        level == ThinkingLevel::Off
+            || (self.reasoning
+                && (self.reasoning_levels.is_empty()
+                    || self.reasoning_levels.iter().any(|option| {
+                        let name = option.level.to_ascii_lowercase();
+                        name == level.as_str()
+                            || (matches!(level, ThinkingLevel::Xhigh | ThinkingLevel::Max)
+                                && matches!(name.as_str(), "xhigh" | "max"))
+                    })))
+    }
+
     pub fn resolve_reasoning_effort(
         &self,
         level: crate::config::settings::ThinkingLevel,

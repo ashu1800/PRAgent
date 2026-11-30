@@ -15,6 +15,7 @@ import { appConfirm } from "@/components/ui/AppDialog";
 import { ProviderIcon } from "@/components/ui/ProviderIcon";
 import { ModelCatalogEditor, validModelCompactionBudget } from "./ModelCatalogEditor";
 import { WorkspaceModelPresets } from "./WorkspaceModelPresets";
+import { WorkspaceModelFallback } from "./WorkspaceModelFallback";
 import { ModelGenerationCheck, ProviderCatalogCheck, PROVIDER_TEMPLATES, validProviderBaseUrl } from "./ProviderSetupChecks";
 import type {
   ApiProtocol,
@@ -192,6 +193,7 @@ export const ModelsSettings: React.FC = () => {
       </div>
 
       <WorkspaceModelPresets key={projectCwd} projectCwd={projectCwd} models={providers.flatMap(({ models }) => models)} />
+      {projectCwd && <WorkspaceModelFallback key={projectCwd} projectCwd={projectCwd} models={providers.flatMap(({ models }) => models)} />}
 
       {actionError && (
         <div className="flex items-center justify-between gap-2 rounded-lg bg-danger-bg px-3 py-2 text-[11.5px] text-danger">

@@ -26,6 +26,7 @@ import type {
   ModelPresetChoice,
   ModelPresets,
   ModelPresetSlot,
+  ModelRoute,
   AppliedModelPreset,
   ModelsConfig,
   ApiProtocol,
@@ -391,6 +392,14 @@ export const api = {
 
   configSaveModelPreset(projectCwd: string, slot: ModelPresetSlot, preset: ModelPreset | null): Promise<void> {
     return invoke("config_save_model_preset", { projectCwd, slot, preset });
+  },
+
+  configGetModelFallback(projectCwd: string): Promise<ModelRoute | null> {
+    return invoke("config_get_model_fallback", { projectCwd });
+  },
+
+  configSaveModelFallback(projectCwd: string, route: ModelRoute | null): Promise<void> {
+    return invoke("config_save_model_fallback", { projectCwd, route });
   },
 
   configGetProjectTrust(cwd: string): Promise<ProjectTrustStatus> {

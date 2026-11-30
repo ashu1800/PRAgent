@@ -85,6 +85,8 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::config_cmd::config_get_state,
             commands::config_cmd::config_get_model_presets,
             commands::config_cmd::config_save_model_preset,
+            commands::config_cmd::config_get_model_fallback,
+            commands::config_cmd::config_save_model_fallback,
             commands::config_cmd::config_get_project_trust,
             commands::config_cmd::config_set_project_trust,
             commands::config_cmd::config_get_startup_options,

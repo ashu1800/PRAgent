@@ -152,6 +152,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const liveInlineBash = useSessionStore((s) => s.liveInlineBash);
   const isCompacting = useSessionStore((s) => s.isCompacting);
   const retryInfo = useSessionStore((s) => s.retryInfo);
+  const modelFallback = useSessionStore((s) => s.current ? s.runStates[s.current.sessionId]?.modelFallback : null);
   const lastError = useSessionStore((s) => s.lastError);
   const clearError = useSessionStore((s) => s.clearError);
   const createNewSession = useSessionStore((s) => s.createNewSession);
@@ -700,6 +701,15 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
               <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
               <span>{t("chat.retrying", retryInfo)}</span>
             </div>
+          )}
+
+          {modelFallback && (
+            <p role="status" className="my-2 break-words rounded-xl bg-warning-bg px-3 py-2 text-xs text-warning">
+              {t("chat.modelFallback", {
+                from: `${modelFallback.from.provider}/${modelFallback.from.modelId}`,
+                to: `${modelFallback.to.provider}/${modelFallback.to.modelId}`,
+              })}
+            </p>
           )}
 
           {lastError && (

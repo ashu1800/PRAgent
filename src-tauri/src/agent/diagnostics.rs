@@ -51,6 +51,7 @@ enum Phase {
     Waiting,
     FirstOutput,
     Retry,
+    Fallback,
     Model,
     Tool,
     Mcp,
@@ -155,6 +156,7 @@ impl RunRecorder {
             | AgentStreamEvent::MessageEnd { .. }
             | AgentStreamEvent::ToolExecEnd { .. }
             | AgentStreamEvent::Retrying { .. }
+            | AgentStreamEvent::ModelFallback { .. }
             | AgentStreamEvent::ToolApprovalRequested { .. }
             | AgentStreamEvent::ToolApprovalResolved { .. }
             | AgentStreamEvent::PlanReviewRequested { .. }
@@ -246,6 +248,7 @@ impl RunRecorder {
                 )
             }
             AgentStreamEvent::Retrying { delay_ms, .. } => (Phase::Retry, Some(*delay_ms), None),
+            AgentStreamEvent::ModelFallback { .. } => (Phase::Fallback, None, None),
             AgentStreamEvent::ToolApprovalRequested { .. }
             | AgentStreamEvent::PlanReviewRequested { .. } => {
                 active.approval_started = Some(elapsed_ms);
