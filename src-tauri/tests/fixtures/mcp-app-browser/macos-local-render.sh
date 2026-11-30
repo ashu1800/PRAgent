@@ -12,13 +12,17 @@ for variant in plain signed-network signed-offline; do
   cp "$fixture/macos-local-render.html" "$bundle/Contents/Resources/local.html"
   cp "$scratch/BrowserWorker" "$bundle/Contents/MacOS/BrowserWorker"
   /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier ai.pragent.preflight.local-$variant" "$bundle/Contents/Info.plist"
-  entitlements=()
+  entitlements=''
   if [[ "$variant" == signed-network ]]; then
-    entitlements=(--entitlements "$fixture/macos-worker-network-control.entitlements")
+    entitlements="$fixture/macos-worker-network-control.entitlements"
   elif [[ "$variant" == signed-offline ]]; then
-    entitlements=(--entitlements "$fixture/macos-worker.entitlements")
+    entitlements="$fixture/macos-worker.entitlements"
   fi
-  codesign --force --sign - "${entitlements[@]}" "$bundle"
+  if [[ -n "$entitlements" ]]; then
+    codesign --force --sign - --entitlements "$entitlements" "$bundle"
+  else
+    codesign --force --sign - "$bundle"
+  fi
   codesign --verify --strict "$bundle"
 done
 
