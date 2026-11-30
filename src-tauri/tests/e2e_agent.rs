@@ -370,6 +370,207 @@ fn openai_chat_text_sse(text: &str) -> MockHttpReply {
 }
 
 #[tokio::test]
+async fn e2e_schedule_claims_once_disables_tools_and_preserves_activity() {
+    let (base, agent_dir, workspace) = new_temp_env("local_schedule");
+    let provider = MockServer::start(vec![
+        openai_chat_text_sse("scheduled answer"),
+        openai_chat_tool_sse(vec![(
+            "unexpected",
+            "write",
+            json!({"path":"sentinel.txt","content":"forbidden"}),
+        )]),
+    ])
+    .await;
+    write_mock_provider_config(
+        &agent_dir,
+        "scheduled",
+        &provider.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "exact-model",
+        16_384,
+    );
+    let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
+    let prompt = base.join("scheduled-prompt.txt");
+    std::fs::write(&prompt, "private scheduled instruction").unwrap();
+    std::fs::write(workspace.join("AGENTS.md"), "private workspace file").unwrap();
+    let command = |arguments: &[&str]| {
+        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_pragent-cli"));
+        child
+            .env("PRAGENT_AGENT_DIR", &agent_dir)
+            .args(arguments)
+            .kill_on_drop(true);
+        child
+    };
+    let add = [
+        "schedule",
+        "add",
+        "验收调度",
+        "--cwd",
+        workspace.to_str().unwrap(),
+        "--every",
+        "5",
+        "--provider",
+        "scheduled",
+        "--model",
+        "exact-model",
+        "--prompt-file",
+        prompt.to_str().unwrap(),
+        "--confirm",
+    ];
+    assert!(!command(&add).output().await.unwrap().status.success());
+    let trust = pragent_lib::config::project_trust::ProjectTrust::inspect(&paths, &workspace)
+        .unwrap()
+        .status();
+    pragent_lib::config::project_trust::set_project_trust(
+        &paths,
+        &workspace,
+        &trust.revision,
+        true,
+    )
+    .unwrap();
+    assert!(!command(&add[..add.len() - 1])
+        .output()
+        .await
+        .unwrap()
+        .status
+        .success());
+    let output = command(&add).output().await.unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let definition: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let id = definition["id"].as_str().unwrap();
+    assert_eq!(definition["tools"], "disabled");
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("private scheduled instruction"));
+    assert!(command(&["schedule", "pause", id])
+        .output()
+        .await
+        .unwrap()
+        .status
+        .success());
+    assert!(command(&["schedule", "resume", id])
+        .output()
+        .await
+        .unwrap()
+        .status
+        .success());
+    let storage = agent_dir.join("schedules.json");
+    let stage = |due, append_running: bool| {
+        let mut file: Value = serde_json::from_slice(&std::fs::read(&storage).unwrap()).unwrap();
+        file["tasks"][0]["nextAt"] = json!(due);
+        if append_running {
+            file["activity"].as_array_mut().unwrap().push(json!({"taskId":id,"taskName":"验收调度", "scheduledAt":due-300,"status":"running","occurrences":1,"sessionPath":null}));
+        }
+        pragent_lib::config::write_file_atomic_private(
+            &storage,
+            &serde_json::to_vec(&file).unwrap(),
+        )
+        .unwrap();
+    };
+    let start = chrono::Utc::now().timestamp();
+    stage(start - 10, true);
+    let mut worker = command(&["schedule", "run"])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = tokio::io::BufReader::new(worker.stderr.take().unwrap()).lines();
+    let online = tokio::time::timeout(std::time::Duration::from_secs(10), stderr.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(online.contains("worker online"), "{online}");
+    let second = command(&["schedule", "run"]).output().await.unwrap();
+    assert!(!second.status.success());
+    assert!(String::from_utf8_lossy(&second.stderr).contains("already online"));
+    let history = |status: &'static str| {
+        let mut cli = command(&["schedule", "history"]);
+        async move {
+            tokio::time::timeout(std::time::Duration::from_secs(18), async {
+                loop {
+                    let output = cli.output().await.unwrap();
+                    assert!(
+                        output.status.success(),
+                        "{}",
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                    let rows: Value = serde_json::from_slice(&output.stdout).unwrap();
+                    if rows
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|row| row["status"] == status)
+                    {
+                        return rows;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                }
+            })
+            .await
+            .unwrap()
+        }
+    };
+    let missed = history("missed").await;
+    assert!(missed
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["status"] == "interrupted"));
+    assert!(provider.requests.lock().await.is_empty());
+    stage(chrono::Utc::now().timestamp() + 2, false);
+    let completed = history("completed").await;
+    let session = completed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["status"] == "completed")
+        .unwrap();
+    let contents = std::fs::read_to_string(session["sessionPath"].as_str().unwrap()).unwrap();
+    assert!(contents.contains("scheduled answer"));
+    assert!(!completed
+        .to_string()
+        .contains("private scheduled instruction"));
+    {
+        let requests = provider.requests.lock().await;
+        assert_eq!(requests.len(), 1);
+        let body = requests[0].to_string();
+        assert!(body.contains("private scheduled instruction"));
+        assert!(!body.contains("private workspace file"));
+        assert!(requests[0]["tools"].as_array().is_none_or(Vec::is_empty));
+    }
+    stage(chrono::Utc::now().timestamp() + 2, false);
+    history("failed").await;
+    assert!(!workspace.join("sentinel.txt").exists());
+    pragent_lib::config::project_trust::set_project_trust(
+        &paths,
+        &workspace,
+        &trust.revision,
+        false,
+    )
+    .unwrap();
+    pragent_lib::config::project_trust::set_project_trust(
+        &paths,
+        &workspace,
+        &trust.revision,
+        true,
+    )
+    .unwrap();
+    stage(chrono::Utc::now().timestamp() + 2, false);
+    history("rejected").await;
+    assert_eq!(provider.requests.lock().await.len(), 2);
+    assert!(command(&["schedule", "remove", id])
+        .output()
+        .await
+        .unwrap()
+        .status
+        .success());
+    worker.kill().await.unwrap();
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
 async fn e2e_explicit_fallback_is_bounded_and_attributes_the_real_route() {
     enum Scenario {
         Success,

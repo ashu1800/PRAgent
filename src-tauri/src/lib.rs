@@ -6,6 +6,7 @@ pub mod error;
 pub mod llm;
 pub mod mcp;
 pub mod resources;
+pub mod schedule;
 pub mod session;
 pub mod subagent;
 pub mod terminal;

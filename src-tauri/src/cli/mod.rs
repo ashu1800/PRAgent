@@ -125,6 +125,7 @@ pub struct CliArgs {
     pub doctor_json: Option<bool>,
     pub project_trust: Option<String>,
     pub pi_session: Option<PiSessionCommand>,
+    pub schedule: Option<crate::schedule::ScheduleCommand>,
 }
 
 impl CliArgs {
@@ -143,6 +144,7 @@ impl CliArgs {
             || self.doctor_json.is_some()
             || self.project_trust.is_some()
             || self.pi_session.is_some()
+            || self.schedule.is_some()
         {
             return true;
         }
@@ -162,7 +164,7 @@ impl CliArgs {
     }
 
     pub fn uses_file_logging(&self) -> bool {
-        self.pi_session.is_none()
+        self.pi_session.is_none() && self.schedule.is_none()
     }
 
     pub fn to_startup_options(&self) -> CliStartupOptions {
@@ -288,6 +290,10 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
             }
             _ => return Err("Usage: pragent-cli mcp <login|logout|status|set-client-secret|clear-client-secret|resources|templates|read> <server-id> [...]".into()),
         }
+        return Ok(parsed);
+    }
+    if args.first().is_some_and(|arg| arg == "schedule") {
+        parsed.schedule = Some(crate::schedule::parse(&args[1..])?);
         return Ok(parsed);
     }
     if args.first().is_some_and(|arg| arg == "trust") {
@@ -561,7 +567,10 @@ MODEL & EXECUTION OPTIONS:
 AUTH SUBCOMMANDS:
   pragent-cli auth status
   pragent-cli auth login --provider <id> --auth-url <url> --token-url <url> --client-id <id> [--client-secret <s>] [--scopes <s>]
-  pragent-cli auth logout <provider>"#,
+  pragent-cli auth logout <provider>
+
+SCHEDULE SUBCOMMANDS:
+  pragent-cli schedule --help"#,
         ver = env!("CARGO_PKG_VERSION")
     );
 }
@@ -1038,6 +1047,9 @@ fn redacted_doctor_json(report: &crate::commands::config_cmd::DoctorReport) -> V
 }
 
 pub fn run_cli(args: CliArgs) -> AppResult<i32> {
+    if let Some(command) = args.schedule {
+        return crate::schedule::execute(PiPaths::resolve(), command);
+    }
     if args.help {
         print_help();
         return Ok(0);
