@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
@@ -13,14 +13,22 @@ const workspace = `${fixture}/workspace`;
 const config = `${fixture}/profile`;
 const filename = 'remote runtime.txt';
 const content = 'Remote runtime canary\r\n工作区\r\n';
+
+function wslArgs(program, args, cwd = '/') {
+  return ['--distribution', distro, '--cd', cwd, '--exec', program, ...args];
+}
+
 function run(program, args, { cwd = '/', input } = {}) {
-  const result = spawnSync('wsl.exe', ['--distribution', distro, '--cd', cwd, '--exec', program, ...args], {
+  const result = spawnSync('wsl.exe', wslArgs(program, args, cwd), {
     input, encoding: 'utf8', timeout: 30_000, windowsHide: true,
   });
   if (result.error) throw result.error;
   assert.equal(result.status, 0, result.stderr || result.stdout);
   return result.stdout;
 }
+
+let modelProcess;
+let modelExited;
 
 const kernel = run('cat', ['/proc/sys/kernel/osrelease']).trim();
 assert.match(kernel, /microsoft-standard.*wsl2/i);
@@ -71,7 +79,12 @@ try {
     run('tee', [model], { input: readFileSync(new URL('./remote-workspace-model-fixture.py', import.meta.url), 'utf8') });
     run('tee', [wrappedCli], { input: `#!/bin/sh\nexec env PRAGENT_AGENT_DIR=${quote(config)} ${quote(cli)} "$@"\n` });
     run('chmod', ['700', wrappedCli]);
-    const port = run('/bin/sh', ['-c', 'python3 "$1" "$2" </dev/null >"$3" 2>&1 & echo $! >"$4"; for i in $(seq 1 50); do if test -s "$2"; then cat "$2"; exit 0; fi; sleep .1; done; cat "$3" >&2; exit 1', 'fixture', model, portFile, `${fixture}/model.log`, pidFile]).trim();
+    modelProcess = spawn('wsl.exe', wslArgs('/bin/sh', ['-c', 'printf "%s\n" "$$" >"$1" && exec python3 "$2" "$3"', 'fixture', pidFile, model, portFile]), {
+      stdio: ['pipe', 'ignore', 'inherit'], windowsHide: true,
+    });
+    modelProcess.on('error', (error) => console.error('Could not start the WSL model fixture:', error));
+    modelExited = new Promise((resolve) => modelProcess.once('close', resolve));
+    const port = run('/bin/sh', ['-c', 'for i in $(seq 1 50); do if test -s "$1"; then kill -0 "$(cat "$2")" && cat "$1"; exit $?; fi; sleep .1; done; echo "WSL model fixture did not publish a port" >&2; exit 1', 'fixture', portFile, pidFile]).trim();
     assert.match(port, /^\d{1,5}$/);
     run('tee', [`${config}/settings.json`], { input: JSON.stringify({ defaultProvider: 'fixture', defaultModel: 'm', permissionMode: 'full' }) });
     run('tee', [`${config}/models.json`], { input: JSON.stringify({ providers: { fixture: { baseUrl: `http://127.0.0.1:${port}`, api: 'openai-completions', apiKey: 'test-only-key', models: [{ id: 'm', contextWindow: 65536 }] } } }) });
@@ -84,6 +97,13 @@ try {
   }
 } finally {
   assert.match(fixture, /^\/tmp\/pragent-wsl-[\da-f-]{36}$/);
-  if (desktopFixture) run('/bin/sh', ['-c', 'if test -s "$1"; then kill "$(cat "$1")" 2>/dev/null || :; fi', 'fixture', `${fixture}/pid`]);
-  run('rm', ['-rf', '--', fixture]);
+  try {
+    if (modelProcess) run('/bin/sh', ['-c', 'if test -s "$1"; then kill "$(cat "$1")" 2>/dev/null || :; fi', 'fixture', `${fixture}/pid`]);
+  } finally {
+    if (modelProcess) {
+      modelProcess.kill();
+      await modelExited;
+    }
+    run('rm', ['-rf', '--', fixture]);
+  }
 }
