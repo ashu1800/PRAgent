@@ -148,22 +148,22 @@ enum Isolation<'a> {
     DedicatedLinux,
 }
 
-fn command(isolation: Isolation<'_>, executable: &Path, fixture: &Path) -> Command {
+fn command(isolation: Isolation<'_>, executable: &Path, fixture: &Path) -> io::Result<Command> {
     match isolation {
-        Isolation::Control => return Command::new(executable),
+        Isolation::Control => return Ok(Command::new(executable)),
         Isolation::SignedWorker(worker) => {
             let mut command = Command::new(worker);
             command.current_dir("/");
-            return command;
+            return Ok(command);
         }
         #[cfg(target_os = "linux")]
-        Isolation::DedicatedLinux => return dedicated_linux_command(executable),
+        Isolation::DedicatedLinux => return dedicated_linux_command(executable, fixture),
         Isolation::Platform => {}
     }
     #[cfg(target_os = "linux")]
     {
         let mut command = Command::new("/usr/bin/bwrap");
-        command
+        Ok(command)
             .args([
                 "--die-with-parent",
                 "--unshare-user",
@@ -180,7 +180,7 @@ fn command(isolation: Isolation<'_>, executable: &Path, fixture: &Path) -> Comma
             .arg(fixture)
             .arg("--")
             .arg(executable);
-        command
+        Ok(command)
     }
     #[cfg(target_os = "macos")]
     {
@@ -194,7 +194,19 @@ fn command(isolation: Isolation<'_>, executable: &Path, fixture: &Path) -> Comma
 }
 
 #[cfg(target_os = "linux")]
-fn dedicated_linux_command(executable: &Path) -> Command {
+fn dedicated_linux_command(executable: &Path, fixture: &Path) -> io::Result<Command> {
+    let uid = unsafe { libc::geteuid() };
+    let gid = unsafe { libc::getegid() };
+    let username = if uid == 0 { "root" } else { "fixture" };
+    let passwd = fixture.join("passwd");
+    let group = fixture.join("group");
+    let nss = fixture.join("nsswitch.conf");
+    std::fs::write(
+        &passwd,
+        format!("{username}:x:{uid}:{gid}:Fixture:/home/fixture:/bin/sh\n"),
+    )?;
+    std::fs::write(&group, format!("{username}:x:{gid}:\n"))?;
+    std::fs::write(&nss, "passwd: files\ngroup: files\nhosts: files\n")?;
     let mut command = Command::new("/usr/bin/bwrap");
     command.env_clear().current_dir("/").args([
         "--die-with-parent",
@@ -216,6 +228,12 @@ fn dedicated_linux_command(executable: &Path) -> Command {
         "HOME",
         "/home/fixture",
         "--setenv",
+        "USER",
+        username,
+        "--setenv",
+        "XDG_RUNTIME_DIR",
+        "/run/fixture",
+        "--setenv",
         "TMPDIR",
         "/tmp",
         "--setenv",
@@ -225,13 +243,28 @@ fn dedicated_linux_command(executable: &Path) -> Command {
         "/home/fixture",
         "--dir",
         "/run",
+        "--perms",
+        "0700",
+        "--dir",
+        "/run/fixture",
         "--proc",
         "/proc",
         "--dev",
         "/dev",
         "--tmpfs",
         "/tmp",
+        "--perms",
+        "01777",
+        "--dir",
+        "/tmp/.X11-unix",
     ]);
+    for (source, destination) in [
+        (passwd, "/etc/passwd"),
+        (group, "/etc/group"),
+        (nss, "/etc/nsswitch.conf"),
+    ] {
+        command.arg("--ro-bind").arg(source).arg(destination);
+    }
     for path in [
         "/bin",
         "/lib",
@@ -256,6 +289,8 @@ fn dedicated_linux_command(executable: &Path) -> Command {
     }
     command.arg("--ro-bind").arg(executable).args([
         "/browser-fixture",
+        "--chdir",
+        "/home/fixture",
         "--",
         "/usr/bin/xvfb-run",
         "-a",
@@ -266,7 +301,7 @@ fn dedicated_linux_command(executable: &Path) -> Command {
         "--",
         "/browser-fixture",
     ]);
-    command
+    Ok(command)
 }
 
 fn trial(isolation: Isolation<'_>, receivers: Receivers) -> ProbeResult<(Report, [usize; 4])> {
@@ -276,7 +311,7 @@ fn trial(isolation: Isolation<'_>, receivers: Receivers) -> ProbeResult<(Report,
     let input = receivers.input(private_file)?;
     let observations = Arc::new(Observation::default());
     let stop = Arc::new(AtomicBool::new(false));
-    let mut launch = command(isolation, &std::env::current_exe()?, &fixture.0);
+    let mut launch = command(isolation, &std::env::current_exe()?, &fixture.0)?;
     launch.env(PRIVATE_ENV, PRIVATE_DATA);
     let profile = match isolation {
         #[cfg(target_os = "linux")]
