@@ -10,7 +10,9 @@ fn main() {
     if parsed.verbose && std::env::var_os("RUST_LOG").is_none() {
         std::env::set_var("RUST_LOG", "debug");
     }
-    pragent_lib::config::logging::init_logging();
+    if parsed.uses_file_logging() {
+        pragent_lib::config::logging::init_logging();
+    }
 
     match pragent_lib::cli::run_cli(parsed) {
         Ok(code) => std::process::exit(code),

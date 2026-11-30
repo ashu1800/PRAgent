@@ -960,6 +960,26 @@ impl SessionManager {
         crate::config::write_file_atomic_private(path, &jsonl)
     }
 
+    pub(super) fn write_imported_branch(
+        cwd: &Path,
+        source: &Path,
+        output_dir: &Path,
+        entries: Vec<SessionLine>,
+    ) -> AppResult<PathBuf> {
+        let mut session = Self::create_in_memory(
+            cwd,
+            "",
+            "",
+            ThinkingLevel::Off,
+            Some(source.to_string_lossy().into_owned()),
+        )?;
+        session.entries = entries;
+        let stamp = Utc::now().format("%Y-%m-%dT%H-%M-%S-%3fZ");
+        let path = output_dir.join(format!("{stamp}_{}.jsonl", session.header.id));
+        session.write_complete_session(&path)?;
+        Ok(path)
+    }
+
     fn fork_prefix(
         &self,
         entry_id: &str,

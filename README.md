@@ -155,7 +155,8 @@ MCP 端到端测试需要本机有 Python 3。
 - 全局配置：`~/.pragent/`（可用 `PRAGENT_AGENT_DIR` 覆盖），包括 `settings.json`、`models.json`、`auth.json` 和 `mcp.json`。
 - 项目配置：优先用 `<cwd>/.pi/`；只有该目录不存在时才回退到已有的 `<cwd>/.pragent/`。
 - 会话库：默认 `~/.pragent/sessions/`。首次默认启动会尝试从 `~/.pi/agent/` 复制缺失的配置、Skills 和模板，不会迁移会话库，也不会与 Pi 持续同步。
-- 试用 Pi 会话时，建议运行 `pragent-cli --mode rpc --fork <session.jsonl> --session-dir <目标目录>`，从标准输入发 `{"id":"state","type":"get_state"}` 可查看副本路径。不要直接用 `--session` 续写原文件。副本只保留活动分支，保留可读取的未知扩展记录，但不会执行扩展或恢复扩展上下文。
+- 导入 Pi 会话时，先运行 `pragent-cli session preflight <session.jsonl>`，只读查看源格式版本、活动分支、其他分支数量及无法恢复的记录，不输出正文或读取旁路数据。支持 v3（最多 32 MiB、50,000 条记录）；旧版本请先用 Pi 迁移副本，未来版本暂不支持。
+- 确认预检的 `canImport` 后，用 `pragent-cli session import <session.jsonl> --cwd <本地工作区> --session-dir <目标目录>` 创建副本，再以 `--session <sessionPath>` 打开副本。只复制活动分支中支持的消息、工具结果、压缩等记录；不恢复 Pi 的系统／工具配置、扩展上下文、虚拟模型状态、独立用量或部分供应商元数据。`unavailable` 按类别统计省略内容（`recordMetadata` 可与可恢复记录重叠）；活动分支含上下文编辑、无法读取的普通消息或无效压缩边界时拒绝导入。不要用 `--session` 续写 Pi 原文件。
 - RPC 的 `get_state` 返回 `recoveredInputs`。空闲时可用 `{"type":"send_recovered","itemId":"<id>"}` 发送一条，或用 `{"type":"remove_recovered","itemId":"<id>","mode":"steer"}` 丢弃（追问用 `followUp`）。
 - CLI 可用 `pragent-cli trust status --cwd <目录>` 查看、`pragent-cli trust allow --cwd <目录>` 授权、`pragent-cli trust revoke --cwd <目录>` 撤销。CLI 和桌面使用同一个本机授权存储；RPC 不提供修改授权的入口。
 - 信任控制自动加载，不提供 OS 级沙箱，也不改变原有审批策略。`SYSTEM.md`、`APPEND_SYSTEM.md`、Shell、工具权限和带凭证的 MCP 连接仍由全局配置管理；不会自动加载项目级可执行配置。项目 MCP 另需本机批准。撤销不能取消已发请求、清除历史或停止已启动的进程。

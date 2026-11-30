@@ -63,6 +63,16 @@ pub enum ProjectMcpCommand {
     Revoke,
 }
 
+#[derive(Debug, Clone)]
+pub enum PiSessionCommand {
+    Preflight(PathBuf),
+    Import {
+        source: PathBuf,
+        cwd: PathBuf,
+        output_dir: PathBuf,
+    },
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CliArgs {
     pub print: bool,
@@ -97,6 +107,7 @@ pub struct CliArgs {
     pub mcp_project: Option<ProjectMcpCommand>,
     pub doctor_json: Option<bool>,
     pub project_trust: Option<String>,
+    pub pi_session: Option<PiSessionCommand>,
 }
 
 impl CliArgs {
@@ -114,6 +125,7 @@ impl CliArgs {
             || self.mcp_project.is_some()
             || self.doctor_json.is_some()
             || self.project_trust.is_some()
+            || self.pi_session.is_some()
         {
             return true;
         }
@@ -130,6 +142,10 @@ impl CliArgs {
             }
             _ => CliMode::Gui,
         }
+    }
+
+    pub fn uses_file_logging(&self) -> bool {
+        self.pi_session.is_none()
     }
 
     pub fn to_startup_options(&self) -> CliStartupOptions {
@@ -173,6 +189,30 @@ pub fn parse_thinking_level(raw: &str) -> Result<ThinkingLevel, String> {
 
 pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
     let mut parsed = CliArgs::default();
+    if args.first().is_some_and(|arg| arg == "session")
+        && args
+            .get(1)
+            .is_some_and(|arg| matches!(arg.as_str(), "preflight" | "import" | "--help" | "-h"))
+    {
+        let is_path = |value: &str| !value.trim().is_empty() && !value.starts_with('-');
+        match args {
+            [_, help] if matches!(help.as_str(), "--help" | "-h") => parsed.help = true,
+            [_, action, source] if action == "preflight" && is_path(source) => {
+                parsed.pi_session = Some(PiSessionCommand::Preflight(source.into()));
+            }
+            [_, action, source, cwd_flag, cwd, dir_flag, dir]
+                if action == "import" && cwd_flag == "--cwd" && dir_flag == "--session-dir"
+                    && [source, cwd, dir].iter().all(|path| is_path(path)) => {
+                parsed.pi_session = Some(PiSessionCommand::Import {
+                    source: source.into(),
+                    cwd: cwd.into(),
+                    output_dir: dir.into(),
+                });
+            }
+            _ => return Err("Usage: pragent-cli session preflight <file> | session import <file> --cwd <dir> --session-dir <dir>".into()),
+        }
+        return Ok(parsed);
+    }
     if args.first().map(|s| s.as_str()) == Some("auth") {
         parsed.auth_subcommand = Some(args[1..].to_vec());
         return Ok(parsed);
@@ -459,6 +499,8 @@ USAGE:
   pragent-cli [options] [@files...] [prompt...]
   pragent-cli doctor [--json] [--cwd <dir>]
   pragent-cli trust <status|allow|revoke> [--cwd <dir>]
+  pragent-cli session preflight <file.jsonl>
+  pragent-cli session import <file.jsonl> --cwd <dir> --session-dir <dir>
   pragent-cli mcp <login|logout|status> <server-id>
   pragent-cli mcp set-client-secret <server-id>  (reads the secret from redirected stdin)
   pragent-cli mcp clear-client-secret <server-id>
@@ -984,6 +1026,25 @@ pub fn run_cli(args: CliArgs) -> AppResult<i32> {
     }
     if args.version {
         println!("{}", env!("CARGO_PKG_VERSION"));
+        return Ok(0);
+    }
+    if let Some(command) = &args.pi_session {
+        use crate::session::pi_import;
+        match command {
+            PiSessionCommand::Preflight(source) => {
+                println!("{}", serde_json::to_string(&pi_import::preflight(source)?)?);
+            }
+            PiSessionCommand::Import {
+                source,
+                cwd,
+                output_dir,
+            } => {
+                println!(
+                    "{}",
+                    json!({"sessionPath": pi_import::import(source, cwd, output_dir)?})
+                );
+            }
+        }
         return Ok(0);
     }
     if let Some(ref auth_args) = args.auth_subcommand {

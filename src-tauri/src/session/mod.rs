@@ -6,6 +6,7 @@ pub(crate) use input_queue::queue_path;
 pub mod goal;
 pub mod manager;
 pub mod path;
+pub(crate) mod pi_import;
 pub mod schema;
 pub mod search;
 pub mod task_artifacts;
