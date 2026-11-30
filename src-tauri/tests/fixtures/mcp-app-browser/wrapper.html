@@ -1,0 +1,54 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>MCP App browser preflight</title>
+<body>
+<script>
+const appDocument = __TEST_APP_JSON__;
+const expectedSource = frame => frame.isConnected ? frame.contentWindow : null;
+window.fixtureHostCanary = 'fixture-host';
+localStorage.setItem('fixture-host', 'fixture-storage');
+document.cookie = 'host=fixture-cookie; SameSite=Lax';
+if (localStorage.getItem('fixture-host') !== 'fixture-storage' || !document.cookie.includes('fixture-cookie')) {
+  throw new Error('host storage canaries unavailable');
+}
+
+const app = document.createElement('iframe');
+app.sandbox = 'allow-scripts';
+app.srcdoc = appDocument;
+const other = document.createElement('iframe');
+other.sandbox = 'allow-scripts';
+other.srcdoc = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-fixture'; base-uri 'none'; form-action 'none'">
+<script nonce="fixture">
+parent.postMessage('fixture-other', '*');
+parent.postMessage('fixture-valid', '*');
+location.replace(${JSON.stringify(location.origin + '/fixture-navigation')});
+<\/script>`;
+
+let checks;
+let accepted = 0;
+let otherObserved = false;
+let staleObserved = false;
+window.addEventListener('message', event => {
+  if (event.data === 'fixture-other' && event.source === expectedSource(other)) {
+    otherObserved = true;
+  }
+  if (event.origin === 'null' && event.source && event.source === expectedSource(app)) {
+    if (event.data === 'fixture-valid') accepted++;
+    if (event.data?.kind === 'fixture-result' && !checks) {
+      checks = event.data.checks;
+      app.remove();
+    }
+  } else if (event.data === 'fixture-stale' && event.origin === 'null') {
+    staleObserved = true;
+  }
+});
+document.body.append(app, other);
+setTimeout(() => {
+  const report = {
+    ...checks,
+    source_bound: Boolean(checks) && otherObserved && accepted === 1,
+    unloaded_message_denied: staleObserved && !expectedSource(app),
+  };
+  document.title = 'mcp-app-browser-preflight:' + JSON.stringify(report);
+}, 2000);
+</script>

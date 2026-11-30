@@ -1,0 +1,251 @@
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tao::event::Event;
+use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tao::platform::run_return::EventLoopExtRunReturn;
+use tao::window::WindowBuilder;
+use wry::{NewWindowResponse, WebContext, WebViewBuilder};
+
+const WRAPPER: &str = include_str!("../tests/fixtures/mcp-app-browser/wrapper.html");
+const APP: &str = include_str!("../tests/fixtures/mcp-app-browser/app.html");
+const RESULT_PREFIX: &str = "mcp-app-browser-preflight:";
+const NETWORK_PATH: &str = "/fixture-network";
+const NAVIGATION_PATH: &str = "/fixture-navigation";
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserChecks {
+    network_denied: bool,
+    host_denied: bool,
+    app_bridge_absent: bool,
+    file_denied: bool,
+    storage_denied: bool,
+    top_navigation_denied: bool,
+    popup_denied: bool,
+    source_bound: bool,
+    unloaded_message_denied: bool,
+}
+
+impl BrowserChecks {
+    fn passed(&self) -> bool {
+        self.network_denied
+            && self.host_denied
+            && self.app_bridge_absent
+            && self.file_denied
+            && self.storage_denied
+            && self.top_navigation_denied
+            && self.popup_denied
+            && self.source_bound
+            && self.unloaded_message_denied
+    }
+}
+
+struct FixtureDir(PathBuf);
+
+impl FixtureDir {
+    fn new() -> std::io::Result<Self> {
+        let path =
+            std::env::temp_dir().join(format!("pragent-mcp-preflight-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for FixtureDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[derive(Default)]
+struct Observations {
+    network: AtomicUsize,
+    child_navigation: AtomicUsize,
+    native_messages: AtomicUsize,
+}
+
+fn serve(mut stream: TcpStream, wrapper: &str, observed: &Observations) {
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
+    let mut line = String::new();
+    if BufReader::new(&stream).read_line(&mut line).is_err() {
+        return;
+    }
+    let (status, body) = match line.split_ascii_whitespace().nth(1) {
+        Some("/wrapper") => ("200 OK", wrapper),
+        Some(NETWORK_PATH) => {
+            observed.network.fetch_add(1, Ordering::Relaxed);
+            ("200 OK", "fixture-network")
+        }
+        Some(NAVIGATION_PATH) => {
+            observed.child_navigation.fetch_add(1, Ordering::Relaxed);
+            ("200 OK", "fixture-navigation")
+        }
+        _ => ("404 Not Found", ""),
+    };
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = FixtureDir::new()?;
+    let canary = fixture.0.join("file-canary.txt");
+    std::fs::write(&canary, "fixture-only")?;
+    let canary = url::Url::from_file_path(canary).map_err(|()| "invalid fixture file URL")?;
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+    listener.set_nonblocking(true)?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let wrapper = WRAPPER.replace(
+        "__TEST_APP_JSON__",
+        &serde_json::to_string(
+            &APP.replace("__TEST_ORIGIN__", &origin)
+                .replace("__TEST_FILE_URL__", canary.as_str()),
+        )?
+        .replace('<', "\\u003c"),
+    );
+    let observed = Arc::new(Observations::default());
+    let captured = Arc::clone(&observed);
+    std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            match listener.accept() {
+                Ok((stream, _)) => serve(stream, &wrapper, &captured),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let mut event_loop = EventLoopBuilder::<String>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    let window = WindowBuilder::new()
+        .with_title("MCP App browser preflight")
+        .build(&event_loop)?;
+    let mut context = WebContext::new(Some(fixture.0.join("profile")));
+    let wrapper_url = format!("{origin}/wrapper");
+    let allowed_url = wrapper_url.clone();
+    let builder = WebViewBuilder::new_with_web_context(&mut context)
+        .with_navigation_handler(move |url| url == allowed_url || url == "about:srcdoc")
+        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_document_title_changed_handler(move |title| {
+            if let Some(result) = title.strip_prefix(RESULT_PREFIX) {
+                let _ = proxy.send_event(result.to_owned());
+            }
+        });
+    #[cfg(target_os = "linux")]
+    let webview = {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        builder.build_gtk(window.default_vbox().ok_or("missing GTK container")?)?
+    };
+    #[cfg(not(target_os = "linux"))]
+    let webview = builder.build(&window)?;
+    #[cfg(target_os = "windows")]
+    {
+        use webview2_com::{
+            CoTaskMemPWSTR,
+            Microsoft::Web::WebView2::Win32::{
+                ICoreWebView2_22, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+            },
+            NavigationStartingEventHandler, WebMessageReceivedEventHandler,
+            WebResourceRequestedEventHandler,
+        };
+        use windows::core::Interface;
+        use wry::WebViewExtWindows;
+        let webview2 = webview.webview();
+        let environment = webview.environment();
+        let allowed_url = wrapper_url.clone();
+        let captured = Arc::clone(&observed);
+        unsafe {
+            let settings = webview2.Settings()?;
+            settings.SetAreHostObjectsAllowed(false)?;
+            settings.SetIsWebMessageEnabled(false)?;
+            webview2.add_FrameNavigationStarting(
+                &NavigationStartingEventHandler::create(Box::new(|_, event| {
+                    if let Some(event) = event {
+                        let mut uri = Default::default();
+                        event.Uri(&mut uri)?;
+                        let uri = webview2_com::take_pwstr(uri);
+                        if uri != "about:srcdoc" {
+                            event.SetCancel(true)?;
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut 0,
+            )?;
+            webview2.add_WebMessageReceived(
+                &WebMessageReceivedEventHandler::create(Box::new(move |_, _| {
+                    captured.native_messages.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
+                })),
+                &mut 0,
+            )?;
+            webview2
+                .cast::<ICoreWebView2_22>()?
+                .AddWebResourceRequestedFilterWithRequestSourceKinds(
+                    *CoTaskMemPWSTR::from("*").as_ref().as_pcwstr(),
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                )?;
+            webview2.add_WebResourceRequested(
+                &WebResourceRequestedEventHandler::create(Box::new(move |_, event| {
+                    if let Some(event) = event {
+                        let mut uri = Default::default();
+                        event.Request()?.Uri(&mut uri)?;
+                        if webview2_com::take_pwstr(uri) != allowed_url {
+                            let response = environment.CreateWebResourceResponse(
+                                None,
+                                403,
+                                *CoTaskMemPWSTR::from("Forbidden").as_ref().as_pcwstr(),
+                                *CoTaskMemPWSTR::from("Content-Type: text/plain")
+                                    .as_ref()
+                                    .as_pcwstr(),
+                            )?;
+                            event.SetResponse(&response)?;
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut 0,
+            )?;
+        }
+    }
+    webview.load_url(&wrapper_url)?;
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    println!("native webview: {}", wry::webview_version()?);
+    let status = event_loop.run_return(|event, _, control| {
+        *control = ControlFlow::WaitUntil(deadline);
+        if let Event::UserEvent(result) = event {
+            let requests = observed.network.load(Ordering::Relaxed);
+            let navigation = observed.child_navigation.load(Ordering::Relaxed);
+            let native_messages = observed.native_messages.load(Ordering::Relaxed);
+            let passed = serde_json::from_str::<BrowserChecks>(&result)
+                .is_ok_and(|checks| checks.passed())
+                && requests == 0
+                && navigation == 0
+                && native_messages == 0;
+            println!("browser checks: {result}; loopback fetch: {requests}; child navigation: {navigation}; native messages: {native_messages}");
+            *control = ControlFlow::ExitWithCode(i32::from(!passed));
+        } else if matches!(event, Event::NewEvents(_)) && Instant::now() >= deadline {
+            eprintln!("MCP App browser fixture timed out before producing a report");
+            *control = ControlFlow::ExitWithCode(1);
+        }
+    });
+    if status == 0 {
+        Ok(())
+    } else {
+        Err("MCP App browser preflight did not pass".into())
+    }
+}

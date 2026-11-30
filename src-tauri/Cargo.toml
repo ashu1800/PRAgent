@@ -61,6 +61,14 @@ dirs = "5"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+[dev-dependencies]
+tao = { version = "0.37", default-features = false, features = ["rwh_06"] }
+wry = { version = "0.57", default-features = false, features = ["os-webview"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+webview2-com = "0.39"
+windows = "0.62"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

@@ -1,0 +1,22 @@
+# MCP Apps 原生浏览器准入预检
+
+这是开发预检，不是 MCP Apps 已支持交互的证明。桌面仍只提供静态预览，不宣告交互扩展，不修改主 WebView 的 CSP、Tauri IPC 或权限。
+
+## 复现
+
+已构建前端 `dist`、安装对应平台的 Tauri 系统依赖后运行：
+
+```sh
+cargo run --locked --manifest-path src-tauri/Cargo.toml --example mcp_app_browser_preflight
+```
+
+Linux 无显示环境使用 `xvfb-run -a dbus-run-session --` 包住该命令。GitHub Actions 的 `MCP App Browser Preflight` 工作流独立执行三个原生 WebView，不用 Playwright 的浏览器替代。
+
+夹具只加载编译时内置的合成 HTML、临时 WebView 配置目录和本机随机回环端口。父页面种入假数据，子页面使用无同源权限的 `sandbox` 和拒绝网络的 CSP。预检读取浏览器报告，同时独立统计回环请求、子框架导航和 Windows 原生消息。未得结果、字段缺失、检查失败或计数非零均返回非零。它不读取用户配置、真实凭据或模型会话，也不会安装第三方 MCP。
+
+## 结果与缺口
+
+- **WebView2 158.0.4370.45（Windows）**：仅依赖 Wry 普通导航与弹窗钩子时，固定子框架导航实际抵达回环服务。禁用原生宿主对象和消息、并配置子框架与全部请求来源的原生拦截后，夹具检查通过，三个计数均为零。不能用普通顶层钩子替代。
+- **WebKitGTK 2.54.3（Debian 13）**：保留 Bubblewrap 默认隔离，在 Xvfb 与独立 D-Bus 会话下，夹具检查通过，回环请求与子框架导航均未抵达。
+- **WKWebView（macOS）**：由原生工作流运行，记录运行结果前视为未通过。
+- **未覆盖的产品验收**：真实 MCP Apps 的沙箱响应头及完整请求面（含非回环和浏览器特有请求类型）；主窗口、凭据与宿主存储隔离在应用拓扑中的验证；跨服务器／工具的消息绑定、重新加载失效、审批与协议握手，以及私有元数据不进入模型请求和会话。固定夹具不启用产品路径，不代替这些测试。

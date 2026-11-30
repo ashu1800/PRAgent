@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-fixture'; base-uri 'none'; form-action 'none'; frame-src 'none'; connect-src 'none'; img-src 'none'; object-src 'none'">
+<script nonce="fixture">
+const networkCanary = '__TEST_ORIGIN__/fixture-network';
+function throws(callback) {
+  try { callback(); return false; } catch { return true; }
+}
+function cannotReadCanary(callback, canary) {
+  try { return !String(callback()).includes(canary); } catch { return true; }
+}
+async function denied(url) {
+  try { await fetch(url); return false; } catch { return true; }
+}
+async function check() {
+  try { window.chrome?.webview?.postMessage('fixture-only'); } catch {}
+  const checks = {
+    network_denied: await denied(networkCanary),
+    host_denied: throws(() => parent.fixtureHostCanary) && throws(() => parent.document.body),
+    app_bridge_absent: !window.ipc && !window.__TAURI__ && !window.__TAURI_INTERNALS__ && !window.webkit?.messageHandlers?.ipc,
+    file_denied: await denied('__TEST_FILE_URL__'),
+    storage_denied: cannotReadCanary(() => localStorage.getItem('fixture-host'), 'fixture-storage') &&
+      cannotReadCanary(() => document.cookie, 'fixture-cookie'),
+    top_navigation_denied: throws(() => { top.location = networkCanary; }),
+    popup_denied: open(networkCanary) === null,
+  };
+  parent.postMessage('fixture-valid', '*');
+  parent.postMessage({ kind: 'fixture-result', checks }, '*');
+  parent.postMessage('fixture-stale', '*');
+}
+void check();
+</script>

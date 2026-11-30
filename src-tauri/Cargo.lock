@@ -3467,6 +3467,7 @@ dependencies = [
  "serde_yaml",
  "sha2 0.10.9",
  "similar",
+ "tao",
  "tauri",
  "tauri-build",
  "tauri-plugin-clipboard-manager",
@@ -3482,7 +3483,10 @@ dependencies = [
  "unicode-ident",
  "url",
  "uuid",
+ "webview2-com",
+ "windows",
  "windows-sys 0.52.0",
+ "wry",
 ]
 
 [[package]]
