@@ -14,6 +14,8 @@ Linux 无显示环境使用 `xvfb-run -a dbus-run-session --` 包住该命令。
 
 另加 `-- --network-admission` 执行 WebRTC 准入复现。该探针仅向本机非回环网卡上的随机端口发送测试数据，不使用公网 STUN。TCP／UDP 监听器分别先验证能收到真实流量；观测到 WebRTC UDP 时返回 `2` 并在 CI 摘要记录为拒绝准入，不与普通浏览器固定夹具通过混淆。
 
+Windows 另加 `-- --appcontainer-admission` 检查操作系统进程边界。夹具为每次运行创建临时 AppContainer，不授予任何能力，不增加回环例外或修改防火墙；只向临时可执行文件授予所需的读取与执行访问。经匿名管道传递合成输入，使用 Job Object 管理整个进程树。先用非隔离对照验证 IPv4 回环、IPv4 非回环和 IPv6 回环的 TCP／UDP 监听可达，再分别观察 AppContainer 进程和其派生子进程。
+
 夹具只使用编译时内置的合成 HTML、临时配置和本机随机回环端口。App HTML 经本地模拟 stdio MCP 服务器和真实 `McpManager` 的静态预览路由读取；错误服务器或工具不能读取资源。父页面种入假数据，子页面使用无同源权限的 `sandbox` 和拒绝网络的 CSP。预检读取浏览器报告，同时独立统计回环请求、子框架导航和 Windows 原生消息。未得结果、字段缺失、检查失败或计数非零均返回非零。它不读取用户配置、真实凭据或模型会话，也不会安装第三方 MCP。
 
 双窗口夹具先启动使用仓库 Tauri 配置与 `main` 能力表的宿主进程。宿主页在隔离配置中写入 Cookie 和 `localStorage`，并成功调用窗口插件与夹具确认命令后，才加载同源的独立 Wry App 窗口。App 包装页与子页面分别检查宿主标记、WebView 桥接和存储隔离；宿主仍用合成页面，不加载生产入口或用户配置。
@@ -30,6 +32,7 @@ App 子文档通过独立 HTTP 响应加载，沙箱和拒绝网络的 CSP 由�
 - **独立响应头与双窗口**：[后续三平台运行](https://github.com/ashu1800/PRAgent/actions/runs/46501654133)确认独立 App 响应、模拟宿主 Wry IPC、隔离存储和新增回环探针全部通过；此运行早于协议握手与 MCP 传输接入。
 - **协议与真实 MCP 资源路由**：[三平台握手运行](https://github.com/ashu1800/PRAgent/actions/runs/46502613800)和[真实 stdio 路由运行](https://github.com/ashu1800/PRAgent/actions/runs/46503652912)均通过；这两次运行的宿主仍是 Wry IPC。
 - **WebRTC 网络准入失败（Windows 本机与 CI）**：本机 WebView2 158.0.4370.45 已配置 CSP、原生 HTTP 拦截和权限拒绝，HTTP 探针未抵达，但独立观察器收到了 3 个 WebRTC UDP 数据包。[Windows CI](https://github.com/ashu1800/PRAgent/actions/runs/46506111637/job/142156671564) 复现同样结果；[Linux CI](https://github.com/ashu1800/PRAgent/actions/runs/46506111637/job/142156670799) 在同一观察窗内未记录 UDP，不等于证明其余网络路径已隔离。CSP 及 HTTP 请求钩子不能作为完整断网边界。
+- **Windows AppContainer 进程预检**：本机验证父进程和直接派生子进程均为零能力 AppContainer，不能读取宿主测试文件，也未继承标记环境变量。三组 TCP 连接未建立，UDP 发送接口返回成功但独立观察器未收到数据报；以实际送达而非接口返回值作为 UDP 依据。这只验证原生探测进程和普通子进程，不代表 WebView2 渲染器或其浏览器子进程已经在该边界内。
 - **已有工具结果边界**：已声明 App 的工具只把受支持的公开 `content` 部件转换为普通工具结果，不回退到 `structuredContent`、`_meta` 或原始资源对象。完整运行回归同时检查下游模型请求和落盘 JSONL：保留公开文本，排除 App 私有字段、资源和 MIME 标记；未启用 App 侧通道。
 - **未覆盖的产品验收**：真实 MCP Apps 的沙箱响应头及完整请求面（含非回环和浏览器特有请求类型）；主窗口、凭据与宿主存储隔离在应用拓扑中的验证；跨服务器／工具的消息绑定、重新加载失效、审批与协议握手，以及未来 App 侧通道的数据隔离。固定夹具不启用产品路径，不代替这些测试。
 

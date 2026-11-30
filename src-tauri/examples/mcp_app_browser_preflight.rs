@@ -1,5 +1,5 @@
 use std::io::{BufRead, BufReader, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -13,6 +13,10 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::platform::run_return::EventLoopExtRunReturn;
 use tao::window::WindowBuilder;
 use wry::{NewWindowResponse, PermissionResponse, WebContext, WebViewBuilder};
+
+#[cfg(target_os = "windows")]
+#[path = "support/mcp_app_appcontainer.rs"]
+mod appcontainer;
 
 const WRAPPER: &str = include_str!("../tests/fixtures/mcp-app-browser/wrapper.html");
 const APP: &str = include_str!("../tests/fixtures/mcp-app-browser/app.html");
@@ -158,12 +162,14 @@ struct NetworkCanaries {
 
 impl NetworkCanaries {
     fn bind() -> std::io::Result<Self> {
-        let route = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
-        route.connect((Ipv4Addr::new(192, 0, 2, 1), 9))?;
-        let address = route.local_addr()?.ip();
+        let address = route_address(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)))?;
         if address.is_loopback() || address.is_unspecified() {
             return Err(std::io::Error::other("no non-loopback canary interface"));
         }
+        Self::bind_on(address)
+    }
+
+    fn bind_on(address: IpAddr) -> std::io::Result<Self> {
         let http = TcpListener::bind((address, 0))?;
         let udp = UdpSocket::bind((address, 0))?;
         http.set_nonblocking(true)?;
@@ -201,6 +207,17 @@ impl NetworkCanaries {
             observed.non_loopback_udp.fetch_add(1, Ordering::Relaxed);
         }
     }
+}
+
+fn route_address(destination: IpAddr) -> std::io::Result<IpAddr> {
+    let unspecified = if destination.is_ipv4() {
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+    } else {
+        IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED)
+    };
+    let route = UdpSocket::bind((unspecified, 0))?;
+    route.connect((destination, 9))?;
+    Ok(route.local_addr()?.ip())
 }
 
 fn serve(mut stream: TcpStream, app: &str, observed: &Observations) {
@@ -275,6 +292,10 @@ fn load_app(fixture: &FixtureDir, html: &str) -> Result<String, Box<dyn std::err
 
 fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    #[cfg(target_os = "windows")]
+    if let Some(result) = appcontainer::run(&args) {
+        return result;
+    }
     if let [mode, origin, workspace] = args.as_slice() {
         if mode == "--tauri-host" {
             tauri_host(

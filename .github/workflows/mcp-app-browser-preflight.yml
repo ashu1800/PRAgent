@@ -11,6 +11,7 @@ on:
       - src-tauri/tauri.conf.json
       - src-tauri/capabilities/**
       - src-tauri/examples/mcp_app_browser_preflight.rs
+      - src-tauri/examples/support/mcp_app_appcontainer.rs
       - src-tauri/tests/fixtures/mcp-app-browser/**
       - src-tauri/tests/fixtures/mock_mcp.py
       - src-tauri/src/mcp/**
@@ -58,6 +59,11 @@ jobs:
       - name: Run the native browser fixture under Xvfb
         if: runner.os == 'Linux'
         run: xvfb-run -a dbus-run-session -- src-tauri/target/debug/examples/mcp_app_browser_preflight
+      - name: Verify the Windows AppContainer process boundary
+        if: runner.os == 'Windows'
+        env:
+          PRAGENT_ADMISSION_HOST_ONLY: synthetic
+        run: src-tauri/target/debug/examples/mcp_app_browser_preflight.exe --appcontainer-admission
       - name: Record network admission evidence
         shell: bash
         run: |
