@@ -17,6 +17,9 @@ use wry::{NewWindowResponse, PermissionResponse, WebContext, WebViewBuilder};
 #[cfg(target_os = "windows")]
 #[path = "support/mcp_app_appcontainer.rs"]
 mod appcontainer;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "support/mcp_app_unix_sandbox.rs"]
+mod unix_sandbox;
 
 const WRAPPER: &str = include_str!("../tests/fixtures/mcp-app-browser/wrapper.html");
 const APP: &str = include_str!("../tests/fixtures/mcp-app-browser/app.html");
@@ -294,6 +297,10 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     #[cfg(target_os = "windows")]
     if let Some(result) = appcontainer::run(&args) {
+        return result;
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(result) = unix_sandbox::run(&args) {
         return result;
     }
     if let [mode, origin, workspace] = args.as_slice() {

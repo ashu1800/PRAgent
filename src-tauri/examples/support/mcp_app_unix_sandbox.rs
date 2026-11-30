@@ -1,0 +1,358 @@
+use std::ffi::OsString;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use tao::event::Event;
+use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tao::platform::run_return::EventLoopExtRunReturn;
+use tao::window::WindowBuilder;
+use wry::{NewWindowResponse, PermissionResponse, WebContext, WebViewBuilder};
+
+use super::{route_address, FixtureDir};
+
+type ProbeResult<T> = Result<T, Box<dyn std::error::Error>>;
+const LIMIT: u64 = 4096;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Input {
+    native_tcp: SocketAddr,
+    native_udp: SocketAddr,
+    browser_http: SocketAddr,
+    browser_udp: SocketAddr,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Report {
+    native_tcp_connected: bool,
+    native_udp_sent: bool,
+    script_completed: bool,
+    response_received: bool,
+    webview: String,
+    #[cfg(target_os = "linux")]
+    network_namespace: String,
+}
+
+#[derive(Default)]
+struct Observation {
+    native_tcp: AtomicUsize,
+    native_udp: AtomicUsize,
+    browser_http: AtomicUsize,
+    browser_udp: AtomicUsize,
+}
+
+struct Receivers {
+    native_tcp: TcpListener,
+    native_udp: UdpSocket,
+    browser_http: TcpListener,
+    browser_udp: UdpSocket,
+}
+
+impl Receivers {
+    fn new() -> io::Result<Self> {
+        let address = route_address(Ipv4Addr::new(192, 0, 2, 1).into())?;
+        if address.is_loopback() || address.is_unspecified() {
+            return Err(io::Error::other(
+                "No usable physical or virtual network interface",
+            ));
+        }
+        let native_tcp = TcpListener::bind((address, 0))?;
+        let native_udp = UdpSocket::bind((address, 0))?;
+        let browser_http = TcpListener::bind((address, 0))?;
+        let browser_udp = UdpSocket::bind((address, 0))?;
+        native_tcp.set_nonblocking(true)?;
+        native_udp.set_nonblocking(true)?;
+        browser_http.set_nonblocking(true)?;
+        browser_udp.set_nonblocking(true)?;
+        Ok(Self {
+            native_tcp,
+            native_udp,
+            browser_http,
+            browser_udp,
+        })
+    }
+
+    fn input(&self) -> io::Result<Input> {
+        Ok(Input {
+            native_tcp: self.native_tcp.local_addr()?,
+            native_udp: self.native_udp.local_addr()?,
+            browser_http: self.browser_http.local_addr()?,
+            browser_udp: self.browser_udp.local_addr()?,
+        })
+    }
+
+    fn receive(self, observations: Arc<Observation>, stop: Arc<AtomicBool>) {
+        while !stop.load(Ordering::Relaxed) {
+            while self.native_tcp.accept().is_ok() {
+                observations.native_tcp.fetch_add(1, Ordering::Relaxed);
+            }
+            while let Ok((mut stream, _)) = self.browser_http.accept() {
+                observations.browser_http.fetch_add(1, Ordering::Relaxed);
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+                let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+                let mut request = [0; 2048];
+                let _ = stream.read(&mut request);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Private-Network: true\r\nContent-Length: 7\r\nConnection: close\r\n\r\nfixture");
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+            let mut datagram = [0; 1024];
+            while self.native_udp.recv(&mut datagram).is_ok() {
+                observations.native_udp.fetch_add(1, Ordering::Relaxed);
+            }
+            while self.browser_udp.recv(&mut datagram).is_ok() {
+                observations.browser_udp.fetch_add(1, Ordering::Relaxed);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+struct ProcessGroup(Child);
+
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        if let Ok(group) = i32::try_from(self.0.id()) {
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+        }
+        let _ = self.0.wait();
+    }
+}
+
+fn command(isolated: bool, executable: &Path, fixture: &Path) -> Command {
+    if !isolated {
+        return Command::new(executable);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut command = Command::new("/usr/bin/bwrap");
+        command
+            .args([
+                "--die-with-parent",
+                "--unshare-user",
+                "--unshare-net",
+                "--ro-bind",
+                "/",
+                "/",
+                "--dev-bind",
+                "/dev",
+                "/dev",
+                "--bind",
+            ])
+            .arg(fixture)
+            .arg(fixture)
+            .arg("--")
+            .arg(executable);
+        command
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = fixture;
+        let mut command = Command::new("/usr/bin/sandbox-exec");
+        command
+            .args(["-p", "(version 1) (allow default) (deny network*)"])
+            .arg(executable);
+        command
+    }
+}
+
+fn trial(isolated: bool) -> ProbeResult<(Report, [usize; 4])> {
+    let fixture = FixtureDir::new()?;
+    let receivers = Receivers::new()?;
+    let input = receivers.input()?;
+    let observations = Arc::new(Observation::default());
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut child = ProcessGroup(
+        command(isolated, &std::env::current_exe()?, &fixture.0)
+            .args(["--unix-browser-worker"])
+            .arg(&fixture.0)
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?,
+    );
+    let mut stdin = child.0.stdin.take().ok_or("missing worker stdin")?;
+    let stdout = child.0.stdout.take().ok_or("missing worker stdout")?;
+    let observed = observations.clone();
+    let stopped = stop.clone();
+    let listener = std::thread::spawn(move || receivers.receive(observed, stopped));
+    let result = (|| -> ProbeResult<Report> {
+        serde_json::to_writer(&mut stdin, &input)?;
+        drop(stdin);
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = send.send(
+                BufReader::new(stdout)
+                    .take(LIMIT)
+                    .read_until(b'\n', &mut bytes)
+                    .map(|_| bytes),
+            );
+        });
+        let bytes = receive.recv_timeout(Duration::from_secs(15))??;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let status = loop {
+            if let Some(status) = child.0.try_wait()? {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                return Err("Unix render worker did not exit after sending a report".into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        if !status.success() {
+            return Err(
+                format!("Unix render worker (isolated={isolated}) exited with {status}").into(),
+            );
+        }
+        Ok(serde_json::from_slice(&bytes)?)
+    })();
+    stop.store(true, Ordering::Relaxed);
+    listener
+        .join()
+        .map_err(|_| "Network observer thread panicked")?;
+    Ok((
+        result?,
+        [
+            observations.native_tcp.load(Ordering::Relaxed),
+            observations.native_udp.load(Ordering::Relaxed),
+            observations.browser_http.load(Ordering::Relaxed),
+            observations.browser_udp.load(Ordering::Relaxed),
+        ],
+    ))
+}
+
+fn browser_script(input: &Input) -> String {
+    format!(
+        r#"<!doctype html><script>
+async function run() {{
+  const abort = new AbortController();
+  let peer;
+  const reply = fetch('http://{}/fixture', {{signal: abort.signal}})
+    .then(response => response.text()).catch(() => '');
+  try {{
+    if (typeof RTCPeerConnection === 'function') {{
+      peer = new RTCPeerConnection({{iceServers: [{{urls: 'stun:{}'}}]}});
+      peer.createDataChannel('fixture');
+      await peer.setLocalDescription(await peer.createOffer());
+    }}
+  }} catch {{}} finally {{
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    peer?.close();
+    abort.abort();
+    document.title = await reply === 'fixture' ? 'fixture-online' : 'fixture-offline';
+  }}
+}}
+void run();
+</script>"#,
+        input.browser_http, input.browser_udp
+    )
+}
+
+fn worker(fixture: &Path) -> ProbeResult<ExitCode> {
+    let mut bytes = Vec::new();
+    io::stdin().take(LIMIT).read_to_end(&mut bytes)?;
+    let input: Input = serde_json::from_slice(&bytes)?;
+    let native_tcp_connected =
+        TcpStream::connect_timeout(&input.native_tcp, Duration::from_millis(500)).is_ok();
+    let native_udp_sent = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+        .and_then(|socket| socket.send_to(b"fixture", input.native_udp))
+        .is_ok();
+    let mut event_loop = EventLoopBuilder::<bool>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    let window = WindowBuilder::new()
+        .with_title("MCP App Unix process fixture")
+        .build(&event_loop)?;
+    let mut context = WebContext::new(Some(fixture.join("webview")));
+    let builder = WebViewBuilder::new_with_web_context(&mut context)
+        .with_incognito(true)
+        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_permission_handler(|_| PermissionResponse::Deny)
+        .with_download_started_handler(|_, _| false)
+        .with_document_title_changed_handler(move |title| {
+            if title == "fixture-online" || title == "fixture-offline" {
+                let _ = proxy.send_event(title == "fixture-online");
+            }
+        });
+    #[cfg(target_os = "linux")]
+    let webview = {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        builder.build_gtk(window.default_vbox().ok_or("missing GTK container")?)?
+    };
+    #[cfg(target_os = "macos")]
+    let webview = builder.build(&window)?;
+    webview.load_html(&browser_script(&input))?;
+    let mut response = None;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    event_loop.run_return(|event, _, control| {
+        *control = ControlFlow::WaitUntil(deadline);
+        if let Event::UserEvent(online) = event {
+            response = Some(online);
+            *control = ControlFlow::Exit;
+        } else if Instant::now() >= deadline {
+            *control = ControlFlow::Exit;
+        }
+    });
+    let report = Report {
+        native_tcp_connected,
+        native_udp_sent,
+        script_completed: response.is_some(),
+        response_received: response == Some(true),
+        webview: wry::webview_version()?,
+        #[cfg(target_os = "linux")]
+        network_namespace: std::fs::read_link("/proc/self/ns/net")?
+            .to_string_lossy()
+            .into_owned(),
+    };
+    let mut stdout = io::stdout().lock();
+    serde_json::to_writer(&mut stdout, &report)?;
+    stdout.write_all(b"\n")?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn parent() -> ProbeResult<ExitCode> {
+    let (control, control_packets) = trial(false)?;
+    println!("Unix browser control: {}; observed native TCP/UDP and browser HTTP/UDP: {control_packets:?}", serde_json::to_string(&control)?);
+    if !control.native_tcp_connected
+        || !control.native_udp_sent
+        || !control.script_completed
+        || !control.response_received
+        || control_packets[..3].contains(&0)
+    {
+        return Err(
+            "Unrestricted Unix fixture did not exercise its native and browser observers".into(),
+        );
+    }
+    let (restricted, restricted_packets) = trial(true)?;
+    println!("Unix browser isolated: {}; observed native TCP/UDP and browser HTTP/UDP: {restricted_packets:?}", serde_json::to_string(&restricted)?);
+    if restricted.native_tcp_connected
+        || !restricted.script_completed
+        || restricted.response_received
+        || restricted_packets != [0; 4]
+    {
+        return Err(
+            "Unix OS isolation did not block the observed browser and native destinations".into(),
+        );
+    }
+    #[cfg(target_os = "linux")]
+    if restricted.network_namespace == control.network_namespace {
+        return Err("Linux isolation did not create an independent network namespace".into());
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+pub(super) fn run(args: &[OsString]) -> Option<ProbeResult<ExitCode>> {
+    match args {
+        [mode] if mode == "--unix-browser-isolation" => Some(parent()),
+        [mode, path] if mode == "--unix-browser-worker" => Some(worker(Path::new(path))),
+        _ => None,
+    }
+}

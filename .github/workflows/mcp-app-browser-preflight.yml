@@ -12,6 +12,7 @@ on:
       - src-tauri/capabilities/**
       - src-tauri/examples/mcp_app_browser_preflight.rs
       - src-tauri/examples/support/mcp_app_appcontainer.rs
+      - src-tauri/examples/support/mcp_app_unix_sandbox.rs
       - src-tauri/tests/fixtures/mcp-app-browser/**
       - src-tauri/tests/fixtures/mock_mcp.py
       - src-tauri/src/mcp/**
@@ -48,7 +49,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xvfb dbus-x11
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xvfb dbus-x11 bubblewrap
       - name: Build frontend dist required by tauri-build
         run: pnpm install --frozen-lockfile && pnpm build
       - name: Build native browser fixture
@@ -67,6 +68,16 @@ jobs:
       - name: Compare isolated and unrestricted WebView2 network delivery
         if: runner.os == 'Windows'
         run: src-tauri/target/debug/examples/mcp_app_browser_preflight.exe --appcontainer-browser
+      - name: Observe WebKit inside OS-enforced network isolation
+        if: runner.os != 'Windows'
+        continue-on-error: true
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == 'Linux' ]]; then
+            xvfb-run -a dbus-run-session -- src-tauri/target/debug/examples/mcp_app_browser_preflight --unix-browser-isolation
+          else
+            src-tauri/target/debug/examples/mcp_app_browser_preflight --unix-browser-isolation
+          fi
       - name: Record network admission evidence
         shell: bash
         run: |
