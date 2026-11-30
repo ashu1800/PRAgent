@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -321,6 +322,46 @@ fn pipe(parent_reads: bool) -> io::Result<(File, OwnedHandle)> {
 struct ProbeProcess {
     process: OwnedHandle,
     job: OwnedHandle,
+    diagnostics: Arc<Mutex<Vec<u8>>>,
+}
+
+impl ProbeProcess {
+    fn with_diagnostics(&self, message: impl std::fmt::Display) -> String {
+        let handle = self.process.as_raw_handle() as HANDLE;
+        let mut exit = 0;
+        let status = if unsafe { WaitForSingleObject(handle, 50) } == WAIT_OBJECT_0
+            && unsafe { GetExitCodeProcess(handle, &mut exit) } != 0
+        {
+            format!("exit {exit:#x}")
+        } else {
+            "process still running or exit unavailable".to_owned()
+        };
+        let diagnostics = self
+            .diagnostics
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        format!(
+            "{message}; {status}; {}",
+            String::from_utf8_lossy(&diagnostics)
+        )
+    }
+}
+
+fn collect_diagnostics(mut pipe: File) -> Arc<Mutex<Vec<u8>>> {
+    let data = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&data);
+    std::thread::spawn(move || {
+        let mut chunk = [0; 512];
+        while let Ok(length) = pipe.read(&mut chunk) {
+            if length == 0 {
+                break;
+            }
+            let mut captured = captured.lock().unwrap_or_else(|error| error.into_inner());
+            let remaining = (MAX_REPORT as usize).saturating_sub(captured.len());
+            captured.extend_from_slice(&chunk[..length.min(remaining)]);
+        }
+    });
+    data
 }
 
 impl Drop for ProbeProcess {
@@ -362,15 +403,17 @@ fn start(
 ) -> io::Result<(ProbeProcess, File, File)> {
     let (stdin, child_stdin) = pipe(false)?;
     let (stdout, child_stdout) = pipe(true)?;
+    let (stderr, child_stderr) = pipe(true)?;
     let mut startup: STARTUPINFOEXW = unsafe { zeroed() };
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     startup.StartupInfo.hStdInput = child_stdin.as_raw_handle() as HANDLE;
     startup.StartupInfo.hStdOutput = child_stdout.as_raw_handle() as HANDLE;
-    startup.StartupInfo.hStdError = startup.StartupInfo.hStdOutput;
+    startup.StartupInfo.hStdError = child_stderr.as_raw_handle() as HANDLE;
     let inherited = [
         startup.StartupInfo.hStdInput,
         startup.StartupInfo.hStdOutput,
+        startup.StartupInfo.hStdError,
     ];
     let capabilities = SECURITY_CAPABILITIES {
         AppContainerSid: profile.map_or(null_mut(), |profile| profile.sid),
@@ -426,6 +469,7 @@ fn start(
     let process = ProbeProcess {
         process: unsafe { OwnedHandle::from_raw_handle(process.hProcess as _) },
         job,
+        diagnostics: collect_diagnostics(stderr),
     };
     check(unsafe {
         AssignProcessToJobObject(
@@ -701,11 +745,7 @@ fn run_parent(browser: bool, less_privileged: bool) -> ProbeResult<ExitCode> {
     let mut bytes = Vec::new();
     stdout.take(MAX_REPORT).read_to_end(&mut bytes)?;
     if exit_code != 0 {
-        return Err(format!(
-            "AppContainer probe failed: {exit_code:#x}; {}",
-            String::from_utf8_lossy(&bytes)
-        )
-        .into());
+        return Err(process.with_diagnostics("AppContainer probe failed").into());
     }
     let (tcp, udp) = capture(&canaries);
     let report: ContainerReport = serde_json::from_slice(&bytes)?;
@@ -807,12 +847,14 @@ fn inspect_browser(
             .map(|_| bytes);
         let _ = send.send(result);
     });
-    let bytes = receive.recv_timeout(Duration::from_secs(12))??;
+    let bytes = receive
+        .recv_timeout(Duration::from_secs(12))
+        .map_err(|error| process.with_diagnostics(format!("WebView2 child report: {error}")))?
+        .map_err(|error| {
+            process.with_diagnostics(format!("Read WebView2 child report: {error}"))
+        })?;
     let report: BrowserReport = serde_json::from_slice(&bytes).map_err(|error| {
-        format!(
-            "Invalid WebView2 child report: {error}; {}",
-            String::from_utf8_lossy(&bytes)
-        )
+        process.with_diagnostics(format!("Invalid WebView2 child report: {error}"))
     })?;
     println!(
         "WebView2 process report (isolated={}): {}",
@@ -870,7 +912,7 @@ fn inspect_browser(
     }
     check(unsafe { GetExitCodeProcess(handle, &mut exit) })?;
     if exit != 0 {
-        return Err(format!("WebView2 child exited with {exit:#x}").into());
+        return Err(process.with_diagnostics("WebView2 child failed").into());
     }
     Ok(report.processes.len())
 }
@@ -882,6 +924,7 @@ fn run_browser(isolated: bool, less_privileged: bool) -> ProbeResult<ExitCode> {
     use tao::event::Event;
     use tao::event_loop::{ControlFlow, EventLoopBuilder};
     use tao::platform::run_return::EventLoopExtRunReturn;
+    use tao::platform::windows::WindowBuilderExtWindows;
     use tao::window::WindowBuilder;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2Environment8, COREWEBVIEW2_PROCESS_KIND,
@@ -897,6 +940,9 @@ fn run_browser(isolated: bool, less_privileged: bool) -> ProbeResult<ExitCode> {
     if less_privileged && !token_is_lpac(unsafe { GetCurrentProcess() })? {
         return Err("WebView2 helper did not start with an LPAC token".into());
     }
+    if less_privileged {
+        eprintln!("LPAC helper token verified");
+    }
     let mut bytes = Vec::new();
     let input_pipe = io::stdin();
     let mut pipe = input_pipe.lock().take(MAX_REPORT);
@@ -910,7 +956,11 @@ fn run_browser(isolated: bool, less_privileged: bool) -> ProbeResult<ExitCode> {
     let proxy = event_loop.create_proxy();
     let window = WindowBuilder::new()
         .with_title("MCP App isolation fixture")
+        .with_drag_and_drop(false)
         .build(&event_loop)?;
+    if less_privileged {
+        eprintln!("LPAC helper window created");
+    }
     let profile_dir = if isolated {
         "webview"
     } else {
@@ -957,6 +1007,9 @@ void run();
             format!("WebView2 startup in the zero-capability AppContainer failed: {error}")
         })?;
     let mut browser_pid = 0;
+    if less_privileged {
+        eprintln!("LPAC helper WebView2 controller created");
+    }
     let load_success = Rc::new(Cell::new(None));
     let web_error_status = Rc::new(Cell::new(None));
     let process_failed = Rc::new(Cell::new(None));
