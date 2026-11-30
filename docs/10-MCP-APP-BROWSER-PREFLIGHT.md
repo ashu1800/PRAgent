@@ -16,7 +16,7 @@ Linux 无显示环境使用 `xvfb-run -a dbus-run-session --` 包住该命令。
 
 Windows 另加 `-- --appcontainer-admission` 检查操作系统进程边界。夹具为每次运行创建临时 AppContainer，不授予任何能力，不增加回环例外或修改防火墙；只向临时可执行文件授予所需的读取与执行访问。经匿名管道传递合成输入，使用 Job Object 管理整个进程树。先用非隔离对照验证 IPv4 回环、IPv4 非回环和 IPv6 回环的 TCP／UDP 监听可达，再分别观察 AppContainer 进程和其派生子进程。
 
-`-- --appcontainer-browser` 用匿名管道传入本机合成端点，在两套独立临时配置中执行相同的 WebView2 HTML。非隔离与隔离两组的监听器同时持有不同端口，对照组的延迟报文不会被计入隔离组。非隔离对照必须实际送达 TCP 和 WebRTC UDP；隔离组必须完成页面加载和脚本执行且两类流量均未送达。父进程在 WebView 存活时核查 WebView2 枚举出的进程归属及令牌，不只依赖页面报告。
+`-- --appcontainer-browser` 用匿名管道传入本机合成端点，在两套独立临时配置中执行相同的 WebView2 HTML。非隔离与隔离两组的监听器同时持有不同端口，对照组的延迟报文不会被计入隔离组。观察器分别报告 IPv4 回环、IPv4 非回环和 IPv6 回环的 TCP／UDP 送达数，并识别 STUN Binding Request；对照须实际向指定端点送达 TCP 和 STUN。隔离组必须完成页面加载和脚本执行，所有监听端点都不得收到流量，无法分类的 UDP 同样判为失败。父进程在 WebView 存活时核查 WebView2 枚举出的进程归属及令牌，不只依赖页面报告。
 
 Linux／macOS 的 `-- --unix-browser-isolation` 是独立的网络实证：Linux 通过 Bubblewrap 新建网络命名空间；macOS 用 `sandbox-exec` 检测系统拒绝网络策略能否覆盖 WKWebView 委派的请求。对照必须完成原生 TCP／UDP 和浏览器 HTTP，隔离组必须仍能执行脚本且外部观察器无流量。WebRTC 会尝试发送，但若对照未观察到 WebRTC UDP，就不能把零计数当作该路径已覆盖。这两种夹具都不用于加载第三方内容或证明文件系统隔离；`sandbox-exec` 仅用于实验，不是发布方案。CI 单独报告此实验，不能把普通预检成功解释为准入成功。
 

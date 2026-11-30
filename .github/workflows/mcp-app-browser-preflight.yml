@@ -65,6 +65,9 @@ jobs:
         env:
           PRAGENT_ADMISSION_HOST_ONLY: synthetic
         run: src-tauri/target/debug/examples/mcp_app_browser_preflight.exe --appcontainer-admission
+      - name: Verify Windows browser traffic classification
+        if: runner.os == 'Windows'
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --example mcp_app_browser_preflight classifies_stun_without_discarding_other_packets
       - name: Compare isolated and unrestricted WebView2 network delivery
         if: runner.os == 'Windows'
         run: src-tauri/target/debug/examples/mcp_app_browser_preflight.exe --appcontainer-browser

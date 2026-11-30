@@ -130,6 +130,60 @@ fn capture(canaries: &[NetworkCanaries]) -> (usize, usize) {
     )
 }
 
+#[derive(Debug, Default, Serialize)]
+struct BrowserDelivery {
+    tcp: usize,
+    udp: usize,
+    stun_binding_requests: usize,
+}
+
+fn is_stun_binding_request(datagram: &[u8]) -> bool {
+    let Some(header) = datagram.get(..20) else {
+        return false;
+    };
+    let attributes = usize::from(u16::from_be_bytes([header[2], header[3]]));
+    header[..2] == [0, 1]
+        && header[4..8] == [0x21, 0x12, 0xa4, 0x42]
+        && attributes.is_multiple_of(4)
+        && datagram.len() == 20 + attributes
+}
+
+fn browser_delivery(canaries: &[NetworkCanaries]) -> io::Result<Vec<BrowserDelivery>> {
+    let mut datagram = [0; 65_536];
+    canaries
+        .iter()
+        .map(|canary| {
+            let mut counts = BrowserDelivery::default();
+            loop {
+                match canary.http.accept() {
+                    Ok(_) => counts.tcp += 1,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(error) => return Err(error),
+                }
+            }
+            loop {
+                match canary.udp.recv(&mut datagram) {
+                    Ok(size) => {
+                        counts.udp += 1;
+                        if is_stun_binding_request(&datagram[..size]) {
+                            counts.stun_binding_requests += 1;
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(counts)
+        })
+        .collect()
+}
+
+fn any_browser_delivery(observed: &[BrowserDelivery]) -> bool {
+    observed
+        .iter()
+        .any(|entry| entry.tcp != 0 || entry.udp != 0)
+}
+
 fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
     value.as_ref().encode_wide().chain([0]).collect()
 }
@@ -530,15 +584,37 @@ fn run_parent(browser: bool) -> ProbeResult<ExitCode> {
         );
     }
     if browser {
+        if any_browser_delivery(&browser_delivery(&control_canaries)?)
+            || any_browser_delivery(&browser_delivery(&canaries)?)
+        {
+            return Err(
+                "WebView2 observers received traffic before launching either worker".into(),
+            );
+        }
         let control = inspect_browser(None, &executable, &render_dir, &control_input)?;
-        let (control_tcp, control_udp) = capture(&control_canaries);
-        if control_tcp == 0 || control_udp == 0 {
-            return Err(format!("Unrestricted WebView2 control did not exercise both observers: TCP {control_tcp}; UDP {control_udp}").into());
+        let control_observed = browser_delivery(&control_canaries)?;
+        println!(
+            "WebView2 control delivery (IPv4 loopback, IPv4 non-loopback, IPv6 loopback): {}",
+            serde_json::to_string(&control_observed)?
+        );
+        if control_observed[1].tcp == 0 || control_observed[1].stun_binding_requests == 0 {
+            return Err(
+                "Unrestricted WebView2 did not send both TCP and STUN to its assigned observers"
+                    .into(),
+            );
+        }
+        if any_browser_delivery(&browser_delivery(&canaries)?) {
+            return Err(
+                "Isolated WebView2 observers received traffic during the control run".into(),
+            );
         }
         let isolated = inspect_browser(Some(&profile), &executable, &render_dir, &input)?;
-        let (tcp, udp) = capture(&canaries);
-        println!("AppContainer WebView2: unrestricted TCP {control_tcp}; unrestricted UDP {control_udp}; isolated TCP {tcp}; isolated UDP {udp}; control processes {control}; isolated processes {isolated}");
-        if tcp != 0 || udp != 0 {
+        let isolated_observed = browser_delivery(&canaries)?;
+        println!(
+            "WebView2 isolated delivery (IPv4 loopback, IPv4 non-loopback, IPv6 loopback): {}; control processes {control}; isolated processes {isolated}",
+            serde_json::to_string(&isolated_observed)?
+        );
+        if any_browser_delivery(&isolated_observed) {
             return Err("AppContainer WebView2 traffic reached the observer".into());
         }
         return Ok(ExitCode::SUCCESS);
@@ -588,6 +664,38 @@ fn run_parent(browser: bool) -> ProbeResult<ExitCode> {
         );
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_stun_without_discarding_other_packets() {
+        let mut binding = [0; 20];
+        binding[1] = 1;
+        binding[4..8].copy_from_slice(&[0x21, 0x12, 0xa4, 0x42]);
+        assert!(is_stun_binding_request(&binding));
+        assert!(!is_stun_binding_request(&binding[..19]));
+        binding[3] = 4;
+        assert!(!is_stun_binding_request(&binding));
+        let canary = NetworkCanaries::bind_on(Ipv4Addr::LOCALHOST.into()).unwrap();
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        sender
+            .send_to(b"not STUN", canary.addresses().unwrap().1)
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        loop {
+            let observed = browser_delivery(std::slice::from_ref(&canary)).unwrap();
+            if any_browser_delivery(&observed) {
+                assert_eq!(observed[0].udp, 1);
+                assert_eq!(observed[0].stun_binding_requests, 0);
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
