@@ -36,6 +36,7 @@ TOOLS = [
 RESOURCES_ONLY = "--resources-only" in sys.argv
 APPS = "--apps" in sys.argv
 APP_READ_GATE = Path(sys.argv[sys.argv.index("--app-read-gate") + 1]) if "--app-read-gate" in sys.argv else None
+APP_PREVIEW_FILE = Path(sys.argv[sys.argv.index("--app-preview-file") + 1]) if "--app-preview-file" in sys.argv else None
 
 if APPS:
     TOOLS[0]["_meta"] = {"ui": {"resourceUri": "ui://notes/preview"}}
@@ -114,6 +115,8 @@ for line in sys.stdin:
             "mimeType": "text/html" if uri.endswith("bad-mime") else "text/html;profile=mcp-app",
             "text": "A" * (256 * 1024 + 1) if uri.endswith("oversized") else "<h2>Note dashboard</h2>",
         }
+        if uri == "ui://notes/preview" and APP_PREVIEW_FILE:
+            content["text"] = APP_PREVIEW_FILE.read_text(encoding="utf-8")
         send({"jsonrpc": "2.0", "id": request_id, "result": {"contents": [content]}})
     elif method == "tools/list" and not RESOURCES_ONLY:
         if fail_inventory:

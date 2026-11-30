@@ -9,6 +9,8 @@ on:
       - src-tauri/Cargo.toml
       - src-tauri/examples/mcp_app_browser_preflight.rs
       - src-tauri/tests/fixtures/mcp-app-browser/**
+      - src-tauri/tests/fixtures/mock_mcp.py
+      - src-tauri/src/mcp/**
   workflow_dispatch:
 
 permissions:
@@ -26,6 +28,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
       - uses: actions/setup-node@v4
         with:
           node-version: 24

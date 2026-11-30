@@ -4,6 +4,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use pragent_lib::mcp::McpManager;
+use serde_json::json;
 use tao::event::Event;
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::platform::run_return::EventLoopExtRunReturn;
@@ -15,6 +18,9 @@ const APP: &str = include_str!("../tests/fixtures/mcp-app-browser/app.html");
 const HOST: &str = include_str!("../tests/fixtures/mcp-app-browser/host.html");
 const RESULT_PREFIX: &str = "mcp-app-browser-preflight:";
 const HOST_READY: &str = "fixture-host-ready";
+const FIXTURE_ID: &str = "notes";
+const FIXTURE_TOOL: &str = "echo";
+const FIXTURE_URI: &str = "ui://notes/preview";
 const APP_PATH: &str = "/app";
 const APP_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
 const NETWORK_PATH: &str = "/fixture-network";
@@ -114,6 +120,44 @@ fn serve(mut stream: TcpStream, app: &str, observed: &Observations) {
     );
 }
 
+fn load_app(fixture: &FixtureDir, html: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let server = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_mcp.py");
+    let resource = fixture.0.join("app.html");
+    let config = fixture.0.join("mcp.json");
+    std::fs::write(&resource, html)?;
+    std::fs::write(
+        &config,
+        serde_json::to_vec(&json!({"mcpServers": {FIXTURE_ID: {
+            "command": python,
+            "args": [server, "--apps", "--app-preview-file", resource],
+            "allowAppPreviews": true,
+        }}}))?,
+    )?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let manager = McpManager::new(config);
+        manager.tool_definitions().await;
+        if manager
+            .read_app_preview("other-server", FIXTURE_TOOL, FIXTURE_URI)
+            .await
+            .is_ok()
+            || manager
+                .read_app_preview(FIXTURE_ID, "write_echo", FIXTURE_URI)
+                .await
+                .is_ok()
+        {
+            return Err("MCP App preview accepted a foreign server or tool".into());
+        }
+        manager
+            .read_app_preview(FIXTURE_ID, FIXTURE_TOOL, FIXTURE_URI)
+            .await
+            .map_err(Into::into)
+    })
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let fixture = FixtureDir::new()?;
     let canary = fixture.0.join("file-canary.txt");
@@ -125,6 +169,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = APP
         .replace("__TEST_ORIGIN__", &origin)
         .replace("__TEST_FILE_URL__", canary.as_str());
+    let app = load_app(&fixture, &app)?;
     let observed = Arc::new(Observations::default());
     let captured = Arc::clone(&observed);
     std::thread::spawn(move || {
