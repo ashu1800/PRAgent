@@ -40,6 +40,10 @@ const PRIVATE_DATA: &str = "synthetic-host-only";
 #[cfg(target_os = "linux")]
 const PRIVATE_REPORT: &str = "/run/fixture/browser-frame";
 #[cfg(target_os = "linux")]
+const WEBRTC_ENGINE: &str = "/opt/pragent-webrtc-webkit";
+#[cfg(target_os = "linux")]
+const WEBRTC_ENGINE_LIB: &str = "/opt/pragent-webrtc-webkit/lib";
+#[cfg(target_os = "linux")]
 const APP_PROCESS_WRAPPER_URL: &str = "pragent-fixture://local/wrapper";
 #[cfg(target_os = "linux")]
 const APP_PROCESS_RESOURCE_URL: &str = "pragent-fixture://local/app";
@@ -76,6 +80,8 @@ struct Report {
     private_env_present: bool,
     app_checks_passed: bool,
     webview: String,
+    #[cfg(target_os = "linux")]
+    custom_webrtc_engine: bool,
     #[cfg(target_os = "linux")]
     network_namespace: String,
     #[cfg(target_os = "linux")]
@@ -193,6 +199,18 @@ enum Isolation<'a> {
     SignedWorker(&'a Path),
     #[cfg(target_os = "linux")]
     DedicatedLinux,
+    #[cfg(target_os = "linux")]
+    DedicatedLinuxWebRtc,
+    #[cfg(target_os = "linux")]
+    ControlLinuxWebRtc,
+}
+
+#[cfg(target_os = "linux")]
+fn is_dedicated_linux(isolation: Isolation<'_>) -> bool {
+    matches!(
+        isolation,
+        Isolation::DedicatedLinux | Isolation::DedicatedLinuxWebRtc
+    )
 }
 
 fn command(isolation: Isolation<'_>, executable: &Path, fixture: &Path) -> io::Result<Command> {
@@ -204,7 +222,19 @@ fn command(isolation: Isolation<'_>, executable: &Path, fixture: &Path) -> io::R
             return Ok(command);
         }
         #[cfg(target_os = "linux")]
-        Isolation::DedicatedLinux => return dedicated_linux_command(executable, fixture),
+        Isolation::ControlLinuxWebRtc => {
+            let mut command = Command::new(executable);
+            command.env("LD_LIBRARY_PATH", WEBRTC_ENGINE_LIB);
+            return Ok(command);
+        }
+        #[cfg(target_os = "linux")]
+        Isolation::DedicatedLinux | Isolation::DedicatedLinuxWebRtc => {
+            return dedicated_linux_command(
+                executable,
+                fixture,
+                matches!(isolation, Isolation::DedicatedLinuxWebRtc),
+            );
+        }
         Isolation::Platform => {}
     }
     #[cfg(target_os = "linux")]
@@ -241,7 +271,11 @@ fn command(isolation: Isolation<'_>, executable: &Path, fixture: &Path) -> io::R
 }
 
 #[cfg(target_os = "linux")]
-fn dedicated_linux_command(executable: &Path, fixture: &Path) -> io::Result<Command> {
+fn dedicated_linux_command(
+    executable: &Path,
+    fixture: &Path,
+    use_custom_webrtc: bool,
+) -> io::Result<Command> {
     let uid = unsafe { libc::geteuid() };
     let gid = unsafe { libc::getegid() };
     let username = if uid == 0 { "root" } else { "fixture" };
@@ -328,6 +362,16 @@ fn dedicated_linux_command(executable: &Path, fixture: &Path) -> io::Result<Comm
             command.args(["--ro-bind", path, path]);
         }
     }
+    if use_custom_webrtc {
+        command.args([
+            "--ro-bind",
+            WEBRTC_ENGINE,
+            WEBRTC_ENGINE,
+            "--setenv",
+            "LD_LIBRARY_PATH",
+            WEBRTC_ENGINE_LIB,
+        ]);
+    }
     if let Ok(awk) = Path::new("/etc/alternatives/awk").canonicalize() {
         command
             .arg("--ro-bind")
@@ -399,13 +443,16 @@ fn trial(
     if !matches!(isolation, Isolation::SignedWorker(_)) {
         launch.env(PRIVATE_ENV, PRIVATE_DATA);
     }
-    let profile = match isolation {
-        #[cfg(target_os = "linux")]
-        Isolation::DedicatedLinux => Path::new("/home/fixture"),
-        _ => &fixture.0,
-    };
     #[cfg(target_os = "linux")]
-    let click_frame = capture_frame && matches!(isolation, Isolation::DedicatedLinux);
+    let profile = if is_dedicated_linux(isolation) {
+        Path::new("/home/fixture")
+    } else {
+        &fixture.0
+    };
+    #[cfg(not(target_os = "linux"))]
+    let profile = &fixture.0;
+    #[cfg(target_os = "linux")]
+    let click_frame = capture_frame && is_dedicated_linux(isolation);
     #[cfg(not(target_os = "linux"))]
     let click_frame = false;
     let mut child = ProcessGroup(
@@ -781,6 +828,28 @@ fn canary_access(path: &Path) -> (bool, bool) {
     (true, writable)
 }
 
+#[cfg(target_os = "linux")]
+fn loaded_custom_webrtc_engine() -> bool {
+    use std::ffi::{CStr, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+
+    let address = webkit2gtk::ffi::webkit_settings_set_enable_webrtc as *const ();
+    let mut info = std::mem::MaybeUninit::<libc::Dl_info>::uninit();
+    if unsafe { libc::dladdr(address.cast(), info.as_mut_ptr()) } == 0 {
+        return false;
+    }
+    let info = unsafe { info.assume_init() };
+    if info.dli_fname.is_null() {
+        return false;
+    }
+    let library = Path::new(OsStr::from_bytes(
+        unsafe { CStr::from_ptr(info.dli_fname) }.to_bytes(),
+    ));
+    library
+        .canonicalize()
+        .is_ok_and(|path| path.starts_with(WEBRTC_ENGINE_LIB))
+}
+
 fn worker(fixture: &Path, report_file: Option<&Path>) -> ProbeResult<ExitCode> {
     let mut bytes = Vec::new();
     io::stdin().take(INPUT_LIMIT + 1).read_to_end(&mut bytes)?;
@@ -946,6 +1015,8 @@ fn worker(fixture: &Path, report_file: Option<&Path>) -> ProbeResult<ExitCode> {
         app_checks_passed: false,
         webview: wry::webview_version()?,
         #[cfg(target_os = "linux")]
+        custom_webrtc_engine: input.enable_webrtc && loaded_custom_webrtc_engine(),
+        #[cfg(target_os = "linux")]
         network_namespace: namespace("net")?,
         #[cfg(target_os = "linux")]
         mount_namespace: namespace("mnt")?,
@@ -1028,12 +1099,19 @@ fn parent(
     let isolated_receivers = Receivers::new()?;
     let signed_receivers = signed_control.map(|_| Receivers::new()).transpose()?;
     #[cfg(target_os = "linux")]
-    let capture_frame = matches!(isolation, Isolation::DedicatedLinux);
+    let capture_frame = is_dedicated_linux(isolation);
     #[cfg(not(target_os = "linux"))]
     let capture_frame = false;
     let enable_webrtc = cfg!(target_os = "linux") && require_webrtc;
+    let control_mode = Isolation::Control;
+    #[cfg(target_os = "linux")]
+    let control_mode = if matches!(isolation, Isolation::DedicatedLinuxWebRtc) {
+        Isolation::ControlLinuxWebRtc
+    } else {
+        control_mode
+    };
     let (control, control_packets) = trial(
-        Isolation::Control,
+        control_mode,
         control_receivers,
         capture_frame,
         false,
@@ -1091,6 +1169,12 @@ fn parent(
         enable_webrtc,
     )?;
     println!("Unix browser isolated ({isolation:?}): {}; observed native TCP/UDP and browser HTTP/UDP: {restricted_packets:?}", serde_json::to_string(&restricted)?);
+    #[cfg(target_os = "linux")]
+    if matches!(isolation, Isolation::DedicatedLinuxWebRtc)
+        && (!control.custom_webrtc_engine || !restricted.custom_webrtc_engine)
+    {
+        return Err("Both groups must load the fixture's WebRTC-enabled WebKitGTK".into());
+    }
     if restricted.native_tcp_connected
         || !restricted.script_started
         || !restricted.script_completed
@@ -1125,7 +1209,7 @@ fn parent(
         return Err("Linux isolation did not create an independent network namespace".into());
     }
     #[cfg(target_os = "linux")]
-    if matches!(isolation, Isolation::DedicatedLinux)
+    if is_dedicated_linux(isolation)
         && (restricted.mount_namespace == control.mount_namespace
             || restricted.pid_namespace == control.pid_namespace
             || restricted.private_file_read
@@ -1151,6 +1235,10 @@ pub(super) fn run(args: &[OsString]) -> Option<ProbeResult<ExitCode>> {
         #[cfg(target_os = "linux")]
         [mode, strict] if mode == "--linux-dedicated-browser" && strict == "--require-webrtc" => {
             Some(parent(Isolation::DedicatedLinux, None, true))
+        }
+        #[cfg(target_os = "linux")]
+        [mode] if mode == "--linux-custom-webrtc" => {
+            Some(parent(Isolation::DedicatedLinuxWebRtc, None, true))
         }
         [mode] if mode == "--unix-browser-isolation" => {
             Some(parent(Isolation::Platform, None, false))
@@ -1193,6 +1281,8 @@ mod tests {
             private_env_present: false,
             app_checks_passed: false,
             webview: String::from("fixture"),
+            #[cfg(target_os = "linux")]
+            custom_webrtc_engine: false,
             #[cfg(target_os = "linux")]
             network_namespace: String::from("net"),
             #[cfg(target_os = "linux")]

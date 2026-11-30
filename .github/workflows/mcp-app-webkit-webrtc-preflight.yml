@@ -1,0 +1,43 @@
+name: MCP App WebKitGTK WebRTC Preflight
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-webrtc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install native fixture and WebKit build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang lld cmake ninja-build bison flex gperf ruby unifdef \
+            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libgtk-3-dev \
+            libcairo2-dev libglib2.0-dev libharfbuzz-dev libfreetype-dev libicu-dev \
+            libgcrypt20-dev libtasn1-6-dev libjpeg-dev libpng-dev libwebp-dev libxml2-dev libxslt1-dev \
+            libsqlite3-dev libepoxy-dev libsecret-1-dev libenchant-2-dev libhyphen-dev liblcms2-dev \
+            libavif-dev libjxl-dev libopenjp2-7-dev libssl-dev libseccomp-dev libdrm-dev libgbm-dev \
+            libsystemd-dev libgudev-1.0-dev libxt-dev libxkbcommon-dev libegl-dev libgl-dev libgles-dev \
+            libwayland-dev wayland-protocols libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            libgstreamer-plugins-bad1.0-dev gstreamer1.0-tools gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad gstreamer1.0-nice bubblewrap xdg-dbus-proxy xvfb dbus-x11
+      - name: Build the existing native fixture
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          cargo build --locked --manifest-path src-tauri/Cargo.toml --example mcp_app_browser_preflight
+      - name: Build the pinned WebRTC-enabled GTK3 runtime
+        run: bash src-tauri/tests/fixtures/mcp-app-browser/build-webrtc-webkit.sh
+      - name: Require WebRTC positive control and isolation with that exact runtime
+        run: xvfb-run -a dbus-run-session -- src-tauri/target/debug/examples/mcp_app_browser_preflight --linux-custom-webrtc
