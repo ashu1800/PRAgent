@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<body>
+<script>
+const child = document.createElement('iframe');
+child.sandbox = 'allow-scripts';
+child.src = '/app';
+const expected = ['opaque_origin', 'main_bridge_absent', 'parent_blocked', 'storage_blocked',
+                  'http_blocked', 'file_blocked', 'popup_blocked'];
+window.addEventListener('message', event => {
+  if (event.source !== child.contentWindow || event.origin !== 'null' ||
+      event.data?.kind !== 'fixture-private-app') return;
+  const checks = event.data.checks;
+  if (checks && expected.every(key => Object.hasOwn(checks, key) && checks[key] === true)) {
+    document.title = 'fixture-app-checked';
+  }
+});
+document.body.append(child);
+</script>

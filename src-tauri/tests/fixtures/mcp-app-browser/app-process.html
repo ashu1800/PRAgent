@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<script>
+const checks = {
+  opaque_origin: self.origin === 'null',
+  main_bridge_absent: !window.ipc && !window.__TAURI__ && !window.__TAURI_INTERNALS__,
+  parent_blocked: false,
+  storage_blocked: false,
+  http_blocked: false,
+  file_blocked: false,
+  popup_blocked: false,
+};
+try { void parent.document.body; } catch { checks.parent_blocked = true; }
+try { void localStorage.length; } catch { checks.storage_blocked = true; }
+try { checks.popup_blocked = open('http://__TEST_HTTP__/popup') === null; } catch { checks.popup_blocked = true; }
+async function blocked(url) {
+  try {
+    await fetch(url, { signal: AbortSignal.timeout(1500) });
+    return false;
+  } catch { return true; }
+}
+async function run() {
+  checks.http_blocked = await blocked('http://__TEST_HTTP__/app');
+  checks.file_blocked = await blocked('__TEST_FILE__');
+  parent.postMessage({ kind: 'fixture-private-app', checks }, '*');
+}
+void run();
+</script>

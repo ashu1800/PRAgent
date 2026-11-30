@@ -6,6 +6,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,7 @@ use super::{route_address, FixtureDir};
 
 type ProbeResult<T> = Result<T, Box<dyn std::error::Error>>;
 const LIMIT: u64 = 4096;
+const INPUT_LIMIT: u64 = 2 * 1024 * 1024;
 const FRAME_WIDTH: usize = 160;
 const FRAME_HEIGHT: usize = 120;
 const RGB_BYTES: usize = 3;
@@ -36,6 +38,13 @@ const PRIVATE_ENV: &str = "PRAGENT_BROWSER_FIXTURE_HOST_ONLY";
 const PRIVATE_DATA: &str = "synthetic-host-only";
 #[cfg(target_os = "linux")]
 const PRIVATE_REPORT: &str = "/run/fixture/browser-frame";
+#[cfg(target_os = "linux")]
+const APP_PROCESS_WRAPPER_URL: &str = "pragent-fixture://local/wrapper";
+#[cfg(target_os = "linux")]
+const APP_PROCESS_RESOURCE_URL: &str = "pragent-fixture://local/app";
+#[cfg(target_os = "linux")]
+const APP_PROCESS_WRAPPER: &str =
+    include_str!("../../tests/fixtures/mcp-app-browser/app-process-wrapper.html");
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,6 +55,7 @@ struct Input {
     browser_udp: SocketAddr,
     private_file: PathBuf,
     capture_frame: bool,
+    app_html: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -62,6 +72,7 @@ struct Report {
     private_file_read: bool,
     private_file_write: bool,
     private_env_present: bool,
+    app_checks_passed: bool,
     webview: String,
     #[cfg(target_os = "linux")]
     network_namespace: String,
@@ -126,6 +137,7 @@ impl Receivers {
             browser_udp: self.browser_udp.local_addr()?,
             private_file,
             capture_frame,
+            app_html: None,
         })
     }
 
@@ -341,11 +353,37 @@ fn trial(
     isolation: Isolation<'_>,
     receivers: Receivers,
     capture_frame: bool,
+    probe_app: bool,
 ) -> ProbeResult<(Report, [usize; 4])> {
     let fixture = FixtureDir::new()?;
     let private_file = fixture.0.join("host-only.txt");
     std::fs::write(&private_file, PRIVATE_DATA)?;
     let input = receivers.input(private_file, capture_frame)?;
+    #[cfg(target_os = "linux")]
+    let (input, app_binding) = if probe_app {
+        let file = url::Url::from_file_path(&input.private_file)
+            .map_err(|()| "Invalid fixture canary path")?;
+        let html = super::APP_PROCESS_FIXTURE
+            .replace("__TEST_HTTP__", &input.browser_http.to_string())
+            .replace("__TEST_FILE__", file.as_str());
+        use super::{FIXTURE_ID, FIXTURE_TOOL, FIXTURE_URI};
+
+        let (runtime, manager) = super::fixture_app_manager(&fixture, &html)?;
+        let (page, app_html) =
+            runtime.block_on(manager.prepare_app_page(FIXTURE_ID, FIXTURE_TOOL, FIXTURE_URI))?;
+        runtime.block_on(manager.check_app_page(&page, page.id()))?;
+        (
+            Input {
+                app_html: Some(app_html),
+                ..input
+            },
+            Some((runtime, manager, page)),
+        )
+    } else {
+        (input, None)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let _ = probe_app;
     let observations = Arc::new(Observation::default());
     let stop = Arc::new(AtomicBool::new(false));
     let mut launch = command(isolation, &std::env::current_exe()?, &fixture.0)?;
@@ -358,7 +396,7 @@ fn trial(
         _ => &fixture.0,
     };
     #[cfg(target_os = "linux")]
-    let click_frame = matches!(isolation, Isolation::DedicatedLinux);
+    let click_frame = capture_frame && matches!(isolation, Isolation::DedicatedLinux);
     #[cfg(not(target_os = "linux"))]
     let click_frame = false;
     let mut child = ProcessGroup(
@@ -376,9 +414,14 @@ fn trial(
     let stopped = stop.clone();
     let listener = std::thread::spawn(move || receivers.receive(observed, stopped));
     let result = (|| -> ProbeResult<Report> {
-        serde_json::to_writer(&mut stdin, &input)?;
-        drop(stdin);
-        let (send, receive) = std::sync::mpsc::channel();
+        let max_wait = Instant::now() + Duration::from_secs(15);
+        let (send_written, written) = mpsc::channel();
+        std::thread::spawn(move || {
+            let outcome = serde_json::to_writer(&mut stdin, &input);
+            drop(stdin);
+            let _ = send_written.send(outcome);
+        });
+        let (send, receive) = mpsc::channel();
         std::thread::spawn(move || {
             let _ = send.send(read_worker_output(
                 BufReader::new(stdout),
@@ -386,7 +429,8 @@ fn trial(
                 click_frame,
             ));
         });
-        let report = receive.recv_timeout(Duration::from_secs(15))??;
+        written.recv_timeout(max_wait.saturating_duration_since(Instant::now()))??;
+        let report = receive.recv_timeout(max_wait.saturating_duration_since(Instant::now()))??;
         let deadline = Instant::now() + Duration::from_secs(3);
         let status = loop {
             if let Some(status) = child.0.try_wait()? {
@@ -406,6 +450,17 @@ fn trial(
     listener
         .join()
         .map_err(|_| "Network observer thread panicked")?;
+    #[cfg(target_os = "linux")]
+    if let Some((runtime, manager, page)) = app_binding {
+        runtime.block_on(manager.check_app_page(&page, page.id()))?;
+        page.close();
+        if runtime
+            .block_on(manager.check_app_page(&page, page.id()))
+            .is_ok()
+        {
+            return Err("Closed MCP App page remained valid".into());
+        }
+    }
     Ok((
         result?,
         [
@@ -445,6 +500,30 @@ fn read_worker_output(
         ));
     }
     Ok(report)
+}
+
+#[cfg(target_os = "linux")]
+fn app_process_response(
+    request: wry::http::Request<Vec<u8>>,
+    wrapper: &[u8],
+    app: &[u8],
+) -> wry::http::Response<std::borrow::Cow<'static, [u8]>> {
+    use wry::http::{header, Method, Response, StatusCode};
+
+    const WRAPPER_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; frame-src pragent-fixture:; base-uri 'none'; form-action 'none'";
+    let url = request.uri().to_string();
+    let (status, csp, body) = match (request.method(), url.as_str()) {
+        (&Method::GET, APP_PROCESS_WRAPPER_URL) => (StatusCode::OK, WRAPPER_CSP, wrapper),
+        (&Method::GET, APP_PROCESS_RESOURCE_URL) => (StatusCode::OK, super::APP_CSP, app),
+        _ => (StatusCode::NOT_FOUND, "default-src 'none'", &[][..]),
+    };
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(header::CONTENT_SECURITY_POLICY, csp)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(std::borrow::Cow::Owned(body.to_vec()))
+        .expect("fixed fixture response headers")
 }
 
 fn valid_frame(frame: &[u8], clicked: bool) -> bool {
@@ -620,6 +699,8 @@ enum BrowserEvent {
     Started,
     Completed(bool, WebRtcState),
     Clicked,
+    #[cfg(target_os = "linux")]
+    AppChecksPassed,
     Load(PageLoadEvent),
 }
 
@@ -629,6 +710,10 @@ fn browser_title_event(title: &str) -> Option<BrowserEvent> {
     }
     if title == "fixture-clicked" {
         return Some(BrowserEvent::Clicked);
+    }
+    #[cfg(target_os = "linux")]
+    if title == "fixture-app-checked" {
+        return Some(BrowserEvent::AppChecksPassed);
     }
     let (connectivity, webrtc_state) = title.strip_prefix("fixture-")?.split_once('-')?;
     let response_received = match connectivity {
@@ -674,7 +759,10 @@ fn canary_access(path: &Path) -> (bool, bool) {
 
 fn worker(fixture: &Path, report_file: Option<&Path>) -> ProbeResult<ExitCode> {
     let mut bytes = Vec::new();
-    io::stdin().take(LIMIT).read_to_end(&mut bytes)?;
+    io::stdin().take(INPUT_LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > INPUT_LIMIT {
+        return Err("Unix browser fixture input exceeded its limit".into());
+    }
     let input: Input = serde_json::from_slice(&bytes)?;
     let (private_file_read, private_file_write) = canary_access(&input.private_file);
     let private_env_present = std::env::var(PRIVATE_ENV).is_ok_and(|value| value == PRIVATE_DATA);
@@ -704,6 +792,25 @@ fn worker(fixture: &Path, report_file: Option<&Path>) -> ProbeResult<ExitCode> {
             }
         });
     #[cfg(target_os = "linux")]
+    let app_mode = input.app_html.is_some();
+    #[cfg(target_os = "linux")]
+    let builder = if let Some(app) = input.app_html.as_ref() {
+        let app = app.as_bytes().to_vec();
+        let wrapper = APP_PROCESS_WRAPPER.as_bytes();
+        builder
+            .with_navigation_handler(|url| {
+                matches!(
+                    url.as_str(),
+                    APP_PROCESS_WRAPPER_URL | APP_PROCESS_RESOURCE_URL
+                )
+            })
+            .with_custom_protocol("pragent-fixture".into(), move |_, request| {
+                app_process_response(request, wrapper, &app)
+            })
+    } else {
+        builder
+    };
+    #[cfg(target_os = "linux")]
     let webview = {
         use tao::platform::unix::WindowExtUnix;
         use wry::WebViewBuilderExtUnix;
@@ -711,12 +818,21 @@ fn worker(fixture: &Path, report_file: Option<&Path>) -> ProbeResult<ExitCode> {
     };
     #[cfg(target_os = "macos")]
     let webview = builder.build(&window)?;
+    #[cfg(target_os = "linux")]
+    if app_mode {
+        webview.load_url(APP_PROCESS_WRAPPER_URL)?;
+    } else {
+        webview.load_html(&browser_script(&input))?;
+    }
+    #[cfg(target_os = "macos")]
     webview.load_html(&browser_script(&input))?;
     let mut started = false;
     let mut page_started = false;
     let mut page_finished = false;
     let mut response = None;
     let mut webrtc_state = None;
+    #[cfg(target_os = "linux")]
+    let mut app_checks_passed = false;
     #[cfg(target_os = "linux")]
     let mut initial_frame = None;
     #[cfg(target_os = "linux")]
@@ -746,6 +862,11 @@ fn worker(fixture: &Path, report_file: Option<&Path>) -> ProbeResult<ExitCode> {
         }
         match event {
             Event::UserEvent(BrowserEvent::Started) => started = true,
+            #[cfg(target_os = "linux")]
+            Event::UserEvent(BrowserEvent::AppChecksPassed) => {
+                app_checks_passed = true;
+                *control = ControlFlow::Exit;
+            }
             Event::UserEvent(BrowserEvent::Load(PageLoadEvent::Started)) => page_started = true,
             Event::UserEvent(BrowserEvent::Load(PageLoadEvent::Finished)) => page_finished = true,
             Event::UserEvent(BrowserEvent::Completed(response_received, state)) => {
@@ -786,6 +907,10 @@ fn worker(fixture: &Path, report_file: Option<&Path>) -> ProbeResult<ExitCode> {
         private_file_read,
         private_file_write,
         private_env_present,
+        #[cfg(target_os = "linux")]
+        app_checks_passed,
+        #[cfg(not(target_os = "linux"))]
+        app_checks_passed: false,
         webview: wry::webview_version()?,
         #[cfg(target_os = "linux")]
         network_namespace: namespace("net")?,
@@ -831,6 +956,30 @@ fn namespace(name: &str) -> io::Result<String> {
         .map(|path| path.to_string_lossy().into_owned())
 }
 
+#[cfg(target_os = "linux")]
+fn dedicated_app() -> ProbeResult<ExitCode> {
+    let (report, packets) = trial(Isolation::DedicatedLinux, Receivers::new()?, false, true)?;
+    println!(
+        "Dedicated MCP resource: {}; observed native TCP/UDP and browser HTTP/UDP: {packets:?}",
+        serde_json::to_string(&report)?
+    );
+    if !report.app_checks_passed
+        || !report.page_started
+        || !report.page_finished
+        || report.native_tcp_connected
+        || report.private_file_read
+        || report.private_file_write
+        || report.private_env_present
+        || report.network_namespace == namespace("net")?
+        || report.mount_namespace == namespace("mnt")?
+        || report.pid_namespace == namespace("pid")?
+        || packets != [0; 4]
+    {
+        return Err("Dedicated Linux MCP resource fixture rejected".into());
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn parent(
     isolation: Isolation<'_>,
     signed_control: Option<&Path>,
@@ -843,7 +992,8 @@ fn parent(
     let capture_frame = matches!(isolation, Isolation::DedicatedLinux);
     #[cfg(not(target_os = "linux"))]
     let capture_frame = false;
-    let (control, control_packets) = trial(Isolation::Control, control_receivers, capture_frame)?;
+    let (control, control_packets) =
+        trial(Isolation::Control, control_receivers, capture_frame, false)?;
     println!("Unix browser control: {}; observed native TCP/UDP and browser HTTP/UDP: {control_packets:?}", serde_json::to_string(&control)?);
     if !control.native_tcp_connected
         || !control.native_udp_sent
@@ -860,7 +1010,7 @@ fn parent(
         );
     }
     let signed_positive = if let Some((worker, receivers)) = signed_control.zip(signed_receivers) {
-        match trial(Isolation::SignedWorker(worker), receivers, false) {
+        match trial(Isolation::SignedWorker(worker), receivers, false, false) {
             Ok((report, packets)) => {
                 println!("Signed Unix network-enabled control: {}; observed native TCP/UDP and browser HTTP/UDP: {packets:?}", serde_json::to_string(&report)?);
                 report.native_tcp_connected
@@ -882,7 +1032,8 @@ fn parent(
     } else {
         true
     };
-    let (restricted, restricted_packets) = trial(isolation, isolated_receivers, capture_frame)?;
+    let (restricted, restricted_packets) =
+        trial(isolation, isolated_receivers, capture_frame, false)?;
     println!("Unix browser isolated ({isolation:?}): {}; observed native TCP/UDP and browser HTTP/UDP: {restricted_packets:?}", serde_json::to_string(&restricted)?);
     if restricted.native_tcp_connected
         || !restricted.script_started
@@ -936,6 +1087,8 @@ fn parent(
 pub(super) fn run(args: &[OsString]) -> Option<ProbeResult<ExitCode>> {
     match args {
         #[cfg(target_os = "linux")]
+        [mode] if mode == "--linux-dedicated-app" => Some(dedicated_app()),
+        #[cfg(target_os = "linux")]
         [mode] if mode == "--linux-dedicated-browser" => {
             Some(parent(Isolation::DedicatedLinux, None, false))
         }
@@ -982,6 +1135,7 @@ mod tests {
             private_file_read: false,
             private_file_write: false,
             private_env_present: false,
+            app_checks_passed: false,
             webview: String::from("fixture"),
             #[cfg(target_os = "linux")]
             network_namespace: String::from("net"),
@@ -1038,5 +1192,37 @@ mod tests {
             Some(BrowserEvent::Completed(false, WebRtcState::Offered))
         ));
         assert!(browser_title_event("fixture-online-unexpected").is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn local_app_scheme_rejects_nonexact_resources_and_applies_sandbox_header() {
+        use wry::http::{header, Request, StatusCode};
+
+        let request = |method, url| {
+            Request::builder()
+                .method(method)
+                .uri(url)
+                .body(Vec::new())
+                .unwrap()
+        };
+        let response =
+            app_process_response(request("GET", APP_PROCESS_RESOURCE_URL), b"wrapper", b"app");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_SECURITY_POLICY],
+            super::super::APP_CSP
+        );
+        assert_eq!(response.body().as_ref(), b"app");
+        for (method, url) in [
+            ("POST", APP_PROCESS_RESOURCE_URL),
+            ("GET", "pragent-fixture://local/app?other"),
+            ("GET", "pragent-fixture://other/app"),
+            ("GET", "pragent-fixture://local/unknown"),
+        ] {
+            let response = app_process_response(request(method, url), b"wrapper", b"app");
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            assert!(response.body().is_empty());
+        }
     }
 }

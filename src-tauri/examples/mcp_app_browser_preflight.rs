@@ -23,6 +23,9 @@ mod unix_sandbox;
 
 const WRAPPER: &str = include_str!("../tests/fixtures/mcp-app-browser/wrapper.html");
 const APP: &str = include_str!("../tests/fixtures/mcp-app-browser/app.html");
+#[cfg(target_os = "linux")]
+const APP_PROCESS_FIXTURE: &str =
+    include_str!("../tests/fixtures/mcp-app-browser/app-process.html");
 const HOST: &str = include_str!("../tests/fixtures/mcp-app-browser/host.html");
 const RESULT_PREFIX: &str = "mcp-app-browser-preflight:";
 const FIXTURE_ID: &str = "notes";
@@ -256,6 +259,19 @@ fn serve(mut stream: TcpStream, app: &str, observed: &Observations) {
 }
 
 fn load_app(fixture: &FixtureDir, html: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let (runtime, manager) = fixture_app_manager(fixture, html)?;
+    runtime.block_on(async {
+        manager
+            .read_app_preview(FIXTURE_ID, FIXTURE_TOOL, FIXTURE_URI)
+            .await
+            .map_err(Into::into)
+    })
+}
+
+fn fixture_app_manager(
+    fixture: &FixtureDir,
+    html: &str,
+) -> Result<(tokio::runtime::Runtime, McpManager), Box<dyn std::error::Error>> {
     let python = if cfg!(windows) { "python" } else { "python3" };
     let server = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_mcp.py");
     let resource = fixture.0.join("app.html");
@@ -272,8 +288,8 @@ fn load_app(fixture: &FixtureDir, html: &str) -> Result<String, Box<dyn std::err
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
+    let manager = McpManager::new(config);
     runtime.block_on(async {
-        let manager = McpManager::new(config);
         manager.tool_definitions().await;
         if manager
             .read_app_preview("other-server", FIXTURE_TOOL, FIXTURE_URI)
@@ -284,13 +300,11 @@ fn load_app(fixture: &FixtureDir, html: &str) -> Result<String, Box<dyn std::err
                 .await
                 .is_ok()
         {
-            return Err("MCP App preview accepted a foreign server or tool".into());
+            return Err("MCP App preview accepted a foreign server or tool");
         }
-        manager
-            .read_app_preview(FIXTURE_ID, FIXTURE_TOOL, FIXTURE_URI)
-            .await
-            .map_err(Into::into)
-    })
+        Ok(())
+    })?;
+    Ok((runtime, manager))
 }
 
 fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
