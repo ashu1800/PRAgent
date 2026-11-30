@@ -18,6 +18,8 @@ Windows 另加 `-- --appcontainer-admission` 检查操作系统进程边界。�
 
 `-- --appcontainer-browser` 用匿名管道传入本机合成端点，在两套独立临时配置中执行相同的 WebView2 HTML。非隔离与隔离两组的监听器同时持有不同端口，对照组的延迟报文不会被计入隔离组。观察器分别报告 IPv4 回环、IPv4 非回环和 IPv6 回环的 TCP／UDP 送达数，并识别 STUN Binding Request；对照须实际向指定端点送达 TCP 和 STUN。隔离组必须完成页面加载和脚本执行，所有监听端点都不得收到流量，无法分类的 UDP 同样判为失败。父进程在 WebView 存活时核查 WebView2 枚举出的进程归属及令牌，不只依赖页面报告。
 
+Windows 的 `-- --lpac-browser` 另外验证 Less Privileged AppContainer（LPAC）。创建子进程时退出 `ALL APPLICATION PACKAGES` 的继承权限，并检查启动进程及 WebView2 枚举的所有进程确实使用 LPAC、零能力令牌且留在同一个 Job Object；不为共享运行时添加宽泛 ACL，也不修改防火墙。不能启动浏览器与阻止网络是不同结果，两者都会单独记录。
+
 Linux／macOS 的 `-- --unix-browser-isolation` 是独立的网络实证：Linux 通过 Bubblewrap 新建网络命名空间；macOS 用 `sandbox-exec` 检测系统拒绝网络策略能否覆盖 WKWebView 委派的请求。对照必须完成原生 TCP／UDP 和浏览器 HTTP，隔离组必须仍能执行脚本且外部观察器无流量。WebRTC 会尝试发送，但若对照未观察到 WebRTC UDP，就不能把零计数当作该路径已覆盖。这两种夹具都不用于加载第三方内容或证明文件系统隔离；`sandbox-exec` 仅用于实验，不是发布方案。CI 单独报告此实验，不能把普通预检成功解释为准入成功。
 
 macOS CI 另用 `codesign` 给独立的夹具 `.app` 签名，只授予 `com.apple.security.app-sandbox`，不授予网络权限；由未沙箱化的父进程通过 `--macos-app-sandbox <夹具可执行文件>` 和匿名管道执行对照。两组必须执行脚本，非隔离组须实际送达浏览器 HTTP 和 WebRTC UDP，隔离组须阻止全部观测流量。临时签名只用于验证系统行为，不是产品的签名、安装或启动方案。
@@ -43,6 +45,7 @@ App 子文档通过独立 HTTP 响应加载，沙箱和拒绝网络的 CSP 由�
 - **Windows 隔离反证（CI）**：[WebView2 157.0.4341.60](https://github.com/ashu1800/PRAgent/actions/runs/46511767664/job/142176692011) 使用同时绑定的独立对照／隔离端口，仍收到 1 个发往隔离组端点的 UDP 数据包（TCP 为 0）；非隔离组收到 TCP 1、UDP 3。不能用本机的零计数或进程令牌证明 WebView2 断网。
 - **Windows 子框架导航反证（CI）**：[另一轮 WebView2 157.0.4341.60](https://github.com/ashu1800/PRAgent/actions/runs/46514784265/job/142187332152) 在脚本自检均通过时，独立观察器仍收到了 1 个子框架导航请求。原生浏览器、系统隔离和协议的结论应分开判定；CI 在构建成功时继续运行独立探针，但不会忽略原生夹具失败。
 - **Windows STUN 归因（CI）**：[逐端点报告](https://github.com/ashu1800/PRAgent/actions/runs/46516332083/job/142192821612) 确认隔离组的 IPv4 非回环观察器收到 1 个 STUN Binding Request，对照组收到 3 个。回环均为零；零能力令牌和 Job Object 检查通过也不改变拒绝结论。
+- **Windows LPAC 初测（本机）**：WebView2 158.0.4370.45 的非隔离对照送达 TCP 1、STUN 3；LPAC 组未观测到流量，但父进程没有收到有效的浏览器报告，未证明页面正常运行或全部子进程的令牌符合要求。本机结果不算准入。
 - **Linux Bubblewrap 网络预检**：[Ubuntu CI](https://github.com/ashu1800/PRAgent/actions/runs/46511244503/job/142174820551) 的 WebKitGTK 2.52.6 两组都执行了脚本。对照组原生 TCP／UDP 和浏览器 HTTP 各送达一次，隔离组进入另一个网络命名空间且三个端点都未送达。对照组未发出 WebRTC UDP，本结果不声称覆盖该路径。
 - **macOS 隔离反证（CI）**：[WKWebView 21624.5.1.11.3](https://github.com/ashu1800/PRAgent/actions/runs/46511767664/job/142176692319) 的 `sandbox-exec` 对照中，未隔离时原生 TCP／UDP、浏览器 HTTP／UDP 的送达数为 `[1, 1, 1, 3]`，隔离后为 `[0, 0, 1, 3]`。启动进程无法建立网络连接，但 WebKit 委派的请求仍送达；实验步骤允许失败，绿色的任务结论不代表通过准入。
 - **macOS 正式 App Sandbox 夹具（CI）**：[独立签名对照](https://github.com/ashu1800/PRAgent/actions/runs/46514311912/job/142185671735) 中，未隔离组送达 `[1, 1, 1, 3]`，隔离组为 `[0, 0, 0, 0]`，但未报告脚本完成，不算准入。后续夹具将脚本启动与网络探针完成分开记录，并给异步探针设置独立截止时间，以区分无法执行脚本和网络请求在隔离边界内仍处于等待。

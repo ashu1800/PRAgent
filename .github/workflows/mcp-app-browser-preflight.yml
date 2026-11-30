@@ -72,6 +72,18 @@ jobs:
       - name: Compare isolated and unrestricted WebView2 network delivery
         if: ${{ !cancelled() && steps.build-fixture.outcome == 'success' && runner.os == 'Windows' }}
         run: src-tauri/target/debug/examples/mcp_app_browser_preflight.exe --appcontainer-browser
+      - name: Observe WebView2 with a less-privileged AppContainer token
+        if: ${{ !cancelled() && steps.build-fixture.outcome == 'success' && runner.os == 'Windows' }}
+        id: lpac-browser
+        continue-on-error: true
+        run: src-tauri/target/debug/examples/mcp_app_browser_preflight.exe --lpac-browser
+      - name: Record LPAC fixture result
+        if: ${{ !cancelled() && steps.build-fixture.outcome == 'success' && runner.os == 'Windows' }}
+        env:
+          OUTCOME: ${{ steps.lpac-browser.outcome }}
+        shell: bash
+        run: |
+          printf 'Less-privileged AppContainer fixture: `%s`; this is not product admission.\n' "$OUTCOME" >> "$GITHUB_STEP_SUMMARY"
       - name: Observe WebKit inside OS-enforced network isolation
         if: ${{ !cancelled() && steps.build-fixture.outcome == 'success' && runner.os != 'Windows' }}
         continue-on-error: true

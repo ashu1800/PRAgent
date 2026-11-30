@@ -17,11 +17,12 @@ use windows_sys::Win32::Foundation::{
     LocalFree, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, PSID, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::{
-    Authorization::ConvertSidToStringSidW,
-    FreeSid, GetTokenInformation,
+    AccessCheck,
+    Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW},
+    DuplicateToken, FreeSid, GetTokenInformation,
     Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile},
-    TokenCapabilities, TokenIsAppContainer, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
-    TOKEN_QUERY,
+    SecurityImpersonation, TokenCapabilities, TokenIsAppContainer, GENERIC_MAPPING, PRIVILEGE_SET,
+    SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES, TOKEN_DUPLICATE, TOKEN_QUERY,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JobObjectExtendedLimitInformation,
@@ -35,9 +36,10 @@ use windows_sys::Win32::System::Threading::{
     TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW,
     CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
     LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-    STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
+use windows_sys::Win32::System::WindowsProgramming::PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
 
 use super::{FixtureDir, NetworkCanaries, Observations};
 
@@ -199,10 +201,11 @@ fn check(result: i32) -> io::Result<()> {
 struct Profile {
     name: Vec<u16>,
     sid: PSID,
+    less_privileged: bool,
 }
 
 impl Profile {
-    fn new() -> io::Result<Self> {
+    fn new(less_privileged: bool) -> io::Result<Self> {
         let name = wide(format!(
             "PRAgent.Preflight.{}",
             uuid::Uuid::new_v4().simple()
@@ -223,7 +226,11 @@ impl Profile {
                 "AppContainer profile creation failed: {result:#x}"
             )));
         }
-        Ok(Self { name, sid })
+        Ok(Self {
+            name,
+            sid,
+            less_privileged,
+        })
     }
 
     fn sid_text(&self) -> io::Result<String> {
@@ -371,9 +378,18 @@ fn start(
         CapabilityCount: 0,
         Reserved: 0,
     };
-    let attributes = Attributes::new(1 + u32::from(profile.is_some()))?;
-    if profile.is_some() {
+    let less_privileged = profile.is_some_and(|profile| profile.less_privileged);
+    let attributes =
+        Attributes::new(1 + u32::from(profile.is_some()) + u32::from(less_privileged))?;
+    let opt_out = PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
+    if let Some(profile) = profile {
         attributes.set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities)?;
+        if profile.less_privileged {
+            attributes.set(
+                PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+                &opt_out,
+            )?;
+        }
     }
     attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &inherited)?;
     startup.lpAttributeList = attributes.list;
@@ -459,6 +475,53 @@ fn token_properties(process: HANDLE) -> io::Result<(bool, u32)> {
     Ok((true, count))
 }
 
+fn token_is_lpac(process: HANDLE) -> io::Result<bool> {
+    let mut token = 0;
+    check(unsafe { OpenProcessToken(process, TOKEN_QUERY | TOKEN_DUPLICATE, &mut token) })?;
+    let token = unsafe { OwnedHandle::from_raw_handle(token as _) };
+    let mut impersonation = 0;
+    check(unsafe {
+        DuplicateToken(
+            token.as_raw_handle() as HANDLE,
+            SecurityImpersonation,
+            &mut impersonation,
+        )
+    })?;
+    let impersonation = unsafe { OwnedHandle::from_raw_handle(impersonation as _) };
+    let mut descriptor = null_mut();
+    let sddl = wide("O:SYG:SYD:(A;;0x3;;;WD)(A;;0x1;;;AC)(A;;0x2;;;S-1-15-2-2)");
+    check(unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            1,
+            &mut descriptor,
+            null_mut(),
+        )
+    })?;
+    let mapping: GENERIC_MAPPING = unsafe { zeroed() };
+    let access = |requested| -> io::Result<bool> {
+        let mut privileges: PRIVILEGE_SET = unsafe { zeroed() };
+        let mut length = size_of::<PRIVILEGE_SET>() as u32;
+        let (mut granted, mut allowed) = (0, 0);
+        check(unsafe {
+            AccessCheck(
+                descriptor,
+                impersonation.as_raw_handle() as HANDLE,
+                requested,
+                &mapping,
+                &mut privileges,
+                &mut length,
+                &mut granted,
+                &mut allowed,
+            )
+        })?;
+        Ok(allowed != 0 && granted == requested)
+    };
+    let result = access(1).and_then(|standard| access(2).map(|restricted| !standard && restricted));
+    unsafe { LocalFree(descriptor.cast()) };
+    result
+}
+
 fn probe(input: &ProbeInput) -> io::Result<ProcessReport> {
     let (app_container, capabilities) = token_properties(unsafe { GetCurrentProcess() })?;
     let mut report = ProcessReport {
@@ -530,7 +593,7 @@ fn run_child(descendant: bool) -> ProbeResult<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn run_parent(browser: bool) -> ProbeResult<ExitCode> {
+fn run_parent(browser: bool, less_privileged: bool) -> ProbeResult<ExitCode> {
     let fixture = FixtureDir::new()?;
     let render_dir = fixture.0.join("render");
     std::fs::create_dir(&render_dir)?;
@@ -540,7 +603,7 @@ fn run_parent(browser: bool) -> ProbeResult<ExitCode> {
     std::fs::copy(std::env::current_exe()?, &executable)?;
     let profile_dir = render_dir.join("webview");
     std::fs::create_dir(&profile_dir)?;
-    let profile = Profile::new()?;
+    let profile = Profile::new(less_privileged)?;
     let sid = profile.sid_text()?;
     let system_root = std::env::var_os("SystemRoot").ok_or("missing SystemRoot")?;
     let acl = PathBuf::from(system_root).join("System32/icacls.exe");
@@ -608,12 +671,13 @@ fn run_parent(browser: bool) -> ProbeResult<ExitCode> {
                 "Isolated WebView2 observers received traffic during the control run".into(),
             );
         }
-        let isolated = inspect_browser(Some(&profile), &executable, &render_dir, &input)?;
+        let isolated = inspect_browser(Some(&profile), &executable, &render_dir, &input);
         let isolated_observed = browser_delivery(&canaries)?;
         println!(
-            "WebView2 isolated delivery (IPv4 loopback, IPv4 non-loopback, IPv6 loopback): {}; control processes {control}; isolated processes {isolated}",
-            serde_json::to_string(&isolated_observed)?
+            "WebView2 isolated delivery (IPv4 loopback, IPv4 non-loopback, IPv6 loopback): {}; control processes {control}; isolated process verification: {isolated:?}; LPAC required: {less_privileged}",
+            serde_json::to_string(&isolated_observed)?,
         );
+        isolated?;
         if any_browser_delivery(&isolated_observed) {
             return Err("AppContainer WebView2 traffic reached the observer".into());
         }
@@ -725,10 +789,11 @@ fn inspect_browser(
     cwd: &Path,
     input: &ProbeInput,
 ) -> ProbeResult<usize> {
-    let mode = if profile.is_some() {
-        "--appcontainer-browser-child"
-    } else {
-        "--appcontainer-browser-control"
+    let lpac_required = profile.is_some_and(|profile| profile.less_privileged);
+    let mode = match profile {
+        Some(_) if lpac_required => "--lpac-browser-child",
+        Some(_) => "--appcontainer-browser-child",
+        None => "--appcontainer-browser-control",
     };
     let (process, mut stdin, stdout) = start(profile, executable, cwd, mode)?;
     serde_json::to_writer(&mut stdin, input)?;
@@ -785,8 +850,12 @@ fn inspect_browser(
             IsProcessInJob(handle, process.job.as_raw_handle() as HANDLE, &mut in_job)
         })?;
         let (restricted, capabilities) = token_properties(handle)?;
-        println!("WebView2 process kind {}: job member {}; AppContainer {restricted}; capabilities {capabilities}", child.kind, in_job != 0);
-        if in_job == 0 || (profile.is_some() && (!restricted || capabilities != 0)) {
+        let lpac = lpac_required && restricted && token_is_lpac(handle)?;
+        println!("WebView2 process kind {}: job member {}; AppContainer {restricted}; capabilities {capabilities}; LPAC {lpac}", child.kind, in_job != 0);
+        if in_job == 0
+            || (profile.is_some() && (!restricted || capabilities != 0))
+            || (lpac_required && !lpac)
+        {
             return Err(
                 "WebView2 started a process outside the required job or zero-capability token"
                     .into(),
@@ -806,7 +875,7 @@ fn inspect_browser(
     Ok(report.processes.len())
 }
 
-fn run_browser(isolated: bool) -> ProbeResult<ExitCode> {
+fn run_browser(isolated: bool, less_privileged: bool) -> ProbeResult<ExitCode> {
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -824,6 +893,9 @@ fn run_browser(isolated: bool) -> ProbeResult<ExitCode> {
 
     if token_properties(unsafe { GetCurrentProcess() })? != (isolated, 0) {
         return Err("WebView2 helper token does not match the requested isolation mode".into());
+    }
+    if less_privileged && !token_is_lpac(unsafe { GetCurrentProcess() })? {
+        return Err("WebView2 helper did not start with an LPAC token".into());
     }
     let mut bytes = Vec::new();
     let input_pipe = io::stdin();
@@ -983,12 +1055,14 @@ void run();
 pub(super) fn run(args: &[OsString]) -> Option<ProbeResult<ExitCode>> {
     let [mode] = args else { return None };
     match mode.to_str()? {
-        "--appcontainer-admission" => Some(run_parent(false)),
-        "--appcontainer-browser" => Some(run_parent(true)),
+        "--appcontainer-admission" => Some(run_parent(false, false)),
+        "--appcontainer-browser" => Some(run_parent(true, false)),
+        "--lpac-browser" => Some(run_parent(true, true)),
         "--appcontainer-child" => Some(run_child(false)),
         "--appcontainer-descendant" => Some(run_child(true)),
-        "--appcontainer-browser-child" => Some(run_browser(true)),
-        "--appcontainer-browser-control" => Some(run_browser(false)),
+        "--appcontainer-browser-child" => Some(run_browser(true, false)),
+        "--appcontainer-browser-control" => Some(run_browser(false, false)),
+        "--lpac-browser-child" => Some(run_browser(true, true)),
         _ => None,
     }
 }
