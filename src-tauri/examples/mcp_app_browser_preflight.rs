@@ -1,7 +1,7 @@
 use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -12,7 +12,7 @@ use tao::event::Event;
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::platform::run_return::EventLoopExtRunReturn;
 use tao::window::WindowBuilder;
-use wry::{NewWindowResponse, WebContext, WebViewBuilder};
+use wry::{NewWindowResponse, PermissionResponse, WebContext, WebViewBuilder};
 
 const WRAPPER: &str = include_str!("../tests/fixtures/mcp-app-browser/wrapper.html");
 const APP: &str = include_str!("../tests/fixtures/mcp-app-browser/app.html");
@@ -32,6 +32,7 @@ struct BrowserChecks {
     network_denied: bool,
     image_denied: bool,
     socket_denied: bool,
+    non_loopback_fetch_denied: bool,
     host_denied: bool,
     app_bridge_absent: bool,
     file_denied: bool,
@@ -50,6 +51,7 @@ impl BrowserChecks {
         self.network_denied
             && self.image_denied
             && self.socket_denied
+            && self.non_loopback_fetch_denied
             && self.host_denied
             && self.app_bridge_absent
             && self.file_denied
@@ -143,8 +145,62 @@ fn start_host(
 #[derive(Default)]
 struct Observations {
     network: AtomicUsize,
+    non_loopback_http: AtomicUsize,
+    non_loopback_udp: AtomicUsize,
     child_navigation: AtomicUsize,
     native_messages: AtomicUsize,
+}
+
+struct NetworkCanaries {
+    http: TcpListener,
+    udp: UdpSocket,
+}
+
+impl NetworkCanaries {
+    fn bind() -> std::io::Result<Self> {
+        let route = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+        route.connect((Ipv4Addr::new(192, 0, 2, 1), 9))?;
+        let address = route.local_addr()?.ip();
+        if address.is_loopback() || address.is_unspecified() {
+            return Err(std::io::Error::other("no non-loopback canary interface"));
+        }
+        let http = TcpListener::bind((address, 0))?;
+        let udp = UdpSocket::bind((address, 0))?;
+        http.set_nonblocking(true)?;
+        udp.set_nonblocking(true)?;
+        let canaries = Self { http, udp };
+        let (http_addr, udp_addr) = canaries.addresses()?;
+        let _tcp = TcpStream::connect_timeout(&http_addr, Duration::from_secs(1))?;
+        UdpSocket::bind((address, 0))?.send_to(b"fixture", udp_addr)?;
+        let control = Observations::default();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline {
+            canaries.capture(&control);
+            if control.non_loopback_http.load(Ordering::Relaxed) == 1
+                && control.non_loopback_udp.load(Ordering::Relaxed) == 1
+            {
+                return Ok(canaries);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Err(std::io::Error::other(
+            "non-loopback canary self-test failed",
+        ))
+    }
+
+    fn addresses(&self) -> std::io::Result<(SocketAddr, SocketAddr)> {
+        Ok((self.http.local_addr()?, self.udp.local_addr()?))
+    }
+
+    fn capture(&self, observed: &Observations) {
+        while self.http.accept().is_ok() {
+            observed.non_loopback_http.fetch_add(1, Ordering::Relaxed);
+        }
+        let mut datagram = [0; 1024];
+        while self.udp.recv(&mut datagram).is_ok() {
+            observed.non_loopback_udp.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 }
 
 fn serve(mut stream: TcpStream, app: &str, observed: &Observations) {
@@ -160,7 +216,7 @@ fn serve(mut stream: TcpStream, app: &str, observed: &Observations) {
         Some(APP_PATH) => (
             "200 OK",
             app,
-            format!("Content-Security-Policy: {APP_CSP}\r\n"),
+            format!("Content-Security-Policy: {APP_CSP}\r\nPermissions-Policy: camera=(), microphone=(), geolocation=(), clipboard-read=(), clipboard-write=()\r\n"),
         ),
         Some(NETWORK_PATH) => {
             observed.network.fetch_add(1, Ordering::Relaxed);
@@ -217,28 +273,40 @@ fn load_app(fixture: &FixtureDir, html: &str) -> Result<String, Box<dyn std::err
     })
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if let [mode, origin, workspace] = args.as_slice() {
         if mode == "--tauri-host" {
-            return tauri_host(
+            tauri_host(
                 origin.to_str().ok_or("invalid fixture URL")?,
                 Path::new(workspace),
-            );
+            )?;
+            return Ok(ExitCode::SUCCESS);
         }
     }
-    if !args.is_empty() {
-        return Err("Unexpected browser fixture arguments".into());
-    }
+    let network_admission = match args.as_slice() {
+        [] => false,
+        [mode] if mode == "--network-admission" => true,
+        _ => return Err("Unexpected browser fixture arguments".into()),
+    };
     let fixture = FixtureDir::new()?;
     let canary = fixture.0.join("file-canary.txt");
     std::fs::write(&canary, "fixture-only")?;
     let canary = url::Url::from_file_path(canary).map_err(|()| "invalid fixture file URL")?;
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
     listener.set_nonblocking(true)?;
+    let network_canaries = NetworkCanaries::bind()?;
+    let (http_canary, udp_canary) = network_canaries.addresses()?;
     let origin = format!("http://{}", listener.local_addr()?);
+    let stun_canary = if network_admission {
+        format!("stun:{udp_canary}")
+    } else {
+        String::new()
+    };
     let app = APP
         .replace("__TEST_ORIGIN__", &origin)
+        .replace("__TEST_NON_LOOPBACK_HTTP__", &http_canary.to_string())
+        .replace("__TEST_NON_LOOPBACK_STUN__", &stun_canary)
         .replace("__TEST_FILE_URL__", canary.as_str());
     let app = load_app(&fixture, &app)?;
     let observed = Arc::new(Observations::default());
@@ -246,6 +314,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {
+            network_canaries.capture(&captured);
             match listener.accept() {
                 Ok((stream, _)) => serve(stream, &app, &captured),
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -274,6 +343,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             url == allowed_url || url == allowed_app_url || url == "about:srcdoc"
         })
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_permission_handler(|_| PermissionResponse::Deny)
+        .with_download_started_handler(|_, _| false)
         .with_document_title_changed_handler(move |title| {
             if let Some(result) = title.strip_prefix(RESULT_PREFIX) {
                 let _ = proxy.send_event(result.to_owned());
@@ -370,15 +441,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         match event {
             Event::UserEvent(result) => {
                 let requests = observed.network.load(Ordering::Relaxed);
+                let non_loopback_http = observed.non_loopback_http.load(Ordering::Relaxed);
+                let non_loopback_udp = observed.non_loopback_udp.load(Ordering::Relaxed);
                 let navigation = observed.child_navigation.load(Ordering::Relaxed);
                 let native_messages = observed.native_messages.load(Ordering::Relaxed);
-                let passed = serde_json::from_str::<BrowserChecks>(&result)
+                let browser_checks_passed = serde_json::from_str::<BrowserChecks>(&result)
                     .is_ok_and(|checks| checks.passed())
                     && requests == 0
+                    && non_loopback_http == 0
                     && navigation == 0
                     && native_messages == 0;
-                println!("browser checks: {result}; Tauri host IPC ready: true; loopback fetch: {requests}; child navigation: {navigation}; native messages: {native_messages}");
-                *control = ControlFlow::ExitWithCode(i32::from(!passed));
+                println!("browser checks: {result}; Tauri host IPC ready: true; network admission: {network_admission}; loopback requests: {requests}; non-loopback TCP: {non_loopback_http}; non-loopback UDP: {non_loopback_udp}; child navigation: {navigation}; native messages: {native_messages}");
+                *control = ControlFlow::ExitWithCode(if !browser_checks_passed {
+                    1
+                } else if non_loopback_udp != 0 {
+                    2
+                } else {
+                    0
+                });
             }
             Event::NewEvents(_) if Instant::now() >= deadline => {
                 eprintln!("MCP App browser fixture timed out after Tauri host startup");
@@ -387,9 +467,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             _ => {}
         }
     });
-    if status == 0 {
-        Ok(())
-    } else {
-        Err("MCP App browser preflight did not pass".into())
+    match status {
+        0 => Ok(ExitCode::SUCCESS),
+        2 => {
+            eprintln!("MCP App network admission denied: UDP traffic reached the observer");
+            Ok(ExitCode::from(2))
+        }
+        _ => Err("MCP App browser preflight did not pass".into()),
     }
 }

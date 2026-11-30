@@ -58,3 +58,20 @@ jobs:
       - name: Run the native browser fixture under Xvfb
         if: runner.os == 'Linux'
         run: xvfb-run -a dbus-run-session -- src-tauri/target/debug/examples/mcp_app_browser_preflight
+      - name: Record network admission evidence
+        shell: bash
+        run: |
+          set +e
+          if [[ "$RUNNER_OS" == 'Linux' ]]; then
+            xvfb-run -a dbus-run-session -- src-tauri/target/debug/examples/mcp_app_browser_preflight --network-admission
+          elif [[ "$RUNNER_OS" == 'Windows' ]]; then
+            src-tauri/target/debug/examples/mcp_app_browser_preflight.exe --network-admission
+          else
+            src-tauri/target/debug/examples/mcp_app_browser_preflight --network-admission
+          fi
+          result=$?
+          case "$result" in
+            0) echo 'The selected request probes did not reach the observers.' >> "$GITHUB_STEP_SUMMARY" ;;
+            2) echo 'Network admission denied: native WebRTC sent UDP. Keep interactive MCP Apps disabled.' >> "$GITHUB_STEP_SUMMARY" ;;
+            *) exit "$result" ;;
+          esac

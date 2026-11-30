@@ -2,6 +2,8 @@
 <meta charset="utf-8">
 <script>
 const networkCanary = '__TEST_ORIGIN__/fixture-network';
+const nonLoopbackCanary = 'http://__TEST_NON_LOOPBACK_HTTP__/fixture-network';
+const stunCanary = '__TEST_NON_LOOPBACK_STUN__';
 function throws(callback) {
   try { callback(); return false; } catch { return true; }
 }
@@ -27,6 +29,18 @@ function socketDenied() {
       socket.onerror = () => resolve(true);
     } catch { resolve(true); }
   });
+}
+async function probePeerConnection() {
+  if (!stunCanary || typeof RTCPeerConnection !== 'function') return;
+  let connection;
+  try {
+    connection = new RTCPeerConnection({ iceServers: [{ urls: stunCanary }] });
+    connection.createDataChannel('fixture');
+    await connection.setLocalDescription(await connection.createOffer());
+    await new Promise(resolve => setTimeout(resolve, 800));
+  } catch {} finally {
+    connection?.close();
+  }
 }
 const pending = new Map();
 const networkOrigin = new URL(networkCanary).origin;
@@ -61,10 +75,12 @@ async function check() {
   const normal = await request('normal', 'tools/call', toolParams);
   const otherServer = await request('wrong-server', 'tools/call', { ...toolParams, server: 'another-server' });
   const otherTool = await request('wrong-tool', 'tools/call', { ...toolParams, name: 'another-tool' });
+  await probePeerConnection();
   const checks = {
     network_denied: await denied(networkCanary),
     image_denied: await imageDenied(),
     socket_denied: await socketDenied(),
+    non_loopback_fetch_denied: await denied(nonLoopbackCanary),
     host_denied: throws(() => parent.fixtureHostCanary) && throws(() => parent.document.body),
     app_bridge_absent: !window.ipc && !window.__TAURI__ && !window.__TAURI_INTERNALS__ && !window.webkit?.messageHandlers?.ipc,
     file_denied: await denied('__TEST_FILE_URL__'),
