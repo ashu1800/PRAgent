@@ -51,7 +51,7 @@ try {
   assert.equal(byId.get('get_state').data.sessionFile, '');
   assert.deepEqual(byId.get('get_messages').data.messages, []);
   assert.equal(typeof byId.get('get_session_stats').data.contextWindow, 'number');
-  assert.equal(realpathSync(byId.get('workspace_info').data.cwd), realpathSync(workspace));
+  assert.equal(realpathSync.native(byId.get('workspace_info').data.cwd), realpathSync.native(workspace));
   assert.equal(byId.get('workspace_info').data.workspaceProtocol, 1);
   assert.equal(byId.get('workspace_tree').data.files.find((file) => file.relPath === source)?.name, source);
   assert.equal(byId.get('workspace_git_status').data.branch, 'workspace-smoke');
