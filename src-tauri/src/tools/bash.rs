@@ -1135,7 +1135,7 @@ fn emit_stream_chunk(
 }
 
 #[cfg(windows)]
-mod win_job {
+pub(crate) mod win_job {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
@@ -1361,7 +1361,7 @@ fn is_sensitive_env_key(key: &str) -> bool {
 
 /// Strips host/API/MCP secret environment variables from spawned `bash` shells so
 /// shell commands and subagents cannot inspect credentials from the parent process env.
-fn sanitize_child_env(cmd: &mut Command) {
+pub(crate) fn sanitize_child_env(cmd: &mut Command) {
     for (k, _) in std::env::vars_os() {
         let key_str = k.to_string_lossy();
         if is_sensitive_env_key(&key_str) {

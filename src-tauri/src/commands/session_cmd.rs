@@ -8,6 +8,7 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::runner::AgentStreamEvent;
 use crate::agent::state::{AppRuntimeState, BranchSwitchGuard};
 use crate::config::auth::AuthStore;
+use crate::config::model_presets::ModelPresetChoice;
 use crate::config::models::{build_resolved_providers, find_resolved_model, load_models_config};
 use crate::config::paths::PiPaths;
 use crate::config::settings::{
@@ -16,7 +17,8 @@ use crate::config::settings::{
 use crate::error::{AppError, AppResult};
 use crate::llm::registry::ProviderRegistry;
 use crate::session::compaction::{
-    commit_compaction_summary, execute_compaction_job, prepare_compaction_job, run_branch_summary,
+    commit_compaction_summary, execute_compaction_job, keep_recent_tokens, prepare_compaction_job,
+    run_branch_summary,
 };
 use crate::session::manager::{SessionLoadedState, SessionManager};
 use crate::session::path::{list_sessions, SessionSummary};
@@ -179,6 +181,7 @@ pub async fn session_create(
     max_goal_rounds: Option<u32>,
     thinking_level: Option<ThinkingLevel>,
     worktree_revision: Option<String>,
+    model_preset: Option<ModelPresetChoice>,
 ) -> AppResult<SessionLoadedState> {
     let cwd_path = PathBuf::from(&cwd);
     if !cwd_path.is_dir() {
@@ -192,30 +195,53 @@ pub async fn session_create(
         load_effective_settings_for_cwd(&cwd_path)?
     };
     let paths = PiPaths::resolve();
-    let models_cfg = load_models_config(&paths.models_path()).unwrap_or_default();
-    let providers = build_resolved_providers(&models_cfg);
-    let first_configured = providers
-        .iter()
-        .find_map(|p| p.models.first().map(|m| (p.id.clone(), m.id.clone())));
-    let settings_default = settings
-        .default_provider
-        .as_deref()
-        .zip(settings.default_model.as_deref())
-        .filter(|(p, m)| find_resolved_model(&providers, p, m).is_some())
-        .map(|(p, m)| (p.to_string(), m.to_string()));
-    let fallback = settings_default.or(first_configured).unwrap_or_default();
-
-    let (def_provider, def_model) = match (provider, model_id) {
-        (Some(p), Some(m)) => (p, m),
-        _ => fallback,
-    };
-    let resolved_opt = find_resolved_model(&providers, &def_provider, &def_model);
-    let def_thinking = if resolved_opt.as_ref().is_some_and(|m| !m.reasoning) {
-        ThinkingLevel::Off
+    let (def_provider, def_model, def_thinking, context_window) = if let Some(choice) = model_preset
+    {
+        if worktree_revision.is_some() {
+            return Err(AppError::InvalidArg(
+                "Apply the model preset after creating the isolated workspace".into(),
+            ));
+        }
+        let (preset, context_window) = choice.resolve(&paths, &cwd_path, &cwd_path)?;
+        (
+            preset.provider,
+            preset.model_id,
+            preset.thinking_level,
+            context_window,
+        )
     } else {
-        thinking_level
-            .or(settings.default_thinking_level)
-            .unwrap_or_default()
+        let models_cfg = load_models_config(&paths.models_path()).unwrap_or_default();
+        let providers = build_resolved_providers(&models_cfg);
+        let (provider, model) = match (provider, model_id) {
+            (Some(provider), Some(model)) => (provider, model),
+            _ => settings
+                .default_provider
+                .as_deref()
+                .zip(settings.default_model.as_deref())
+                .filter(|(provider, model)| {
+                    find_resolved_model(&providers, provider, model).is_some()
+                })
+                .map(|(provider, model)| (provider.to_string(), model.to_string()))
+                .or_else(|| {
+                    providers.iter().find_map(|provider| {
+                        provider
+                            .models
+                            .first()
+                            .map(|model| (provider.id.clone(), model.id.clone()))
+                    })
+                })
+                .unwrap_or_default(),
+        };
+        let resolved = find_resolved_model(&providers, &provider, &model);
+        let thinking = if resolved.as_ref().is_some_and(|model| !model.reasoning) {
+            ThinkingLevel::Off
+        } else {
+            thinking_level
+                .or(settings.default_thinking_level)
+                .unwrap_or_default()
+        };
+        let context_window = resolved.map_or(128_000, |model| model.context_window);
+        (provider, model, thinking, context_window)
     };
 
     let mut mgr = if worktree_revision.is_some() {
@@ -245,8 +271,7 @@ pub async fn session_create(
         .await
         .map_err(|err| AppError::Internal(format!("Worktree creation worker failed: {err}")))??;
     }
-    let cw = resolve_context_window(&def_provider, &def_model);
-    let loaded = mgr.to_loaded_state(&settings, cw);
+    let loaded = mgr.to_loaded_state(&settings, context_window);
     let sid = loaded.session_id.clone();
     state
         .sessions
@@ -654,12 +679,7 @@ pub async fn session_compact(
         let api_key = auth
             .resolve_api_key(&model.provider, &models_cfg)
             .map(|(k, _)| k);
-        let keep_recent = settings
-            .compaction
-            .as_ref()
-            .and_then(|c| c.keep_recent_tokens)
-            .unwrap_or(20_000);
-        let job = prepare_compaction_job(&mgr, keep_recent)?;
+        let job = prepare_compaction_job(&mgr, keep_recent_tokens(&model, &settings))?;
         (job, model, api_key)
     };
 

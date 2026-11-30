@@ -8,6 +8,7 @@ import {
   Copy,
   Eye,
   Code2,
+  Waypoints,
 } from "lucide-react";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
@@ -19,6 +20,7 @@ import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer";
 import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
 import { Tooltip } from "@/components/ui/Tooltip";
 import type { FileTreeNode } from "@/types/ipc";
+import { SourceNavigation } from "./SourceNavigation";
 
 export const FileTreeTab: React.FC = () => {
   const cwd = useWorkspaceStore((s) => s.cwd);
@@ -33,12 +35,16 @@ export const FileTreeTab: React.FC = () => {
 
   const [highlightHtml, setHighlightHtml] = useState<string | null>(null);
   const [renderMarkdown, setRenderMarkdown] = useState(true);
+  const [navigationKey, setNavigationKey] = useState<string>();
   const { t } = useI18n();
 
   const isMarkdown =
     selectedFile?.relPath.toLowerCase().endsWith(".md") ||
     selectedFile?.relPath.toLowerCase().endsWith(".mdx");
   const range = selectedFile?.kind === "text" ? selectedFileRange : undefined;
+  const canNavigate = selectedFile?.kind === "text" && selectedFile.relPath.endsWith(".rs") && Boolean(selectedFile.revision);
+  const fileKey = JSON.stringify([cwd, selectedFile?.relPath, selectedFile?.revision]);
+  const navigationOpen = canNavigate && navigationKey === fileKey;
 
   useEffect(() => {
     let cancelled = false;
@@ -114,6 +120,15 @@ export const FileTreeTab: React.FC = () => {
               {selectedFile.relPath}
             </span>
             <div className="flex items-center gap-1 shrink-0">
+              {canNavigate && (
+                <Tooltip content={t("navigation.title")}>
+                  <button type="button" aria-label={t("navigation.title")} aria-pressed={navigationOpen}
+                    onClick={() => setNavigationKey(navigationOpen ? undefined : fileKey)}
+                    className={`rounded p-1.5 hover:bg-hover focus-visible:ring-1 focus-visible:ring-accent ${navigationOpen ? "bg-active text-accent" : "text-tx-secondary"}`}>
+                    <Waypoints aria-hidden="true" className="size-3.5" />
+                  </button>
+                </Tooltip>
+              )}
               {isMarkdown && !range && (
                 <Tooltip content={renderMarkdown ? t("files.viewSource") : t("files.previewMd")}>
                   <button
@@ -148,6 +163,10 @@ export const FileTreeTab: React.FC = () => {
           <div className="flex-1 overflow-auto p-3">
             {loadingPreview ? (
               <div className="text-xs text-tx-muted">{t("files.loading")}</div>
+            ) : navigationOpen && selectedFile.revision ? (
+              <SourceNavigation key={fileKey} cwd={cwd} path={selectedFile.relPath} revision={selectedFile.revision}
+                content={selectedFile.content ?? ""} initialLine={range?.start}
+                onOpen={({ path, line }) => { setNavigationKey(undefined); void openFilePreview(path, { start: line, end: line }); }} />
             ) : selectedFile.kind === "image" && selectedFile.content ? (
               <img
                 src={`data:${selectedFile.mimeType};base64,${selectedFile.content}`}

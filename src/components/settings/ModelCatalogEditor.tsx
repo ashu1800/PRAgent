@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -47,6 +47,10 @@ export function parseTokenCountK(raw: string, fallback: number): number {
   return Number.isFinite(num) && num > 0 ? num : fallback;
 }
 
+export function validModelCompactionBudget(value: number | undefined): boolean {
+  return value === undefined || (Number.isInteger(value) && value > 0 && value <= 4_294_967_295);
+}
+
 export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   models,
   onChange,
@@ -57,6 +61,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   showCustomizedSubtitle = false,
 }) => {
   const { t } = useI18n();
+  const fieldId = useId();
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [fetching, setFetching] = useState(false);
   const [fetchInfo, setFetchInfo] = useState<{ text: string; isError?: boolean } | null>(
@@ -128,10 +133,12 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
       setTokenDrafts((prev) => {
         const ctxKey = `${uid}-ctx`;
         const maxKey = `${uid}-max`;
-        if (!(ctxKey in prev) && !(maxKey in prev)) return prev;
+        const keepKey = `${uid}-keep`;
+        if (!(ctxKey in prev) && !(maxKey in prev) && !(keepKey in prev)) return prev;
         const copy = { ...prev };
         delete copy[ctxKey];
         delete copy[maxKey];
+        delete copy[keepKey];
         return copy;
       });
     }
@@ -272,6 +279,9 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
 
             const ctxKey = `${uid}-ctx`;
             const maxKey = `${uid}-max`;
+            const keepKey = `${uid}-keep`;
+            const keepDescriptionId = `${fieldId}-${idx}-compaction`;
+            const keepInvalid = !validModelCompactionBudget(m.compactionKeepRecentTokens);
 
             return (
               <div
@@ -419,6 +429,37 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                           className="w-full rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 font-mono text-[12px] text-tx-primary focus:outline-none focus:border-bd-focus"
                         />
                       </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="block max-w-xs space-y-1 text-[11px] text-tx-secondary">
+                        <span>{t("models.compactionKeepRecent")}</span>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={tokenDrafts[keepKey] ?? m.compactionKeepRecentTokens ?? ""}
+                          placeholder={t("models.compactionInherit")}
+                          aria-describedby={keepDescriptionId}
+                          aria-invalid={keepInvalid}
+                          onChange={(event) => {
+                            const raw = event.target.value;
+                            const trimmed = raw.trim();
+                            const value = trimmed === "" ? undefined : /^\d+$/.test(trimmed) ? Number(trimmed) : 0;
+                            setTokenDrafts((prev) => ({ ...prev, [keepKey]: raw }));
+                            updateModelAt(idx, {
+                              compactionKeepRecentTokens: validModelCompactionBudget(value) ? value : 0,
+                            });
+                          }}
+                          onBlur={() => {
+                            if (keepInvalid) return;
+                            setTokenDrafts(({ [keepKey]: _draft, ...rest }) => rest);
+                          }}
+                          className="w-full rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 font-mono text-[12px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus aria-invalid:border-danger"
+                        />
+                      </label>
+                      <p id={keepDescriptionId} className={`text-[11px] ${keepInvalid ? "text-danger" : "text-tx-muted"}`}>
+                        {t(keepInvalid ? "models.compactionInvalid" : "models.compactionHelp")}
+                      </p>
                     </div>
 
                     {/* Input Types */}

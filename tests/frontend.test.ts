@@ -29,11 +29,13 @@ import {
 import { groupEntriesIntoTurns, mergePendingEntries, summarizeTurnDiff, windowTurnGroups } from "../src/lib/chatTurns.ts";
 import { planProcessSegments } from "../src/lib/processSegments.ts";
 import { applyContextUsage, getContextBreakdown } from "../src/lib/contextStats.ts";
+import { isPresetAvailable, modelThinkingLevels } from "../src/lib/modelPresets.ts";
 import { appendTraceEvent } from "../src/lib/runTrace.ts";
 import { advanceSmoothCursor } from "../src/lib/streamSmoothing.ts";
 import { splitStreamingMarkdownBlocks } from "../src/lib/markdownBlocks.ts";
 import { resolveProviderIconKey } from "../src/lib/providerBrand.ts";
 import { wheelTargetsNestedScroller } from "../src/lib/scroll.ts";
+
 import {
   extractFileName,
   getFileTypeTone,
@@ -61,7 +63,7 @@ import {
   reportPeriods,
   validReportPeriods,
 } from "../src/lib/timeline.ts";
-import type { TimelineAnnotation, TimelineTask, TimelineTree } from "../src/types/ipc.ts";
+import type { ResolvedModel, TimelineAnnotation, TimelineTask, TimelineTree } from "../src/types/ipc.ts";
 import { applyGithubAlertsAst, parseAlertMarker, type MdastNode } from "../src/lib/markdownAlerts.ts";
 import { calculateTokenCostUsd, formatUsd, lookupBuiltinModelCost } from "../src/lib/modelPricing.ts";
 import {
@@ -72,6 +74,22 @@ import {
 } from "../scripts/release.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+it("only offers model presets for exact catalog entries with supported reasoning levels", () => {
+  const model: ResolvedModel = {
+    id: "model/one", provider: "local", name: "Model", api: "openai-completions",
+    baseUrl: "https://example.invalid", contextWindow: 32_000, maxTokens: 4096,
+    reasoning: true, supportsImage: false, headers: {},
+    reasoningLevels: [{ level: "Max", apiValue: "high" }],
+  };
+  const preset = { provider: "local", modelId: "model/one", thinkingLevel: "max" as const };
+  assert.deepEqual(modelThinkingLevels(model), ["off", "xhigh"]);
+  assert.equal(isPresetAvailable([model], preset), true);
+  assert.equal(isPresetAvailable([model], { ...preset, provider: "other" }), false);
+  assert.equal(isPresetAvailable([model], { ...preset, modelId: "deleted" }), false);
+  assert.equal(isPresetAvailable([model], { ...preset, thinkingLevel: "low" }), false);
+  assert.equal(isPresetAvailable([{ ...model, reasoning: false }], preset), false);
+});
 
 describe("processSegments", () => {
   const msg = (id: string, role: string, content: unknown[]) =>

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::num::NonZeroU32;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -74,6 +75,8 @@ pub struct ModelDefinition {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub compaction_keep_recent_tokens: Option<NonZeroU32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cost: Option<ModelCost>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub headers: Option<HashMap<String, String>>,
@@ -134,6 +137,8 @@ pub struct ResolvedModel {
     pub supports_image: bool,
     pub context_window: u32,
     pub max_tokens: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compaction_keep_recent_tokens: Option<NonZeroU32>,
     pub headers: HashMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost: Option<ModelCost>,
@@ -313,6 +318,7 @@ fn to_resolved_model(
         supports_image,
         context_window: def.context_window.unwrap_or(128_000),
         max_tokens: def.max_tokens.unwrap_or(8_192),
+        compaction_keep_recent_tokens: def.compaction_keep_recent_tokens,
         headers,
         cost: def
             .cost
@@ -347,6 +353,7 @@ pub fn find_resolved_model(
             supports_image: false,
             context_window: 128_000,
             max_tokens: 8_192,
+            compaction_keep_recent_tokens: None,
             headers: p.headers.clone(),
             cost: crate::config::pricing::lookup_builtin_model_cost(model_id),
             auth_header: p.auth_header,

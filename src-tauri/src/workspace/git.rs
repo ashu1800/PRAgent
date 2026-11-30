@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
@@ -11,7 +12,11 @@ use crate::tools::{build_structured_diff, DiffHunk};
 const MAX_GIT_DIFF_BYTES: usize = 512 * 1024;
 
 pub(super) fn git_command(dir: &Path) -> Command {
-    let mut cmd = Command::new("git");
+    git_command_with_program(dir, OsStr::new("git"))
+}
+
+pub(super) fn git_command_with_program(dir: &Path, program: &OsStr) -> Command {
+    let mut cmd = Command::new(program);
     cmd.args(["-c", "core.fsmonitor=false"])
         .current_dir(dir)
         .env("GIT_NO_REPLACE_OBJECTS", "1");
@@ -73,6 +78,7 @@ impl GitFileDiff {
 pub struct GitWorkspaceDiff {
     pub is_git_repo: bool,
     pub branch: Option<String>,
+    pub head_sha: Option<String>,
     pub files: Vec<GitFileDiff>,
     #[serde(default)]
     pub staged: Vec<GitFileDiff>,
@@ -439,6 +445,7 @@ pub fn git_status_and_diff(cwd: &Path) -> GitWorkspaceDiff {
         .as_ref()
         .and_then(|head| head.reference.as_deref()?.strip_prefix("refs/heads/"))
         .map(str::to_owned);
+    result.head_sha = head.as_ref().and_then(|head| head.parent.clone());
     let tree = index_path(&root).and_then(|index| index_tree(&root, &index));
     if let (Some(head), Some(tree)) = (&head, &tree) {
         if let Some(raw) = staged_raw(&root, head, tree) {

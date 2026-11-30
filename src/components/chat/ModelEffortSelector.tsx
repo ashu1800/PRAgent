@@ -3,7 +3,8 @@ import { Check, ChevronDown } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { ProviderIcon } from "@/components/ui/ProviderIcon";
 import { Tooltip } from "@/components/ui/Tooltip";
-import type { ResolvedModel, ThinkingLevel } from "@/types/ipc";
+import type { ModelPresetChoice, ResolvedModel, ThinkingLevel } from "@/types/ipc";
+import { ModelPresetMenu } from "./ModelPresetMenu";
 
 export interface ThinkingOption {
   value: ThinkingLevel;
@@ -18,6 +19,10 @@ interface ModelEffortSelectorProps {
   isScoped: boolean;
   thinkingLevel: ThinkingLevel;
   thinkingOptions: ThinkingOption[];
+  projectCwd: string;
+  presetDisabled: boolean;
+  applyingPreset: boolean;
+  onSelectPreset: (choice: ModelPresetChoice) => Promise<void>;
   onSelectModel: (model: ResolvedModel) => Promise<void>;
   onSelectThinking: (level: ThinkingLevel) => Promise<void>;
   onError: (message: string) => void;
@@ -82,6 +87,10 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   isScoped,
   thinkingLevel,
   thinkingOptions,
+  projectCwd,
+  presetDisabled,
+  applyingPreset,
+  onSelectPreset,
   onSelectModel,
   onSelectThinking,
   onError,
@@ -100,6 +109,8 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   const [open, setOpen] = useState(false);
   const [effortMode, setEffortMode] = useState(false);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
+  const selectionPending = useRef(false);
+  const [selectionBusy, setSelectionBusy] = useState(false);
 
   const close = useCallback(() => {
     setOpen(false);
@@ -118,18 +129,30 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   const displayIdx = dragIdx ?? currentThinkingIdx;
   const activeThinking = thinkingOptions[displayIdx] ?? thinkingOptions[0];
   const hasEffortSlider = Boolean(selected?.reasoning && thinkingOptions.length > 1);
+  const busy = applyingPreset || selectionBusy;
+
+  const select = useCallback(async (action: () => Promise<void>, shouldClose: boolean) => {
+    if (selectionPending.current || applyingPreset) return;
+    selectionPending.current = true;
+    setSelectionBusy(true);
+    try {
+      await action();
+      if (shouldClose) close();
+    } catch (err) {
+      onError(String(err));
+    } finally {
+      selectionPending.current = false;
+      setSelectionBusy(false);
+    }
+  }, [applyingPreset, close, onError]);
 
   const commitThinkingIndex = useCallback(
     (idx: number, shouldClose = false) => {
       const opt = thinkingOptions[idx];
       if (!opt) return;
-      void onSelectThinking(opt.value)
-        .then(() => {
-          if (shouldClose) close();
-        })
-        .catch((err) => onError(String(err)));
+      void select(() => onSelectThinking(opt.value), shouldClose);
     },
-    [thinkingOptions, onSelectThinking, close, onError]
+    [thinkingOptions, onSelectThinking, select]
   );
 
   // Outside click / Escape dismissal without a blocking full-screen backdrop
@@ -218,9 +241,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
           const model = models[idx];
           if (!model) return;
           event.preventDefault();
-          void onSelectModel(model)
-            .then(() => close())
-            .catch((err) => onError(String(err)));
+          void select(() => onSelectModel(model), true);
         }
       }
     };
@@ -236,8 +257,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
     selected?.reasoning,
     onSelectModel,
     commitThinkingIndex,
-    close,
-    onError,
+    select,
   ]);
 
   const idxFromClientX = (clientX: number): number => {
@@ -293,7 +313,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
       {open && (
         <div
           role="menu"
-          className="absolute bottom-full right-0 z-40 mb-2 w-[336px] max-w-[calc(100vw-2rem)] rounded-2xl border-[0.5px] border-bd-strong bg-elevated p-2 text-xs dsw-shadow-popover"
+          className="absolute bottom-full right-0 z-40 mb-2 max-h-[min(60vh,460px)] w-[336px] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border-[0.5px] border-bd-strong bg-elevated p-2 text-xs dsw-shadow-popover"
         >
           <div className="flex items-center justify-between px-2 pt-0.5 pb-1.5">
             <span className="text-[12px] font-medium text-tx-secondary">
@@ -323,14 +343,8 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                     type="button"
                     role="menuitemradio"
                     aria-checked={isSelectedModel}
-                    onClick={async () => {
-                      try {
-                        await onSelectModel(model);
-                        close();
-                      } catch (err) {
-                        onError(String(err));
-                      }
-                    }}
+                    disabled={busy}
+                    onClick={() => void select(() => onSelectModel(model), true)}
                     title={
                       hasMultipleProviders
                         ? `${model.provider} / ${model.id} · ${contextLabel}`
@@ -382,6 +396,24 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
             </div>
           )}
 
+          {projectCwd && (
+            <ModelPresetMenu
+              projectCwd={projectCwd}
+              models={models}
+              selected={selected}
+              thinkingLevel={thinkingLevel}
+              disabled={presetDisabled || selectionBusy}
+              applying={applyingPreset}
+              onSelect={(choice) => void select(async () => {
+                try {
+                  await onSelectPreset(choice);
+                } finally {
+                  close();
+                }
+              }, false)}
+            />
+          )}
+
           {hasEffortSlider && activeThinking && (
             <div
               className={`mt-2 rounded-xl border p-2.5 transition-colors ${
@@ -413,7 +445,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                 aria-valuetext={activeThinking.label}
                 tabIndex={-1}
                 onPointerDown={(e) => {
-                  if (e.button !== 0) return;
+                  if (busy || e.button !== 0) return;
                   dragStateRef.current = {
                     pointerId: e.pointerId,
                     startX: e.clientX,
@@ -566,6 +598,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                         <button
                           type="button"
                           role="menuitemradio"
+                          disabled={busy}
                           aria-checked={isChecked}
                           aria-label={option.label}
                           onClick={() => {

@@ -1,5 +1,38 @@
 pub mod git;
+pub mod navigation;
+pub mod pull_request;
 pub mod worktree;
+
+pub(super) const MAX_TEXT_PREVIEW_BYTES: usize = 512 * 1024;
+
+fn path_program(name: &str, excluded: &Path) -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    path_program_in(name, excluded, std::env::split_paths(&paths))
+}
+
+fn path_program_in(
+    name: &str,
+    excluded: &Path,
+    folders: impl IntoIterator<Item = PathBuf>,
+) -> Option<PathBuf> {
+    let name = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    };
+    folders.into_iter().find_map(|folder| {
+        if !folder.is_absolute() || folder.starts_with(excluded) {
+            return None;
+        }
+        let directory = folder.canonicalize().ok()?;
+        if directory.starts_with(excluded) {
+            return None;
+        }
+        let entry = directory.join(&name);
+        let target = entry.canonicalize().ok()?;
+        (target.is_file() && !target.starts_with(excluded)).then_some(entry)
+    })
+}
 
 use std::collections::HashSet;
 use std::io::Read;
@@ -10,6 +43,39 @@ use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
+
+#[cfg(all(test, unix))]
+#[test]
+fn tool_lookup_keeps_the_alias_and_excludes_workspace_paths_and_targets() {
+    use std::os::unix::fs::symlink;
+
+    let temp = git::TempDir::new().unwrap();
+    let root = temp.0.canonicalize().unwrap();
+    let workspace = root.join("workspace");
+    let bin = root.join("bin");
+    let external_alias = root.join("alias-bin");
+    let outside_target = bin.join("rustup");
+    let workspace_target = workspace.join("rustup");
+    let outside_entry = bin.join("rust-analyzer");
+    let workspace_entry = workspace.join("rust-analyzer");
+    std::fs::create_dir(&workspace).unwrap();
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::write(&outside_target, "external executable").unwrap();
+    std::fs::write(&workspace_target, "workspace executable").unwrap();
+    symlink(&workspace, &external_alias).unwrap();
+    symlink(&outside_target, workspace_entry).unwrap();
+    symlink(&workspace_target, &outside_entry).unwrap();
+    assert_eq!(
+        path_program_in("rust-analyzer", &workspace, [external_alias, bin.clone()]),
+        None
+    );
+    std::fs::remove_file(&outside_entry).unwrap();
+    symlink(outside_target, &outside_entry).unwrap();
+    assert_eq!(
+        path_program_in("rust-analyzer", &workspace, [bin]),
+        Some(outside_entry)
+    );
+}
 
 const MAX_IMAGE_PREVIEW_BYTES: u64 = 10 * 1024 * 1024; // 10 MB
 const MAX_TREE_NODES: usize = 5_000;
@@ -33,6 +99,8 @@ pub struct FilePreviewPayload {
     pub mime_type: Option<String>,
     pub size: u64,
     pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
 }
 
 /// Formats a filesystem path for display in tool/UI errors, removing Windows
@@ -321,6 +389,7 @@ pub fn read_file_preview(cwd: &Path, rel_path: &str) -> AppResult<FilePreviewPay
                 mime_type: Some(mime.to_string()),
                 size,
                 truncated: true,
+                revision: None,
             });
         }
         let bytes = std::fs::read(&full)?;
@@ -331,16 +400,16 @@ pub fn read_file_preview(cwd: &Path, rel_path: &str) -> AppResult<FilePreviewPay
             mime_type: Some(mime.to_string()),
             size,
             truncated: false,
+            revision: None,
         });
     }
 
-    const MAX_PREVIEW_BYTES: usize = 512 * 1024; // 512 KB
     let f = std::fs::File::open(&full)?;
     let mut buf = Vec::new();
-    f.take((MAX_PREVIEW_BYTES + 1) as u64)
+    f.take((MAX_TEXT_PREVIEW_BYTES + 1) as u64)
         .read_to_end(&mut buf)?;
-    let truncated = buf.len() > MAX_PREVIEW_BYTES;
-    let slice_len = buf.len().min(MAX_PREVIEW_BYTES);
+    let truncated = buf.len() > MAX_TEXT_PREVIEW_BYTES;
+    let slice_len = buf.len().min(MAX_TEXT_PREVIEW_BYTES);
     let slice = &buf[..slice_len];
 
     if slice[..slice.len().min(8192)].contains(&0) {
@@ -351,6 +420,7 @@ pub fn read_file_preview(cwd: &Path, rel_path: &str) -> AppResult<FilePreviewPay
             mime_type: None,
             size,
             truncated: false,
+            revision: None,
         });
     }
 
@@ -368,6 +438,8 @@ pub fn read_file_preview(cwd: &Path, rel_path: &str) -> AppResult<FilePreviewPay
         Some(text) => Ok(FilePreviewPayload {
             rel_path: rel_path.to_string(),
             kind: "text".to_string(),
+            revision: (!truncated && full.extension().and_then(|ext| ext.to_str()) == Some("rs"))
+                .then(|| navigation::revision(&text)),
             content: Some(text),
             mime_type: Some("text/plain".to_string()),
             size,
@@ -380,6 +452,7 @@ pub fn read_file_preview(cwd: &Path, rel_path: &str) -> AppResult<FilePreviewPay
             mime_type: None,
             size,
             truncated: false,
+            revision: None,
         }),
     }
 }

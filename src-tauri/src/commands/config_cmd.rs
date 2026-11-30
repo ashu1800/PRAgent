@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::config::auth::{AuthCredential, AuthStore};
+use crate::config::model_presets::{ModelPreset, ModelPresetSlot, ModelPresets};
 use crate::config::models::{
     build_resolved_providers, load_models_config, save_models_config, ApiProtocol, ModelDefinition,
     ModelsConfig,
@@ -24,6 +25,35 @@ use crate::tools::bash::{detect_available_shells, detect_shell, ShellOption};
 pub async fn config_get_state(cwd: Option<String>) -> AppResult<ConfigBundle> {
     let cwd_pb = cwd.filter(|s| !s.trim().is_empty()).map(PathBuf::from);
     load_config_bundle(cwd_pb.as_deref())
+}
+
+#[tauri::command]
+pub async fn config_get_model_presets(
+    project_cwd: String,
+) -> AppResult<BTreeMap<ModelPresetSlot, ModelPreset>> {
+    let presets = ModelPresets::for_project(&PiPaths::resolve(), &PathBuf::from(project_cwd))?;
+    let mut configured = BTreeMap::new();
+    for slot in ModelPresetSlot::ALL {
+        if let Some(preset) = presets.load(slot)? {
+            configured.insert(slot, preset);
+        }
+    }
+    Ok(configured)
+}
+
+#[tauri::command]
+pub async fn config_save_model_preset(
+    project_cwd: String,
+    slot: ModelPresetSlot,
+    preset: Option<ModelPreset>,
+) -> AppResult<()> {
+    let paths = PiPaths::resolve();
+    let project = PathBuf::from(project_cwd);
+    let presets = ModelPresets::for_project(&paths, &project)?;
+    if let Some(preset) = &preset {
+        preset.validate_model(&paths)?;
+    }
+    presets.save(slot, preset.as_ref())
 }
 
 #[tauri::command]
@@ -142,13 +172,7 @@ async fn probe_models_endpoint(
     if base.is_empty() {
         return Err(AppError::InvalidArg("Base URL is required".to_string()));
     }
-    let parsed_base = reqwest::Url::parse(base)
-        .map_err(|e| AppError::InvalidArg(format!("Invalid Base URL: {e}")))?;
-    if !matches!(parsed_base.scheme(), "http" | "https") {
-        return Err(AppError::InvalidArg(
-            "Base URL must use http:// or https://".to_string(),
-        ));
-    }
+    validate_provider_base_url(base)?;
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
@@ -196,19 +220,61 @@ async fn probe_models_endpoint(
     };
 
     let latency_ms = started.elapsed().as_millis() as u64;
+    let mut resp = resp;
     let status = resp.status();
-    let body_text = resp.text().await.unwrap_or_default();
-    Ok((status, body_text, latency_ms))
+    let mut body = Vec::new();
+    const MAX_MODELS_BYTES: usize = 4 * 1024 * 1024;
+    if status.is_success() {
+        loop {
+            match resp.chunk().await {
+                Ok(Some(chunk)) if chunk.len() <= MAX_MODELS_BYTES.saturating_sub(body.len()) => {
+                    body.extend_from_slice(&chunk)
+                }
+                Ok(None) => break,
+                _ => {
+                    body.clear();
+                    break;
+                }
+            }
+        }
+    }
+    Ok((
+        status,
+        String::from_utf8_lossy(&body).into_owned(),
+        latency_ms,
+    ))
 }
 
-fn normalize_base_url(raw: &str) -> String {
-    raw.trim().trim_end_matches('/').to_ascii_lowercase()
+fn validate_provider_base_url(raw: &str) -> AppResult<reqwest::Url> {
+    reqwest::Url::parse(raw.trim().trim_end_matches('/'))
+        .ok()
+        .filter(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.host().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+        })
+        .ok_or_else(|| {
+            AppError::InvalidArg(
+                "Use an HTTP(S) base URL without credentials, query, or fragment".into(),
+            )
+        })
+}
+
+fn same_base_url(saved: &str, requested: &str) -> bool {
+    validate_provider_base_url(saved)
+        .ok()
+        .zip(validate_provider_base_url(requested).ok())
+        .is_some_and(|(saved, requested)| saved == requested)
 }
 
 fn resolve_key_for_probe(
     api_key: Option<String>,
     provider_id: Option<&str>,
     requested_base_url: Option<&str>,
+    requested_api: ApiProtocol,
 ) -> (Option<String>, String) {
     if let Some(k) = api_key
         .map(|k| k.trim().to_string())
@@ -227,7 +293,7 @@ fn resolve_key_for_probe(
                 providers
                     .iter()
                     .find(|p| p.id == pid)
-                    .map(|p| normalize_base_url(&p.base_url) == normalize_base_url(requested))
+                    .map(|p| p.api == requested_api && same_base_url(&p.base_url, requested))
             })
             .unwrap_or(false);
         if same_provider_url {
@@ -247,16 +313,13 @@ pub async fn config_fetch_models(
     api_key: Option<String>,
     provider_id: Option<String>,
 ) -> AppResult<Vec<ModelDefinition>> {
-    let (resolved_key, _) = resolve_key_for_probe(api_key, provider_id.as_deref(), Some(&base_url));
+    let (resolved_key, _) =
+        resolve_key_for_probe(api_key, provider_id.as_deref(), Some(&base_url), api);
     let (status, body_text, _) =
         probe_models_endpoint(&base_url, api, resolved_key.as_deref()).await?;
 
     if !status.is_success() {
-        let snippet = crate::llm::sanitize_error_body(&body_text)
-            .chars()
-            .take(240)
-            .collect::<String>();
-        return Err(AppError::Config(format!("HTTP {status}: {snippet}")));
+        return Err(AppError::Config(format!("HTTP {status}")));
     }
 
     let json: serde_json::Value = serde_json::from_str(&body_text)?;
@@ -269,45 +332,53 @@ fn parse_models_response(
 ) -> AppResult<Vec<ModelDefinition>> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
+    let catalog_key = if api == ApiProtocol::GoogleGenerativeAi {
+        "models"
+    } else {
+        "data"
+    };
+    let items = json
+        .get(catalog_key)
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| AppError::Config("Unexpected model catalog response".into()))?;
 
     if api == ApiProtocol::GoogleGenerativeAi {
-        if let Some(arr) = json.get("models").and_then(|v| v.as_array()) {
-            for item in arr {
-                let raw_name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let id = raw_name.strip_prefix("models/").unwrap_or(raw_name).trim();
-                if id.is_empty() || !seen.insert(id.to_string()) {
-                    continue;
-                }
-                let display = item
-                    .get("displayName")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string());
-                let cw = item
-                    .get("inputTokenLimit")
-                    .and_then(|v| v.as_u64())
-                    .map(|n| n as u32);
-                let mt = item
-                    .get("outputTokenLimit")
-                    .and_then(|v| v.as_u64())
-                    .map(|n| n as u32);
-                out.push(ModelDefinition {
-                    id: id.to_string(),
-                    name: display,
-                    api: None,
-                    reasoning: id.contains("thinking") || id.contains("2.5"),
-                    reasoning_levels: Vec::new(),
-                    input: Some(vec!["text".to_string(), "image".to_string()]),
-                    context_window: cw,
-                    max_tokens: mt,
-                    cost: None,
-                    headers: None,
-                    compat: None,
-                    extra: HashMap::new(),
-                });
+        for item in items {
+            let raw_name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let id = raw_name.strip_prefix("models/").unwrap_or(raw_name).trim();
+            if id.is_empty() || !seen.insert(id.to_string()) {
+                continue;
             }
+            let display = item
+                .get("displayName")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let cw = item
+                .get("inputTokenLimit")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u32);
+            let mt = item
+                .get("outputTokenLimit")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u32);
+            out.push(ModelDefinition {
+                id: id.to_string(),
+                name: display,
+                api: None,
+                reasoning: id.contains("thinking") || id.contains("2.5"),
+                reasoning_levels: Vec::new(),
+                input: Some(vec!["text".to_string(), "image".to_string()]),
+                context_window: cw,
+                max_tokens: mt,
+                compaction_keep_recent_tokens: None,
+                cost: None,
+                headers: None,
+                compat: None,
+                extra: HashMap::new(),
+            });
         }
-    } else if let Some(arr) = json.get("data").and_then(|v| v.as_array()) {
-        for item in arr {
+    } else {
+        for item in items {
             let id = item.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
             if id.is_empty() || !seen.insert(id.to_string()) {
                 continue;
@@ -344,6 +415,7 @@ fn parse_models_response(
                 input: Some(vec!["text".to_string()]),
                 context_window: cw,
                 max_tokens: mt,
+                compaction_keep_recent_tokens: None,
                 cost: None,
                 headers: None,
                 compat: None,
@@ -352,6 +424,11 @@ fn parse_models_response(
         }
     }
 
+    if !items.is_empty() && out.is_empty() {
+        return Err(AppError::Config(
+            "Model catalog did not contain valid model IDs".into(),
+        ));
+    }
     out.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(out)
 }
@@ -363,11 +440,41 @@ pub struct ProviderTestReport {
     pub base_url: String,
     pub api: ApiProtocol,
     pub ok: bool,
+    pub outcome: ProviderTestOutcome,
     pub status_code: Option<u16>,
     pub latency_ms: u64,
     pub model_count: Option<usize>,
     pub auth_source: String,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProviderTestOutcome {
+    CatalogAvailable,
+    AuthRejected,
+    InvalidCatalog,
+    HttpError,
+    Unreachable,
+}
+
+fn provider_test_outcome(
+    api: ApiProtocol,
+    status: reqwest::StatusCode,
+    body: &str,
+) -> (ProviderTestOutcome, Option<usize>) {
+    use ProviderTestOutcome::*;
+    match status.as_u16() {
+        401 | 403 => (AuthRejected, None),
+        _ if !status.is_success() => (HttpError, None),
+        _ => match serde_json::from_str(body)
+            .ok()
+            .and_then(|json| parse_models_response(api, &json).ok())
+        {
+            Some(models) => (CatalogAvailable, Some(models.len())),
+            None => (InvalidCatalog, None),
+        },
+    }
 }
 
 #[tauri::command]
@@ -392,57 +499,44 @@ pub async fn config_test_provider(
     let effective_api = api
         .or_else(|| existing.map(|p| p.api))
         .unwrap_or(ApiProtocol::OpenaiCompletions);
+    validate_provider_base_url(&effective_url)?;
 
-    let (resolved_key, auth_source) =
-        resolve_key_for_probe(api_key, Some(&provider_id), Some(&effective_url));
+    let (resolved_key, auth_source) = resolve_key_for_probe(
+        api_key,
+        Some(&provider_id),
+        Some(&effective_url),
+        effective_api,
+    );
     match probe_models_endpoint(&effective_url, effective_api, resolved_key.as_deref()).await {
         Ok((status, body_text, latency_ms)) => {
-            if !status.is_success() {
-                let snippet = crate::llm::sanitize_error_body(&body_text)
-                    .chars()
-                    .take(200)
-                    .collect::<String>();
-                return Ok(ProviderTestReport {
-                    provider: provider_id,
-                    base_url: effective_url,
-                    api: effective_api,
-                    ok: false,
-                    status_code: Some(status.as_u16()),
-                    latency_ms,
-                    model_count: None,
-                    auth_source,
-                    message: format!("HTTP {status}: {snippet}"),
-                });
-            }
-            let model_count = serde_json::from_str::<serde_json::Value>(&body_text)
-                .ok()
-                .and_then(|v| parse_models_response(effective_api, &v).ok())
-                .map(|list| list.len());
+            let (outcome, model_count) = provider_test_outcome(effective_api, status, &body_text);
             Ok(ProviderTestReport {
                 provider: provider_id,
                 base_url: effective_url,
                 api: effective_api,
-                ok: true,
+                ok: outcome == ProviderTestOutcome::CatalogAvailable,
+                outcome,
                 status_code: Some(status.as_u16()),
                 latency_ms,
                 model_count,
                 auth_source,
                 message: match model_count {
                     Some(n) => format!("HTTP {} OK ({n} models, {latency_ms}ms)", status.as_u16()),
-                    None => format!("HTTP {} OK ({latency_ms}ms)", status.as_u16()),
+                    None => format!("HTTP {} ({latency_ms}ms)", status.as_u16()),
                 },
             })
         }
-        Err(e) => Ok(ProviderTestReport {
+        Err(_) => Ok(ProviderTestReport {
             provider: provider_id,
             base_url: effective_url,
             api: effective_api,
             ok: false,
+            outcome: ProviderTestOutcome::Unreachable,
             status_code: None,
             latency_ms: 0,
             model_count: None,
             auth_source,
-            message: e.to_string(),
+            message: "Did not receive a model catalog response".into(),
         }),
     }
 }
@@ -463,7 +557,7 @@ pub struct ModelProbeReport {
     latency_ms: u64,
 }
 
-async fn probe_saved_model(
+async fn probe_generation(
     provider: &dyn crate::llm::LlmProvider,
     request: crate::llm::LlmRequest,
 ) -> ModelProbeReport {
@@ -505,40 +599,23 @@ async fn probe_saved_model(
     }
 }
 
-#[tauri::command]
-pub async fn config_probe_model(
-    provider_id: String,
-    model_id: String,
-) -> AppResult<ModelProbeReport> {
+async fn run_model_probe(
+    mut model: crate::config::models::ResolvedModel,
+    api_key: Option<String>,
+) -> ModelProbeReport {
     use crate::config::settings::ThinkingLevel;
     use crate::llm::{AgentMessage, LlmRequest, UserContentPart};
 
-    let paths = PiPaths::resolve();
-    let models_cfg = load_models_config(&paths.models_path())?;
-    let model = build_resolved_providers(&models_cfg)
-        .into_iter()
-        .find(|provider| provider.id == provider_id)
-        .and_then(|provider| {
-            provider
-                .models
-                .into_iter()
-                .find(|model| model.id == model_id)
-        })
-        .ok_or_else(|| AppError::InvalidArg("Model probe requires a saved model".to_string()))?;
-    let valid_url = reqwest::Url::parse(&model.base_url)
-        .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.host().is_some());
-    if !valid_url {
-        return Err(AppError::InvalidArg(
-            "Saved model requires an HTTP(S) base URL".to_string(),
-        ));
-    }
     let registry = crate::llm::registry::ProviderRegistry::new();
     let provider = registry.get(model.api);
-    let api_key = AuthStore::load(&paths.auth_path())?
-        .resolve_api_key(&provider_id, &models_cfg)
-        .map(|(key, _)| key);
-    let max_tokens_override = Some(model.max_tokens.clamp(1, 64));
-    Ok(probe_saved_model(
+    if model.api == ApiProtocol::OpenaiResponses {
+        model
+            .compat
+            .get_or_insert_with(Default::default)
+            .supports_store = Some(false);
+    }
+    let max_tokens_override = Some(model.max_tokens.clamp(1, 128));
+    probe_generation(
         provider.as_ref(),
         LlmRequest {
             model,
@@ -558,7 +635,85 @@ pub async fn config_probe_model(
             session_id: None,
         },
     )
+    .await
+}
+
+#[tauri::command]
+pub async fn config_probe_draft_model(
+    base_url: String,
+    api: ApiProtocol,
+    model_id: String,
+    api_key: Option<String>,
+) -> AppResult<ModelProbeReport> {
+    use crate::config::models::ProviderConfig;
+
+    let base_url = validate_provider_base_url(&base_url)?.to_string();
+    let model_id = model_id.trim();
+    if model_id.is_empty()
+        || model_id.len() > 512
+        || model_id.chars().any(char::is_control)
+        || (api == ApiProtocol::GoogleGenerativeAi
+            && !model_id
+                .strip_prefix("models/")
+                .unwrap_or(model_id)
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')))
+        || matches!(model_id, "." | ".." | "models/" | "models/." | "models/..")
+    {
+        return Err(AppError::InvalidArg("Invalid model ID".into()));
+    }
+    let config = ModelsConfig {
+        providers: HashMap::from([(
+            "draft".into(),
+            ProviderConfig {
+                base_url,
+                api: Some(api),
+                models: vec![ModelDefinition {
+                    id: model_id.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )]),
+        ..Default::default()
+    };
+    let model = crate::config::models::find_resolved_model(
+        &build_resolved_providers(&config),
+        "draft",
+        model_id,
+    )
+    .ok_or_else(|| AppError::Config("Could not resolve draft model".into()))?;
+    Ok(run_model_probe(
+        model,
+        api_key
+            .map(|key| key.trim().to_owned())
+            .filter(|key| !key.is_empty()),
+    )
     .await)
+}
+
+#[tauri::command]
+pub async fn config_probe_model(
+    provider_id: String,
+    model_id: String,
+) -> AppResult<ModelProbeReport> {
+    let paths = PiPaths::resolve();
+    let models_cfg = load_models_config(&paths.models_path())?;
+    let model = build_resolved_providers(&models_cfg)
+        .into_iter()
+        .find(|provider| provider.id == provider_id)
+        .and_then(|provider| {
+            provider
+                .models
+                .into_iter()
+                .find(|model| model.id == model_id)
+        })
+        .ok_or_else(|| AppError::InvalidArg("Model probe requires a saved model".to_string()))?;
+    validate_provider_base_url(&model.base_url)?;
+    let api_key = AuthStore::load(&paths.auth_path())?
+        .resolve_api_key(&provider_id, &models_cfg)
+        .map(|(key, _)| key);
+    Ok(run_model_probe(model, api_key).await)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -734,6 +889,7 @@ mod probe_tests {
     use super::*;
     use crate::config::models::find_resolved_model;
     use crate::llm::{LlmProvider, LlmRequest, LlmStreamEvent};
+    use reqwest::StatusCode;
 
     struct MockModel(bool);
 
@@ -782,10 +938,143 @@ mod probe_tests {
             session_id: None,
         };
         for (failed, expected) in [(false, "passed"), (true, "requestFailed")] {
-            let report = probe_saved_model(&MockModel(failed), request.clone()).await;
+            let report = probe_generation(&MockModel(failed), request.clone()).await;
             let output = serde_json::to_value(report).unwrap();
             assert_eq!(output["outcome"], expected);
             assert_eq!(output.as_object().unwrap().len(), 2);
         }
+    }
+
+    #[test]
+    fn catalog_distinguishes_denial_and_bad_payload_from_a_valid_listing() {
+        use ProviderTestOutcome::*;
+        let api = ApiProtocol::OpenaiResponses;
+        for (status, body, expected) in [
+            (
+                StatusCode::OK,
+                r#"{"data":[{"id":"known"}]}"#,
+                (CatalogAvailable, Some(1)),
+            ),
+            (
+                StatusCode::OK,
+                r#"{"data":[]}"#,
+                (CatalogAvailable, Some(0)),
+            ),
+            (
+                StatusCode::OK,
+                r#"{"data":[{"name":"not an id"}]}"#,
+                (InvalidCatalog, None),
+            ),
+            (StatusCode::OK, "<html>login</html>", (InvalidCatalog, None)),
+            (StatusCode::UNAUTHORIZED, "", (AuthRejected, None)),
+            (StatusCode::FORBIDDEN, "", (AuthRejected, None)),
+            (StatusCode::NOT_FOUND, "", (HttpError, None)),
+        ] {
+            assert_eq!(provider_test_outcome(api, status, body), expected);
+        }
+        assert_eq!(
+            provider_test_outcome(
+                ApiProtocol::GoogleGenerativeAi,
+                StatusCode::OK,
+                r#"{"models":[{"name":"models/gemini"}]}"#
+            ),
+            (CatalogAvailable, Some(1))
+        );
+    }
+
+    #[test]
+    fn credential_lookup_keeps_path_case_and_rejects_ambiguous_urls() {
+        assert!(same_base_url(
+            "https://API.EXAMPLE/v1/",
+            "https://api.example:443/v1"
+        ));
+        assert!(!same_base_url(
+            "https://api.example/Tenant/v1",
+            "https://api.example/tenant/v1"
+        ));
+        assert!(!same_base_url(
+            "https://api.example/v1",
+            "https://other.example/v1"
+        ));
+        for url in [
+            "https://user:secret@api.example/v1",
+            "https://api.example/v1?token=secret",
+            "https://api.example/v1#secret",
+            "file:///tmp/provider",
+        ] {
+            assert!(validate_provider_base_url(url).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn draft_generation_does_not_infer_success_from_a_working_catalog() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0; 2048];
+                loop {
+                    let size = socket.read(&mut buffer).await.unwrap();
+                    assert_ne!(size, 0);
+                    request.extend_from_slice(&buffer[..size]);
+                    if let Some(header_end) =
+                        request.windows(4).position(|window| window == b"\r\n\r\n")
+                    {
+                        let headers =
+                            String::from_utf8_lossy(&request[..header_end]).to_ascii_lowercase();
+                        let content_length = headers
+                            .lines()
+                            .find_map(|line| {
+                                line.strip_prefix("content-length:")?
+                                    .trim()
+                                    .parse::<usize>()
+                                    .ok()
+                            })
+                            .unwrap_or(0);
+                        if request.len() >= header_end + 4 + content_length {
+                            break;
+                        }
+                    }
+                }
+                let request = String::from_utf8(request).unwrap();
+                assert!(!request.to_ascii_lowercase().contains("authorization:"));
+                let (status, mime, body) = if request.starts_with("GET /v1/models ") {
+                    ("200 OK", "application/json", r#"{"data":[{"id":"known"}]}"#)
+                } else {
+                    assert!(request.starts_with("POST /v1/chat/completions "));
+                    assert!(request.contains("Reply with OK."));
+                    if request.contains("\"model\":\"known\"") {
+                        ("200 OK", "text/event-stream", "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+                    } else {
+                        assert!(request.contains("\"model\":\"denied\""));
+                        (
+                            "403 Forbidden",
+                            "application/json",
+                            r#"{"error":{"message":"private upstream message"}}"#,
+                        )
+                    }
+                };
+                let reply = format!("HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let api = ApiProtocol::OpenaiCompletions;
+        let catalog = config_test_provider(String::new(), Some(base.clone()), Some(api), None)
+            .await
+            .unwrap();
+        assert!(catalog.ok);
+        let denied = config_probe_draft_model(base.clone(), api, "denied".into(), None)
+            .await
+            .unwrap();
+        assert_eq!(denied.outcome, ModelProbeOutcome::RequestFailed);
+        assert!(!serde_json::to_string(&denied).unwrap().contains("private"));
+        let known = config_probe_draft_model(base, api, "known".into(), None)
+            .await
+            .unwrap();
+        assert_eq!(known.outcome, ModelProbeOutcome::Passed);
+        server.await.unwrap();
     }
 }

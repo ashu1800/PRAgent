@@ -2,7 +2,9 @@
 // Every command in src/lib/tauri.ts resolves here; unknown commands warn and resolve null so the
 // UI stays up instead of white-screening.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import type { AgentStreamEvent, BashJobSnapshot, DisplayEntry, GitFileDiff, GitWorkspaceDiff, McpServerConfig, McpState, McpToolExposure, QueuedInput, SessionLoadedState, TerminalEvent, UserQuestion, UserQuestionReply, UserQuestionResult } from "@/types/ipc";
+import { getPresetModel, isPresetAvailable } from "@/lib/modelPresets";
+import type { NavigationRequest, NavigationResult, PullRequestLookup, TaskEvidence, TaskEvidenceTarget } from "@/types/ipc";
+import type { AgentStreamEvent, BashJobSnapshot, DisplayEntry, GitFileDiff, GitWorkspaceDiff, McpServerConfig, McpState, McpToolExposure, ModelPreset, ModelPresetChoice, ModelPresets, ModelPresetSlot, QueuedInput, SessionLoadedState, TerminalEvent, UserQuestion, UserQuestionReply, UserQuestionResult } from "@/types/ipc";
 import {
   FILE_TREE,
   GIT_DIFF,
@@ -247,6 +249,27 @@ export function installMockIpc() {
   const probe: MockProbe = { scenario, theme, calls: [], activeRuns: 0 };
   window.__PRAGENT_MOCK__ = probe;
   const session = buildSession(scenario);
+  const mockTaskEvidence = new URLSearchParams(window.location.search).get("taskEvidence");
+  const mockNavigation = new URLSearchParams(window.location.search).get("navigation");
+  const mockRust: Record<string, string> = {
+    "main.rs": "fn main() {\r\n    let _ = \"😀\"; helper();\r\n}\r\n",
+    "support.rs": "// helper fixture\n\npub fn helper() {}\n",
+  };
+  if (mockTaskEvidence) {
+    const at = Date.now();
+    session.timelineView = {
+      activeTreeId: "receipt-tree", annotations: [], reports: [], error: null,
+      trees: [{ id: "receipt-tree", title: "验收计划", description: "", createdAt: at, tasks: [{
+        id: "timeline-test", parent: null, title: "核对格式化测试", description: "", status: "done",
+        done: [1, 1], timeShare: 1, remaining: null, mode: "serial", note: "", details: "", priority: null,
+        history: [], createdAt: at, updatedAt: at,
+      }] }],
+    };
+    session.teamView = { enabled: true, tasks: [
+      { id: "team-failed", revision: 3, subject: "核对编译测试", description: "", status: "completed", ownerName: "previous-owner", blockedBy: [], writeScopes: [], ready: false, writeScopeWarnings: [] },
+      { id: "team-missing", revision: 2, subject: "旧版任务", description: "", status: "completed", blockedBy: [], writeScopes: [], ready: false, writeScopeWarnings: [] },
+    ] };
+  }
   if (new URLSearchParams(window.location.search).get("queue") === "sample") {
     mockRecovered.set(session.sessionId, [
       { id: "saved-steer", mode: "steer", text: "之前保存的插队消息", images: [], createdAt: 1 },
@@ -281,6 +304,7 @@ export function installMockIpc() {
   };
   const terminals = new Map<string, (ev: TerminalEvent) => void>();
   const gitScenario = new URLSearchParams(window.location.search).get("git");
+  const pullRequestScenario = new URLSearchParams(window.location.search).get("pr");
   const rewindScenario = new URLSearchParams(window.location.search).get("rewind");
   const gitDiff: GitWorkspaceDiff = structuredClone(GIT_DIFF);
   let gitRevision = 0;
@@ -353,6 +377,27 @@ export function installMockIpc() {
   });
 
   let mockConfig = buildConfig(theme);
+  if (new URLSearchParams(window.location.search).has("presets")) {
+    const models = mockConfig.resolvedProviders[0].models;
+    models.push({ ...models[0], id: "mock-fast", name: "Mock Fast", reasoning: false, contextWindow: 32_000 });
+  }
+  const presetsByProject = new Map<string, ModelPresets>();
+  const resolvePreset = (projectCwd: string, choice: ModelPresetChoice) => {
+    const preset = presetsByProject.get(projectCwd)?.[choice.slot];
+    if (!preset || preset.provider !== choice.expected.provider || preset.modelId !== choice.expected.modelId
+      || preset.thinkingLevel !== choice.expected.thinkingLevel) throw new Error("The workspace preset changed");
+    const models = mockConfig.resolvedProviders.flatMap((provider) => provider.models);
+    const model = getPresetModel(models, preset);
+    if (!model || !isPresetAvailable(models, preset)) throw new Error("Preset unavailable");
+    return { ...preset, contextWindow: model.contextWindow };
+  };
+  const applyPreset = (target: SessionLoadedState, preset: ReturnType<typeof resolvePreset>) => {
+    target.activeProvider = preset.provider;
+    target.activeModelId = preset.modelId;
+    target.thinkingLevel = preset.thinkingLevel;
+    const stats = target.contextStats;
+    target.contextStats = { ...stats, contextWindow: preset.contextWindow, usageRatio: stats.estimatedTokens / preset.contextWindow };
+  };
   const trustedRoots = new Set<string>();
   const trustStatus = (cwd: unknown) => {
     const root = String(cwd ?? MOCK_CWD);
@@ -382,6 +427,18 @@ export function installMockIpc() {
         // Config / startup
         case "config_get_state":
           return mockConfig;
+        case "config_get_model_presets":
+          return presetsByProject.get(String(p.projectCwd)) ?? {};
+        case "config_save_model_preset": {
+          const key = String(p.projectCwd);
+          const slot = p.slot as ModelPresetSlot;
+          const preset = p.preset as ModelPreset | null;
+          const current = { ...presetsByProject.get(key) };
+          if (preset) current[slot] = preset;
+          else delete current[slot];
+          presetsByProject.set(key, current);
+          return null;
+        }
         case "config_get_project_trust":
           return trustStatus(p.cwd);
         case "config_set_project_trust": {
@@ -414,6 +471,12 @@ export function installMockIpc() {
           return null;
         case "config_fetch_models":
           return buildConfig(theme).resolvedProviders[0].models;
+        case "config_test_provider": {
+          const outcome = String(p.baseUrl).includes("invalid-catalog") ? "invalidCatalog" : p.apiKey === "bad-key" ? "authRejected" : "catalogAvailable";
+          return { outcome, ok: outcome === "catalogAvailable", statusCode: outcome === "authRejected" ? 401 : 200, latencyMs: 21, modelCount: outcome === "catalogAvailable" ? 1 : null };
+        }
+        case "config_probe_draft_model":
+          return { outcome: p.modelId === MOCK_MODEL ? "passed" : "requestFailed", latencyMs: 42 };
         case "config_probe_model":
           return { outcome: p.providerId === MOCK_PROVIDER && p.modelId === MOCK_MODEL ? "passed" : "requestFailed", latencyMs: 42 };
         case "system_list_shells":
@@ -854,7 +917,8 @@ export function installMockIpc() {
                 ? (p.thinkingLevel as SessionLoadedState["thinkingLevel"])
                 : base.thinkingLevel,
           };
-          if (isolated) addedSessions.set(created.sessionPath, created);
+          if (p.modelPreset) applyPreset(created, resolvePreset(cwd, p.modelPreset));
+          if (isolated || p.modelPreset) addedSessions.set(created.sessionPath, created);
           return created;
         }
         case "session_get_tree":
@@ -879,6 +943,31 @@ export function installMockIpc() {
           session.teamView = nextTeam;
           return nextTeam;
         }
+        case "task_get_evidence": return (async () => {
+          if (mockTaskEvidence === "slow") await sleep(650);
+          if (!mockTaskEvidence || p.sessionId !== session.sessionId) return null;
+          const target = p.target as TaskEvidenceTarget;
+          if (target.kind === "timeline" && target.treeId === "receipt-tree" && target.taskId === "timeline-test") {
+            return {
+              sourceAgent: null, truncated: false,
+              edits: [{ id: "file-format", path: "src/lib/format.ts", tool: "edit", addedLines: 1, removedLines: 0, truncated: false,
+                hunks: [{ oldStart: 1, oldLines: 0, newStart: 1, newLines: 1, lines: [{ kind: "add", newLine: 1, content: "return formattedDuration;" }] }] }],
+              commands: [{ id: "test-format", command: "pnpm test", output: "format suite: 12 passed", exitCode: 0, outcome: "succeeded", isTest: true, truncated: false }],
+            } satisfies TaskEvidence;
+          }
+          if (target.kind === "team" && target.taskId === "team-failed") {
+            return {
+              sourceAgent: "build-worker", truncated: false,
+              edits: [{ id: "file-build", path: "src/build.rs", tool: "write", addedLines: 1, removedLines: 0, truncated: false,
+                hunks: [{ oldStart: 1, oldLines: 0, newStart: 1, newLines: 1, lines: [{ kind: "add", newLine: 1, content: "fn verify_build() {}" }] }] }],
+              commands: [
+                { id: "test-build", command: "cargo test", output: "1 failed", exitCode: 101, outcome: "failed", isTest: true, truncated: false },
+                { id: "test-background", command: "go test ./...", output: "background job started", exitCode: null, outcome: "notRecorded", isTest: true, truncated: false },
+              ],
+            } satisfies TaskEvidence;
+          }
+          return null;
+        })();
 
         case "jobs_list":
           return Array.from(mockJobs.values()).filter((record) => record.root === p.sessionId).map(({ job, startedAt }) =>
@@ -962,6 +1051,17 @@ export function installMockIpc() {
         }
         case "agent_set_model":
           return "medium";
+        case "agent_apply_model_preset": {
+          if (mockRuns.has(p.sessionId)) throw new Error("Model presets can only be applied to an idle session");
+          const target = Array.from(addedSessions.values()).find((item) => item.sessionId === p.sessionId)
+            ?? (session.sessionId === p.sessionId ? session : undefined);
+          if (!target) throw new Error("Unknown session");
+          const preset = resolvePreset(target.worktree?.projectCwd ?? target.cwd, p.choice);
+          applyPreset(target, preset);
+          target.activeLeafId = crypto.randomUUID();
+          target.totalEntries += 1;
+          return { ...preset, activeLeafId: target.activeLeafId, totalEntries: target.totalEntries };
+        }
         case "agent_set_plan_mode":
           return Boolean(p.enabled);
         case "agent_abort":
@@ -976,6 +1076,7 @@ export function installMockIpc() {
 
         // Workspace
         case "workspace_list_tree": {
+          if (mockNavigation) return [...FILE_TREE, ...Object.keys(mockRust).map((path) => ({ name: path, relPath: path, isDir: false }))];
           const isolated = Array.from(addedSessions.values()).find((item) => item.worktree && item.cwd === p.cwd);
           if (isolated) return [...FILE_TREE, { name: "isolated-only.txt", relPath: "isolated-only.txt", isDir: false }];
           return FILE_TREE;
@@ -983,7 +1084,19 @@ export function installMockIpc() {
         case "workspace_search_files":
           return ["src/lib/format.ts", "tests/format.test.ts", "package.json"].filter((f) => f.includes(String(p.query ?? "")));
         case "workspace_read_file_preview":
+          if (mockNavigation && Object.prototype.hasOwnProperty.call(mockRust, p.path)) {
+            return { relPath: p.path, kind: "text", content: mockRust[p.path], size: mockRust[p.path].length, truncated: false, revision: `rust-${p.path}` };
+          }
           return { relPath: p.path, kind: "text", content: "export function formatDuration(ms: number): string {\n  // …\n}\n", size: 64, truncated: false };
+        case "workspace_navigate": {
+          const request = p.request as NavigationRequest;
+          if (!mockNavigation || request.path !== "main.rs" || request.line !== 2 || request.column !== 20 || request.revision !== "rust-main.rs") return { status: "invalidPosition" } satisfies NavigationResult;
+          if (request.mode !== "text" && mockNavigation === "missing") return { status: "missingServer" } satisfies NavigationResult;
+          return { status: "found", mode: request.mode, omitted: false, limited: false,
+            locations: request.mode === "definition" ? [{ path: "support.rs", line: 3, column: 8 }]
+              : [{ path: "main.rs", line: 2, column: 19 }],
+          } satisfies NavigationResult;
+        }
         case "workspace_git_status_and_diff": {
           const isolated = Array.from(addedSessions.values()).find((item) => item.worktree && item.cwd === p.cwd);
           if (isolated) {
@@ -991,6 +1104,28 @@ export function installMockIpc() {
             return { isGitRepo: true, branch: isolated.worktree!.branch, files: [change], staged: [], unstaged: [change] };
           }
           return structuredClone(gitDiff);
+        }
+        case "workspace_pull_request": {
+          const repository = "demo/agent";
+          if (pullRequestScenario === "missing") return { status: "missingCli" } satisfies PullRequestLookup;
+          if (pullRequestScenario === "login") return { status: "unauthorized" } satisfies PullRequestLookup;
+          if (!p.number && pullRequestScenario === "ambiguous") return { status: "ambiguous", repository, numbers: [8, 9] } satisfies PullRequestLookup;
+          if (p.number !== 8 && p.number !== 9) return { status: "notFound", repository, branch: p.number ? null : "fix/format-duration" } satisfies PullRequestLookup;
+          return {
+            status: "found",
+            review: {
+              repository, number: p.number, title: "验证格式化分支", state: "OPEN", isDraft: true,
+              baseRef: "main", headRef: "fix/format-duration", headSha: "1".repeat(40), localSha: "2".repeat(40),
+              checksState: p.number === 8 ? "failed" : "unreported", moreChecks: p.number === 8,
+              checks: p.number === 8 ? [
+                { name: "Rust tests", state: "failed", detail: "FAILURE" },
+                { name: "Frontend build", state: "passed", detail: "SUCCESS" },
+                { name: "Integration", state: "pending", detail: "QUEUED" },
+              ] : [],
+              changedFiles: 42, moreFiles: true,
+              files: [{ path: "src/lib/format.ts", changeType: "MODIFIED", additions: 4, deletions: 2 }],
+            },
+          } satisfies PullRequestLookup;
         }
         case "workspace_git_stage": {
           const change = gitDiff.unstaged.find((diff) => diff.path === p.path);

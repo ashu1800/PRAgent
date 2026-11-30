@@ -182,6 +182,8 @@ pub struct TaskReceipt {
     pub after: f64,
     pub total: usize,
     pub tasks: Vec<TaskReceiptItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_task_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1081,6 +1083,7 @@ pub fn build_task_receipt(
         after: measures.get(&None).map(|m| m.progress).unwrap_or(0.0),
         total: changes.len(),
         tasks: items,
+        extra_task_ids: changes.iter().skip(6).map(|task| task.id.clone()).collect(),
     })
 }
 

@@ -9,6 +9,7 @@ use crate::error::{AppError, AppResult};
 use crate::llm::ToolResultContentPart;
 use crate::session::manager::SessionManager;
 use crate::session::schema::SessionPayload;
+use crate::session::task_evidence::TeamCompletion;
 use crate::session::team::{
     CreateTeamTaskRequest, TeamState, TeamTaskAction, TeamTaskStatus, TeamTaskView, TeamView,
     UpdateTeamTaskRequest,
@@ -111,6 +112,8 @@ pub struct TeamToolExecCtx<'a> {
     pub caller_session_id: &'a str,
     pub settings: &'a PiSettings,
     pub channel: &'a EventSink,
+    pub assistant_entry_id: &'a str,
+    pub tool_call_id: &'a str,
 }
 
 /// Locks the root session, rebuilds the Team board from its event log, and runs `f` while
@@ -139,6 +142,8 @@ pub async fn handle_team_tool(
         caller_session_id,
         settings,
         channel,
+        assistant_entry_id,
+        tool_call_id,
     } = ctx;
     let sub_cfg = settings.subagent.clone().unwrap_or_default();
     let default_enabled = sub_cfg.is_enabled() && sub_cfg.is_team_enabled();
@@ -182,6 +187,7 @@ pub async fn handle_team_tool(
                         .map_err(AppError::Session)?;
                     root_mgr.append_payload(SessionPayload::TeamTaskUpdate {
                         task: created.clone(),
+                        completion: None,
                     })?;
                     let next_state = root_mgr.rebuild_team_state(default_enabled);
                     let created_view = next_state.get_task_view(&created.id).map_err(|e| {
@@ -404,7 +410,17 @@ pub async fn handle_team_tool(
                             },
                         )
                         .map_err(AppError::Session)?;
-                    root_mgr.append_payload(SessionPayload::TeamTaskUpdate { task: updated })?;
+                    let completion = (action == TeamTaskAction::Complete).then(|| TeamCompletion {
+                        root_session_id: root_id.clone(),
+                        session_id: actor.session_id.clone(),
+                        agent_name: actor.name.clone(),
+                        assistant_entry_id: assistant_entry_id.to_string(),
+                        tool_call_id: tool_call_id.to_string(),
+                    });
+                    root_mgr.append_payload(SessionPayload::TeamTaskUpdate {
+                        task: updated,
+                        completion,
+                    })?;
                     let next_state = root_mgr.rebuild_team_state(default_enabled);
                     // A just-deleted task still projects (ready=false, no warnings), so every
                     // transition echoes the same shape.

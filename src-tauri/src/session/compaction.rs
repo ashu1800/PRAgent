@@ -4,8 +4,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::models::ResolvedModel;
-use crate::config::settings::ThinkingBudgets;
-use crate::config::settings::ThinkingLevel;
+use crate::config::settings::{PiSettings, ThinkingBudgets, ThinkingLevel};
 use crate::error::{AppError, AppResult};
 use crate::llm::{
     AgentMessage, AssistantContentPart, LlmProvider, LlmRequest, LlmStreamEvent,
@@ -13,6 +12,23 @@ use crate::llm::{
 };
 use crate::session::manager::{bash_execution_to_user_message, estimate_msg_chars, SessionManager};
 use crate::session::schema::{CompactionDetails, SessionLine, SessionPayload};
+
+pub(crate) fn keep_recent_tokens(model: &ResolvedModel, settings: &PiSettings) -> u32 {
+    model.compaction_keep_recent_tokens.map_or_else(
+        || {
+            settings
+                .compaction
+                .as_ref()
+                .and_then(|config| config.keep_recent_tokens)
+                .unwrap_or(20_000)
+        },
+        std::num::NonZeroU32::get,
+    )
+}
+
+pub(crate) fn overflow_keep_recent_tokens(model: &ResolvedModel, keep_recent: u32) -> u32 {
+    keep_recent.min((model.context_window / 4).max(2048))
+}
 
 const SPLIT_TURN_PREFIX_PROMPT: &str = r#"You are summarizing the earlier portion of an ongoing turn before the kept recent messages/tool calls.
 Provide a concise handoff of what was already tried, discovered, and decided in this turn so far:
@@ -478,7 +494,7 @@ fn has_unpaired_leading_tool_result(slice: &[SessionLine]) -> bool {
 
 fn find_cut_index_in_active(entries: &[SessionLine], keep_recent_tokens: u32) -> usize {
     let mut accumulated = 0usize;
-    let target_chars = (keep_recent_tokens as usize) * 4;
+    let target_chars = (keep_recent_tokens as usize).saturating_mul(4);
     let mut cut = None;
 
     for i in (0..entries.len()).rev() {
@@ -510,7 +526,7 @@ fn find_cut_index_in_active(entries: &[SessionLine], keep_recent_tokens: u32) ->
 #[cfg(test)]
 pub fn find_safe_cut_index(path: &[SessionLine], min_idx: usize, keep_recent_tokens: u32) -> usize {
     let mut accumulated = 0usize;
-    let target_chars = (keep_recent_tokens as usize) * 4;
+    let target_chars = (keep_recent_tokens as usize).saturating_mul(4);
     let mut cut = path.len();
 
     for i in (min_idx..path.len()).rev() {
@@ -702,5 +718,68 @@ fn truncate_str(s: &str, max: usize) -> String {
         let mut t: String = s.chars().take(max).collect();
         t.push_str("...");
         t
+    }
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+    use crate::config::models::{
+        build_resolved_providers, find_resolved_model, ModelDefinition, ModelsConfig,
+    };
+    use crate::config::settings::{merge_settings, CompactionSettings};
+    use serde_json::json;
+
+    #[test]
+    fn exact_model_override_precedes_effective_settings_and_preserves_overflow_cap() {
+        let catalog: ModelsConfig = serde_json::from_value(json!({"providers": {
+            "one": {"models": [
+                {"id": "same", "contextWindow": 8192, "compactionKeepRecentTokens": 3200},
+                {"id": "tiny", "compactionKeepRecentTokens": 32}
+            ]},
+            "two": {"models": [{"id": "same"}]}
+        }}))
+        .unwrap();
+        let catalog_json = serde_json::to_value(&catalog).unwrap();
+        assert_eq!(
+            catalog_json["providers"]["one"]["models"][0]["compactionKeepRecentTokens"],
+            3200
+        );
+        assert!(catalog_json["providers"]["two"]["models"][0]
+            .get("compactionKeepRecentTokens")
+            .is_none());
+        for invalid in [json!(0), json!(-1), json!(1.5), json!(4_294_967_296u64)] {
+            assert!(serde_json::from_value::<ModelDefinition>(
+                json!({"id": "bad", "compactionKeepRecentTokens": invalid})
+            )
+            .is_err());
+        }
+
+        let providers = build_resolved_providers(&catalog);
+        let exact = find_resolved_model(&providers, "one", "same").unwrap();
+        let tiny = find_resolved_model(&providers, "one", "tiny").unwrap();
+        let no_override = find_resolved_model(&providers, "two", "same").unwrap();
+        let unlisted = find_resolved_model(&providers, "one", "unlisted").unwrap();
+        let defaults = PiSettings::default();
+        let settings_with_keep = |budget| PiSettings {
+            compaction: Some(CompactionSettings {
+                keep_recent_tokens: Some(budget),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let global = settings_with_keep(6000);
+        let project = settings_with_keep(5000);
+        let effective = merge_settings(&global, Some(&project));
+        assert_eq!(keep_recent_tokens(&no_override, &defaults), 20_000);
+        assert_eq!(keep_recent_tokens(&no_override, &global), 6000);
+        assert_eq!(keep_recent_tokens(&no_override, &effective), 5000);
+        assert_eq!(keep_recent_tokens(&unlisted, &effective), 5000);
+        assert_eq!(keep_recent_tokens(&exact, &effective), 3200);
+        assert_eq!(overflow_keep_recent_tokens(&exact, 3200), 2048);
+        assert_eq!(
+            overflow_keep_recent_tokens(&tiny, keep_recent_tokens(&tiny, &effective)),
+            32
+        );
     }
 }

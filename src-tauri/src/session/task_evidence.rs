@@ -1,0 +1,768 @@
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::schema::{SessionLine, SessionPayload};
+use super::team::TeamTaskStatus;
+use crate::llm::{AgentMessage, AssistantContentPart, ToolResultContentPart};
+use crate::tools::{DiffHunk, DiffLine};
+
+const MAX_EDITS: usize = 12;
+const MAX_COMMANDS: usize = 16;
+const MAX_DIFF_LINES: usize = 120;
+const MAX_DIFF_LINE_BYTES: usize = 320;
+const MAX_OUTPUT_BYTES: usize = 8 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamCompletion {
+    pub root_session_id: String,
+    pub session_id: String,
+    pub agent_name: String,
+    pub assistant_entry_id: String,
+    pub tool_call_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum TaskEvidenceTarget {
+    Timeline { tree_id: String, task_id: String },
+    Team { task_id: String },
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskEvidence {
+    pub source_agent: Option<String>,
+    pub edits: Vec<TaskEdit>,
+    pub commands: Vec<TaskCommand>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskEdit {
+    pub id: String,
+    pub path: String,
+    pub tool: String,
+    pub added_lines: u64,
+    pub removed_lines: u64,
+    pub hunks: Vec<DiffHunk>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum CommandOutcome {
+    Succeeded,
+    Failed,
+    NotRecorded,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskCommand {
+    pub id: String,
+    pub command: String,
+    pub output: String,
+    pub exit_code: Option<i32>,
+    pub outcome: CommandOutcome,
+    pub is_test: bool,
+    pub truncated: bool,
+}
+
+pub(crate) fn timeline_evidence(
+    path: &[&SessionLine],
+    tree_id: &str,
+    task_id: &str,
+) -> Option<TaskEvidence> {
+    for (index, entry) in path.iter().enumerate().rev() {
+        match &entry.payload {
+            SessionPayload::TimelineTreeUpdate { tree, receipt, .. } if tree.id == tree_id => {
+                if !tree.tasks.iter().any(|task| task.id == task_id) {
+                    return None;
+                }
+                if receipt.as_ref().is_some_and(|receipt| {
+                    receipt.tree == tree_id
+                        && (receipt.tasks.iter().any(|task| task.id == task_id)
+                            || receipt.extra_task_ids.iter().any(|id| id == task_id))
+                }) {
+                    return Some(collect_turn(path, index));
+                }
+                if receipt.as_ref().is_some_and(|receipt| {
+                    receipt.total > receipt.tasks.len() + receipt.extra_task_ids.len()
+                }) {
+                    return None;
+                }
+            }
+            SessionPayload::TimelineRemove { tree_id: removed } if removed == tree_id => {
+                return None;
+            }
+            SessionPayload::TimelineImport { tree, .. } if tree.id == tree_id => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+pub(crate) fn team_completion<'a>(
+    path: &[&'a SessionLine],
+    root_session_id: &str,
+    task_id: &str,
+) -> Option<(usize, &'a TeamCompletion)> {
+    let mut latest = None;
+    let mut anchor = None;
+    for (index, entry) in path.iter().enumerate() {
+        if let SessionPayload::TeamTaskUpdate { task, completion } = &entry.payload {
+            if task.id != task_id || latest.is_some_and(|revision| revision > task.revision) {
+                continue;
+            }
+            latest = Some(task.revision);
+            if task.status != TeamTaskStatus::Completed {
+                anchor = None;
+            } else if let Some(completion) = completion {
+                anchor =
+                    (completion.root_session_id == root_session_id).then_some((index, completion));
+            }
+        }
+    }
+    anchor
+}
+
+fn matches_completion(entry: &SessionLine, completion: &TeamCompletion, task_id: &str) -> bool {
+    entry.id == completion.assistant_entry_id
+        && matches!(
+            &entry.payload,
+            SessionPayload::Message { message: AgentMessage::Assistant { content, .. } }
+                if content.iter().any(|part| matches!(part,
+                    AssistantContentPart::ToolCall { id, name, arguments }
+                        if id == &completion.tool_call_id && name == "team_task_update"
+                            && arguments.get("action").and_then(Value::as_str).map(str::trim) == Some("complete")
+                            && arguments.get("task_id").and_then(Value::as_str).map(str::trim) == Some(task_id)))
+        )
+}
+
+pub(crate) fn team_evidence(
+    path: &[&SessionLine],
+    completion: &TeamCompletion,
+    task_id: &str,
+    root_update_index: Option<usize>,
+) -> Option<TaskEvidence> {
+    let anchor = path
+        .iter()
+        .position(|entry| matches_completion(entry, completion, task_id))?;
+    let end = match root_update_index {
+        Some(index) if anchor < index => index,
+        Some(_) => return None,
+        None => path
+            .iter()
+            .enumerate()
+            .skip(anchor + 1)
+            .take_while(|(_, entry)| {
+                !entry.payload.is_turn_boundary()
+                    && !matches!(
+                        entry.payload,
+                        SessionPayload::Message {
+                            message: AgentMessage::Assistant { .. },
+                        }
+                    )
+            })
+            .find_map(|(index, entry)| match &entry.payload {
+                SessionPayload::Message {
+                    message:
+                        AgentMessage::ToolResult {
+                            tool_call_id,
+                            tool_name,
+                            ..
+                        },
+                } if tool_call_id == &completion.tool_call_id
+                    && tool_name == "team_task_update" =>
+                {
+                    Some(index)
+                }
+                _ => None,
+            })
+            .unwrap_or(anchor),
+    };
+    let mut evidence = collect_turn(path, end);
+    evidence.source_agent = Some(bounded(
+        &completion.agent_name,
+        256,
+        &mut evidence.truncated,
+    ));
+    Some(evidence)
+}
+
+fn collect_turn(path: &[&SessionLine], end: usize) -> TaskEvidence {
+    let start = path[..end]
+        .iter()
+        .rposition(|entry| {
+            entry.payload.is_turn_boundary()
+                || matches!(entry.payload, SessionPayload::SubagentDescriptor { .. })
+        })
+        .map_or(0, |index| index + 1);
+    let mut evidence = TaskEvidence::default();
+    let mut shell_calls = HashMap::new();
+    let mut jobs = HashMap::new();
+
+    for entry in &path[start..end] {
+        match &entry.payload {
+            SessionPayload::Message {
+                message: AgentMessage::Assistant { content, .. },
+            } => {
+                for part in content {
+                    if let AssistantContentPart::ToolCall {
+                        id,
+                        name,
+                        arguments,
+                    } = part
+                    {
+                        if name == "bash" {
+                            shell_calls.insert(id.as_str(), arguments);
+                        }
+                    }
+                }
+            }
+            SessionPayload::Message {
+                message:
+                    AgentMessage::ToolResult {
+                        tool_name,
+                        details,
+                        is_error,
+                        ..
+                    },
+            } if matches!(tool_name.as_str(), "write" | "edit") && !is_error => {
+                let Some(edit) = details
+                    .as_ref()
+                    .and_then(|details| recorded_edit(entry, tool_name, details))
+                else {
+                    continue;
+                };
+                evidence.edits.push(edit);
+                if evidence.edits.len() > MAX_EDITS {
+                    evidence.edits.remove(0);
+                    evidence.truncated = true;
+                }
+            }
+            SessionPayload::Message {
+                message:
+                    AgentMessage::ToolResult {
+                        tool_call_id,
+                        tool_name,
+                        content,
+                        details,
+                        is_error,
+                        ..
+                    },
+            } if tool_name == "bash" => {
+                let Some(arguments) = shell_calls.remove(tool_call_id.as_str()) else {
+                    continue;
+                };
+                let data = details.as_ref().unwrap_or(&Value::Null);
+                let job_id = data.get("jobId").and_then(Value::as_str);
+                let requested_job = arguments.get("job_id").and_then(Value::as_str);
+                let command = arguments.get("command").and_then(Value::as_str);
+                let (command, job_id) = match (command, requested_job, job_id) {
+                    (Some(command), None, job_id) => (command, job_id),
+                    (None, Some(requested), Some(recorded)) if requested == recorded => {
+                        let Some(&command) = jobs.get(recorded) else {
+                            continue;
+                        };
+                        (command, Some(recorded))
+                    }
+                    _ => continue,
+                };
+                if let Some(job_id) = job_id {
+                    jobs.insert(job_id, command);
+                }
+                let exit_code = data
+                    .get("exitCode")
+                    .and_then(Value::as_i64)
+                    .and_then(|code| i32::try_from(code).ok());
+                let incomplete = ["timedOut", "aborted", "cancelled"]
+                    .iter()
+                    .any(|key| data.get(key).and_then(Value::as_bool) == Some(true))
+                    || (job_id.is_some()
+                        && data.get("status").and_then(Value::as_str) != Some("finished"));
+                let mut truncated = data.get("truncated").and_then(Value::as_bool) == Some(true);
+                let output = recorded_output(content, &mut truncated);
+                let mut result = task_command(
+                    entry, command, &output, exit_code, incomplete, *is_error, truncated,
+                );
+                if let Some(job_id) = job_id {
+                    if let Some(index) = evidence
+                        .commands
+                        .iter()
+                        .position(|prior| prior.id == job_id)
+                    {
+                        let prior = evidence.commands.remove(index);
+                        if prior.outcome != CommandOutcome::NotRecorded
+                            && result.outcome == CommandOutcome::NotRecorded
+                        {
+                            result = prior;
+                        }
+                    }
+                    result.id = bounded(job_id, 256, &mut result.truncated);
+                }
+                evidence.commands.push(result);
+            }
+            SessionPayload::BashExecution {
+                command,
+                output,
+                exit_code,
+                cancelled,
+                truncated,
+                ..
+            } => {
+                evidence.commands.push(task_command(
+                    entry, command, output, *exit_code, *cancelled, false, *truncated,
+                ));
+            }
+            _ => {}
+        }
+        if evidence.commands.len() > MAX_COMMANDS {
+            evidence.commands.remove(0);
+            evidence.truncated = true;
+        }
+    }
+    evidence
+}
+
+fn bounded(text: &str, max: usize, truncated: &mut bool) -> String {
+    if text.len() > max {
+        *truncated = true;
+        crate::tools::truncate_utf8_prefix(text, max).to_string()
+    } else {
+        text.to_string()
+    }
+}
+
+fn recorded_output(content: &[ToolResultContentPart], truncated: &mut bool) -> String {
+    let mut output = String::new();
+    for part in content {
+        if let ToolResultContentPart::Text { text } = part {
+            if !output.is_empty() && output.len() < MAX_OUTPUT_BYTES {
+                output.push('\n');
+            }
+            output.push_str(&bounded(text, MAX_OUTPUT_BYTES - output.len(), truncated));
+            if *truncated && MAX_OUTPUT_BYTES - output.len() < 4 {
+                break;
+            }
+        }
+    }
+    output
+}
+
+fn task_command(
+    entry: &SessionLine,
+    command: &str,
+    output: &str,
+    exit_code: Option<i32>,
+    incomplete: bool,
+    is_error: bool,
+    mut truncated: bool,
+) -> TaskCommand {
+    let outcome = match (incomplete, exit_code, is_error) {
+        (false, Some(0), false) => CommandOutcome::Succeeded,
+        (false, Some(code), _) if code != 0 => CommandOutcome::Failed,
+        _ => CommandOutcome::NotRecorded,
+    };
+    TaskCommand {
+        id: entry.id.clone(),
+        command: bounded(command, 1024, &mut truncated),
+        output: bounded(output, MAX_OUTPUT_BYTES, &mut truncated),
+        exit_code,
+        outcome,
+        is_test: is_direct_test(command),
+        truncated,
+    }
+}
+
+fn is_direct_test(command: &str) -> bool {
+    if !command
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || b" \t-_.:/\\=,@+".contains(&byte))
+    {
+        return false;
+    }
+    let words: Vec<_> = command.split_ascii_whitespace().take(65).collect();
+    if words.len() > 64 {
+        return false;
+    }
+    if matches!(words.as_slice(), ["go", "test", options @ ..]
+        if options.contains(&"-c") || options.contains(&"-c=true"))
+    {
+        return false;
+    }
+    if words.iter().any(|word| {
+        matches!(
+            *word,
+            "-h" | "-V"
+                | "--help"
+                | "--version"
+                | "--list"
+                | "--list-tests"
+                | "--listTests"
+                | "--showConfig"
+                | "--no-run"
+                | "--dry-run"
+                | "--collect-only"
+                | "--collectonly"
+                | "-co"
+                | "-list"
+                | "--if-present"
+                | "--passWithNoTests"
+                | "--pass-with-no-tests"
+        ) || word.starts_with("-list=")
+            || word.starts_with("--if-present=")
+    }) {
+        return false;
+    }
+    matches!(
+        words.as_slice(),
+        [
+            "cargo" | "go" | "npm" | "pnpm" | "yarn" | "bun" | "deno" | "dotnet",
+            "test",
+            ..
+        ] | ["npm" | "pnpm" | "yarn" | "bun", "run", "test", ..]
+            | ["pytest", ..]
+            | ["python" | "python3", "-m", "pytest" | "unittest", ..]
+            | ["vitest", "run", ..]
+            | ["npx", "vitest", "run", ..]
+            | ["npx" | "pnpm" | "yarn", "playwright", "test", ..]
+            | ["pnpm", "exec", "playwright", "test", ..]
+    )
+}
+
+fn recorded_edit(entry: &SessionLine, tool: &str, details: &Value) -> Option<TaskEdit> {
+    if details.get("fileUnchanged").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let path = details
+        .get("recordedPath")
+        .and_then(Value::as_str)
+        .or_else(|| details.get("path").and_then(Value::as_str))?;
+    let mut truncated = false;
+    let mut hunks = Vec::new();
+    let mut remaining = MAX_DIFF_LINES;
+    if let Some(records) = details.get("hunks").and_then(Value::as_array) {
+        for record in records {
+            if remaining == 0 || hunks.len() == MAX_DIFF_LINES {
+                truncated = true;
+                break;
+            }
+            let Some(lines) = record.get("lines").and_then(Value::as_array) else {
+                continue;
+            };
+            truncated |= lines.len() > remaining;
+            let lines: Vec<_> = lines
+                .iter()
+                .take(remaining)
+                .filter_map(|line| {
+                    Some(DiffLine {
+                        kind: match line.get("kind")?.as_str()? {
+                            kind @ ("context" | "add" | "del") => kind.to_string(),
+                            _ => return None,
+                        },
+                        old_line: line.get("oldLine").and_then(number),
+                        new_line: line.get("newLine").and_then(number),
+                        content: bounded(
+                            line.get("content")?.as_str()?,
+                            MAX_DIFF_LINE_BYTES,
+                            &mut truncated,
+                        ),
+                    })
+                })
+                .collect();
+            remaining -= lines.len();
+            if !lines.is_empty() {
+                hunks.push(DiffHunk {
+                    old_start: record.get("oldStart").and_then(number).unwrap_or_default(),
+                    old_lines: record.get("oldLines").and_then(number).unwrap_or_default(),
+                    new_start: record.get("newStart").and_then(number).unwrap_or_default(),
+                    new_lines: record.get("newLines").and_then(number).unwrap_or_default(),
+                    lines,
+                });
+            }
+        }
+    }
+    Some(TaskEdit {
+        id: entry.id.clone(),
+        path: bounded(path, 1024, &mut truncated),
+        tool: tool.to_string(),
+        added_lines: details
+            .get("addedLines")
+            .and_then(Value::as_u64)
+            .unwrap_or_default(),
+        removed_lines: details
+            .get("removedLines")
+            .and_then(Value::as_u64)
+            .unwrap_or_default(),
+        hunks,
+        truncated,
+    })
+}
+
+fn number(value: &Value) -> Option<usize> {
+    usize::try_from(value.as_u64()?).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::models::ApiProtocol;
+    use crate::config::settings::ThinkingLevel;
+    use crate::llm::UserContentPart;
+    use crate::session::manager::SessionManager;
+    use crate::session::timeline::{
+        build_task_receipt, patch_tasks, TimelineTaskPatch, TimelineTree,
+    };
+    use serde_json::json;
+    use std::path::Path;
+
+    fn session() -> SessionManager {
+        SessionManager::create_in_memory(Path::new("."), "test", "model", ThinkingLevel::Off, None)
+            .unwrap()
+    }
+
+    fn user(mgr: &mut SessionManager, text: &str) {
+        mgr.append_payload(SessionPayload::Message {
+            message: AgentMessage::User {
+                content: vec![UserContentPart::Text { text: text.into() }],
+                timestamp: 1,
+            },
+        })
+        .unwrap();
+    }
+
+    fn inline_shell(mgr: &mut SessionManager, command: &str, exit_code: Option<i32>) {
+        mgr.append_payload(SessionPayload::BashExecution {
+            command: command.into(),
+            output: command.into(),
+            exit_code,
+            cancelled: false,
+            truncated: false,
+            full_output_path: None,
+            exclude_from_context: false,
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn timeline_matches_active_branch_and_tasks_beyond_the_visible_batch() {
+        let mut mgr = session();
+        let empty = TimelineTree {
+            id: "tree".into(),
+            title: "Tree".into(),
+            description: String::new(),
+            tasks: Vec::new(),
+            created_at: 1,
+            last_task_update: None,
+        };
+        let patches: Vec<_> = (1..=8)
+            .map(|index| TimelineTaskPatch {
+                id: format!("task-{index}"),
+                title: Some(format!("Task {index}")),
+                ..Default::default()
+            })
+            .collect();
+        let tree = TimelineTree {
+            tasks: patch_tasks(&[], &patches, 2, 12, false).unwrap(),
+            ..empty.clone()
+        };
+        let base = mgr
+            .append_payload(SessionPayload::TimelineImport {
+                call_id: "import".into(),
+                tree: tree.clone(),
+                annotations: Vec::new(),
+            })
+            .unwrap();
+        user(&mut mgr, "previous turn");
+        inline_shell(&mut mgr, "go test", Some(0));
+        user(&mut mgr, "this turn");
+        mgr.append_payload(SessionPayload::Message {
+            message: AgentMessage::ToolResult {
+                tool_call_id: "edit".into(),
+                tool_name: "edit".into(),
+                content: Vec::new(),
+                details: Some(json!({
+                    "path": "src/build.rs",
+                    "addedLines": 1,
+                    "hunks": [{"oldStart": 1, "oldLines": 0, "newStart": 1, "newLines": 1,
+                        "lines": [{"kind": "add", "newLine": 1, "content": "fn verify() {}"}]}],
+                })),
+                is_error: false,
+                timestamp: 2,
+            },
+        })
+        .unwrap();
+        inline_shell(&mut mgr, "pnpm test", Some(1));
+        user(
+            &mut mgr,
+            "<goal_continue id=\"test\">continue</goal_continue>",
+        );
+        let changes: Vec<_> = patches
+            .iter()
+            .take(7)
+            .map(|patch| TimelineTaskPatch {
+                id: patch.id.clone(),
+                note: Some("changed".into()),
+                ..Default::default()
+            })
+            .collect();
+        let tasks = patch_tasks(&tree.tasks, &changes, 3, 12, false).unwrap();
+        let receipt = build_task_receipt(&tree, &tasks, &changes, 3).unwrap();
+        assert_eq!(receipt.tasks.len(), 6);
+        assert_eq!(receipt.extra_task_ids, vec!["task-7"]);
+        let updated = TimelineTree { tasks, ..tree };
+        let anchored = mgr
+            .append_payload(SessionPayload::TimelineTreeUpdate {
+                call_id: "update".into(),
+                tree: updated.clone(),
+                receipt: Some(receipt.clone()),
+            })
+            .unwrap();
+        inline_shell(&mut mgr, "cargo test", Some(0));
+        let path = mgr.active_path_entries();
+        let found = timeline_evidence(&path, "tree", "task-7").unwrap();
+        assert_eq!(found.edits[0].path, "src/build.rs");
+        assert_eq!(found.edits[0].hunks[0].lines[0].content, "fn verify() {}");
+        assert_eq!(found.commands.len(), 1);
+        assert_eq!(found.commands[0].command, "pnpm test");
+        assert_eq!(found.commands[0].outcome, CommandOutcome::Failed);
+        assert!(timeline_evidence(&path, "tree", "task-8").is_none());
+        assert!(timeline_evidence(&path, "other", "task-7").is_none());
+
+        mgr.active_leaf_id = Some(base.id);
+        assert!(timeline_evidence(&mgr.active_path_entries(), "tree", "task-7").is_none());
+        mgr.active_leaf_id = Some(anchored.id);
+        let mut legacy = serde_json::to_value(receipt).unwrap();
+        legacy.as_object_mut().unwrap().remove("extraTaskIds");
+        mgr.append_payload(SessionPayload::TimelineTreeUpdate {
+            call_id: "legacy".into(),
+            tree: updated,
+            receipt: Some(serde_json::from_value(legacy).unwrap()),
+        })
+        .unwrap();
+        assert!(timeline_evidence(&mgr.active_path_entries(), "tree", "task-7").is_none());
+        assert!(timeline_evidence(&mgr.active_path_entries(), "tree", "task-1").is_some());
+        mgr.append_payload(SessionPayload::TimelineRemove {
+            tree_id: "tree".into(),
+        })
+        .unwrap();
+        assert!(timeline_evidence(&mgr.active_path_entries(), "tree", "task-1").is_none());
+    }
+
+    #[test]
+    fn shell_status_requires_a_recorded_terminal_exit_and_a_direct_test_command() {
+        let mut mgr = session();
+        user(&mut mgr, "test the changes");
+        for (index, arguments, details, is_error) in [
+            (
+                "compile-only",
+                json!({"command": "cargo test --no-run"}),
+                json!({"exitCode": 0}),
+                false,
+            ),
+            (
+                "compound",
+                json!({"command": "pnpm test || true"}),
+                json!({"exitCode": 0}),
+                false,
+            ),
+            (
+                "timeout",
+                json!({"command": "pytest"}),
+                json!({"timedOut": true}),
+                true,
+            ),
+            (
+                "cancel",
+                json!({"command": "cargo test"}),
+                json!({"aborted": true, "exitCode": 0}),
+                true,
+            ),
+            (
+                "job-start",
+                json!({"command": "go test ./...", "run_in_background": true}),
+                json!({"jobId": "job", "status": "started"}),
+                false,
+            ),
+            (
+                "job-finish",
+                json!({"job_id": "job"}),
+                json!({"jobId": "job", "status": "finished", "exitCode": 0}),
+                false,
+            ),
+            (
+                "unrelated-job",
+                json!({"job_id": "other"}),
+                json!({"jobId": "other", "status": "finished", "exitCode": 0}),
+                false,
+            ),
+            (
+                "unobserved-job",
+                json!({"command": "pnpm test", "run_in_background": true}),
+                json!({"jobId": "pending", "status": "started"}),
+                false,
+            ),
+        ] {
+            mgr.append_payload(SessionPayload::Message {
+                message: AgentMessage::Assistant {
+                    content: vec![AssistantContentPart::ToolCall {
+                        id: index.into(),
+                        name: "bash".into(),
+                        arguments,
+                    }],
+                    api: ApiProtocol::OpenaiCompletions,
+                    provider: "test".into(),
+                    model: "model".into(),
+                    usage: None,
+                    stop_reason: None,
+                    error_message: None,
+                    timestamp: 2,
+                },
+            })
+            .unwrap();
+            mgr.append_payload(SessionPayload::Message {
+                message: AgentMessage::ToolResult {
+                    tool_call_id: index.into(),
+                    tool_name: "bash".into(),
+                    content: vec![ToolResultContentPart::Text {
+                        text: "结".repeat(MAX_OUTPUT_BYTES),
+                    }],
+                    details: Some(details),
+                    is_error,
+                    timestamp: 3,
+                },
+            })
+            .unwrap();
+        }
+        let path = mgr.active_path_entries();
+        let evidence = collect_turn(&path, path.len());
+        assert_eq!(
+            evidence
+                .commands
+                .iter()
+                .map(|item| (item.is_test, item.outcome))
+                .collect::<Vec<_>>(),
+            vec![
+                (false, CommandOutcome::Succeeded),
+                (false, CommandOutcome::Succeeded),
+                (true, CommandOutcome::NotRecorded),
+                (true, CommandOutcome::NotRecorded),
+                (true, CommandOutcome::Succeeded),
+                (true, CommandOutcome::NotRecorded),
+            ]
+        );
+        assert!(evidence
+            .commands
+            .iter()
+            .all(|command| command.truncated && command.output.len() <= MAX_OUTPUT_BYTES));
+    }
+}

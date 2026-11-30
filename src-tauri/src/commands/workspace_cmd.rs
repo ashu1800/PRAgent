@@ -6,6 +6,8 @@ use crate::error::{AppError, AppResult};
 use crate::workspace::git::{
     git_commit_snapshot, git_stage_file, git_status_and_diff, git_unstage_file, GitWorkspaceDiff,
 };
+use crate::workspace::navigation::{navigate, NavigationRequest, NavigationResult};
+use crate::workspace::pull_request::{lookup_pull_request, PullRequestLookup};
 use crate::workspace::{
     list_workspace_tree, read_file_preview, search_workspace_files, FilePreviewPayload,
     FileTreeNode,
@@ -68,10 +70,20 @@ pub async fn workspace_read_file_preview(
 }
 
 #[tauri::command]
+pub async fn workspace_navigate(cwd: String, request: NavigationRequest) -> NavigationResult {
+    navigate(PathBuf::from(cwd), request).await
+}
+
+#[tauri::command]
 pub async fn workspace_git_status_and_diff(cwd: String) -> AppResult<GitWorkspaceDiff> {
     tokio::task::spawn_blocking(move || git_status_and_diff(&PathBuf::from(cwd)))
         .await
         .map_err(|e| AppError::Tool(format!("git status worker failed: {e}")))
+}
+
+#[tauri::command]
+pub async fn workspace_pull_request(cwd: String, number: Option<u32>) -> PullRequestLookup {
+    lookup_pull_request(&PathBuf::from(cwd), number).await
 }
 
 #[tauri::command]

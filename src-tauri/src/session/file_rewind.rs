@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use crate::config::{write_file_atomic, write_file_atomic_private};
 use crate::error::{AppError, AppResult};
-use crate::llm::{AgentMessage, AssistantContentPart, UserContentPart};
+use crate::llm::{AgentMessage, AssistantContentPart};
 use crate::session::manager::SessionManager;
 use crate::session::schema::SessionPayload;
 use crate::workspace::format_display_path;
@@ -281,25 +281,6 @@ impl FileRewindRecorder {
     }
 }
 
-fn is_turn_boundary(payload: &SessionPayload) -> bool {
-    let SessionPayload::Message {
-        message: AgentMessage::User { content, .. },
-    } = payload
-    else {
-        return false;
-    };
-    let text = content
-        .iter()
-        .filter_map(|part| match part {
-            UserContentPart::Text { text } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let text = text.trim();
-    !(text.starts_with("<goal_continue ") && text.ends_with("</goal_continue>"))
-}
-
 fn prepare(
     session: &SessionManager,
     directory: &Path,
@@ -312,7 +293,7 @@ fn prepare(
     let path = session.active_path_entries();
     let start = path
         .iter()
-        .position(|entry| entry.id == user_entry && is_turn_boundary(&entry.payload))
+        .position(|entry| entry.id == user_entry && entry.payload.is_turn_boundary())
         .ok_or_else(|| AppError::InvalidArg("Turn is not on the active branch".into()))?;
     let cwd = Path::new(&session.header.cwd);
     let root = cwd.canonicalize()?;
@@ -328,7 +309,7 @@ fn prepare(
     for entry in path
         .into_iter()
         .skip(start + 1)
-        .take_while(|entry| !is_turn_boundary(&entry.payload))
+        .take_while(|entry| !entry.payload.is_turn_boundary())
     {
         if let SessionPayload::Message {
             message: AgentMessage::Assistant { content, .. },
@@ -568,7 +549,7 @@ mod tests {
             let turn = session
                 .append_payload(SessionPayload::Message {
                     message: AgentMessage::User {
-                        content: vec![UserContentPart::Text {
+                        content: vec![crate::llm::UserContentPart::Text {
                             text: "修改文件".into(),
                         }],
                         timestamp: 1,

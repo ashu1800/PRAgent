@@ -48,7 +48,8 @@ use crate::mcp::manager::McpCatalogTool;
 use crate::mcp::resources::{self as mcp_resources, ResourceAction};
 use crate::mcp::{load_mcp_config, McpManager, McpToolExposure};
 use crate::session::compaction::{
-    commit_compaction_summary, complete_text_once, execute_compaction_job, prepare_compaction_job,
+    commit_compaction_summary, complete_text_once, execute_compaction_job, keep_recent_tokens,
+    overflow_keep_recent_tokens, prepare_compaction_job,
 };
 use crate::session::goal::{
     advance_continuation_round, agent_create_goal, agent_update_goal, AgentUpdateGoalArgs,
@@ -1151,9 +1152,9 @@ async fn run_loop(
 
         // 2. Check Auto-Compaction before LLM call
         let comp_cfg = settings.compaction.clone().unwrap_or_default();
+        let keep_recent = keep_recent_tokens(&model, &settings);
         if comp_cfg.enabled.unwrap_or(true) {
             let reserve = comp_cfg.reserve_tokens.unwrap_or(16_384);
-            let keep_recent = comp_cfg.keep_recent_tokens.unwrap_or(20_000);
             let est = context_build.estimated_tokens;
             if model.context_window > reserve && est > model.context_window - reserve {
                 channel.send(AgentStreamEvent::CompactionStart {
@@ -1502,8 +1503,7 @@ async fn run_loop(
                         && comp_cfg.enabled.unwrap_or(true)
                     {
                         overflow_recovered = true;
-                        let keep_recent = comp_cfg.keep_recent_tokens.unwrap_or(20_000);
-                        let emergency_keep = keep_recent.min((model.context_window / 4).max(2048));
+                        let emergency_keep = overflow_keep_recent_tokens(&model, keep_recent);
                         channel.send(AgentStreamEvent::CompactionStart {
                             reason: "auto".to_string(),
                         });
@@ -1642,7 +1642,7 @@ async fn run_loop(
             saved
         };
         channel.send(AgentStreamEvent::MessageEnd {
-            entry_id: saved_assistant.id,
+            entry_id: saved_assistant.id.clone(),
             usage: usage_opt,
             stop_reason: stop_reason.clone(),
             api: assistant_api,
@@ -2205,6 +2205,8 @@ async fn run_loop(
                             caller_session_id: &session_id,
                             settings: &settings,
                             channel,
+                            assistant_entry_id: &saved_assistant.id,
+                            tool_call_id: tc_id,
                         },
                         tc_name,
                         tc_args,
@@ -3250,6 +3252,7 @@ mod tests {
             supports_image: false,
             context_window: 200_000,
             max_tokens: 8192,
+            compaction_keep_recent_tokens: None,
             headers: HashMap::new(),
             auth_header: None,
             cost: None,

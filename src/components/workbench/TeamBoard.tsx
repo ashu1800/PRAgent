@@ -4,6 +4,7 @@ import { useI18n } from "@/lib/i18n";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { Tooltip } from "@/components/ui/Tooltip";
 import type { TeamTaskView } from "@/types/ipc";
+import { TaskEvidenceSection } from "./TaskEvidenceSection";
 
 function statusOrder(task: TeamTaskView): number {
   if (task.status === "in_progress") return 0;
@@ -190,6 +191,10 @@ export const TeamBoard: React.FC = () => {
                       {t("team.board.scopeOverlap")}: {task.writeScopeWarnings.join("; ")}
                     </span>
                   </div>
+                )}
+                {task.status === "completed" && (
+                  <TaskEvidenceSection key={JSON.stringify([current.sessionId, current.activeLeafId, task.id, task.revision])}
+                    sessionId={current.sessionId} target={{ kind: "team", taskId: task.id }} />
                 )}
               </div>
             );

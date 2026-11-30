@@ -1,0 +1,657 @@
+mod lsp;
+
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tokio::sync::Semaphore;
+use url::Url;
+
+use crate::config::{paths::PiPaths, project_trust::ProjectTrust};
+
+const MAX_SOURCE_BYTES: usize = super::MAX_TEXT_PREVIEW_BYTES;
+const MAX_RESULTS: usize = 60;
+const SEARCH_MAX_FILES: usize = 4_000;
+const SEARCH_MAX_BYTES: u64 = 32 * 1024 * 1024;
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(2);
+static SEMANTIC_SLOT: Semaphore = Semaphore::const_new(1);
+static SEARCH_SLOT: Semaphore = Semaphore::const_new(1);
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+enum Mode {
+    Definition,
+    References,
+    Text,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NavigationRequest {
+    path: String,
+    revision: String,
+    line: u32,
+    column: u32,
+    mode: Mode,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(
+    tag = "status",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum NavigationResult {
+    Found {
+        mode: &'static str,
+        locations: Vec<NavigationLocation>,
+        omitted: bool,
+        limited: bool,
+    },
+    Untrusted,
+    Unsupported,
+    MissingServer,
+    Stale,
+    InvalidPosition,
+    Busy,
+    TimedOut,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize)]
+pub struct NavigationLocation {
+    path: String,
+    line: u32,
+    column: u32,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+struct Position {
+    line: u32,
+    character: u32,
+}
+
+#[derive(Debug, Deserialize)]
+struct Range {
+    start: Position,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Location {
+    Link {
+        #[serde(rename = "targetUri")]
+        uri: String,
+        #[serde(rename = "targetSelectionRange")]
+        range: Range,
+    },
+    Direct {
+        uri: String,
+        range: Range,
+    },
+}
+
+struct Source {
+    root: PathBuf,
+    file: PathBuf,
+    text: String,
+    position: Position,
+    symbol: String,
+}
+
+pub(super) fn revision(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
+fn identifier_part(character: char) -> bool {
+    character == '_' || unicode_ident::is_xid_continue(character)
+}
+
+fn symbol_at(text: &str, position: Position) -> Option<&str> {
+    let line = text
+        .split('\n')
+        .nth(position.line as usize)?
+        .trim_end_matches('\r');
+    let mut offset = 0;
+    let index = line
+        .char_indices()
+        .find_map(|(index, character)| {
+            let current = offset;
+            offset += character.len_utf16() as u32;
+            (current == position.character).then_some(index)
+        })
+        .or_else(|| (offset == position.character).then_some(line.len()))?;
+    if !line[index..].chars().next().is_some_and(identifier_part) {
+        return None;
+    }
+    let start = line[..index]
+        .char_indices()
+        .rev()
+        .find(|(_, character)| !identifier_part(*character))
+        .map_or(0, |(index, character)| index + character.len_utf8());
+    let end = line[index..]
+        .find(|character| !identifier_part(character))
+        .map_or(line.len(), |end| index + end);
+    let symbol = &line[start..end];
+    (symbol.len() <= 160
+        && symbol
+            .chars()
+            .next()
+            .is_some_and(|first| first == '_' || unicode_ident::is_xid_start(first)))
+    .then_some(symbol)
+}
+
+fn read_source(file: &Path) -> Option<String> {
+    if !file.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    std::fs::File::open(file)
+        .ok()?
+        .take((MAX_SOURCE_BYTES + 1) as u64)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() <= MAX_SOURCE_BYTES && !text.contains('\0')).then_some(text)
+}
+
+fn source_at(cwd: &Path, request: &NavigationRequest) -> Result<Source, NavigationResult> {
+    let path = Path::new(&request.path);
+    if !cwd.is_absolute()
+        || path.as_os_str().is_empty()
+        || path
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return Err(NavigationResult::Unavailable);
+    }
+    let root = cwd
+        .canonicalize()
+        .map_err(|_| NavigationResult::Unavailable)?;
+    let file = root
+        .join(path)
+        .canonicalize()
+        .ok()
+        .filter(|file| file.starts_with(&root))
+        .ok_or(NavigationResult::Unavailable)?;
+    let text = read_source(&file).ok_or(NavigationResult::Stale)?;
+    if request.revision != revision(&text) {
+        return Err(NavigationResult::Stale);
+    }
+    let position = Position {
+        line: request
+            .line
+            .checked_sub(1)
+            .ok_or(NavigationResult::InvalidPosition)?,
+        character: request
+            .column
+            .checked_sub(1)
+            .ok_or(NavigationResult::InvalidPosition)?,
+    };
+    let symbol = symbol_at(&text, position)
+        .ok_or(NavigationResult::InvalidPosition)?
+        .to_owned();
+    Ok(Source {
+        root,
+        file,
+        text,
+        position,
+        symbol,
+    })
+}
+
+fn location(root: &Path, file: &Path, position: Position) -> Option<NavigationLocation> {
+    let target = file.canonicalize().ok()?;
+    let relative = target.strip_prefix(root).ok()?;
+    if relative.as_os_str().is_empty()
+        || target.extension()?.to_str()? != "rs"
+        || !target
+            .metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_SOURCE_BYTES as u64)
+    {
+        return None;
+    }
+    Some(NavigationLocation {
+        path: relative
+            .iter()
+            .map(|part| part.to_str())
+            .collect::<Option<Vec<_>>>()?
+            .join("/"),
+        line: position.line.checked_add(1)?,
+        column: position.character.checked_add(1)?,
+    })
+}
+
+fn semantic_result(mode: Mode, root: &Path, result: serde_json::Value) -> NavigationResult {
+    let values = match result {
+        serde_json::Value::Null => Vec::new(),
+        serde_json::Value::Array(values) => values,
+        value if value.is_object() => vec![value],
+        _ => return NavigationResult::Unavailable,
+    };
+    let mut limited = values.len() > 300;
+    let mut omitted = false;
+    let mut locations = Vec::new();
+    let mut seen = HashSet::new();
+    for value in values.into_iter().take(300) {
+        let target = serde_json::from_value::<Location>(value)
+            .ok()
+            .and_then(|value| {
+                let (uri, range) = match value {
+                    Location::Link { uri, range } | Location::Direct { uri, range } => (uri, range),
+                };
+                let url = Url::parse(&uri).ok()?;
+                if url.scheme() != "file"
+                    || url.host_str().is_some()
+                    || url.query().is_some()
+                    || url.fragment().is_some()
+                {
+                    return None;
+                }
+                location(root, &url.to_file_path().ok()?, range.start)
+            });
+        if let Some(target) = target {
+            if seen.insert(target.clone()) {
+                if locations.len() == MAX_RESULTS {
+                    limited = true;
+                    break;
+                }
+                locations.push(target);
+            }
+        } else {
+            omitted = true;
+        }
+    }
+    NavigationResult::Found {
+        mode: if mode == Mode::Definition {
+            "definition"
+        } else {
+            "references"
+        },
+        locations,
+        omitted,
+        limited,
+    }
+}
+
+fn search(source: Source) -> NavigationResult {
+    let now = Instant::now();
+    let mut locations = Vec::new();
+    let mut bytes_read = 0;
+    let mut limited = false;
+    let walker = ignore::WalkBuilder::new(&source.root)
+        .require_git(false)
+        .filter_entry(|entry| {
+            !matches!(
+                entry.file_name().to_str(),
+                Some(".git" | "target" | "node_modules")
+            )
+        })
+        .build();
+    'walk: for (index, entry) in walker.enumerate() {
+        if index == SEARCH_MAX_FILES
+            || now.elapsed() > SEARCH_TIMEOUT
+            || bytes_read >= SEARCH_MAX_BYTES
+        {
+            limited = true;
+            break;
+        }
+        let Ok(entry) = entry else { continue };
+        if !entry.file_type().is_some_and(|kind| kind.is_file())
+            || entry.path().extension().and_then(|ext| ext.to_str()) != Some("rs")
+        {
+            continue;
+        }
+        let Ok(file) = entry.path().canonicalize() else {
+            continue;
+        };
+        if !file.starts_with(&source.root) {
+            continue;
+        }
+        let size = file
+            .metadata()
+            .ok()
+            .map_or(u64::MAX, |metadata| metadata.len());
+        if size > MAX_SOURCE_BYTES as u64 {
+            limited = true;
+            continue;
+        }
+        let Ok(handle) = std::fs::File::open(&file) else {
+            continue;
+        };
+        let allowance = (MAX_SOURCE_BYTES as u64).min(SEARCH_MAX_BYTES - bytes_read);
+        let mut reader = BufReader::new(handle.take(allowance));
+        let mut line = String::new();
+        for line_index in 0.. {
+            line.clear();
+            let Ok(count) = reader.read_line(&mut line) else {
+                limited = true;
+                break;
+            };
+            if count == 0 {
+                break;
+            }
+            bytes_read += count as u64;
+            if now.elapsed() > SEARCH_TIMEOUT {
+                limited = true;
+                break 'walk;
+            }
+            for (offset, _) in line.match_indices(&source.symbol) {
+                let after = offset + source.symbol.len();
+                if line[..offset]
+                    .chars()
+                    .next_back()
+                    .is_some_and(identifier_part)
+                    || line[after..].chars().next().is_some_and(identifier_part)
+                {
+                    continue;
+                }
+                if locations.len() == MAX_RESULTS {
+                    limited = true;
+                    break 'walk;
+                }
+                if let Some(target) = location(
+                    &source.root,
+                    &file,
+                    Position {
+                        line: line_index,
+                        character: line[..offset].encode_utf16().count() as u32,
+                    },
+                ) {
+                    locations.push(target);
+                }
+            }
+        }
+        limited |= size > allowance;
+    }
+    NavigationResult::Found {
+        mode: "text",
+        locations,
+        omitted: false,
+        limited,
+    }
+}
+
+pub async fn navigate(cwd: PathBuf, request: NavigationRequest) -> NavigationResult {
+    navigate_with(cwd, request, PiPaths::resolve(), |project| {
+        super::path_program("rust-analyzer", project)
+    })
+    .await
+}
+
+async fn navigate_with(
+    cwd: PathBuf,
+    request: NavigationRequest,
+    paths: PiPaths,
+    find_server: impl FnOnce(&Path) -> Option<PathBuf>,
+) -> NavigationResult {
+    let slot = if request.mode == Mode::Text {
+        &SEARCH_SLOT
+    } else {
+        &SEMANTIC_SLOT
+    };
+    let Ok(permit) = slot.try_acquire() else {
+        return NavigationResult::Busy;
+    };
+    let mode = request.mode;
+    let cwd_to_read = cwd.clone();
+    let source = match tokio::task::spawn_blocking(move || source_at(&cwd_to_read, &request)).await
+    {
+        Ok(Ok(source)) if source.file.extension().and_then(|ext| ext.to_str()) == Some("rs") => {
+            source
+        }
+        Ok(Ok(_)) => return NavigationResult::Unsupported,
+        Ok(Err(result)) => return result,
+        Err(_) => return NavigationResult::Unavailable,
+    };
+    if mode == Mode::Text {
+        return tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            search(source)
+        })
+        .await
+        .unwrap_or(NavigationResult::Unavailable);
+    }
+    let Ok(trust) = ProjectTrust::inspect(&paths, &source.root) else {
+        return NavigationResult::Untrusted;
+    };
+    let Some(project) = trust.trusted_root() else {
+        return NavigationResult::Untrusted;
+    };
+    let nested_project = source
+        .file
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| *dir != project)
+        .any(|dir| dir.join(".git").exists());
+    if !source.root.starts_with(project) || nested_project {
+        return NavigationResult::Untrusted;
+    }
+    let server = find_server(project);
+    let Some(server) = server else {
+        return NavigationResult::MissingServer;
+    };
+    if !trust.still_trusted(&paths, &cwd) {
+        return NavigationResult::Untrusted;
+    }
+    let result = match lsp::query(&server, project, &source, mode).await {
+        Ok(locations) => locations,
+        Err(result) => return result,
+    };
+    if !trust.still_trusted(&paths, &cwd) {
+        return NavigationResult::Untrusted;
+    }
+    if read_source(&source.file).as_ref() != Some(&source.text) {
+        return NavigationResult::Stale;
+    }
+    semantic_result(mode, &source.root, result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::project_trust::set_project_trust;
+    use serde_json::json;
+
+    fn fixture() -> (super::super::git::TempDir, PathBuf, PiPaths) {
+        let temp = super::super::git::TempDir::new().unwrap();
+        let workspace = temp.0.join("project #导航");
+        std::fs::create_dir_all(workspace.join("src")).unwrap();
+        let paths = PiPaths::resolve_with_dir(Some(&temp.0.join("agent")));
+        (temp, workspace, paths)
+    }
+
+    #[test]
+    fn chooses_symbols_by_utf16_position_and_rejects_surrogate_halves() {
+        let text = "// first\r\n    let _ = \"😀\"; pomoc_函数();\r\n";
+        let line = text.lines().nth(1).unwrap();
+        let at = |word| line[..line.find(word).unwrap()].encode_utf16().count() as u32;
+        assert_eq!(
+            symbol_at(
+                text,
+                Position {
+                    line: 1,
+                    character: at("pomoc") + 1
+                }
+            ),
+            Some("pomoc_函数")
+        );
+        assert_eq!(
+            symbol_at(
+                text,
+                Position {
+                    line: 1,
+                    character: at("😀") + 1
+                }
+            ),
+            None
+        );
+        assert_eq!(
+            symbol_at(
+                text,
+                Position {
+                    line: 1,
+                    character: at("(")
+                }
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn navigation_search_rejects_stale_and_uses_only_local_whole_identifier_matches() {
+        let (temp, workspace, _) = fixture();
+        let content = "fn target() { target_other(); }\r\n// target\r\n";
+        std::fs::write(workspace.join("src/lib.rs"), content).unwrap();
+        std::fs::write(workspace.join(".ignore"), "ignored.rs\n").unwrap();
+        std::fs::write(workspace.join("ignored.rs"), "fn target() {}\n").unwrap();
+        std::fs::write(temp.0.join("outside.rs"), "fn target() {}\n").unwrap();
+        let mut request = NavigationRequest {
+            path: "src/lib.rs".into(),
+            revision: revision(content),
+            line: 1,
+            column: 4,
+            mode: Mode::Text,
+        };
+        let source = source_at(&workspace, &request).unwrap();
+        let NavigationResult::Found {
+            mode,
+            locations,
+            limited,
+            ..
+        } = search(source)
+        else {
+            unreachable!()
+        };
+        assert_eq!(mode, "text");
+        assert!(!limited);
+        assert_eq!(
+            locations
+                .iter()
+                .map(|result| (result.path.as_str(), result.line, result.column))
+                .collect::<Vec<_>>(),
+            [("src/lib.rs", 1, 4), ("src/lib.rs", 2, 4)]
+        );
+        request.revision = revision("older snapshot");
+        assert!(matches!(
+            source_at(&workspace, &request),
+            Err(NavigationResult::Stale)
+        ));
+        request.path = "../outside.rs".into();
+        assert!(matches!(
+            source_at(&workspace, &request),
+            Err(NavigationResult::Unavailable)
+        ));
+    }
+
+    #[test]
+    fn locations_accept_definition_links_but_not_external_files_or_remote_uris() {
+        let (temp, workspace, _) = fixture();
+        let path = workspace.join("src/定义.rs");
+        let outside = temp.0.join("outside.rs");
+        std::fs::write(&path, "fn target() {}\n").unwrap();
+        std::fs::write(&outside, "fn target() {}\n").unwrap();
+        let uri = Url::from_file_path(&path).unwrap().to_string();
+        let outside = Url::from_file_path(&outside).unwrap().to_string();
+        let range = json!({"start":{"line":0,"character":3},"end":{"line":0,"character":8}});
+        let root = workspace.canonicalize().unwrap();
+        let NavigationResult::Found {
+            locations, omitted, ..
+        } = semantic_result(
+            Mode::Definition,
+            &root,
+            json!([
+                {"targetUri":uri, "targetSelectionRange":range}, {"uri":uri, "range":range},
+                {"uri":"file://remote/share/target.rs", "range":range}, {"uri":outside, "range":range}
+            ]),
+        )
+        else {
+            unreachable!()
+        };
+        assert!(omitted);
+        assert_eq!(
+            locations,
+            [NavigationLocation {
+                path: "src/定义.rs".into(),
+                line: 1,
+                column: 4
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn navigation_requires_trust_and_can_use_an_installed_rust_analyzer() {
+        let (_temp, workspace, paths) = fixture();
+        std::fs::write(
+            workspace.join("Cargo.toml"),
+            "[package]\nname='navigation-fixture'\nversion='0.1.0'\nedition='2021'\n",
+        )
+        .unwrap();
+        std::fs::write(workspace.join("src/support.rs"), "pub fn helper() {}\n").unwrap();
+        let content = "mod support;\nfn main() { support::helper(); }\n";
+        std::fs::write(workspace.join("src/main.rs"), content).unwrap();
+        let request = |mode| NavigationRequest {
+            path: "src/main.rs".into(),
+            revision: revision(content),
+            line: 2,
+            column: 22,
+            mode,
+        };
+        let denied = navigate_with(
+            workspace.clone(),
+            request(Mode::Definition),
+            paths.clone(),
+            |_| panic!("untrusted workspace must not resolve a server"),
+        )
+        .await;
+        assert!(matches!(denied, NavigationResult::Untrusted));
+        let grant = ProjectTrust::inspect(&paths, &workspace).unwrap().status();
+        set_project_trust(&paths, &workspace, &grant.revision, true).unwrap();
+        let missing = navigate_with(
+            workspace.clone(),
+            request(Mode::Definition),
+            paths.clone(),
+            |_| None,
+        )
+        .await;
+        assert!(
+            matches!(missing, NavigationResult::MissingServer),
+            "{missing:?}"
+        );
+
+        let Some(server) = std::env::var_os("PRAGENT_TEST_RUST_ANALYZER").map(PathBuf::from) else {
+            return;
+        };
+        let result = navigate_with(
+            workspace.clone(),
+            request(Mode::Definition),
+            paths.clone(),
+            |_| Some(server.clone()),
+        )
+        .await;
+        assert!(
+            matches!(&result, NavigationResult::Found { locations, .. } if locations.iter().any(|hit| hit.path == "src/support.rs" && hit.line == 1)),
+            "{result:?}"
+        );
+        let declaration = "pub fn helper() {}\n";
+        let references = navigate_with(
+            workspace,
+            NavigationRequest {
+                path: "src/support.rs".into(),
+                revision: revision(declaration),
+                line: 1,
+                column: 8,
+                mode: Mode::References,
+            },
+            paths,
+            |_| Some(server),
+        )
+        .await;
+        assert!(
+            matches!(&references, NavigationResult::Found { locations, .. } if locations.iter().any(|hit| hit.path == "src/main.rs" && hit.line == 2)),
+            "{references:?}"
+        );
+    }
+}

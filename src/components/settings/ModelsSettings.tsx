@@ -13,7 +13,9 @@ import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { ProviderIcon } from "@/components/ui/ProviderIcon";
-import { ModelCatalogEditor } from "./ModelCatalogEditor";
+import { ModelCatalogEditor, validModelCompactionBudget } from "./ModelCatalogEditor";
+import { WorkspaceModelPresets } from "./WorkspaceModelPresets";
+import { ModelGenerationCheck, ProviderCatalogCheck, PROVIDER_TEMPLATES, validProviderBaseUrl } from "./ProviderSetupChecks";
 import type {
   ApiProtocol,
   ModelDefinition,
@@ -21,63 +23,6 @@ import type {
   ProviderConfig,
   ResolvedProvider,
 } from "@/types/ipc";
-
-function SavedModelProbe({ provider }: { provider: ResolvedProvider }) {
-  const { t } = useI18n();
-  const [selection, setSelection] = useState("");
-  const [pending, setPending] = useState(false);
-  const [result, setResult] = useState<Awaited<ReturnType<typeof api.configProbeModel>> | null>(null);
-  const modelId = provider.models.some((model) => model.id === selection)
-    ? selection
-    : provider.models[0]?.id;
-  const label = result && ({
-    passed: "models.probeModelPassed",
-    timeout: "models.probeModelTimeout",
-    noText: "models.probeModelNoText",
-    requestFailed: "models.probeModelFailed",
-  } as const)[result.outcome];
-
-  const probe = async () => {
-    if (!modelId || pending) return;
-    setPending(true);
-    setResult(null);
-    try {
-      setResult(await api.configProbeModel(provider.id, modelId));
-    } catch {
-      setResult({ outcome: "requestFailed", latencyMs: 0 });
-    } finally {
-      setPending(false);
-    }
-  };
-
-  return (
-    <div className="space-y-1.5 border-t border-bd-subtle pt-3 text-[11px] text-tx-secondary">
-      <p>{t("models.probeModelHint")}</p>
-      <div className="flex items-center gap-2">
-        <select
-          aria-label={t("models.probeModelSelect")}
-          disabled={pending}
-          value={modelId ?? ""}
-          onChange={(event) => { setSelection(event.target.value); setResult(null); }}
-          className="min-w-0 flex-1 rounded-lg border border-bd-strong bg-canvas px-2 py-1.5 text-tx-primary"
-        >
-          {provider.models.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
-        </select>
-        <button
-          type="button"
-          disabled={pending || !modelId}
-          onClick={probe}
-          className="rounded-lg border border-bd-strong bg-elevated px-3 py-1.5 text-tx-primary hover:bg-hover disabled:opacity-50"
-        >
-          {t(pending ? "models.testingBtn" : "models.probeModel")}
-        </button>
-      </div>
-      {result && label && <p role="status" className={result.outcome === "passed" ? "text-success" : "text-danger"}>
-        {t(label, { ms: result.latencyMs })}
-      </p>}
-    </div>
-  );
-}
 
 const PROTOCOL_OPTIONS: { value: ApiProtocol; label: string }[] = [
   { value: "openai-completions", label: "OpenAI Chat Completions" },
@@ -92,6 +37,7 @@ export const ModelsSettings: React.FC = () => {
   const saveAuthKey = useConfigStore((s) => s.saveAuthKey);
   const saveModels = useConfigStore((s) => s.saveModels);
   const cwd = useWorkspaceStore((s) => s.cwd);
+  const projectCwd = useWorkspaceStore((s) => s.projectCwd);
   const { t } = useI18n();
 
   const providers = bundle?.resolvedProviders || [];
@@ -99,6 +45,8 @@ export const ModelsSettings: React.FC = () => {
 
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [showAddForm, setShowAddForm] = useState(false);
+  const [templateId, setTemplateId] = useState("");
+  const [newKeyRevision, setNewKeyRevision] = useState(0);
 
   // Add Custom Provider Form State (Screenshot 3)
   const [newProvId, setNewProvId] = useState("");
@@ -111,6 +59,35 @@ export const ModelsSettings: React.FC = () => {
   const [addError, setAddError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const draftModels = [...new Map(newProvModels.flatMap((model) => {
+    const id = model.id.trim();
+    return id ? [[id, { ...model, id }] as const] : [];
+  })).values()];
+  const draftRoute = JSON.stringify([newProvId, newProvUrl, newProvProtocol, newKeyRevision]);
+  const draftCompactionInvalid = newProvModels.some((model) => !validModelCompactionBudget(model.compactionKeepRecentTokens));
+
+  const updateNewKey = (value: string) => {
+    setNewProvKey(value);
+    setNewKeyRevision((revision) => revision + 1);
+  };
+
+  const applyTemplate = (id: string) => {
+    setTemplateId(id);
+    const template = PROVIDER_TEMPLATES.find((entry) => entry.id === id);
+    if (!template) return;
+    const baseId = `${template.id}-api`;
+    let providerId = baseId;
+    let suffix = 2;
+    while (Object.prototype.hasOwnProperty.call(bundle?.modelsConfig.providers ?? {}, providerId)) {
+      providerId = `${baseId}-${suffix++}`;
+    }
+    setNewProvId(providerId);
+    setNewProvName(template.name);
+    setNewProvUrl(template.url);
+    setNewProvProtocol(template.api);
+    updateNewKey("");
+    setAddError(null);
+  };
 
   const openAddForm = () => {
     setNewProvId("");
@@ -118,6 +95,7 @@ export const ModelsSettings: React.FC = () => {
     setNewProvUrl("");
     setNewProvProtocol("openai-completions");
     setNewProvKey("");
+    setTemplateId("");
     setNewProvModels([]);
     setAddError(null);
     setActionError(null);
@@ -127,26 +105,24 @@ export const ModelsSettings: React.FC = () => {
 
   const handleCreateProvider = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!bundle || creating) return;
+    if (!bundle || creating || draftCompactionInvalid) return;
     const cleanId = newProvId.trim();
     const cleanUrl = newProvUrl.trim();
     if (!cleanId || !cleanUrl) return;
+    if (!validProviderBaseUrl(cleanUrl)) {
+      setAddError(t("models.invalidBaseUrl"));
+      return;
+    }
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(cleanId)) {
       setAddError(t("models.invalidProviderId"));
       return;
     }
-    if (bundle.modelsConfig.providers[cleanId]) {
+    if (Object.prototype.hasOwnProperty.call(bundle.modelsConfig.providers, cleanId)) {
       setAddError(t("models.providerExists", { id: cleanId }));
       return;
     }
 
-    const validModels = newProvModels
-      .map((m) => ({
-        ...m,
-        id: m.id.trim(),
-        name: m.name?.trim() || m.id.trim(),
-      }))
-      .filter((m) => m.id.length > 0);
+    const validModels = draftModels.map((model) => ({ ...model, name: model.name?.trim() || model.id }));
 
     setCreating(true);
     setAddError(null);
@@ -154,6 +130,10 @@ export const ModelsSettings: React.FC = () => {
       const next: ModelsConfig = structuredClone(
         useConfigStore.getState().bundle?.modelsConfig ?? bundle.modelsConfig
       );
+      if (Object.prototype.hasOwnProperty.call(next.providers, cleanId)) {
+        setAddError(t("models.providerExists", { id: cleanId }));
+        return;
+      }
       next.providers[cleanId] = {
         name: newProvName.trim() || cleanId,
         baseUrl: cleanUrl,
@@ -210,6 +190,8 @@ export const ModelsSettings: React.FC = () => {
           {t("models.pageSubtitle")}
         </p>
       </div>
+
+      <WorkspaceModelPresets key={projectCwd} projectCwd={projectCwd} models={providers.flatMap(({ models }) => models)} />
 
       {actionError && (
         <div className="flex items-center justify-between gap-2 rounded-lg bg-danger-bg px-3 py-2 text-[11.5px] text-danger">
@@ -276,6 +258,15 @@ export const ModelsSettings: React.FC = () => {
           <p className="text-[12px] leading-relaxed text-tx-secondary">
             {t("models.customProviderIntro")}
           </p>
+          <label className="block space-y-1.5 font-medium text-tx-primary">
+            <span>{t("models.providerTemplate")}</span>
+            <select value={templateId} onChange={(event) => applyTemplate(event.target.value)}
+              className="block w-full rounded-lg border border-bd-strong bg-canvas px-3 py-2 focus-visible:ring-2 focus-visible:ring-accent">
+              <option value="">{t("models.providerTemplateCustom")}</option>
+              {PROVIDER_TEMPLATES.map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}
+            </select>
+            <span className="block font-normal text-tx-muted">{t("models.providerTemplateHint")}</span>
+          </label>
 
           {addError && (
             <div className="rounded-lg bg-danger-bg px-3 py-1.5 text-[11.5px] text-danger">
@@ -289,6 +280,7 @@ export const ModelsSettings: React.FC = () => {
             </label>
             <input
               type="text"
+              aria-label={t("models.providerId")}
               required
               autoFocus
               value={newProvId}
@@ -310,6 +302,7 @@ export const ModelsSettings: React.FC = () => {
             </label>
             <input
               type="text"
+              aria-label={t("models.displayName")}
               value={newProvName}
               onChange={(e) => setNewProvName(e.target.value)}
               placeholder={t("models.displayNamePlaceholder")}
@@ -323,6 +316,7 @@ export const ModelsSettings: React.FC = () => {
             </label>
             <input
               type="text"
+              aria-label={t("models.apiUrl")}
               required
               value={newProvUrl}
               onChange={(e) => setNewProvUrl(e.target.value)}
@@ -336,6 +330,7 @@ export const ModelsSettings: React.FC = () => {
               {t("models.apiProtocol")}
             </label>
             <select
+              aria-label={t("models.apiProtocol")}
               value={newProvProtocol}
               onChange={(e) => setNewProvProtocol(e.target.value as ApiProtocol)}
               className="w-full max-w-[260px] rounded-[10px] border-[0.5px] border-bd-strong bg-canvas px-3 py-2 text-[12.5px] text-tx-primary focus:outline-none focus:border-bd-focus"
@@ -354,15 +349,20 @@ export const ModelsSettings: React.FC = () => {
             </label>
             <input
               type="password"
+              aria-label={t("models.apiKeyOptional")}
               value={newProvKey}
-              onChange={(e) => setNewProvKey(e.target.value)}
+              onChange={(e) => updateNewKey(e.target.value)}
               placeholder={t("models.apiKeyPlaceholderNew")}
               className="w-full rounded-[10px] border-[0.5px] border-bd-strong bg-canvas px-3 py-2 font-mono text-[12.5px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus"
             />
           </div>
 
+          <div className="border-t border-bd-subtle pt-3">
+            <ProviderCatalogCheck key={draftRoute} providerId="" baseUrl={newProvUrl} protocol={newProvProtocol} apiKey={newProvKey} />
+          </div>
           <div className="pt-1">
             <ModelCatalogEditor
+              key={draftRoute}
               models={newProvModels}
               onChange={setNewProvModels}
               baseUrl={newProvUrl}
@@ -370,8 +370,14 @@ export const ModelsSettings: React.FC = () => {
               apiKey={newProvKey}
             />
           </div>
+          <div className="border-t border-bd-subtle pt-3">
+            <ModelGenerationCheck key={JSON.stringify([draftRoute, draftModels.map(({ id, api }) => [id, api])])}
+              enabled={validProviderBaseUrl(newProvUrl)} models={draftModels}
+              probe={(id) => api.configProbeDraftModel(newProvUrl.trim(), draftModels.find((model) => model.id === id)?.api ?? newProvProtocol, id, newProvKey.trim() || undefined)} />
+          </div>
 
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+            {draftCompactionInvalid && <p className="mr-auto text-[11.5px] text-danger">{t("models.compactionInvalidDraft")}</p>}
             <button
               type="button"
               onClick={() => setShowAddForm(false)}
@@ -381,7 +387,7 @@ export const ModelsSettings: React.FC = () => {
             </button>
             <button
               type="submit"
-              disabled={creating || !newProvId.trim() || !newProvUrl.trim()}
+              disabled={creating || draftCompactionInvalid || !newProvId.trim() || !newProvUrl.trim()}
               className="rounded-lg bg-brand text-brand-fg px-4 py-1.5 text-[12px] font-medium hover:opacity-90 disabled:opacity-40 cursor-pointer"
             >
               {t("models.createProvider")}
@@ -459,8 +465,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [cardError, setCardError] = useState<string | null>(null);
-  const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [authRevision, setAuthRevision] = useState(0);
   const savedTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -489,7 +494,6 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
     setRetryDraft(customCfg?.retryPolicy || provider.retryPolicy || "default");
     setCatalogDraft(customCfg?.models || []);
     setDirty(false);
-    setTestResult(null);
     setOauthStatus(null);
     setCardError(null);
   }, [provider.id]);
@@ -533,31 +537,11 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
   const markDirty = () => {
     setDirty(true);
     setSavedNotice(false);
-    setTestResult(null);
     setCardError(null);
   };
 
-  const handleTestConnection = async () => {
-    setTesting(true);
-    setTestResult(null);
-    setCardError(null);
-    try {
-      const report = await api.configTestProvider(
-        provider.id,
-        urlDraft.trim() || undefined,
-        protocolDraft,
-        keyDraft.trim() || undefined
-      );
-      setTestResult({ ok: report.ok, message: report.message });
-    } catch (err) {
-      setTestResult({
-        ok: false,
-        message: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setTesting(false);
-    }
-  };
+  const draftRoute = JSON.stringify([provider.id, urlDraft, protocolDraft, authRevision, authConfigured, authSource, maskedPreview]);
+  const draftCompactionInvalid = catalogDraft.some((model) => !validModelCompactionBudget(model.compactionKeepRecentTokens));
 
   const handleSaveKeyOnly = async (nextKey: string | null) => {
     setSaving(true);
@@ -565,6 +549,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
     try {
       await onSaveKey(nextKey);
       if (nextKey !== null) setKeyDraft("");
+      setAuthRevision((revision) => revision + 1);
       flashSaved();
     } catch (err) {
       setCardError(err instanceof Error ? err.message : String(err));
@@ -574,6 +559,11 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
   };
 
   const handleSaveAll = async () => {
+    if (draftCompactionInvalid) return;
+    if (!validProviderBaseUrl(urlDraft.trim() || provider.baseUrl)) {
+      setCardError(t("models.invalidBaseUrl"));
+      return;
+    }
     setSaving(true);
     setCardError(null);
     try {
@@ -598,6 +588,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
         await onSaveKey(keyDraft.trim());
         setKeyDraft("");
       }
+      setAuthRevision((revision) => revision + 1);
 
       setDirty(false);
       flashSaved();
@@ -681,6 +672,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
                 value={keyDraft}
                 onChange={(e) => {
                   setKeyDraft(e.target.value);
+                  setAuthRevision((revision) => revision + 1);
                   setSavedNotice(false);
                   setCardError(null);
                 }}
@@ -732,6 +724,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
                       try {
                         await api.authLogout(provider.id);
                         await onRefreshConfig();
+                        setAuthRevision((revision) => revision + 1);
                       } catch (err) {
                         setCardError(err instanceof Error ? err.message : String(err));
                       } finally {
@@ -854,6 +847,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
                           scopes: oauthScopes.trim() || undefined,
                         });
                         await onRefreshConfig();
+                        setAuthRevision((revision) => revision + 1);
                         setOauthStatus({ ok: true, message: t("models.oauthSuccess") });
                       } catch (err) {
                         setOauthStatus({
@@ -968,8 +962,10 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
 
           <div className="border-t-[0.5px] border-bd-subtle" />
 
+          <ProviderCatalogCheck key={draftRoute} providerId={provider.id} baseUrl={urlDraft} protocol={protocolDraft} apiKey={keyDraft} />
           {/* Model Catalog Matching Screenshot 2 */}
           <ModelCatalogEditor
+            key={draftRoute}
             models={catalogDraft}
             onChange={(nextModels) => {
               setCatalogDraft(nextModels);
@@ -982,17 +978,21 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
             showCustomizedSubtitle
           />
 
-          {provider.models.length > 0 && <SavedModelProbe key={provider.id} provider={provider} />}
+          {provider.models.length > 0 && (
+            <div className="border-t border-bd-subtle pt-3">
+              {dirty || keyDraft.trim() ? <p className="text-[12px] text-tx-muted">{t("models.probeSaveFirst")}</p> : (
+                <ModelGenerationCheck key={draftRoute} saved enabled={!saving && !oauthBusy} models={provider.models} probe={(id) => api.configProbeModel(provider.id, id)} />
+              )}
+            </div>
+          )}
 
           {/* Explicit Save Bar at bottom of expanded card */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t-[0.5px] border-bd-subtle">
             <div className="text-[11.5px] min-w-0 flex-1">
               {cardError ? (
                 <span className="text-danger">{cardError}</span>
-              ) : testResult ? (
-                <span className={testResult.ok ? "text-success font-medium" : "text-danger"}>
-                  {testResult.message}
-                </span>
+              ) : draftCompactionInvalid ? (
+                <span className="text-danger">{t("models.compactionInvalidDraft")}</span>
               ) : savedNotice ? (
                 <span className="text-success font-medium">{t("models.savedChanges")}</span>
               ) : dirty ? (
@@ -1002,14 +1002,6 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                disabled={testing || !urlDraft.trim()}
-                onClick={handleTestConnection}
-                className="rounded-lg border-[0.5px] border-bd-strong bg-elevated px-3 py-1.5 text-[12px] text-tx-primary hover:bg-hover disabled:opacity-50 cursor-pointer"
-              >
-                {testing ? t("models.testingBtn") : t("models.testBtn")}
-              </button>
-              <button
-                type="button"
                 onClick={onToggleExpand}
                 className="rounded-lg border-[0.5px] border-bd-strong bg-elevated px-3.5 py-1.5 text-[12px] text-tx-secondary hover:bg-hover cursor-pointer"
               >
@@ -1017,7 +1009,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
               </button>
               <button
                 type="button"
-                disabled={saving}
+                disabled={saving || draftCompactionInvalid}
                 onClick={handleSaveAll}
                 className={`rounded-lg px-4 py-1.5 text-[12px] font-medium transition-colors disabled:opacity-50 cursor-pointer ${
                   dirty

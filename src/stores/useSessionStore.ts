@@ -13,6 +13,7 @@ import type {
   DisplayEntry,
   GoalState,
   ImageAttachment,
+  ModelPresetChoice,
   QueuedInput,
   SessionLoadedState,
   SessionSummary,
@@ -249,12 +250,14 @@ interface SessionStoreState {
     provider?: string,
     modelId?: string,
     thinkingLevel?: ThinkingLevel,
-    worktreeRevision?: string
+    worktreeRevision?: string,
+    modelPreset?: ModelPresetChoice,
   ) => Promise<SessionLoadedState | null>;
   openSession: (sessionPath: string) => Promise<SessionLoadedState | null>;
   deleteSession: (sessionPath: string) => Promise<void>;
   renameSession: (name: string) => Promise<void>;
   setModel: (provider: string, modelId: string) => Promise<void>;
+  applyModelPreset: (choice: ModelPresetChoice) => Promise<void>;
   setThinkingLevel: (level: ThinkingLevel) => Promise<void>;
   setPlanMode: (enabled: boolean) => Promise<boolean>;
   togglePlanMode: () => Promise<boolean>;
@@ -657,7 +660,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     }
   },
 
-  async createNewSession(cwd, provider, modelId, thinkingLevel, worktreeRevision) {
+  async createNewSession(cwd, provider, modelId, thinkingLevel, worktreeRevision, modelPreset) {
     const workspace = useWorkspaceStore.getState();
     const project = cwd === workspace.cwd ? workspace.projectCwd : cwd;
     const reqSeq = ++openSessionSeq;
@@ -692,15 +695,16 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       initialGoal,
       undefined,
       targetThinking,
-      worktreeRevision
+      worktreeRevision,
+      modelPreset,
     );
     if (reqSeq !== openSessionSeq) {
       if (worktreeRevision) void get().loadSessionList();
       return null;
     }
-    useAppStore
-      .getState()
-      .setLastModelChoice(loaded.activeProvider, loaded.activeModelId, loaded.thinkingLevel);
+    if (!modelPreset) {
+      useAppStore.getState().setLastModelChoice(loaded.activeProvider, loaded.activeModelId, loaded.thinkingLevel);
+    }
     const sid = loaded.sessionId;
     set((s) => {
       const nextDrafts = { ...s.draftsBySession };
@@ -897,6 +901,35 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       return s.current && s.current.sessionId === cur.sessionId
         ? { current: { ...s.current, thinkingLevel: level } }
         : {};
+    });
+  },
+
+  async applyModelPreset(choice) {
+    const cur = get().current;
+    if (!cur) return;
+    const viewSeq = openSessionSeq;
+    const modelSeq = modelConfigSeq;
+    const { provider, modelId, thinkingLevel, contextWindow, activeLeafId, totalEntries } = await api.agentApplyModelPreset(cur.sessionId, choice);
+    if (openSessionSeq !== viewSeq || modelConfigSeq !== modelSeq) return;
+    modelConfigSeq += 1;
+    set((s) => {
+      const current = s.current;
+      if (current?.sessionId !== cur.sessionId) return {};
+      return {
+        current: {
+          ...current,
+          activeProvider: provider,
+          activeModelId: modelId,
+          thinkingLevel,
+          activeLeafId,
+          totalEntries,
+          contextStats: {
+            ...current.contextStats,
+            contextWindow,
+            usageRatio: contextWindow > 0 ? current.contextStats.estimatedTokens / contextWindow : 0,
+          },
+        },
+      };
     });
   },
 

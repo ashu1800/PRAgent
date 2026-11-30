@@ -586,6 +586,7 @@ mod gemini_tests {
                 supports_image: false,
                 context_window: 128_000,
                 max_tokens: 8192,
+                compaction_keep_recent_tokens: None,
                 headers: HashMap::new(),
                 cost: None,
                 auth_header: None,

@@ -26,12 +26,13 @@ import {
   type PermissionPolicy,
 } from "@/lib/agentHelpers";
 import { useI18n } from "@/lib/i18n";
+import { modelThinkingLevels } from "@/lib/modelPresets";
 import { useComposerAutocomplete } from "@/hooks/useComposerAutocomplete";
 import { useComposerAttachments } from "@/hooks/useComposerAttachments";
 import { useComposerCommands } from "@/hooks/useComposerCommands";
 import { ModelEffortSelector, type ThinkingOption } from "./ModelEffortSelector";
 import { ContextMeter } from "./ContextMeter";
-import type { ThinkingLevel } from "@/types/ipc";
+import type { ModelPresetChoice, ThinkingLevel } from "@/types/ipc";
 
 const THINKING_OPTIONS: ThinkingOption[] = [
   { value: "off", label: "Off" },
@@ -70,10 +71,12 @@ export const Composer: React.FC<ComposerProps> = ({
   const goalState = useSessionStore((s) => s.current?.goalState);
   const contextStats = useSessionStore((s) => s.current?.contextStats);
   const isRunning = useSessionStore((s) => s.isRunning);
+  const isCompacting = useSessionStore((s) => s.isCompacting);
   const text = useSessionStore((s) => s.composerDraft);
   const setText = useSessionStore((s) => s.setComposerDraft);
   const abortRun = useSessionStore((s) => s.abortRun);
   const setModel = useSessionStore((s) => s.setModel);
+  const applyModelPreset = useSessionStore((s) => s.applyModelPreset);
   const setThinkingLevel = useSessionStore((s) => s.setThinkingLevel);
   const draftPlanMode = useSessionStore((s) => s.draftPlanMode);
   const togglePlanMode = useSessionStore((s) => s.togglePlanMode);
@@ -86,10 +89,12 @@ export const Composer: React.FC<ComposerProps> = ({
   const lastModelId = useAppStore((s) => s.lastModelId);
   const lastThinkingLevel = useAppStore((s) => s.lastThinkingLevel);
   const cwd = useWorkspaceStore((s) => s.cwd);
+  const projectCwd = useWorkspaceStore((s) => s.projectCwd);
   const { t } = useI18n();
 
   const [notice, setNotice] = useState<{ text: string; isError: boolean } | null>(null);
   const [permMenuOpen, setPermMenuOpen] = useState(false);
+  const [applyingPreset, setApplyingPreset] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const noticeTimerRef = useRef<number | null>(null);
@@ -299,16 +304,22 @@ export const Composer: React.FC<ComposerProps> = ({
     bundle?.effectiveSettings.defaultThinkingLevel ??
     "off";
   const visibleThinkingOptions = useMemo(() => {
-    const configured = displayModelObj?.reasoningLevels;
-    if (!configured || configured.length === 0) return THINKING_OPTIONS;
-    const allowed = new Set(configured.map((lv) => lv.level.toLowerCase()));
-    return THINKING_OPTIONS.filter(
-      (opt) =>
-        opt.value === "off" ||
-        allowed.has(opt.value) ||
-        (opt.value === "xhigh" && allowed.has("max"))
-    );
-  }, [displayModelObj?.reasoningLevels]);
+    const allowed = modelThinkingLevels(displayModelObj);
+    return THINKING_OPTIONS.filter((option) => allowed.includes(option.value));
+  }, [displayModelObj]);
+
+  const selectPreset = async (choice: ModelPresetChoice) => {
+    setApplyingPreset(true);
+    try {
+      if (hasSession) {
+        await applyModelPreset(choice);
+      } else if (cwd) {
+        await createNewSession(cwd, undefined, undefined, undefined, undefined, choice);
+      }
+    } finally {
+      setApplyingPreset(false);
+    }
+  };
 
   return (
     <div className="relative w-full">
@@ -467,7 +478,13 @@ export const Composer: React.FC<ComposerProps> = ({
               suppressSlashAcRef.current = false;
               setText(e.target.value);
             }}
-            onKeyDown={handleKeyDown}
+            onKeyDown={(event) => {
+              if (applyingPreset && event.key === "Enter" && !event.shiftKey) {
+                if (!event.nativeEvent.isComposing) event.preventDefault();
+                return;
+              }
+              handleKeyDown(event);
+            }}
             onPaste={handlePaste}
             placeholder={
               isWorkspaceTrigger
@@ -539,7 +556,7 @@ export const Composer: React.FC<ComposerProps> = ({
               >
                 <button
                   type="button"
-                  disabled={!cwd || !hasDraft}
+                  disabled={!cwd || !hasDraft || applyingPreset}
                   onClick={(e) => {
                     e.stopPropagation();
                     void handleSubmit();
@@ -673,6 +690,7 @@ export const Composer: React.FC<ComposerProps> = ({
         <div className="flex items-center gap-1 shrink-0">
           {(hasSession || cwd) && (
             <ModelEffortSelector
+              key={JSON.stringify([projectCwd, sessionId])}
               models={allModels}
               selected={displayModelObj}
               unlistedModelId={hasSelectedProvider ? activeModelId?.trim() || undefined : undefined}
@@ -680,6 +698,10 @@ export const Composer: React.FC<ComposerProps> = ({
               isScoped={isScoped}
               thinkingLevel={effectiveThinkingLevel}
               thinkingOptions={visibleThinkingOptions}
+              projectCwd={cwd ? projectCwd : ""}
+              presetDisabled={isRunning || isCompacting}
+              applyingPreset={applyingPreset}
+              onSelectPreset={selectPreset}
               onSelectModel={async (model) => {
                 if (!hasSession && cwd) {
                   await createNewSession(cwd, model.provider, model.id, effectiveThinkingLevel);

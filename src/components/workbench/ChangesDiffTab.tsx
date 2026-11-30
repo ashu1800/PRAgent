@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { RefreshCw, FileDiff } from "lucide-react";
+import { RefreshCw, FileDiff, GitPullRequest } from "lucide-react";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
@@ -7,6 +7,7 @@ import { Tooltip } from "@/components/ui/Tooltip";
 import { DiffView } from "@/components/tools/DiffView";
 import { appPrompt } from "@/components/ui/AppDialog";
 import { api } from "@/lib/tauri";
+import { PullRequestPanel } from "./PullRequestPanel";
 
 type DiffGroup = "staged" | "unstaged";
 
@@ -24,6 +25,7 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [committed, setCommitted] = useState<string | null>(null);
+  const [showPullRequest, setShowPullRequest] = useState(false);
   const { t } = useI18n();
 
   if (!cwd) {
@@ -93,18 +95,24 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
   return (
     <div className="flex h-full flex-col">
       <div className="flex items-center justify-between border-b border-bd-subtle px-3 py-1.5 text-[11px] text-tx-muted">
-        <span>{t("changes.gitHeader", { count: gitDiff?.files.length ?? 0 })}</span>
-        <Tooltip content={t("changes.refresh")}>
-          <button
-            type="button"
-            onClick={refreshGitDiff}
-            className="p-1 rounded hover:bg-hover hover:text-tx-primary"
-            aria-label={t("changes.refresh")}
-          >
-            <RefreshCw className="w-3 h-3" />
+        <span>{showPullRequest ? t("pr.remoteReview") : t("changes.gitHeader", { count: gitDiff?.files.length ?? 0 })}</span>
+        <div className="flex items-center gap-1">
+          <button type="button" aria-pressed={showPullRequest} onClick={() => setShowPullRequest((previous) => !previous)}
+            className={`inline-flex min-h-8 items-center gap-1.5 rounded px-2 focus-visible:ring-1 focus-visible:ring-accent ${showPullRequest ? "bg-active text-accent" : "text-tx-secondary hover:bg-hover"}`}>
+            <GitPullRequest aria-hidden="true" className="size-3.5" />{t("pr.title")}
           </button>
-        </Tooltip>
+          {!showPullRequest && (
+            <Tooltip content={t("changes.refresh")}>
+              <button type="button" onClick={refreshGitDiff} aria-label={t("changes.refresh")}
+                className="rounded p-1 hover:bg-hover hover:text-tx-primary">
+                <RefreshCw className="size-3" />
+              </button>
+            </Tooltip>
+          )}
+        </div>
       </div>
+
+      {showPullRequest ? <PullRequestPanel key={JSON.stringify([cwd, gitDiff?.branch, gitDiff?.headSha])} cwd={cwd} /> : <>
 
       <div className="flex shrink-0 items-center gap-1 border-b border-bd-subtle px-2 py-1 text-[11px]" role="tablist">
         {(["staged", "unstaged"] as const).map((key) => (
@@ -205,6 +213,7 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
           </button>
         </div>
       )}
+      </>}
     </div>
   );
 }

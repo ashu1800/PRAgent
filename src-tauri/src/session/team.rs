@@ -140,7 +140,7 @@ impl TeamState {
             SessionPayload::TeamModeChange { enabled } => {
                 self.mode_override = Some(*enabled);
             }
-            SessionPayload::TeamTaskUpdate { task } => {
+            SessionPayload::TeamTaskUpdate { task, .. } => {
                 if let Some(num) = task
                     .id
                     .strip_prefix("task-")
@@ -641,7 +641,10 @@ mod tests {
             .unwrap();
         assert_eq!(t1.id, "task-1");
         assert_eq!(t1.write_scopes, vec!["src-tauri/src/agent"]);
-        state.apply_payload(&SessionPayload::TeamTaskUpdate { task: t1 });
+        state.apply_payload(&SessionPayload::TeamTaskUpdate {
+            task: t1,
+            completion: None,
+        });
 
         let t2 = state
             .prepare_create(CreateTeamTaskRequest {
@@ -652,7 +655,10 @@ mod tests {
             })
             .unwrap();
         assert_eq!(t2.id, "task-2");
-        state.apply_payload(&SessionPayload::TeamTaskUpdate { task: t2 });
+        state.apply_payload(&SessionPayload::TeamTaskUpdate {
+            task: t2,
+            completion: None,
+        });
 
         let view = state.to_view();
         assert_eq!(view.tasks.len(), 2);
@@ -698,7 +704,10 @@ mod tests {
         assert_eq!(claimed.revision, 2);
         assert_eq!(claimed.status, TeamTaskStatus::InProgress);
         assert_eq!(claimed.owner_name.as_deref(), Some("backend"));
-        state.apply_payload(&SessionPayload::TeamTaskUpdate { task: claimed });
+        state.apply_payload(&SessionPayload::TeamTaskUpdate {
+            task: claimed,
+            completion: None,
+        });
 
         let conflict = state
             .prepare_update(
@@ -750,7 +759,10 @@ mod tests {
                 },
             )
             .unwrap();
-        state.apply_payload(&SessionPayload::TeamTaskUpdate { task: done1 });
+        state.apply_payload(&SessionPayload::TeamTaskUpdate {
+            task: done1,
+            completion: None,
+        });
 
         let view2 = state.to_view();
         assert!(view2.tasks[1].ready);
@@ -829,7 +841,10 @@ mod tests {
                 write_scopes: vec![],
             })
             .unwrap();
-        state.apply_payload(&SessionPayload::TeamTaskUpdate { task: t1.clone() });
+        state.apply_payload(&SessionPayload::TeamTaskUpdate {
+            task: t1.clone(),
+            completion: None,
+        });
 
         let claimed = state
             .prepare_update(
@@ -847,12 +862,16 @@ mod tests {
             )
             .unwrap();
         state.apply_payload(&SessionPayload::TeamTaskUpdate {
+            completion: None,
             task: claimed.clone(),
         });
         assert_eq!(state.tasks[0].revision, 2);
 
         // Replaying an older snapshot of the same task must not roll the state back.
-        state.apply_payload(&SessionPayload::TeamTaskUpdate { task: t1 });
+        state.apply_payload(&SessionPayload::TeamTaskUpdate {
+            task: t1,
+            completion: None,
+        });
         assert_eq!(state.tasks[0].revision, 2);
         assert_eq!(state.tasks[0].status, TeamTaskStatus::InProgress);
     }

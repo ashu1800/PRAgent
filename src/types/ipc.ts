@@ -1,5 +1,26 @@
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
+export type ModelPresetSlot = "fast" | "deep" | "review";
+
+export interface ModelPreset {
+  provider: string;
+  modelId: string;
+  thinkingLevel: ThinkingLevel;
+}
+
+export type ModelPresets = Partial<Record<ModelPresetSlot, ModelPreset>>;
+
+export interface ModelPresetChoice {
+  slot: ModelPresetSlot;
+  expected: ModelPreset;
+}
+
+export interface AppliedModelPreset extends ModelPreset {
+  contextWindow: number;
+  activeLeafId: string;
+  totalEntries: number;
+}
+
 export type ApiProtocol =
   | "anthropic-messages"
   | "openai-completions"
@@ -282,6 +303,33 @@ export interface TeamView {
   tasks: TeamTaskView[];
 }
 
+export type TaskEvidenceTarget =
+  | { kind: "timeline"; treeId: string; taskId: string }
+  | { kind: "team"; taskId: string };
+
+export interface TaskEvidence {
+  sourceAgent: string | null;
+  edits: Array<{
+    id: string;
+    path: string;
+    tool: string;
+    addedLines: number;
+    removedLines: number;
+    hunks: DiffHunk[];
+    truncated: boolean;
+  }>;
+  commands: Array<{
+    id: string;
+    command: string;
+    output: string;
+    exitCode: number | null;
+    outcome: "succeeded" | "failed" | "notRecorded";
+    isTest: boolean;
+    truncated: boolean;
+  }>;
+  truncated: boolean;
+}
+
 export interface PiSettings {
   $schema?: string;
   defaultProvider?: string;
@@ -381,6 +429,7 @@ export interface ModelDefinition {
   input?: string[];
   contextWindow?: number;
   maxTokens?: number;
+  compactionKeepRecentTokens?: number;
   cost?: ModelCost;
   headers?: Record<string, string>;
   compat?: OpenAiCompat;
@@ -487,6 +536,7 @@ export interface ResolvedModel {
   supportsImage: boolean;
   contextWindow: number;
   maxTokens: number;
+  compactionKeepRecentTokens?: number;
   headers: Record<string, string>;
   cost?: ModelCost;
 }
@@ -572,11 +622,17 @@ export interface ProviderTestReport {
   baseUrl: string;
   api: ApiProtocol;
   ok: boolean;
+  outcome: "catalogAvailable" | "authRejected" | "invalidCatalog" | "httpError" | "unreachable";
   statusCode?: number;
   latencyMs: number;
   modelCount?: number;
   authSource: string;
   message: string;
+}
+
+export interface ModelProbeReport {
+  outcome: "passed" | "timeout" | "noText" | "requestFailed";
+  latencyMs: number;
 }
 
 export interface DoctorReport {
@@ -1030,7 +1086,28 @@ export interface FilePreviewPayload {
   mimeType?: string;
   size: number;
   truncated: boolean;
+  revision?: string;
 }
+
+export type NavigationMode = "definition" | "references" | "text";
+
+export interface NavigationLocation {
+  path: string;
+  line: number;
+  column: number;
+}
+
+export interface NavigationRequest {
+  path: string;
+  revision: string;
+  line: number;
+  column: number;
+  mode: NavigationMode;
+}
+
+export type NavigationResult =
+  | { status: "found"; mode: NavigationMode; locations: NavigationLocation[]; omitted: boolean; limited: boolean }
+  | { status: "untrusted" | "unsupported" | "missingServer" | "stale" | "invalidPosition" | "busy" | "timedOut" | "unavailable" };
 
 export interface GitFileDiff {
   path: string;
@@ -1040,9 +1117,36 @@ export interface GitFileDiff {
   hunks: DiffHunk[];
 }
 
+export type PullRequestCheckState = "passed" | "failed" | "pending" | "skipped" | "cancelled" | "unreported";
+
+export interface PullRequestReview {
+  repository: string;
+  number: number;
+  title: string;
+  state: string;
+  isDraft: boolean;
+  baseRef: string;
+  headRef: string;
+  headSha: string;
+  localSha: string | null;
+  checksState: PullRequestCheckState;
+  checks: Array<{ name: string; state: PullRequestCheckState; detail: string }>;
+  moreChecks: boolean;
+  changedFiles: number;
+  files: Array<{ path: string; changeType: string; additions: number; deletions: number }>;
+  moreFiles: boolean;
+}
+
+export type PullRequestLookup =
+  | { status: "found"; review: PullRequestReview }
+  | { status: "notFound"; repository: string; branch: string | null }
+  | { status: "ambiguous"; repository: string; numbers: number[] }
+  | { status: "noRepository" | "unsupportedRemote" | "missingCli" | "needsBranch" | "invalidNumber" | "unauthorized" | "rateLimited" | "timedOut" | "unavailable" };
+
 export interface GitWorkspaceDiff {
   isGitRepo: boolean;
   branch?: string | null;
+  headSha?: string | null;
   files: GitFileDiff[];
   staged: GitFileDiff[];
   unstaged: GitFileDiff[];

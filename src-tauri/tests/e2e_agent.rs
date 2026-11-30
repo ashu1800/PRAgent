@@ -19,11 +19,14 @@ use pragent_lib::agent::user_question::{self, UserQuestionReply};
 use pragent_lib::cli::{parse_cli_args, run_rpc_io};
 use pragent_lib::config::auth::{AuthCredential, AuthStore};
 use pragent_lib::config::models::{
-    save_models_config, ApiProtocol, ModelDefinition, ModelsConfig, ProviderConfig,
+    load_models_config, save_models_config, ApiProtocol, ModelDefinition, ModelsConfig,
+    ProviderConfig,
 };
 use pragent_lib::config::oauth::{run_oauth_pkce_login, OAuthLoginParams};
 use pragent_lib::config::paths::PiPaths;
-use pragent_lib::config::settings::{save_settings, PiSettings, RetrySettings, ThinkingLevel};
+use pragent_lib::config::settings::{
+    save_settings, CompactionSettings, PiSettings, RetrySettings, ThinkingLevel,
+};
 use pragent_lib::config::write_file_atomic;
 use pragent_lib::error::AppError;
 use pragent_lib::llm::{AgentMessage, StopReason, UserContentPart};
@@ -273,6 +276,7 @@ fn write_mock_provider_config(
                 input: Some(vec!["text".to_string()]),
                 context_window: Some(context_window),
                 max_tokens: Some(4096),
+                compaction_keep_recent_tokens: None,
                 cost: None,
                 headers: None,
                 compat: None,
@@ -1188,6 +1192,7 @@ async fn e2e_anthropic_responses_gemini_protocols() {
                     input: Some(vec!["text".to_string()]),
                     context_window: Some(100_000),
                     max_tokens: Some(4096),
+                    compaction_keep_recent_tokens: None,
                     cost: None,
                     headers: None,
                     compat: None,
@@ -1713,9 +1718,15 @@ async fn e2e_abort_and_overflow_compaction_recovery() {
         "m",
         128_000,
     );
+    let models_path = PiPaths::resolve_with_dir(Some(&agent_dir)).models_path();
+    let mut models = load_models_config(&models_path).unwrap();
+    models.providers.get_mut("oai").unwrap().models[0].compaction_keep_recent_tokens =
+        std::num::NonZeroU32::new(14);
+    save_models_config(&models_path, &models).unwrap();
 
     let mut mgr2 =
         SessionManager::create_in_memory(&ws, "oai", "m", ThinkingLevel::Off, None).unwrap();
+    let mut last_historical_reply = String::new();
     for i in 0..8 {
         mgr2.append_payload(SessionPayload::Message {
             message: AgentMessage::User {
@@ -1726,21 +1737,23 @@ async fn e2e_abort_and_overflow_compaction_recovery() {
             },
         })
         .unwrap();
-        mgr2.append_payload(SessionPayload::Message {
-            message: AgentMessage::Assistant {
-                content: vec![pragent_lib::llm::AssistantContentPart::Text {
-                    text: format!("Historical reply {i} {}", "y".repeat(400)),
-                }],
-                api: ApiProtocol::OpenaiCompletions,
-                provider: "oai".to_string(),
-                model: "m".to_string(),
-                usage: None,
-                stop_reason: Some(StopReason::Stop),
-                error_message: None,
-                timestamp: 200 + i,
-            },
-        })
-        .unwrap();
+        last_historical_reply = mgr2
+            .append_payload(SessionPayload::Message {
+                message: AgentMessage::Assistant {
+                    content: vec![pragent_lib::llm::AssistantContentPart::Text {
+                        text: format!("Historical reply {i} {}", "y".repeat(400)),
+                    }],
+                    api: ApiProtocol::OpenaiCompletions,
+                    provider: "oai".to_string(),
+                    model: "m".to_string(),
+                    usage: None,
+                    stop_reason: Some(StopReason::Stop),
+                    error_message: None,
+                    timestamp: 200 + i,
+                },
+            })
+            .unwrap()
+            .id;
     }
     let sid2 = mgr2.header.id.clone();
     let s_arc2 = Arc::new(tokio::sync::Mutex::new(mgr2));
@@ -1768,11 +1781,14 @@ async fn e2e_abort_and_overflow_compaction_recovery() {
         EventSink::Channel(tx2),
     ));
 
-    let mut saw_compaction = false;
+    let mut retained_entry = None;
     let mut final_text = String::new();
     while let Some(ev) = recv_ev(&mut rx2).await {
         match ev {
-            AgentStreamEvent::CompactionEnd { .. } => saw_compaction = true,
+            AgentStreamEvent::CompactionEnd {
+                first_kept_entry_id,
+                ..
+            } => retained_entry = Some(first_kept_entry_id),
             AgentStreamEvent::TextDelta { delta, .. } => final_text.push_str(&delta),
             AgentStreamEvent::RunFinished { status, error, .. } => {
                 assert_eq!(status, "completed", "error: {error:?}");
@@ -1781,9 +1797,116 @@ async fn e2e_abort_and_overflow_compaction_recovery() {
             _ => {}
         }
     }
-    assert!(saw_compaction);
+    assert_eq!(retained_entry, Some(last_historical_reply));
     assert_eq!(final_text, "Recovered after compaction");
 
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
+async fn e2e_model_retention_controls_automatic_and_manual_rpc_compaction() {
+    let (base, agent_dir, ws) = new_temp_env("model_compaction");
+    let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
+    save_settings(
+        &paths.global_settings_path(),
+        &PiSettings {
+            compaction: Some(CompactionSettings {
+                reserve_tokens: Some(11_900),
+                keep_recent_tokens: Some(1_600),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    for mode in ["compact", "prompt"] {
+        let mut replies = vec![openai_chat_text_sse("History summary")];
+        if mode == "prompt" {
+            replies.push(openai_chat_text_sse("Work continued"));
+        }
+        let server = MockServer::start(replies).await;
+        write_mock_provider_config(
+            &agent_dir,
+            "oai",
+            &server.base_url,
+            ApiProtocol::OpenaiCompletions,
+            "m",
+            12_000,
+        );
+        let mut config = load_models_config(&paths.models_path()).unwrap();
+        config.providers.get_mut("oai").unwrap().models[0].compaction_keep_recent_tokens =
+            std::num::NonZeroU32::new(18);
+        save_models_config(&paths.models_path(), &config).unwrap();
+
+        let mut mgr =
+            SessionManager::create_in_memory(&ws, "oai", "m", ThinkingLevel::Off, None).unwrap();
+        let mut expected = String::new();
+        for marker in ["oldest", "older", "recent"] {
+            expected = mgr
+                .append_payload(SessionPayload::Message {
+                    message: AgentMessage::User {
+                        content: vec![UserContentPart::Text {
+                            text: format!("{marker} {}", "x".repeat(400)),
+                        }],
+                        timestamp: Utc::now().timestamp_millis(),
+                    },
+                })
+                .unwrap()
+                .id;
+        }
+        let (mut writer, server_rx) = tokio::io::duplex(64 * 1024);
+        let (server_tx, client_rx) = tokio::io::duplex(64 * 1024);
+        let rpc = tokio::spawn(run_rpc_io(
+            server_rx,
+            server_tx,
+            mgr,
+            AgentRunOptions::default(),
+            Some(agent_dir.clone()),
+        ));
+        writer
+            .write_all(
+                format!(
+                    "{}\n",
+                    json!({"type": mode, "id": mode, "message": "continue after trigger"})
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut reader = BufReader::new(client_rx).lines();
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            let mut saw_cut = false;
+            while let Some(line) = reader.next_line().await.unwrap() {
+                let event: Value = serde_json::from_str(&line).unwrap();
+                if event["id"] == mode {
+                    assert_eq!(event["success"], true, "{event}");
+                    if mode == "compact" {
+                        assert_eq!(event["data"]["firstKeptEntryId"], expected, "{event}");
+                        return;
+                    }
+                }
+                if event["type"] == "compactionEnd" {
+                    assert_eq!(event["firstKeptEntryId"], expected, "{event}");
+                    saw_cut = true;
+                }
+                if event["type"] == "runFinished" {
+                    assert_eq!(event["status"], "completed", "{event}");
+                    assert!(saw_cut);
+                    return;
+                }
+            }
+            panic!("RPC closed before confirming compaction ({mode})");
+        })
+        .await
+        .unwrap();
+        drop(writer);
+        rpc.await.unwrap().unwrap();
+        assert_eq!(
+            server.requests.lock().await.len(),
+            if mode == "prompt" { 2 } else { 1 }
+        );
+    }
     let _ = std::fs::remove_dir_all(base);
 }
 
@@ -4708,6 +4831,23 @@ async fn e2e_agent_team_collaboration() {
     );
     assert_eq!(loaded.team_view.tasks[1].id, "task-2");
     assert!(loaded.team_view.tasks[1].ready);
+    let completion = reloaded
+        .active_path_entries()
+        .into_iter()
+        .find_map(|entry| match &entry.payload {
+            SessionPayload::TeamTaskUpdate { task, completion } if task.id == "task-1" => {
+                completion.as_ref()
+            }
+            _ => None,
+        })
+        .expect("the worker's task completion stores a receipt anchor");
+    assert_eq!(completion.root_session_id, sid);
+    assert_eq!(completion.agent_name, "worker-a");
+    assert_eq!(completion.tool_call_id, "tw_done");
+    assert_eq!(
+        loaded.team_view.tasks[0].owner_id.as_deref(),
+        Some(completion.session_id.as_str())
+    );
 
     let _ = std::fs::remove_dir_all(base);
 }

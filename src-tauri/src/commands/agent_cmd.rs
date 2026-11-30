@@ -15,6 +15,7 @@ use crate::agent::state::{
     ActiveRunHandle, AppRuntimeState, PlanReviewDecision, QueuedInput, ToolApprovalDecision,
 };
 use crate::agent::user_question::{self, UserQuestionReply};
+use crate::config::model_presets::{ModelPreset, ModelPresetChoice};
 use crate::config::models::{build_resolved_providers, find_resolved_model, load_models_config};
 use crate::config::paths::PiPaths;
 use crate::config::settings::{
@@ -23,6 +24,7 @@ use crate::config::settings::{
 use crate::error::{AppError, AppResult};
 use crate::llm::{AgentMessage, ImageAttachment, ToolResultContentPart, UserContentPart};
 use crate::session::goal::{human_goal_action, GoalState, DEFAULT_MAX_GOAL_ROUNDS};
+use crate::session::manager::{short_id, SessionManager};
 use crate::session::schema::{DisplayEntry, SessionPayload};
 use crate::tools::bash::BashTool;
 use crate::tools::read::{image_mime_for_path, normalize_image_for_llm};
@@ -273,13 +275,71 @@ pub async fn agent_set_model(
         effective.default_thinking_level.unwrap_or(current_thinking)
     };
 
-    mgr.append_payload(SessionPayload::ModelChange { provider, model_id })?;
+    mgr.append_payload(SessionPayload::ModelChange {
+        provider,
+        model_id,
+        thinking_level: None,
+    })?;
     if target_thinking != current_thinking {
         mgr.append_payload(SessionPayload::ThinkingLevelChange {
             thinking_level: target_thinking,
         })?;
     }
     Ok(target_thinking)
+}
+
+#[tauri::command]
+pub async fn agent_apply_model_preset(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+    choice: ModelPresetChoice,
+) -> AppResult<AppliedModelPreset> {
+    let session = loaded_session(&state, &session_id)?;
+    let mut mgr = session.lock().await;
+    apply_model_preset(&state, &PiPaths::resolve(), &mut mgr, &choice)
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppliedModelPreset {
+    #[serde(flatten)]
+    preset: ModelPreset,
+    context_window: u32,
+    active_leaf_id: String,
+    total_entries: usize,
+}
+
+fn apply_model_preset(
+    state: &AppRuntimeState,
+    paths: &PiPaths,
+    mgr: &mut SessionManager,
+    choice: &ModelPresetChoice,
+) -> AppResult<AppliedModelPreset> {
+    if state.is_running(&mgr.header.id) || state.is_branch_switching(&mgr.header.id) {
+        return Err(AppError::Session(
+            "Model presets can only be applied to an idle session".into(),
+        ));
+    }
+    mgr.header.ensure_workspace_available()?;
+    let (preset, context_window) = choice.resolve(
+        paths,
+        Path::new(mgr.header.project_cwd()),
+        Path::new(&mgr.header.cwd),
+    )?;
+    let entry = mgr.append_durable_payload(
+        short_id(),
+        SessionPayload::ModelChange {
+            provider: preset.provider.clone(),
+            model_id: preset.model_id.clone(),
+            thinking_level: Some(preset.thinking_level),
+        },
+    )?;
+    Ok(AppliedModelPreset {
+        preset,
+        context_window,
+        active_leaf_id: entry.id,
+        total_entries: mgr.entries.len(),
+    })
 }
 
 #[tauri::command]
@@ -816,4 +876,191 @@ pub(crate) fn is_read_only_permission(mode: Option<&str>) -> bool {
         mode.map(|m| m.trim().to_ascii_lowercase()).as_deref(),
         Some("readonly" | "read_only" | "read-only")
     )
+}
+
+#[cfg(test)]
+mod model_preset_tests {
+    use super::*;
+    use crate::config::model_presets::{ModelPresetSlot, ModelPresets};
+    use crate::config::project_trust::{set_project_trust, ProjectTrust};
+    use crate::config::settings::PiSettings;
+    use crate::workspace::worktree::SessionWorktree;
+    use std::fs;
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            let path =
+                std::env::temp_dir().join(format!("pragent-presets-{}", uuid::Uuid::new_v4()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn presets_are_project_local_durable_and_checked_against_the_execution_workspace() {
+        let fixture = Fixture::new();
+        let paths = PiPaths::resolve_with_dir(Some(&fixture.0.join("agent")));
+        let project = fixture.0.join("原项目");
+        let other = fixture.0.join("other");
+        let worktree = fixture.0.join("worktree");
+        let git_dir = fixture.0.join("git-registration");
+        for dir in [&paths.agent_dir, &project, &other, &worktree, &git_dir] {
+            fs::create_dir(dir).unwrap();
+        }
+        fs::write(worktree.join(".git"), "gitdir: ../git-registration\n").unwrap();
+        fs::write(git_dir.join("gitdir"), "../worktree/.git\n").unwrap();
+        fs::write(git_dir.join("HEAD"), "ref: refs/heads/test\n").unwrap();
+        fs::write(
+            paths.models_path(),
+            serde_json::to_vec(&json!({
+                "providers": {"local": {"baseUrl": "https://example.invalid", "models": [
+                    {"id": "fast"}, {"id": "reasoning", "reasoning": true, "contextWindow": 64000,
+                        "reasoningLevels": [{"level": "high", "apiValue": "high"}]}
+                ]}}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let settings = PiSettings {
+            default_thinking_level: Some(ThinkingLevel::Low),
+            permission_mode: Some("confirm".into()),
+            ..Default::default()
+        };
+        save_settings(&paths.global_settings_path(), &settings).unwrap();
+        let before = fs::read(paths.global_settings_path()).unwrap();
+
+        let slot = ModelPresetSlot::Review;
+        let preset = ModelPreset {
+            provider: "local".into(),
+            model_id: "reasoning".into(),
+            thinking_level: ThinkingLevel::High,
+        };
+        let choice = ModelPresetChoice {
+            slot,
+            expected: preset.clone(),
+        };
+        let presets = ModelPresets::for_project(&paths, &project).unwrap();
+        presets.save(slot, Some(&preset)).unwrap();
+        assert_eq!(
+            ModelPresets::for_project(&paths, &project.join("."))
+                .unwrap()
+                .load(slot)
+                .unwrap(),
+            Some(preset.clone())
+        );
+        assert_eq!(
+            ModelPresets::for_project(&paths, &other)
+                .unwrap()
+                .load(slot)
+                .unwrap(),
+            None
+        );
+        assert!(ModelPreset {
+            model_id: "missing".into(),
+            ..preset.clone()
+        }
+        .validate_model(&paths)
+        .is_err());
+        assert!(ModelPreset {
+            thinking_level: ThinkingLevel::Minimal,
+            ..preset.clone()
+        }
+        .validate_model(&paths)
+        .is_err());
+        assert!(ModelPreset {
+            model_id: "fast".into(),
+            ..preset.clone()
+        }
+        .validate_model(&paths)
+        .is_err());
+
+        let mut mgr = SessionManager::create_with_options(
+            &worktree,
+            Some(&paths.sessions_dir),
+            true,
+            "local",
+            "fast",
+            ThinkingLevel::Off,
+            None,
+        )
+        .unwrap();
+        mgr.header.worktree = Some(SessionWorktree {
+            project_cwd: project.to_string_lossy().into_owned(),
+            branch: "test".into(),
+            base_commit: String::new(),
+            git_dir: git_dir.canonicalize().unwrap(),
+        });
+        mgr.header.ensure_workspace_available().unwrap();
+        let state = AppRuntimeState::new();
+        let initial_count = mgr.entries.len();
+        let sid = mgr.header.id.clone();
+        state
+            .active_runs
+            .insert(sid.clone(), ActiveRunHandle::new("run".into()));
+        assert!(matches!(
+            apply_model_preset(&state, &paths, &mut mgr, &choice),
+            Err(AppError::Session(_))
+        ));
+        state.active_runs.remove(&sid);
+        assert!(state.try_begin_branch_switch(&sid));
+        assert!(matches!(
+            apply_model_preset(&state, &paths, &mut mgr, &choice),
+            Err(AppError::Session(_))
+        ));
+        state.end_branch_switch(&sid);
+
+        let set_scope = |cwd: &Path| {
+            let revision = ProjectTrust::inspect(&paths, cwd)
+                .unwrap()
+                .status()
+                .revision;
+            set_project_trust(&paths, cwd, &revision, true).unwrap();
+            fs::create_dir_all(paths.project_dir(cwd)).unwrap();
+            save_settings(
+                &paths.project_settings_path(cwd),
+                &PiSettings {
+                    enabled_models: Some(vec!["local/fast".into()]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        };
+        set_scope(&project);
+        assert!(choice.resolve(&paths, &project, &project).is_err());
+        assert!(choice.resolve(&paths, &project, &worktree).is_ok());
+        set_scope(&worktree);
+        assert!(matches!(
+            apply_model_preset(&state, &paths, &mut mgr, &choice),
+            Err(AppError::Config(_))
+        ));
+        assert_eq!(mgr.entries.len(), initial_count);
+        fs::remove_file(paths.project_settings_path(&worktree)).unwrap();
+
+        let applied = apply_model_preset(&state, &paths, &mut mgr, &choice).unwrap();
+        assert_eq!(applied.context_window, 64000);
+        assert_eq!(applied.preset, preset);
+        assert_eq!(mgr.entries.len(), initial_count + 1);
+        let reopened = SessionManager::open(&mgr.file_path)
+            .unwrap()
+            .build_context(&settings);
+        assert_eq!(reopened.active_provider, "local");
+        assert_eq!(reopened.active_model_id, "reasoning");
+        assert_eq!(reopened.thinking_level, ThinkingLevel::High);
+        assert_eq!(fs::read(paths.global_settings_path()).unwrap(), before);
+
+        presets.save(slot, None).unwrap();
+        assert!(matches!(
+            apply_model_preset(&state, &paths, &mut mgr, &choice),
+            Err(AppError::Config(_))
+        ));
+        assert_eq!(mgr.entries.len(), initial_count + 1);
+    }
 }

@@ -1,0 +1,45 @@
+import { expect, test } from "@playwright/test";
+
+test("model compaction retention rejects invalid drafts and saves or clears the override", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  await page.locator("aside").first().getByRole("button", { name: "设置", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "设置" });
+  await settings.getByRole("button", { name: "模型", exact: true }).click();
+  await settings.getByRole("button", { name: "编辑", exact: true }).click();
+  const expandModel = () => settings.getByRole("button", { name: "Mock Sonnet", exact: true, expanded: false }).click();
+  await expandModel();
+
+  const budget = settings.getByRole("textbox", { name: "压缩时保留的近期 token 数" });
+  const save = settings.getByRole("button", { name: "保存更改", exact: true });
+  const calls = () => page.evaluate(() => window.__PRAGENT_MOCK__?.calls.filter((call) => call === "config_save_models") ?? []);
+  const savedBudget = () => page.evaluate(async () => {
+    const ipc = (window as unknown as {
+      __TAURI_INTERNALS__: { invoke(cmd: string): Promise<import("../../src/types/ipc").ConfigBundle> };
+    }).__TAURI_INTERNALS__;
+    return (await ipc.invoke("config_get_state")).modelsConfig.providers.mock.models[0].compactionKeepRecentTokens;
+  });
+
+  await expect(budget).toHaveAttribute("placeholder", "沿用当前压缩设置");
+  for (const invalid of ["0", "-1", "1.5", "4294967296"]) {
+    await budget.fill(invalid);
+    await expect(budget).toHaveAttribute("aria-invalid", "true");
+    await expect(save).toBeDisabled();
+  }
+  expect(await calls()).toHaveLength(0);
+
+  await budget.fill("6400");
+  await expect(budget).toHaveAttribute("aria-invalid", "false");
+  await save.click();
+  await expect.poll(calls).toHaveLength(1);
+  await expect.poll(savedBudget).toBe(6400);
+  await expandModel();
+  await expect(budget).toHaveValue("6400");
+
+  await budget.fill("");
+  await save.click();
+  await expect.poll(calls).toHaveLength(2);
+  await expect.poll(savedBudget).toBeUndefined();
+  await expandModel();
+  await expect(budget).toHaveValue("");
+  await expect(budget).toHaveAttribute("placeholder", "沿用当前压缩设置");
+});

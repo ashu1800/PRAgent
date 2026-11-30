@@ -26,7 +26,7 @@ use crate::error::{AppError, AppResult};
 use crate::llm::registry::ProviderRegistry;
 use crate::llm::{AgentMessage, ImageAttachment, ToolResultContentPart, UserContentPart};
 use crate::resources::{expand_resource_prompt, load_resources_with_paths};
-use crate::session::compaction::run_compaction;
+use crate::session::compaction::{keep_recent_tokens, run_compaction};
 use crate::session::export::export_session_to_html;
 use crate::session::goal::{human_goal_action, DEFAULT_MAX_GOAL_ROUNDS};
 use crate::session::manager::{SessionLoadedState, SessionManager};
@@ -754,6 +754,7 @@ fn open_or_create_cli_session(
         mgr.append_payload(SessionPayload::ModelChange {
             provider: init_provider,
             model_id: init_model,
+            thinking_level: None,
         })?;
     }
     if let Some(th) = args.thinking.or(suffix_thinking) {
@@ -1778,6 +1779,7 @@ where
                 mgr.append_payload(SessionPayload::ModelChange {
                     provider: provider.clone(),
                     model_id: model_id.clone(),
+                    thinking_level: None,
                 })?;
                 Ok(Some(json!({ "provider": provider, "modelId": model_id })))
             }
@@ -1807,6 +1809,7 @@ where
                     mgr.append_payload(SessionPayload::ModelChange {
                         provider: next.provider.clone(),
                         model_id: next.id.clone(),
+                        thinking_level: None,
                     })?;
                     Ok(Some(json!({
                         "provider": next.provider,
@@ -1940,11 +1943,11 @@ where
             } => {
                 let session_arc = get_rpc_session(&state, &current_session_id)?;
                 let paths = PiPaths::resolve_with_dir(run_opts.agent_dir_override.as_deref());
-                let settings = load_settings(&paths.global_settings_path()).unwrap_or_default();
                 let models_cfg = load_models_config(&paths.models_path()).unwrap_or_default();
                 let providers = build_resolved_providers(&models_cfg);
                 let auth_store = AuthStore::load(&paths.auth_path()).unwrap_or_default();
                 let mut mgr = session_arc.lock().await;
+                let settings = effective_cli_settings(&paths, Path::new(&mgr.header.cwd));
                 let built = mgr.build_context(&settings);
                 let model = crate::config::models::find_resolved_model(
                     &providers,
@@ -1961,17 +1964,12 @@ where
                 });
                 let registry = ProviderRegistry::new();
                 let llm = registry.get(model.api);
-                let keep = settings
-                    .compaction
-                    .as_ref()
-                    .and_then(|c| c.keep_recent_tokens)
-                    .unwrap_or(20_000);
                 let out = run_compaction(
                     &mut mgr,
                     llm.as_ref(),
                     &model,
                     api_key,
-                    keep,
+                    keep_recent_tokens(&model, &settings),
                     custom_instructions.as_deref(),
                     CancellationToken::new(),
                 )

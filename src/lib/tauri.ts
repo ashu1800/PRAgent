@@ -20,12 +20,21 @@ import type {
   McpState,
   McpToolExposure,
   ModelDefinition,
+  ModelPreset,
+  ModelPresetChoice,
+  ModelPresets,
+  ModelPresetSlot,
+  AppliedModelPreset,
   ModelsConfig,
   ApiProtocol,
   PiSettings,
   ProjectTrustStatus,
   ProjectMcpStatus,
   ProviderTestReport,
+  PullRequestLookup,
+  ModelProbeReport,
+  NavigationRequest,
+  NavigationResult,
   QueuedInput,
   ResourcesBundle,
   SessionLoadedState,
@@ -41,6 +50,8 @@ import type {
   ImportSkillsParams,
   ImportSkillsResult,
   SubagentTreeSnapshot,
+  TaskEvidence,
+  TaskEvidenceTarget,
   TeamView,
   TerminalEvent,
   ThinkingLevel,
@@ -117,6 +128,10 @@ export const api = {
 
   agentSetModel(sessionId: string, provider: string, modelId: string): Promise<ThinkingLevel> {
     return invoke("agent_set_model", { sessionId, provider, modelId });
+  },
+
+  agentApplyModelPreset(sessionId: string, choice: ModelPresetChoice): Promise<AppliedModelPreset> {
+    return invoke("agent_apply_model_preset", { sessionId, choice });
   },
 
   agentSetThinking(sessionId: string, level: ThinkingLevel): Promise<void> {
@@ -219,7 +234,8 @@ export const api = {
     goalObjective?: string,
     maxGoalRounds?: number,
     thinkingLevel?: ThinkingLevel,
-    worktreeRevision?: string
+    worktreeRevision?: string,
+    modelPreset?: ModelPresetChoice,
   ): Promise<SessionLoadedState> {
     return invoke("session_create", {
       cwd,
@@ -230,6 +246,7 @@ export const api = {
       maxGoalRounds,
       thinkingLevel,
       worktreeRevision,
+      modelPreset,
     });
   },
 
@@ -330,9 +347,21 @@ export const api = {
     return invoke("team_set_enabled", { sessionId, enabled });
   },
 
+  taskGetEvidence(sessionId: string, target: TaskEvidenceTarget): Promise<TaskEvidence | null> {
+    return invoke("task_get_evidence", { sessionId, target });
+  },
+
   // Config & Resources
   configGetState(cwd?: string): Promise<ConfigBundle> {
     return invoke("config_get_state", { cwd });
+  },
+
+  configGetModelPresets(projectCwd: string): Promise<ModelPresets> {
+    return invoke("config_get_model_presets", { projectCwd });
+  },
+
+  configSaveModelPreset(projectCwd: string, slot: ModelPresetSlot, preset: ModelPreset | null): Promise<void> {
+    return invoke("config_save_model_preset", { projectCwd, slot, preset });
   },
 
   configGetProjectTrust(cwd: string): Promise<ProjectTrustStatus> {
@@ -408,11 +437,12 @@ export const api = {
     return invoke("config_test_provider", { providerId, baseUrl, api, apiKey });
   },
 
-  configProbeModel(providerId: string, modelId: string): Promise<{
-    outcome: "passed" | "timeout" | "noText" | "requestFailed";
-    latencyMs: number;
-  }> {
+  configProbeModel(providerId: string, modelId: string): Promise<ModelProbeReport> {
     return invoke("config_probe_model", { providerId, modelId });
+  },
+
+  configProbeDraftModel(baseUrl: string, api: ApiProtocol, modelId: string, apiKey?: string): Promise<ModelProbeReport> {
+    return invoke("config_probe_draft_model", { baseUrl, api, modelId, apiKey });
   },
 
   systemDoctor(cwd?: string): Promise<DoctorReport> {
@@ -558,8 +588,16 @@ export const api = {
     return invoke("workspace_read_file_preview", { cwd, path });
   },
 
+  workspaceNavigate(cwd: string, request: NavigationRequest): Promise<NavigationResult> {
+    return invoke("workspace_navigate", { cwd, request });
+  },
+
   workspaceGitStatusAndDiff(cwd: string): Promise<GitWorkspaceDiff> {
     return invoke("workspace_git_status_and_diff", { cwd });
+  },
+
+  workspacePullRequest(cwd: string, number?: number): Promise<PullRequestLookup> {
+    return invoke("workspace_pull_request", { cwd, number });
   },
 
   workspaceGitStage(cwd: string, path: string): Promise<void> {

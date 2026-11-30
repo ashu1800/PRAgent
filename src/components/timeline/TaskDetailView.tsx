@@ -3,6 +3,8 @@ import { ArrowLeft, ChevronDown, ChevronRight, HelpCircle } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer";
+import { TaskEvidenceSection } from "@/components/workbench/TaskEvidenceSection";
+import { useSessionStore } from "@/stores/useSessionStore";
 import { formatProgress, formatWeight, measureAll } from "@/lib/timeline";
 import type {
   TimelineAnnotationTarget,
@@ -52,6 +54,8 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
 }) => {
   const { locale, t } = useI18n();
   const [historyOpen, setHistoryOpen] = useState(false);
+  const sessionId = useSessionStore((state) => state.current?.sessionId);
+  const branchLeaf = useSessionStore((state) => state.current?.activeLeafId);
 
   const tree = view.trees.find((tr) => tr.id === treeId);
   const task = tree?.tasks.find((tk) => tk.id === taskId);
@@ -153,6 +157,11 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
         )}
 
         <AnnotationsList annotations={taskAnnotations} />
+
+        {sessionId && (
+          <TaskEvidenceSection key={JSON.stringify([sessionId, branchLeaf, tree.id, task.id, task.updatedAt])}
+            sessionId={sessionId} target={{ kind: "timeline", treeId: tree.id, taskId: task.id }} />
+        )}
 
         {/* Change history */}
         <div className="rounded-xl border border-bd-subtle bg-surface/40 px-2.5 py-2">

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::config::settings::ThinkingLevel;
-use crate::llm::AgentMessage;
+use crate::llm::{AgentMessage, UserContentPart};
 use crate::session::goal::GoalState;
 use crate::session::team::TeamTaskSnapshot;
 use crate::session::timeline::{
@@ -155,6 +155,12 @@ pub enum SessionPayload {
         provider: String,
         #[serde(rename = "modelId")]
         model_id: String,
+        #[serde(
+            rename = "thinkingLevel",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        thinking_level: Option<ThinkingLevel>,
     },
     Compaction {
         summary: String,
@@ -266,10 +272,33 @@ pub enum SessionPayload {
     },
     TeamTaskUpdate {
         task: TeamTaskSnapshot,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        completion: Option<crate::session::task_evidence::TeamCompletion>,
     },
     /// Preserves unknown custom/extension JSONL entries without breaking the parentId chain
     #[serde(other)]
     Unknown,
+}
+
+impl SessionPayload {
+    pub(super) fn is_turn_boundary(&self) -> bool {
+        let Self::Message {
+            message: AgentMessage::User { content, .. },
+        } = self
+        else {
+            return false;
+        };
+        let text = content
+            .iter()
+            .filter_map(|part| match part {
+                UserContentPart::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let text = text.trim();
+        !(text.starts_with("<goal_continue ") && text.ends_with("</goal_continue>"))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
