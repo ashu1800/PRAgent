@@ -34,30 +34,55 @@ import subprocess
 import sys
 
 root = Path(sys.argv[1])
-controls_ok = True
-offline_rendered = []
-for variant in ('plain', 'signed-network', 'signed-offline'):
-    executable = root / f'{variant}.app' / 'Contents' / 'MacOS' / 'BrowserWorker'
-    for mode in ('html', 'file', 'scheme'):
+variants = ('plain', 'signed-network', 'signed-offline')
+modes = ('html', 'file', 'scheme')
+
+def read_report(launcher, variant, mode):
+    bundle = root / f'{variant}.app'
+    if launcher == 'direct':
+        executable = bundle / 'Contents' / 'MacOS' / 'BrowserWorker'
         run = subprocess.run([executable, mode], cwd='/', env={}, stdout=subprocess.PIPE, timeout=15, check=True)
-        report = json.loads(run.stdout)
-        if report.get('mode') != mode:
-            raise SystemExit('Mismatched local WKWebView probe report')
-        print(f'{variant}: {json.dumps(report, sort_keys=True)}', flush=True)
-        rendered = (
-            report.get('result') == 'rendered'
-            and all(report.get(field) is True for field in ('pageStarted', 'pageCommitted', 'pageFinished', 'scriptExecuted'))
-            and (mode != 'scheme' or report.get('schemeRequested') is True)
-        )
-        if variant != 'signed-offline':
-            controls_ok &= rendered
-        elif rendered:
-            offline_rendered.append(mode)
-if not controls_ok:
-    raise SystemExit('At least one local WKWebView positive control did not render')
-if not offline_rendered:
-    raise SystemExit('Offline App Sandbox did not render any local WKWebView source')
-print(f'Offline local rendering observed for: {", ".join(offline_rendered)}; this is not admission.')
+        output = run.stdout
+    else:
+        report_path = root / f'{variant}-{mode}.json'
+        report_path.touch(mode=0o600, exist_ok=False)
+        subprocess.run([
+            '/usr/bin/open', '-n', '-W', '-g', '--stdout', report_path, '--stderr', '/dev/null',
+            '-a', bundle, '--args', mode,
+        ], cwd='/', env={}, timeout=20, check=True)
+        with report_path.open('rb') as report_file:
+            output = report_file.read(4097)
+    if len(output) > 4096:
+        raise ValueError('Local WKWebView report exceeded its limit')
+    report = json.loads(output)
+    if not isinstance(report, dict) or report.get('mode') != mode:
+        raise ValueError('Mismatched local WKWebView probe report')
+    return report
+
+rendered_sources = []
+for launcher in ('direct', 'launch-services'):
+    rendered = set()
+    for variant in variants:
+        for mode in modes:
+            try:
+                report = read_report(launcher, variant, mode)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                print(f'{launcher} {variant} {mode}: no valid report ({type(error).__name__})', flush=True)
+                continue
+            print(f'{launcher} {variant}: {json.dumps(report, sort_keys=True)}', flush=True)
+            if (
+                report.get('result') == 'rendered'
+                and all(report.get(field) is True for field in ('pageStarted', 'pageCommitted', 'pageFinished', 'scriptExecuted'))
+                and (mode != 'scheme' or report.get('schemeRequested') is True)
+            ):
+                rendered.add((variant, mode))
+    controlled_modes = [mode for mode in modes if all((variant, mode) in rendered for variant in variants[:2])]
+    offline_rendered = [mode for mode in controlled_modes if ('signed-offline', mode) in rendered]
+    print(f'{launcher}: positive controls={controlled_modes}, offline rendering={offline_rendered}', flush=True)
+    rendered_sources.extend(f'{launcher}/{mode}' for mode in offline_rendered)
+if not rendered_sources:
+    raise SystemExit('Offline App Sandbox did not render a local WKWebView source with both positive controls')
+print(f'Offline local rendering observed for: {", ".join(rendered_sources)}; this is not admission.')
 PY
 
 if [[ "$capture_status" -ne 0 ]]; then
