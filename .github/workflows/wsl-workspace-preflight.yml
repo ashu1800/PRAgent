@@ -34,27 +34,24 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           pnpm build
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          git archive --format=tar --output="$env:RUNNER_TEMP/pragent-wsl-source.tar" HEAD
+          git archive --format=tar --output=pragent-wsl-source.tar HEAD
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          tar.exe -cf "$env:RUNNER_TEMP/pragent-wsl-dist.tar" dist
+          tar.exe -cf pragent-wsl-dist.tar dist
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          foreach ($file in @('source', 'dist')) {
-            $archive = (wsl.exe --distribution Debian --exec wslpath -u "$env:RUNNER_TEMP/pragent-wsl-$file.tar").Trim()
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            wsl.exe --distribution Debian --exec cp -- "$archive" "/tmp/pragent-wsl-$file.tar"
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
+          Write-Host "Source and frontend dist archives ready for WSL copy"
       - name: Build Linux CLI inside WSL2
         shell: wsl-bash {0}
         run: |
           test -n "$WSL_DISTRO_NAME"
           grep -qi 'microsoft-standard.*wsl2' /proc/sys/kernel/osrelease
-          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+          curl --proto '=https' --tlsv1.2 -fsSLo /tmp/pragent-wsl-rustup.sh https://sh.rustup.rs
+          sh /tmp/pragent-wsl-rustup.sh -y --profile minimal
           . "$HOME/.cargo/env"
           mkdir -- /tmp/pragent-wsl-source
+          cp -- pragent-wsl-source.tar pragent-wsl-dist.tar /tmp/pragent-wsl-source/
           cd /tmp/pragent-wsl-source
-          tar -xf /tmp/pragent-wsl-source.tar
-          tar -xf /tmp/pragent-wsl-dist.tar
+          tar -xf pragent-wsl-source.tar
+          tar -xf pragent-wsl-dist.tar
           CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo build --locked --manifest-path src-tauri/Cargo.toml --bin pragent-cli
       - name: Verify host-to-WSL workspace identity
-        run: node scripts/wsl-workspace-preflight.mjs Debian /tmp/pragent-wsl-source/src-tauri/target/debug/pragent-cli
+        run: node scripts/wsl-workspace-preflight.mjs Debian-13 /tmp/pragent-wsl-source/src-tauri/target/debug/pragent-cli
