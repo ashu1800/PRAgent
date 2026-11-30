@@ -3,7 +3,7 @@ set -euo pipefail
 
 fixture=$1
 scratch=$(mktemp -d "${RUNNER_TEMP:?}/pragent-local-render.XXXXXXXX")
-xcrun swiftc "$fixture/macos-local-render.swift" -o "$scratch/BrowserWorker"
+xcrun swiftc -parse-as-library "$fixture/macos-local-render.swift" -o "$scratch/BrowserWorker"
 
 for variant in plain signed-network signed-offline; do
   bundle="$scratch/$variant.app"

@@ -151,28 +151,34 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     }
 }
 
-guard CommandLine.arguments.count == 2, let mode = LoadMode(rawValue: CommandLine.arguments[1]) else {
-    exit(64)
+@main
+struct LocalRenderProbe {
+    @MainActor
+    static func main() throws {
+        guard CommandLine.arguments.count == 2, let mode = LoadMode(rawValue: CommandLine.arguments[1]) else {
+            exit(64)
+        }
+        guard let localFile = Bundle.main.url(forResource: "local", withExtension: "html") else {
+            exit(65)
+        }
+        let page = try String(contentsOf: localFile, encoding: .utf8)
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let fixture = Fixture(mode: mode, localFile: localFile, page: page)
+        app.delegate = fixture
+        app.run()
+        let report: [String: Any] = [
+            "mode": mode.rawValue,
+            "result": fixture.result,
+            "pageStarted": fixture.pageStarted,
+            "pageCommitted": fixture.pageCommitted,
+            "pageFinished": fixture.pageFinished,
+            "scriptExecuted": fixture.scriptExecuted,
+            "schemeRequested": fixture.localScheme.requested,
+            "errorDomain": fixture.error?.domain as Any? ?? NSNull(),
+            "errorCode": fixture.error?.code as Any? ?? NSNull(),
+        ]
+        FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]))
+        FileHandle.standardOutput.write(Data([0x0a]))
+    }
 }
-guard let localFile = Bundle.main.url(forResource: "local", withExtension: "html") else {
-    exit(65)
-}
-let page = try String(contentsOf: localFile, encoding: .utf8)
-let app = NSApplication.shared
-app.setActivationPolicy(.accessory)
-let fixture = Fixture(mode: mode, localFile: localFile, page: page)
-app.delegate = fixture
-app.run()
-let report: [String: Any] = [
-    "mode": mode.rawValue,
-    "result": fixture.result,
-    "pageStarted": fixture.pageStarted,
-    "pageCommitted": fixture.pageCommitted,
-    "pageFinished": fixture.pageFinished,
-    "scriptExecuted": fixture.scriptExecuted,
-    "schemeRequested": fixture.localScheme.requested,
-    "errorDomain": fixture.error?.domain as Any? ?? NSNull(),
-    "errorCode": fixture.error?.code as Any? ?? NSNull(),
-]
-FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]))
-FileHandle.standardOutput.write(Data([0x0a]))
