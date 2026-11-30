@@ -364,6 +364,7 @@ export interface PiSettings {
   hideThinkingBlock?: boolean;
   permissionMode?: "full" | "confirm" | "readOnly";
   shellPath?: string;
+  shellIsolation?: "off" | "required" | "invalid";
   compaction?: CompactionSettings;
   retry?: RetrySettings;
   subagent?: SubagentSettings;
@@ -657,6 +658,7 @@ export interface ModelProbeReport {
 }
 
 export interface DoctorReport {
+  shellIsolationStatus?: "off" | "required" | "unavailable" | "invalid";
   agentDir: string;
   settingsOk: boolean;
   modelsOk: boolean;

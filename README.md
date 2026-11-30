@@ -160,7 +160,8 @@ MCP 端到端测试需要本机有 Python 3。
 - RPC 的 `get_state` 返回 `recoveredInputs`。空闲时可用 `{"type":"send_recovered","itemId":"<id>"}` 发送一条，或用 `{"type":"remove_recovered","itemId":"<id>","mode":"steer"}` 丢弃（追问用 `followUp`）。
 - CLI 的 JSON／RPC 输出使用[版本化 JSONL 协议](docs/09-CLI-JSONL-PROTOCOL.md)。CI 可以运行 `node scripts/cli-rpc-smoke.mjs` 验证只读查询，无需 API key。
 - CLI 可用 `pragent-cli trust status --cwd <目录>` 查看、`pragent-cli trust allow --cwd <目录>` 授权、`pragent-cli trust revoke --cwd <目录>` 撤销。CLI 和桌面使用同一个本机授权存储；RPC 不提供修改授权的入口。
-- 信任控制自动加载，不提供 OS 级沙箱，也不改变原有审批策略。`SYSTEM.md`、`APPEND_SYSTEM.md`、Shell、工具权限和带凭证的 MCP 连接仍由全局配置管理；不会自动加载项目级可执行配置。项目 MCP 另需本机批准。撤销不能取消已发请求、清除历史或停止已启动的进程。
+- 项目信任只控制自动加载，不改变原有审批策略，也不是 OS 沙箱。`SYSTEM.md`、`APPEND_SYSTEM.md`、Shell、工具权限和带凭证的 MCP 连接仍由全局配置管理；不会自动加载项目级可执行配置。项目 MCP 另需本机批准。撤销不能取消已发请求、清除历史或停止已启动的进程。
+- 「设置 → 执行权限策略 → Shell 进程隔离」独立于 `permissionMode`。默认 `off`；设 `shellIsolation: "required"` 后，Agent 的前台、后台、内联及 RPC Shell 仅通过 Linux 的 `/usr/bin/bwrap`（Bubblewrap 0.10+，需要用户命名空间及 seccomp）运行。工作区可读写，系统运行时只读，临时目录独立，阻止网络和 Unix 套接字；不自动挂载主目录、配置和凭据。请只选择需要授权读写的工作区；已有 workspace 文件与其中内容不对 Shell 保密。Windows、macOS、缺少后端、安全设置失败或工作目录越界时不会回退为普通 Shell。`doctor --json` 的 `shellIsolationStatus: "required"` 表示已配置且找到后端，并非实际隔离成功的证明。手动终端、应用内文件工具、MCP 和 LSP 不受此设置约束。
 - 不内置 Provider，模型在 `models.json` 中配置。
 
 ## 文档

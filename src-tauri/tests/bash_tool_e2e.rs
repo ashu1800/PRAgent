@@ -9,6 +9,7 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use pragent_lib::tools::bash::BashTool;
+use pragent_lib::tools::isolation::ShellIsolation;
 use pragent_lib::tools::jobs::{JobContext, JobRegistry};
 use pragent_lib::tools::{AgentTool, ToolContext};
 
@@ -42,6 +43,117 @@ fn text_of(out: &pragent_lib::tools::ToolExecutionOutput) -> String {
 /// Commands below are POSIX; the tool picks Git Bash on Windows by default.
 fn posix(cmd: &str) -> String {
     cmd.to_string()
+}
+
+#[tokio::test]
+async fn shell_isolation_never_runs_unisolated_after_configuration_or_backend_failure() {
+    let context = ctx();
+    assert_eq!(ShellIsolation::Off.status(), "off");
+    let config: pragent_lib::config::settings::PiSettings =
+        serde_json::from_value(json!({"shellIsolation": {"mode":"required"}})).unwrap();
+    assert_eq!(config.shell_isolation, Some(ShellIsolation::Invalid));
+    let global: pragent_lib::config::settings::PiSettings =
+        serde_json::from_value(json!({"shellIsolation":"required"})).unwrap();
+    let overriding = serde_json::from_value(json!({"shellIsolation":"off"})).unwrap();
+    assert_eq!(
+        pragent_lib::config::settings::merge_settings(&global, Some(&overriding)).shell_isolation,
+        Some(ShellIsolation::Required)
+    );
+    for policy in [ShellIsolation::Invalid, ShellIsolation::Required] {
+        if policy == ShellIsolation::Required && policy.status() == "required" {
+            continue;
+        }
+        for background in [false, true] {
+            let isolated = ToolContext {
+                shell_isolation: policy,
+                allow_outside_workspace: true,
+                ..context.clone()
+            };
+            let output = BashTool.execute(json!({"command":"printf forbidden > sentinel", "run_in_background":background}), &isolated, CancellationToken::new()).await;
+            assert!(output.is_err());
+            assert!(!context.cwd.join("sentinel").exists());
+        }
+    }
+    let _ = std::fs::remove_dir_all(context.cwd);
+}
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[tokio::test]
+async fn shell_isolation_linux_blocks_sibling_files_and_network_for_child_processes() {
+    use std::os::unix::fs::symlink;
+
+    if std::env::var_os("PRAGENT_TEST_SHELL_ISOLATION").is_none() {
+        return;
+    }
+    assert_eq!(ShellIsolation::Required.status(), "required");
+    let context = ctx();
+    let root = context.cwd.clone();
+    let workspace = root.join("workspace");
+    let outside = root.join("outside");
+    std::fs::create_dir(&workspace).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("private"), "external-sentinel").unwrap();
+    symlink(outside.join("private"), workspace.join("linked")).unwrap();
+    let unix_socket = std::os::unix::net::UnixListener::bind(workspace.join("local.sock")).unwrap();
+    let isolated = ToolContext {
+        cwd: workspace.clone(),
+        shell_isolation: ShellIsolation::Required,
+        shell_path_override: Some("/bin/bash".into()),
+        allow_outside_workspace: true,
+        ..context
+    };
+    let command = "set -eu; printf inside > ok; /bin/sh -c 'test ! -r ../outside/private && test ! -r linked'; if printf denied > ../outside/write; then exit 7; fi; /usr/bin/python3 -c 'import socket, errno;\nfor family in (socket.AF_INET, socket.AF_UNIX):\n try: socket.socket(family)\n except OSError as exc: assert exc.errno == errno.EPERM\n else: raise AssertionError(\"socket unexpectedly available\")'; printf sandbox-complete";
+    let foreground = BashTool
+        .execute(
+            json!({"command":command, "timeout":20}),
+            &isolated,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(!foreground.is_error, "{}", text_of(&foreground));
+    assert!(text_of(&foreground).contains("sandbox-complete"));
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("ok")).unwrap(),
+        "inside"
+    );
+    assert!(!outside.join("write").exists());
+    let background = BashTool
+        .execute(
+            json!({"command":command, "run_in_background":true, "timeout":20}),
+            &isolated,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let details = background.details.unwrap();
+    let job = BashTool
+        .execute(
+            json!({"job_id":details["jobId"],"wait_secs":20}),
+            &isolated,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        text_of(&job).contains("sandbox-complete"),
+        "{}",
+        text_of(&job)
+    );
+    let rejected = BashTool
+        .execute(
+            json!({"command":"printf escaped > invalid", "cwd":outside}),
+            &isolated,
+            CancellationToken::new(),
+        )
+        .await;
+    assert!(rejected.is_err());
+    assert!(!outside.join("invalid").exists());
+    drop(unix_socket);
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[tokio::test]

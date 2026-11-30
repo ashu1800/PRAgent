@@ -1552,6 +1552,51 @@ async fn e2e_anthropic_responses_gemini_protocols() {
 }
 
 #[tokio::test]
+async fn e2e_rpc_shell_refuses_an_invalid_isolation_policy_without_executing() {
+    let (base, agent_dir, workspace) = new_temp_env("rpc_isolation");
+    save_settings(
+        &agent_dir.join("settings.json"),
+        &PiSettings {
+            permission_mode: Some("full".into()),
+            shell_isolation: Some(pragent_lib::tools::isolation::ShellIsolation::Invalid),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let session =
+        SessionManager::create_in_memory(&workspace, "", "", ThinkingLevel::Off, None).unwrap();
+    let input = b"{\"type\":\"bash\",\"id\":\"blocked\",\"command\":\"echo forbidden > sentinel\"}\n{\"type\":\"get_messages\",\"id\":\"messages\"}\n";
+    let (output, reader) = tokio::io::duplex(8192);
+    run_rpc_io(
+        input.as_slice(),
+        output,
+        session,
+        AgentRunOptions::default(),
+        Some(agent_dir),
+    )
+    .await
+    .unwrap();
+    let mut lines = BufReader::new(reader).lines();
+    let mut responses = std::collections::HashMap::new();
+    while let Some(line) = lines.next_line().await.unwrap() {
+        let response: Value = serde_json::from_str(&line).unwrap();
+        responses.insert(response["id"].as_str().unwrap().to_owned(), response);
+    }
+    assert_eq!(responses.len(), 2);
+    let rejected = &responses["blocked"];
+    assert_eq!(rejected["id"], "blocked");
+    assert_eq!(rejected["success"], false);
+    assert!(rejected["error"]
+        .as_str()
+        .unwrap()
+        .contains("Invalid OS shell isolation policy"));
+    let messages = &responses["messages"];
+    assert_eq!(messages["data"]["messages"], json!([]));
+    assert!(!workspace.join("sentinel").exists());
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
 async fn e2e_json_v1_cli_emits_header_and_terminal_event_on_stdout() {
     let (base, agent_dir, workspace) = new_temp_env("json_v1");
     let server = MockServer::start(vec![openai_chat_text_sse("Fixture response")]).await;
@@ -2992,6 +3037,7 @@ async fn enterprise_tools_security_atomic_and_cli_parser() {
         cwd: ws.clone(),
         supports_image: false,
         shell_path_override: None,
+        shell_isolation: Default::default(),
         output_tx: None,
         allow_outside_workspace: false,
         file_rewind: None,
@@ -3106,6 +3152,7 @@ async fn e2e_file_tools_ergonomics_and_clean_paths() {
         cwd: ws.clone(),
         supports_image: false,
         shell_path_override: None,
+        shell_isolation: Default::default(),
         output_tx: None,
         allow_outside_workspace: false,
         file_rewind: None,
@@ -3213,6 +3260,7 @@ async fn e2e_write_preserves_bom_crlf_and_read_rejects_negative_offset() {
         cwd: ws.clone(),
         supports_image: false,
         shell_path_override: None,
+        shell_isolation: Default::default(),
         output_tx: None,
         allow_outside_workspace: false,
         file_rewind: None,

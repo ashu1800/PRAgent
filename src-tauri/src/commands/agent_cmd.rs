@@ -570,7 +570,7 @@ pub async fn agent_run_inline_bash(
         PathBuf::from(&mgr.header.cwd)
     };
     let paths = PiPaths::resolve();
-    let global = load_settings(&paths.global_settings_path()).unwrap_or_default();
+    let global = load_settings(&paths.global_settings_path())?;
     let proj = load_project_settings(&paths, &cwd).ok().flatten();
     let effective = merge_settings(&global, proj.as_ref());
     // Explicit user input is treated as authorization under `confirm`, but `readOnly` is a hard
@@ -612,6 +612,7 @@ pub async fn agent_run_inline_bash(
         cwd,
         supports_image: false,
         shell_path_override: effective.shell_path,
+        shell_isolation: effective.shell_isolation.unwrap_or_default(),
         output_tx: Some(out_tx),
         allow_outside_workspace: false,
         file_rewind: None,

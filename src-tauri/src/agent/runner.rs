@@ -2150,6 +2150,7 @@ async fn run_loop(
                         cwd: cwd.clone(),
                         supports_image: model.supports_image,
                         shell_path_override: settings.shell_path.clone(),
+                        shell_isolation: settings.shell_isolation.unwrap_or_default(),
                         output_tx: Some(out_tx),
                         allow_outside_workspace,
                         file_rewind: None,
@@ -2248,6 +2249,7 @@ async fn run_loop(
                 cwd: cwd.clone(),
                 supports_image: model.supports_image,
                 shell_path_override: settings.shell_path.clone(),
+                shell_isolation: settings.shell_isolation.unwrap_or_default(),
                 output_tx: Some(out_tx),
                 allow_outside_workspace,
                 jobs: (tc_name == "bash").then(|| {

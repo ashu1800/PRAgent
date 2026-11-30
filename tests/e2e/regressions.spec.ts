@@ -765,6 +765,21 @@ test("Settings Agent shell selector prioritizes PowerShell 7 and supports preset
   await expect(dialog.getByText(/defaultTools/)).toHaveCount(0);
 });
 
+test("Shell process isolation is independent of approval policy", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  await page.getByRole("button", { name: /设置|Settings/i }).first().click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: /Agent/i }).click();
+  const isolation = dialog.getByRole("combobox", { name: /Shell 进程隔离|Shell process isolation/i });
+  const confirm = dialog.getByRole("button", { name: /审批确认|Ask Approval/i });
+  await expect(isolation).toHaveValue("off");
+  await expect(confirm).toHaveAttribute("aria-pressed", "true");
+  await isolation.selectOption("required");
+  await expect(isolation).toHaveValue("required");
+  await expect(confirm).toHaveAttribute("aria-pressed", "true");
+  await expect(dialog.getByText(/Windows 和 macOS|Windows or macOS/)).toBeVisible();
+});
+
 test("Right-click context menu is disabled by default and toggleable in Settings", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
 

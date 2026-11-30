@@ -1032,6 +1032,7 @@ fn redacted_doctor_json(report: &crate::commands::config_cmd::DoctorReport) -> V
         "gitAvailable": report.git_version.is_some(),
         "ripgrepAvailable": report.ripgrep_available,
         "cwdExists": report.cwd_exists,
+        "shellIsolationStatus": report.shell_isolation_status,
         "issueCount": report.issues.len(),
     })
 }
@@ -2174,7 +2175,7 @@ where
                     mgr.header.ensure_workspace_available()?;
                     (
                         PathBuf::from(&mgr.header.cwd),
-                        effective_cli_settings(&paths, Path::new(&mgr.header.cwd)),
+                        load_settings(&paths.global_settings_path())?,
                     )
                 };
                 // RPC clients are automation; `readOnly` must hold even for an explicit `Bash`.
@@ -2195,6 +2196,7 @@ where
                         cwd,
                         supports_image: false,
                         shell_path_override: settings.shell_path,
+                        shell_isolation: settings.shell_isolation.unwrap_or_default(),
                         output_tx: None,
                         allow_outside_workspace: false,
                         file_rewind: None,
@@ -2507,6 +2509,7 @@ mod tests {
             model_count: 1,
             shell_name: "private-shell".into(),
             shell_program: "private-program".into(),
+            shell_isolation_status: "off".into(),
             git_version: Some("private-version".into()),
             ripgrep_available: false,
             cwd_exists: true,

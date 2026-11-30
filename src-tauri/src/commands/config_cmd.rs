@@ -135,6 +135,7 @@ pub async fn config_save_settings(
         // privileged fields for all projects; storing them would only mislead readers.
         settings.permission_mode = None;
         settings.shell_path = None;
+        settings.shell_isolation = None;
         settings.default_tools = None;
         settings.subagent = None;
         settings.default_max_goal_rounds = None;
@@ -751,6 +752,7 @@ pub struct DoctorReport {
     pub model_count: usize,
     pub shell_name: String,
     pub shell_program: String,
+    pub shell_isolation_status: String,
     pub git_version: Option<String>,
     pub ripgrep_available: bool,
     pub cwd_exists: bool,
@@ -827,6 +829,12 @@ pub(crate) fn collect_doctor_report(cwd: Option<&str>) -> DoctorReport {
     }
 
     let shell = detect_shell(settings.shell_path.as_deref());
+    let shell_isolation_status = if settings_ok {
+        settings.shell_isolation.unwrap_or_default().status()
+    } else {
+        "invalid"
+    }
+    .to_owned();
     let mut git_cmd = std::process::Command::new("git");
     git_cmd.arg("--version");
     #[cfg(windows)]
@@ -871,6 +879,7 @@ pub(crate) fn collect_doctor_report(cwd: Option<&str>) -> DoctorReport {
         model_count,
         shell_name: shell.display_name,
         shell_program: shell.program,
+        shell_isolation_status,
         git_version,
         ripgrep_available,
         cwd_exists,

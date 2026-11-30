@@ -1054,6 +1054,7 @@ export const SettingsModal: React.FC = () => {
                         <button
                           key={policy}
                           type="button"
+                          aria-pressed={active}
                           disabled={saving}
                           onClick={() => updateGlobal({ permissionMode: policy })}
                           className={`rounded-[var(--ui-radius-pill)] border px-2.5 py-2 text-xs font-medium transition-colors cursor-pointer ${
@@ -1067,6 +1068,25 @@ export const SettingsModal: React.FC = () => {
                       );
                     })}
                   </div>
+                  <SettingRow asLabel title={t("settings.shellIsolation")} description={t("settings.shellIsolationDesc")}>
+                    <select
+                      aria-label={t("settings.shellIsolation")}
+                      disabled={saving}
+                      value={globalSettings.shellIsolation ?? "off"}
+                      onChange={(event) => {
+                        const next = event.target.value;
+                        if (next === "off" || next === "required") void updateGlobal({ shellIsolation: next });
+                      }}
+                      className="min-w-0 max-w-full rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-xs text-tx-primary outline-none focus-visible:border-accent"
+                    >
+                      {globalSettings.shellIsolation === "invalid" && (
+                        <option value="invalid" disabled>{t("settings.shellIsolationInvalid")}</option>
+                      )}
+                      <option value="off">{t("settings.shellIsolationOff")}</option>
+                      <option value="required">{t("settings.shellIsolationRequired")}</option>
+                    </select>
+                  </SettingRow>
+                  <p className="text-[11.5px] text-tx-muted">{t("settings.shellIsolationPlatform")}</p>
                 </section>
 
                 {/* Subagents */}
