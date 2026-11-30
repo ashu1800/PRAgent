@@ -310,3 +310,71 @@ export function formatThinkingDuration(ms: number, locale: string): string {
   if (mins === 0) return `${secs}s`;
   return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
 }
+
+/**
+ * Normalizes and deduplicates a list of workspace keys while preserving their first-seen order.
+ */
+export function normalizeWorkspaceOrderList(order: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const raw of order) {
+    const key = normalizeWorkspacePathKey(raw);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    normalized.push(key);
+  }
+  return normalized;
+}
+
+/**
+ * Sorts sidebar workspace groups strictly by user-defined `workspaceOrder` (and
+ * deterministic alphabetical fallback for unranked items), never by active workspace or activity.
+ */
+export function sortWorkspaceGroups<T extends { wsKey: string; label: string }>(
+  entries: readonly T[],
+  workspaceOrder: readonly string[]
+): T[] {
+  const rank = new Map<string, number>();
+  normalizeWorkspaceOrderList(workspaceOrder).forEach((key, idx) => {
+    rank.set(key, idx);
+  });
+
+  return [...entries].sort((a, b) => {
+    const aRank = rank.get(a.wsKey);
+    const bRank = rank.get(b.wsKey);
+    if (aRank !== undefined && bRank !== undefined) return aRank - bRank;
+    if (aRank !== undefined) return -1;
+    if (bRank !== undefined) return 1;
+    const labelCmp = a.label.localeCompare(b.label, undefined, { sensitivity: "base" });
+    return labelCmp !== 0 ? labelCmp : a.wsKey.localeCompare(b.wsKey);
+  });
+}
+
+/**
+ * Reorders `sourceKey` before or after `targetKey` while preserving any saved ordering for
+ * currently hidden/filtered workspaces not present in `visibleKeys`.
+ */
+export function reorderWorkspaceOrder(
+  visibleKeys: readonly string[],
+  savedOrder: readonly string[],
+  sourceKey: string,
+  targetKey: string,
+  edge: "before" | "after"
+): string[] {
+  const src = normalizeWorkspacePathKey(sourceKey);
+  const dst = normalizeWorkspacePathKey(targetKey);
+  if (!src || !dst || src === dst) {
+    return normalizeWorkspaceOrderList([...savedOrder, ...visibleKeys]);
+  }
+
+  const merged = normalizeWorkspaceOrderList([...savedOrder, ...visibleKeys]);
+  if (!merged.includes(src) || !merged.includes(dst)) {
+    return merged;
+  }
+
+  const withoutSrc = merged.filter((k) => k !== src);
+  const targetIdx = withoutSrc.indexOf(dst);
+  const insertIdx = edge === "after" ? targetIdx + 1 : targetIdx;
+  withoutSrc.splice(insertIdx, 0, src);
+  return withoutSrc;
+}

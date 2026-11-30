@@ -490,7 +490,7 @@ pub fn timeline_tool_definitions(task_prompt: &str, max_tasks: usize) -> Vec<Too
         "Create one unowned pending task on the shared task tree. Send parents and children in the same batch when adding a branch. Every item MUST include both `id` and `title`; existing ids are rejected (use timeline_task_update for those). The batch is atomic.{guidance}"
     );
     let update_desc = format!(
-        "Patch existing tasks in one tree. Omitted tasks and fields stay unchanged; the batch is atomic. Every item MUST reference an existing `id` (use timeline_task_create for new tasks). Any change to `status`, `done`, `parent`, or `weight` MUST include a non-empty `note` summarizing what changed (`details` cannot replace `note`). Groups derive status and progress from their leaves.{guidance}"
+        "Patch existing tasks in one tree. Omitted tasks and fields stay unchanged; the batch is atomic. Every item MUST reference an existing `id` (use timeline_task_create for new tasks). Two strict rules: (1) NEVER set `status` or `done` directly on a group/parent task — groups derive progress from their leaves (to drop a group, set `status=\"retired\"` with `subtree=true`); (2) ANY change to `status`, `done`, `parent`, or `weight` MUST include a non-empty `note` summarizing what changed (`details` cannot replace `note`).{guidance}"
     );
     let pull_default = max_tasks.min(12);
 

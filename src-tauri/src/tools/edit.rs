@@ -225,7 +225,7 @@ fn normalize_lf_with_map(raw: &str) -> (String, Vec<usize>) {
     (lf, map)
 }
 
-fn detect_crlf(text: &str) -> bool {
+pub(crate) fn detect_crlf(text: &str) -> bool {
     let crlf = text.matches("\r\n").count();
     let lf = text.matches('\n').count();
     crlf > 0 && crlf * 2 >= lf

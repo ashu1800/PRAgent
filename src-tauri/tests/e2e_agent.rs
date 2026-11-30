@@ -1297,6 +1297,61 @@ async fn e2e_file_tools_ergonomics_and_clean_paths() {
 }
 
 #[tokio::test]
+async fn e2e_write_preserves_bom_crlf_and_read_rejects_negative_offset() {
+    let (base, _agent_dir, ws) = new_temp_env("write_bom_read_neg");
+    let bom_file = ws.join("bom.txt");
+    std::fs::write(&bom_file, b"\xEF\xBB\xBFold\r\nline2\r\n").unwrap();
+
+    let ctx = ToolContext {
+        cwd: ws.clone(),
+        supports_image: false,
+        shell_path_override: None,
+        output_tx: None,
+        allow_outside_workspace: false,
+    };
+
+    // Overwriting with LF JSON text preserves BOM and CRLF.
+    let wout = WriteTool
+        .execute(
+            json!({ "path": "bom.txt", "content": "新内容\n第二行\n" }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(!wout.is_error, "{:?}", wout.content);
+    let raw = std::fs::read(&bom_file).unwrap();
+    assert!(raw.starts_with(b"\xEF\xBB\xBF"), "BOM lost: {raw:?}");
+    let decoded = std::str::from_utf8(&raw[3..]).unwrap();
+    assert_eq!(decoded, "新内容\r\n第二行\r\n");
+
+    // Negative / zero `offset` and `limit` fail fast instead of clamping silently to 1.
+    let neg_read = ReadTool
+        .execute(
+            json!({ "path": "bom.txt", "offset": -2 }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(neg_read.is_error);
+    let neg_txt = format!("{:?}", neg_read.content);
+    assert!(neg_txt.contains("must be >= 1"), "{neg_txt}");
+
+    let zero_limit = ReadTool
+        .execute(
+            json!({ "path": "bom.txt", "limit": 0 }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(zero_limit.is_error);
+
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
 async fn e2e_runner_background_bash_does_not_block_turn() {
     let (base, agent_dir, ws) = new_temp_env("bg_runner");
     let server = MockServer::start(vec![

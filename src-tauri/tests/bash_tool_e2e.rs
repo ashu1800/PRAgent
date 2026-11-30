@@ -411,3 +411,64 @@ async fn trailing_hash_comment_in_command_succeeds() {
     assert!(!out.is_error, "{}", text_of(&out));
     assert!(text_of(&out).contains("comment-ok"), "{}", text_of(&out));
 }
+
+#[tokio::test]
+async fn sensitive_env_vars_are_stripped_from_bash_subprocess() {
+    std::env::set_var("SSH_DSH_TOKEN", "secret-dsh-value-12345");
+    std::env::set_var("PRAGENT_E2E_CUSTOM_API_KEY", "secret-api-value");
+    let ctx = ctx();
+    let out = BashTool
+        .execute(
+            json!({ "command": posix("printf 'TOK=%s|KEY=%s|PATHSET=%s\\n' \"$SSH_DSH_TOKEN\" \"$PRAGENT_E2E_CUSTOM_API_KEY\" \"${PATH:+yes}\"") }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    std::env::remove_var("SSH_DSH_TOKEN");
+    std::env::remove_var("PRAGENT_E2E_CUSTOM_API_KEY");
+    assert!(!out.is_error, "{}", text_of(&out));
+    let txt = text_of(&out);
+    assert!(txt.contains("TOK=|KEY=|PATHSET=yes"), "{txt}");
+}
+
+#[tokio::test]
+async fn signal_exit_code_is_normalized_to_128_plus_signal() {
+    let ctx = ctx();
+    let out = BashTool
+        .execute(
+            json!({ "command": posix("echo before; kill -TERM $$; echo after") }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(out.is_error);
+    let txt = text_of(&out);
+    assert!(txt.contains("before"), "{txt}");
+    assert!(!txt.contains("after"), "{txt}");
+    assert!(txt.contains("143"), "expected 143 in:\n{txt}");
+    assert!(txt.contains("SIGTERM"), "expected SIGTERM in:\n{txt}");
+    assert!(!txt.contains("3840"), "raw N*256 leaked in:\n{txt}");
+    let details = out.details.unwrap();
+    assert_eq!(details["exitCode"], json!(143));
+    assert_eq!(details["signal"], json!(15));
+}
+
+#[tokio::test]
+async fn truncated_output_preserves_head_and_tail() {
+    let ctx = ctx();
+    let out = BashTool
+        .execute(
+            json!({ "command": posix("echo HEAD_ERROR_MARKER; for i in $(seq 1 2500); do echo line-$i; done; echo TAIL_END_MARKER") }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(!out.is_error, "{}", text_of(&out));
+    let txt = text_of(&out);
+    assert!(txt.contains("HEAD_ERROR_MARKER"), "head lost:\n{txt}");
+    assert!(txt.contains("TAIL_END_MARKER"), "tail lost:\n{txt}");
+    assert!(txt.contains("truncated"), "{txt}");
+}

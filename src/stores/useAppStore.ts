@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { api } from "@/lib/tauri";
+import { normalizeWorkspaceOrderList } from "@/lib/agentHelpers";
 import type { AppLocale, ThinkingLevel, UiPreferences } from "@/types/ipc";
 
 export type WorkbenchTab = "files" | "changes" | "terminal" | "plan" | "tasks" | "context";
@@ -69,6 +70,7 @@ interface AppStoreState {
   pinnedSessionIds: string[];
   archivedSessionIds: string[];
   workspaceAliases: Record<string, string>;
+  workspaceOrder: string[];
   hiddenWorkspaces: string[];
   lastProvider?: string;
   lastModelId?: string;
@@ -118,6 +120,7 @@ interface AppStoreState {
   unarchiveSession: (sessionId: string) => void;
   removeArchivedSession: (sessionId: string) => void;
   renameWorkspace: (wsKey: string, label: string) => void;
+  setWorkspaceOrder: (order: string[]) => void;
   removeWorkspace: (wsKey: string) => void;
   setLastModelChoice: (provider?: string, modelId?: string, thinkingLevel?: ThinkingLevel) => void;
   setAutoCheckUpdates: (enabled: boolean) => void;
@@ -368,6 +371,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   pinnedSessionIds: [],
   archivedSessionIds: [],
   workspaceAliases: {},
+  workspaceOrder: [],
   hiddenWorkspaces: [],
   lastProvider: undefined,
   lastModelId: undefined,
@@ -413,6 +417,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       pinnedSessionIds: prefs.pinnedSessionIds || [],
       archivedSessionIds: prefs.archivedSessionIds || [],
       workspaceAliases: prefs.workspaceAliases || {},
+      workspaceOrder: normalizeWorkspaceOrderList(prefs.workspaceOrder || []),
       hiddenWorkspaces: prefs.hiddenWorkspaces || [],
       lastProvider: prefs.lastProvider || undefined,
       lastModelId: prefs.lastModelId || undefined,
@@ -590,9 +595,15 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     const key = normalizeCwdCompareKey(cwd);
     set((s) => {
       const next = [cwd, ...s.recentCwds.filter((c) => normalizeCwdCompareKey(c) !== key)].slice(0, 8);
+      const normalizedOrder = normalizeWorkspaceOrderList(s.workspaceOrder);
+      const nextOrder =
+        key && !normalizedOrder.includes(key)
+          ? [...normalizedOrder, key]
+          : normalizedOrder;
       return {
         lastCwd: cwd,
         recentCwds: next,
+        workspaceOrder: nextOrder,
         hiddenWorkspaces: s.hiddenWorkspaces.filter(
           (ws) => normalizeCwdCompareKey(ws) !== key
         ),
@@ -659,8 +670,23 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     get().persistPrefs();
   },
 
+  setWorkspaceOrder(order) {
+    const normalized = normalizeWorkspaceOrderList(order);
+    const prev = get().workspaceOrder;
+    if (
+      normalized.length === prev.length &&
+      normalized.every((k, idx) => prev[idx] === k)
+    ) {
+      return;
+    }
+    set({ workspaceOrder: normalized });
+    get().persistPrefs();
+  },
+
   removeWorkspace(wsKey) {
+    const normKey = normalizeCwdCompareKey(wsKey);
     set((s) => ({
+      workspaceOrder: s.workspaceOrder.filter((k) => k !== normKey),
       hiddenWorkspaces: s.hiddenWorkspaces.includes(wsKey)
         ? s.hiddenWorkspaces
         : [...s.hiddenWorkspaces, wsKey],
@@ -722,6 +748,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         pinnedSessionIds: s.pinnedSessionIds,
         archivedSessionIds: s.archivedSessionIds,
         workspaceAliases: s.workspaceAliases,
+        workspaceOrder: s.workspaceOrder,
         hiddenWorkspaces: s.hiddenWorkspaces,
         lastProvider: s.lastProvider,
         lastModelId: s.lastModelId,

@@ -22,6 +22,8 @@ import {
   nextPermissionPolicy,
   normalizePermissionPolicy,
   normalizeWorkspacePathKey,
+  reorderWorkspaceOrder,
+  sortWorkspaceGroups,
   toRelativeDisplayPath,
 } from "../src/lib/agentHelpers.ts";
 import { groupEntriesIntoTurns, mergePendingEntries, summarizeTurnDiff, windowTurnGroups } from "../src/lib/chatTurns.ts";
@@ -412,6 +414,46 @@ describe("agentHelpers", () => {
       expandPromptTemplateSinglePass("Tail: ${@:2}", 'first "two words" third'),
       "Tail: two words third"
     );
+  });
+
+  it("keeps user workspace order stable and reorders via before/after drag targets", () => {
+    const items = [
+      { wsKey: "c:\\temp", label: "Temp" },
+      { wsKey: "e:\\canvas", label: "Canvas" },
+      { wsKey: "e:\\wechat-hk", label: "wechat-hk" },
+    ];
+    // Unranked workspaces fall back alphabetically (`Canvas`, `Temp`, `wechat-hk`).
+    assert.deepEqual(
+      sortWorkspaceGroups(items, []).map((x) => x.label),
+      ["Canvas", "Temp", "wechat-hk"]
+    );
+
+    // Explicit order takes strict precedence regardless of labels or external activity.
+    const ordered = sortWorkspaceGroups(items, ["C:\\Temp", "E:/wechat-hk/", "e:\\canvas"]);
+    assert.deepEqual(
+      ordered.map((x) => x.label),
+      ["Temp", "wechat-hk", "Canvas"]
+    );
+
+    // Drag `Canvas` before `Temp` -> Canvas moves to index 0.
+    const movedUp = reorderWorkspaceOrder(
+      ["c:\\temp", "e:\\wechat-hk", "e:\\canvas"],
+      ["c:\\temp", "e:\\wechat-hk", "e:\\canvas"],
+      "e:\\canvas",
+      "c:\\temp",
+      "before"
+    );
+    assert.deepEqual(movedUp, ["e:\\canvas", "c:\\temp", "e:\\wechat-hk"]);
+
+    // Drag `Canvas` after `wechat-hk` while preserving any hidden workspace key in `savedOrder`.
+    const movedDown = reorderWorkspaceOrder(
+      ["e:\\canvas", "c:\\temp", "e:\\wechat-hk"],
+      ["e:\\canvas", "c:\\temp", "d:\\hidden-repo", "e:\\wechat-hk"],
+      "e:\\canvas",
+      "e:\\wechat-hk",
+      "after"
+    );
+    assert.deepEqual(movedDown, ["c:\\temp", "d:\\hidden-repo", "e:\\wechat-hk", "e:\\canvas"]);
   });
 
   it("normalizes Windows and POSIX workspace paths consistently", () => {

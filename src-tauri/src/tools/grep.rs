@@ -26,13 +26,13 @@ impl AgentTool for GrepTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "grep".to_string(),
-            description: "Search file contents for a regex or literal pattern. Respects .gitignore and returns matching lines (`mode='content'`), file paths (`mode='files'`), or per-file counts (`mode='count'`).".to_string(),
+            description: "Search file contents for a regex or literal pattern. Always respects `.gitignore` (ignored build/dependency files are skipped; use `bash` if you must search ignored artifacts). Returns matching lines (`mode='content'`), file paths (`mode='files'`), or per-file counts (`mode='count'`).".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "pattern": { "type": "string", "description": "Search pattern (regex by default, or literal string when literal=true)" },
                     "path": { "type": "string", "description": "Directory or file to search (defaults to workspace root)" },
-                    "glob": { "type": "string", "description": "Filter files by glob or comma-separated globs, e.g. '*.ts,*.tsx' or 'src/**/*.rs'" },
+                    "glob": { "type": "string", "description": "Filter files by glob or comma-separated globs. Basenames without `/` (e.g. '*.ts,*.tsx') match recursively across subdirectories; patterns with `/` (e.g. 'src/**/*.rs') match relative paths." },
                     "mode": { "type": "string", "enum": ["content", "files", "count"], "description": "Output mode: 'content' (matching lines, default), 'files' (matching file paths only), or 'count' (match count per file)" },
                     "ignoreCase": { "type": "boolean", "description": "Case-insensitive search (default: false)" },
                     "literal": { "type": "boolean", "description": "Treat pattern as literal string instead of regex (default: false)" },

@@ -52,6 +52,7 @@ struct BackgroundJob {
     finished_at: Option<Instant>,
     phase: JobPhase,
     exit_code: Option<i32>,
+    signal: Option<i32>,
     timed_out: bool,
     cancelled: bool,
     /// Shared raw output buffer updated live while the command runs.
@@ -564,7 +565,7 @@ impl AgentTool for BashTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "bash".to_string(),
-            description: "Execute a shell command. Output is tail-truncated to 2000 lines or 50KB (full output is saved to a temp file if truncated) and single lines longer than 2000 characters are folded. stdout and stderr are interleaved in arrival order. Use `run_in_background: true` for long-running commands (builds, servers, watchers) to receive a `job_id` immediately, then inspect with `job_id` (optionally with `wait_secs`) or stop with `job_id` + `kill: true`.".to_string(),
+            description: "Execute a shell command in a fresh non-persistent shell with stdin bound to /dev/null (cwd, exports, and shell options do not carry over across calls). Foreground calls clean up the entire process tree when they return — backgrounding with `&`, `nohup`, or `setsid` inside a foreground command will NOT survive past the call; use `run_in_background: true` instead to get a `job_id`, then poll with `job_id` (`wait_secs`) or stop with `job_id` + `kill: true`. Output over 2000 lines or 50KB preserves both head and tail (saving the full log to a temp file), folds lines over 2000 chars, interleaves stdout/stderr, and normalizes killed-by-signal exit codes to `128 + signal`.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -572,7 +573,7 @@ impl AgentTool for BashTool {
                     "timeout": { "type": "integer", "minimum": 1, "description": "Optional timeout in seconds (defaults to 300). Applies to both foreground commands and background jobs." },
                     "cwd": { "type": "string", "description": "Optional working directory for this command (absolute, or relative to the workspace root). Defaults to the workspace root." },
                     "max_line_chars": { "type": "integer", "minimum": 100, "maximum": 20000, "description": "Fold any output line longer than this many characters (default 2000). The middle of the line is replaced with an ellipsis marker." },
-                    "run_in_background": { "type": "boolean", "description": "Start the command in the background and return its `job_id` immediately without blocking. Poll status and live output tail with `job_id`; the job keeps running even after the current turn ends." },
+                    "run_in_background": { "type": "boolean", "description": "Start the command detached from the call's lifetime and return its `job_id` immediately without blocking. Use this (not `&`/`nohup`) for servers, watchers, and long builds; poll with `job_id`." },
                     "job_id": { "type": "string", "description": "Query or manage a background job started with `run_in_background`. Returns its status, exit code, duration, and live/final output tail. Cannot be combined with `command`." },
                     "kill": { "type": "boolean", "description": "With `job_id`: terminate a running background job (and its entire process tree) and return its final status and output tail. Idempotent if the job has already finished." },
                     "wait_secs": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "With `job_id` (and without `kill`): wait up to this many seconds for the job to finish before returning its current status and output tail. 0 (default) returns immediately." }
@@ -674,6 +675,8 @@ impl AgentTool for BashTool {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        sanitize_child_env(&mut cmd);
+        cmd.env("PYTHONIOENCODING", "utf-8").env("PYTHONUTF8", "1");
         cmd.args(&argv);
 
         #[cfg(windows)]
@@ -757,6 +760,7 @@ impl AgentTool for BashTool {
                 finished_at: None,
                 phase: JobPhase::Running,
                 exit_code: None,
+                signal: None,
                 timed_out: false,
                 cancelled: false,
                 live_buffer: buffer.clone(),
@@ -783,6 +787,7 @@ impl AgentTool for BashTool {
                     timeout_secs,
                     Some(job),
                     tree_kill,
+                    shell.flavor,
                 )
                 .await;
             });
@@ -817,6 +822,7 @@ impl AgentTool for BashTool {
             timeout_secs,
             None,
             tree_kill,
+            shell.flavor,
         )
         .await?;
 
@@ -824,7 +830,7 @@ impl AgentTool for BashTool {
             let guard = buffer.lock().unwrap_or_else(|e| e.into_inner());
             guard[guard.len().saturating_sub(MAX_IN_MEMORY_BYTES)..].to_vec()
         };
-        let full_text = String::from_utf8_lossy(&raw_bytes).replace("\r\n", "\n");
+        let full_text = decode_shell_output(&raw_bytes).replace("\r\n", "\n");
         let total_bytes = total_output_bytes.load(Ordering::Relaxed);
         let (mut output_text, truncated, full_path) =
             tail_truncate_and_spill(&full_text, total_bytes, &full_log_path, max_line_chars)?;
@@ -845,6 +851,7 @@ impl AgentTool for BashTool {
                 "truncated": truncated,
                 "fullOutputPath": full_path,
                 "exitCode": outcome.exit_code,
+                "signal": outcome.signal,
                 "durationMs": duration_ms,
                 "timedOut": outcome.timed_out,
                 "aborted": outcome.aborted,
@@ -968,6 +975,7 @@ struct RunOutcome {
     timed_out: bool,
     aborted: bool,
     exit_code: Option<i32>,
+    signal: Option<i32>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -984,6 +992,7 @@ async fn run_to_completion(
     timeout_secs: u64,
     job: Option<Arc<BackgroundJob>>,
     tree_kill: Option<TreeKill>,
+    shell_flavor: ShellFlavor,
 ) -> AppResult<RunOutcome> {
     let mut timed_out = false;
     let mut aborted = false;
@@ -1014,13 +1023,15 @@ async fn run_to_completion(
     }
     drop(full_log_file);
 
-    let exit_code = exit_status.and_then(|s| s.code());
+    let (exit_code, signal) = exit_status
+        .map(|s| normalize_process_exit(shell_flavor, s))
+        .unwrap_or((None, None));
     if let Some(job) = job {
         let raw_bytes = {
             let guard = buffer.lock().unwrap_or_else(|e| e.into_inner());
             guard[guard.len().saturating_sub(MAX_IN_MEMORY_BYTES)..].to_vec()
         };
-        let text = String::from_utf8_lossy(&raw_bytes).replace("\r\n", "\n");
+        let text = decode_shell_output(&raw_bytes).replace("\r\n", "\n");
         let total = total_output_bytes.load(Ordering::Relaxed);
         let (mut tail, _truncated, _) =
             tail_truncate_and_spill(&text, total, full_log_path, DEFAULT_MAX_LINE_CHARS)?;
@@ -1030,6 +1041,7 @@ async fn run_to_completion(
                 timed_out,
                 aborted,
                 exit_code,
+                signal,
             },
             timeout_secs,
         );
@@ -1047,6 +1059,7 @@ async fn run_to_completion(
             finished_at: Some(Instant::now()),
             phase: JobPhase::Finished,
             exit_code,
+            signal,
             timed_out,
             cancelled: aborted,
             live_buffer: job.live_buffer.clone(),
@@ -1064,6 +1077,7 @@ async fn run_to_completion(
         timed_out,
         aborted,
         exit_code,
+        signal,
     })
 }
 
@@ -1084,7 +1098,15 @@ fn append_outcome_notes(out: &mut String, outcome: &RunOutcome, timeout_secs: u6
             "\n\n[Command timed out after {timeout_secs} seconds; partial output above is everything produced before the limit.]"
         ));
     }
-    if let Some(code) = outcome.exit_code {
+    if let Some(sig) = outcome.signal {
+        let code = outcome.exit_code.unwrap_or(128 + sig);
+        let label = signal_name(sig)
+            .map(|name| format!("{name} (signal {sig})"))
+            .unwrap_or_else(|| format!("signal {sig}"));
+        out.push_str(&format!(
+            "\n\nCommand killed by {label}; exited with code {code}"
+        ));
+    } else if let Some(code) = outcome.exit_code {
         if code != 0 {
             out.push_str(&format!("\n\nCommand exited with code {code}"));
         }
@@ -1140,14 +1162,14 @@ fn job_body_text(job: &BackgroundJob) -> String {
         let guard = job.live_buffer.lock().unwrap_or_else(|e| e.into_inner());
         guard[guard.len().saturating_sub(MAX_IN_MEMORY_BYTES)..].to_vec()
     };
-    let text = String::from_utf8_lossy(&raw_bytes).replace("\r\n", "\n");
+    let text = decode_shell_output(&raw_bytes).replace("\r\n", "\n");
     if text.trim().is_empty() {
         return "(no output yet)".to_string();
     }
     let (kept, kept_lines, kept_bytes, was_trimmed) =
-        fold_tail_preview(&text, DEFAULT_MAX_LINE_CHARS);
+        truncate_output_preview(&text, DEFAULT_MAX_LINE_CHARS);
     if was_trimmed {
-        format!("{kept}\n\n[Live tail while running: last {kept_lines} lines ({kept_bytes} bytes)]")
+        format!("{kept}\n\n[Live preview while running: {kept_lines} lines ({kept_bytes} bytes)]")
     } else {
         kept
     }
@@ -1219,6 +1241,7 @@ async fn handle_job_query(
                     "alreadyFinished": true,
                     "status": status,
                     "exitCode": job.exit_code,
+                    "signal": job.signal,
                     "elapsedMs": elapsed_ms,
                 })),
             });
@@ -1253,6 +1276,7 @@ async fn handle_job_query(
                         "alreadyFinished": true,
                         "status": status,
                         "exitCode": latest.exit_code,
+                        "signal": latest.signal,
                         "elapsedMs": elapsed_ms,
                     })),
                 });
@@ -1270,6 +1294,7 @@ async fn handle_job_query(
                     "alreadyFinished": false,
                     "status": status,
                     "exitCode": latest.exit_code,
+                    "signal": latest.signal,
                     "elapsedMs": elapsed_ms,
                 })),
             });
@@ -1318,6 +1343,7 @@ async fn handle_job_query(
             "jobId": job_id,
             "status": status,
             "exitCode": current.exit_code,
+            "signal": current.signal,
             "elapsedMs": elapsed_ms,
             "cancelled": current.cancelled,
             "timedOut": current.timed_out,
@@ -1546,7 +1572,186 @@ fn fold_long_line(line: &str, max_chars: usize) -> String {
     format!("{head} …[{} chars folded]… {tail}", count - max_chars)
 }
 
-fn fold_tail_preview(full_text: &str, max_line_chars: usize) -> (String, usize, usize, bool) {
+fn is_sensitive_env_key(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    const EXACT_SENSITIVE: &[&str] = &[
+        "SSH_DSH_TOKEN",
+        "SSH_MCP_APIKEY",
+        "ANTIGRAVITY_CSRF_TOKEN",
+        "ROUTERCODE_API_KEY",
+        "VISION_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "OPENROUTER_API_KEY",
+        "GROQ_API_KEY",
+        "MISTRAL_API_KEY",
+        "COHERE_API_KEY",
+        "XAI_API_KEY",
+        "TOGETHER_API_KEY",
+        "AZURE_OPENAI_API_KEY",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+        "GITLAB_TOKEN",
+        "NPM_TOKEN",
+    ];
+    if EXACT_SENSITIVE.contains(&upper.as_str()) {
+        return true;
+    }
+    if upper.starts_with("SSH_DSH_")
+        || upper.starts_with("SSH_MCP_")
+        || upper.starts_with("ANTIGRAVITY_")
+        || upper.starts_with("PRAGENT_")
+    {
+        return true;
+    }
+    const SENSITIVE_SUFFIXES: &[&str] = &[
+        "_TOKEN",
+        "_API_KEY",
+        "_APIKEY",
+        "_SECRET",
+        "_SECRET_KEY",
+        "_PASSWORD",
+        "_PASSWD",
+        "_PRIVATE_KEY",
+        "_ACCESS_KEY",
+        "_CLIENT_SECRET",
+    ];
+    SENSITIVE_SUFFIXES.iter().any(|suf| upper.ends_with(suf))
+}
+
+/// Strips host/API/MCP secret environment variables from spawned `bash` shells so
+/// shell commands and subagents cannot inspect credentials from the parent process env.
+fn sanitize_child_env(cmd: &mut Command) {
+    for (k, _) in std::env::vars_os() {
+        let key_str = k.to_string_lossy();
+        if is_sensitive_env_key(&key_str) {
+            cmd.env_remove(&k);
+        }
+    }
+}
+
+fn signal_name(sig: i32) -> Option<&'static str> {
+    match sig {
+        1 => Some("SIGHUP"),
+        2 => Some("SIGINT"),
+        3 => Some("SIGQUIT"),
+        6 => Some("SIGABRT"),
+        9 => Some("SIGKILL"),
+        13 => Some("SIGPIPE"),
+        14 => Some("SIGALRM"),
+        15 => Some("SIGTERM"),
+        _ => None,
+    }
+}
+
+fn normalize_process_exit(
+    #[allow(unused_variables)] shell_flavor: ShellFlavor,
+    status: std::process::ExitStatus,
+) -> (Option<i32>, Option<i32>) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(code) = status.code() {
+            return (Some(code), None);
+        }
+        if let Some(sig) = status.signal() {
+            return (Some(128 + sig), Some(sig));
+        }
+        (None, None)
+    }
+    #[cfg(not(unix))]
+    {
+        if let Some(code) = status.code() {
+            // MSYS2 / Git Bash propagates POSIX waitpid status `(sig << 8)` when the
+            // top-level shell itself exits by signal (e.g. `kill -TERM $$` -> 3840).
+            if shell_flavor == ShellFlavor::Posix
+                && code >= 256
+                && code % 256 == 0
+                && (1..=64).contains(&(code / 256))
+            {
+                let sig = code / 256;
+                return (Some(128 + sig), Some(sig));
+            }
+            return (Some(code), None);
+        }
+        (None, None)
+    }
+}
+
+#[cfg(windows)]
+fn decode_win32_codepage(bytes: &[u8], codepage: u32) -> Option<String> {
+    use windows_sys::Win32::Globalization::{MultiByteToWideChar, MB_ERR_INVALID_CHARS};
+    if bytes.is_empty() {
+        return Some(String::new());
+    }
+    let Ok(in_len) = i32::try_from(bytes.len()) else {
+        return None;
+    };
+    // SAFETY: valid slice pointer and length passed to Win32 MultiByteToWideChar.
+    unsafe {
+        let needed = MultiByteToWideChar(
+            codepage,
+            MB_ERR_INVALID_CHARS,
+            bytes.as_ptr(),
+            in_len,
+            std::ptr::null_mut(),
+            0,
+        );
+        if needed <= 0 {
+            return None;
+        }
+        let mut wide = vec![0u16; needed as usize];
+        let written = MultiByteToWideChar(
+            codepage,
+            MB_ERR_INVALID_CHARS,
+            bytes.as_ptr(),
+            in_len,
+            wide.as_mut_ptr(),
+            needed,
+        );
+        if written <= 0 {
+            return None;
+        }
+        String::from_utf16(&wide[..written as usize]).ok()
+    }
+}
+
+/// Decodes shell output bytes to UTF-8 while recovering Windows OEM/ACP (e.g. CP936 GBK)
+/// lines emitted by native Windows utilities such as `cmd` or unconfigured PowerShell.
+fn decode_shell_output(bytes: &[u8]) -> String {
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(bytes.len());
+    for (idx, chunk) in bytes.split(|&b| b == b'\n').enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        if let Ok(s) = std::str::from_utf8(chunk) {
+            out.push_str(s);
+            continue;
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Globalization::{CP_ACP, CP_OEMCP};
+            if let Some(decoded) = decode_win32_codepage(chunk, CP_OEMCP)
+                .or_else(|| decode_win32_codepage(chunk, CP_ACP))
+            {
+                out.push_str(&decoded);
+                continue;
+            }
+        }
+        out.push_str(&String::from_utf8_lossy(chunk));
+    }
+    out
+}
+
+fn truncate_output_preview(full_text: &str, max_line_chars: usize) -> (String, usize, usize, bool) {
     let total_lines = full_text.split('\n').count();
     let has_long_line = full_text
         .split('\n')
@@ -1554,18 +1759,73 @@ fn fold_tail_preview(full_text: &str, max_line_chars: usize) -> (String, usize, 
     if full_text.len() <= MAX_TOOL_BYTES && total_lines <= MAX_TOOL_LINES && !has_long_line {
         return (full_text.to_string(), total_lines, full_text.len(), false);
     }
-    // Keep last MAX_TOOL_LINES lines, fold long ones, then cap to last MAX_TOOL_BYTES.
+
     let lines: Vec<&str> = full_text.split('\n').collect();
-    let start_line = total_lines.saturating_sub(MAX_TOOL_LINES);
-    let folded: Vec<String> = lines[start_line..]
+    if total_lines <= MAX_TOOL_LINES {
+        let folded: Vec<String> = lines
+            .iter()
+            .map(|l| fold_long_line(l, max_line_chars))
+            .collect();
+        let joined = folded.join("\n");
+        if joined.len() <= MAX_TOOL_BYTES {
+            return (joined.clone(), folded.len(), joined.len(), true);
+        }
+    }
+
+    // Preserve head (~25%) and tail (~70%) so both early errors and final failures remain visible.
+    let head_line_cap = (MAX_TOOL_LINES / 4).max(1);
+    let head_byte_cap = (MAX_TOOL_BYTES / 5).max(1024);
+    let mut head_lines: Vec<String> = Vec::new();
+    let mut head_bytes = 0usize;
+    for raw in lines.iter().take(head_line_cap) {
+        let line = fold_long_line(raw, max_line_chars);
+        let add = line.len() + usize::from(!head_lines.is_empty());
+        if head_bytes + add > head_byte_cap && !head_lines.is_empty() {
+            break;
+        }
+        head_bytes += add;
+        head_lines.push(line);
+    }
+
+    let tail_line_cap = MAX_TOOL_LINES.saturating_sub(head_lines.len()).max(1);
+    let tail_byte_cap = MAX_TOOL_BYTES.saturating_sub(head_bytes + 256).max(2048);
+    let remaining_after_head = lines.len().saturating_sub(head_lines.len());
+    let mut tail_rev: Vec<String> = Vec::new();
+    let mut tail_bytes = 0usize;
+    for raw in lines
         .iter()
-        .map(|l| fold_long_line(l, max_line_chars))
-        .collect();
-    let tail_lines_str = folded.join("\n");
-    let kept = truncate_utf8_suffix(&tail_lines_str, MAX_TOOL_BYTES).to_string();
-    let kept_bytes = kept.len();
-    let kept_lines = kept.split('\n').count();
-    (kept, kept_lines, kept_bytes, true)
+        .skip(head_lines.len())
+        .rev()
+        .take(tail_line_cap.min(remaining_after_head))
+    {
+        let line = fold_long_line(raw, max_line_chars);
+        let add = line.len() + usize::from(!tail_rev.is_empty());
+        if tail_bytes + add > tail_byte_cap && !tail_rev.is_empty() {
+            break;
+        }
+        tail_bytes += add;
+        tail_rev.push(line);
+    }
+    tail_rev.reverse();
+
+    let omitted_lines = lines
+        .len()
+        .saturating_sub(head_lines.len() + tail_rev.len());
+    let mut rendered = String::new();
+    if !head_lines.is_empty() && omitted_lines > 0 && !tail_rev.is_empty() {
+        rendered.push_str(&head_lines.join("\n"));
+        rendered.push_str(&format!(
+            "\n\n... [truncated {omitted_lines} middle lines] ...\n\n"
+        ));
+        rendered.push_str(&tail_rev.join("\n"));
+    } else if !tail_rev.is_empty() {
+        rendered = truncate_utf8_suffix(&tail_rev.join("\n"), MAX_TOOL_BYTES).to_string();
+    } else {
+        rendered = truncate_utf8_prefix(&head_lines.join("\n"), MAX_TOOL_BYTES).to_string();
+    }
+    let kept_lines = head_lines.len() + tail_rev.len();
+    let kept_bytes = rendered.len();
+    (rendered, kept_lines, kept_bytes, true)
 }
 
 /// Returns `(text, truncated, full_output_path)`.
@@ -1576,7 +1836,8 @@ fn tail_truncate_and_spill(
     full_log_path: &std::path::Path,
     max_line_chars: usize,
 ) -> AppResult<(String, bool, Option<String>)> {
-    let (kept, kept_lines, kept_bytes, trimmed) = fold_tail_preview(full_text, max_line_chars);
+    let (kept, kept_lines, kept_bytes, trimmed) =
+        truncate_output_preview(full_text, max_line_chars);
     if !trimmed && total_bytes <= MAX_TOOL_BYTES {
         let _ = std::fs::remove_file(full_log_path);
         return Ok((kept, false, None));
@@ -1584,7 +1845,7 @@ fn tail_truncate_and_spill(
 
     let temp_str = format_display_path(full_log_path);
     let result = format!(
-        "{kept}\n\n[Output truncated: showing last {kept_lines} lines ({kept_bytes} bytes); full output ({total_bytes} bytes) saved to: {temp_str}]"
+        "{kept}\n\n[Output truncated: showing {kept_lines} head+tail lines ({kept_bytes} bytes); full output ({total_bytes} bytes) saved to: {temp_str}]"
     );
     Ok((result, true, Some(temp_str)))
 }
@@ -1707,5 +1968,30 @@ mod tests {
         assert!(!is_valid_job_id("bash-abc"));
         assert!(!is_valid_job_id("job-1"));
         assert!(!is_valid_job_id("bash-1; rm -rf /"));
+    }
+
+    #[test]
+    fn sensitive_env_key_detection() {
+        assert!(is_sensitive_env_key("SSH_DSH_TOKEN"));
+        assert!(is_sensitive_env_key("SSH_MCP_APIKEY"));
+        assert!(is_sensitive_env_key("ANTIGRAVITY_CSRF_TOKEN"));
+        assert!(is_sensitive_env_key("OPENAI_API_KEY"));
+        assert!(is_sensitive_env_key("CUSTOM_SERVICE_SECRET"));
+        assert!(!is_sensitive_env_key("PATH"));
+        assert!(!is_sensitive_env_key("HOME"));
+        assert!(!is_sensitive_env_key("USERPROFILE"));
+        assert!(!is_sensitive_env_key("SSH_AUTH_SOCK"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win32_cp936_decodes_chinese_bytes_and_keeps_utf8() {
+        // "中文测试" encoded in CP936 (GBK)
+        let gbk = [0xD6u8, 0xD0, 0xCE, 0xC4, 0xB2, 0xE2, 0xCA, 0xD4];
+        assert_eq!(
+            decode_win32_codepage(&gbk, 936).as_deref(),
+            Some("中文测试")
+        );
+        assert_eq!(decode_shell_output("UTF8中文\n".as_bytes()), "UTF8中文\n");
     }
 }

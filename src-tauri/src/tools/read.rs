@@ -268,16 +268,24 @@ impl AgentTool for ReadTool {
             }
         };
 
-        let offset = args
-            .get("offset")
-            .and_then(|v| v.as_i64())
-            .map(|n| n.max(1) as u64 as usize)
-            .unwrap_or(1);
-        let limit = args
-            .get("limit")
-            .and_then(|v| v.as_i64())
-            .map(|n| (n.max(1) as u64 as usize).min(MAX_TOOL_LINES))
-            .unwrap_or(MAX_TOOL_LINES);
+        let offset = match args.get("offset").and_then(|v| v.as_i64()) {
+            Some(n) if n < 1 => {
+                return Ok(err_output(&format!(
+                    "Invalid parameter 'offset': {n}. `offset` must be >= 1 (1-indexed line number). To inspect the end of a file, read with a positive `offset` near the end or use `bash` (`tail`)."
+                )));
+            }
+            Some(n) => n as usize,
+            None => 1,
+        };
+        let limit = match args.get("limit").and_then(|v| v.as_i64()) {
+            Some(n) if n < 1 => {
+                return Ok(err_output(&format!(
+                    "Invalid parameter 'limit': {n}. `limit` must be >= 1."
+                )));
+            }
+            Some(n) => (n as usize).min(MAX_TOOL_LINES),
+            None => MAX_TOOL_LINES,
+        };
 
         if text.is_empty() {
             if offset > 1 {

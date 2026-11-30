@@ -16,7 +16,7 @@ impl AgentTool for WriteTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "write".to_string(),
-            description: "Create a new file or completely overwrite an existing file (creating parent directories automatically). Prefer `edit` when modifying parts of an existing file.".to_string(),
+            description: "Create a new file or completely overwrite an existing file (creating parent directories automatically). When overwriting an existing text file, preserves its UTF-8 BOM and CRLF/LF line endings. Prefer `edit` when modifying parts of an existing file.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -99,18 +99,30 @@ impl AgentTool for WriteTool {
         };
 
         let existed_non_empty = !old_content.is_empty();
-        crate::config::write_file_atomic(&resolved, content.as_bytes())?;
+        let disk_content = preserve_bom_and_eol(&old_content, content);
+        crate::config::write_file_atomic(&resolved, disk_content.as_bytes())?;
 
+        let diff_old = old_content
+            .strip_prefix('\u{FEFF}')
+            .unwrap_or(&old_content)
+            .replace("\r\n", "\n");
+        let diff_new = content
+            .strip_prefix('\u{FEFF}')
+            .unwrap_or(content)
+            .replace("\r\n", "\n");
         let (diff, hunks, added, removed, first_changed) =
-            build_structured_diff(&old_content, content);
+            build_structured_diff(&diff_old, &diff_new);
 
         let message = if existed_non_empty {
             format!(
                 "Successfully wrote {} bytes to {raw_path} (+{added} -{removed}, overwrote existing file; prefer `edit` for targeted edits).",
-                content.len()
+                disk_content.len()
             )
         } else {
-            format!("Successfully wrote {} bytes to {raw_path}", content.len())
+            format!(
+                "Successfully wrote {} bytes to {raw_path}",
+                disk_content.len()
+            )
         };
 
         Ok(ToolExecutionOutput {
@@ -127,4 +139,28 @@ impl AgentTool for WriteTool {
             })),
         })
     }
+}
+
+/// Preserves UTF-8 BOM and CRLF line endings of an existing file when `write`
+/// overwrites it from LF-normalized JSON tool arguments.
+fn preserve_bom_and_eol(old_content: &str, new_content: &str) -> String {
+    if old_content.is_empty() {
+        return new_content.to_string();
+    }
+    let (had_bom, old_body) = match old_content.strip_prefix('\u{FEFF}') {
+        Some(rest) => (true, rest),
+        None => (false, old_content),
+    };
+    let use_crlf = crate::tools::edit::detect_crlf(old_body);
+    let mut out = String::with_capacity(new_content.len() + 32);
+    if had_bom && !new_content.starts_with('\u{FEFF}') {
+        out.push('\u{FEFF}');
+    }
+    if use_crlf {
+        let normalized = new_content.replace("\r\n", "\n").replace('\n', "\r\n");
+        out.push_str(&normalized);
+    } else {
+        out.push_str(new_content);
+    }
+    out
 }

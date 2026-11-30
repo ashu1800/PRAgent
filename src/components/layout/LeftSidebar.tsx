@@ -13,6 +13,7 @@ import {
   Loader2,
   X,
   MoreHorizontal,
+  GripVertical,
   Pin,
   PinOff,
   Pencil,
@@ -26,7 +27,12 @@ import { useSessionStore } from "@/stores/useSessionStore";
 import { useUpdateStore } from "@/stores/useUpdateStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { api } from "@/lib/tauri";
-import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
+import {
+  normalizeWorkspaceOrderList,
+  normalizeWorkspacePathKey,
+  reorderWorkspaceOrder,
+  sortWorkspaceGroups,
+} from "@/lib/agentHelpers";
 import { useI18n, type I18nKey } from "@/lib/i18n";
 import { appAlert, appConfirm, appPrompt } from "@/components/ui/AppDialog";
 import { BrandLogo } from "@/components/ui/BrandLogo";
@@ -270,10 +276,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const pinnedSessionIds = useAppStore((s) => s.pinnedSessionIds);
   const archivedSessionIds = useAppStore((s) => s.archivedSessionIds);
   const workspaceAliases = useAppStore((s) => s.workspaceAliases);
+  const workspaceOrder = useAppStore((s) => s.workspaceOrder);
   const hiddenWorkspaces = useAppStore((s) => s.hiddenWorkspaces);
   const pinSession = useAppStore((s) => s.pinSession);
   const archiveSession = useAppStore((s) => s.archiveSession);
   const renameWorkspace = useAppStore((s) => s.renameWorkspace);
+  const setWorkspaceOrder = useAppStore((s) => s.setWorkspaceOrder);
   const removeWorkspace = useAppStore((s) => s.removeWorkspace);
 
   const cwd = useWorkspaceStore((s) => s.cwd);
@@ -304,6 +312,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const [allExpanded, setAllExpanded] = useState(true);
   const [menuSessionPath, setMenuSessionPath] = useState<string | null>(null);
   const [menuWorkspaceKey, setMenuWorkspaceKey] = useState<string | null>(null);
+  const [dragWsKey, setDragWsKey] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ wsKey: string; edge: "before" | "after" } | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const draggingRef = useRef(false);
   const dragCleanupRef = useRef<(() => void) | null>(null);
@@ -414,14 +424,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       });
     }
 
-    const activeKey = normWs(cwd);
     let entries = Array.from(map.entries()).map(([key, { displayPath, items }]) => {
       const label =
         workspaceAliases[key] ||
         displayPath.split(/[\\/]/).filter(Boolean).pop() ||
         displayPath;
-      const latest = items.reduce((max, item) => (item.updatedAt > max ? item.updatedAt : max), "");
-      return { wsPath: displayPath, wsKey: key, label, sessions: items, latest };
+      return { wsPath: displayPath, wsKey: key, label, sessions: items };
     });
 
     if (q) {
@@ -430,14 +438,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       );
     }
 
-    // Active workspace first, then sorted by latest session activity
-    entries.sort((a, b) => {
-      if (activeKey && a.wsKey === activeKey) return -1;
-      if (activeKey && b.wsKey === activeKey) return 1;
-      return b.latest.localeCompare(a.latest);
-    });
-
-    return entries;
+    // Preserve user-defined order (and stable alphabetical order for newly discovered items);
+    // never reshuffle workspaces when switching sessions or receiving activity.
+    return sortWorkspaceGroups(entries, workspaceOrder);
   }, [
     sessions,
     cwd,
@@ -447,9 +450,37 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     pinnedSessionIds,
     archivedSessionIds,
     workspaceAliases,
+    workspaceOrder,
     hiddenWorkspaces,
     currentSessionId,
   ]);
+
+  // Seed newly discovered workspaces into persisted `workspaceOrder` so their positions
+  // stay fixed even as new workspaces are opened later.
+  useEffect(() => {
+    if (searchQuery.trim() || workspaceGroups.length === 0) return;
+    const normalizedExisting = normalizeWorkspaceOrderList(workspaceOrder);
+    const existingSet = new Set(normalizedExisting);
+    const missing = workspaceGroups
+      .map((g) => g.wsKey)
+      .filter((k) => !existingSet.has(k));
+    if (missing.length > 0) {
+      setWorkspaceOrder([...normalizedExisting, ...missing]);
+    }
+  }, [searchQuery, workspaceGroups, workspaceOrder, setWorkspaceOrder]);
+
+  const handleWorkspaceDrop = useCallback(
+    (targetWsKey: string, edge: "before" | "after") => {
+      const source = dragWsKey;
+      setDragWsKey(null);
+      setDropTarget(null);
+      if (!source || source === targetWsKey) return;
+      const visibleKeys = workspaceGroups.map((g) => g.wsKey);
+      const next = reorderWorkspaceOrder(visibleKeys, workspaceOrder, source, targetWsKey, edge);
+      setWorkspaceOrder(next);
+    },
+    [dragWsKey, workspaceGroups, workspaceOrder, setWorkspaceOrder]
+  );
 
   const handleNewSession = async (targetCwd?: string) => {
     try {
@@ -722,13 +753,70 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               ? false
               : collapsedWorkspaces[group.wsKey] ??
                 (workspaceGroups.length > 1 && !isActiveWs);
+            const isDraggingThis = dragWsKey === group.wsKey;
+            const dropEdge = dropTarget?.wsKey === group.wsKey ? dropTarget.edge : null;
             return (
-              <div key={group.wsKey} className="mt-3 first:mt-1">
+              <div
+                key={group.wsKey}
+                onDragOver={(e) => {
+                  if (hasSearch || !dragWsKey || dragWsKey === group.wsKey) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "move";
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const edge = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+                  if (dropTarget?.wsKey !== group.wsKey || dropTarget.edge !== edge) {
+                    setDropTarget({ wsKey: group.wsKey, edge });
+                  }
+                }}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                    if (dropTarget?.wsKey === group.wsKey) {
+                      setDropTarget(null);
+                    }
+                  }
+                }}
+                onDrop={(e) => {
+                  if (hasSearch || !dragWsKey) return;
+                  e.preventDefault();
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const edge =
+                    dropTarget?.wsKey === group.wsKey
+                      ? dropTarget.edge
+                      : e.clientY < rect.top + rect.height / 2
+                        ? "before"
+                        : "after";
+                  handleWorkspaceDrop(group.wsKey, edge);
+                }}
+                className={`relative mt-3 first:mt-1 transition-opacity ${
+                  isDraggingThis ? "opacity-50" : ""
+                }`}
+              >
+                {dropEdge === "before" && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -top-1.5 left-2 right-2 h-[2px] rounded-full bg-accent"
+                  />
+                )}
                 {/* Project Group Row */}
                 <div
                   role="button"
                   tabIndex={0}
+                  draggable={!hasSearch}
                   aria-expanded={!isCollapsed}
+                  onDragStart={(e) => {
+                    if (hasSearch) {
+                      e.preventDefault();
+                      return;
+                    }
+                    setMenuWorkspaceKey(null);
+                    setDragWsKey(group.wsKey);
+                    e.dataTransfer.effectAllowed = "move";
+                    e.dataTransfer.setData("text/plain", group.wsKey);
+                  }}
+                  onDragEnd={() => {
+                    setDragWsKey(null);
+                    setDropTarget(null);
+                  }}
                   onClick={() => toggleWorkspace(group.wsKey, isCollapsed)}
                   onKeyDown={(e) => {
                     // Nested action/menu buttons must keep their own Enter/Space.
@@ -738,8 +826,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       toggleWorkspace(group.wsKey, isCollapsed);
                     }
                   }}
-                  className="group relative flex h-[26px] items-center justify-between rounded-[var(--ui-radius-pill)] px-2 text-[12px] cursor-pointer hover:bg-hover transition-colors"
-                  title={group.wsPath}
+                  className={`group relative flex h-[26px] items-center justify-between rounded-[var(--ui-radius-pill)] px-2 text-[12px] transition-colors ${
+                    hasSearch ? "cursor-pointer" : "cursor-grab active:cursor-grabbing"
+                  } ${dropEdge ? "bg-hover" : "hover:bg-hover"}`}
+                  title={hasSearch ? group.wsPath : `${group.wsPath} · ${t("sidebar.dragWorkspace")}`}
                 >
                   <div className="flex items-center gap-1 min-w-0">
                     <span
@@ -757,6 +847,13 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   </div>
 
                   <div className="flex items-center gap-0.5">
+                    {!hasSearch && (
+                      <GripVertical
+                        aria-hidden="true"
+                        className="w-3 h-3 shrink-0 text-tx-muted opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none"
+                        strokeWidth={1.5}
+                      />
+                    )}
                     <Tooltip content={t("sidebar.workspaceMore")}>
                       <button
                         type="button"
@@ -864,6 +961,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       );
                     })}
                   </div>
+                )}
+                {dropEdge === "after" && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -bottom-1.5 left-2 right-2 h-[2px] rounded-full bg-accent"
+                  />
                 )}
               </div>
             );

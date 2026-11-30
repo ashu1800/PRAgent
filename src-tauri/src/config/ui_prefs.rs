@@ -57,6 +57,8 @@ pub struct UiPreferences {
     #[serde(default)]
     pub workspace_aliases: HashMap<String, String>,
     #[serde(default)]
+    pub workspace_order: Vec<String>,
+    #[serde(default)]
     pub hidden_workspaces: Vec<String>,
     #[serde(default)]
     pub last_provider: Option<String>,
@@ -93,6 +95,7 @@ impl Default for UiPreferences {
             pinned_session_ids: Vec::new(),
             archived_session_ids: Vec::new(),
             workspace_aliases: HashMap::new(),
+            workspace_order: Vec::new(),
             hidden_workspaces: Vec::new(),
             last_provider: None,
             last_model_id: None,

@@ -496,6 +496,7 @@ export interface UiPreferences {
   pinnedSessionIds?: string[];
   archivedSessionIds?: string[];
   workspaceAliases?: Record<string, string>;
+  workspaceOrder?: string[];
   hiddenWorkspaces?: string[];
   lastProvider?: string;
   lastModelId?: string;

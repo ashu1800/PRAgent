@@ -23,11 +23,11 @@ impl AgentTool for FindTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "find".to_string(),
-            description: "Search for files and directories by glob pattern. Respects .gitignore, returns workspace-relative paths (directories end with '/') sorted newest-modified first.".to_string(),
+            description: "Search for files and directories by glob pattern. Always respects `.gitignore` (directories excluded by `.gitignore` are not traversed; use `bash` if you need ignored artifacts), returns workspace-relative paths (directories end with '/') sorted newest-modified first.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "pattern": { "type": "string", "description": "Glob pattern to match files or directories (e.g. '*.ts', '**/*.json', 'src/**/test*')" },
+                    "pattern": { "type": "string", "description": "Glob pattern to match files or directories. Patterns without `/` (e.g. '*.ts') match basenames recursively; patterns with `/` (e.g. 'src/**/test*') match workspace- or search-relative paths." },
                     "path": { "type": "string", "description": "Directory to search in (defaults to workspace root)" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 5000, "description": "Maximum number of results to return (default: 1000)" }
                 },
