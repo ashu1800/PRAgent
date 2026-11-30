@@ -140,6 +140,11 @@ jobs:
             codesign --verify --strict "$bundle"
           done
           "$preflight" --macos-app-sandbox "$fixture_dir/isolated.app/Contents/MacOS/BrowserWorker" "$fixture_dir/network-control.app/Contents/MacOS/BrowserWorker"
+      - name: Compare purely local WKWebView load paths under App Sandbox
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        continue-on-error: true
+        shell: bash
+        run: bash src-tauri/tests/fixtures/mcp-app-browser/macos-local-render.sh src-tauri/tests/fixtures/mcp-app-browser
       - name: Observe WebKitGTK with a private X server and filesystem
         if: ${{ !cancelled() && steps.build-fixture.outcome == 'success' && runner.os == 'Linux' }}
         id: dedicated-linux-browser
