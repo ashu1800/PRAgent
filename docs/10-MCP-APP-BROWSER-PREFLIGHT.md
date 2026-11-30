@@ -20,6 +20,8 @@ Windows 另加 `-- --appcontainer-admission` 检查操作系统进程边界。�
 
 Windows 的 `-- --lpac-browser` 另外验证 Less Privileged AppContainer（LPAC）。创建子进程时退出 `ALL APPLICATION PACKAGES` 的继承权限，并检查启动进程及 WebView2 枚举的所有进程确实使用 LPAC、零能力令牌且留在同一个 Job Object；不为共享运行时添加宽泛 ACL，也不修改防火墙。不能启动浏览器与阻止网络是不同结果，两者都会单独记录。
 
+`-- --lpac-fixed-runtime <解压后的微软 Fixed Version 目录>` 使用同一份官方运行时的临时副本做非隔离与 LPAC 对照。授权只限当次夹具目录中的运行时文件，不改动系统安装、用户配置或防火墙。CI 固定下载校验值并验证 Microsoft Authenticode 签名，不安装或重新分发运行时。
+
 Linux／macOS 的 `-- --unix-browser-isolation` 是独立的网络实证：Linux 通过 Bubblewrap 新建网络命名空间；macOS 用 `sandbox-exec` 检测系统拒绝网络策略能否覆盖 WKWebView 委派的请求。对照必须完成原生 TCP／UDP 和浏览器 HTTP，隔离组必须仍能执行脚本且外部观察器无流量。WebRTC 会尝试发送，但若对照未观察到 WebRTC UDP，就不能把零计数当作该路径已覆盖。这两种夹具都不用于加载第三方内容或证明文件系统隔离；`sandbox-exec` 仅用于实验，不是发布方案。CI 单独报告此实验，不能把普通预检成功解释为准入成功。
 
 Linux 的 `-- --linux-dedicated-browser` 进一步启动沙箱内的 Xvfb 和 D-Bus 会话，不挂载宿主的显示或总线套接字、`HOME`、工作区和临时目录。只读挂载运行时及夹具可执行文件，清空继承环境，检查网络／挂载／PID 命名空间，以及宿主合成文件的读写和环境变量。非隔离对照必须成功读写同类合成文件；隔离组仍需执行浏览器脚本。该夹具不使用真实用户数据，也不把独立 Xvfb 当作已交付的桌面显示方案。
@@ -49,9 +51,11 @@ App 子文档通过独立 HTTP 响应加载，沙箱和拒绝网络的 CSP 由�
 - **Windows STUN 归因（CI）**：[逐端点报告](https://github.com/ashu1800/PRAgent/actions/runs/46516332083/job/142192821612) 确认隔离组的 IPv4 非回环观察器收到 1 个 STUN Binding Request，对照组收到 3 个。回环均为零；零能力令牌和 Job Object 检查通过也不改变拒绝结论。
 - **Windows LPAC（本机与 CI）**：最初的测试未收到有效报告，[Windows CI](https://github.com/ashu1800/PRAgent/actions/runs/46518701624/job/142201251142) 复现；分开读取标准输出与诊断后，本机定位到 LPAC 不能注册窗口拖放。关闭夹具拖放后，LPAC 令牌验真且窗口创建成功，但 WebView2 控制器创建返回 `0x80070002`。非隔离组送达 TCP 1、STUN 3，LPAC 组虽然未观测到流量，浏览器没有运行，不能算准入。
 - **Windows 私有运行时复制试验（本机）**：没有改动系统 ACL。把系统 Evergreen 158.0.4370.45 复制到临时目录并指定该副本后，非隔离对照的控制器可创建，但页面加载失败、没有渲染进程（`web_error_status: 9`、`process_failed: 0`）。这不是微软的 Fixed Version 分发包，试验无法判断 LPAC，不纳入 CI 门禁。
+- **Windows 官方 Fixed Version 验证（本机）**：同版本的微软签名包在非隔离组正常执行脚本并送达 TCP 1、STUN 3；LPAC 组已通过令牌检查并创建窗口，但 WebView2 启动返回 `0x800401F0`，没有完成渲染。没有观测到流量不等同于准入，须核对 CI 的实际日志。
 - **Linux Bubblewrap 网络预检**：[Ubuntu CI](https://github.com/ashu1800/PRAgent/actions/runs/46511244503/job/142174820551) 的 WebKitGTK 2.52.6 两组都执行了脚本。对照组原生 TCP／UDP 和浏览器 HTTP 各送达一次，隔离组进入另一个网络命名空间且三个端点都未送达。对照组未发出 WebRTC UDP，本结果不声称覆盖该路径。
 - **Linux 独立显示夹具初测**：[Ubuntu CI](https://github.com/ashu1800/PRAgent/actions/runs/46519691102/job/142204766978) 的非隔离组正常运行，但独立显示组启动时找不到通过 `/etc/alternatives` 指向的 `awk`，未产生浏览器报告。夹具只补目标可执行文件，不挂载整个宿主 `/etc`。
 - **Linux 独立显示夹具复测**：[补齐 `awk` 后的 CI](https://github.com/ashu1800/PRAgent/actions/runs/46520705578/job/142208375270) 已启动 Xvfb，但 D-Bus 无法解析当前 UID，仍未运行 WebKitGTK。夹具为此生成最小的 `passwd`、`group` 与 `nsswitch.conf`，不读取宿主账户数据库，并在私有 `/tmp` 中建好 X11 套接字目录。
+- **Linux 独立显示夹具通过（CI）**：[Ubuntu WebKitGTK 2.52.6](https://github.com/ashu1800/PRAgent/actions/runs/46522925011/job/142216227357) 在独立网络、挂载及 PID 命名空间中完成页面加载和脚本，无法读取或以写权限打开宿主合成文件，标记环境变量不可见，观察器计数为 `[0, 0, 0, 0]`。非隔离组仍没有送出 WebRTC UDP；该结果未覆盖此路径，也未把 Xvfb 画面接入桌面。
 - **macOS 隔离反证（CI）**：[WKWebView 21624.5.1.11.3](https://github.com/ashu1800/PRAgent/actions/runs/46511767664/job/142176692319) 的 `sandbox-exec` 对照中，未隔离时原生 TCP／UDP、浏览器 HTTP／UDP 的送达数为 `[1, 1, 1, 3]`，隔离后为 `[0, 0, 1, 3]`。启动进程无法建立网络连接，但 WebKit 委派的请求仍送达；实验步骤允许失败，绿色的任务结论不代表通过准入。
 - **macOS 正式 App Sandbox 夹具（CI）**：[独立签名对照](https://github.com/ashu1800/PRAgent/actions/runs/46514311912/job/142185671735) 中，未隔离组送达 `[1, 1, 1, 3]`，隔离组为 `[0, 0, 0, 0]`。[分开记录脚本启动与网络完成的复测](https://github.com/ashu1800/PRAgent/actions/runs/46517292808/job/142196243472) 中，隔离组两者都没有发生，因此不能把无流量解释为可用的浏览器断网。
 - **已有工具结果边界**：已声明 App 的工具只把受支持的公开 `content` 部件转换为普通工具结果，不回退到 `structuredContent`、`_meta` 或原始资源对象。完整运行回归同时检查下游模型请求和落盘 JSONL：保留公开文本，排除 App 私有字段、资源和 MIME 标记；未启用 App 侧通道。

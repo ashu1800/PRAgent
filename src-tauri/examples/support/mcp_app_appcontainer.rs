@@ -4,6 +4,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::mem::{size_of, zeroed};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -439,9 +440,21 @@ fn start(
     let mut process: PROCESS_INFORMATION = unsafe { zeroed() };
     let mut argv = wide(format!("mcp_app_preflight {mode}"));
     let mut environment = Vec::new();
-    for name in ["LOCALAPPDATA", "SystemRoot", "windir"] {
-        let value =
-            std::env::var_os(name).ok_or_else(|| io::Error::other(format!("missing {name}")))?;
+    let runtime = cwd.join("fixed-runtime");
+    for name in [
+        "LOCALAPPDATA",
+        "SystemRoot",
+        "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER",
+        "windir",
+    ] {
+        let value = if name == "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER" {
+            if !runtime.join("msedgewebview2.exe").is_file() {
+                continue;
+            }
+            runtime.as_os_str().to_owned()
+        } else {
+            std::env::var_os(name).ok_or_else(|| io::Error::other(format!("missing {name}")))?
+        };
         let mut assignment = OsString::from(format!("{name}="));
         assignment.push(value);
         environment.extend(wide(assignment));
@@ -637,7 +650,37 @@ fn run_child(descendant: bool) -> ProbeResult<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn run_parent(browser: bool, less_privileged: bool) -> ProbeResult<ExitCode> {
+fn copy_fixed_runtime(source: &Path, target: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+    std::fs::create_dir(target)?;
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        let metadata = std::fs::symlink_metadata(entry.path())?;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::Error::other(
+                "Fixed WebView2 runtime contains a reparse point",
+            ));
+        }
+        let destination = target.join(entry.file_name());
+        if metadata.is_dir() {
+            copy_fixed_runtime(&entry.path(), &destination)?;
+        } else if metadata.is_file() {
+            std::fs::copy(entry.path(), destination)?;
+        } else {
+            return Err(io::Error::other(
+                "Fixed WebView2 runtime contains a non-file entry",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn run_parent(
+    browser: bool,
+    less_privileged: bool,
+    runtime: Option<&Path>,
+) -> ProbeResult<ExitCode> {
     let fixture = FixtureDir::new()?;
     let render_dir = fixture.0.join("render");
     std::fs::create_dir(&render_dir)?;
@@ -651,6 +694,26 @@ fn run_parent(browser: bool, less_privileged: bool) -> ProbeResult<ExitCode> {
     let sid = profile.sid_text()?;
     let system_root = std::env::var_os("SystemRoot").ok_or("missing SystemRoot")?;
     let acl = PathBuf::from(system_root).join("System32/icacls.exe");
+    if let Some(source) = runtime {
+        let source = source.canonicalize()?;
+        if !source.join("msedgewebview2.exe").is_file() {
+            return Err("Fixed Version runtime executable was not found".into());
+        }
+        let runtime_dir = render_dir.join("fixed-runtime");
+        copy_fixed_runtime(&source, &runtime_dir)?;
+        let status = Command::new(&acl)
+            .arg(&runtime_dir)
+            .args([
+                "/grant:r",
+                "*S-1-15-2-1:(OI)(CI)RX",
+                "*S-1-15-2-2:(OI)(CI)RX",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()?;
+        if !status.status.success() {
+            return Err("Could not configure the temporary Fixed Version runtime ACL".into());
+        }
+    }
     for (path, rights) in [
         (&fixture.0, "(X)"),
         (&render_dir, "(OI)(CI)RX"),
@@ -1111,11 +1174,16 @@ void run();
 }
 
 pub(super) fn run(args: &[OsString]) -> Option<ProbeResult<ExitCode>> {
+    if let [mode, directory] = args {
+        if mode == "--lpac-fixed-runtime" {
+            return Some(run_parent(true, true, Some(Path::new(directory))));
+        }
+    }
     let [mode] = args else { return None };
     match mode.to_str()? {
-        "--appcontainer-admission" => Some(run_parent(false, false)),
-        "--appcontainer-browser" => Some(run_parent(true, false)),
-        "--lpac-browser" => Some(run_parent(true, true)),
+        "--appcontainer-admission" => Some(run_parent(false, false, None)),
+        "--appcontainer-browser" => Some(run_parent(true, false, None)),
+        "--lpac-browser" => Some(run_parent(true, true, None)),
         "--appcontainer-child" => Some(run_child(false)),
         "--appcontainer-descendant" => Some(run_child(true)),
         "--appcontainer-browser-child" => Some(run_browser(true, false)),

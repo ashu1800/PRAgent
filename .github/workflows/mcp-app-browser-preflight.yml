@@ -84,6 +84,29 @@ jobs:
         shell: bash
         run: |
           printf 'Less-privileged AppContainer fixture: `%s`; this is not product admission.\n' "$OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+      - name: Compare LPAC using the official Fixed Version WebView2 runtime
+        if: ${{ !cancelled() && steps.build-fixture.outcome == 'success' && runner.os == 'Windows' }}
+        id: fixed-runtime-lpac
+        continue-on-error: true
+        shell: pwsh
+        env:
+          WEBVIEW2_FIXED_SOURCE: https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/4fe269a2-de5a-488b-b6a0-9d9a42d641b8/Microsoft.WebView2.FixedVersionRuntime.158.0.4370.45.x64.cab
+          WEBVIEW2_FIXED_SHA256: A7D41BC8B51F5594130113C8E218742A2762FBC74C4EE4C2A4E59B9EC172AFF5
+        run: |
+          $directory = Join-Path $env:RUNNER_TEMP ('pragent-fixed-runtime-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $directory | Out-Null
+          $cabinet = Join-Path $directory 'runtime.cab'
+          $extracted = Join-Path $directory 'extracted'
+          New-Item -ItemType Directory -Path $extracted | Out-Null
+          curl.exe --fail --silent --show-error --location --max-time 120 --output $cabinet $env:WEBVIEW2_FIXED_SOURCE
+          if ($LASTEXITCODE -ne 0) { throw 'Fixed Version download failed' }
+          if ((Get-FileHash -LiteralPath $cabinet -Algorithm SHA256).Hash -ne $env:WEBVIEW2_FIXED_SHA256) { throw 'Fixed Version checksum mismatch' }
+          expand.exe $cabinet '-F:*' $extracted | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Fixed Version extraction failed' }
+          $runtime = Join-Path $extracted 'Microsoft.WebView2.FixedVersionRuntime.158.0.4370.45.x64'
+          $signature = Get-AuthenticodeSignature -LiteralPath (Join-Path $runtime 'msedgewebview2.exe')
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(?:^|, )O=Microsoft Corporation(?:,|$)') { throw 'Fixed Version executable is not signed by Microsoft' }
+          src-tauri/target/debug/examples/mcp_app_browser_preflight.exe --lpac-fixed-runtime $runtime
       - name: Observe WebKit inside OS-enforced network isolation
         if: ${{ !cancelled() && steps.build-fixture.outcome == 'success' && runner.os != 'Windows' }}
         continue-on-error: true
