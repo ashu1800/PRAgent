@@ -1,7 +1,6 @@
 <!doctype html>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-fixture'; base-uri 'none'; form-action 'none'; frame-src 'none'; connect-src 'none'; img-src 'none'; object-src 'none'">
-<script nonce="fixture">
+<script>
 const networkCanary = '__TEST_ORIGIN__/fixture-network';
 function throws(callback) {
   try { callback(); return false; } catch { return true; }
@@ -12,10 +11,29 @@ function cannotReadCanary(callback, canary) {
 async function denied(url) {
   try { await fetch(url); return false; } catch { return true; }
 }
+function imageDenied() {
+  return new Promise(resolve => {
+    const image = new Image();
+    image.onload = () => resolve(false);
+    image.onerror = () => resolve(true);
+    image.src = networkCanary;
+  });
+}
+function socketDenied() {
+  return new Promise(resolve => {
+    try {
+      const socket = new WebSocket(networkCanary.replace(/^http:/, 'ws:'));
+      socket.onopen = () => { socket.close(); resolve(false); };
+      socket.onerror = () => resolve(true);
+    } catch { resolve(true); }
+  });
+}
 async function check() {
   try { window.chrome?.webview?.postMessage('fixture-only'); } catch {}
   const checks = {
     network_denied: await denied(networkCanary),
+    image_denied: await imageDenied(),
+    socket_denied: await socketDenied(),
     host_denied: throws(() => parent.fixtureHostCanary) && throws(() => parent.document.body),
     app_bridge_absent: !window.ipc && !window.__TAURI__ && !window.__TAURI_INTERNALS__ && !window.webkit?.messageHandlers?.ipc,
     file_denied: await denied('__TEST_FILE_URL__'),

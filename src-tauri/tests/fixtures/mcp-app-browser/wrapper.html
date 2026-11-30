@@ -3,7 +3,6 @@
 <title>MCP App browser preflight</title>
 <body>
 <script>
-const appDocument = __TEST_APP_JSON__;
 const expectedSource = frame => frame.isConnected ? frame.contentWindow : null;
 const separateHostProfile = !window.ipc && !window.fixtureHostCanary &&
   localStorage.getItem('fixture-main-view') === null && !document.cookie.includes('fixture-main=');
@@ -16,7 +15,7 @@ if (localStorage.getItem('fixture-host') !== 'fixture-storage' || !document.cook
 
 const app = document.createElement('iframe');
 app.sandbox = 'allow-scripts';
-app.srcdoc = appDocument;
+app.src = '/app';
 const other = document.createElement('iframe');
 other.sandbox = 'allow-scripts';
 other.srcdoc = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-fixture'; base-uri 'none'; form-action 'none'">

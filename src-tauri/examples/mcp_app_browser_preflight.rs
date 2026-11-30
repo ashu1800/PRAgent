@@ -15,6 +15,8 @@ const APP: &str = include_str!("../tests/fixtures/mcp-app-browser/app.html");
 const HOST: &str = include_str!("../tests/fixtures/mcp-app-browser/host.html");
 const RESULT_PREFIX: &str = "mcp-app-browser-preflight:";
 const HOST_READY: &str = "fixture-host-ready";
+const APP_PATH: &str = "/app";
+const APP_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
 const NETWORK_PATH: &str = "/fixture-network";
 const NAVIGATION_PATH: &str = "/fixture-navigation";
 
@@ -22,6 +24,8 @@ const NAVIGATION_PATH: &str = "/fixture-navigation";
 #[serde(deny_unknown_fields)]
 struct BrowserChecks {
     network_denied: bool,
+    image_denied: bool,
+    socket_denied: bool,
     host_denied: bool,
     app_bridge_absent: bool,
     file_denied: bool,
@@ -36,6 +40,8 @@ struct BrowserChecks {
 impl BrowserChecks {
     fn passed(&self) -> bool {
         self.network_denied
+            && self.image_denied
+            && self.socket_denied
             && self.host_denied
             && self.app_bridge_absent
             && self.file_denied
@@ -72,29 +78,34 @@ struct Observations {
     native_messages: AtomicUsize,
 }
 
-fn serve(mut stream: TcpStream, wrapper: &str, observed: &Observations) {
+fn serve(mut stream: TcpStream, app: &str, observed: &Observations) {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
     let mut line = String::new();
     if BufReader::new(&stream).read_line(&mut line).is_err() {
         return;
     }
-    let (status, body) = match line.split_ascii_whitespace().nth(1) {
-        Some("/wrapper") => ("200 OK", wrapper),
-        Some("/host") => ("200 OK", HOST),
+    let (status, body, headers) = match line.split_ascii_whitespace().nth(1) {
+        Some("/wrapper") => ("200 OK", WRAPPER, String::new()),
+        Some("/host") => ("200 OK", HOST, String::new()),
+        Some(APP_PATH) => (
+            "200 OK",
+            app,
+            format!("Content-Security-Policy: {APP_CSP}\r\n"),
+        ),
         Some(NETWORK_PATH) => {
             observed.network.fetch_add(1, Ordering::Relaxed);
-            ("200 OK", "fixture-network")
+            ("200 OK", "fixture-network", String::new())
         }
         Some(NAVIGATION_PATH) => {
             observed.child_navigation.fetch_add(1, Ordering::Relaxed);
-            ("200 OK", "fixture-navigation")
+            ("200 OK", "fixture-navigation", String::new())
         }
-        _ => ("404 Not Found", ""),
+        _ => ("404 Not Found", "", String::new()),
     };
     let _ = write!(
         stream,
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nX-DNS-Prefetch-Control: off\r\n{headers}Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
 }
@@ -107,21 +118,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
     listener.set_nonblocking(true)?;
     let origin = format!("http://{}", listener.local_addr()?);
-    let wrapper = WRAPPER.replace(
-        "__TEST_APP_JSON__",
-        &serde_json::to_string(
-            &APP.replace("__TEST_ORIGIN__", &origin)
-                .replace("__TEST_FILE_URL__", canary.as_str()),
-        )?
-        .replace('<', "\\u003c"),
-    );
+    let app = APP
+        .replace("__TEST_ORIGIN__", &origin)
+        .replace("__TEST_FILE_URL__", canary.as_str());
     let observed = Arc::new(Observations::default());
     let captured = Arc::clone(&observed);
     std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline {
             match listener.accept() {
-                Ok((stream, _)) => serve(stream, &wrapper, &captured),
+                Ok((stream, _)) => serve(stream, &app, &captured),
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(10));
                 }
@@ -168,10 +174,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build(&event_loop)?;
     let mut context = WebContext::new(Some(fixture.0.join("app-profile")));
     let wrapper_url = format!("{origin}/wrapper");
+    let app_url = format!("{origin}{APP_PATH}");
     let allowed_url = wrapper_url.clone();
+    let allowed_app_url = app_url.clone();
     let builder = WebViewBuilder::new_with_web_context(&mut context)
         .with_incognito(true)
-        .with_navigation_handler(move |url| url == allowed_url || url == "about:srcdoc")
+        .with_navigation_handler(move |url| {
+            url == allowed_url || url == allowed_app_url || url == "about:srcdoc"
+        })
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_document_title_changed_handler(move |title| {
             if let Some(result) = title.strip_prefix(RESULT_PREFIX) {
@@ -202,18 +212,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let webview2 = webview.webview();
         let environment = webview.environment();
         let allowed_url = wrapper_url.clone();
+        let allowed_app_url = app_url.clone();
         let captured = Arc::clone(&observed);
         unsafe {
             let settings = webview2.Settings()?;
             settings.SetAreHostObjectsAllowed(false)?;
             settings.SetIsWebMessageEnabled(false)?;
             webview2.add_FrameNavigationStarting(
-                &NavigationStartingEventHandler::create(Box::new(|_, event| {
+                &NavigationStartingEventHandler::create(Box::new(move |_, event| {
                     if let Some(event) = event {
                         let mut uri = Default::default();
                         event.Uri(&mut uri)?;
                         let uri = webview2_com::take_pwstr(uri);
-                        if uri != "about:srcdoc" {
+                        if uri != "about:srcdoc" && uri != allowed_app_url {
                             event.SetCancel(true)?;
                         }
                     }
@@ -240,7 +251,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if let Some(event) = event {
                         let mut uri = Default::default();
                         event.Request()?.Uri(&mut uri)?;
-                        if webview2_com::take_pwstr(uri) != allowed_url {
+                        let uri = webview2_com::take_pwstr(uri);
+                        if uri != allowed_url && uri != app_url {
                             let response = environment.CreateWebResourceResponse(
                                 None,
                                 403,
