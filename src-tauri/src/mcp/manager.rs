@@ -620,14 +620,11 @@ impl McpManager {
     ) -> Result<(), String> {
         let config = load_mcp_config(&self.config_path)
             .map_err(|_| "Could not load the active MCP configuration.")?;
-        if !config.mcp_servers.get(id).is_some_and(|server| {
-            !server.disabled
-                && server.allow_app_previews
-                && server.same_connection(&connection.config)
-        }) || !self
-            .servers
-            .get(id)
-            .is_some_and(|entry| Arc::ptr_eq(entry.value(), connection))
+        if !Self::app_preview_route_allowed(&config, id, connection)
+            || !self
+                .servers
+                .get(id)
+                .is_some_and(|entry| Arc::ptr_eq(entry.value(), connection))
             || !connection.supports_resources()
             || connection.oauth_needs_attention()
         {
@@ -636,15 +633,34 @@ impl McpManager {
         Ok(())
     }
 
+    fn app_preview_route_allowed(
+        config: &McpConfig,
+        id: &str,
+        connection: &McpServerConnection,
+    ) -> bool {
+        config.mcp_servers.get(id).is_some_and(|server| {
+            !server.disabled
+                && server.allow_app_previews
+                && server.same_connection(&connection.config)
+        })
+    }
+
+    fn revoke_unavailable_app_pages(&self, config: &McpConfig) {
+        for connection in &self.servers {
+            if !Self::app_preview_route_allowed(config, connection.key(), connection.value()) {
+                connection.revoke_app_pages();
+            }
+        }
+    }
+
     pub async fn read_app_preview(
         &self,
         id: &str,
         tool: &str,
         uri: &str,
     ) -> Result<String, String> {
-        self.load_app_page(id, tool, uri)
-            .await
-            .map(|(html, _)| html)
+        let connection = self.app_preview_connection(id, uri)?;
+        self.load_app_page(id, tool, uri, &connection).await
     }
 
     pub async fn prepare_app_page(
@@ -653,7 +669,16 @@ impl McpManager {
         tool: &str,
         uri: &str,
     ) -> Result<(McpAppPage, String), String> {
-        let (html, connection) = self.load_app_page(id, tool, uri).await?;
+        let connection = self.app_preview_connection(id, uri)?;
+        let closed = connection.app_page_token();
+        let html = tokio::select! {
+            biased;
+            _ = closed.cancelled() => return Err("MCP App page authorization was revoked.".into()),
+            result = self.load_app_page(id, tool, uri, &connection) => result?,
+        };
+        if closed.is_cancelled() {
+            return Err("MCP App page authorization was revoked.".into());
+        }
         Ok((
             McpAppPage {
                 id: uuid::Uuid::new_v4(),
@@ -661,10 +686,24 @@ impl McpManager {
                 tool: tool.into(),
                 uri: uri.into(),
                 connection: Arc::downgrade(&connection),
-                closed: CancellationToken::new(),
+                closed,
             },
             html,
         ))
+    }
+
+    fn app_preview_connection(
+        &self,
+        id: &str,
+        uri: &str,
+    ) -> Result<Arc<McpServerConnection>, String> {
+        if self.project.is_some() || !resources::valid_server_id(id) || !apps::valid_uri(uri) {
+            return Err("Invalid global MCP App preview request.".into());
+        }
+        self.servers
+            .get(id)
+            .map(|entry| entry.clone())
+            .ok_or_else(|| "Connect to the global MCP server before previewing an App.".into())
     }
 
     async fn load_app_page(
@@ -672,16 +711,9 @@ impl McpManager {
         id: &str,
         tool: &str,
         uri: &str,
-    ) -> Result<(String, Arc<McpServerConnection>), String> {
-        if self.project.is_some() || !resources::valid_server_id(id) || !apps::valid_uri(uri) {
-            return Err("Invalid global MCP App preview request.".into());
-        }
-        let connection = self
-            .servers
-            .get(id)
-            .map(|entry| entry.clone())
-            .ok_or("Connect to the global MCP server before previewing an App.")?;
-        self.check_app_preview_route(id, &connection)?;
+        connection: &Arc<McpServerConnection>,
+    ) -> Result<String, String> {
+        self.check_app_preview_route(id, connection)?;
         tokio::time::timeout(MCP_RESOURCE_TIMEOUT, async {
             let inventory = connection
                 .refresh_tools()
@@ -692,13 +724,13 @@ impl McpManager {
             {
                 return Err(unavailable());
             }
-            self.check_app_preview_route(id, &connection)?;
+            self.check_app_preview_route(id, connection)?;
             let html = connection.read_app_preview(uri).await?;
             if !connection.has_cached_app(tool, uri).await {
                 return Err(unavailable());
             }
-            self.check_app_preview_route(id, &connection)?;
-            Ok((html, connection))
+            self.check_app_preview_route(id, connection)?;
+            Ok(html)
         })
         .await
         .map_err(|_| "MCP App preview timed out.")?
@@ -1111,6 +1143,7 @@ impl McpManager {
                 .transpose()?;
             config.mcp_servers.insert(id.to_string(), server);
             save_mcp_config(&self.config_path, &config)?;
+            self.revoke_unavailable_app_pages(&config);
             if changes_route {
                 forget_for_server(&self.config_path, id)?;
             }
@@ -1160,6 +1193,7 @@ impl McpManager {
             .then(|| lock_for_server(&self.config_path, id))
             .transpose()?;
         save_mcp_config(&self.config_path, &config)?;
+        self.revoke_unavailable_app_pages(&config);
         if previous.oauth.is_some() {
             forget_for_server(&self.config_path, id)?;
             forget_client_for_server(&self.config_path, id)?;
@@ -1196,6 +1230,7 @@ impl McpManager {
                 .map(|(id, _)| lock_for_server(&self.config_path, id))
                 .collect::<AppResult<Vec<_>>>()?;
             save_mcp_config(&self.config_path, &config)?;
+            self.revoke_unavailable_app_pages(&config);
             for (id, changes_client) in changed {
                 forget_for_server(&self.config_path, &id)?;
                 if changes_client {

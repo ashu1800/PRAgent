@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{oneshot, Mutex, RwLock};
+use tokio_util::sync::CancellationToken;
 
 use crate::llm::{ToolDefinition, ToolResultContentPart};
 use crate::tools::ToolExecutionOutput;
@@ -57,6 +58,7 @@ pub struct McpServerConnection {
     refresh_lock: Mutex<()>,
     dirty: Arc<AtomicBool>,
     http_tools_refreshed_at: Mutex<Option<std::time::Instant>>,
+    app_pages: std::sync::Mutex<CancellationToken>,
 }
 
 struct ToolRefresh<'a> {
@@ -161,6 +163,7 @@ impl McpServerConnection {
             refresh_lock: Mutex::new(()),
             dirty,
             http_tools_refreshed_at: Mutex::new(None),
+            app_pages: std::sync::Mutex::new(CancellationToken::new()),
         };
 
         let init_result = connection
@@ -243,6 +246,21 @@ impl McpServerConnection {
         let _refresh = self.refresh_lock.lock().await;
         let tools = self.tools.read().await;
         !self.dirty.load(Ordering::SeqCst) && advertises_app(&tools, tool_name, uri)
+    }
+
+    pub(super) fn app_page_token(&self) -> CancellationToken {
+        self.app_pages
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .child_token()
+    }
+
+    pub(super) fn revoke_app_pages(&self) {
+        let mut token = self
+            .app_pages
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        std::mem::take(&mut *token).cancel();
     }
 
     pub(super) fn oauth_needs_attention(&self) -> bool {

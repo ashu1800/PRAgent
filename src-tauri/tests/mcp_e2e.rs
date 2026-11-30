@@ -225,9 +225,28 @@ async fn mcp_app_preview_is_separate_from_tool_calls_and_ordinary_resources() {
         .check_app_page(&second_page, second_page.id())
         .await
         .unwrap();
-    manager.restart_server("notes").await.unwrap();
+    manager
+        .upsert_server(
+            "notes",
+            serde_json::from_value(config(false)["mcpServers"]["notes"].clone()).unwrap(),
+        )
+        .await
+        .unwrap();
+    manager
+        .save_config(serde_json::from_value(config(true)).unwrap())
+        .await
+        .unwrap();
     assert!(manager
         .check_app_page(&second_page, second_page.id())
+        .await
+        .is_err());
+    let (restart_page, _) = manager
+        .prepare_app_page("notes", "echo", uri)
+        .await
+        .unwrap();
+    manager.restart_server("notes").await.unwrap();
+    assert!(manager
+        .check_app_page(&restart_page, restart_page.id())
         .await
         .is_err());
     let (new_page, _) = manager
