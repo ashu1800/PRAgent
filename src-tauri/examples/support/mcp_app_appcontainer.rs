@@ -843,7 +843,7 @@ fn run_parent(
                 "WebView2 observers received traffic before launching either worker".into(),
             );
         }
-        let control = inspect_browser(None, &executable, &render_dir, &control_input)?;
+        let control = inspect_browser(None, &executable, &render_dir, &control_input, com)?;
         let control_observed = browser_delivery(&control_canaries)?;
         println!(
             "WebView2 control delivery (IPv4 loopback, IPv4 non-loopback, IPv6 loopback): {}",
@@ -860,7 +860,7 @@ fn run_parent(
                 "Isolated WebView2 observers received traffic during the control run".into(),
             );
         }
-        let isolated = inspect_browser(Some(&profile), &executable, &render_dir, &input);
+        let isolated = inspect_browser(Some(&profile), &executable, &render_dir, &input, com);
         let isolated_observed = browser_delivery(&canaries)?;
         println!(
             "WebView2 isolated delivery (IPv4 loopback, IPv4 non-loopback, IPv6 loopback): {}; control processes {control}; isolated process verification: {isolated:?}; LPAC required: {less_privileged}; lpacCom requested: {com}",
@@ -986,6 +986,7 @@ fn inspect_browser(
     executable: &Path,
     cwd: &Path,
     input: &ProbeInput,
+    native_controller: bool,
 ) -> ProbeResult<usize> {
     let lpac_required = profile.is_some_and(|profile| profile.less_privileged);
     let com = profile.and_then(|profile| profile.com.as_ref());
@@ -993,6 +994,7 @@ fn inspect_browser(
         Some(_) if com.is_some() => "--lpac-com-browser-child",
         Some(_) if lpac_required => "--lpac-browser-child",
         Some(_) => "--appcontainer-browser-child",
+        None if native_controller => "--lpac-native-browser-control",
         None => "--appcontainer-browser-control",
     };
     let (process, mut stdin, stdout) = start(profile, executable, cwd, mode)?;
@@ -1104,7 +1106,7 @@ impl Drop for ComApartment {
     }
 }
 
-fn create_lpac_webview_environment(
+fn create_native_webview_environment(
     profile_dir: &Path,
 ) -> ProbeResult<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment> {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -1142,22 +1144,55 @@ fn create_lpac_webview_environment(
     environment.ok_or_else(|| "WebView2 environment completion returned no environment".into())
 }
 
-fn run_browser(isolated: bool, less_privileged: bool, com: bool) -> ProbeResult<ExitCode> {
+fn create_native_webview_controller(
+    environment: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment,
+    hwnd: windows::Win32::Foundation::HWND,
+) -> ProbeResult<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller> {
+    use webview2_com::CreateCoreWebView2ControllerCompletedHandler;
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment10;
+    use windows::core::Interface;
+
+    let environment: ICoreWebView2Environment10 = environment.cast()?;
+    let options = unsafe { environment.CreateCoreWebView2ControllerOptions() }
+        .map_err(|error| format!("WebView2 controller options failed: {error}"))?;
+    unsafe { options.SetIsInPrivateModeEnabled(true) }
+        .map_err(|error| format!("WebView2 controller private mode failed: {error}"))?;
+    let (send, receive) = std::sync::mpsc::channel();
+    let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+        move |status, controller| {
+            let _ = send.send((status, controller));
+            Ok(())
+        },
+    ));
+    unsafe { environment.CreateCoreWebView2ControllerWithOptions(hwnd, &options, &handler) }
+        .map_err(|error| format!("WebView2 controller request failed: {error}"))?;
+    let (status, controller) = webview2_com::wait_with_pump(receive)
+        .map_err(|error| format!("WebView2 controller callback could not be read: {error}"))?;
+    status.map_err(|error| format!("WebView2 controller completion failed: {error}"))?;
+    controller.ok_or_else(|| "WebView2 controller completion returned no controller".into())
+}
+
+fn run_browser(
+    isolated: bool,
+    less_privileged: bool,
+    com: bool,
+    native_controller: bool,
+) -> ProbeResult<ExitCode> {
     use std::cell::Cell;
     use std::rc::Rc;
 
     use tao::event::Event;
     use tao::event_loop::{ControlFlow, EventLoopBuilder};
     use tao::platform::run_return::EventLoopExtRunReturn;
-    use tao::platform::windows::WindowBuilderExtWindows;
+    use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
     use tao::window::WindowBuilder;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2Environment8, COREWEBVIEW2_PROCESS_KIND,
     };
-    use windows::core::Interface;
+    use windows::core::{Interface, HSTRING};
+    use windows::Win32::Foundation::{HWND, RECT};
     use wry::{
-        NewWindowResponse, PermissionResponse, WebContext, WebViewBuilder,
-        WebViewBuilderExtWindows, WebViewExtWindows,
+        NewWindowResponse, PermissionResponse, WebContext, WebViewBuilder, WebViewExtWindows,
     };
 
     let capability = com.then(ComCapability::derive).transpose()?;
@@ -1200,14 +1235,6 @@ fn run_browser(isolated: bool, less_privileged: bool, com: bool) -> ProbeResult<
         "control-webview"
     };
     let profile_dir = std::env::current_dir()?.join(profile_dir);
-    let diagnostic_environment = if less_privileged {
-        let environment = create_lpac_webview_environment(&profile_dir)?;
-        eprintln!("LPAC helper WebView2 environment created");
-        Some(environment)
-    } else {
-        None
-    };
-    let mut context = WebContext::new(Some(profile_dir));
     let script = format!(
         r#"<!doctype html><script>
 const complete = () => document.title = 'fixture-offline-executed';
@@ -1233,34 +1260,67 @@ void run();
 </script>"#,
         destination.tcp, destination.udp
     );
-    let builder = WebViewBuilder::new_with_web_context(&mut context)
-        .with_incognito(true)
-        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-        .with_permission_handler(|_| PermissionResponse::Deny)
-        .with_download_started_handler(|_, _| false)
-        .with_document_title_changed_handler(move |title| {
-            if title == "fixture-offline-executed" {
-                let _ = proxy.send_event(());
-            }
-        });
-    let builder = if let Some(environment) = diagnostic_environment {
-        builder.with_environment(environment)
+    let wry_view;
+    let controller;
+    let (environment, webview) = if native_controller {
+        let environment = create_native_webview_environment(&profile_dir)?;
+        eprintln!("Native WebView2 environment created");
+        let native = create_native_webview_controller(&environment, HWND(window.hwnd() as _))?;
+        eprintln!("Native WebView2 controller created");
+        let webview = unsafe { native.CoreWebView2()? };
+        let size = window.inner_size();
+        unsafe {
+            native.SetBounds(RECT {
+                left: 0,
+                top: 0,
+                right: i32::try_from(size.width)?,
+                bottom: i32::try_from(size.height)?,
+            })?;
+            native.SetIsVisible(true)?;
+            let settings = webview.Settings()?;
+            settings.SetAreHostObjectsAllowed(false)?;
+            settings.SetIsWebMessageEnabled(false)?;
+            webview.add_DocumentTitleChanged(
+                &webview2_com::DocumentTitleChangedEventHandler::create(Box::new(
+                    move |sender, _| {
+                        if let Some(sender) = sender {
+                            let mut title = Default::default();
+                            sender.DocumentTitle(&mut title)?;
+                            if webview2_com::take_pwstr(title) == "fixture-offline-executed" {
+                                let _ = proxy.send_event(());
+                            }
+                        }
+                        Ok(())
+                    },
+                )),
+                &mut 0,
+            )?;
+        }
+        controller = Some(native);
+        (environment, webview)
     } else {
-        builder
+        controller = None;
+        let mut context = WebContext::new(Some(profile_dir));
+        wry_view = WebViewBuilder::new_with_web_context(&mut context)
+            .with_incognito(true)
+            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+            .with_permission_handler(|_| PermissionResponse::Deny)
+            .with_download_started_handler(|_, _| false)
+            .with_document_title_changed_handler(move |title| {
+                if title == "fixture-offline-executed" {
+                    let _ = proxy.send_event(());
+                }
+            })
+            .build(&window)
+            .map_err(|error| format!("WebView2 view construction failed: {error}"))?;
+        (wry_view.environment(), wry_view.webview())
     };
-    let view = builder
-        .build(&window)
-        .map_err(|error| format!("WebView2 view construction failed: {error}"))?;
     let mut browser_pid = 0;
-    if less_privileged {
-        eprintln!("LPAC helper WebView2 view created");
-    }
     let load_success = Rc::new(Cell::new(None));
     let web_error_status = Rc::new(Cell::new(None));
     let process_failed = Rc::new(Cell::new(None));
     let started = Rc::new(Cell::new(false));
     unsafe {
-        let webview = view.webview();
         webview.BrowserProcessId(&mut browser_pid)?;
         let started_ref = started.clone();
         webview.add_NavigationStarting(
@@ -1299,7 +1359,7 @@ void run();
             &mut 0,
         )?;
     }
-    view.load_html(&script)?;
+    unsafe { webview.NavigateToString(&HSTRING::from(&script))? };
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let status = event_loop.run_return(|event, _, control| {
         *control = ControlFlow::WaitUntil(deadline);
@@ -1310,7 +1370,7 @@ void run();
         }
     });
     let processes = unsafe {
-        let browser_environment: ICoreWebView2Environment8 = view.environment().cast()?;
+        let browser_environment: ICoreWebView2Environment8 = environment.cast()?;
         let list = browser_environment.GetProcessInfos()?;
         let mut count = 0;
         list.Count(&mut count)?;
@@ -1332,10 +1392,7 @@ void run();
         processes
     };
     let mut browser_version = Default::default();
-    unsafe {
-        view.environment()
-            .BrowserVersionString(&mut browser_version)?
-    };
+    unsafe { environment.BrowserVersionString(&mut browser_version)? };
     let report = BrowserReport {
         executed: status == 0,
         webview_version: webview2_com::take_pwstr(browser_version),
@@ -1352,6 +1409,9 @@ void run();
     output.write_all(b"\n")?;
     output.flush()?;
     pipe.read_to_end(&mut Vec::new())?;
+    if let Some(controller) = controller {
+        unsafe { controller.Close()? };
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -1372,10 +1432,11 @@ pub(super) fn run(args: &[OsString]) -> Option<ProbeResult<ExitCode>> {
         "--lpac-com-browser" => Some(run_parent(true, true, true, None)),
         "--appcontainer-child" => Some(run_child(false)),
         "--appcontainer-descendant" => Some(run_child(true)),
-        "--appcontainer-browser-child" => Some(run_browser(true, false, false)),
-        "--appcontainer-browser-control" => Some(run_browser(false, false, false)),
-        "--lpac-browser-child" => Some(run_browser(true, true, false)),
-        "--lpac-com-browser-child" => Some(run_browser(true, true, true)),
+        "--appcontainer-browser-child" => Some(run_browser(true, false, false, false)),
+        "--appcontainer-browser-control" => Some(run_browser(false, false, false, false)),
+        "--lpac-native-browser-control" => Some(run_browser(false, false, false, true)),
+        "--lpac-browser-child" => Some(run_browser(true, true, false, true)),
+        "--lpac-com-browser-child" => Some(run_browser(true, true, true, true)),
         _ => None,
     }
 }
