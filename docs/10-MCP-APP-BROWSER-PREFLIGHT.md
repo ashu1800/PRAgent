@@ -40,6 +40,8 @@ macOS CI 另用 `codesign` 给两个独立的夹具 `.app` 签名：隔离组只
 
 `macos-local-render.sh` 在同样的两类沙箱和无沙箱对照中运行直接调用 WKWebView 的 Swift 夹具，比较内联 HTML、签名 bundle 内单文件和只返回固定页面的内存协议。页面不发外部请求；夹具按模式记录导航开始、提交、完成、脚本标记，以及 WebContent 进程退出或导航错误域／错误码。额外通过 LaunchServices 打开同一签名 bundle，与直接执行对照，以区分启动上下文与 sandbox entitlement。各启动方式下同种来源的两类正对照都成功才采信离线渲染；即便离线组能渲染，也必须另过网络探针才能准入。
 
+内联 HTML 额外比较 `.nonPersistent()` 与新随机 UUID 的 `WKWebsiteDataStore(forIdentifier:)`，两种启动方式均有匹配的正对照。独立持久存储只在一次性 macOS runner 上创建；不用默认或产品数据存储，不扩大网络权限，只验证存储模式是否影响进程启动。
+
 夹具只使用编译时内置的合成 HTML、临时配置和本机随机回环端口。App HTML 经本地模拟 stdio MCP 服务器和真实 `McpManager` 的静态预览路由读取；错误服务器或工具不能读取资源。父页面种入假数据，子页面使用无同源权限的 `sandbox` 和拒绝网络的 CSP。预检读取浏览器报告，同时独立统计回环请求、子框架导航和 Windows 原生消息。未得结果、字段缺失、检查失败或计数非零均返回非零。它不读取用户配置、真实凭据或模型会话，也不会安装第三方 MCP。
 
 双窗口夹具先启动使用仓库 Tauri 配置与 `main` 能力表的宿主进程。宿主页在隔离配置中写入 Cookie 和 `localStorage`，并成功调用窗口插件与夹具确认命令后，才加载同源的独立 Wry App 窗口。App 包装页与子页面分别检查宿主标记、WebView 桥接和存储隔离；宿主仍用合成页面，不加载生产入口或用户配置。

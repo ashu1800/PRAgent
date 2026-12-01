@@ -5,6 +5,18 @@ enum LoadMode: String {
     case html, file, scheme
 }
 
+enum StoreMode: String {
+    case ephemeral, isolatedPersistent
+
+    @MainActor
+    func makeStore() -> WKWebsiteDataStore {
+        switch self {
+        case .ephemeral: return .nonPersistent()
+        case .isolatedPersistent: return WKWebsiteDataStore(forIdentifier: UUID())
+        }
+    }
+}
+
 let localSchemeURL = URL(string: "pragent-fixture://local/document")!
 
 @MainActor
@@ -38,6 +50,7 @@ final class LocalScheme: NSObject, WKURLSchemeHandler {
 @MainActor
 final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     let mode: LoadMode
+    let storeMode: StoreMode
     let localFile: URL
     let page: String
     let localScheme: LocalScheme
@@ -50,8 +63,9 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     var error: NSError?
     var result = "not-started"
 
-    init(mode: LoadMode, localFile: URL, page: String) {
+    init(mode: LoadMode, storeMode: StoreMode, localFile: URL, page: String) {
         self.mode = mode
+        self.storeMode = storeMode
         self.localFile = localFile
         self.page = page
         localScheme = LocalScheme(page: page)
@@ -59,7 +73,7 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
+        config.websiteDataStore = storeMode.makeStore()
         if mode == .scheme {
             config.setURLSchemeHandler(localScheme, forURLScheme: "pragent-fixture")
         }
@@ -155,7 +169,9 @@ final class Fixture: NSObject, NSApplicationDelegate, WKNavigationDelegate {
 struct LocalRenderProbe {
     @MainActor
     static func main() throws {
-        guard CommandLine.arguments.count == 2, let mode = LoadMode(rawValue: CommandLine.arguments[1]) else {
+        guard CommandLine.arguments.count == 3,
+              let mode = LoadMode(rawValue: CommandLine.arguments[1]),
+              let storeMode = StoreMode(rawValue: CommandLine.arguments[2]) else {
             exit(64)
         }
         guard let localFile = Bundle.main.url(forResource: "local", withExtension: "html") else {
@@ -164,11 +180,12 @@ struct LocalRenderProbe {
         let page = try String(contentsOf: localFile, encoding: .utf8)
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
-        let fixture = Fixture(mode: mode, localFile: localFile, page: page)
+        let fixture = Fixture(mode: mode, storeMode: storeMode, localFile: localFile, page: page)
         app.delegate = fixture
         app.run()
         let report: [String: Any] = [
             "mode": mode.rawValue,
+            "storeMode": storeMode.rawValue,
             "result": fixture.result,
             "pageStarted": fixture.pageStarted,
             "pageCommitted": fixture.pageCommitted,
