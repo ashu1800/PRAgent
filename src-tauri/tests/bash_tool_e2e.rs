@@ -763,3 +763,59 @@ async fn truncated_output_preserves_head_and_tail() {
     assert!(txt.contains("TAIL_END_MARKER"), "tail lost:\n{txt}");
     assert!(txt.contains("truncated"), "{txt}");
 }
+
+#[tokio::test]
+async fn auto_background_promotes_slow_command_and_wakes_inbox_on_completion() {
+    let mut context = ctx();
+    let registry = std::sync::Arc::new(pragent_lib::tools::jobs::JobRegistry::default());
+    let notify = std::sync::Arc::new(tokio::sync::Notify::new());
+    let wake_inbox =
+        std::sync::Arc::new(pragent_lib::tools::jobs::JobWakeInbox::new(notify.clone()));
+    let jobs_ctx = pragent_lib::tools::jobs::JobContext::new(
+        std::sync::Arc::clone(&registry),
+        "session-auto-bg".into(),
+        context.cwd.clone(),
+        "run-auto-bg".into(),
+        None,
+    )
+    .with_wake_inbox(std::sync::Arc::clone(&wake_inbox))
+    .with_auto_background_secs(1);
+
+    context.jobs = Some(jobs_ctx);
+
+    let started_at = std::time::Instant::now();
+    let out = BashTool
+        .execute(
+            json!({ "command": posix("sleep 2; echo woke-result") }),
+            &context,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(!out.is_error, "{}", text_of(&out));
+    assert!(
+        started_at.elapsed() < Duration::from_millis(2500),
+        "auto-promoted command blocked too long: {:?}",
+        started_at.elapsed()
+    );
+    let details = out.details.unwrap();
+    assert_eq!(details["autoPromoted"], json!(true));
+    assert_eq!(details["background"], json!(true));
+    let job_id = details["jobId"].as_str().unwrap().to_string();
+    assert!(registry.has_active_wake_jobs("session-auto-bg", "run-auto-bg"));
+
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while wake_inbox.is_empty() {
+            notify.notified().await;
+        }
+    })
+    .await
+    .expect("timed out waiting for auto-promoted job wake notice");
+
+    let notices = wake_inbox.drain();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].job_id, job_id);
+    assert_eq!(notices[0].exit_code, Some(0));
+    assert!(notices[0].output_tail.contains("woke-result"));
+    assert!(!registry.has_active_wake_jobs("session-auto-bg", "run-auto-bg"));
+}

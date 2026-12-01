@@ -482,7 +482,7 @@ impl AgentTool for BashTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "bash".to_string(),
-            description: "Execute a shell command in a fresh shell with no stdin. For long builds or servers, use `run_in_background: true` and poll with `job_id` (`wait_secs`) or stop with `job_id` + `kill: true`; IDs belong to the originating session and current PRAgent process, and background output is a bounded recent tail. Foreground previews preserve head and tail on truncation and save the full log temporarily.".to_string(),
+            description: "Execute a shell command in a fresh shell with no stdin. Fast commands complete directly; foreground commands exceeding the short auto-background threshold automatically move into a background job that wakes you on completion without polling. Pass `run_in_background: true` for long-lived servers/watchers (daemons that do not block turn completion), or pass `job_id` (`wait_secs` / `kill: true`) to inspect or stop a job.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -672,21 +672,7 @@ impl AgentTool for BashTool {
                     shell.flavor,
                 )
                 .await;
-                let (status, exit_code, signal, error) = match outcome {
-                    Ok(outcome) => {
-                        let status = if outcome.aborted {
-                            JobStatus::Cancelled
-                        } else if outcome.timed_out {
-                            JobStatus::TimedOut
-                        } else if outcome.exit_code == Some(0) {
-                            JobStatus::Succeeded
-                        } else {
-                            JobStatus::Failed
-                        };
-                        (status, outcome.exit_code, outcome.signal, None)
-                    }
-                    Err(err) => (JobStatus::Failed, None, None, Some(err.to_string())),
-                };
+                let (status, exit_code, signal, error) = finish_outcome_to_status(outcome);
                 job.finish(JobCompletion {
                     finished_at: Instant::now(),
                     status,
@@ -702,7 +688,7 @@ impl AgentTool for BashTool {
                     text: format!("Started background job {job_id} in {cwd_display}.\nPoll it with bash(job_id=\"{job_id}\"); add wait_secs=<n> to wait or kill=true to stop it.\nTimeout: {timeout_secs}s."),
                 }],
                 is_error: false,
-                details: Some(json!({ "jobId": job_id, "background": true, "cwd": cwd_display, "status": "started" })),
+                details: Some(json!({ "jobId": job_id, "background": true, "daemon": true, "cwd": cwd_display, "status": "started" })),
             });
         }
 
@@ -732,14 +718,16 @@ impl AgentTool for BashTool {
 
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
-        let reader_handle = spawn_multiplexed_reader(stdout, stderr, chunk_tx);
+        let mut reader_handle = spawn_multiplexed_reader(stdout, stderr, chunk_tx);
 
         let buffer = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let job_output = Arc::new(Mutex::new(JobOutput::default()));
         let stream_budget = Arc::new(AtomicUsize::new(0));
         let total_output_bytes = Arc::new(AtomicUsize::new(0));
 
-        let writer = tokio::spawn({
+        let mut writer = Some(tokio::spawn({
             let buffer = Arc::clone(&buffer);
+            let job_output = Arc::clone(&job_output);
             let tx = ctx.output_tx.clone();
             let budget = stream_budget;
             let total = total_output_bytes.clone();
@@ -759,22 +747,136 @@ impl AgentTool for BashTool {
                             guard.drain(..excess);
                         }
                     }
+                    {
+                        let mut out_guard = job_output.lock().unwrap_or_else(|e| e.into_inner());
+                        out_guard.push(&slice);
+                    }
                     emit_stream_chunk(&tx, &budget, kind, &slice);
                 }
                 let _ = log_file.sync_all();
             }
-        });
+        }));
 
-        let outcome = run_to_completion(
-            &mut child,
-            writer,
-            reader_handle,
-            cancel,
-            timeout_secs,
-            tree_kill,
-            shell.flavor,
-        )
-        .await?;
+        let auto_bg_secs = ctx
+            .jobs
+            .as_ref()
+            .map(|scope| scope.auto_background_secs)
+            .unwrap_or(0);
+        let outcome = if auto_bg_secs > 0 && timeout_secs > auto_bg_secs {
+            let early = tokio::select! {
+                _ = cancel.cancelled() => {
+                    cleanup_tree(&tree_kill, &mut child, true).await;
+                    drain_reader(reader_handle.take()).await;
+                    drain_reader(writer.take()).await;
+                    return Err(AppError::Aborted);
+                }
+                status = child.wait() => {
+                    cleanup_tree(&tree_kill, &mut child, status.is_err()).await;
+                    drain_reader(reader_handle.take()).await;
+                    drain_reader(writer.take()).await;
+                    let (exit_code, signal) = normalize_process_exit(shell.flavor, status?);
+                    Some(RunOutcome { timed_out: false, aborted: false, exit_code, signal })
+                }
+                _ = tokio::time::sleep(Duration::from_secs(auto_bg_secs)) => None,
+            };
+            match early {
+                Some(outcome) => outcome,
+                None => {
+                    let scope = ctx.jobs.as_ref().expect("checked jobs scope");
+                    let bg_writer = writer.take().expect("writer still present");
+                    let bg_reader = reader_handle.take();
+                    if let Ok((job, ())) = scope.launch_auto_promoted(
+                        command_str,
+                        &cwd,
+                        started_at,
+                        Arc::clone(&job_output),
+                        Some(full_log_path.clone()),
+                        cancel.child_token(),
+                        || Ok(()),
+                    ) {
+                        let job_id = job.id.clone();
+                        let remaining_secs = timeout_secs.saturating_sub(auto_bg_secs).max(1);
+                        let bg_log_path = full_log_path.clone();
+                        let bg_total = Arc::clone(&total_output_bytes);
+                        tokio::spawn(async move {
+                            let outcome = run_to_completion(
+                                &mut child,
+                                bg_writer,
+                                bg_reader,
+                                job.cancel.clone(),
+                                remaining_secs,
+                                tree_kill,
+                                shell.flavor,
+                            )
+                            .await;
+                            if bg_total.load(Ordering::Relaxed) <= MAX_TOOL_BYTES {
+                                let _ = std::fs::remove_file(&bg_log_path);
+                            }
+                            let (status, exit_code, signal, error) =
+                                finish_outcome_to_status(outcome);
+                            job.finish(JobCompletion {
+                                finished_at: Instant::now(),
+                                status,
+                                exit_code,
+                                signal,
+                                error,
+                            })
+                            .await;
+                        });
+                        let preview_raw = {
+                            let guard = buffer.lock().unwrap_or_else(|e| e.into_inner());
+                            let tail = &guard[guard.len().saturating_sub(4096)..];
+                            decode_shell_output(tail).replace("\r\n", "\n")
+                        };
+                        let cwd_display = format_display_path(&cwd);
+                        let log_display = format_display_path(&full_log_path);
+                        let mut text = format!(
+                            "Command exceeded {auto_bg_secs}s foreground threshold and continues as background job {job_id} in {cwd_display} (overall timeout: {timeout_secs}s).\n\
+                            You do NOT need to poll this job: continue other independent work or end your turn, and PRAgent will automatically wake you with its exit code and final output when it completes.\n\
+                            Full log: {log_display}"
+                        );
+                        if !preview_raw.trim().is_empty() {
+                            text.push_str("\n\nOutput so far:\n");
+                            text.push_str(preview_raw.trim_end());
+                        }
+                        return Ok(ToolExecutionOutput {
+                            content: vec![ToolResultContentPart::Text { text }],
+                            is_error: false,
+                            details: Some(json!({
+                                "jobId": job_id,
+                                "background": true,
+                                "autoPromoted": true,
+                                "foregroundThresholdSecs": auto_bg_secs,
+                                "cwd": cwd_display,
+                                "status": "started",
+                                "fullOutputPath": log_display,
+                            })),
+                        });
+                    }
+                    run_to_completion(
+                        &mut child,
+                        bg_writer,
+                        bg_reader,
+                        cancel,
+                        timeout_secs.saturating_sub(auto_bg_secs).max(1),
+                        tree_kill,
+                        shell.flavor,
+                    )
+                    .await?
+                }
+            }
+        } else {
+            run_to_completion(
+                &mut child,
+                writer.take().expect("writer present"),
+                reader_handle.take(),
+                cancel,
+                timeout_secs,
+                tree_kill,
+                shell.flavor,
+            )
+            .await?
+        };
 
         let raw_bytes = {
             let guard = buffer.lock().unwrap_or_else(|e| e.into_inner());
@@ -929,6 +1031,26 @@ struct RunOutcome {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn finish_outcome_to_status(
+    outcome: AppResult<RunOutcome>,
+) -> (JobStatus, Option<i32>, Option<i32>, Option<String>) {
+    match outcome {
+        Ok(outcome) => {
+            let status = if outcome.aborted {
+                JobStatus::Cancelled
+            } else if outcome.timed_out {
+                JobStatus::TimedOut
+            } else if outcome.exit_code == Some(0) {
+                JobStatus::Succeeded
+            } else {
+                JobStatus::Failed
+            };
+            (status, outcome.exit_code, outcome.signal, None)
+        }
+        Err(err) => (JobStatus::Failed, None, None, Some(err.to_string())),
+    }
+}
+
 async fn run_to_completion(
     child: &mut tokio::process::Child,
     writer: tokio::task::JoinHandle<()>,
@@ -1044,6 +1166,9 @@ async fn handle_job_query(
         }
     }
     let snapshot = job.snapshot();
+    if job.is_finished() {
+        job.suppress_wake();
+    }
     let status = snapshot.summary.status;
     let elapsed_ms = snapshot.summary.elapsed_ms;
     let exit_code = snapshot.summary.exit_code;

@@ -3,6 +3,7 @@ mod run;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
@@ -11,6 +12,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
+pub use crate::agent::mandate::{MandateScope, RuleMode};
+use crate::agent::state::AppRuntimeState;
 use crate::config::{
     models::{build_resolved_providers, load_models_config, ModelsConfig, ResolvedModel},
     paths::PiPaths,
@@ -27,7 +30,7 @@ const MAX_ACTIVITY: usize = 200;
 const MAX_PROMPT: usize = 16 * 1024;
 const MAX_STORE: u64 = 4 * 1024 * 1024;
 
-pub const HELP: &str = "Usage:\n  pragent-cli schedule add <name> --cwd <dir> --every <minutes> --provider <id> --model <id> --prompt-file <file> --confirm\n  pragent-cli schedule list|history|run\n  pragent-cli schedule pause|resume|remove <id>";
+pub const HELP: &str = "Usage:\n  pragent-cli schedule add <name> --cwd <dir> --every <minutes> --provider <id> --model <id> --prompt-file <file> [--scope no-tools|read-only|workspace-write|workspace-full] [--mode observe|enforce] --confirm\n  pragent-cli schedule list|history|run\n  pragent-cli schedule pause|resume|promote|observe|remove <id>";
 
 #[derive(Debug, Clone)]
 pub enum ScheduleCommand {
@@ -39,13 +42,37 @@ pub enum ScheduleCommand {
         provider: String,
         model: String,
         prompt_file: PathBuf,
+        scope: MandateScope,
+        mode: RuleMode,
     },
     List,
     History,
     Run,
     Pause(String),
     Resume(String),
+    Promote(String),
+    Observe(String),
     Remove(String),
+}
+
+fn parse_scope(raw: &str) -> Option<MandateScope> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "no-tools" | "no_tools" | "notools" | "disabled" => Some(MandateScope::NoTools),
+        "read-only" | "read_only" | "readonly" => Some(MandateScope::ReadOnly),
+        "workspace-write" | "workspace_write" | "workspacewrite" => {
+            Some(MandateScope::WorkspaceWrite)
+        }
+        "workspace-full" | "workspace_full" | "workspacefull" => Some(MandateScope::WorkspaceFull),
+        _ => None,
+    }
+}
+
+fn parse_mode(raw: &str) -> Option<RuleMode> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "observe" | "dry-run" => Some(RuleMode::Observe),
+        "enforce" | "active" => Some(RuleMode::Enforce),
+        _ => None,
+    }
 }
 
 pub fn parse(args: &[String]) -> Result<ScheduleCommand, String> {
@@ -65,38 +92,90 @@ pub fn parse(args: &[String]) -> Result<ScheduleCommand, String> {
             match action.as_str() {
                 "pause" => ScheduleCommand::Pause(id),
                 "resume" => ScheduleCommand::Resume(id),
+                "promote" | "enforce" => ScheduleCommand::Promote(id),
+                "observe" => ScheduleCommand::Observe(id),
                 "remove" => ScheduleCommand::Remove(id),
                 _ => return Err(HELP.into()),
             }
         }
-        [action, name, cwd_flag, cwd, every_flag, every, provider_flag, provider, model_flag, model, prompt_flag, prompt, confirm]
-            if action == "add"
-                && cwd_flag == "--cwd"
-                && every_flag == "--every"
-                && provider_flag == "--provider"
-                && model_flag == "--model"
-                && prompt_flag == "--prompt-file"
-                && confirm == "--confirm" =>
-        {
-            let minutes = every
-                .parse::<u32>()
-                .ok()
-                .filter(|minutes| (MIN_INTERVAL..=MAX_INTERVAL).contains(minutes))
-                .ok_or("Schedule interval must be 5 to 43200 minutes")?;
-            if [name, provider, model].iter().any(|value| {
-                value.trim().is_empty() || value.len() > 200 || value.chars().any(char::is_control)
-            }) || cwd.trim().is_empty()
-                || prompt.trim().is_empty()
+        [action, name, rest @ ..] if action == "add" => {
+            let mut cwd: Option<PathBuf> = None;
+            let mut every: Option<u32> = None;
+            let mut provider: Option<String> = None;
+            let mut model: Option<String> = None;
+            let mut prompt_file: Option<PathBuf> = None;
+            let mut scope = MandateScope::NoTools;
+            let mut mode = RuleMode::Observe;
+            let mut confirmed = false;
+
+            let mut idx = 0;
+            while idx < rest.len() {
+                match rest[idx].as_str() {
+                    "--confirm" => {
+                        confirmed = true;
+                        idx += 1;
+                    }
+                    flag => {
+                        let Some(val) = rest.get(idx + 1) else {
+                            return Err(HELP.into());
+                        };
+                        match flag {
+                            "--cwd" => cwd = Some(val.into()),
+                            "--every" => {
+                                every = Some(
+                                    val.parse::<u32>()
+                                        .ok()
+                                        .filter(|m| (MIN_INTERVAL..=MAX_INTERVAL).contains(m))
+                                        .ok_or("Schedule interval must be 5 to 43200 minutes")?,
+                                );
+                            }
+                            "--provider" => provider = Some(val.clone()),
+                            "--model" => model = Some(val.clone()),
+                            "--prompt-file" => prompt_file = Some(val.into()),
+                            "--scope" => {
+                                scope = parse_scope(val).ok_or(
+                                    "Scope must be no-tools, read-only, workspace-write, or workspace-full",
+                                )?;
+                            }
+                            "--mode" => {
+                                mode = parse_mode(val).ok_or("Mode must be observe or enforce")?;
+                            }
+                            _ => return Err(HELP.into()),
+                        }
+                        idx += 2;
+                    }
+                }
+            }
+
+            let (Some(cwd), Some(minutes), Some(provider), Some(model), Some(prompt_file)) =
+                (cwd, every, provider, model, prompt_file)
+            else {
+                return Err(HELP.into());
+            };
+            if !confirmed {
+                return Err(HELP.into());
+            }
+            if [name.as_str(), provider.as_str(), model.as_str()]
+                .iter()
+                .any(|value| {
+                    value.trim().is_empty()
+                        || value.len() > 200
+                        || value.chars().any(char::is_control)
+                })
+                || cwd.as_os_str().is_empty()
+                || prompt_file.as_os_str().is_empty()
             {
                 return Err("Invalid schedule name, workspace, route or prompt file".into());
             }
             ScheduleCommand::Add {
                 name: name.trim().into(),
-                cwd: cwd.into(),
+                cwd,
                 minutes,
-                provider: provider.clone(),
-                model: model.clone(),
-                prompt_file: prompt.into(),
+                provider,
+                model,
+                prompt_file,
+                scope,
+                mode,
             }
         }
         _ => return Err(HELP.into()),
@@ -125,6 +204,29 @@ impl Route {
     }
 }
 
+fn default_legacy_mode() -> RuleMode {
+    RuleMode::Enforce
+}
+
+fn default_legacy_scope() -> MandateScope {
+    MandateScope::NoTools
+}
+
+fn default_policy_version() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObservationSummary {
+    pub would_act: bool,
+    pub summary: String,
+    #[serde(default)]
+    pub proposed_tools: Vec<String>,
+    #[serde(default)]
+    pub proposed_targets: Vec<String>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Task {
@@ -138,13 +240,98 @@ struct Task {
     interval_minutes: u32,
     next_at: i64,
     enabled: bool,
+    #[serde(default = "default_legacy_mode")]
+    mode: RuleMode,
+    #[serde(default = "default_legacy_scope")]
+    scope: MandateScope,
+    #[serde(default = "default_policy_version")]
+    policy_version: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleTaskView {
+    pub id: String,
+    pub name: String,
+    pub cwd: PathBuf,
+    pub model: String,
+    pub provider: String,
+    pub interval_minutes: u32,
+    pub next_at: Option<String>,
+    pub enabled: bool,
+    pub mode: RuleMode,
+    pub scope: MandateScope,
+    pub policy_version: u32,
+    pub prompt: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleActivityView {
+    pub task_id: String,
+    pub task_name: String,
+    pub scheduled_at: Option<String>,
+    pub status: Status,
+    pub occurrences: u64,
+    pub session_path: Option<PathBuf>,
+    pub mode: Option<RuleMode>,
+    pub scope: Option<MandateScope>,
+    pub observation: Option<ObservationSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleSnapshot {
+    pub tasks: Vec<ScheduleTaskView>,
+    pub activity: Vec<ScheduleActivityView>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateScheduleRequest {
+    pub name: String,
+    pub cwd: PathBuf,
+    pub interval_minutes: u32,
+    pub provider: String,
+    pub model: String,
+    pub prompt: String,
+    pub scope: MandateScope,
+    pub mode: RuleMode,
 }
 
 impl Task {
     fn summary(&self) -> Value {
-        json!({"id": self.id, "name": self.name, "cwd": self.cwd, "model": self.route.model,
-            "provider": self.route.provider, "intervalMinutes": self.interval_minutes,
-            "nextAt": timestamp(self.next_at), "enabled": self.enabled, "tools": "disabled"})
+        let allowed = self.scope.allowed_tools(self.mode);
+        json!({
+            "id": self.id,
+            "name": self.name,
+            "cwd": self.cwd,
+            "model": self.route.model,
+            "provider": self.route.provider,
+            "intervalMinutes": self.interval_minutes,
+            "nextAt": timestamp(self.next_at),
+            "enabled": self.enabled,
+            "mode": self.mode,
+            "scope": self.scope,
+            "policyVersion": self.policy_version,
+            "tools": if allowed.is_empty() { json!("disabled") } else { json!(allowed) },
+        })
+    }
+
+    fn to_view(&self) -> ScheduleTaskView {
+        ScheduleTaskView {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            cwd: self.cwd.clone(),
+            model: self.route.model.clone(),
+            provider: self.route.provider.clone(),
+            interval_minutes: self.interval_minutes,
+            next_at: timestamp(self.next_at),
+            enabled: self.enabled,
+            mode: self.mode,
+            scope: self.scope,
+            policy_version: self.policy_version,
+            prompt: self.prompt.clone(),
+        }
     }
 
     fn resolve(&self, paths: &PiPaths) -> AppResult<(ResolvedModel, ModelsConfig)> {
@@ -167,7 +354,7 @@ impl Task {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-enum Status {
+pub enum Status {
     Running,
     Completed,
     Failed,
@@ -187,12 +374,41 @@ struct Activity {
     status: Status,
     occurrences: u64,
     session_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode: Option<RuleMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope: Option<MandateScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observation: Option<ObservationSummary>,
 }
 
 impl Activity {
     fn summary(&self) -> Value {
-        json!({"taskId": self.task_id, "taskName": self.task_name, "scheduledAt": timestamp(self.scheduled_at),
-            "status": self.status, "occurrences": self.occurrences, "sessionPath": self.session_path})
+        json!({
+            "taskId": self.task_id,
+            "taskName": self.task_name,
+            "scheduledAt": timestamp(self.scheduled_at),
+            "status": self.status,
+            "occurrences": self.occurrences,
+            "sessionPath": self.session_path,
+            "mode": self.mode,
+            "scope": self.scope,
+            "observation": self.observation,
+        })
+    }
+
+    fn to_view(&self) -> ScheduleActivityView {
+        ScheduleActivityView {
+            task_id: self.task_id.clone(),
+            task_name: self.task_name.clone(),
+            scheduled_at: timestamp(self.scheduled_at),
+            status: self.status,
+            occurrences: self.occurrences,
+            session_path: self.session_path.clone(),
+            mode: self.mode,
+            scope: self.scope,
+            observation: self.observation.clone(),
+        }
     }
 }
 
@@ -313,6 +529,9 @@ impl Store {
             status,
             occurrences,
             session_path: None,
+            mode: Some(task.mode),
+            scope: Some(task.scope),
+            observation: None,
         });
     }
 
@@ -352,6 +571,16 @@ impl Store {
     }
 }
 
+fn validate_prompt_text(raw: &str) -> AppResult<String> {
+    let prompt = raw.trim_start_matches('\u{feff}').trim();
+    if prompt.is_empty() || prompt.len() > MAX_PROMPT || prompt.contains('\0') {
+        return Err(AppError::InvalidArg(
+            "Schedule prompt must be 1 to 16384 bytes of UTF-8 text".into(),
+        ));
+    }
+    Ok(prompt.to_owned())
+}
+
 fn read_prompt(path: &Path) -> AppResult<String> {
     let mut prompt = String::new();
     if !std::fs::metadata(path)?.is_file() {
@@ -367,13 +596,161 @@ fn read_prompt(path: &Path) -> AppResult<String> {
             "Schedule prompt must be at most 16384 bytes".into(),
         ));
     }
-    let prompt = prompt.trim_start_matches('\u{feff}').trim();
-    if prompt.is_empty() || prompt.len() > MAX_PROMPT || prompt.contains('\0') {
+    validate_prompt_text(&prompt)
+}
+
+fn build_new_task(paths: &PiPaths, req: CreateScheduleRequest) -> AppResult<Task> {
+    if !(MIN_INTERVAL..=MAX_INTERVAL).contains(&req.interval_minutes) {
         return Err(AppError::InvalidArg(
-            "Schedule prompt must be 1 to 16384 bytes of UTF-8 text".into(),
+            "Schedule interval must be 5 to 43200 minutes".into(),
         ));
     }
-    Ok(prompt.to_owned())
+    let name = req.name.trim();
+    if name.is_empty() || name.len() > 200 || name.chars().any(char::is_control) {
+        return Err(AppError::InvalidArg("Invalid schedule name".into()));
+    }
+    let cwd = req.cwd.canonicalize()?;
+    let trust = ProjectTrust::inspect(paths, &cwd)?;
+    let (revision, grant) = trust.approval_binding();
+    let grant = grant
+        .filter(|_| trust.trusted_root().is_some())
+        .ok_or_else(|| {
+            AppError::Config("Explicitly trust the workspace before scheduling it".into())
+        })?;
+    let prompt = validate_prompt_text(&req.prompt)?;
+    let route = Route::from_model(&exact_model(
+        &load_models_config(&paths.models_path())?,
+        &req.provider,
+        &req.model,
+    )?)?;
+    Ok(Task {
+        id: uuid::Uuid::new_v4().to_string(),
+        name: name.to_string(),
+        cwd,
+        trust_revision: revision.into(),
+        trust_grant: grant.into(),
+        route,
+        prompt,
+        interval_minutes: req.interval_minutes,
+        next_at: Utc::now().timestamp() + i64::from(req.interval_minutes) * 60,
+        enabled: true,
+        mode: req.mode,
+        scope: req.scope,
+        policy_version: 1,
+    })
+}
+
+pub fn list_snapshot(paths: &PiPaths) -> AppResult<ScheduleSnapshot> {
+    let store = read_store(paths)?;
+    Ok(ScheduleSnapshot {
+        tasks: store.tasks.iter().map(Task::to_view).collect(),
+        activity: store.activity.iter().rev().map(Activity::to_view).collect(),
+    })
+}
+
+pub fn create_task(paths: &PiPaths, req: CreateScheduleRequest) -> AppResult<ScheduleTaskView> {
+    let task = build_new_task(paths, req)?;
+    transaction(paths, |store| {
+        if store.tasks.len() == MAX_TASKS {
+            return Err(AppError::Config("Too many schedules".into()));
+        }
+        let view = task.to_view();
+        store.tasks.push(task);
+        Ok((view, true))
+    })
+}
+
+pub fn set_task_mode(paths: &PiPaths, id: &str, mode: RuleMode) -> AppResult<ScheduleTaskView> {
+    let uuid = uuid::Uuid::parse_str(id)
+        .map_err(|_| AppError::InvalidArg("Invalid schedule ID".into()))?
+        .to_string();
+    transaction(paths, |store| {
+        let task = store
+            .tasks
+            .iter_mut()
+            .find(|t| t.id == uuid)
+            .ok_or_else(|| AppError::NotFound("Schedule not found".into()))?;
+        task.resolve(paths)?;
+        if task.mode != mode {
+            task.mode = mode;
+            task.policy_version = task.policy_version.saturating_add(1);
+        }
+        Ok((task.to_view(), true))
+    })
+}
+
+pub fn set_task_enabled(paths: &PiPaths, id: &str, enabled: bool) -> AppResult<ScheduleTaskView> {
+    let uuid = uuid::Uuid::parse_str(id)
+        .map_err(|_| AppError::InvalidArg("Invalid schedule ID".into()))?
+        .to_string();
+    transaction(paths, |store| {
+        let task = store
+            .tasks
+            .iter_mut()
+            .find(|t| t.id == uuid)
+            .ok_or_else(|| AppError::NotFound("Schedule not found".into()))?;
+        if enabled && !task.enabled {
+            task.resolve(paths)?;
+            task.next_at = Utc::now().timestamp() + i64::from(task.interval_minutes) * 60;
+        }
+        task.enabled = enabled;
+        Ok((task.to_view(), true))
+    })
+}
+
+pub fn delete_task(paths: &PiPaths, id: &str) -> AppResult<()> {
+    let uuid = uuid::Uuid::parse_str(id)
+        .map_err(|_| AppError::InvalidArg("Invalid schedule ID".into()))?
+        .to_string();
+    transaction(paths, |store| {
+        let index = store
+            .tasks
+            .iter()
+            .position(|t| t.id == uuid)
+            .ok_or_else(|| AppError::NotFound("Schedule not found".into()))?;
+        store.tasks.remove(index);
+        Ok(((), true))
+    })
+}
+
+pub async fn run_task_now(
+    paths: &PiPaths,
+    state: Arc<AppRuntimeState>,
+    id: &str,
+) -> AppResult<ScheduleActivityView> {
+    let uuid = uuid::Uuid::parse_str(id)
+        .map_err(|_| AppError::InvalidArg("Invalid schedule ID".into()))?
+        .to_string();
+    let now = Utc::now().timestamp();
+    let task = transaction(paths, |store| {
+        let task = store
+            .tasks
+            .iter()
+            .find(|t| t.id == uuid)
+            .cloned()
+            .ok_or_else(|| AppError::NotFound("Schedule not found".into()))?;
+        task.resolve(paths)?;
+        store.record(&task, now, Status::Running, 1);
+        Ok((task, true))
+    })?;
+    let (status, session, observation) =
+        run::execute(paths, state, &task, CancellationToken::new()).await;
+    transaction(paths, |store| {
+        let activity = store
+            .activity
+            .iter_mut()
+            .rev()
+            .find(|entry| {
+                entry.task_id == task.id
+                    && entry.scheduled_at == now
+                    && entry.status == Status::Running
+            })
+            .ok_or_else(|| AppError::Internal("Schedule activity disappeared".into()))?;
+        activity.status = status;
+        activity.session_path = session;
+        activity.observation = observation;
+        Ok((activity.to_view(), true))
+    })
 }
 
 pub fn execute(paths: PiPaths, command: ScheduleCommand) -> AppResult<i32> {
@@ -389,31 +766,23 @@ pub fn execute(paths: PiPaths, command: ScheduleCommand) -> AppResult<i32> {
             provider,
             model,
             prompt_file,
+            scope,
+            mode,
         } => {
-            let cwd = cwd.canonicalize()?;
-            let trust = ProjectTrust::inspect(&paths, &cwd)?;
-            let (revision, grant) = trust.approval_binding();
-            let grant = grant
-                .filter(|_| trust.trusted_root().is_some())
-                .ok_or_else(|| {
-                    AppError::Config("Explicitly trust the workspace before scheduling it".into())
-                })?;
-            let task = Task {
-                id: uuid::Uuid::new_v4().to_string(),
-                name,
-                cwd,
-                trust_revision: revision.into(),
-                trust_grant: grant.into(),
-                route: Route::from_model(&exact_model(
-                    &load_models_config(&paths.models_path())?,
-                    &provider,
-                    &model,
-                )?)?,
-                prompt: read_prompt(&prompt_file)?,
-                interval_minutes: minutes,
-                next_at: Utc::now().timestamp() + i64::from(minutes) * 60,
-                enabled: true,
-            };
+            let prompt = read_prompt(&prompt_file)?;
+            let task = build_new_task(
+                &paths,
+                CreateScheduleRequest {
+                    name,
+                    cwd,
+                    interval_minutes: minutes,
+                    provider,
+                    model,
+                    prompt,
+                    scope,
+                    mode,
+                },
+            )?;
             transaction(&paths, |store| {
                 if store.tasks.len() == MAX_TASKS {
                     return Err(AppError::Config("Too many schedules".into()));
@@ -440,6 +809,14 @@ pub fn execute(paths: PiPaths, command: ScheduleCommand) -> AppResult<i32> {
                 .build()?;
             runtime.block_on(run_worker(paths))?;
             return Ok(0);
+        }
+        ScheduleCommand::Promote(id) => {
+            set_task_mode(&paths, &id, RuleMode::Enforce)?;
+            json!({"id": id, "mode": "enforce"})
+        }
+        ScheduleCommand::Observe(id) => {
+            set_task_mode(&paths, &id, RuleMode::Observe)?;
+            json!({"id": id, "mode": "observe"})
         }
         command => {
             let (id, enabled) = match &command {
@@ -498,13 +875,15 @@ async fn run_worker(paths: PiPaths) -> AppResult<()> {
         let _ = tokio::signal::ctrl_c().await;
         interrupted.cancel();
     });
-    let result = worker_loop(&paths, online_since, &cancel).await;
+    let state = Arc::new(AppRuntimeState::default());
+    let result = worker_loop(&paths, state, online_since, &cancel).await;
     listener.abort();
     result
 }
 
 async fn worker_loop(
     paths: &PiPaths,
+    state: Arc<AppRuntimeState>,
     online_since: i64,
     cancel: &CancellationToken,
 ) -> AppResult<()> {
@@ -516,7 +895,8 @@ async fn worker_loop(
             Ok(store.claim_due(Utc::now().timestamp(), online_since))
         })?;
         if let Some((task, at)) = due {
-            let (status, session) = run::execute(paths, &task, cancel.child_token()).await;
+            let (status, session, observation) =
+                run::execute(paths, Arc::clone(&state), &task, cancel.child_token()).await;
             transaction(paths, |store| {
                 let activity = store
                     .activity
@@ -529,6 +909,7 @@ async fn worker_loop(
                     .ok_or_else(|| AppError::Internal("Schedule activity disappeared".into()))?;
                 activity.status = status;
                 activity.session_path = session;
+                activity.observation = observation;
                 Ok(((), true))
             })?;
             eprintln!(
@@ -565,6 +946,9 @@ mod tests {
             interval_minutes: 5,
             next_at: 600,
             enabled: true,
+            mode: RuleMode::Observe,
+            scope: MandateScope::ReadOnly,
+            policy_version: 1,
         }
     }
 
@@ -592,5 +976,54 @@ mod tests {
             .summary()
             .to_string()
             .contains("private prompt"));
+    }
+
+    #[test]
+    fn cli_add_defaults_to_observe_mode_and_supports_scope_mode_flags() {
+        let parsed = parse(&[
+            "add".into(),
+            "nightly".into(),
+            "--cwd".into(),
+            ".".into(),
+            "--every".into(),
+            "30".into(),
+            "--provider".into(),
+            "openai".into(),
+            "--model".into(),
+            "gpt-5".into(),
+            "--prompt-file".into(),
+            "prompt.txt".into(),
+            "--scope".into(),
+            "workspace-write".into(),
+            "--confirm".into(),
+        ])
+        .unwrap();
+        match parsed {
+            ScheduleCommand::Add { scope, mode, .. } => {
+                assert_eq!(scope, MandateScope::WorkspaceWrite);
+                assert_eq!(mode, RuleMode::Observe);
+            }
+            _ => panic!("expected Add"),
+        }
+    }
+
+    #[test]
+    fn legacy_v1_task_deserializes_as_no_tools_enforce() {
+        let json = r#"{
+            "id": "11111111-1111-1111-1111-111111111111",
+            "name": "legacy",
+            "cwd": ".",
+            "trustRevision": "r1",
+            "trustGrant": "g1",
+            "route": { "provider": "p", "model": "m", "fingerprint": "f" },
+            "prompt": "hi",
+            "intervalMinutes": 10,
+            "nextAt": 12345,
+            "enabled": true
+        }"#;
+        let task: Task = serde_json::from_str(json).unwrap();
+        assert_eq!(task.mode, RuleMode::Enforce);
+        assert_eq!(task.scope, MandateScope::NoTools);
+        assert_eq!(task.policy_version, 1);
     }
 }

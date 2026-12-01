@@ -370,7 +370,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
       )}
       {isUserMessage ? (
         <>
-          {!isPending && !readOnly && !isRunning && !entry.source && !parseGoalContinuation(plainText) && (
+          {!isPending && !readOnly && !isRunning && !entry.source && !parseGoalContinuation(plainText) && !parseBackgroundJobNotice(plainText) && (
             <Tooltip content={t("msg.editReplayHint")}>
               <button
                 type="button"
@@ -481,6 +481,22 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
             {t("goal.continueDivider", {
               round: goalCont.round,
               max: goalCont.max,
+            })}
+          </span>
+          <div className="h-[0.5px] flex-1 bg-bd-subtle" />
+        </div>
+      );
+    }
+    const jobWake = parseBackgroundJobNotice(plainText);
+    if (jobWake) {
+      return (
+        <div className="my-3 flex items-center gap-3">
+          <div className="h-[0.5px] flex-1 bg-bd-subtle" />
+          <span className="inline-flex items-center gap-1.5 rounded-full border-[0.5px] border-bd-subtle bg-surface px-3 py-0.5 text-[11px] text-tx-muted tabular-nums">
+            {t("bash.wakeDivider", {
+              jobId: jobWake.jobId,
+              status: jobWake.status,
+              exitCode: jobWake.exitCode,
             })}
           </span>
           <div className="h-[0.5px] flex-1 bg-bd-subtle" />
@@ -730,4 +746,25 @@ function parseGoalContinuation(raw: string): { round: string; max: string } | nu
   const m = /<goal_continue\s+round="([^"]+)"\s+max="([^"]+)"/.exec(raw);
   if (!m) return null;
   return { round: m[1], max: m[2] };
+}
+
+function parseBackgroundJobNotice(
+  raw: string
+): { jobId: string; status: string; exitCode: string } | null {
+  const trimmed = raw.trim();
+  if (
+    !trimmed.startsWith("<background_job_completed ") ||
+    !trimmed.endsWith("</background_job_completed>")
+  ) {
+    return null;
+  }
+  const idMatch = /\bjob_id="([^"]+)"/.exec(trimmed);
+  const statusMatch = /\bstatus="([^"]+)"/.exec(trimmed);
+  const exitMatch = /\bexit_code="([^"]+)"/.exec(trimmed);
+  if (!idMatch) return null;
+  return {
+    jobId: idMatch[1],
+    status: statusMatch?.[1] ?? "done",
+    exitCode: exitMatch?.[1] ?? "-",
+  };
 }

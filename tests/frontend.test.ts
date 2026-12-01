@@ -18,7 +18,9 @@ import {
   formatElapsedDuration,
   formatThinkingDuration,
   formatTtftDuration,
+  isBackgroundJobNotice,
   isGoalContinuePrompt,
+  isInternalContinuationPrompt,
   nextPermissionPolicy,
   normalizePermissionPolicy,
   normalizeWorkspacePathKey,
@@ -1298,5 +1300,31 @@ describe("canFitSessionPanel", () => {
     assert.equal(canFitSessionPanel(749, 250), false);
     assert.equal(canFitSessionPanel(Number.NaN), false);
     assert.equal(canFitSessionPanel(1000, 0), false);
+  });
+});
+
+describe("Attention Budget & Background Wake Helpers", () => {
+  it("prioritizes immediate human-decision reminders ahead of background blockers", () => {
+    const unsorted: TaskReminderItem[] = [
+      { target: { kind: "team", taskId: "t1" }, title: "Team task" },
+      { target: { kind: "timeline", treeId: "tr1", taskId: "tl1", createdAt: 1 }, title: "Timeline" },
+      { target: { kind: "failure", id: "f1" }, title: "Failed" },
+      { target: { kind: "question", id: "q1" }, title: "Question" },
+      { target: { kind: "approval", id: "a1" }, title: "Approval" },
+      { target: { kind: "plan", id: "p1" }, title: "Plan" },
+      { target: { kind: "goal", id: "g1" }, title: "Goal" },
+    ];
+    const next = updateTaskAttention({}, "s1", "/tmp/s1.jsonl", ["team", "timeline", "failure", "question", "approval", "plan", "goal"], unsorted);
+    assert.deepEqual(
+      next.s1.items.map((item) => item.target.kind),
+      ["approval", "question", "plan", "failure", "goal", "timeline", "team"],
+    );
+  });
+
+  it("treats background job completion wakeups as internal continuation events rather than user prompts", () => {
+    const wakeXml = '<background_job_completed job_id="bash-1" status="succeeded" exit_code="0">\nok\n</background_job_completed>';
+    assert.equal(isBackgroundJobNotice(wakeXml), true);
+    assert.equal(isInternalContinuationPrompt(wakeXml), true);
+    assert.equal(extractUserPromptText([{ type: "text", text: wakeXml }]), "");
   });
 });

@@ -103,6 +103,57 @@ export interface WebSearchTestReport {
   error?: string;
 }
 
+export type RuleMode = "observe" | "enforce";
+export type MandateScope = "noTools" | "readOnly" | "workspaceWrite" | "workspaceFull";
+export type ScheduleStatus =
+  | "running"
+  | "completed"
+  | "failed"
+  | "rejected"
+  | "missed"
+  | "interrupted"
+  | "cancelled"
+  | "timedOut";
+
+export interface ObservationSummary {
+  wouldAct: boolean;
+  summary: string;
+  proposedTools: string[];
+  proposedTargets: string[];
+}
+
+export interface ScheduleTaskView {
+  id: string;
+  name: string;
+  cwd: string;
+  model: string;
+  provider: string;
+  intervalMinutes: number;
+  nextAt?: string | null;
+  enabled: boolean;
+  mode: RuleMode;
+  scope: MandateScope;
+  policyVersion: number;
+  prompt: string;
+}
+
+export interface ScheduleActivityView {
+  taskId: string;
+  taskName: string;
+  scheduledAt?: string | null;
+  status: ScheduleStatus;
+  occurrences: number;
+  sessionPath?: string | null;
+  mode?: RuleMode | null;
+  scope?: MandateScope | null;
+  observation?: ObservationSummary | null;
+}
+
+export interface ScheduleSnapshot {
+  tasks: ScheduleTaskView[];
+  activity: ScheduleActivityView[];
+}
+
 export interface WebSearchResultItem {
   title: string;
   url: string;
@@ -402,6 +453,7 @@ export interface PiSettings {
   hideThinkingBlock?: boolean;
   permissionMode?: "full" | "confirm" | "readOnly";
   shellPath?: string;
+  bashAutoBackgroundSecs?: number;
   shellIsolation?: "off" | "required" | "invalid";
   compaction?: CompactionSettings;
   retry?: RetrySettings;

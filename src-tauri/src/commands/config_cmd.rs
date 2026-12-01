@@ -135,6 +135,7 @@ pub async fn config_save_settings(
         // privileged fields for all projects; storing them would only mislead readers.
         settings.permission_mode = None;
         settings.shell_path = None;
+        settings.bash_auto_background_secs = None;
         settings.shell_isolation = None;
         settings.default_tools = None;
         settings.subagent = None;

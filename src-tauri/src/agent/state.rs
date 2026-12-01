@@ -12,6 +12,7 @@ use crate::agent::user_question::PendingUserQuestion;
 use crate::llm::{AgentMessage, ImageAttachment, UserContentPart};
 use crate::session::manager::SessionManager;
 use crate::session::schema::MessageSource;
+use crate::tools::jobs::{JobWakeInbox, JobWakeNotice};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -108,6 +109,7 @@ pub struct ActiveRunHandle {
     pub accepts_queued_inputs: bool,
     has_queued_inputs: Arc<AtomicBool>,
     pub subagent_inbox: Arc<Mutex<VecDeque<PendingSubagentInput>>>,
+    pub job_wake_inbox: Arc<JobWakeInbox>,
     pub inbox_notify: Arc<Notify>,
     pub pending_plan_review: Arc<Mutex<Option<PendingPlanReview>>>,
     pub pending_tool_approval: Arc<Mutex<Option<PendingToolApproval>>>,
@@ -118,13 +120,16 @@ pub struct ActiveRunHandle {
 
 impl ActiveRunHandle {
     pub fn new(run_id: String) -> Self {
+        let inbox_notify = Arc::new(Notify::new());
+        let job_wake_inbox = Arc::new(JobWakeInbox::new(Arc::clone(&inbox_notify)));
         Self {
             run_id,
             cancel: CancellationToken::new(),
             accepts_queued_inputs: true,
             has_queued_inputs: Arc::new(AtomicBool::new(false)),
             subagent_inbox: Arc::new(Mutex::new(VecDeque::new())),
-            inbox_notify: Arc::new(Notify::new()),
+            job_wake_inbox,
+            inbox_notify,
             pending_plan_review: Arc::new(Mutex::new(None)),
             pending_tool_approval: Arc::new(Mutex::new(None)),
             pending_user_question: Arc::new(Mutex::new(None)),
@@ -152,13 +157,17 @@ impl ActiveRunHandle {
         guard.drain(..).collect()
     }
 
+    pub fn drain_job_wakeups(&self) -> Vec<JobWakeNotice> {
+        self.job_wake_inbox.drain()
+    }
+
     pub fn has_pending_subagent_or_steer(&self) -> bool {
         let has_sub = !self
             .subagent_inbox
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .is_empty();
-        if has_sub {
+        if has_sub || !self.job_wake_inbox.is_empty() {
             return true;
         }
         self.has_queued_inputs.load(Ordering::Acquire)

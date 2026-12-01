@@ -350,6 +350,7 @@ pub struct AgentRunOptions {
     pub auto_title: bool,
     pub subagent_meta: Option<SubagentRunMeta>,
     pub initial_message_source: Option<MessageSource>,
+    pub mandate: Option<crate::agent::mandate::ExecutionMandate>,
 }
 
 impl Default for AgentRunOptions {
@@ -369,6 +370,7 @@ impl Default for AgentRunOptions {
             auto_title: false,
             subagent_meta: None,
             initial_message_source: None,
+            mandate: None,
         }
     }
 }
@@ -562,7 +564,10 @@ async fn resolve_turn_llm_setup(
         )
     };
     let global_settings = load_settings(&paths.global_settings_path())?;
-    if options.workspace_read_only && cwd.canonicalize()? != cwd {
+    if options.workspace_read_only
+        && crate::workspace::format_display_path(&cwd.canonicalize()?)
+            != crate::workspace::format_display_path(&cwd)
+    {
         return Err(AppError::InvalidArg(
             "The remote workspace path changed".into(),
         ));
@@ -1230,11 +1235,31 @@ async fn run_loop(
         .then(|| configured_fallback(&paths, &project))
         .flatten();
 
+        if let Some(ref mandate) = options.mandate {
+            mandate.verify_trust(&paths, &cwd)?;
+        }
+
         let raw_tool_selection = options
             .tools_override
             .clone()
             .or_else(|| settings.default_tools.clone());
-        let web_search_enabled = !options.workspace_read_only
+        let raw_tool_selection = match &options.mandate {
+            Some(mandate) => {
+                let allowed = mandate.effective_tools();
+                Some(match raw_tool_selection {
+                    Some(existing) => existing
+                        .into_iter()
+                        .filter(|name| allowed.iter().any(|a| a.eq_ignore_ascii_case(name.trim())))
+                        .collect(),
+                    None => allowed,
+                })
+            }
+            None => raw_tool_selection,
+        };
+        let mandate_read_only = options.mandate.as_ref().is_some_and(|m| m.is_read_only());
+        let workspace_read_only = options.workspace_read_only || mandate_read_only;
+        let web_search_enabled = !workspace_read_only
+            && options.mandate.is_none()
             && settings.web_search.as_ref().is_none_or(|w| w.is_enabled());
         let effective_tool_selection = if web_search_enabled {
             raw_tool_selection
@@ -1261,7 +1286,8 @@ async fn run_loop(
             AuthStore::load(&paths.auth_path()).ok().as_ref(),
         );
         let tools_impl = Arc::new(tools_for_selection(effective_tool_selection.as_deref()));
-        let allow_special_tools = !options.workspace_read_only
+        let allow_special_tools = !workspace_read_only
+            && options.mandate.is_none()
             && effective_tool_selection
                 .as_ref()
                 .is_none_or(|s| !s.is_empty());
@@ -1272,8 +1298,9 @@ async fn run_loop(
             .unwrap_or("full")
             .trim()
             .to_ascii_lowercase();
-        let read_only = matches!(perm_mode.as_str(), "readonly" | "read_only" | "read-only");
-        let allow_outside_workspace = perm_mode == "full";
+        let read_only = workspace_read_only
+            || matches!(perm_mode.as_str(), "readonly" | "read_only" | "read-only");
+        let allow_outside_workspace = perm_mode == "full" && options.mandate.is_none();
         let mcp_catalog = if let Some(manager) =
             mcp_manager.filter(|_| allow_special_tools && !context_build.plan_mode && !read_only)
         {
@@ -1360,8 +1387,15 @@ async fn run_loop(
             options.append_system_prompt.clone(),
         );
         if cached_system_key.as_ref() != Some(&sys_key) {
-            cached_system_prompt = if options.workspace_read_only {
-                "You are a read-only workspace assistant. Use read, ls, find and grep to inspect this workspace. Use workspace-relative paths. Do not claim to run commands or modify files.".into()
+            cached_system_prompt = if workspace_read_only {
+                if effective_tool_selection
+                    .as_ref()
+                    .is_some_and(|tools| tools.is_empty())
+                {
+                    "Respond concisely using only the supplied context. No filesystem, shell, or web tools are available for this run.".into()
+                } else {
+                    "You are a read-only workspace assistant. Use read, ls, find and grep to inspect this workspace. Use workspace-relative paths. Do not claim to run commands or modify files.".into()
+                }
             } else {
                 build_system_prompt_for_trust(
                     &paths,
@@ -1423,6 +1457,21 @@ async fn run_loop(
         if team_enabled {
             system_prompt.push_str("\n\n");
             system_prompt.push_str(TEAM_POLICY_INSTRUCTIONS);
+        }
+        if let Some(ref mandate) = options.mandate {
+            system_prompt.push_str("\n\n");
+            system_prompt.push_str(&mandate.prompt_section());
+            if workspace_read_only {
+                if let Some(extra) = options
+                    .append_system_prompt
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    system_prompt.push_str("\n\n");
+                    system_prompt.push_str(extra);
+                }
+            }
         }
 
         // 2. Check Auto-Compaction before LLM call
@@ -2006,6 +2055,16 @@ async fn run_loop(
         }
 
         // 4. Execute tool calls if any
+        if options.mandate.is_some()
+            && effective_tool_selection
+                .as_ref()
+                .is_some_and(|tools| tools.is_empty())
+            && !tool_calls.is_empty()
+        {
+            return Err(AppError::Tool(
+                "Model emitted unexpected tool calls under a NoTools ExecutionMandate.".into(),
+            ));
+        }
         if tool_calls.is_empty() {
             if stop_reason == StopReason::Aborted || handle.cancel.is_cancelled() {
                 return Ok(true);
@@ -2025,18 +2084,21 @@ async fn run_loop(
                 return Ok(true);
             }
 
-            // Wait for active descendant subagents to send a message or settle before finishing.
+            // Wait for active descendant subagents or auto-promoted background jobs to settle before finishing.
             let mut woke_with_input = false;
-            while state.subagents.has_active_children(&session_id) {
+            while state.subagents.has_active_children(&session_id)
+                || state.jobs.has_active_wake_jobs(&session_id, &handle.run_id)
+            {
                 if handle.cancel.is_cancelled() {
                     return Ok(true);
                 }
                 let notified = handle.inbox_notify.notified();
                 tokio::pin!(notified);
                 if handle.has_pending_subagent_or_steer()
-                    || !state.subagents.has_active_children(&session_id)
+                    || (!state.subagents.has_active_children(&session_id)
+                        && !state.jobs.has_active_wake_jobs(&session_id, &handle.run_id))
                 {
-                    if drain_subagent_inbox(session_arc, &session_id, handle, channel, is_root)
+                    if drain_wake_inboxes(session_arc, &session_id, handle, channel, is_root)
                         .await?
                         > 0
                     {
@@ -2049,7 +2111,9 @@ async fn run_loop(
                         woke_with_input = true;
                         break;
                     }
-                    if !state.subagents.has_active_children(&session_id) {
+                    if !state.subagents.has_active_children(&session_id)
+                        && !state.jobs.has_active_wake_jobs(&session_id, &handle.run_id)
+                    {
                         break;
                     }
                 }
@@ -2058,7 +2122,7 @@ async fn run_loop(
                         return Ok(true);
                     }
                     _ = &mut notified => {
-                        if drain_subagent_inbox(session_arc, &session_id, handle, channel, is_root)
+                        if drain_wake_inboxes(session_arc, &session_id, handle, channel, is_root)
                             .await?
                             > 0
                         {
@@ -2077,7 +2141,7 @@ async fn run_loop(
             if woke_with_input {
                 continue;
             }
-            if drain_subagent_inbox(session_arc, &session_id, handle, channel, is_root).await? > 0 {
+            if drain_wake_inboxes(session_arc, &session_id, handle, channel, is_root).await? > 0 {
                 continue;
             }
 
@@ -2304,7 +2368,9 @@ async fn run_loop(
                             .subagent_meta
                             .as_ref()
                             .map(|meta| (meta.root_session_id.as_str(), meta.self_name.as_str())),
-                    );
+                    )
+                    .with_wake_inbox(Arc::clone(&handle.job_wake_inbox))
+                    .with_auto_background_secs(settings.effective_bash_auto_background_secs());
                     if persist_session {
                         context.with_receipts(paths.job_receipts_dir())
                     } else {
@@ -2643,7 +2709,7 @@ async fn run_loop(
         if steered {
             continue;
         }
-        if drain_subagent_inbox(
+        if drain_wake_inboxes(
             session_arc,
             &session_id,
             handle,
@@ -3509,6 +3575,77 @@ pub(crate) async fn persist_subagent_inbox_items(
     if failed > 0 {
         tracing::error!("{failed} of {total} undelivered subagent messages could not be persisted");
     }
+}
+
+async fn drain_wake_inboxes(
+    session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
+    session_id: &str,
+    handle: &ActiveRunHandle,
+    channel: &EventSink,
+    emit_inbox_event: bool,
+) -> AppResult<usize> {
+    let sub_count =
+        drain_subagent_inbox(session_arc, session_id, handle, channel, emit_inbox_event).await?;
+    let job_count = drain_job_wakeups(session_arc, handle, channel).await?;
+    Ok(sub_count + job_count)
+}
+
+async fn drain_job_wakeups(
+    session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
+    handle: &ActiveRunHandle,
+    channel: &EventSink,
+) -> AppResult<usize> {
+    let items = handle.drain_job_wakeups();
+    if items.is_empty() {
+        return Ok(0);
+    }
+    let count = items.len();
+    let mut mgr = session_arc.lock().await;
+    for notice in items {
+        let status_label = match notice.status {
+            crate::tools::jobs::JobStatus::Succeeded => "succeeded",
+            crate::tools::jobs::JobStatus::Failed => "failed",
+            crate::tools::jobs::JobStatus::TimedOut => "timed_out",
+            crate::tools::jobs::JobStatus::Cancelled => "cancelled",
+            crate::tools::jobs::JobStatus::Running => "running",
+            crate::tools::jobs::JobStatus::Stopping => "stopping",
+        };
+        let exit_str = notice
+            .exit_code
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "-".to_string());
+        let mut body = format!(
+            "<background_job_completed job_id=\"{}\" status=\"{status_label}\" exit_code=\"{exit_str}\" elapsed_ms=\"{}\" cwd=\"{}\">\n\
+            Command: {}\n",
+            notice.job_id, notice.elapsed_ms, notice.cwd, notice.command
+        );
+        if let Some(sig) = notice.signal {
+            body.push_str(&format!("Signal: {sig}\n"));
+        }
+        if let Some(err) = &notice.error {
+            body.push_str(&format!("Error: {err}\n"));
+        }
+        if let Some(log) = &notice.full_log_path {
+            body.push_str(&format!("Full log: {log}\n"));
+        }
+        body.push_str("\nOutput:\n");
+        if notice.output_tail.trim().is_empty() {
+            body.push_str("(no output)");
+        } else {
+            body.push_str(notice.output_tail.trim_end());
+        }
+        if notice.output_truncated {
+            body.push_str("\n[Only recent output is retained.]");
+        }
+        body.push_str("\n</background_job_completed>");
+
+        let msg = AgentMessage::User {
+            content: vec![UserContentPart::Text { text: body }],
+            timestamp: chrono::Utc::now().timestamp_millis(),
+        };
+        append_user_message_and_emit(&mut mgr, channel, msg)?;
+    }
+    Ok(count)
 }
 
 async fn drain_subagent_inbox(

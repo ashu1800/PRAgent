@@ -39,6 +39,29 @@ export interface TaskAttention {
   items: TaskReminderItem[];
 }
 
+const ATTENTION_PRIORITY: Record<TaskReminderTarget["kind"], number> = {
+  approval: 0,
+  question: 1,
+  plan: 2,
+  failure: 3,
+  goal: 4,
+  timeline: 5,
+  team: 6,
+};
+
+export function attentionPriority(kind: TaskReminderTarget["kind"]): number {
+  return ATTENTION_PRIORITY[kind] ?? 99;
+}
+
+export function sortTaskReminderItems(items: TaskReminderItem[]): TaskReminderItem[] {
+  return [...items].sort((left, right) => {
+    const pDiff = attentionPriority(left.target.kind) - attentionPriority(right.target.kind);
+    return pDiff !== 0
+      ? pDiff
+      : taskReminderKey(left.target).localeCompare(taskReminderKey(right.target));
+  });
+}
+
 export function updateTaskAttention(
   entries: Record<string, TaskAttention>,
   sessionId: string,
@@ -51,7 +74,7 @@ export function updateTaskAttention(
     .filter(({ target }) => !kinds.includes(target.kind))
     .map((item) => [taskReminderKey(item.target), item]));
   for (const item of incoming) items.set(taskReminderKey(item.target), item);
-  const nextItems = [...items.values()].sort((left, right) => taskReminderKey(left.target).localeCompare(taskReminderKey(right.target)));
+  const nextItems = sortTaskReminderItems([...items.values()]);
   if (!previous && nextItems.length === 0) return entries;
   if (previous?.sessionPath === sessionPath && previous.items.length === nextItems.length && previous.items.every((item, index) => (
     item.title === nextItems[index].title && taskReminderKey(item.target) === taskReminderKey(nextItems[index].target)

@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Bell, ChevronRight } from "lucide-react";
 import { useI18n, type I18nKey } from "@/lib/i18n";
-import { taskReminderKey, type TaskAttention, type TaskReminderTarget } from "@/lib/taskReminders";
+import { attentionPriority, taskReminderKey, type TaskAttention, type TaskReminderTarget } from "@/lib/taskReminders";
 import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -32,9 +32,13 @@ export function TaskReminders() {
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const panelId = useId();
-  const groups = Object.values(attention).map((group) => ({
-    ...group, items: timelineEnabled ? group.items : group.items.filter((item) => item.target.kind !== "timeline"),
-  })).filter((group) => group.items.length > 0);
+  const groups = Object.values(attention)
+    .map((group) => ({
+      ...group,
+      items: timelineEnabled ? group.items : group.items.filter((item) => item.target.kind !== "timeline"),
+    }))
+    .filter((group) => group.items.length > 0)
+    .sort((a, b) => attentionPriority(a.items[0].target.kind) - attentionPriority(b.items[0].target.kind));
   const count = groups.reduce((total, group) => total + group.items.length, 0);
 
   useEffect(() => {

@@ -100,6 +100,18 @@ export function isGoalContinuePrompt(text: string): boolean {
   return trimmed.startsWith("<goal_continue ") && trimmed.endsWith("</goal_continue>");
 }
 
+export function isBackgroundJobNotice(text: string): boolean {
+  const trimmed = text.trim();
+  return (
+    trimmed.startsWith("<background_job_completed ") &&
+    trimmed.endsWith("</background_job_completed>")
+  );
+}
+
+export function isInternalContinuationPrompt(text: string): boolean {
+  return isGoalContinuePrompt(text) || isBackgroundJobNotice(text);
+}
+
 export function stripAttachedFilesXml(text: string): string {
   return text.replace(/\n\n<attached_files>[\s\S]*<\/attached_files>$/, "").trim();
 }
@@ -112,7 +124,7 @@ export function extractUserPromptText(
     .map((p) => p.text)
     .join("\n")
     .trim();
-  if (!raw || isGoalContinuePrompt(raw)) return "";
+  if (!raw || isInternalContinuationPrompt(raw)) return "";
   return stripAttachedFilesXml(raw);
 }
 

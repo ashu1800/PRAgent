@@ -293,6 +293,8 @@ export function installMockIpc() {
   };
   const mockTaskEvidence = new URLSearchParams(window.location.search).get("taskEvidence");
   const mockTaskReminders = new URLSearchParams(window.location.search).has("taskReminders");
+  let mockScheduleTasks: import("@/types/ipc").ScheduleTaskView[] = [];
+  let mockScheduleActivity: import("@/types/ipc").ScheduleActivityView[] = [];
   const mockTaskArtifacts = new Map<string, TaskArtifacts>();
   const mockNavigation = new URLSearchParams(window.location.search).get("navigation");
   const mockSources: Record<string, string> = mockNavigation === "go" ? {
@@ -563,6 +565,72 @@ export function installMockIpc() {
           }
           const used = eng === "auto" ? "bing" : eng;
           return { ok: true, usedEngine: used, latencyMs: 32, resultCount: 3, sampleTitle: "Mock Web Search Result" };
+        }
+        case "schedule_list":
+          return { tasks: [...mockScheduleTasks], activity: [...mockScheduleActivity].reverse() };
+        case "schedule_create": {
+          const id = `mock-sched-${mockScheduleTasks.length + 1}`;
+          const task: import("@/types/ipc").ScheduleTaskView = {
+            id,
+            name: String(p.name || "Untitled Rule"),
+            cwd: String(p.cwd || ""),
+            intervalMinutes: Number(p.intervalMinutes || 30),
+            provider: String(p.provider || MOCK_PROVIDER),
+            model: String(p.model || MOCK_MODEL),
+            prompt: String(p.prompt || ""),
+            scope: (p.scope as import("@/types/ipc").MandateScope) || "readOnly",
+            mode: (p.mode as import("@/types/ipc").RuleMode) || "observe",
+            policyVersion: 1,
+            enabled: true,
+            nextAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+          };
+          mockScheduleTasks.push(task);
+          return task;
+        }
+        case "schedule_set_mode": {
+          const task = mockScheduleTasks.find((t) => t.id === String(p.id));
+          if (!task) throw new Error("Schedule not found");
+          const nextMode = p.mode as import("@/types/ipc").RuleMode;
+          if (task.mode !== nextMode) {
+            task.mode = nextMode;
+            task.policyVersion += 1;
+          }
+          return { ...task };
+        }
+        case "schedule_set_enabled": {
+          const task = mockScheduleTasks.find((t) => t.id === String(p.id));
+          if (!task) throw new Error("Schedule not found");
+          task.enabled = Boolean(p.enabled);
+          return { ...task };
+        }
+        case "schedule_delete": {
+          mockScheduleTasks = mockScheduleTasks.filter((t) => t.id !== String(p.id));
+          return null;
+        }
+        case "schedule_run_now": {
+          const task = mockScheduleTasks.find((t) => t.id === String(p.id));
+          if (!task) throw new Error("Schedule not found");
+          const entry: import("@/types/ipc").ScheduleActivityView = {
+            taskId: task.id,
+            taskName: task.name,
+            scheduledAt: new Date().toISOString(),
+            status: "completed",
+            occurrences: 1,
+            sessionPath: null,
+            mode: task.mode,
+            scope: task.scope,
+            observation:
+              task.mode === "observe"
+                ? {
+                    wouldAct: true,
+                    summary: `[Observe] Would inspect ${task.cwd} under scope ${task.scope} without modifying files.`,
+                    proposedTools: task.scope === "noTools" ? [] : ["read", "grep"],
+                    proposedTargets: ["README.md"],
+                  }
+                : null,
+          };
+          mockScheduleActivity.push(entry);
+          return entry;
         }
         case "config_probe_draft_model":
           return { outcome: p.modelId === MOCK_MODEL ? "passed" : "requestFailed", latencyMs: 42 };

@@ -50,6 +50,7 @@ import { TimelineSettings } from "./TimelineSettings";
 import { ProjectTrustSettings } from "./ProjectTrustSettings";
 import { ProjectMcpSettings } from "./ProjectMcpSettings";
 import { WebSearchSettings } from "./WebSearchSettings";
+import { ScheduleSettings } from "./ScheduleSettings";
 import type { PiSettings, ShellOption, ThinkingLevel } from "@/types/ipc";
 
 interface NavItem {
@@ -85,7 +86,7 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
       {
         id: "agent",
         labelKey: "settings.nav.agent",
-        keywords: "agent compaction tools permission subagent shell project trust sandbox web search web_search web_fetch bing duckduckgo tavily bocha brave serper exa searxng 压缩 工具 权限 子代理 项目信任 沙箱 联网 搜索",
+        keywords: "agent compaction tools permission subagent shell project trust sandbox web search web_search web_fetch schedule observe enforce mandate auto background 压缩 工具 权限 子代理 项目信任 沙箱 联网 搜索 定时 观察 授权 自动后台",
         icon: Code2,
       },
       {
@@ -1066,6 +1067,7 @@ export const SettingsModal: React.FC = () => {
 
                 <ProjectTrustSettings key={cwd} cwd={cwd} />
                 <WebSearchSettings saving={saving} updateGlobal={updateGlobal} />
+                <ScheduleSettings key={`sched-${cwd ?? "none"}`} cwd={cwd} />
                 {/* Execution Permission Policy */}
                 <section className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] p-4 space-y-3">
                   <div>
@@ -1103,6 +1105,24 @@ export const SettingsModal: React.FC = () => {
                       );
                     })}
                   </div>
+                  <SettingRow asLabel title={t("settings.bashAutoBackground")} description={t("settings.bashAutoBackgroundDesc")}>
+                    <select
+                      aria-label={t("settings.bashAutoBackground")}
+                      disabled={saving}
+                      value={String(globalSettings.bashAutoBackgroundSecs ?? 15)}
+                      onChange={(event) => {
+                        const next = Number(event.target.value);
+                        if (Number.isFinite(next)) void updateGlobal({ bashAutoBackgroundSecs: next });
+                      }}
+                      className="min-w-0 max-w-full rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-xs text-tx-primary outline-none focus-visible:border-accent"
+                    >
+                      <option value="5">{t("settings.bashAutoBackground5")}</option>
+                      <option value="10">{t("settings.bashAutoBackground10")}</option>
+                      <option value="15">{t("settings.bashAutoBackground15")}</option>
+                      <option value="30">{t("settings.bashAutoBackground30")}</option>
+                      <option value="0">{t("settings.bashAutoBackgroundOff")}</option>
+                    </select>
+                  </SettingRow>
                   <SettingRow asLabel title={t("settings.shellIsolation")} description={t("settings.shellIsolationDesc")}>
                     <select
                       aria-label={t("settings.shellIsolation")}

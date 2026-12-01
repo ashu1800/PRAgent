@@ -507,7 +507,9 @@ async fn e2e_schedule_claims_once_disables_tools_and_preserves_activity() {
     let history = |status: &'static str| {
         let mut cli = command(&["schedule", "history"]);
         async move {
-            tokio::time::timeout(std::time::Duration::from_secs(18), async {
+            let last_seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+            let last_ref = std::sync::Arc::clone(&last_seen);
+            tokio::time::timeout(std::time::Duration::from_secs(18), async move {
                 loop {
                     let output = cli.output().await.unwrap();
                     assert!(
@@ -516,6 +518,7 @@ async fn e2e_schedule_claims_once_disables_tools_and_preserves_activity() {
                         String::from_utf8_lossy(&output.stderr)
                     );
                     let rows: Value = serde_json::from_slice(&output.stdout).unwrap();
+                    *last_ref.lock().unwrap() = rows.to_string();
                     if rows
                         .as_array()
                         .unwrap()
@@ -528,7 +531,12 @@ async fn e2e_schedule_claims_once_disables_tools_and_preserves_activity() {
                 }
             })
             .await
-            .unwrap()
+            .unwrap_or_else(|e| {
+                panic!(
+                    "Timed out waiting for schedule status '{status}': {e}; last history={}",
+                    *last_seen.lock().unwrap()
+                )
+            })
         }
     };
     let missed = history("missed").await;

@@ -280,6 +280,10 @@ pub struct PiSettings {
     pub hide_thinking_block: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shell_path: Option<String>,
+    /// Threshold (in seconds) after which foreground `bash` commands are automatically moved
+    /// to a background job that wakes the agent upon completion (`0` disables auto-promotion).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bash_auto_background_secs: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compaction: Option<CompactionSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -315,6 +319,10 @@ pub struct PiSettings {
 }
 
 impl PiSettings {
+    pub fn effective_bash_auto_background_secs(&self) -> u64 {
+        self.bash_auto_background_secs.unwrap_or(15).min(300)
+    }
+
     pub fn effective_project_doc_max_bytes(&self) -> usize {
         self.project_doc_max_bytes
             .unwrap_or(DEFAULT_PROJECT_DOC_MAX_BYTES)

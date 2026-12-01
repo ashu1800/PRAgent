@@ -934,3 +934,32 @@ test("Settings Agent tab configures multi-engine Web Search and runs connectivit
   await dialog.getByRole("button", { name: /测试搜索|Test Search/i }).click();
   await expect(dialog.getByRole("status").filter({ hasText: /401/ })).toBeVisible();
 });
+
+test("Settings Agent tab configures auto-background threshold and Observe/Enforce scheduled rules", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+
+  await page.getByRole("button", { name: /设置|Settings/i }).first().click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: /智能体|Agent/i }).click();
+
+  const autoBgSelect = dialog.getByLabel(/短前台命令自动转后台阈值|Auto-background long foreground commands/i);
+  await expect(autoBgSelect).toBeVisible();
+  await expect(autoBgSelect).toHaveValue("15");
+  await autoBgSelect.selectOption("5");
+  await expect(autoBgSelect).toHaveValue("5");
+
+  await dialog.getByRole("button", { name: /新建规则|Add rule/i }).click();
+  await dialog.getByLabel(/规则名称|Rule name/i).fill("Nightly check");
+  await dialog.getByLabel(/规则指令|Prompt/i).fill("Inspect README for broken links.");
+  await dialog.getByRole("button", { name: /创建规则|Create rule/i }).click();
+
+  await expect(dialog.getByText("Nightly check")).toBeVisible();
+  await expect(dialog.getByText(/Observe · 仅观察|Observe · Dry-run/i)).toBeVisible();
+
+  await dialog.getByRole("button", { name: /试跑一次|Run once/i }).click();
+  await expect(dialog.getByText(/拟采取行动|Would act/i)).toBeVisible();
+
+  await dialog.getByRole("button", { name: /放行 Enforce|Promote to Enforce/i }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: /放行 Enforce|Promote to Enforce/i }).click();
+  await expect(dialog.getByText(/Enforce · 已放行|Enforce · Active/i)).toBeVisible();
+});

@@ -1,12 +1,13 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::sync::watch;
+use tokio::sync::{watch, Notify};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::{AppError, AppResult};
@@ -21,9 +22,70 @@ const MAX_RECEIPT_BYTES: u64 = 16 * 1024;
 static RECEIPT_WRITE: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone)]
+pub struct JobWakeNotice {
+    pub job_id: String,
+    pub command: String,
+    pub cwd: String,
+    pub status: JobStatus,
+    pub elapsed_ms: u64,
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+    pub error: Option<String>,
+    pub output_tail: String,
+    pub output_truncated: bool,
+    pub full_log_path: Option<String>,
+}
+
+/// Queue for auto-promoted background jobs to wake their owning agent run without polling.
+#[derive(Debug, Default)]
+pub struct JobWakeInbox {
+    queue: Mutex<VecDeque<JobWakeNotice>>,
+    notify: Option<Arc<Notify>>,
+}
+
+impl JobWakeInbox {
+    pub fn new(notify: Arc<Notify>) -> Self {
+        Self {
+            queue: Mutex::new(VecDeque::new()),
+            notify: Some(notify),
+        }
+    }
+
+    pub fn push_quiet(&self, notice: JobWakeNotice) {
+        let mut guard = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        guard.push_back(notice);
+    }
+
+    pub fn notify(&self) {
+        if let Some(n) = &self.notify {
+            n.notify_waiters();
+        }
+    }
+
+    pub fn drain(&self) -> Vec<JobWakeNotice> {
+        let mut guard = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        guard.drain(..).collect()
+    }
+
+    pub fn remove_job(&self, job_id: &str) {
+        let mut guard = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|n| n.job_id != job_id);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct JobContext {
     pub(super) registry: Arc<JobRegistry>,
     owner: JobOwner,
+    wake_inbox: Option<Arc<JobWakeInbox>>,
+    pub(super) auto_background_secs: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -55,6 +117,8 @@ impl JobContext {
                 agent_name: subagent.map(|(_, name)| name.to_string()),
                 receipt_directory: None,
             },
+            wake_inbox: None,
+            auto_background_secs: 0,
         }
     }
 
@@ -63,11 +127,68 @@ impl JobContext {
         self
     }
 
+    pub fn with_wake_inbox(mut self, inbox: Arc<JobWakeInbox>) -> Self {
+        self.wake_inbox = Some(inbox);
+        self
+    }
+
+    pub fn with_auto_background_secs(mut self, secs: u64) -> Self {
+        self.auto_background_secs = secs;
+        self
+    }
+
     pub(super) fn launch<T>(
         &self,
         command: &str,
         cwd: &Path,
         output: Arc<Mutex<JobOutput>>,
+        cancel: CancellationToken,
+        spawn: impl FnOnce() -> AppResult<T>,
+    ) -> AppResult<(Arc<BackgroundJob>, T)> {
+        self.launch_inner(
+            command,
+            cwd,
+            Instant::now(),
+            output,
+            None,
+            false,
+            cancel,
+            spawn,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn launch_auto_promoted<T>(
+        &self,
+        command: &str,
+        cwd: &Path,
+        started_at: Instant,
+        output: Arc<Mutex<JobOutput>>,
+        full_log_path: Option<PathBuf>,
+        cancel: CancellationToken,
+        spawn: impl FnOnce() -> AppResult<T>,
+    ) -> AppResult<(Arc<BackgroundJob>, T)> {
+        self.launch_inner(
+            command,
+            cwd,
+            started_at,
+            output,
+            full_log_path,
+            true,
+            cancel,
+            spawn,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn launch_inner<T>(
+        &self,
+        command: &str,
+        cwd: &Path,
+        started_at: Instant,
+        output: Arc<Mutex<JobOutput>>,
+        full_log_path: Option<PathBuf>,
+        wake_owner: bool,
         cancel: CancellationToken,
         spawn: impl FnOnce() -> AppResult<T>,
     ) -> AppResult<(Arc<BackgroundJob>, T)> {
@@ -87,7 +208,6 @@ impl JobContext {
                 "At most {MAX_ACTIVE} background jobs can run at once."
             )));
         }
-        let started_at = Instant::now();
         let child = spawn()?;
         let job = Arc::new(BackgroundJob {
             id: format!("bash-{}", uuid::Uuid::new_v4().simple()),
@@ -98,6 +218,14 @@ impl JobContext {
             cancel,
             completion: watch::channel(None).0,
             output,
+            full_log_path,
+            wake_owner,
+            wake_suppressed: AtomicBool::new(false),
+            wake_inbox: if wake_owner {
+                self.wake_inbox.clone()
+            } else {
+                None
+            },
         });
         registry.jobs.insert(job.id.clone(), Arc::clone(&job));
         Ok((job, child))
@@ -262,10 +390,42 @@ pub(super) struct BackgroundJob {
     pub(super) cancel: CancellationToken,
     pub(super) completion: watch::Sender<Option<JobCompletion>>,
     output: Arc<Mutex<JobOutput>>,
+    full_log_path: Option<PathBuf>,
+    wake_owner: bool,
+    wake_suppressed: AtomicBool,
+    wake_inbox: Option<Arc<JobWakeInbox>>,
 }
 
 impl BackgroundJob {
+    pub(super) fn suppress_wake(&self) {
+        self.wake_suppressed.store(true, Ordering::Release);
+        if let Some(inbox) = &self.wake_inbox {
+            inbox.remove_job(&self.id);
+        }
+    }
+
+    fn output_tail_snapshot(&self) -> (String, bool) {
+        let (bytes, mut truncated) = {
+            let output = self.output.lock().unwrap_or_else(|err| err.into_inner());
+            let start = output.bytes.len().saturating_sub(JOB_OUTPUT_BYTES);
+            (
+                output.bytes[start..].to_vec(),
+                output.truncated || start > 0,
+            )
+        };
+        let mut output = super::bash::decode_shell_output(&bytes).replace("\r\n", "\n");
+        if output.len() > JOB_OUTPUT_BYTES {
+            output = truncate_utf8_suffix(&output, JOB_OUTPUT_BYTES).to_string();
+            truncated = true;
+        }
+        (output, truncated)
+    }
+
     pub(super) async fn finish(self: &Arc<Self>, completion: JobCompletion) {
+        let elapsed_ms = completion
+            .finished_at
+            .duration_since(self.started_at)
+            .as_millis() as u64;
         if let Some(directory) = &self.owner.receipt_directory {
             let directory = directory.clone();
             let session_id = self.owner.root_session_id.clone();
@@ -273,10 +433,7 @@ impl BackgroundJob {
                 job_id: self.id.clone(),
                 run_id: self.owner.run_id.clone(),
                 status: completion.status,
-                elapsed_ms: completion
-                    .finished_at
-                    .duration_since(self.started_at)
-                    .as_millis() as u64,
+                elapsed_ms,
                 exit_code: completion.exit_code,
                 finished_at: chrono::Utc::now().timestamp_millis(),
             };
@@ -298,7 +455,34 @@ impl BackgroundJob {
                 tracing::warn!(job_id = %self.id, "Could not save background job receipt");
             }
         }
+        let wake_inbox = (self.wake_owner && !self.wake_suppressed.load(Ordering::Acquire))
+            .then(|| self.wake_inbox.clone())
+            .flatten();
+        if let Some(inbox) = &wake_inbox {
+            let (output_tail, output_truncated) = self.output_tail_snapshot();
+            let full_log_path = self
+                .full_log_path
+                .as_ref()
+                .filter(|p| p.is_file())
+                .map(|p| format_display_path(p));
+            inbox.push_quiet(JobWakeNotice {
+                job_id: self.id.clone(),
+                command: self.command.clone(),
+                cwd: self.cwd.clone(),
+                status: completion.status,
+                elapsed_ms,
+                exit_code: completion.exit_code,
+                signal: completion.signal,
+                error: completion.error.clone(),
+                output_tail,
+                output_truncated,
+                full_log_path,
+            });
+        }
         self.completion.send_replace(Some(completion));
+        if let Some(inbox) = &wake_inbox {
+            inbox.notify();
+        }
     }
 
     pub(super) fn is_finished(&self) -> bool {
@@ -346,19 +530,7 @@ impl BackgroundJob {
                 done.as_ref().and_then(|done| done.signal),
             )
         };
-        let (bytes, mut truncated) = {
-            let output = self.output.lock().unwrap_or_else(|err| err.into_inner());
-            let start = output.bytes.len().saturating_sub(JOB_OUTPUT_BYTES);
-            (
-                output.bytes[start..].to_vec(),
-                output.truncated || start > 0,
-            )
-        };
-        let mut output = super::bash::decode_shell_output(&bytes).replace("\r\n", "\n");
-        if output.len() > JOB_OUTPUT_BYTES {
-            output = truncate_utf8_suffix(&output, JOB_OUTPUT_BYTES).to_string();
-            truncated = true;
-        }
+        let (output, truncated) = self.output_tail_snapshot();
         JobSnapshot {
             summary,
             output,
@@ -426,6 +598,17 @@ impl JobRegistry {
             .get(id)
             .filter(|job| permits(&job.owner))
             .cloned()
+    }
+
+    pub fn has_active_wake_jobs(&self, session_id: &str, run_id: &str) -> bool {
+        let mut registry = self.lock();
+        registry.prune();
+        registry.jobs.values().any(|job| {
+            job.wake_owner
+                && !job.is_finished()
+                && job.owner.session_id == session_id
+                && job.owner.run_id == run_id
+        })
     }
 
     pub fn list(&self, root_session_id: &str) -> Vec<JobSummary> {

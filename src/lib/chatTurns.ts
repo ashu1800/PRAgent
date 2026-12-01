@@ -1,4 +1,4 @@
-import { isGoalContinuePrompt, normalizeWorkspacePathKey } from "./agentHelpers.ts";
+import { isInternalContinuationPrompt, normalizeWorkspacePathKey } from "./agentHelpers.ts";
 import type { DiffHunk, DisplayEntry } from "@/types/ipc";
 
 export interface TurnGroup {
@@ -121,7 +121,7 @@ export function isUserTurnBoundary(entry: DisplayEntry): boolean {
     .map((part) => part.text)
     .join("\n")
     .trim();
-  return !isGoalContinuePrompt(text);
+  return !isInternalContinuationPrompt(text);
 }
 
 /** Keep the newest whole turns until at least `maxEntries` entries are shown. */

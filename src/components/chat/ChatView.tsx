@@ -13,7 +13,7 @@ import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
-import { isGoalContinuePrompt } from "@/lib/agentHelpers";
+import { isInternalContinuationPrompt } from "@/lib/agentHelpers";
 import { groupEntriesIntoTurns, isUserTurnBoundary, windowTurnGroups } from "@/lib/chatTurns";
 import { wheelTargetsNestedScroller } from "@/lib/scroll";
 import { useShallow } from "zustand/react/shallow";
@@ -271,7 +271,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
           .filter((p): p is { type: "text"; text: string } => p.type === "text")
           .map((p) => p.text)
           .join("\n");
-        if (!isGoalContinuePrompt(textJoined)) {
+        if (!isInternalContinuationPrompt(textJoined)) {
           flushTurn();
         }
       } else if (e.message.role === "assistant") {

@@ -718,6 +718,7 @@ impl SubagentRuntime {
                 delegation_depth: child_depth,
             }),
             initial_message_source: Some(initial_source),
+            mandate: spec.parent_run_options.mandate.clone(),
         };
 
         let runtime = Arc::clone(self);
@@ -1420,6 +1421,7 @@ impl SubagentRuntime {
                 delegation_depth: resumed_entry.delegation_depth,
             }),
             initial_message_source: Some(source),
+            mandate: None,
         };
 
         self.emit_tree_update(&root_id).await;

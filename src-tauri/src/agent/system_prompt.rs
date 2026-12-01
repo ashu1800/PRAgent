@@ -14,7 +14,7 @@ fn tool_description_bullet(name: &str) -> Option<&'static str> {
         "read" => Some("- `read`: Read file contents (1-indexed `<line>| <text>`, supports line offset/limit and images). Always read files before modifying them."),
         "edit" => Some("- `edit`: Replace exact text in an existing file (omit `<line>| ` prefixes from `read`; supports `replaceAll`). Prefer `edit` over `write` for targeted changes."),
         "write" => Some("- `write`: Create new files or completely overwrite existing files."),
-        "bash" => Some("- `bash`: Execute shell commands in a fresh non-persistent shell with stdin bound to `/dev/null`. Foreground `&`/`nohup` processes do not outlive the call; for long-running commands, pass `run_in_background: true` to get a `job_id`, then inspect with `job_id` (`wait_secs`) or stop with `job_id` + `kill: true`."),
+        "bash" => Some("- `bash`: Execute shell commands in a fresh non-persistent shell with stdin bound to `/dev/null`. Fast commands finish directly; foreground commands exceeding the short auto-background threshold automatically move into a background job that wakes you on completion without polling. Pass `run_in_background: true` for long-lived servers/watchers (daemons), or `job_id` (`wait_secs` / `kill: true`) to inspect or stop a job."),
         "grep" => Some("- `grep`: Search file contents with regex or literal pattern (respects .gitignore). Prefer `grep` over shelling out to ripgrep/grep."),
         "find" => Some("- `find`: Find files and directories by glob pattern (respects .gitignore, returns workspace-relative paths newest-first). Prefer `find` over shelling out to find."),
         "ls" => Some("- `ls`: List directory contents sorted alphabetically (includes hidden dotfiles)."),
@@ -56,8 +56,9 @@ pub fn build_default_base_prompt(selected_tools: Option<&[String]>) -> String {
         Guidelines:\n\
         - Inspect relevant files with `read`, `grep`, `find`, or `ls` before making assumptions.\n\
         - Prefer dedicated `grep`, `find`, `ls`, `read`, `edit`, and `write` tools over `bash` for file exploration and edits; use `web_search` and `web_fetch` only when external or up-to-date web information is needed.\n\
-        - Keep responses concise, accurate, and grounded in observed tool outputs and file paths.\n\
-        - When reporting code changes or test results, mention exact file paths and observed outcomes."
+        - Attention budget: minimize human attention cost—work quietly without narrating routine steps, and if a blocking product or design decision requires user input, call `ask_user` with one focused question rather than burying questions in prose.\n\
+        - When a `bash` command moves to background automatically, continue independent work or end your turn without polling—it will wake you on completion.\n\
+        - Keep responses concise, accurate, and grounded in observed tool outputs and file paths; report incomplete, skipped, or failing checks honestly."
     )
 }
 
