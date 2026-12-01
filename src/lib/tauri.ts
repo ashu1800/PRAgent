@@ -98,6 +98,9 @@ function invokeWithChannel<T, R>(
 }
 
 export const api = {
+  composerClipboardPaths(): Promise<string[]> {
+    return invoke<string[]>("composer_clipboard_paths");
+  },
   // Agent
   agentPrompt(
     sessionId: string,

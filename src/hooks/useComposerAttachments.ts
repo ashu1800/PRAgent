@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { api } from "@/lib/tauri";
 import { useSessionStore } from "@/stores/useSessionStore";
+import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import type { ImageAttachment } from "@/types/ipc";
 import type { I18nKey } from "@/lib/i18n";
 
@@ -10,6 +12,7 @@ const MAX_IMAGES = 10;
 
 interface UseComposerAttachmentsOptions {
   flashNotice: (msg: string, isError?: boolean) => void;
+  textareaRef: React.RefObject<HTMLTextAreaElement | null>;
   t: (key: I18nKey, vars?: Record<string, string | number>) => string;
 }
 
@@ -18,12 +21,14 @@ interface UseComposerAttachmentsOptions {
  */
 export function useComposerAttachments({
   flashNotice,
+  textareaRef,
   t,
 }: UseComposerAttachmentsOptions) {
   const images = useSessionStore((s) => s.composerImages);
   const setImages = useSessionStore((s) => s.setComposerImages);
   const [previewImage, setPreviewImage] = useState<ImageAttachment | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const pasteRevision = useRef(0);
 
   useEffect(() => {
     if (!previewImage) return;
@@ -70,14 +75,74 @@ export function useComposerAttachments({
     }
   };
 
-  const handlePaste = (e: React.ClipboardEvent) => {
-    const items = e.clipboardData?.files;
-    if (items && items.length > 0) {
-      const hasImg = Array.from(items).some((f) => f.type.startsWith("image/"));
-      if (hasImg) {
-        e.preventDefault();
-        void handleFilesToImages(items);
+  const pastePaths = (
+    input: HTMLTextAreaElement,
+    fallback?: (insert: (value: string) => void) => void,
+    afterShortcut = false,
+  ) => {
+    const revision = ++pasteRevision.current;
+    const session = useSessionStore.getState();
+    const workspace = useWorkspaceStore.getState().cwd;
+    const original = input.value;
+    const { selectionStart, selectionEnd } = input;
+    const stillCurrent = () => {
+      const current = useSessionStore.getState();
+      return revision === pasteRevision.current && textareaRef.current === input &&
+        document.activeElement === input && !input.disabled &&
+        current.current?.sessionId === session.current?.sessionId &&
+        useWorkspaceStore.getState().cwd === workspace && current.composerDraft === original &&
+        input.selectionStart === selectionStart && input.selectionEnd === selectionEnd;
+    };
+    const insert = (value: string) => {
+      input.setRangeText(value, selectionStart, selectionEnd, "end");
+      useSessionStore.getState().setComposerDraft(input.value);
+    };
+    const readPaths = () => {
+      if (!stillCurrent()) return;
+      void api.composerClipboardPaths().then((paths) => {
+        if (!stillCurrent()) return;
+        if (paths.length === 0) {
+          fallback?.(insert);
+          return;
+        }
+        const before = original.slice(0, selectionStart);
+        const separator = before && !/\s$/u.test(before) ? " " : "";
+        insert(`${separator}${paths.map((path) => `@"${path}"`).join(" ")} `);
+      }, () => {
+        if (stillCurrent()) fallback?.(insert);
+      });
+    };
+    if (afterShortcut) window.setTimeout(readPaths, 75);
+    else readPaths();
+  };
+
+  const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    pasteRevision.current++;
+    const { clipboardData, currentTarget } = event;
+    const files = Array.from(clipboardData.files);
+    const plainText = clipboardData.getData("text/plain");
+    const hasFileFormat = files.length > 0 || clipboardData.types.includes("Files") ||
+      clipboardData.types.includes("text/uri-list");
+    if (!hasFileFormat && plainText) return;
+
+    event.preventDefault();
+    pastePaths(currentTarget, (insert) => {
+      if (files.some((file) => file.type.startsWith("image/"))) {
+        void handleFilesToImages(files);
+      } else if (plainText) {
+        insert(plainText);
+      } else if (hasFileFormat) {
+        flashNotice(t("composer.clipboardPathsUnavailable"), true);
       }
+    });
+  };
+
+  const handlePasteShortcut = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229 || event.altKey) return;
+    const mod = event.ctrlKey || event.metaKey;
+    if ((mod && !event.shiftKey && event.key.toLowerCase() === "v") ||
+        (!mod && event.shiftKey && event.key === "Insert")) {
+      pastePaths(event.currentTarget, undefined, true);
     }
   };
 
@@ -89,5 +154,6 @@ export function useComposerAttachments({
     fileInputRef,
     handleFilesToImages,
     handlePaste,
+    handlePasteShortcut,
   };
 }

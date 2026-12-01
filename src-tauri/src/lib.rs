@@ -53,6 +53,7 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::remote_workspace_cmd::remote_workspace_stop_prompt,
             commands::remote_workspace_cmd::remote_workspace_terminal,
             commands::agent_cmd::agent_prompt,
+            commands::clipboard_cmd::composer_clipboard_paths,
             commands::agent_cmd::agent_run_report,
             commands::agent_cmd::agent_abort,
             commands::agent_cmd::agent_remove_queued,
@@ -842,6 +843,39 @@ mod tests {
         assert!(!text.contains("example.com\""));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_pasted_path_references_inline_only_workspace_files() {
+        use crate::commands::agent_cmd::prepare_user_prompt_parts;
+
+        let sandbox = std::env::temp_dir().join(format!("pragent_paste_{}", uuid::Uuid::new_v4()));
+        let root = sandbox.join("workspace");
+        let folder = root.join("目录 example");
+        let file = root.join("带空格 example.txt");
+        let outside = sandbox.join("outside.txt");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(&file, "selected file contents").unwrap();
+        std::fs::write(folder.join("child.txt"), "not recursively loaded").unwrap();
+        std::fs::write(&outside, "outside file contents").unwrap();
+
+        let draft = [&file, &folder, &outside]
+            .map(|path| format!("@\"{}\"", path.display()))
+            .join(" ");
+        let (prompt, images) = prepare_user_prompt_parts(&root, &draft, Vec::new());
+        assert!(prompt.starts_with(&draft));
+        assert_eq!(prompt.matches("<file path=").count(), 1);
+        assert!(prompt.contains("selected file contents"));
+        assert!(!prompt.contains("not recursively loaded"));
+        assert!(!prompt.contains("outside file contents"));
+        assert!(images.is_empty());
+
+        std::fs::remove_file(folder.join("child.txt")).unwrap();
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_file(outside).unwrap();
+        std::fs::remove_dir(folder).unwrap();
+        std::fs::remove_dir(root).unwrap();
+        std::fs::remove_dir(sandbox).unwrap();
     }
 
     #[test]

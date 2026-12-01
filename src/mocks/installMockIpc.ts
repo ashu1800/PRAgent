@@ -491,6 +491,12 @@ export function installMockIpc() {
       probe.calls.push(cmd);
       const p = (payload ?? {}) as Record<string, any>;
       switch (cmd) {
+        case "composer_clipboard_paths": {
+          const params = new URLSearchParams(window.location.search);
+          if (!params.has("clipboardPaths")) return [];
+          const paths = [`${MOCK_CWD}/测试 文档.txt`, `${MOCK_CWD}/项目 目录`];
+          return params.has("slowClipboard") ? sleep(1200).then(() => paths) : paths;
+        }
         // Config / startup
         case "config_get_state":
           return mockConfig;

@@ -203,8 +203,10 @@ export const Composer: React.FC<ComposerProps> = ({
     fileInputRef,
     handleFilesToImages,
     handlePaste,
+    handlePasteShortcut,
   } = useComposerAttachments({
     flashNotice,
+    textareaRef,
     t,
   });
 
@@ -479,6 +481,7 @@ export const Composer: React.FC<ComposerProps> = ({
               setText(e.target.value);
             }}
             onKeyDown={(event) => {
+              handlePasteShortcut(event);
               if (applyingPreset && event.key === "Enter" && !event.shiftKey) {
                 if (!event.nativeEvent.isComposing) event.preventDefault();
                 return;

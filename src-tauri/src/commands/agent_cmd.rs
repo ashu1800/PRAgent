@@ -849,7 +849,7 @@ fn extract_at_tokens(text: &str) -> Vec<String> {
                     }
                     let slice: String = chars[i + 2..j].iter().map(|(_, c)| *c).collect();
                     if !slice.trim().is_empty() {
-                        out.push(slice.trim().to_string());
+                        out.push(slice);
                     }
                     i = j + 1;
                     continue;
