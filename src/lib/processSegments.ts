@@ -1,4 +1,20 @@
-import type { AssistantContentPart, DisplayEntry } from "@/types/ipc";
+import type { AssistantContentPart, DisplayEntry, ToolResultDetails } from "@/types/ipc";
+
+/** 仅用于折叠摘要，不改变命令详情或后端的错误状态。 */
+export function isToolSummaryError({ status, toolName, details }: {
+  status: string;
+  toolName: string;
+  details?: ToolResultDetails;
+}): boolean {
+  if (status !== "error") return false;
+  if (toolName !== "bash" || !details) return true;
+
+  const { exitCode, signal, timedOut, aborted, cancelled } = details;
+  // Bash 把非零退出码也标记为错误，但进程正常退出不代表工具调用出错。
+  const exitedNormally = typeof exitCode === "number" && exitCode !== 0 && signal == null &&
+    !timedOut && !aborted && !cancelled && details.status !== "timed_out" && details.status !== "cancelled";
+  return !exitedNormally;
+}
 
 export type ProcessPart = Extract<AssistantContentPart, { type: "thinking" | "toolCall" }>;
 

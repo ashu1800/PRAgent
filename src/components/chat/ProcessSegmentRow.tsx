@@ -8,7 +8,7 @@ import {
 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { useSessionStore, type LiveToolExec } from "@/stores/useSessionStore";
-import type { ProcessSegment } from "@/lib/processSegments";
+import { isToolSummaryError, type ProcessSegment } from "@/lib/processSegments";
 import { ToolCard, type ToolCardProps } from "@/components/tools/ToolCard";
 import {
   CallsDiffStat,
@@ -116,7 +116,7 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = ({
   });
 
   const runningCall = calls.find((c) => c.status === "running" || c.status === "streamingArgs");
-  const errorCount = calls.filter((c) => c.status === "error").length;
+  const errorCount = calls.filter(isToolSummaryError).length;
   const completedCount = calls.filter((c) => c.status === "done" || c.status === "error").length;
   const totalDurationMs = calls.reduce((acc, c) => acc + (c.durationMs ?? 0), 0);
   const diffStat = runningCall ? null : summarizeCallsDiff(calls);

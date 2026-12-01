@@ -12,7 +12,7 @@ test("saved queue stays in its session and sends only the selected item", async 
   await expect(queue.getByText("之前保存的追问", { exact: true })).toBeVisible();
   expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls)).not.toContain("agent_prompt");
 
-  const composer = page.locator("textarea").last();
+  const composer = page.locator("[data-composer-input]");
   await composer.fill("/tree");
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
   const tree = page.getByRole("dialog", { name: /会话分支树/ });
@@ -40,7 +40,7 @@ test("saved queue stays in its session and sends only the selected item", async 
 
 test("stopping an active run keeps both queue modes without adding conversation messages", async ({ page }) => {
   await page.goto("/?scenario=session");
-  const composer = page.locator("textarea").last();
+  const composer = page.locator("[data-composer-input]");
   await composer.fill("测试问答");
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
   await expect(page.getByRole("form", { name: /Agent 提问/ })).toBeVisible();

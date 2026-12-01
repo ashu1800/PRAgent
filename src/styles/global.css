@@ -376,6 +376,39 @@ body,
   animation: none !important;
 }
 
+.pragent-composer-input[data-empty]::before {
+  position: absolute;
+  inset-inline: 0;
+  content: attr(data-placeholder);
+  color: var(--dsw-text-tertiary);
+  pointer-events: none;
+}
+
+.pragent-composer-input [data-composer-file] {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  padding-inline-start: 1.14em;
+  color: var(--dsw-accent-ink);
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+  white-space: nowrap;
+}
+
+.pragent-composer-input [data-composer-file]::before {
+  position: absolute;
+  inset-inline-start: 0;
+  top: 50%;
+  width: 0.86em;
+  height: 0.86em;
+  transform: translateY(-50%);
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round'%3E%3Crect x='4' y='2' width='16' height='20' rx='2'/%3E%3Cpath d='M8 8h8M8 12h6'/%3E%3C/svg%3E") center / contain no-repeat;
+  content: "";
+  pointer-events: none;
+}
+
 /* Inline file references in Markdown prose and links */
 .pragent-file-chip {
   display: inline-flex;

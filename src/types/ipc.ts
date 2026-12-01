@@ -896,7 +896,10 @@ export interface ToolResultDetails {
   firstChangedLine?: number;
   truncated?: boolean;
   fullOutputPath?: string;
-  exitCode?: number;
+  exitCode?: number | null;
+  signal?: number | null;
+  aborted?: boolean;
+  cancelled?: boolean;
   totalLines?: number;
   shownLines?: string;
   durationMs?: number;

@@ -1,5 +1,19 @@
-import { expect, test, type Locator } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
+/**
+ * The composer is a contenteditable div: the visible text is its textContent
+ * (inline `@"path"` tokens render as basename chips), while the draft string
+ * sent to the agent still carries the full `@"path"` references.
+ */
+
+async function selectRange(input: Locator, start: number, end: number) {
+  await input.evaluate((element, [from, to]) => {
+    const text = element.firstChild!;
+    window.getSelection()!.setBaseAndExtent(text, from, text, to);
+  }, [start, end]);
+}
+
+/** Paste `type`-typed file data without any usable path payload. */
 async function pasteFile(input: Locator, type: string) {
   await input.evaluate((element, mimeType) => {
     const clipboardData = new DataTransfer();
@@ -8,19 +22,116 @@ async function pasteFile(input: Locator, type: string) {
   }, type);
 }
 
-test("pastes copied files and folders at the selection even when the webview omits file data", async ({ page }) => {
+/** Intercept `agent_prompt` payloads without touching the IPC mock fixture. */
+async function capturePrompts(page: Page) {
+  await page.evaluate(() => {
+    const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: CallableFunction } }).__TAURI_INTERNALS__;
+    const prev = internals.invoke;
+    const captured: string[] = [];
+    (window as unknown as { __capturedPrompts?: string[] }).__capturedPrompts = captured;
+    internals.invoke = (cmd: string, args: unknown, opts: unknown) => {
+      if (cmd === "agent_prompt") captured.push((args as { text: string }).text);
+      return prev.call(internals, cmd, args, opts);
+    };
+  });
+}
+
+const capturedPrompts = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __capturedPrompts?: string[] }).__capturedPrompts ?? []);
+
+test("pastes copied files and folders at the selection as inline tokens", async ({ page }) => {
   await page.goto("/?scenario=session&clipboardPaths");
   const input = page.locator("[data-composer-input]");
   await input.fill("看看替换我余下文字");
-  await input.evaluate((element: HTMLTextAreaElement) => {
-    element.setSelectionRange(2, 5);
+  await selectRange(input, 2, 5);
+  await input.evaluate((element) => {
     element.dispatchEvent(new ClipboardEvent("paste", {
       clipboardData: new DataTransfer(), bubbles: true, cancelable: true,
     }));
   });
-  await expect(input).toHaveValue(/^看看 @"[^"\r\n]+\/测试 文档\.txt" @"[^"\r\n]+\/项目 目录" 余下文字$/u);
-  await expect.poll(() => input.evaluate((element: HTMLTextAreaElement) => element.value.slice(element.selectionStart)))
-    .toBe("余下文字");
+  const chips = input.locator("[data-composer-file]");
+  await expect(chips).toHaveCount(2);
+  await expect(input).toHaveText("看看 测试 文档.txt 项目 目录 余下文字");
+  // Tokens carry the raw path as attribute + tooltip; the label shows only the basename.
+  await expect(chips.nth(0)).toHaveAttribute("data-composer-file", /\/测试 文档\.txt$/);
+  await expect(chips.nth(0)).toHaveAttribute("title", /\/测试 文档\.txt$/);
+  await expect(chips.nth(0)).toHaveText(/测试 文档\.txt$/);
+  await expect(chips.nth(1)).toHaveAttribute("data-composer-file", /\/项目 目录$/);
+  await expect(chips.nth(1)).toHaveText("项目 目录");
+  await expect(chips.nth(0)).toHaveCSS("color", /^(106, 171, 241|rgb\(106, 171, 241\))$/u);
+  // The full paths must stay out of the visible draft.
+  await expect(input).not.toContainText("E:/demo/pragent-sample/测试 文档.txt");
+  // Focus stays after the trailing separator, not swallowing the kept text.
+  const selection = await input.evaluate(() => {
+    const s = window.getSelection()!;
+    const editor = document.querySelector<HTMLElement>("[data-composer-input]")!;
+    const range = document.createRange();
+    range.selectNodeContents(editor);
+    range.setEnd(s.focusNode!, s.focusOffset);
+    return range.toString();
+  });
+  expect(selection).toBe("看看 测试 文档.txt 项目 目录 ");
+});
+
+test("sends the full @-quoted paths and keeps the tokens when the draft is restored", async ({ page }) => {
+  await page.goto("/?scenario=session&clipboardPaths=windows");
+  const input = page.locator("[data-composer-input]");
+  await input.fill("查看");
+  await input.dispatchEvent("keydown", { key: "v", ctrlKey: true });
+  const chips = input.locator("[data-composer-file]");
+  await expect(chips).toHaveCount(2);
+  await expect(chips.nth(0)).toHaveAttribute("data-composer-file", "C:\\Users\\Ashu\\Desktop\\Hero.txt");
+  await expect(chips.nth(0)).toHaveText("Hero.txt");
+  await expect(chips.nth(1)).toHaveAttribute("data-composer-file", "C:\\Users\\Ashu\\Desktop\\项目 目录");
+  await expect(input).not.toContainText("C:\\Users\\Ashu\\Desktop\\Hero.txt");
+  expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls.filter((c) => c === "composer_clipboard_paths")))
+    .toHaveLength(1);
+
+  await capturePrompts(page);
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await expect.poll(() => capturedPrompts(page)).toEqual([
+    String.raw`查看 @"C:\Users\Ashu\Desktop\Hero.txt" @"C:\Users\Ashu\Desktop\项目 目录"`,
+  ]);
+
+  // The draft is empty after sending; switching sessions away and back must not resurrect chips.
+  await expect(input).toHaveText("");
+  const other = page.locator("aside").first().getByRole("button", { name: /重构侧边栏分组/ });
+  await other.click();
+  const original = page.locator("aside").first().getByRole("button", { name: /修复 formatDuration/ });
+  await original.click();
+  await expect(input).toHaveText("");
+  await expect(chips).toHaveCount(0);
+});
+
+test("restores inline tokens with an unsent draft across session switches", async ({ page }) => {
+  await page.goto("/?scenario=session&clipboardPaths=windows");
+  const input = page.locator("[data-composer-input]");
+  await input.fill("查看");
+  await input.dispatchEvent("keydown", { key: "v", ctrlKey: true });
+  const chips = input.locator("[data-composer-file]");
+  await expect(chips).toHaveCount(2);
+  const other = page.locator("aside").first().getByRole("button", { name: /重构侧边栏分组/ });
+  await other.click();
+  const original = page.locator("aside").first().getByRole("button", { name: /修复 formatDuration/ });
+  await original.click();
+  await expect(chips).toHaveCount(2);
+  await expect(chips.nth(0)).toHaveAttribute("data-composer-file", "C:\\Users\\Ashu\\Desktop\\Hero.txt");
+  await expect(chips.nth(0)).toHaveText("Hero.txt");
+  await expect(input).toContainText("查看");
+});
+
+test("handles the paste shortcut mid-selection even if the webview emits no paste event", async ({ page }) => {
+  await page.goto("/?scenario=session&clipboardPaths");
+  const input = page.locator("[data-composer-input]");
+  await input.fill("看看替换我余下文字");
+  await selectRange(input, 2, 5);
+  await input.dispatchEvent("keydown", { key: "v", ctrlKey: true });
+  const chips = input.locator("[data-composer-file]");
+  await expect(chips).toHaveCount(2);
+  await expect(chips.nth(0)).toHaveAttribute("data-composer-file", /\/测试 文档\.txt$/);
+  await expect(input).toHaveText(/^看看 测试 文档\.txt 项目 目录 余下文字$/u);
+  expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls.filter((c) => c === "composer_clipboard_paths")))
+    .toHaveLength(1);
 });
 
 test("does not overwrite edits made while native clipboard paths are loading", async ({ page }) => {
@@ -28,44 +139,102 @@ test("does not overwrite edits made while native clipboard paths are loading", a
   await page.goto("/?scenario=session&clipboardPaths&slowClipboard");
   const input = page.locator("[data-composer-input]");
   await input.fill("原草稿");
-  await pasteFile(input, "text/plain");
+  // A paste carrying neither plain text nor files still consults native clipboard paths.
+  await input.click();
+  await input.press("End");
+  await input.evaluate((element) => {
+    element.dispatchEvent(new ClipboardEvent("paste", {
+      clipboardData: new DataTransfer(), bubbles: true, cancelable: true,
+    }));
+  });
   expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls)).toContain("composer_clipboard_paths");
   await input.fill("新草稿");
   await page.clock.runFor(1500);
-  await expect(input).toHaveValue("新草稿");
+  await expect(input).toHaveText("新草稿");
+  await expect(input.locator("[data-composer-file]")).toHaveCount(0);
 });
 
-test("handles the paste shortcut even if the webview emits no paste event", async ({ page }) => {
-  await page.goto("/?scenario=session&clipboardPaths");
-  const input = page.locator("[data-composer-input]");
-  await input.fill("查看");
-  await input.dispatchEvent("keydown", { key: "v", ctrlKey: true });
-  await expect(input).toHaveValue(/^查看 @"[^"\r\n]+\/测试 文档\.txt" @"[^"\r\n]+\/项目 目录" $/u);
-  const calls = await page.evaluate(() => window.__PRAGENT_MOCK__?.calls);
-  expect(calls?.filter((command) => command === "composer_clipboard_paths")).toHaveLength(1);
-});
-
-test("lets the webview paste ordinary text without consulting clipboard paths", async ({ page }) => {
+test("pastes ordinary text inline without consulting clipboard paths", async ({ page }) => {
   await page.clock.install();
   await page.goto("/?scenario=session&clipboardPaths");
   const input = page.locator("[data-composer-input]");
-  await input.focus();
-  await input.dispatchEvent("keydown", { key: "v", ctrlKey: true });
+  await input.fill("前缀 ");
+  await input.click();
+  await input.press("End");
+  // The handler now prevents default and inserts sanitized plain text itself.
   const allowed = await input.evaluate((element) => {
     const clipboardData = new DataTransfer();
     clipboardData.setData("text/plain", "普通文本");
     return element.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
   });
-  expect(allowed).toBe(true);
+  expect(allowed).toBe(false);
+  await expect(input).toHaveText("前缀 普通文本");
   await page.clock.runFor(150);
   expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls)).not.toContain("composer_clipboard_paths");
+  await expect(input.locator("[data-composer-file]")).toHaveCount(0);
+
+  // Multi-line text keeps its line breaks without importing foreign markup.
+  await input.evaluate((element) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "第一行\n第二行");
+    element.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  });
+  await expect(input).toHaveText("前缀 普通文本第一行第二行");
+  await expect.poll(() => input.innerText()).toBe("前缀 普通文本第一行\n第二行");
+  await expect(input.locator("[data-composer-file]")).toHaveCount(0);
 });
 
-test("keeps image previews when the clipboard does not contain file paths", async ({ page }) => {
+test("deletes a token with a single Backspace and undoes the paste as a whole", async ({ page }) => {
+  await page.goto("/?scenario=session&clipboardPaths=windows");
+  const input = page.locator("[data-composer-input]");
+  await input.fill("查看");
+  await input.dispatchEvent("keydown", { key: "v", ctrlKey: true });
+  const chips = input.locator("[data-composer-file]");
+  await expect(chips).toHaveCount(2);
+  await input.press("Backspace"); // 删除末尾的分隔空格。
+  await input.press("Backspace"); // 整体删除文件引用。
+  await expect(chips).toHaveCount(1);
+  await input.press("Control+z");
+  await expect(chips).toHaveCount(2);
+  await input.press("Control+z");
+  await expect(chips).toHaveCount(0);
+  await expect(input).toHaveText("查看");
+});
+
+test("keeps the draft text intact when the clipboard carries image files only", async ({ page }) => {
   await page.goto("/?scenario=session");
   const input = page.locator("[data-composer-input]");
   await input.fill("原草稿");
   await pasteFile(input, "image/png");
   await expect(page.getByRole("img", { name: "clipboard-file" })).toBeVisible();
-  await expect(input).toHaveValue("原草稿");
+  await expect(input).toHaveText("原草稿");
+  await expect(input.locator("[data-composer-file]")).toHaveCount(0);
+});
+
+test("reports unavailable clipboard paths for non-image file pastes", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const input = page.locator("[data-composer-input]");
+  await input.fill("原草稿");
+  await pasteFile(input, "text/plain");
+  await expect(page.getByText("无法读取文件路径。请从系统文件管理器复制文件或文件夹。")).toBeVisible();
+  await expect(input).toHaveText("原草稿");
+});
+
+test("copies a draft selection back as plain @-quoted references", async ({ page }) => {
+  await page.goto("/?scenario=session&clipboardPaths=windows");
+  const input = page.locator("[data-composer-input]");
+  await input.fill("A ");
+  await input.dispatchEvent("keydown", { key: "v", ctrlKey: true });
+  await expect(input.locator("[data-composer-file]")).toHaveCount(2);
+  const copied = await input.evaluate((element) => {
+    const selection = window.getSelection()!;
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const event = new ClipboardEvent("copy", { clipboardData: new DataTransfer(), bubbles: true, cancelable: true });
+    element.dispatchEvent(event);
+    return event.clipboardData!.getData("text/plain");
+  });
+  expect(copied).toBe('A @"C:\\Users\\Ashu\\Desktop\\Hero.txt" @"C:\\Users\\Ashu\\Desktop\\项目 目录" ');
 });

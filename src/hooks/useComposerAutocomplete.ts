@@ -16,7 +16,7 @@ interface UseComposerAutocompleteOptions {
   setText: (value: string) => void;
   cwd: string;
   resources: ResourcesBundle;
-  textareaRef: React.RefObject<HTMLTextAreaElement | null>;
+  editorRef: React.RefObject<HTMLDivElement | null>;
   t: (key: I18nKey, vars?: Record<string, string | number>) => string;
 }
 
@@ -28,7 +28,7 @@ export function useComposerAutocomplete({
   setText,
   cwd,
   resources,
-  textareaRef,
+  editorRef,
   t,
 }: UseComposerAutocompleteOptions) {
   const [acItems, setAcItems] = useState<AutocompleteItem[]>([]);
@@ -96,7 +96,7 @@ export function useComposerAutocomplete({
       return;
     }
 
-    const atMatch = /(?:^|\s)@([^\s@]*)$/.exec(text);
+    const atMatch = /(?:^|\s)@([^"\s@]*)$/.exec(text);
     if (atMatch && cwd) {
       const query = atMatch[1];
       let cancelled = false;
@@ -143,7 +143,7 @@ export function useComposerAutocomplete({
       setText(text.replace(/@([^\s@]*)$/, item.insertText));
     }
     setAcTrigger(null);
-    textareaRef.current?.focus();
+    editorRef.current?.focus();
   };
 
   return {

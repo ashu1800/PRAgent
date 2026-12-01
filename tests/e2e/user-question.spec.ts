@@ -4,7 +4,7 @@ const questionForm = (page: Page) => page.getByRole("form", { name: /Agent 提�
 const sidebar = (page: Page) => page.locator("aside").first();
 
 async function ask(page: Page, message = "测试问答") {
-  const composer = page.locator("textarea").last();
+  const composer = page.locator("[data-composer-input]");
   await composer.fill(message);
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
   const form = questionForm(page);

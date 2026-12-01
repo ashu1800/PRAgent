@@ -32,6 +32,7 @@ import { useComposerAttachments } from "@/hooks/useComposerAttachments";
 import { useComposerCommands } from "@/hooks/useComposerCommands";
 import { ModelEffortSelector, type ThinkingOption } from "./ModelEffortSelector";
 import { ContextMeter } from "./ContextMeter";
+import { ComposerInput } from "./ComposerInput";
 import type { ModelPresetChoice, ThinkingLevel } from "@/types/ipc";
 
 const THINKING_OPTIONS: ThinkingOption[] = [
@@ -55,14 +56,10 @@ const PERMISSION_OPTIONS: ReadonlyArray<{
 ];
 
 interface ComposerProps {
-  heroMode?: boolean;
   onPickWorkspace?: () => void;
 }
 
-export const Composer: React.FC<ComposerProps> = ({
-  heroMode = false,
-  onPickWorkspace,
-}) => {
+export const Composer: React.FC<ComposerProps> = ({ onPickWorkspace }) => {
   const hasSession = useSessionStore((s) => Boolean(s.current));
   const activeProvider = useSessionStore((s) => s.current?.activeProvider);
   const activeModelId = useSessionStore((s) => s.current?.activeModelId);
@@ -97,7 +94,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const [permMenuOpen, setPermMenuOpen] = useState(false);
   const [applyingPreset, setApplyingPreset] = useState(false);
 
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const editorRef = useRef<HTMLDivElement>(null);
   const noticeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -192,7 +189,7 @@ export const Composer: React.FC<ComposerProps> = ({
     setText,
     cwd,
     resources,
-    textareaRef,
+    editorRef,
     t,
   });
 
@@ -207,7 +204,7 @@ export const Composer: React.FC<ComposerProps> = ({
     handlePasteShortcut,
   } = useComposerAttachments({
     flashNotice,
-    textareaRef,
+    editorRef,
     t,
   });
 
@@ -272,13 +269,6 @@ export const Composer: React.FC<ComposerProps> = ({
     bundle && (activeProvider?.trim() || activeModelId?.trim()) &&
       (!activeModelId?.trim() || !hasSelectedProvider)
   );
-
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(280, Math.max(26, el.scrollHeight))}px`;
-  }, [text, heroMode]);
 
   const trimmedLeft = text.trimStart();
   const inlineBashMode: "excluded" | "context" | null = !isRunning
@@ -470,15 +460,14 @@ export const Composer: React.FC<ComposerProps> = ({
             </button>
           </Tooltip>
 
-          <textarea
-            ref={textareaRef}
-            data-composer-input
-            rows={1}
+          <ComposerInput
+            key={sessionId ?? cwd}
+            editorRef={editorRef}
             disabled={isWorkspaceTrigger}
             value={text}
-            onChange={(e) => {
+            onChange={(value) => {
               suppressSlashAcRef.current = false;
-              setText(e.target.value);
+              setText(value);
             }}
             onKeyDown={(event) => {
               handlePasteShortcut(event);
@@ -498,9 +487,6 @@ export const Composer: React.FC<ComposerProps> = ({
                     ? t("composer.placeholderPlan")
                     : t("composer.placeholderIdle")
             }
-            className={`w-full resize-none bg-transparent py-[1px] text-[14px] leading-[24px] text-tx-primary placeholder:text-tx-tertiary focus:outline-none caret-accent min-h-[26px] ${
-              isWorkspaceTrigger ? "pointer-events-none cursor-pointer" : ""
-            }`}
           />
 
           <div className="flex items-center gap-1.5 shrink-0">

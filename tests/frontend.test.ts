@@ -29,7 +29,7 @@ import {
   toRelativeDisplayPath,
 } from "../src/lib/agentHelpers.ts";
 import { groupEntriesIntoTurns, mergePendingEntries, summarizeTurnDiff, windowTurnGroups } from "../src/lib/chatTurns.ts";
-import { planProcessSegments } from "../src/lib/processSegments.ts";
+import { isToolSummaryError, planProcessSegments } from "../src/lib/processSegments.ts";
 import { applyContextUsage, getContextBreakdown } from "../src/lib/contextStats.ts";
 import { isPresetAvailable, modelThinkingLevels, resolveThinkingLevel } from "../src/lib/modelPresets.ts";
 import { appendTraceEvent } from "../src/lib/runTrace.ts";
@@ -82,6 +82,26 @@ import {
 } from "../scripts/release.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+it("does not count normal nonzero command exits as tool summary errors", () => {
+  const bashError = { toolName: "bash", status: "error" };
+  assert.equal(isToolSummaryError({ ...bashError, details: { exitCode: 1 } }), false);
+  assert.equal(isToolSummaryError({ ...bashError, details: { exitCode: 2, jobId: "job-1", status: "finished" } }), false);
+  assert.equal(isToolSummaryError({ ...bashError, status: "done", details: { exitCode: 0 } }), false);
+});
+
+it("keeps real tool errors and abnormal command termination in the summary", () => {
+  const bashError = { toolName: "bash", status: "error" };
+  assert.equal(isToolSummaryError(bashError), true);
+  for (const details of [
+    { exitCode: null }, { exitCode: 0 }, { exitCode: 124, timedOut: true },
+    { exitCode: 130, aborted: true }, { exitCode: 130, cancelled: true },
+    { exitCode: 143, signal: 15 }, { exitCode: 124, status: "timed_out" },
+  ]) {
+    assert.equal(isToolSummaryError({ ...bashError, details }), true);
+  }
+  assert.equal(isToolSummaryError({ toolName: "read", status: "error", details: { exitCode: 1 } }), true);
+});
 
 it("only offers model presets for exact catalog entries with supported reasoning levels", () => {
   const model: ResolvedModel = {

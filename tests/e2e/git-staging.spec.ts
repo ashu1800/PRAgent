@@ -63,7 +63,7 @@ test("locates a selected hunk and adds only its reference to the unsent chat dra
   await expect(page.getByText("second section of notes")).toBeVisible();
   await expect(page.getByText("notes from the worktree")).toHaveCount(0);
   await page.getByRole("button", { name: "引用到草稿" }).click();
-  await expect(composer).toHaveValue('原有草稿\n\n请查看未暂存差异："docs/new-notes.md" -20,0 +21,1（以审查时的行号定位）。');
+  await expect.poll(() => composer.innerText()).toBe('原有草稿\n\n请查看未暂存差异："docs/new-notes.md" -20,0 +21,1（以审查时的行号定位）。');
   await expect(page.getByRole("status").filter({ hasText: "引用已添加到当前对话草稿，未发送。" })).toBeVisible();
   const calls = await page.evaluate(() => window.__PRAGENT_MOCK__?.calls);
   expect(calls).not.toContain("agent_prompt");

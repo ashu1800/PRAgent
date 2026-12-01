@@ -15,6 +15,7 @@ import { safeCopyText } from "@/lib/clipboard";
 import { appPrompt } from "@/components/ui/AppDialog";
 import type { I18nKey } from "@/lib/i18n";
 import type { ImageAttachment } from "@/types/ipc";
+import { getComposerOffsets, getComposerRange } from "@/lib/composerEditor";
 import type { AutocompleteItem } from "./useComposerAutocomplete";
 
 interface UseComposerCommandsOptions {
@@ -510,7 +511,7 @@ export function useComposerCommands({
     }
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (acTrigger && acItems.length > 0) {
       if (e.key === "ArrowDown") {
@@ -545,8 +546,9 @@ export function useComposerCommands({
       promptHistory.length > 0
     ) {
       const el = e.currentTarget;
-      const atTop =
-        (el.selectionStart === 0 && el.selectionEnd === 0) || !text.includes("\n");
+      const range = getComposerRange(el);
+      const atTop = !text.includes("\n") ||
+        (range?.collapsed && getComposerOffsets(el, range, text.length).start === 0);
       if (atTop) {
         e.preventDefault();
         if (historyIdxRef.current === -1) {
@@ -570,9 +572,9 @@ export function useComposerCommands({
       historyIdxRef.current >= 0
     ) {
       const el = e.currentTarget;
-      const atBottom =
-        (el.selectionStart === el.value.length && el.selectionEnd === el.value.length) ||
-        !text.includes("\n");
+      const range = getComposerRange(el);
+      const atBottom = !text.includes("\n") ||
+        (range?.collapsed && getComposerOffsets(el, range, text.length).end === text.length);
       if (atBottom) {
         e.preventDefault();
         if (historyIdxRef.current < promptHistory.length - 1) {

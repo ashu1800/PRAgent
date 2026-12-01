@@ -22,7 +22,7 @@ const scrollMetrics = (page: Page) =>
   });
 const distanceFromBottom = async (page: Page) => (await scrollMetrics(page)).distanceFromBottom;
 
-const composer = (page: Page) => page.locator("textarea").first();
+const composer = (page: Page) => page.locator("[data-composer-input]");
 
 async function open(page: Page, query: string) {
   await page.goto(`/?${query}`);
@@ -99,7 +99,7 @@ test("wheeling inside the streaming thinking block does not drop auto-stick or h
   const thinkingVsComposer = async () =>
     page.evaluate(() => {
       const inner = document.querySelector<HTMLElement>(".dsh-thinking-scroll");
-      const composerBox = document.querySelector("textarea")?.closest(".dsw-shadow-composer");
+      const composerBox = document.querySelector("[data-composer-input]")?.closest(".dsw-shadow-composer");
       if (!inner || !composerBox) return { ready: false } as const;
       return {
         ready: true as const,
@@ -586,7 +586,7 @@ test("completed turn shows recorded file diffs and command exit code separately 
   await expect(changes.getByRole("button", { name: /src\/lib\/format\.ts/ })).toBeVisible();
 });
 
-test("Shift+Tab toggles plan mode while composer textarea is focused", async ({ page }) => {
+test("Shift+Tab toggles plan mode while composer input is focused", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
   const ta = composer(page);
   await ta.focus();

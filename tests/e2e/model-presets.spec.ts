@@ -88,7 +88,7 @@ test("an explicit preset from the empty composer creates a session without sendi
   await modelButton(page).click();
   await presetGroup(page).getByRole("menuitem", { name: /^深度/ }).click();
   await expect(modelButton(page)).toContainText(/Mock Sonnet\s*· High/);
-  await expect(composer).toHaveValue("保留这份草稿");
+  await expect(composer).toHaveText("保留这份草稿");
   const calls = await page.evaluate(() => window.__PRAGENT_MOCK__?.calls ?? []);
   expect(calls.filter((call) => call === "session_create")).toHaveLength(1);
   expect(calls).not.toContain("agent_prompt");

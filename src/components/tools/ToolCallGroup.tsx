@@ -6,6 +6,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { useI18n, type I18nKey } from "@/lib/i18n";
+import { isToolSummaryError } from "@/lib/processSegments";
 import { useAppStore } from "@/stores/useAppStore";
 import { ToolCard, type ToolCardProps } from "./ToolCard";
 
@@ -219,7 +220,7 @@ export const ToolCallGroup: React.FC<ToolCallGroupProps> = memo(({ calls }) => {
   const runningCall = calls.find(
     (c) => c.status === "running" || c.status === "streamingArgs"
   );
-  const errorCount = calls.filter((c) => c.status === "error").length;
+  const errorCount = calls.filter(isToolSummaryError).length;
 
   return (
     <GroupedCallsInner

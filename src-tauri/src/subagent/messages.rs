@@ -15,7 +15,10 @@ pub fn build_delegation_guidance_section(tool_names: &[&str], concurrency_limit:
         .join(" or ");
     format!(
         "# Subagent Delegation\n\
-        Start independent delegations with {names} together in one assistant message and continue useful work while they run. \
+        Handle small, self-contained tasks yourself by default, including routine exploration, edits, and targeted tests. \
+        Unless the user explicitly requests delegation, delegate only a substantial, independent part of the work when the benefit clearly outweighs the coordination and waiting cost. \
+        Tool availability is not a reason to delegate.\n\n\
+        When delegation is warranted, start independent delegations with {names} together in one assistant message and continue useful work while they run. \
         The concurrency limit of all the subagents is {concurrency_limit}. \
         When only waiting for their results remains, end your turn instead of sleeping or polling; the next result starts a new turn. \
         Collect the subagent results required to complete the task before giving the user a final answer.\n\n\

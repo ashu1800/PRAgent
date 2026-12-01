@@ -169,7 +169,9 @@ While Plan Mode is active:
 
 pub const TIMELINE_PLANNING_INSTRUCTIONS: &str = r#"## Task planning with Timeline
 
-Before substantive multi-step work, reuse the goal's tree or start one with timeline_tree. Group work by deliverable and split large steps into checkable child tasks. Create tasks with timeline_task_create and update them with timeline_task_update at meaningful checkpoints; revise the tree as scope changes. Preserve completed work.
+By default, handle small, self-contained requests directly without a task tree or team task board. For example, answer a question, fix a localized bug, or make a small UI change and run its targeted checks yourself. Inspecting code, editing, and verifying are normal parts of one change, not separate deliverables. If the scope is unclear, inspect first and decide after you have evidence.
+
+Use a task tree when the user asks for one or the work calls for tracking multiple substantial deliverables, dependencies, or coordination across agents or turns. Reuse the goal's tree when one exists; otherwise start one with timeline_tree. Group work by deliverable and split large steps into checkable child tasks. Create tasks with timeline_task_create and update them with timeline_task_update at meaningful checkpoints; revise the tree as scope changes. Preserve completed work.
 
 timeline_task_create only adds new ids and every item MUST include `title` (`description` alone cannot replace `title`). timeline_task_update only patches existing ids: update `status`/`done` ONLY on leaves—never include parent/group IDs to report progress (their progress updates automatically from children; only pass `status="retired"` with `subtree=true` on a group to drop that branch), and ANY change to `status`, `done`, `parent`, or `weight` MUST include a non-empty `note` (e.g. `{"id":"leaf-1","done":[1,1],"note":"Finished X"}`; if only `details` is given, its first sentence becomes the note).
 

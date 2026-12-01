@@ -590,7 +590,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
           {worktreeNotice}
           <GoalBanner />
           <QueueBanner />
-          {!worktreeUnavailable && <Composer heroMode onPickWorkspace={() => handleOpenFolder()} />}
+          {!worktreeUnavailable && <Composer onPickWorkspace={() => handleOpenFolder()} />}
         </div>
       </div>
     );

@@ -53,7 +53,7 @@ test("cancel and invalid revisions keep the original session; an unavailable wor
   await error.getByRole("button", { name: "确定" }).click();
   await expect(original).toHaveAttribute("aria-current", "page");
 
-  const composer = page.locator("textarea").first();
+  const composer = page.locator("[data-composer-input]");
   await page.keyboard.press("Control+Shift+T");
   const tree = page.getByRole("dialog", { name: "会话分支树 (/tree)" });
   await tree.getByRole("button", { name: "派生到独立工作区" }).click();
