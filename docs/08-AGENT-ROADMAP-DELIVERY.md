@@ -20,6 +20,6 @@
 - [x] **WSL 工作区**。[真实 WSL2 联合验收](https://github.com/ashu1800/PRAgent/actions/runs/46500082959)：Windows 启动 Debian-13 内构建的 CLI，其文件树、CRLF 预览、Git 分支、Shell cwd、只读 Agent 与桌面 PTY 均指向同一目录。桌面「应用 → WSL 工作区预览」接入文件、Git、手动终端和受限只读 Agent；对话不落盘，断开清除，不切换本地会话。桌面回归覆盖流式回答、停止、越界拒绝和断开不重发。
 - [x] **SSH 工作区**。受控 Debian VM 预检已证实固定主机密钥拒绝错误映射、运行中的 RPC 进程退出和实际 TCP 中断均可检测。桌面「应用 → SSH 工作区」支持固定 Ed25519 主机公钥、文件与 Git 预览、手动终端和只读 Agent；连接与会话不落盘，不自动重放。[真实 OpenSSH 联合验收](https://github.com/ashu1800/PRAgent/actions/runs/46498525003)覆盖错密钥拒绝、RPC 退出与重连、文件与 Git 同目录、只读 Agent 读工具、同目录 PTY。
 - [x] **通用定时任务**。CLI 按间隔运行明确授权的文本任务，固定工作区、模型路由和信任授权，不读取项目上下文或执行工具；每次创建独立会话。单后台 Worker 在线才执行，逾期不补发，持久领取防止重跑，历史记录漏跑、失败、拒绝和恢复状态及会话路径。覆盖在线互斥、离线和崩溃回执、授权撤销，以及服务商意外返回工具调用。
-- [ ] **正式发布**。完整门禁通过后打版本标签，等待跨平台 CI，核验 GitHub Latest、安装包和 `latest.json`。
+- [x] **正式发布**。完整门禁通过后推送 `v0.4.11`；[跨平台发布 CI](https://github.com/ashu1800/PRAgent/actions/runs/46556049124) 全绿，[GitHub Latest](https://github.com/ashu1800/PRAgent/releases/tag/v0.4.11) 已核验。Windows、macOS 双架构和 Linux 的安装包与更新包齐全，`latest.json` 的 11 个条目均匹配已上传的更新包及签名。发布范围不含 MCP Apps 互动功能。
 
 报告明确暂缓的插件热插拔、插件市场、Web／手机远控、生成式 UI、自动长期记忆和自动 PR 写操作，不作为本轮交付项。仅在有可验证需求时评估报告中提到的其他 OAuth 兼容方式、全量索引和逐块暂存，不把评估写成已实现。
