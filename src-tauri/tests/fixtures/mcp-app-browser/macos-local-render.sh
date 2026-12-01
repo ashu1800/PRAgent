@@ -31,6 +31,7 @@ for variant in plain signed-network signed-offline; do
   codesign --verify --strict "$bundle"
 done
 
+capture_started=$(date '+%Y-%m-%d %H:%M:%S')
 capture_status=0
 python3 - "$scratch" <<'PY' || capture_status=$?
 import json
@@ -96,8 +97,13 @@ print(f'Offline local rendering observed for: {", ".join(rendered_sources)}; thi
 PY
 
 if [[ "$capture_status" -ne 0 ]]; then
-  /usr/bin/log show --last 3m --info --style compact --predicate \
-    '(process == "com.apple.WebKit.WebContent" OR process == "com.apple.WebKit.Networking" OR process == "BrowserWorker") AND (eventMessage CONTAINS[c] "sandbox" OR eventMessage CONTAINS[c] "terminat" OR eventMessage CONTAINS[c] "denied" OR eventMessage CONTAINS[c] "NetworkProcess")' \
-    | tail -n 45 || true
+  signature='Application does not have permission to communicate with network resources'
+  if fault_count=$(/usr/bin/log show --start "$capture_started" --style compact --predicate \
+    "subsystem == 'com.apple.WebKit' AND eventMessage CONTAINS '$signature'" \
+    | awk -v signature="$signature" 'index($0, signature) { count++ } END { print count+0 }'); then
+    printf 'WebKit XPC network permission fault count during fixture: %s\n' "$fault_count"
+  else
+    printf 'WebKit XPC network permission fault logs unavailable.\n' >&2
+  fi
 fi
 exit "$capture_status"

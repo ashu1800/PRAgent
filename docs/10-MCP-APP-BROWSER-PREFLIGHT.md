@@ -42,6 +42,8 @@ macOS CI 另用 `codesign` 给两个独立的夹具 `.app` 签名：隔离组只
 
 内联 HTML 额外比较 `.nonPersistent()` 与新随机 UUID 的 `WKWebsiteDataStore(forIdentifier:)`，两种启动方式均有匹配的正对照。独立持久存储只在一次性 macOS runner 上创建；不用默认或产品数据存储，不扩大网络权限，只验证存储模式是否影响进程启动。
 
+[上游 WebKit 的 XPC 启动检查](https://github.com/WebKit/WebKit/blob/124237ddf5ad7c9fa8be44ec7a55877ccc94f915/Source/WebKit/Shared/EntryPointUtilities/Cocoa/XPCService/XPCServiceEntryPoint.mm#L54) 显示，沙箱客户端必须具有 `network.client` 或通过对系统网络服务的权限检查，否则会记录启动拒绝。不是对当前 macOS 二进制的直接证明。失败时夹具仅从该次实验时间窗统计这条固定日志，不输出系统日志原文、不开通服务权限；零条或日志不可用都不推翻已观察到的渲染失败。
+
 夹具只使用编译时内置的合成 HTML、临时配置和本机随机回环端口。App HTML 经本地模拟 stdio MCP 服务器和真实 `McpManager` 的静态预览路由读取；错误服务器或工具不能读取资源。父页面种入假数据，子页面使用无同源权限的 `sandbox` 和拒绝网络的 CSP。预检读取浏览器报告，同时独立统计回环请求、子框架导航和 Windows 原生消息。未得结果、字段缺失、检查失败或计数非零均返回非零。它不读取用户配置、真实凭据或模型会话，也不会安装第三方 MCP。
 
 双窗口夹具先启动使用仓库 Tauri 配置与 `main` 能力表的宿主进程。宿主页在隔离配置中写入 Cookie 和 `localStorage`，并成功调用窗口插件与夹具确认命令后，才加载同源的独立 Wry App 窗口。App 包装页与子页面分别检查宿主标记、WebView 桥接和存储隔离；宿主仍用合成页面，不加载生产入口或用户配置。
