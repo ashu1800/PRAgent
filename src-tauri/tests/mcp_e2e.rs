@@ -164,7 +164,7 @@ async fn mcp_app_preview_is_separate_from_tool_calls_and_ordinary_resources() {
     let gate = root.join("preview.continue");
     let config = |apps| {
         json!({"mcpServers": {"notes": {
-            "command": python, "args": [script.to_string_lossy(), "--apps", "--app-read-gate", gate.to_string_lossy()],
+            "command": python, "args": [script.to_string_lossy(), "--apps", "--require-static-app-host", "--app-read-gate", gate.to_string_lossy()],
             "allowAppPreviews": apps,
             "toolExposure": {"private_ui_action": "direct"}
         }}})

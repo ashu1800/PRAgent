@@ -35,6 +35,7 @@ TOOLS = [
 ]
 RESOURCES_ONLY = "--resources-only" in sys.argv
 APPS = "--apps" in sys.argv
+REQUIRE_STATIC_APP_HOST = "--require-static-app-host" in sys.argv
 APP_READ_GATE = Path(sys.argv[sys.argv.index("--app-read-gate") + 1]) if "--app-read-gate" in sys.argv else None
 APP_PREVIEW_FILE = Path(sys.argv[sys.argv.index("--app-preview-file") + 1]) if "--app-preview-file" in sys.argv else None
 
@@ -67,6 +68,14 @@ for line in sys.stdin:
     if request_id is None:
         continue
     if method == "initialize":
+        extensions = request.get("params", {}).get("capabilities", {}).get("extensions", {})
+        if REQUIRE_STATIC_APP_HOST and "io.modelcontextprotocol/ui" in extensions:
+            send({
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "error": {"code": -32602, "message": "Static preview must not advertise the MCP Apps extension"},
+            })
+            continue
         capabilities = {} if RESOURCES_ONLY else {"tools": {}}
         if APPS or RESOURCES_ONLY:
             capabilities["resources"] = {}
