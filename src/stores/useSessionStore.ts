@@ -7,6 +7,7 @@ import { extractPartialToolArgs, normalizeWorkspacePathKey, stripAttachedFilesXm
 import { mergePendingEntries } from "@/lib/chatTurns";
 import { applyContextUsage } from "@/lib/contextStats";
 import { appendTraceEvent, type TraceRow } from "@/lib/runTrace";
+import { notifySessionAttention } from "@/lib/notifications";
 import { goalBlocker, teamBlockers, timelineBlockers, updateTaskAttention, type TaskAttention, type TaskReminderItem, type TaskReminderTarget } from "@/lib/taskReminders";
 import type {
   AgentStreamEvent,
@@ -1637,6 +1638,19 @@ function enqueueInlineBashDelta(sessionId: string, set: StoreSetter, chunk: stri
   scheduleDeltaFlush(sessionId);
 }
 
+function resolveSessionLabel(get: () => SessionStoreState, sessionId: string): string {
+  const st = get();
+  if (st.current?.sessionId === sessionId) {
+    return (
+      st.current.name ||
+      st.sessions.find((s) => s.sessionId === sessionId)?.previewText ||
+      "PRAgent"
+    );
+  }
+  const summary = st.sessions.find((s) => s.sessionId === sessionId);
+  return summary?.name || summary?.previewText || "PRAgent";
+}
+
 function handleStreamEvent(
   ev: AgentStreamEvent,
   originSessionId: string,
@@ -2026,6 +2040,14 @@ function handleStreamEvent(
           },
         }))
       );
+      void notifySessionAttention({
+        kind: "plan",
+        sessionId: originSessionId,
+        sessionPath: originSessionPath,
+        sessionLabel: resolveSessionLabel(get, originSessionId),
+        isBackgroundSession: get().current?.sessionId !== originSessionId,
+        detailText: ev.title,
+      });
       break;
 
     case "planReviewResolved":
@@ -2051,6 +2073,14 @@ function handleStreamEvent(
           },
         }))
       );
+      void notifySessionAttention({
+        kind: "approval",
+        sessionId: originSessionId,
+        sessionPath: originSessionPath,
+        sessionLabel: resolveSessionLabel(get, originSessionId),
+        isBackgroundSession: get().current?.sessionId !== originSessionId,
+        detailText: ev.toolName,
+      });
       break;
 
     case "toolApprovalResolved":
@@ -2084,6 +2114,19 @@ function handleStreamEvent(
             : rs;
         })
       );
+      if (
+        ev.type === "userQuestionRequested" &&
+        get().runStates[originSessionId]?.pendingUserQuestion?.requestId === ev.requestId
+      ) {
+        void notifySessionAttention({
+          kind: "question",
+          sessionId: originSessionId,
+          sessionPath: originSessionPath,
+          sessionLabel: resolveSessionLabel(get, originSessionId),
+          isBackgroundSession: get().current?.sessionId !== originSessionId,
+          detailText: ev.question.question,
+        });
+      }
       break;
 
     case "goalUpdated":
@@ -2211,6 +2254,7 @@ function handleStreamEvent(
 
     case "runFinished": {
       const errMsg = ev.status === "error" ? ev.error || "Agent run failed" : null;
+      const isBg = get().current?.sessionId !== originSessionId;
       set((s) => {
         const updated = updateSessionRun(s, originSessionId, (rs) => ({
           ...createEmptyRunState(),
@@ -2231,6 +2275,16 @@ function handleStreamEvent(
         }
         return updated;
       });
+      if (ev.status === "completed" || ev.status === "error") {
+        void notifySessionAttention({
+          kind: ev.status === "error" ? "error" : "completed",
+          sessionId: originSessionId,
+          sessionPath: originSessionPath,
+          sessionLabel: resolveSessionLabel(get, originSessionId),
+          isBackgroundSession: isBg,
+          detailText: ev.status === "error" ? (errMsg ?? undefined) : undefined,
+        });
+      }
       if (get().current?.sessionId === originSessionId) {
         const reqSeq = openSessionSeq;
         const modelSeq = modelConfigSeq;

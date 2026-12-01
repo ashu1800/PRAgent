@@ -185,9 +185,11 @@ pub async fn config_save_auth_key(provider: String, api_key: Option<String>) -> 
 }
 
 #[tauri::command]
-pub async fn config_save_ui_prefs(prefs: UiPreferences) -> AppResult<()> {
+pub async fn config_save_ui_prefs(app: tauri::AppHandle, prefs: UiPreferences) -> AppResult<()> {
     let paths = PiPaths::resolve();
-    save_ui_prefs(&paths.ui_prefs_path(), &prefs)
+    save_ui_prefs(&paths.ui_prefs_path(), &prefs)?;
+    crate::tray::refresh_tray_locale(&app, &prefs.locale);
+    Ok(())
 }
 
 #[tauri::command]

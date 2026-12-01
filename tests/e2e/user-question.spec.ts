@@ -58,3 +58,29 @@ test("supports text-only answers, cancelling a question, and stopping the run", 
   await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns)).toBe(0);
   expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls.filter((cmd) => cmd === "agent_resolve_user_question").length)).toBe(2);
 });
+
+test("question card stays docked directly above the composer even when scrolling up", async ({ page }) => {
+  await page.goto("/?scenario=long");
+  const form = await ask(page);
+
+  // Scroll the conversation all the way to the top; the docked question card must remain pinned right above the composer.
+  await page.evaluate(() => {
+    const turn = document.querySelector("[data-turn-id]");
+    let el = turn?.parentElement ?? null;
+    while (el && getComputedStyle(el).overflowY !== "auto") el = el.parentElement;
+    if (!el) throw new Error("scroller not found");
+    el.scrollTop = 0;
+  });
+  await page.waitForTimeout(150);
+
+  const formBox = await form.boundingBox();
+  const composerBox = await page
+    .locator(".dsw-shadow-composer")
+    .filter({ has: page.locator("[data-composer-input]") })
+    .boundingBox();
+  expect(formBox).not.toBeNull();
+  expect(composerBox).not.toBeNull();
+  const gap = composerBox!.y - (formBox!.y + formBox!.height);
+  expect(gap).toBeGreaterThanOrEqual(4);
+  expect(gap).toBeLessThanOrEqual(16);
+});

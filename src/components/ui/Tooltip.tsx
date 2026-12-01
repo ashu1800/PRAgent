@@ -148,7 +148,9 @@ export const Tooltip: React.FC<TooltipProps> = ({
       onBlur={() => hide()}
       onPointerDown={() => hide()}
     >
-      {children}
+      {React.cloneElement(children, {
+        "aria-describedby": childProps["aria-describedby"] || tooltipId,
+      })}
     </span>
   ) : (
     React.cloneElement(children, {

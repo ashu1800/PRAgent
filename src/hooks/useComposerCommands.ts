@@ -13,6 +13,7 @@ import {
 } from "@/lib/agentHelpers";
 import { safeCopyText } from "@/lib/clipboard";
 import { appPrompt } from "@/components/ui/AppDialog";
+import { appToast } from "@/lib/toast";
 import type { I18nKey } from "@/lib/i18n";
 import type { ImageAttachment } from "@/types/ipc";
 import { getComposerOffsets, getComposerRange } from "@/lib/composerEditor";
@@ -153,6 +154,7 @@ export function useComposerCommands({
         if (cwd) await refreshResources(cwd);
         await loadSessionList();
         flashNotice(t("composer.reloadedNotice"));
+        appToast.success(t("composer.reloadedNotice"));
         return;
       }
       if (raw === "/doctor") {
@@ -443,7 +445,17 @@ export function useComposerCommands({
         });
         if (dest) {
           await api.sessionExportHtml(activeSession.sessionId, dest);
-          flashNotice(t("composer.exportedHtml", { path: dest }));
+          const msg = t("composer.exportedHtml", { path: dest });
+          flashNotice(msg);
+          const parentDir = dest.replace(/[\\/][^\\/]+$/, "") || dest;
+          appToast.success(msg, {
+            action: {
+              label: t("toast.openDir"),
+              onClick: () => {
+                void api.workspaceOpenDir(parentDir).catch(() => {});
+              },
+            },
+          });
         }
         return;
       }
@@ -471,6 +483,7 @@ export function useComposerCommands({
         clearDraftNow();
         const instr = raw.slice("/compact".length).trim() || undefined;
         await compactNow(instr);
+        appToast.success(t("toast.compacted"));
         return;
       }
 

@@ -36,6 +36,8 @@ import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
+import { formatToolDuration } from "@/lib/agentHelpers";
+import { markUserLayoutIntent } from "@/lib/layoutIntent";
 
 /** Both task-writing tools return the same `details.timeline` receipt payload. */
 export const isTimelineTaskTool = (name: string): boolean =>
@@ -399,7 +401,12 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     }
     if (pathArg) {
       if (toolName === "read" && details?.shownLines) {
-        return `${pathArg} (L${details.shownLines})`;
+        // Legacy encodings (GB18030, UTF-16, ...) are decoded by the backend; surface which one.
+        const encoding =
+          typeof details.encoding === "string" && details.encoding !== "utf-8"
+            ? ` · ${details.encoding.toUpperCase()}`
+            : "";
+        return `${pathArg} (L${details.shownLines})${encoding}`;
       }
       return pathArg;
     }
@@ -437,7 +444,10 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
         role="button"
         tabIndex={0}
         aria-expanded={expanded}
-        onClick={() => setExpanded((v) => !v)}
+        onClick={() => {
+          markUserLayoutIntent();
+          setExpanded((v) => !v);
+        }}
         onKeyDown={(e) => {
           // Ignore keys bubbling from the nested file-link button: preventDefault here
           // would cancel that button's native activation.
@@ -592,7 +602,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
 
           {durationMs !== undefined && (
             <span className="text-[11px] text-tx-muted tabular-nums">
-              {durationMs}ms
+              {formatToolDuration(durationMs)}
             </span>
           )}
 

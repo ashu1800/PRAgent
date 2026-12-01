@@ -17,6 +17,7 @@ import {
   formatCacheHitRate,
   formatElapsedDuration,
   formatThinkingDuration,
+  formatToolDuration,
   formatTtftDuration,
   isBackgroundJobNotice,
   isGoalContinuePrompt,
@@ -25,12 +26,13 @@ import {
   normalizePermissionPolicy,
   normalizeWorkspacePathKey,
   reorderWorkspaceOrder,
+  resolveWorkspaceDropTarget,
   sortWorkspaceGroups,
   toRelativeDisplayPath,
 } from "../src/lib/agentHelpers.ts";
 import { groupEntriesIntoTurns, mergePendingEntries, summarizeTurnDiff, windowTurnGroups } from "../src/lib/chatTurns.ts";
 import { isToolSummaryError, planProcessSegments } from "../src/lib/processSegments.ts";
-import { applyContextUsage, getContextBreakdown } from "../src/lib/contextStats.ts";
+import { applyContextUsage, describeRingArc, getContextBreakdown } from "../src/lib/contextStats.ts";
 import { isPresetAvailable, modelThinkingLevels, resolveThinkingLevel } from "../src/lib/modelPresets.ts";
 import { appendTraceEvent } from "../src/lib/runTrace.ts";
 import { teamBlockers, updateTaskAttention, type TaskReminderItem } from "../src/lib/taskReminders.ts";
@@ -38,11 +40,42 @@ import { advanceSmoothCursor } from "../src/lib/streamSmoothing.ts";
 import { splitStreamingMarkdownBlocks } from "../src/lib/markdownBlocks.ts";
 import { resolveProviderIconKey } from "../src/lib/providerBrand.ts";
 import { wheelTargetsNestedScroller } from "../src/lib/scroll.ts";
+import { bottomScrollTop, planScrollCorrection } from "../src/lib/scrollAnchor.ts";
+import {
+  SLIDE_MAX_MS,
+  SLIDE_MAX_PX,
+  SLIDE_MIN_MS,
+  nextSlideFrom,
+  shouldSlide,
+  slideDurationMs,
+  slideOffsetAt,
+  smoothGrowthGapMs,
+} from "../src/lib/streamSlide.ts";
+import {
+  isCollapseBusy,
+  markCollapseBusy,
+  resetUserLayoutIntent,
+} from "../src/lib/layoutIntent.ts";
 import {
   canFitSessionPanel,
   DEFAULT_SESSION_PANEL_WIDTH,
   MIN_CHAT_WIDTH_FOR_SESSION_PANEL,
+  SESSION_PANEL_FIT_HYSTERESIS,
 } from "../src/lib/layout.ts";
+import { filterAndRankPaletteItems } from "../src/lib/commandPalette.ts";
+import { appToast, useToastStore } from "../src/lib/toast.ts";
+import { peekHighlightedHtml } from "../src/lib/shiki.ts";
+import {
+  resolveSidebarSessionBadge,
+  shouldSendSystemNotification,
+  summarizeNotificationText,
+  summarizeWorkspaceStatus,
+} from "../src/lib/sessionNotifications.ts";
+import {
+  groupUserMessageContent,
+  isSafeUserLinkUrl,
+  parseUserTextSegments,
+} from "../src/lib/userMessageLayout.ts";
 
 import {
   extractFileName,
@@ -74,6 +107,7 @@ import {
 import type { ResolvedModel, TimelineAnnotation, TimelineTask, TimelineTree } from "../src/types/ipc.ts";
 import { applyGithubAlertsAst, parseAlertMarker, type MdastNode } from "../src/lib/markdownAlerts.ts";
 import { calculateTokenCostUsd, formatUsd, lookupBuiltinModelCost } from "../src/lib/modelPricing.ts";
+import { summarizeSessionPanelMetrics } from "../src/lib/sessionMetrics.ts";
 import {
   bumpCargoTomlVersion,
   bumpJsonVersion,
@@ -416,6 +450,22 @@ describe("contextStats", () => {
     assert.equal(updated.usageRatio, 0.017);
     assert.equal(updated.cacheReadTokens, 12);
   });
+
+  it("computes exact SVG ring arc geometry for empty, partial, and full states", () => {
+    assert.deepEqual(describeRingArc(0, 24, 24, 18), { kind: "empty" });
+    assert.deepEqual(describeRingArc(Number.NaN, 24, 24, 18), { kind: "empty" });
+    assert.deepEqual(describeRingArc(0.996, 24, 24, 18), { kind: "full" });
+    const quarter = describeRingArc(0.25, 24, 24, 18);
+    assert.equal(quarter.kind, "arc");
+    if (quarter.kind === "arc") {
+      assert.equal(quarter.path, "M 24.000 6.000 A 18 18 0 0 1 42.000 24.000");
+    }
+    const threeQuarters = describeRingArc(0.75, 24, 24, 18);
+    assert.equal(threeQuarters.kind, "arc");
+    if (threeQuarters.kind === "arc") {
+      assert.equal(threeQuarters.path, "M 24.000 6.000 A 18 18 0 1 1 6.000 24.000");
+    }
+  });
 });
 
 describe("agentHelpers", () => {
@@ -497,6 +547,17 @@ describe("agentHelpers", () => {
     assert.equal(formatThinkingDuration(91_000, "zh-CN"), "1 分 31 秒");
     assert.equal(formatThinkingDuration(60_000, "zh-CN"), "1 分");
     assert.equal(formatThinkingDuration(91_000, "en"), "1m 31s");
+    assert.equal(formatToolDuration(0), "0ms");
+    assert.equal(formatToolDuration(200), "200ms");
+    assert.equal(formatToolDuration(999.6), "1s");
+    assert.equal(formatToolDuration(1000), "1s");
+    assert.equal(formatToolDuration(1520), "1.5s");
+    assert.equal(formatToolDuration(22_796), "22.8s");
+    assert.equal(formatToolDuration(59_980), "1m");
+    assert.equal(formatToolDuration(60_000), "1m");
+    assert.equal(formatToolDuration(82_000), "1m 22s");
+    assert.equal(formatToolDuration(3_600_000), "1h");
+    assert.equal(formatToolDuration(3_900_000), "1h 5m");
     assert.equal(
       extractThinkingPreview("First line\n\n  Latest   thought line  \n\n"),
       "Latest thought line"
@@ -570,6 +631,17 @@ describe("agentHelpers", () => {
       "after"
     );
     assert.deepEqual(movedDown, ["c:\\temp", "d:\\hidden-repo", "e:\\wechat-hk", "e:\\canvas"]);
+
+    // Pointer hit-testing resolves before/after across gaps and skips no-op adjacent edges.
+    const rects = [
+      { wsKey: "a", top: 100, bottom: 130 },
+      { wsKey: "b", top: 142, bottom: 172 },
+      { wsKey: "c", top: 184, bottom: 214 },
+    ];
+    assert.deepEqual(resolveWorkspaceDropTarget(105, rects, "c"), { wsKey: "a", edge: "before" });
+    assert.deepEqual(resolveWorkspaceDropTarget(210, rects, "a"), { wsKey: "c", edge: "after" });
+    assert.equal(resolveWorkspaceDropTarget(125, rects, "a"), null);
+    assert.equal(resolveWorkspaceDropTarget(145, rects, "a"), null);
   });
 
   it("normalizes Windows and POSIX workspace paths consistently", () => {
@@ -1183,6 +1255,96 @@ describe("modelPricing", () => {
     assert.equal(formatUsd(0), "$0.00");
     assert.equal(formatUsd(0.01234), "$0.0123");
     assert.equal(formatUsd(1.5), "$1.50");
+
+    // Relay, Bedrock region, `[1m]`, `@rev`, and tier-first Claude aliases
+    assert.equal(lookupBuiltinModelCost("claude-sonnet-4-6[1m]")?.input, 3.0);
+    assert.equal(lookupBuiltinModelCost("us.anthropic.claude-sonnet-4-6-v1:0")?.input, 3.0);
+    assert.equal(lookupBuiltinModelCost("claude-4.5-sonnet")?.input, 3.0);
+    assert.equal(lookupBuiltinModelCost("[vip]claude-sonnet-4-6@20250929")?.input, 3.0);
+    assert.equal(lookupBuiltinModelCost("kimi-k2-turbo-preview")?.input, 0.6);
+    assert.equal(lookupBuiltinModelCost("qwen3.5-plus")?.input, 0.4);
+    assert.equal(lookupBuiltinModelCost("glm-4.7-flash")?.input, 0.01);
+  });
+
+  it("summarizes SessionPanel metrics with latest-turn cache hit rate and zero-cost fallback", () => {
+    const entries = [
+      {
+        kind: "message" as const,
+        id: "u1",
+        timestamp: "2026-12-01T00:00:00Z",
+        message: { role: "user" as const, content: [{ type: "text" as const, text: "hi" }], timestamp: 1 },
+      },
+      {
+        kind: "message" as const,
+        id: "a1",
+        timestamp: "2026-12-01T00:00:01Z",
+        message: {
+          role: "assistant" as const,
+          content: [{ type: "text" as const, text: "step 1" }],
+          api: "anthropic-messages" as const,
+          provider: "relay",
+          model: "claude-sonnet-4-6[1m]",
+          usage: { input: 1000, output: 100, cacheRead: 0, cacheWrite: 0, totalTokens: 1100 },
+          stopReason: "stop" as const,
+          timestamp: 2,
+        },
+      },
+      {
+        kind: "message" as const,
+        id: "u2",
+        timestamp: "2026-12-01T00:00:02Z",
+        message: { role: "user" as const, content: [{ type: "text" as const, text: "next" }], timestamp: 3 },
+      },
+      {
+        kind: "message" as const,
+        id: "a2",
+        timestamp: "2026-12-01T00:00:03Z",
+        message: {
+          role: "assistant" as const,
+          content: [{ type: "text" as const, text: "step 2" }],
+          api: "anthropic-messages" as const,
+          provider: "relay",
+          model: "claude-sonnet-4-6[1m]",
+          usage: { input: 200, output: 100, cacheRead: 800, cacheWrite: 0, totalTokens: 1100 },
+          stopReason: "stop" as const,
+          timestamp: 4,
+        },
+      },
+    ];
+    // Configured provider carries an all-zero ModelCost (e.g. default template); must fall back to built-in pricing.
+    const providers = [
+      {
+        id: "relay",
+        name: "Relay",
+        baseUrl: "https://example.com",
+        api: "anthropic-messages" as const,
+        headers: {},
+        isBuiltin: false,
+        models: [
+          {
+            id: "claude-sonnet-4-6[1m]",
+            name: "Claude Sonnet 4.6",
+            provider: "relay",
+            api: "anthropic-messages" as const,
+            baseUrl: "https://example.com",
+            reasoning: true,
+            reasoningLevels: [],
+            supportsImage: true,
+            contextWindow: 1000000,
+            maxTokens: 8192,
+            headers: {},
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          },
+        ],
+      },
+    ];
+    const metrics = summarizeSessionPanelMetrics(entries, providers);
+    assert.equal(metrics.turns, 2);
+    assert.equal(metrics.steps, 2);
+    assert.equal(metrics.totalTokens, 2200);
+    // Latest request only: 800 / (200 + 800) = 80%, NOT cumulative 800 / 2000 = 40%.
+    assert.equal(metrics.cachePct, 80);
+    assert.ok(metrics.totalCostUsd > 0, `expected positive cost, got ${metrics.totalCostUsd}`);
   });
 });
 
@@ -1323,6 +1485,153 @@ describe("nested scroller wheel chaining", () => {
   });
 });
 
+describe("chat scroll reconciliation", () => {
+  const snap = (patch: Partial<{
+    scrollTop: number;
+    scrollHeight: number;
+    clientHeight: number;
+    anchorTop: number | null;
+  }>) => ({
+    scrollTop: 0,
+    scrollHeight: 2000,
+    clientHeight: 600,
+    anchorTop: null as number | null,
+    ...patch,
+  });
+
+  it("follows the bottom while new content is appended at the bottom", () => {
+    const prev = snap({ scrollTop: 1400, scrollHeight: 2000 });
+    const next = snap({ scrollTop: 1400, scrollHeight: 2060 });
+    assert.deepEqual(planScrollCorrection(prev, next, { autoStick: true }), {
+      kind: "stick",
+      top: 1460,
+    });
+  });
+
+  it("keeps the bottom pinned when a block above the viewport collapses while following", () => {
+    const prev = snap({ scrollTop: 1400, scrollHeight: 2000 });
+    const next = snap({ scrollTop: 1160, scrollHeight: 1760 });
+    assert.deepEqual(planScrollCorrection(prev, next, { autoStick: true }), {
+      kind: "stick",
+      top: 1160,
+    });
+  });
+
+  it("holds the reading anchor when the reader scrolled up", () => {
+    // Reader parked mid-history: an anchor 120px below the scroller top.
+    const prev = snap({ scrollTop: 500, scrollHeight: 4000, anchorTop: 120 });
+    // A thinking block above it collapsed by 240px: everything shifted up.
+    const next = snap({ scrollTop: 500, scrollHeight: 3760, anchorTop: -120 });
+    const plan = planScrollCorrection(prev, next, { autoStick: false });
+    assert.equal(plan.kind, "compensate");
+    if (plan.kind !== "compensate") return;
+    // scrollTop moves up with the anchor so the anchor stays at 120px.
+    assert.equal(plan.top, 260);
+    assert.equal(plan.delta, -240);
+  });
+
+  it("compensates a growth above the viewport so the anchor does not drift", () => {
+    const prev = snap({ scrollTop: 800, scrollHeight: 4000, anchorTop: 60 });
+    const next = snap({ scrollTop: 800, scrollHeight: 4120, anchorTop: 180 });
+    const plan = planScrollCorrection(prev, next, { autoStick: false });
+    assert.equal(plan.kind, "compensate");
+    if (plan.kind !== "compensate") return;
+    assert.equal(plan.top, 920);
+  });
+
+  it("falls back to the height delta when no anchor is on screen", () => {
+    const prev = snap({ scrollTop: 1200, scrollHeight: 4000 });
+    const next = snap({ scrollTop: 1200, scrollHeight: 3600 });
+    const plan = planScrollCorrection(prev, next, { autoStick: false });
+    assert.equal(plan.kind, "compensate");
+    if (plan.kind !== "compensate") return;
+    assert.equal(plan.top, 800);
+  });
+
+  it("does not move when nothing changed", () => {
+    const prev = snap({ scrollTop: 700, anchorTop: 100 });
+    const next = snap({ scrollTop: 700, anchorTop: 100 });
+    assert.equal(planScrollCorrection(prev, next, { autoStick: true }).kind, "hold");
+    assert.equal(planScrollCorrection(prev, next, { autoStick: false }).kind, "hold");
+  });
+
+  it("does not stick when the reader deliberately scrolled away from the bottom", () => {
+    const prev = snap({ scrollTop: 400, scrollHeight: 2000, anchorTop: 80 });
+    const next = snap({ scrollTop: 400, scrollHeight: 2200, anchorTop: 80 });
+    const plan = planScrollCorrection(prev, next, { autoStick: true });
+    // 1000px from the bottom: growth happens below the viewport, so nothing moves.
+    assert.equal(plan.kind, "hold");
+    assert.equal(bottomScrollTop({ scrollHeight: 2200, clientHeight: 600 }), 1600);
+  });
+
+  it("clamps the compensated position to the valid scroll range", () => {
+    const prev = snap({ scrollTop: 20, scrollHeight: 1000, anchorTop: 10 });
+    const next = snap({ scrollTop: 20, scrollHeight: 700, anchorTop: -200 });
+    const plan = planScrollCorrection(prev, next, { autoStick: false });
+    assert.equal(plan.kind, "compensate");
+    if (plan.kind !== "compensate") return;
+    assert.equal(plan.top, 0);
+  });
+
+  it("holds position when content grows without an anchor while scrolled up", () => {
+    const prev = snap({ scrollTop: 600, scrollHeight: 2000, anchorTop: null });
+    const next = snap({ scrollTop: 600, scrollHeight: 2150, anchorTop: null });
+    assert.deepEqual(planScrollCorrection(prev, next, { autoStick: false }), { kind: "hold" });
+  });
+});
+
+describe("streamSlide and collapse busy guards", () => {
+  it("caps carried slide distance and eases monotonically to rest", () => {
+    assert.equal(nextSlideFrom(0, 40), 40);
+    assert.equal(nextSlideFrom(1180, 100), SLIDE_MAX_PX);
+    assert.equal(slideOffsetAt(100, 0, 200), 100);
+    assert.equal(slideOffsetAt(100, 200, 200), 0);
+    const mid = slideOffsetAt(100, 100, 200);
+    assert.ok(mid > 0 && mid < 50, `expected ease-out midpoint < 50, got ${mid}`);
+  });
+
+  it("tightens duration immediately on faster arrivals and resets after idle pauses", () => {
+    assert.equal(slideDurationMs(null), SLIDE_MAX_MS);
+    assert.equal(slideDurationMs(500), SLIDE_MAX_MS);
+    assert.equal(slideDurationMs(20), SLIDE_MIN_MS);
+    const first = smoothGrowthGapMs(null, 180);
+    assert.equal(first, 180);
+    // Faster arrival drops immediately rather than lagging behind an older slow average.
+    assert.equal(smoothGrowthGapMs(180, 70), 70);
+    // Slower arrival smooths upward.
+    const slower = smoothGrowthGapMs(70, 170);
+    assert.ok(slower !== null && slower > 70 && slower < 170);
+    // Long pause resets cadence.
+    assert.equal(smoothGrowthGapMs(70, 500), null);
+  });
+
+  it("stands down when collapse animation or user layout intent is active", () => {
+    const base = {
+      following: true,
+      streaming: true,
+      reducedMotion: false,
+      holding: false,
+      userIntent: false,
+      collapseBusy: false,
+      grewPx: 32,
+    };
+    assert.equal(shouldSlide(base), true);
+    assert.equal(shouldSlide({ ...base, collapseBusy: true }), false);
+    assert.equal(shouldSlide({ ...base, userIntent: true }), false);
+    assert.equal(shouldSlide({ ...base, reducedMotion: true }), false);
+    assert.equal(shouldSlide({ ...base, grewPx: 0.2 }), false);
+  });
+
+  it("tracks collapse busy state cleanly", () => {
+    resetUserLayoutIntent();
+    assert.equal(isCollapseBusy(), false);
+    markCollapseBusy(200);
+    assert.equal(isCollapseBusy(), true);
+    resetUserLayoutIntent();
+    assert.equal(isCollapseBusy(), false);
+  });
+});
+
 describe("canFitSessionPanel", () => {
   it("requires center width >= panelWidth + MIN_CHAT_WIDTH_FOR_SESSION_PANEL", () => {
     const threshold = DEFAULT_SESSION_PANEL_WIDTH + MIN_CHAT_WIDTH_FOR_SESSION_PANEL;
@@ -1362,5 +1671,256 @@ describe("Attention Budget & Background Wake Helpers", () => {
     assert.equal(isBackgroundJobNotice(wakeXml), true);
     assert.equal(isInternalContinuationPrompt(wakeXml), true);
     assert.equal(extractUserPromptText([{ type: "text", text: wakeXml }]), "");
+  });
+});
+
+describe("sessionNotifications", () => {
+  it("prioritizes sidebar badges from question/attention/running/error to unread completion", () => {
+    assert.equal(
+      resolveSidebarSessionBadge({
+        awaitingAnswer: true,
+        needsAttention: true,
+        isRunning: true,
+        hasError: true,
+        unreadCount: 2,
+        lastRunStatus: "completed",
+      }),
+      "question",
+    );
+    assert.equal(
+      resolveSidebarSessionBadge({
+        awaitingAnswer: false,
+        needsAttention: false,
+        isRunning: false,
+        hasError: false,
+        unreadCount: 1,
+        lastRunStatus: "completed",
+      }),
+      "completed",
+    );
+    assert.equal(
+      resolveSidebarSessionBadge({
+        awaitingAnswer: false,
+        needsAttention: false,
+        isRunning: false,
+        hasError: false,
+        unreadCount: 1,
+        lastRunStatus: "aborted",
+      }),
+      null,
+    );
+  });
+
+  it("summarizes workspace status across child sessions", () => {
+    const summary = summarizeWorkspaceStatus(
+      [
+        { sessionId: "s-q" },
+        { sessionId: "s-done" },
+        { sessionId: "s-run" },
+        { sessionId: "s-err" },
+      ],
+      { "s-done": 2 },
+      {
+        "s-q": { pendingUserQuestion: { requestId: "q1" } },
+        "s-done": { lastRunStatus: "completed" },
+        "s-err": { lastRunStatus: "error" },
+      },
+      { "s-run": true },
+    );
+    assert.deepEqual(summary, {
+      questionCount: 1,
+      attentionCount: 0,
+      runningCount: 1,
+      errorCount: 1,
+      completedUnreadCount: 1,
+      unreadTotal: 2,
+    });
+  });
+
+  it("gates system notifications against active focused current sessions", () => {
+    assert.equal(
+      shouldSendSystemNotification({
+        enabled: false,
+        isBackgroundSession: true,
+        isWindowFocused: false,
+        isWindowVisible: false,
+      }),
+      false,
+    );
+    assert.equal(
+      shouldSendSystemNotification({
+        enabled: true,
+        isBackgroundSession: false,
+        isWindowFocused: true,
+        isWindowVisible: true,
+      }),
+      false,
+    );
+    assert.equal(
+      shouldSendSystemNotification({
+        enabled: true,
+        isBackgroundSession: true,
+        isWindowFocused: true,
+        isWindowVisible: true,
+      }),
+      true,
+    );
+    assert.equal(
+      shouldSendSystemNotification({
+        enabled: true,
+        isBackgroundSession: false,
+        isWindowFocused: false,
+        isWindowVisible: false,
+      }),
+      true,
+    );
+  });
+
+  it("normalizes and truncates notification text", () => {
+    assert.equal(summarizeNotificationText("  line1\n\nline2  "), "line1 line2");
+    assert.equal(summarizeNotificationText("abcdef", 5), "abcd…");
+  });
+});
+
+describe("userMessageLayout", () => {
+  it("parses bare URLs, Markdown links, angle-bracket URLs, and www domains while trimming punctuation", () => {
+    const segs = parseUserTextSegments(
+      "参考 (https://en.wikipedia.org/wiki/Foo_(bar)), [设计](https://example.com/a?x=1)，<http://localhost:3000> 以及 www.a.com www.b.com。",
+    );
+    const links = segs.filter((s) => s.type === "link");
+    assert.deepEqual(links, [
+      {
+        type: "link",
+        label: "https://en.wikipedia.org/wiki/Foo_(bar)",
+        href: "https://en.wikipedia.org/wiki/Foo_(bar)",
+      },
+      {
+        type: "link",
+        label: "设计",
+        href: "https://example.com/a?x=1",
+      },
+      {
+        type: "link",
+        label: "http://localhost:3000",
+        href: "http://localhost:3000",
+      },
+      {
+        type: "link",
+        label: "www.a.com",
+        href: "https://www.a.com",
+      },
+      {
+        type: "link",
+        label: "www.b.com",
+        href: "https://www.b.com",
+      },
+    ]);
+    assert.equal(segs.map((s) => (s.type === "link" ? s.label : s.text)).join(""), "参考 (https://en.wikipedia.org/wiki/Foo_(bar)), 设计，http://localhost:3000 以及 www.a.com www.b.com。");
+
+    const cjkAdjacent = parseUserTextSegments("请看https://example.com/docs?q=1，以及打开www.example.org/test这个页面");
+    assert.deepEqual(
+      cjkAdjacent.filter((s) => s.type === "link"),
+      [
+        { type: "link", label: "https://example.com/docs?q=1", href: "https://example.com/docs?q=1" },
+        { type: "link", label: "www.example.org/test", href: "https://www.example.org/test" },
+      ],
+    );
+  });
+
+  it("rejects unsafe schemes and avoids false-positive identifier links", () => {
+    assert.equal(isSafeUserLinkUrl("javascript:alert(1)"), false);
+    assert.equal(isSafeUserLinkUrl("https://example.com"), true);
+    assert.deepEqual(parseUserTextSegments("window.location.href 与 [bad](javascript:alert(1))"), [
+      { type: "text", text: "window.location.href 与 [bad](javascript:alert(1))" },
+    ]);
+  });
+
+  it("groups multiple images into a unified gallery above a single prompt block and drops empty text", () => {
+    const img1 = { type: "image" as const, data: "a", mimeType: "image/png" };
+    const img2 = { type: "image" as const, data: "b", mimeType: "image/jpeg" };
+
+    const mixed = groupUserMessageContent([{ type: "text", text: "看看这两张图" }, img1, img2]);
+    assert.equal(mixed.length, 2);
+    assert.equal(mixed[0].kind, "images");
+    assert.equal(mixed[0].images.length, 2);
+    assert.equal(mixed[1].kind, "text");
+    assert.equal(mixed[1].block.prompt, "看看这两张图");
+
+    const imageOnly = groupUserMessageContent([{ type: "text", text: "   " }, img1]);
+    assert.equal(imageOnly.length, 1);
+    assert.equal(imageOnly[0].kind, "images");
+  });
+});
+
+describe("UX polish, layout hysteresis, command palette, and toast queue", () => {
+  it("applies hysteresis band to canFitSessionPanel when currentlyFits is provided", () => {
+    const threshold = DEFAULT_SESSION_PANEL_WIDTH + MIN_CHAT_WIDTH_FOR_SESSION_PANEL;
+    // Without hysteresis, boundary switches strictly at threshold.
+    assert.equal(canFitSessionPanel(threshold, DEFAULT_SESSION_PANEL_WIDTH), true);
+    assert.equal(canFitSessionPanel(threshold - 1, DEFAULT_SESSION_PANEL_WIDTH), false);
+
+    // When currently mounted, tolerates shrinking up to SESSION_PANEL_FIT_HYSTERESIS px.
+    assert.equal(
+      canFitSessionPanel(threshold - SESSION_PANEL_FIT_HYSTERESIS, DEFAULT_SESSION_PANEL_WIDTH, true),
+      true
+    );
+    assert.equal(
+      canFitSessionPanel(threshold - SESSION_PANEL_FIT_HYSTERESIS - 1, DEFAULT_SESSION_PANEL_WIDTH, true),
+      false
+    );
+
+    // When currently hidden, requires clearing threshold + hysteresis before remounting.
+    assert.equal(
+      canFitSessionPanel(threshold + SESSION_PANEL_FIT_HYSTERESIS - 1, DEFAULT_SESSION_PANEL_WIDTH, false),
+      false
+    );
+    assert.equal(
+      canFitSessionPanel(threshold + SESSION_PANEL_FIT_HYSTERESIS, DEFAULT_SESSION_PANEL_WIDTH, false),
+      true
+    );
+  });
+
+  it("ranks command palette items by priorityBoost and query prefix matches", () => {
+    const items = [
+      { id: "a", category: "session" as const, title: "Fix login", subtitle: "web", priorityBoost: 10 },
+      { id: "b", category: "session" as const, title: "Waiting question", subtitle: "app", priorityBoost: 500 },
+      { id: "c", category: "action" as const, title: "Toggle Theme", keywords: "dark light", priorityBoost: 5 },
+    ];
+
+    const empty = filterAndRankPaletteItems(items, "");
+    assert.deepEqual(
+      empty.map((i) => i.id),
+      ["b", "a", "c"]
+    );
+
+    const matched = filterAndRankPaletteItems(items, "fix web");
+    assert.deepEqual(
+      matched.map((i) => i.id),
+      ["a"]
+    );
+  });
+
+  it("caps visible toasts and supports dismiss/clear", () => {
+    appToast.clear();
+    const ids = [1, 2, 3, 4, 5].map((n) => appToast.info(`Toast ${n}`));
+    let items = useToastStore.getState().items;
+    assert.equal(items.length, 4);
+    assert.deepEqual(
+      items.map((t) => t.title),
+      ["Toast 2", "Toast 3", "Toast 4", "Toast 5"]
+    );
+
+    appToast.dismiss(ids[2]);
+    items = useToastStore.getState().items;
+    assert.equal(items.length, 3);
+    assert.equal(items.some((t) => t.id === ids[2]), false);
+
+    appToast.clear();
+    assert.equal(useToastStore.getState().items.length, 0);
+  });
+
+  it("returns null synchronously from peekHighlightedHtml for plain or uncached code", () => {
+    assert.equal(peekHighlightedHtml("hello", "plain", "dark"), null);
+    assert.equal(peekHighlightedHtml("const uncached = 42;", "typescript", "dark"), null);
   });
 });

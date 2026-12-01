@@ -169,7 +169,7 @@ export const AppDialogHost: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-[110] flex items-center justify-center bg-black/35 backdrop-blur-[1px] p-4"
+      className="pragent-animate-backdrop fixed inset-0 z-[110] flex items-center justify-center bg-black/35 backdrop-blur-[1px] p-4"
       onClick={dismiss}
     >
       <div
@@ -178,7 +178,7 @@ export const AppDialogHost: React.FC = () => {
         aria-modal="true"
         aria-labelledby="app-dialog-title"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[420px] overflow-hidden rounded-[var(--ui-radius-dialog)] border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover"
+        className="pragent-animate-modal w-full max-w-[420px] overflow-hidden rounded-[var(--ui-radius-dialog)] border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover"
       >
         <div className="flex items-center justify-between border-b-[0.5px] border-bd-subtle px-4 py-3">
           <h2 id="app-dialog-title" className="text-[13px] font-semibold text-tx-primary">

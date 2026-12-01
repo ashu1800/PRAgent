@@ -336,7 +336,7 @@ impl LlmProvider for OpenAiChatProvider {
                 content_index: content_idx,
             });
         }
-        if usage.total_tokens > 0 || usage.input > 0 {
+        if usage.total_tokens > 0 || usage.input > 0 || usage.output > 0 || usage.cache_read > 0 {
             let _ = tx.send(LlmStreamEvent::Usage(usage));
         }
         let _ = tx.send(LlmStreamEvent::Done { stop_reason });

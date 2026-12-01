@@ -5,7 +5,7 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Check, Copy } from "lucide-react";
-import { highlightCodeHtml } from "@/lib/shiki";
+import { highlightCodeHtml, peekHighlightedHtml } from "@/lib/shiki";
 import { safeCopyText } from "@/lib/clipboard";
 import { splitStreamingMarkdownBlocks } from "@/lib/markdownBlocks";
 import { remarkGithubAlerts, type GithubAlertKind } from "@/lib/markdownAlerts";
@@ -84,21 +84,21 @@ interface MarkdownRendererProps {
 }
 
 /**
- * Leading+trailing frame throttle so continuous streaming never starves
- * while capping expensive full-Markdown AST rebuilds during rapid output.
+ * VSync-aligned frame throttle: avoids mid-frame `setTimeout` AST rebuilds while
+ * capping expensive Markdown re-parses during rapid streaming bursts.
  */
 function useThrottledText(value: string, delayMs: number): string {
   const [text, setText] = useState(value);
   const lastUpdatedRef = useRef<number>(0);
   const latestValueRef = useRef(value);
-  const timerRef = useRef<number | null>(null);
+  const rafRef = useRef<number | null>(null);
   latestValueRef.current = value;
 
   useEffect(() => {
     if (delayMs <= 0) {
-      if (timerRef.current !== null) {
-        window.clearTimeout(timerRef.current);
-        timerRef.current = null;
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
       }
       lastUpdatedRef.current = 0;
       setText(value);
@@ -107,28 +107,34 @@ function useThrottledText(value: string, delayMs: number): string {
     const now = typeof performance !== "undefined" ? performance.now() : Date.now();
     const elapsed = now - lastUpdatedRef.current;
     if (elapsed >= delayMs) {
-      if (timerRef.current !== null) {
-        window.clearTimeout(timerRef.current);
-        timerRef.current = null;
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
       }
       lastUpdatedRef.current = now;
       setText(value);
       return;
     }
-    if (timerRef.current === null) {
-      timerRef.current = window.setTimeout(() => {
-        timerRef.current = null;
-        lastUpdatedRef.current = typeof performance !== "undefined" ? performance.now() : Date.now();
-        setText(latestValueRef.current);
-      }, delayMs - elapsed);
+    if (rafRef.current === null && typeof requestAnimationFrame === "function") {
+      const wait = () => {
+        const ts = typeof performance !== "undefined" ? performance.now() : Date.now();
+        if (ts - lastUpdatedRef.current >= delayMs) {
+          rafRef.current = null;
+          lastUpdatedRef.current = ts;
+          setText(latestValueRef.current);
+          return;
+        }
+        rafRef.current = requestAnimationFrame(wait);
+      };
+      rafRef.current = requestAnimationFrame(wait);
     }
   }, [value, delayMs]);
 
   useEffect(() => {
     return () => {
-      if (timerRef.current !== null) {
-        window.clearTimeout(timerRef.current);
-        timerRef.current = null;
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
       }
     };
   }, []);
@@ -161,8 +167,10 @@ const ALERT_STYLES: Record<GithubAlertKind, { border: string; label: string }> =
 
 // Hoisted so element types stay referentially stable: inline objects made
 // react-markdown remount every CodeBlock (and re-run Shiki) on each render.
-const REMARK_PLUGINS = [remarkGfm, remarkGithubAlerts, remarkMath];
-const REHYPE_PLUGINS = [rehypeKatex];
+const BASE_REMARK_PLUGINS = [remarkGfm, remarkGithubAlerts];
+const MATH_REMARK_PLUGINS = [remarkGfm, remarkGithubAlerts, remarkMath];
+const EMPTY_REHYPE_PLUGINS: never[] = [];
+const MATH_REHYPE_PLUGINS = [rehypeKatex];
 
 // KaTeX ships ~19 KB of rules + 20 @font-face entries; only messages with math need it.
 // Load once, lazily, on the first chunk that actually contains a math delimiter.
@@ -249,7 +257,7 @@ const MARKDOWN_COMPONENTS: Components = {
                     openUrl(href).catch(() => {});
                   }}
                   rel="noreferrer"
-                  className="text-accent-ink hover:underline cursor-pointer"
+                  className="text-accent-ink underline decoration-accent-ink/40 underline-offset-2 hover:text-accent hover:decoration-accent cursor-pointer"
                 >
                   {children}
                 </a>
@@ -339,18 +347,21 @@ const MARKDOWN_COMPONENTS: Components = {
           },
 };
 
-const SettledMarkdownChunk: React.FC<{ content: string }> = memo(({ content }) => (
-  <StreamingContext.Provider value={false}>
-    <ReactMarkdown
-      remarkPlugins={REMARK_PLUGINS}
-      rehypePlugins={REHYPE_PLUGINS}
-      components={MARKDOWN_COMPONENTS}
-      urlTransform={markdownUrlTransform}
-    >
-      {content}
-    </ReactMarkdown>
-  </StreamingContext.Provider>
-));
+const SettledMarkdownChunk: React.FC<{ content: string }> = memo(({ content }) => {
+  const hasMath = MATH_HINT_RE.test(content);
+  return (
+    <StreamingContext.Provider value={false}>
+      <ReactMarkdown
+        remarkPlugins={hasMath ? MATH_REMARK_PLUGINS : BASE_REMARK_PLUGINS}
+        rehypePlugins={hasMath ? MATH_REHYPE_PLUGINS : EMPTY_REHYPE_PLUGINS}
+        components={MARKDOWN_COMPONENTS}
+        urlTransform={markdownUrlTransform}
+      >
+        {content}
+      </ReactMarkdown>
+    </StreamingContext.Provider>
+  );
+});
 SettledMarkdownChunk.displayName = "SettledMarkdownChunk";
 
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ content, streaming = false }) => {
@@ -373,20 +384,20 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ content
 
   // Smooth pacing re-renders every animation frame; only re-parse Markdown for the
   // mutable tail when streaming, leaving completed prefix blocks memoized.
-  const tailTree = useMemo(
-    () =>
-      tail ? (
-        <ReactMarkdown
-          remarkPlugins={REMARK_PLUGINS}
-          rehypePlugins={REHYPE_PLUGINS}
-          components={MARKDOWN_COMPONENTS}
-          urlTransform={markdownUrlTransform}
-        >
-          {tail}
-        </ReactMarkdown>
-      ) : null,
-    [tail]
-  );
+  const tailTree = useMemo(() => {
+    if (!tail) return null;
+    const hasMath = MATH_HINT_RE.test(tail);
+    return (
+      <ReactMarkdown
+        remarkPlugins={hasMath ? MATH_REMARK_PLUGINS : BASE_REMARK_PLUGINS}
+        rehypePlugins={hasMath ? MATH_REHYPE_PLUGINS : EMPTY_REHYPE_PLUGINS}
+        components={MARKDOWN_COMPONENTS}
+        urlTransform={markdownUrlTransform}
+      >
+        {tail}
+      </ReactMarkdown>
+    );
+  }, [tail]);
 
   return (
     <StreamingContext.Provider value={streaming}>
@@ -405,19 +416,22 @@ MarkdownRenderer.displayName = "MarkdownRenderer";
 const StreamingContext = React.createContext(false);
 
 const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => {
+  const resolvedTheme = useAppStore((s) => s.resolvedTheme);
+  const streaming = React.useContext(StreamingContext);
   const [copied, setCopied] = useState(false);
   const [highlighted, setHighlighted] = useState<{
     code: string;
     lang: string;
     theme: "light" | "dark";
     html: string;
-  } | null>(null);
+  } | null>(() => {
+    if (streaming || code.length > 40_000) return null;
+    const html = peekHighlightedHtml(code, lang, resolvedTheme);
+    return html ? { code, lang, theme: resolvedTheme, html } : null;
+  });
   const copyTimerRef = useRef<number | null>(null);
   const hasMountedRef = useRef(false);
-  const resolvedTheme = useAppStore((s) => s.resolvedTheme);
   const { t } = useI18n();
-
-  const streaming = React.useContext(StreamingContext);
 
   useEffect(() => {
     let cancelled = false;
@@ -425,6 +439,17 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
     // (no flicker, no cache filled with partial snapshots). Highlight once settled.
     if (streaming || code.length > 40_000) {
       setHighlighted(null);
+      return;
+    }
+
+    const syncHtml = peekHighlightedHtml(code, lang, resolvedTheme);
+    if (syncHtml) {
+      setHighlighted((prev) =>
+        prev?.code === code && prev.lang === lang && prev.theme === resolvedTheme && prev.html === syncHtml
+          ? prev
+          : { code, lang, theme: resolvedTheme, html: syncHtml }
+      );
+      hasMountedRef.current = true;
       return;
     }
 

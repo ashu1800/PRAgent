@@ -1,8 +1,10 @@
 import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Atom, ChevronUp } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { markUserLayoutIntent } from "@/lib/layoutIntent";
 import { extractThinkingPreview, formatThinkingDuration } from "@/lib/agentHelpers";
 import { useSmoothStreamText } from "@/lib/useSmoothStreamText";
+import { Collapse } from "@/components/ui/Collapse";
 
 interface ThinkingBlockProps {
   thinking: string;
@@ -107,6 +109,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
         : t("thinking.done", { count: displayedCount });
 
     const toggleExpanded = () => {
+      markUserLayoutIntent();
       setExpanded((prev) => {
         const next = !prev;
         if (next) {
@@ -140,7 +143,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
           )}
         </button>
 
-        {expanded && (
+        <Collapse open={expanded}>
           <div className="mt-0.5 flex flex-col">
             <button
               type="button"
@@ -167,9 +170,9 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
               )}
             </div>
           </div>
-        )}
+        </Collapse>
 
-        {isStreaming && (
+        <Collapse open={isStreaming}>
           <div className="mt-1.5 border-t-[0.5px] border-bd-subtle pt-1.5 flex items-center gap-1.5 text-[13px] leading-[22px] text-accent tabular-nums">
             <DeepThinkingGlyph className="w-3.5 h-3.5 shrink-0" />
             <span>
@@ -178,7 +181,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
               })}
             </span>
           </div>
-        )}
+        </Collapse>
       </div>
     );
   }

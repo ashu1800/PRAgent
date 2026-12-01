@@ -1,6 +1,6 @@
 [package]
 name = "pragent"
-version = "0.4.15"
+version = "0.4.16"
 description = "Pi-compatible native coding agent with DSH-inspired workbench UI"
 authors = ["PRAgent"]
 edition = "2021"
@@ -22,12 +22,13 @@ path = "src/bin/cli.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+tauri-plugin-notification = "2"
 
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
@@ -60,6 +61,7 @@ thiserror = "2"
 dirs = "5"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+encoding_rs = "0.8.44"
 
 [dev-dependencies]
 tao = { version = "0.37", default-features = false, features = ["rwh_06"] }

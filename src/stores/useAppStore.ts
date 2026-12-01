@@ -61,6 +61,7 @@ interface AppStoreState {
   settingsOpen: boolean;
   settingsSection: SettingsSection;
   shortcutsOpen: boolean;
+  commandPaletteOpen: boolean;
   treeModalOpen: boolean;
   sessionSearchTrigger: number;
   sessionSearchTarget: { sessionId: string; entryId: string } | null;
@@ -80,6 +81,7 @@ interface AppStoreState {
   lastThinkingLevel?: ThinkingLevel;
   autoCheckUpdates: boolean;
   enableContextMenu: boolean;
+  systemNotifications: boolean;
 
   hydrateFromPrefs: (prefs: UiPreferences) => void;
   setLocale: (locale: AppLocale) => void;
@@ -112,6 +114,8 @@ interface AppStoreState {
   setSettingsCloseGuard: (guard: (() => Promise<boolean>) | null) => void;
   setShortcutsOpen: (open: boolean) => void;
   toggleShortcuts: () => void;
+  setCommandPaletteOpen: (open: boolean) => void;
+  toggleCommandPalette: () => void;
   setTreeModalOpen: (open: boolean) => void;
   triggerSessionSearch: () => void;
   recordSessionVisit: (sessionPath: string) => void;
@@ -129,6 +133,7 @@ interface AppStoreState {
   setLastModelChoice: (provider?: string, modelId?: string, thinkingLevel?: ThinkingLevel) => void;
   setAutoCheckUpdates: (enabled: boolean) => void;
   setEnableContextMenu: (enabled: boolean) => void;
+  setSystemNotifications: (enabled: boolean) => void;
   persistPrefs: () => void;
 }
 
@@ -366,6 +371,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   settingsDirty: false,
   settingsCloseGuard: null,
   shortcutsOpen: false,
+  commandPaletteOpen: false,
   treeModalOpen: false,
   sessionSearchTrigger: 0,
   sessionSearchTarget: null,
@@ -384,6 +390,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   lastThinkingLevel: undefined,
   autoCheckUpdates: true,
   enableContextMenu: false,
+  systemNotifications: true,
 
   hydrateFromPrefs(prefs) {
     const resolved = applyDomTheme(prefs.theme, prefs.fontSize);
@@ -430,6 +437,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       lastThinkingLevel,
       autoCheckUpdates: prefs.autoCheckUpdates ?? true,
       enableContextMenu: prefs.enableContextMenu ?? false,
+      systemNotifications: prefs.systemNotifications ?? true,
     });
   },
 
@@ -560,6 +568,14 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
   toggleShortcuts() {
     set((s) => ({ shortcutsOpen: !s.shortcutsOpen }));
+  },
+
+  setCommandPaletteOpen(open) {
+    set({ commandPaletteOpen: open });
+  },
+
+  toggleCommandPalette() {
+    set((s) => ({ commandPaletteOpen: !s.commandPaletteOpen }));
   },
 
   setTreeModalOpen(open) {
@@ -736,6 +752,11 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     get().persistPrefs();
   },
 
+  setSystemNotifications(enabled) {
+    set({ systemNotifications: enabled });
+    get().persistPrefs();
+  },
+
   persistPrefs() {
     const s = get();
     api
@@ -767,6 +788,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         lastThinkingLevel: s.lastThinkingLevel,
         autoCheckUpdates: s.autoCheckUpdates,
         enableContextMenu: s.enableContextMenu,
+        systemNotifications: s.systemNotifications,
       })
       .catch(() => {});
   },

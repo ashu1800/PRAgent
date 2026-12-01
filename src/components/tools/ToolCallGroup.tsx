@@ -6,9 +6,12 @@ import {
   Loader2,
 } from "lucide-react";
 import { useI18n, type I18nKey } from "@/lib/i18n";
+import { formatToolDuration } from "@/lib/agentHelpers";
+import { markUserLayoutIntent } from "@/lib/layoutIntent";
 import { isToolSummaryError } from "@/lib/processSegments";
 import { useAppStore } from "@/stores/useAppStore";
 import { ToolCard, type ToolCardProps } from "./ToolCard";
+import { Collapse } from "@/components/ui/Collapse";
 
 interface ToolCallGroupProps {
   calls: ToolCardProps[];
@@ -254,7 +257,10 @@ const GroupedCallsInner: React.FC<{
       {/* DSH Fold Header matching ">_ 执行了命令，已读取图片，修改了文件" */}
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          markUserLayoutIntent();
+          setOpen((v) => !v);
+        }}
         className="group flex items-center gap-1.5 py-0.5 px-1 -mx-1 rounded-lg text-[13px] leading-[24px] text-tx-tertiary hover:bg-hover hover:text-tx-secondary transition-colors self-start max-w-full cursor-pointer"
       >
         {runningCall ? (
@@ -282,7 +288,7 @@ const GroupedCallsInner: React.FC<{
           </span>
         ) : totalDurationMs > 0 ? (
           <span className="text-[11px] text-tx-muted shrink-0 tabular-nums">
-            {totalDurationMs}ms
+            {formatToolDuration(totalDurationMs)}
           </span>
         ) : null}
         <span className="text-tx-muted opacity-50 group-hover:opacity-100 transition-opacity shrink-0">
@@ -295,13 +301,13 @@ const GroupedCallsInner: React.FC<{
         <CallsDiffStat diff={diffStat} />
       </button>
 
-      {open && (
+      <Collapse open={open}>
         <div className="mt-1 mb-1 ml-[10px] pl-3 border-l-[0.5px] border-bd-strong flex flex-col gap-0.5">
           {calls.map((c) => (
             <ToolCard key={c.toolCallId} {...c} />
           ))}
         </div>
-      )}
+      </Collapse>
     </div>
   );
 };

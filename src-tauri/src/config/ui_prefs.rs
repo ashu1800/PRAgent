@@ -70,6 +70,8 @@ pub struct UiPreferences {
     pub auto_check_updates: bool,
     #[serde(default)]
     pub enable_context_menu: bool,
+    #[serde(default = "default_true")]
+    pub system_notifications: bool,
 }
 
 impl Default for UiPreferences {
@@ -102,6 +104,7 @@ impl Default for UiPreferences {
             last_thinking_level: None,
             auto_check_updates: true,
             enable_context_menu: false,
+            system_notifications: true,
         }
     }
 }

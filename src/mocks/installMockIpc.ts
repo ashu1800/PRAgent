@@ -1,12 +1,13 @@
 // Browser-only IPC mock. Loaded from main.tsx when VITE_MOCK_IPC=1; never bundled otherwise.
 // Every command in src/lib/tauri.ts resolves here; unknown commands warn and resolve null so the
 // UI stays up instead of white-screening.
+import { invoke } from "@tauri-apps/api/core";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import { getPresetModel, isPresetAvailable } from "@/lib/modelPresets";
 import type { NavigationRequest, NavigationResult, PullRequestLookup, RunReport, SessionSearchFilters, TaskArtifactEdit, TaskArtifactLink, TaskArtifacts, TaskEvidence, TaskEvidenceTarget } from "@/types/ipc";
 import { appendTraceEvent, type TraceRow } from "@/lib/runTrace";
-import type { AgentStreamEvent, BashJobSnapshot, DisplayEntry, GitFileDiff, GitWorkspaceDiff, McpServerConfig, McpState, McpToolExposure, ModelPreset, ModelPresetChoice, ModelPresets, ModelPresetSlot, ModelRoute, QueuedInput, SessionLoadedState, TerminalEvent, UserQuestion, UserQuestionReply, UserQuestionResult } from "@/types/ipc";
+import type { AgentStreamEvent, BashJobSnapshot, DisplayEntry, GitFileDiff, GitWorkspaceDiff, ImageAttachment, McpServerConfig, McpState, McpToolExposure, ModelPreset, ModelPresetChoice, ModelPresets, ModelPresetSlot, ModelRoute, QueuedInput, SessionLoadedState, TerminalEvent, UserQuestion, UserQuestionReply, UserQuestionResult } from "@/types/ipc";
 import {
   FILE_TREE,
   GIT_DIFF,
@@ -28,6 +29,7 @@ interface MockProbe {
   calls: string[];
   activeRuns: number;
   turnRenders?: Record<string, number>;
+  notifications?: Array<{ title: string; body?: string; extra?: Record<string, unknown> }>;
 }
 
 declare global {
@@ -139,6 +141,7 @@ async function streamReply(sessionId: string, text: string, ch: ChannelRef, save
     return;
   }
   if (text.startsWith("测试问答")) {
+    if (text.includes("延迟")) await sleep(300);
     const question: UserQuestion = {
       question: "这次变更优先兼容还是精简？",
       options: text.includes("纯文字") ? [] : [
@@ -285,6 +288,21 @@ export function installMockIpc() {
   });
   const probe: MockProbe = { scenario, theme, calls: [], activeRuns: 0 };
   window.__PRAGENT_MOCK__ = probe;
+  if (typeof window !== "undefined") {
+    class MockTauriNotification {
+      static permission: NotificationPermission = "granted";
+      static requestPermission = async () => "granted" as NotificationPermission;
+      constructor(title: string, options?: NotificationOptions & { extra?: Record<string, unknown> }) {
+        void invoke("plugin:notification|notify", {
+          options: { ...(options ?? {}), title },
+        });
+      }
+    }
+    Object.defineProperty(window, "Notification", {
+      value: MockTauriNotification,
+      configurable: true,
+    });
+  }
   const session = buildSession(scenario);
   const mockSearchBranch = new URLSearchParams(window.location.search).has("searchBranch");
   const oldSearchEntry: DisplayEntry = {
@@ -1238,16 +1256,43 @@ export function installMockIpc() {
         case "agent_run_report": return mockRunReports.get(p.sessionId) ?? null;
         case "agent_prompt": {
           const run = mockRuns.get(p.sessionId);
+          const promptText = String(p.text ?? "");
+          const promptImages = Array.isArray(p.images) ? (p.images as ImageAttachment[]) : [];
           if (run) {
             run.items.push({
-              id: crypto.randomUUID(), text: String(p.text ?? ""), images: p.images ?? [],
+              id: crypto.randomUUID(), text: promptText, images: promptImages,
               mode: p.mode === "followUp" ? "followUp" : "steer", createdAt: Date.now(),
             });
             emitMockQueue(p.sessionId, run);
             return { runId: run.runId, queued: true };
           }
-          void streamReply(p.sessionId, String(p.text ?? ""), p.onEvent as ChannelRef, (entries) => {
-            questionEntries.set(p.sessionId, [...(questionEntries.get(p.sessionId) ?? []), ...entries]);
+          void streamReply(p.sessionId, promptText, p.onEvent as ChannelRef, (entries) => {
+            const hasUserEntry = entries.some(
+              (entry) => entry.kind === "message" && entry.message.role === "user"
+            );
+            const persisted = hasUserEntry
+              ? entries
+              : [
+                  {
+                    kind: "message" as const,
+                    id: `mock-user-${Date.now()}-${Math.random()}`,
+                    timestamp: new Date().toISOString(),
+                    message: {
+                      role: "user" as const,
+                      timestamp: Date.now(),
+                      content: [
+                        { type: "text" as const, text: promptText },
+                        ...promptImages.map((im) => ({
+                          type: "image" as const,
+                          data: im.data,
+                          mimeType: im.mimeType,
+                        })),
+                      ],
+                    },
+                  },
+                  ...entries,
+                ];
+            questionEntries.set(p.sessionId, [...(questionEntries.get(p.sessionId) ?? []), ...persisted]);
           }, undefined, fallbackByProject.get(MOCK_CWD));
           return { runId: mockRuns.get(p.sessionId)?.runId, queued: false };
         }
@@ -1498,6 +1543,29 @@ export function installMockIpc() {
           return navigator.clipboard?.writeText(String(p.text ?? "")).then(() => null);
         case "plugin:dialog|save":
           return null;
+        case "plugin:notification|is_permission_granted":
+          return true;
+        case "plugin:notification|request_permission":
+          return "granted";
+        case "plugin:notification|register_listener":
+          return null;
+        case "plugin:notification|notify": {
+          const opt = (p.options ?? p) as {
+            title?: unknown;
+            body?: unknown;
+            extra?: unknown;
+          };
+          probe.notifications ??= [];
+          probe.notifications.push({
+            title: String(opt.title ?? ""),
+            body: typeof opt.body === "string" ? opt.body : undefined,
+            extra:
+              opt.extra && typeof opt.extra === "object"
+                ? (opt.extra as Record<string, unknown>)
+                : undefined,
+          });
+          return null;
+        }
       }
       if (cmd.startsWith("plugin:window|")) return null;
       console.warn(`[mock-ipc] unhandled command: ${cmd}`, payload);

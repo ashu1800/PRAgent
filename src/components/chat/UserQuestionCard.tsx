@@ -50,7 +50,7 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
           void submit({ type: "answer", optionId, text: answer || undefined });
         }
       }}
-      className="my-4 overflow-hidden rounded-2xl border border-bd-strong bg-elevated dsw-shadow-popover"
+      className="mb-2 overflow-hidden rounded-2xl border border-bd-strong bg-elevated dsw-shadow-popover"
     >
       <h3 id={`${formId}-title`} className="flex items-center gap-2 border-b border-bd-subtle px-4 py-2.5 text-sm font-semibold text-tx-primary">
         <MessageCircleQuestion aria-hidden="true" className="h-4 w-4 shrink-0 text-accent" />
@@ -59,7 +59,7 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
           {t("session.status.awaitingAnswer")}
         </span>
       </h3>
-      <div className="max-h-[min(55vh,28rem)] space-y-3 overflow-y-auto overscroll-contain px-4 py-3">
+      <div className="max-h-[min(42vh,22rem)] space-y-3 overflow-y-auto overscroll-contain px-4 py-3">
         <p id={`${formId}-question`} className="whitespace-pre-wrap break-words text-sm leading-relaxed text-tx-primary">
           {request.question.question}
         </p>

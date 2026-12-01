@@ -10,10 +10,15 @@ pub mod schedule;
 pub mod session;
 pub mod subagent;
 pub mod terminal;
+pub mod text_encoding;
 pub mod tools;
+pub mod tray;
 pub mod workspace;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+
+use tauri::Manager;
 
 use agent::state::{AppRuntimeState, CliStartupOptions};
 use terminal::pty::TerminalManager;
@@ -32,6 +37,8 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
     }
     let terminal_mgr = Arc::new(TerminalManager::new());
 
+    let exit_requested = Arc::new(AtomicBool::new(false));
+    let exit_for_run = Arc::clone(&exit_requested);
     let rt_for_exit = Arc::clone(&runtime_state);
     let tm_for_exit = Arc::clone(&terminal_mgr);
 
@@ -41,9 +48,30 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(runtime_state)
         .manage(terminal_mgr)
         .manage(workspace::remote::RemoteWorkspaceManager::default())
+        .manage(tray::TrayExitState(exit_requested))
+        .setup(|app| {
+            tray::setup_tray(app.handle())?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    let should_exit = window
+                        .app_handle()
+                        .try_state::<tray::TrayExitState>()
+                        .map(|s| s.0.load(Ordering::SeqCst))
+                        .unwrap_or(false);
+                    if !should_exit {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             commands::remote_workspace_cmd::remote_workspace_connect_wsl,
             commands::remote_workspace_cmd::remote_workspace_connect_ssh,
@@ -180,8 +208,22 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
         ])
         .build(tauri::generate_context!())
         .expect("error while building PRAgent")
-        .run(move |_app_handle, event| {
-            if let tauri::RunEvent::Exit = event {
+        .run(move |app_handle, event| match event {
+            tauri::RunEvent::ExitRequested { api, code, .. } => {
+                let should_exit = code.is_some() || exit_for_run.load(Ordering::SeqCst);
+                if !should_exit {
+                    api.prevent_exit();
+                }
+            }
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } => {
+                tray::show_main_window(app_handle);
+            }
+            tauri::RunEvent::Exit => {
+                let _ = app_handle;
                 for entry in rt_for_exit.active_runs.iter() {
                     entry.value().cancel.cancel();
                 }
@@ -189,6 +231,7 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
                 tauri::async_runtime::block_on(workspace::navigation::shutdown());
                 tm_for_exit.kill_all();
             }
+            _ => {}
         });
 }
 
@@ -448,6 +491,49 @@ mod tests {
         };
         assert!(text2.contains("line-2500"));
         assert_eq!(page2.details.as_ref().unwrap()["truncated"], false);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_read_decodes_gbk_text_file() {
+        let dir = std::env::temp_dir().join(format!("pragent-read-gbk-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("错误记录.txt");
+        // "保存注册数量失败" written as GBK, the Windows Chinese default code page.
+        std::fs::write(
+            &file,
+            [
+                0xB1, 0xA3, 0xB4, 0xE6, 0xD7, 0xA2, 0xB2, 0xE1, 0xCA, 0xFD, 0xC1, 0xBF, 0xCA, 0xA7,
+                0xB0, 0xDC,
+            ],
+        )
+        .unwrap();
+
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            supports_image: false,
+            shell_path_override: None,
+            shell_isolation: Default::default(),
+            output_tx: None,
+            allow_outside_workspace: false,
+            file_rewind: None,
+            jobs: None,
+            web_search: None,
+        };
+        let out = ReadTool
+            .execute(
+                serde_json::json!({ "path": "错误记录.txt" }),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "GBK text should not be rejected as binary");
+        let crate::llm::ToolResultContentPart::Text { text } = &out.content[0] else {
+            panic!("expected text");
+        };
+        assert_eq!(text.trim_end(), "1| 保存注册数量失败");
+        assert_eq!(out.details.as_ref().unwrap()["encoding"], "gb18030");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

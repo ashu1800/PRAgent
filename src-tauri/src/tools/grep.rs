@@ -351,7 +351,7 @@ fn run_grep_blocking(
                     line_buf.pop();
                 }
                 line_no += 1;
-                let s = String::from_utf8_lossy(&line_buf);
+                let s = crate::text_encoding::decode_line(&line_buf);
                 if !regex.is_match(&s) {
                     continue;
                 }
@@ -436,7 +436,7 @@ fn run_grep_blocking(
             let Ok(raw_bytes) = line_res else {
                 break;
             };
-            let mut s = String::from_utf8_lossy(&raw_bytes).into_owned();
+            let mut s = crate::text_encoding::decode_line(&raw_bytes).into_owned();
             if s.ends_with('\r') {
                 s.pop();
             }

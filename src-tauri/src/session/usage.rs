@@ -6,7 +6,9 @@ use serde::Serialize;
 
 use crate::config::models::{build_resolved_providers, load_models_config, ModelCost};
 use crate::config::paths::PiPaths;
-use crate::config::pricing::{calculate_cost_usd, lookup_builtin_model_cost};
+use crate::config::pricing::{
+    calculate_cost_usd, has_positive_model_cost, lookup_builtin_model_cost,
+};
 use crate::error::AppResult;
 use crate::llm::{AgentMessage, AssistantContentPart, ToolResultContentPart, UserContentPart};
 use crate::session::schema::{SessionHeader, SessionLine, SessionPayload};
@@ -409,6 +411,7 @@ pub fn collect_usage_stats_from_dir_with_costs(
                                 .unwrap_or_else(|| model.clone());
                             let turn_cost_usd = model_costs
                                 .get(&lookup_key)
+                                .filter(|cost| has_positive_model_cost(cost))
                                 .cloned()
                                 .or_else(|| lookup_builtin_model_cost(&model))
                                 .map(|cost| {

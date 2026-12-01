@@ -43,6 +43,7 @@ export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
 
   const dragging = useRef(false);
   const dragCleanupRef = useRef<(() => void) | null>(null);
+  const asideRef = useRef<HTMLElement>(null);
   // Latch: once the terminal has been opened it stays mounted (PTY + scrollback) for the
   // life of the workbench, but it is never loaded before the first time it is needed.
   const [terminalMounted, setTerminalMounted] = useState(false);
@@ -57,23 +58,53 @@ export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
     };
   }, []);
 
-  const onMouseDown = (e: React.MouseEvent) => {
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
     e.preventDefault();
     dragCleanupRef.current?.();
     dragging.current = true;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
     const startX = e.clientX;
     const startWidth = workbenchWidth;
+    let latestWidth = startWidth;
+    let rafId: number | null = null;
+    const prevCursor = document.body.style.cursor;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
 
-    const onMove = (me: MouseEvent) => {
+    const applyDomWidth = (width: number) => {
+      const clamped = Math.max(320, Math.min(900, Math.round(width)));
+      latestWidth = clamped;
+      if (asideRef.current) {
+        asideRef.current.style.width = `${clamped}px`;
+      }
+    };
+
+    const onMove = (pe: PointerEvent) => {
       if (!dragging.current) return;
-      const delta = startX - me.clientX;
-      setWorkbenchWidth(startWidth + delta);
+      const delta = startX - pe.clientX;
+      latestWidth = Math.max(320, Math.min(900, Math.round(startWidth + delta)));
+      if (rafId === null) {
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          applyDomWidth(latestWidth);
+        });
+      }
     };
 
     const cleanup = () => {
       dragging.current = false;
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("blur", onCancel);
       if (dragCleanupRef.current === cleanup) {
         dragCleanupRef.current = null;
       }
@@ -81,26 +112,43 @@ export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
 
     const onUp = () => {
       cleanup();
+      setWorkbenchWidth(latestWidth);
       persistPrefs();
     };
 
+    const onCancel = () => {
+      cleanup();
+      if (asideRef.current) asideRef.current.style.width = `${startWidth}px`;
+      setWorkbenchWidth(startWidth);
+    };
+
     dragCleanupRef.current = cleanup;
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("blur", onCancel);
   };
 
   return (
     <aside
+      ref={asideRef}
       style={{ width: workbenchWidth }}
       aria-hidden={!visible}
       className={`relative h-full shrink-0 flex-col border-l-[0.5px] border-bd-divider bg-canvas max-md:fixed max-md:right-0 max-md:top-[var(--ui-titlebar-h)] max-md:bottom-0 max-md:z-40 max-md:shadow-2xl ${
-        visible ? "flex" : "hidden"
+        visible ? "flex pragent-animate-popover" : "hidden"
       }`}
     >
       {/* 8px straddling drag handle */}
       <div
-        onMouseDown={onMouseDown}
-        className="absolute -left-1 top-0 bottom-0 w-2 cursor-col-resize z-20 group"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={t("wb.resizeTip")}
+        onPointerDown={onPointerDown}
+        onDoubleClick={() => {
+          setWorkbenchWidth(420);
+          persistPrefs();
+        }}
+        className="absolute -left-1 top-0 bottom-0 w-2 cursor-col-resize z-20 group touch-none"
         title={t("wb.resizeTip")}
       >
         <div className="mx-auto h-full w-[2px] bg-transparent group-hover:bg-accent/50 transition-colors" />

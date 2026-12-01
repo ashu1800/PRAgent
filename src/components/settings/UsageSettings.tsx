@@ -441,7 +441,7 @@ export const UsageSettings: React.FC = () => {
         <div className="flex flex-wrap items-center gap-6">
           {/* SVG Donut Chart */}
           <div className="relative flex h-[108px] w-[108px] shrink-0 items-center justify-center">
-            <svg viewBox="0 0 100 100" className="h-full w-full -rotate-90">
+            <svg viewBox="0 0 100 100" shapeRendering="geometricPrecision" className="h-full w-full">
               <circle
                 cx="50"
                 cy="50"
@@ -450,24 +450,26 @@ export const UsageSettings: React.FC = () => {
                 stroke="var(--dsw-bg-active)"
                 strokeWidth="12"
               />
-              {activeBreakdown.map((item) => {
-                const segLen = (item.pct / 100) * circumference;
-                const dashOffset = -cumulativeDash;
-                cumulativeDash += segLen;
-                return (
-                  <circle
-                    key={item.id}
-                    cx="50"
-                    cy="50"
-                    r={radius}
-                    fill="none"
-                    stroke={item.color}
-                    strokeWidth="12"
-                    strokeDasharray={`${segLen} ${circumference}`}
-                    strokeDashoffset={dashOffset}
-                  />
-                );
-              })}
+              <g transform="rotate(-90 50 50)">
+                {activeBreakdown.map((item) => {
+                  const segLen = (item.pct / 100) * circumference;
+                  const dashOffset = -cumulativeDash;
+                  cumulativeDash += segLen;
+                  return (
+                    <circle
+                      key={item.id}
+                      cx="50"
+                      cy="50"
+                      r={radius}
+                      fill="none"
+                      stroke={item.color}
+                      strokeWidth="12"
+                      strokeDasharray={`${segLen} ${circumference}`}
+                      strokeDashoffset={dashOffset}
+                    />
+                  );
+                })}
+              </g>
             </svg>
             <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
               <span className="text-[12.5px] font-semibold leading-tight text-tx-primary tabular-nums">

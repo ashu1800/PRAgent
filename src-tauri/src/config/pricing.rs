@@ -48,6 +48,13 @@ const BUILTIN_PRICES: &[BuiltinModelPrice] = &[
         cache_write: 0.0,
     },
     BuiltinModelPrice {
+        id: "gpt-4.5",
+        input: 75.0,
+        output: 150.0,
+        cache_read: 37.5,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
         id: "gpt-5",
         input: 1.25,
         output: 10.0,
@@ -125,6 +132,13 @@ const BUILTIN_PRICES: &[BuiltinModelPrice] = &[
         cache_write: 0.0,
     },
     BuiltinModelPrice {
+        id: "gpt-5.3",
+        input: 1.75,
+        output: 14.0,
+        cache_read: 0.175,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
         id: "gpt-5.3-codex",
         input: 1.75,
         output: 14.0,
@@ -164,6 +178,13 @@ const BUILTIN_PRICES: &[BuiltinModelPrice] = &[
         input: 30.0,
         output: 180.0,
         cache_read: 0.0,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
+        id: "codex-mini",
+        input: 1.5,
+        output: 6.0,
+        cache_read: 0.375,
         cache_write: 0.0,
     },
     BuiltinModelPrice {
@@ -337,6 +358,13 @@ const BUILTIN_PRICES: &[BuiltinModelPrice] = &[
         cache_write: 0.0,
     },
     BuiltinModelPrice {
+        id: "gemini-3-pro",
+        input: 2.0,
+        output: 12.0,
+        cache_read: 0.2,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
         id: "gemini-3-flash",
         input: 0.5,
         output: 3.0,
@@ -355,6 +383,13 @@ const BUILTIN_PRICES: &[BuiltinModelPrice] = &[
         input: 0.25,
         output: 1.5,
         cache_read: 0.025,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
+        id: "gemini-3.5-pro",
+        input: 2.0,
+        output: 12.0,
+        cache_read: 0.2,
         cache_write: 0.0,
     },
     BuiltinModelPrice {
@@ -422,6 +457,13 @@ const BUILTIN_PRICES: &[BuiltinModelPrice] = &[
         cache_write: 0.0,
     },
     BuiltinModelPrice {
+        id: "deepseek-v3.1",
+        input: 0.28,
+        output: 0.42,
+        cache_read: 0.028,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
         id: "deepseek-v3.2",
         input: 0.28,
         output: 0.4,
@@ -443,6 +485,13 @@ const BUILTIN_PRICES: &[BuiltinModelPrice] = &[
         cache_write: 0.0,
     },
     BuiltinModelPrice {
+        id: "deepseek-v4",
+        input: 1.32,
+        output: 3.96,
+        cache_read: 0.044,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
         id: "deepseek-v4-flash",
         input: 0.3,
         output: 1.2,
@@ -457,6 +506,27 @@ const BUILTIN_PRICES: &[BuiltinModelPrice] = &[
         cache_write: 0.0,
     },
     // Zhipu GLM
+    BuiltinModelPrice {
+        id: "glm-4-plus",
+        input: 0.7,
+        output: 0.7,
+        cache_read: 0.0,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
+        id: "glm-4-air",
+        input: 0.14,
+        output: 0.14,
+        cache_read: 0.0,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
+        id: "glm-4-flash",
+        input: 0.01,
+        output: 0.01,
+        cache_read: 0.0,
+        cache_write: 0.0,
+    },
     BuiltinModelPrice {
         id: "glm-4.5",
         input: 0.6,
@@ -479,6 +549,13 @@ const BUILTIN_PRICES: &[BuiltinModelPrice] = &[
         cache_write: 0.0,
     },
     BuiltinModelPrice {
+        id: "glm-4.5-flash",
+        input: 0.01,
+        output: 0.01,
+        cache_read: 0.0,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
         id: "glm-4.5-x",
         input: 2.2,
         output: 8.9,
@@ -493,10 +570,24 @@ const BUILTIN_PRICES: &[BuiltinModelPrice] = &[
         cache_write: 0.0,
     },
     BuiltinModelPrice {
+        id: "glm-4.6-flash",
+        input: 0.01,
+        output: 0.01,
+        cache_read: 0.0,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
         id: "glm-4.7",
         input: 0.6,
         output: 2.2,
         cache_read: 0.11,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
+        id: "glm-4.7-flash",
+        input: 0.01,
+        output: 0.01,
+        cache_read: 0.0,
         cache_write: 0.0,
     },
     BuiltinModelPrice {
@@ -578,6 +669,41 @@ const BUILTIN_PRICES: &[BuiltinModelPrice] = &[
         cache_write: 0.0,
     },
     BuiltinModelPrice {
+        id: "qwen3-flash",
+        input: 0.05,
+        output: 0.2,
+        cache_read: 0.01,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
+        id: "qwen3-plus",
+        input: 0.4,
+        output: 1.2,
+        cache_read: 0.08,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
+        id: "qwen3-max",
+        input: 1.6,
+        output: 6.4,
+        cache_read: 0.32,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
+        id: "qwen3-coder-plus",
+        input: 1.0,
+        output: 5.0,
+        cache_read: 0.2,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
+        id: "qwen3-coder-flash",
+        input: 0.3,
+        output: 1.5,
+        cache_read: 0.06,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
         id: "qwen3-coder-480b-a35b",
         input: 0.45,
         output: 1.8,
@@ -596,6 +722,34 @@ const BUILTIN_PRICES: &[BuiltinModelPrice] = &[
         input: 0.15,
         output: 0.6,
         cache_read: 0.0,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
+        id: "qwen3.5-flash",
+        input: 0.05,
+        output: 0.2,
+        cache_read: 0.01,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
+        id: "qwen3.5-plus",
+        input: 0.4,
+        output: 1.2,
+        cache_read: 0.08,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
+        id: "qwen3.5-max",
+        input: 1.6,
+        output: 6.4,
+        cache_read: 0.32,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
+        id: "qwen3.6-plus",
+        input: 0.4,
+        output: 1.2,
+        cache_read: 0.08,
         cache_write: 0.0,
     },
     BuiltinModelPrice {
@@ -649,6 +803,20 @@ const BUILTIN_PRICES: &[BuiltinModelPrice] = &[
         cache_write: 0.0,
     },
     BuiltinModelPrice {
+        id: "kimi-k2",
+        input: 0.6,
+        output: 2.5,
+        cache_read: 0.15,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
+        id: "kimi-for-coding",
+        input: 0.6,
+        output: 2.5,
+        cache_read: 0.15,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
         id: "kimi-k2.5",
         input: 0.6,
         output: 3.0,
@@ -684,6 +852,13 @@ const BUILTIN_PRICES: &[BuiltinModelPrice] = &[
         cache_write: 2.0,
     },
     // MiniMax
+    BuiltinModelPrice {
+        id: "minimax-text-01",
+        input: 0.2,
+        output: 1.1,
+        cache_read: 0.0,
+        cache_write: 0.0,
+    },
     BuiltinModelPrice {
         id: "minimax-m2",
         input: 0.3,
@@ -811,26 +986,72 @@ fn normalize_model_key(raw: &str) -> String {
     if let Some((_, tail)) = s.rsplit_once('/') {
         s = tail.to_string();
     }
-    if let Some((head, _)) = s.split_once(':') {
-        s = head.to_string();
+    if let Some(rest) = s.strip_prefix('[') {
+        if let Some((_, after)) = rest.split_once(']') {
+            s = after.trim_start().to_string();
+        }
+    }
+    if let Some(idx) = s.find([':', '@', '[', '(']) {
+        s.truncate(idx);
+        s = s.trim_end().to_string();
+    }
+    for region in ["us.", "eu.", "global.", "apac.", "jp.", "au."] {
+        if let Some(rest) = s.strip_prefix(region) {
+            s = rest.to_string();
+            break;
+        }
     }
     // Strip vendor prefix on Bedrock-style dot IDs like `anthropic.claude-...` or `qwen.qwen3-...`
     if let Some((prefix, rest)) = s.split_once('.') {
-        if matches!(prefix, "anthropic" | "qwen" | "minimax" | "deepseek") {
+        if matches!(
+            prefix,
+            "anthropic"
+                | "qwen"
+                | "minimax"
+                | "deepseek"
+                | "google"
+                | "openai"
+                | "zhipu"
+                | "moonshot"
+                | "xai"
+                | "mistralai"
+        ) {
             s = rest.to_string();
         }
     }
     // Strip common trailing version/preview suffixes
-    for suffix in ["-latest", "-preview"] {
-        if let Some(stripped) = s.strip_suffix(suffix) {
-            s = stripped.to_string();
+    for suffix in ["-latest", "-preview", "-exp"] {
+        if s.len() > suffix.len() {
+            if let Some(stripped) = s.strip_suffix(suffix) {
+                s = stripped.to_string();
+            }
         }
     }
-    // Normalize dotted Claude / GLM minor separators when matching canonical entries (e.g., `claude-sonnet-4.6` -> `claude-sonnet-4-6`)
+    // Normalize dotted Claude minor separators and tier-first relay aliases (`claude-4-5-sonnet` -> `claude-sonnet-4-5`)
     if s.starts_with("claude-") {
         s = s.replace('.', "-");
+        if let Some(after_claude) = s.strip_prefix("claude-") {
+            for tier in ["sonnet", "opus", "haiku"] {
+                let marker = format!("-{tier}");
+                if let Some(idx) = after_claude.find(&marker) {
+                    let ver = &after_claude[..idx];
+                    if !ver.is_empty() && ver.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
+                        let tail = &after_claude[idx + marker.len()..];
+                        s = format!("claude-{tier}-{ver}{tail}");
+                    }
+                    break;
+                }
+            }
+        }
     }
     s
+}
+
+pub fn has_positive_model_cost(cost: &ModelCost) -> bool {
+    [cost.input, cost.output, cost.cache_read, cost.cache_write]
+        .into_iter()
+        .flatten()
+        .any(|v| v.is_finite() && v > 0.0)
 }
 
 fn is_prefix_match(candidate: &str, canonical: &str) -> bool {
@@ -908,6 +1129,45 @@ mod tests {
 
         let gemini = lookup_builtin_model_cost("gemini-3.1-pro-preview-customtools").unwrap();
         assert_eq!(gemini.input, Some(2.0));
+
+        assert_eq!(
+            lookup_builtin_model_cost("claude-sonnet-4-6[1m]")
+                .unwrap()
+                .input,
+            Some(3.0)
+        );
+        assert_eq!(
+            lookup_builtin_model_cost("us.anthropic.claude-sonnet-4-6-v1:0")
+                .unwrap()
+                .input,
+            Some(3.0)
+        );
+        assert_eq!(
+            lookup_builtin_model_cost("claude-4.5-sonnet")
+                .unwrap()
+                .input,
+            Some(3.0)
+        );
+        assert_eq!(
+            lookup_builtin_model_cost("kimi-k2-turbo-preview")
+                .unwrap()
+                .input,
+            Some(0.6)
+        );
+        assert_eq!(
+            lookup_builtin_model_cost("qwen3.5-plus").unwrap().input,
+            Some(0.4)
+        );
+        assert_eq!(
+            lookup_builtin_model_cost("glm-4.7-flash").unwrap().input,
+            Some(0.01)
+        );
+        assert!(!has_positive_model_cost(&ModelCost {
+            input: Some(0.0),
+            output: Some(0.0),
+            cache_read: Some(0.0),
+            cache_write: Some(0.0),
+        }));
     }
 
     #[test]

@@ -94,7 +94,7 @@ export function TaskReminders() {
         {count > 0 && <span aria-hidden="true" className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-warning" />}
       </button>
       {open && (
-        <section id={panelId} aria-label={t("taskReminders.title")} className="fixed right-3 top-[var(--ui-titlebar-h)] z-50 w-[min(22rem,calc(100vw-1.5rem))] rounded-xl border border-bd-strong bg-elevated p-3 text-xs text-tx-primary dsw-shadow-popover">
+        <section id={panelId} aria-label={t("taskReminders.title")} className="pragent-animate-popover fixed right-3 top-[var(--ui-titlebar-h)] z-50 w-[min(22rem,calc(100vw-1.5rem))] rounded-xl border border-bd-strong bg-elevated p-3 text-xs text-tx-primary dsw-shadow-popover">
           <h2 className="text-sm font-semibold">{t("taskReminders.title")}</h2>
           {count === 0 && <p className="mt-2 text-tx-secondary">{t("taskReminders.empty")}</p>}
           {error && <p role="alert" className="mt-2 text-danger">{t("taskReminders.unavailable")}</p>}

@@ -1,7 +1,7 @@
 {
   "name": "pragent",
   "private": true,
-  "version": "0.4.15",
+  "version": "0.4.16",
   "packageManager": "pnpm@10.0.0",
   "engines": {
     "node": ">=20"
@@ -22,6 +22,7 @@
     "@tauri-apps/api": "^2.5.0",
     "@tauri-apps/plugin-clipboard-manager": "^2.2.0",
     "@tauri-apps/plugin-dialog": "^2.2.0",
+    "@tauri-apps/plugin-notification": "^2.8.1",
     "@tauri-apps/plugin-opener": "^2.2.0",
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/addon-web-links": "^0.11.0",

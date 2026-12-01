@@ -67,3 +67,34 @@ export function getContextBreakdown(stats: ContextStats): ContextBreakdown {
     freePct: Math.max(0, 100 - systemPromptPct - toolsPct - messagesPct),
   };
 }
+
+export type RingArcGeometry =
+  | { kind: "empty" }
+  | { kind: "full" }
+  | { kind: "arc"; path: string };
+
+/**
+ * Computes exact SVG circular arc geometry starting at 12 o'clock without dash-array or CSS rotation,
+ * preventing Skia dash-tessellation stair-stepping and seam notches on small progress rings.
+ */
+export function describeRingArc(
+  ratio: number,
+  cx: number,
+  cy: number,
+  radius: number
+): RingArcGeometry {
+  const clamped = Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 0;
+  if (clamped <= 0) return { kind: "empty" };
+  if (clamped >= 0.995) return { kind: "full" };
+
+  const startX = cx;
+  const startY = cy - radius;
+  const angleRad = clamped * Math.PI * 2;
+  const endX = cx + radius * Math.sin(angleRad);
+  const endY = cy - radius * Math.cos(angleRad);
+  const largeArc = clamped > 0.5 ? 1 : 0;
+  return {
+    kind: "arc",
+    path: `M ${startX.toFixed(3)} ${startY.toFixed(3)} A ${radius} ${radius} 0 ${largeArc} 1 ${endX.toFixed(3)} ${endY.toFixed(3)}`,
+  };
+}

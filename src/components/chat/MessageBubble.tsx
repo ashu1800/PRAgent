@@ -14,7 +14,9 @@ import {
   RotateCcw,
   Bot,
   Pencil,
+  ZoomIn,
 } from "lucide-react";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import type { DisplayEntry, ToolResultContentPart, ToolResultDetails } from "@/types/ipc";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ThinkingBlock } from "./ThinkingBlock";
@@ -31,6 +33,11 @@ import { ImagePreviewModal, type PreviewImageData } from "@/components/ui/ImageP
 import { Tooltip } from "@/components/ui/Tooltip";
 import { safeCopyText } from "@/lib/clipboard";
 import { stripAttachedFilesXml } from "@/lib/agentHelpers";
+import {
+  groupUserMessageContent,
+  parseUserTextSegments,
+  type UserImageItem,
+} from "@/lib/userMessageLayout";
 
 const EMPTY_LIVE_TOOLS: Record<string, LiveToolExec> = {};
 
@@ -168,7 +175,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
 
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [bashOpen, setBashOpen] = useState(true);
-  const [openAttachmentIdx, setOpenAttachmentIdx] = useState<number | null>(null);
+  const [openAttachmentKey, setOpenAttachmentKey] = useState<string | null>(null);
   const [previewImage, setPreviewImage] = useState<PreviewImageData | null>(null);
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
@@ -504,6 +511,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
       );
     }
 
+    const userGroups = groupUserMessageContent(message.content);
+    const isImageOnlyUserMsg =
+      userGroups.length === 1 && userGroups[0].kind === "images";
+
     return (
       <div data-turn-id={entry.id} className="group my-4 flex flex-col items-end">
         {label && (
@@ -512,59 +523,60 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
             {label}
           </span>
         )}
-        <div className="max-w-[85%] rounded-[var(--ui-radius-composer)] bg-user-bubble px-4 py-2.5 text-[14px] leading-[22px] text-tx-primary">
-          {message.content.map((part, idx) => {
-            if (part.type !== "text") {
+        <div
+          data-user-bubble
+          className={`max-w-[85%] rounded-[var(--ui-radius-composer)] bg-user-bubble text-[14px] leading-[22px] text-tx-primary flex flex-col ${
+            isImageOnlyUserMsg ? "p-2 gap-2" : "px-3.5 py-2.5 gap-2.5"
+          }`}
+        >
+          {userGroups.map((group, gIdx) => {
+            if (group.kind === "images") {
               return (
-                <Tooltip key={idx} content={t("composer.previewImage")}>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setPreviewImage({ data: part.data, mimeType: part.mimeType })
-                    }
-                    aria-label={t("composer.previewImage")}
-                    className="mt-2 block cursor-zoom-in"
-                  >
-                    <img
-                      src={`data:${part.mimeType};base64,${part.data}`}
-                      alt="attachment"
-                      className="max-h-60 rounded-xl border-[0.5px] border-bd-strong"
-                    />
-                  </button>
-                </Tooltip>
+                <UserImageGallery
+                  key={`imgs-${gIdx}`}
+                  images={group.images}
+                  previewLabel={t("composer.previewImage")}
+                  onPreview={(img) => setPreviewImage(img)}
+                />
               );
             }
-            const parsed = splitAttachedFiles(part.text);
+            const { prompt, files, sourceIndex } = group.block;
+            const activeAttachment = openAttachmentKey?.startsWith(`${sourceIndex}:`)
+              ? files[Number(openAttachmentKey.slice(`${sourceIndex}:`.length))]
+              : undefined;
             return (
-              <div key={idx}>
-                {parsed.prompt && (
-                  <div className="whitespace-pre-wrap break-words">{parsed.prompt}</div>
-                )}
-                {parsed.files.length > 0 && (
-                  <div className="mt-2 flex flex-col gap-1.5 border-t-[0.5px] border-bd-subtle pt-2">
+              <div key={`txt-${sourceIndex}`} className="flex flex-col gap-2">
+                {prompt && <UserRichText text={prompt} />}
+                {files.length > 0 && (
+                  <div
+                    className={`flex flex-col gap-1.5 ${
+                      prompt ? "border-t-[0.5px] border-bd-subtle pt-2" : ""
+                    }`}
+                  >
                     <div className="flex flex-wrap gap-1.5">
-                      {parsed.files.map((af, fIdx) => (
-                        <button
-                          key={fIdx}
-                          type="button"
-                          onClick={() =>
-                            setOpenAttachmentIdx((prev) => (prev === fIdx ? null : fIdx))
-                          }
-                          className="inline-flex items-center gap-1 rounded-lg border-[0.5px] border-bd-strong bg-surface/80 px-2 py-0.5 text-[11px] font-mono text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
-                        >
-                          <Paperclip className="w-3 h-3 text-accent shrink-0" />
-                          <span>{af.path}</span>
-                          {af.note && <span className="text-tx-muted">({af.note})</span>}
-                        </button>
-                      ))}
+                      {files.map((af, fIdx) => {
+                        const key = `${sourceIndex}:${fIdx}`;
+                        return (
+                          <button
+                            key={fIdx}
+                            type="button"
+                            onClick={() =>
+                              setOpenAttachmentKey((prev) => (prev === key ? null : key))
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg border-[0.5px] border-bd-strong bg-surface/80 px-2 py-0.5 text-[11px] font-mono text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
+                          >
+                            <Paperclip className="w-3 h-3 text-accent shrink-0" />
+                            <span>{af.path}</span>
+                            {af.note && <span className="text-tx-muted">({af.note})</span>}
+                          </button>
+                        );
+                      })}
                     </div>
-                    {openAttachmentIdx !== null &&
-                      parsed.files[openAttachmentIdx] &&
-                      parsed.files[openAttachmentIdx].body && (
-                        <pre className="max-h-56 overflow-auto rounded-xl border-[0.5px] border-bd-subtle bg-surface/90 p-2.5 text-[11px] font-mono text-tx-secondary whitespace-pre-wrap break-words">
-                          {parsed.files[openAttachmentIdx].body}
-                        </pre>
-                      )}
+                    {activeAttachment && activeAttachment.body && (
+                      <pre className="max-h-56 overflow-auto rounded-xl border-[0.5px] border-bd-subtle bg-surface/90 p-2.5 text-[11px] font-mono text-tx-secondary whitespace-pre-wrap break-words">
+                        {activeAttachment.body}
+                      </pre>
+                    )}
                   </div>
                 )}
               </div>
@@ -698,49 +710,77 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
 
 MessageBubble.displayName = "MessageBubble";
 
-interface ParsedAttachedFile {
-  path: string;
-  note?: string;
-  body: string;
-}
+const UserRichText: React.FC<{ text: string }> = memo(({ text }) => {
+  const segments = parseUserTextSegments(text);
+  return (
+    <div className="whitespace-pre-wrap break-words">
+      {segments.map((seg, idx) =>
+        seg.type === "link" ? (
+          <a
+            key={idx}
+            href={seg.href}
+            title={seg.href}
+            rel="noreferrer"
+            onClick={(e) => {
+              e.preventDefault();
+              openUrl(seg.href).catch(() => {});
+            }}
+            className="text-accent-ink underline decoration-accent-ink/45 underline-offset-2 hover:text-accent hover:decoration-accent transition-colors cursor-pointer break-all"
+          >
+            {seg.label}
+          </a>
+        ) : (
+          <React.Fragment key={idx}>{seg.text}</React.Fragment>
+        )
+      )}
+    </div>
+  );
+});
 
-function splitAttachedFiles(raw: string): { prompt: string; files: ParsedAttachedFile[] } {
-  const marker = "\n\n<attached_files>\n";
-  const endMarker = "\n</attached_files>";
-  const start = raw.indexOf(marker);
-  const end = raw.lastIndexOf(endMarker);
-  if (start < 0 || end <= start) {
-    return { prompt: raw, files: [] };
-  }
+UserRichText.displayName = "UserRichText";
 
-  const prompt = raw.slice(0, start);
-  const inner = raw.slice(start + marker.length, end);
-  const files: ParsedAttachedFile[] = [];
+const UserImageGallery: React.FC<{
+  images: UserImageItem[];
+  previewLabel: string;
+  onPreview: (img: PreviewImageData) => void;
+}> = memo(({ images, previewLabel, onPreview }) => {
+  const single = images.length === 1;
+  return (
+    <div
+      data-user-image-gallery
+      className={single ? "flex flex-col items-start" : "flex flex-wrap gap-2"}
+    >
+      {images.map((im) => (
+        <Tooltip key={im.sourceIndex} content={previewLabel}>
+          <button
+            type="button"
+            onClick={() => onPreview({ data: im.data, mimeType: im.mimeType })}
+            aria-label={previewLabel}
+            className="group/img relative block w-fit max-w-full overflow-hidden rounded-xl border-[0.5px] border-bd-strong bg-surface/50 cursor-zoom-in transition hover:border-accent/60"
+          >
+            <img
+              src={`data:${im.mimeType};base64,${im.data}`}
+              alt="attachment"
+              className={
+                single
+                  ? "block max-h-64 max-w-[min(100%,340px)] object-contain transition-transform duration-150 group-hover/img:scale-[1.01]"
+                  : "block h-24 w-24 sm:h-28 sm:w-28 object-cover transition-transform duration-150 group-hover/img:scale-[1.03]"
+              }
+            />
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute bottom-1.5 right-1.5 grid h-6 w-6 place-items-center rounded-full bg-black/55 text-white opacity-0 transition-opacity group-hover/img:opacity-100"
+            >
+              <ZoomIn className="h-3.5 w-3.5" />
+            </span>
+          </button>
+        </Tooltip>
+      ))}
+    </div>
+  );
+});
 
-  const selfClosingRe = /<file\s+path="([^"]+)"(?:\s+(?:kind|note)="([^"]+)")?[^>]*\/>/g;
-  const blockRe = /<file\s+path="([^"]+)"(?:\s+truncated="true")?>\n([\s\S]*?)\n<\/file>/g;
-
-  let m: RegExpExecArray | null;
-  while ((m = blockRe.exec(inner)) !== null) {
-    files.push({ path: unescapeAttr(m[1]), body: m[2] });
-  }
-  while ((m = selfClosingRe.exec(inner)) !== null) {
-    files.push({
-      path: unescapeAttr(m[1]),
-      note: m[2] ? unescapeAttr(m[2]) : undefined,
-      body: "",
-    });
-  }
-
-  if (files.length === 0) {
-    return { prompt: raw, files: [] };
-  }
-  return { prompt, files };
-}
-
-function unescapeAttr(s: string): string {
-  return s.replace(/&quot;/g, '"').replace(/&amp;/g, "&");
-}
+UserImageGallery.displayName = "UserImageGallery";
 
 function parseGoalContinuation(raw: string): { round: string; max: string } | null {
   const m = /<goal_continue\s+round="([^"]+)"\s+max="([^"]+)"/.exec(raw);

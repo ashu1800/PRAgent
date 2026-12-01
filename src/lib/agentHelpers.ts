@@ -73,6 +73,29 @@ export function formatTtftDuration(ms: number, locale: "zh-CN" | "en"): string {
   return locale === "zh-CN" ? `${secs}秒` : `${secs}s`;
 }
 
+/**
+ * Formats compact inline tool/command execution durations:
+ * `< 1s` -> `200ms`, `1s..59.9s` -> `22.8s` (drops `.0`), `1m..59m59s` -> `1m 22s`, `>= 1h` -> `1h 5m`.
+ */
+export function formatToolDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "0ms";
+  const roundedMs = Math.round(ms);
+  if (roundedMs < 1000) return `${roundedMs}ms`;
+  const tenths = Math.round(ms / 100);
+  if (tenths < 600) {
+    return `${(tenths / 10).toFixed(1).replace(/\.0$/, "")}s`;
+  }
+  const totalSecs = Math.round(ms / 1000);
+  if (totalSecs < 3600) {
+    const mins = Math.floor(totalSecs / 60);
+    const secs = totalSecs % 60;
+    return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+  }
+  const hours = Math.floor(totalSecs / 3600);
+  const mins = Math.floor((totalSecs % 3600) / 60);
+  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+}
+
 export function computeSessionMetrics(stats: ContextStats): {
   totalTokens: number;
   cacheHitRatePct: number;
@@ -389,4 +412,67 @@ export function reorderWorkspaceOrder(
   const insertIdx = edge === "after" ? targetIdx + 1 : targetIdx;
   withoutSrc.splice(insertIdx, 0, src);
   return withoutSrc;
+}
+
+export interface WorkspaceDropRect {
+  wsKey: string;
+  top: number;
+  bottom: number;
+}
+
+export interface WorkspaceDropTarget {
+  wsKey: string;
+  edge: "before" | "after";
+}
+
+/**
+ * Resolves the workspace drop target and edge from a pointer Y coordinate,
+ * returning `null` when dropping at the pointer position would leave the order unchanged.
+ */
+export function resolveWorkspaceDropTarget(
+  clientY: number,
+  rects: readonly WorkspaceDropRect[],
+  sourceWsKey: string
+): WorkspaceDropTarget | null {
+  if (rects.length < 2) return null;
+  const sourceIdx = rects.findIndex((r) => r.wsKey === sourceWsKey);
+  if (sourceIdx < 0) return null;
+
+  let targetIdx = rects.length - 1;
+  let edge: "before" | "after" = "after";
+
+  if (clientY <= rects[0].top) {
+    targetIdx = 0;
+    edge = "before";
+  } else if (clientY >= rects[rects.length - 1].bottom) {
+    targetIdx = rects.length - 1;
+    edge = "after";
+  } else {
+    for (let i = 0; i < rects.length; i += 1) {
+      const r = rects[i];
+      if (clientY <= r.bottom || i === rects.length - 1) {
+        targetIdx = i;
+        edge = clientY < (r.top + r.bottom) / 2 ? "before" : "after";
+        break;
+      }
+      const next = rects[i + 1];
+      if (clientY < next.top) {
+        const gapMid = (r.bottom + next.top) / 2;
+        if (clientY < gapMid) {
+          targetIdx = i;
+          edge = "after";
+        } else {
+          targetIdx = i + 1;
+          edge = "before";
+        }
+        break;
+      }
+    }
+  }
+
+  const insertAt = edge === "before" ? targetIdx : targetIdx + 1;
+  if (insertAt === sourceIdx || insertAt === sourceIdx + 1) {
+    return null;
+  }
+  return { wsKey: rects[targetIdx].wsKey, edge };
 }

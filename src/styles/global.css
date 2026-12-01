@@ -207,6 +207,47 @@ body,
   );
 }
 
+/*
+ * Animated disclosure used by the thinking preview and the per-turn process block.
+ * `grid-template-rows: 1fr -> 0fr` animates the height without measuring it in JS,
+ * so collapsing a streamed block no longer snaps the conversation by its full height.
+ */
+.dsh-collapse {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows var(--dsh-collapse-ms, 160ms) cubic-bezier(0.4, 0, 0.2, 1);
+}
+.dsh-collapse[data-open="false"] {
+  grid-template-rows: 0fr;
+}
+.dsh-collapse > .dsh-collapse-inner {
+  min-height: 0;
+  overflow: hidden;
+  transition: opacity var(--dsh-collapse-ms, 160ms) ease-out;
+}
+.dsh-collapse[data-open="false"] > .dsh-collapse-inner {
+  opacity: 0;
+}
+
+.pragent-sidebar-collapse {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 130ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+.pragent-sidebar-collapse[data-open="false"] {
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition: grid-template-rows 130ms cubic-bezier(0.4, 0, 0.2, 1), visibility 0s linear 130ms;
+}
+.pragent-sidebar-collapse > .pragent-sidebar-collapse-inner {
+  min-height: 0;
+  overflow: hidden;
+  transition: opacity 130ms ease-out;
+}
+.pragent-sidebar-collapse[data-open="false"] > .pragent-sidebar-collapse-inner {
+  opacity: 0;
+}
+
 .ui-hero-grid {
   background-image:
     linear-gradient(to right, color-mix(in srgb, var(--ui-border-subtle) 50%, transparent) 1px, transparent 1px),
@@ -254,6 +295,7 @@ body,
   --ui-dur-slow: 0ms;
 }
 
+[data-motion="reduced"] .transition,
 [data-motion="reduced"] .transition-colors,
 [data-motion="reduced"] .transition-opacity,
 [data-motion="reduced"] .transition-all,
@@ -262,9 +304,26 @@ body,
 }
 
 [data-motion="reduced"] .animate-spin,
-[data-motion="reduced"] .animate-pulse {
+[data-motion="reduced"] .animate-pulse,
+[data-motion="reduced"] .animate-ping,
+[data-motion="reduced"] .animate-bounce {
   animation-duration: 0.001ms !important;
   animation-iteration-count: 1 !important;
+}
+
+[data-motion="reduced"] .pragent-animate-backdrop,
+[data-motion="reduced"] .pragent-animate-modal,
+[data-motion="reduced"] .pragent-animate-popover,
+[data-motion="reduced"] .pragent-animate-drawer,
+[data-motion="reduced"] .pragent-animate-toast {
+  animation: none !important;
+}
+
+[data-motion="reduced"] .dsh-collapse,
+[data-motion="reduced"] .dsh-collapse > .dsh-collapse-inner,
+[data-motion="reduced"] .pragent-sidebar-collapse,
+[data-motion="reduced"] .pragent-sidebar-collapse > .pragent-sidebar-collapse-inner {
+  transition: none !important;
 }
 
 /* Cosmic pill reasoning level slider (ModelEffortSelector) */
@@ -458,4 +517,82 @@ a.pragent-file-chip code.pragent-file-chip {
 
 a.pragent-file-chip code.pragent-file-chip > svg {
   display: none;
+}
+
+/* Rendering fluidity: isolate historical collapsed turns from active streaming layout/style */
+.pragent-turn-card {
+  contain: layout style;
+}
+
+@keyframes pragent-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes pragent-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes pragent-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes pragent-drawer-in {
+  from {
+    opacity: 0.4;
+    transform: translateX(-18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes pragent-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.pragent-animate-backdrop {
+  animation: pragent-fade-in 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.pragent-animate-modal {
+  animation: pragent-modal-in 170ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pragent-animate-popover {
+  animation: pragent-popover-in 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pragent-animate-drawer {
+  animation: pragent-drawer-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pragent-animate-toast {
+  animation: pragent-toast-in 170ms cubic-bezier(0.22, 1, 0.36, 1);
 }

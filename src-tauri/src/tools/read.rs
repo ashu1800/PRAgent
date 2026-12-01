@@ -141,7 +141,7 @@ impl AgentTool for ReadTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "read".to_string(),
-            description: "Read the contents of a file (lines are prefixed with 1-indexed `<line>| <text>`; omit `<line>| ` prefixes when passing `oldText` to `edit`). Output is capped at 2000 lines or 50KB (whichever is hit first); use `offset` and `limit` to paginate large files. Supports image files (png, jpg, jpeg, gif, webp).".to_string(),
+            description: "Read the contents of a file (lines are prefixed with 1-indexed `<line>| <text>`; omit `<line>| ` prefixes when passing `oldText` to `edit`). Output is capped at 2000 lines or 50KB (whichever is hit first); use `offset` and `limit` to paginate large files. Text files that are not UTF-8 (GB18030/GBK, UTF-16 with or without BOM, Windows-1252) are decoded automatically; the detected encoding is reported in `details.encoding`. Supports image files (png, jpg, jpeg, gif, webp).".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -258,15 +258,18 @@ impl AgentTool for ReadTool {
             )));
         }
         let bytes = tokio::fs::read(&resolved).await?;
-        let text = match String::from_utf8(bytes) {
-            Ok(s) => s,
-            Err(_) => {
+        let decoded = match crate::text_encoding::decode_text(&bytes) {
+            Some(decoded) => decoded,
+            None => {
                 return Ok(err_output(&format!(
-                    "Cannot read binary file as UTF-8 text: {}",
+                    "Cannot read {0} as text: it is not valid UTF-8, GB18030/GBK, UTF-16 or Windows-1252 (it looks like a binary file, e.g. an archive, image or compiled artifact). Use `bash` to inspect the raw bytes (for example `xxd \"{0}\" | head`).",
                     format_display_path(&resolved)
                 )));
             }
         };
+        let encoding = decoded.encoding;
+        let lossy = decoded.had_errors;
+        let text = decoded.text;
 
         let offset = match args.get("offset").and_then(|v| v.as_i64()) {
             Some(n) if n < 1 => {
@@ -300,6 +303,7 @@ impl AgentTool for ReadTool {
                 is_error: false,
                 details: Some(json!({
                     "path": raw_path,
+                    "encoding": encoding,
                     "truncated": false,
                     "totalLines": 0,
                     "shownLines": "0-0"
@@ -362,6 +366,8 @@ impl AgentTool for ReadTool {
             is_error: false,
             details: Some(json!({
                 "path": raw_path,
+                "encoding": encoding,
+                "encodingLossy": lossy,
                 "truncated": truncated,
                 "totalLines": total_lines,
                 "shownLines": format!("{offset}-{end_line}")

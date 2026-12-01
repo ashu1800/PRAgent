@@ -131,6 +131,7 @@ pub async fn app_download_and_install_update(
 
 #[tauri::command]
 pub async fn app_relaunch(app: AppHandle, state: State<'_, Arc<AppRuntimeState>>) -> AppResult<()> {
+    crate::tray::mark_exit_requested(&app);
     let jobs = Arc::clone(&state.jobs);
     tokio::spawn(async move {
         jobs.shutdown().await;

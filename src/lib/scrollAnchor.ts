@@ -1,0 +1,103 @@
+/**
+ * Scroll reconciliation for the conversation scroller.
+ *
+ * The chat needs two opposite behaviours from the same element:
+ *  - while the assistant streams, the viewport must follow the bottom;
+ *  - while the user reads history, any layout change *above* the viewport (a
+ *    thinking block collapsing, a tool group folding, an image loading) must not
+ *    move what they are reading.
+ *
+ * Writing `scrollTop = scrollHeight` on every resize (the previous approach)
+ * only satisfies the first case and makes every collapse yank the content. This
+ * module decides between "stick to the bottom" and "hold the reading anchor"
+ * using two snapshots taken before and after the layout change.
+ *
+ * It is intentionally DOM-free so the rules can be unit tested.
+ */
+
+export interface ScrollSnapshot {
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  /**
+   * Top edge of the element the reader is anchored to, in the scroller's own
+   * client coordinates (i.e. `anchorRect.top - scrollerRect.top`). `null` when
+   * no anchor is available.
+   */
+  anchorTop: number | null;
+}
+
+export interface ScrollCorrectionOptions {
+  /** True while the viewport should follow the newest content. */
+  autoStick: boolean;
+  /** Distance from the bottom still considered "at the bottom" (default 64px). */
+  bottomSlack?: number;
+}
+
+export type ScrollCorrection =
+  /** Pin to the bottom (content grew while following). */
+  | { kind: "stick"; top: number }
+  /** Move by `delta` so the anchor keeps its on-screen position. */
+  | { kind: "compensate"; top: number; delta: number }
+  /** Leave the scroll position alone. */
+  | { kind: "hold" };
+
+const HOLD: ScrollCorrection = { kind: "hold" };
+const EPSILON = 0.5;
+
+function maxScrollTop(snapshot: ScrollSnapshot): number {
+  return Math.max(0, snapshot.scrollHeight - snapshot.clientHeight);
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(Math.max(value, min), max);
+}
+
+/**
+ * Decides what `scrollTop` should become after the layout changed from `prev`
+ * to `next`.
+ *
+ * Order of preference:
+ *  1. Following the stream and the reader was at the bottom → stay at the bottom.
+ *  2. Otherwise keep the reading anchor pixel-stable.
+ *  3. No anchor → fall back to the height delta (a collapse above the viewport
+ *     always equals that delta).
+ */
+export function planScrollCorrection(
+  prev: ScrollSnapshot,
+  next: ScrollSnapshot,
+  options: ScrollCorrectionOptions
+): ScrollCorrection {
+  const slack = options.bottomSlack ?? 64;
+  const limit = maxScrollTop(next);
+  const heightChanged = Math.abs(next.scrollHeight - prev.scrollHeight) >= EPSILON;
+
+  if (options.autoStick) {
+    const distanceBefore = prev.scrollHeight - prev.scrollTop - prev.clientHeight;
+    if (heightChanged && distanceBefore <= slack) {
+      return { kind: "stick", top: limit };
+    }
+  }
+
+  if (prev.anchorTop !== null && next.anchorTop !== null) {
+    const delta = next.anchorTop - prev.anchorTop;
+    if (Math.abs(delta) < EPSILON) return HOLD;
+    const top = clamp(prev.scrollTop + delta, 0, limit);
+    if (Math.abs(top - next.scrollTop) < EPSILON) return HOLD;
+    return { kind: "compensate", top, delta };
+  }
+
+  if (!heightChanged) return HOLD;
+  const delta = next.scrollHeight - prev.scrollHeight;
+  // Without an anchor, positive growth almost always happens below the viewport
+  // (streaming text at the tail); never drag a reader who scrolled up downward.
+  if (delta > 0) return HOLD;
+  const top = clamp(prev.scrollTop + delta, 0, limit);
+  if (Math.abs(top - next.scrollTop) < EPSILON) return HOLD;
+  return { kind: "compensate", top, delta };
+}
+
+/** `scrollTop` that pins the viewport to the bottom for the given metrics. */
+export function bottomScrollTop(snapshot: Pick<ScrollSnapshot, "scrollHeight" | "clientHeight">): number {
+  return maxScrollTop({ ...snapshot, scrollTop: 0, anchorTop: null });
+}

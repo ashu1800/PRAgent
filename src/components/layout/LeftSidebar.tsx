@@ -32,8 +32,15 @@ import {
   normalizeWorkspaceOrderList,
   normalizeWorkspacePathKey,
   reorderWorkspaceOrder,
+  resolveWorkspaceDropTarget,
   sortWorkspaceGroups,
+  type WorkspaceDropTarget,
 } from "@/lib/agentHelpers";
+import {
+  resolveSidebarSessionBadge,
+  summarizeWorkspaceStatus,
+  type SidebarSessionBadgeKind,
+} from "@/lib/sessionNotifications";
 import { useI18n, type I18nKey } from "@/lib/i18n";
 import { appAlert, appConfirm, appPrompt } from "@/components/ui/AppDialog";
 import { BrandLogo } from "@/components/ui/BrandLogo";
@@ -46,8 +53,13 @@ interface LeftSidebarProps {
   onCloseDrawer?: () => void;
 }
 
-const SidebarSessionStatus: React.FC<{ sessionId: string }> = React.memo(({ sessionId }) => {
+function useSidebarSessionBadge(
+  sessionId: string,
+  unreadOverride?: number
+): { badge: SidebarSessionBadgeKind | null; unread: number } {
   const isRunning = useSessionStore((s) => Boolean(s.activeRunSessionIds[sessionId]));
+  const storeUnread = useSessionStore((s) => s.unreadCounts[sessionId] ?? 0);
+  const unread = unreadOverride ?? storeUnread;
   const awaitingAnswer = useSessionStore((s) => Boolean(s.runStates[sessionId]?.pendingUserQuestion));
   const needsAttention = useSessionStore((s) =>
     Boolean(
@@ -61,18 +73,130 @@ const SidebarSessionStatus: React.FC<{ sessionId: string }> = React.memo(({ sess
         s.runStates[sessionId]?.lastRunStatus === "error"
     )
   );
+  const lastRunStatus = useSessionStore((s) => s.runStates[sessionId]?.lastRunStatus ?? null);
+  return {
+    badge: resolveSidebarSessionBadge({
+      awaitingAnswer,
+      needsAttention,
+      isRunning,
+      hasError,
+      unreadCount: unread,
+      lastRunStatus,
+    }),
+    unread,
+  };
+}
+
+const SidebarSessionStatus: React.FC<{ sessionId: string }> = React.memo(({ sessionId }) => {
+  const { badge } = useSidebarSessionBadge(sessionId);
   const { t } = useI18n();
-  if (awaitingAnswer) {
+  if (badge === "question") {
     const label = t("session.status.awaitingAnswer");
-    return <span role="img" aria-label={label} title={label} className="h-2 w-2 rounded-full bg-warning shrink-0" />;
+    return (
+      <span role="img" aria-label={label} title={label} className="relative flex h-2 w-2 shrink-0">
+        <span
+          aria-hidden="true"
+          className="absolute inline-flex h-full w-full animate-ping rounded-full bg-warning opacity-75"
+        />
+        <span aria-hidden="true" className="relative inline-flex h-2 w-2 rounded-full bg-warning" />
+      </span>
+    );
   }
-  if (isRunning) return <Loader2 className="w-3 h-3 shrink-0 animate-spin text-accent" />;
-  if (needsAttention) return <span className="h-2 w-2 rounded-full bg-warning shrink-0" />;
-  if (hasError) return <span className="h-2 w-2 rounded-full bg-danger shrink-0" />;
+  if (badge === "attention") {
+    return <span className="h-2 w-2 rounded-full bg-warning shrink-0" />;
+  }
+  if (badge === "running") {
+    return <Loader2 className="w-3 h-3 shrink-0 animate-spin text-accent" />;
+  }
+  if (badge === "error") {
+    return <span className="h-2 w-2 rounded-full bg-danger shrink-0" />;
+  }
+  if (badge === "completed") {
+    return (
+      <span
+        aria-hidden="true"
+        title={t("sidebar.sessionCompletedHint")}
+        className="h-2 w-2 rounded-full bg-success shrink-0"
+      />
+    );
+  }
   return null;
 });
 
 SidebarSessionStatus.displayName = "SidebarSessionStatus";
+
+const SessionRowRightBadge: React.FC<{
+  sessionId: string;
+  unread: number;
+  relTime: string;
+  isActive: boolean;
+}> = memo(({ sessionId, unread, relTime, isActive }) => {
+  const { badge } = useSidebarSessionBadge(sessionId, unread);
+  const { t } = useI18n();
+
+  if (badge === "question") {
+    return (
+      <span
+        data-session-badge="question"
+        className="shrink-0 rounded-[4px] bg-warning/15 px-1.5 py-[1px] text-[10px] leading-[14px] font-medium text-warning group-hover:hidden"
+      >
+        {t("sidebar.sessionQuestionHint")}
+      </span>
+    );
+  }
+  if (badge === "attention") {
+    return (
+      <span
+        data-session-badge="attention"
+        className="shrink-0 rounded-[4px] bg-warning/15 px-1.5 py-[1px] text-[10px] leading-[14px] font-medium text-warning group-hover:hidden"
+      >
+        {t("sidebar.sessionAttentionHint")}
+      </span>
+    );
+  }
+  if (badge === "error" && unread > 0) {
+    return (
+      <span
+        data-session-badge="error"
+        className="shrink-0 rounded-[4px] bg-danger-bg px-1.5 py-[1px] text-[10px] leading-[14px] font-medium text-danger group-hover:hidden"
+      >
+        {t("sidebar.sessionErrorHint")}
+      </span>
+    );
+  }
+  if (badge === "completed") {
+    return (
+      <span
+        data-session-badge="completed"
+        className="shrink-0 rounded-[4px] bg-success/15 px-1.5 py-[1px] text-[10px] leading-[14px] font-medium text-success tabular-nums group-hover:hidden"
+      >
+        {t("sidebar.sessionCompletedHint")}
+        {unread > 1 ? ` · ${unread}` : ""}
+      </span>
+    );
+  }
+  if (unread > 0) {
+    return (
+      <span className="shrink-0 rounded-[4px] bg-selector px-1.5 py-[1px] text-[11px] leading-[14px] font-medium text-tx-secondary tabular-nums group-hover:hidden">
+        {unread}
+      </span>
+    );
+  }
+  if (relTime) {
+    return (
+      <span
+        className={`shrink-0 text-[11px] tabular-nums group-hover:hidden ${
+          isActive ? "text-tx-secondary" : "text-tx-muted"
+        }`}
+      >
+        {relTime}
+      </span>
+    );
+  }
+  return null;
+});
+
+SessionRowRightBadge.displayName = "SessionRowRightBadge";
 
 function formatRelativeTime(
   iso: string,
@@ -166,20 +290,13 @@ const SessionRow: React.FC<SessionRowProps> = memo(
         {isPinned && <Pin className="w-3 h-3 shrink-0 text-accent" strokeWidth={1.5} />}
         {isolated && <GitBranch className="size-3 shrink-0 text-accent" role="img" aria-label={t("worktree.label")}><title>{cwd}</title></GitBranch>}
         <SidebarSessionStatus sessionId={sessionId} />
-        <span className="truncate min-w-0 flex-1">{label}</span>
-        {unread > 0 ? (
-          <span className="shrink-0 rounded-[4px] bg-selector px-1.5 py-[1px] text-[11px] leading-[14px] font-medium text-tx-secondary tabular-nums group-hover:hidden">
-            {unread}
-          </span>
-        ) : relTime ? (
-          <span
-            className={`shrink-0 text-[11px] tabular-nums group-hover:hidden ${
-              isActive ? "text-tx-secondary" : "text-tx-muted"
-            }`}
-          >
-            {relTime}
-          </span>
-        ) : null}
+        <span className={`truncate min-w-0 flex-1 ${unread > 0 && !isActive ? "font-medium text-tx-primary" : ""}`}>{label}</span>
+        <SessionRowRightBadge
+          sessionId={sessionId}
+          unread={unread}
+          relTime={relTime}
+          isActive={isActive}
+        />
         <Tooltip content={t("sidebar.moreActions")}>
           <button
             type="button"
@@ -278,6 +395,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const currentSessionPath = useSessionStore((s) => s.current?.sessionPath);
   const currentProvider = useSessionStore((s) => s.current?.activeProvider);
   const unreadCounts = useSessionStore((s) => s.unreadCounts);
+  const runStates = useSessionStore((s) => s.runStates);
+  const activeRunSessionIds = useSessionStore((s) => s.activeRunSessionIds);
   const loadSessionList = useSessionStore((s) => s.loadSessionList);
   const createNewSession = useSessionStore((s) => s.createNewSession);
   const openSession = useSessionStore((s) => s.openSession);
@@ -328,36 +447,81 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const [menuSessionPath, setMenuSessionPath] = useState<string | null>(null);
   const [menuWorkspaceKey, setMenuWorkspaceKey] = useState<string | null>(null);
   const [dragWsKey, setDragWsKey] = useState<string | null>(null);
-  const [dropTarget, setDropTarget] = useState<{ wsKey: string; edge: "before" | "after" } | null>(null);
+  const [dropTarget, setDropTarget] = useState<WorkspaceDropTarget | null>(null);
+  const [, setRelativeTimeTick] = useState(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchRequest = useRef(0);
   const draggingRef = useRef(false);
   const dragCleanupRef = useRef<(() => void) | null>(null);
+  const wsDragCleanupRef = useRef<(() => void) | null>(null);
+  const suppressWsClickRef = useRef(false);
+  const wsGroupRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        setRelativeTimeTick((n) => (n + 1) % 1_000_000);
+      }
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   useEffect(() => {
     return () => {
       dragCleanupRef.current?.();
       dragCleanupRef.current = null;
+      wsDragCleanupRef.current?.();
+      wsDragCleanupRef.current = null;
       searchRequest.current += 1;
     };
   }, []);
 
-  const onResizeMouseDown = (e: React.MouseEvent) => {
+  const onResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
     e.preventDefault();
     dragCleanupRef.current?.();
     draggingRef.current = true;
+    const handle = e.currentTarget;
+    handle.setPointerCapture?.(e.pointerId);
     const startX = e.clientX;
     const startWidth = sidebarWidth;
+    let latestWidth = startWidth;
+    let rafId: number | null = null;
+    const prevCursor = document.body.style.cursor;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
 
-    const onMove = (me: MouseEvent) => {
+    const applyDomWidth = (width: number) => {
+      const clamped = Math.max(220, Math.min(460, Math.round(width)));
+      latestWidth = clamped;
+      document.documentElement.style.setProperty("--ui-sidebar-w", `${clamped}px`);
+    };
+
+    const onMove = (pe: PointerEvent) => {
       if (!draggingRef.current) return;
-      setSidebarWidth(startWidth + (me.clientX - startX));
+      const target = startWidth + (pe.clientX - startX);
+      latestWidth = Math.max(220, Math.min(460, Math.round(target)));
+      if (rafId === null) {
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          applyDomWidth(latestWidth);
+        });
+      }
     };
 
     const cleanup = () => {
       draggingRef.current = false;
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("blur", onCancel);
       if (dragCleanupRef.current === cleanup) {
         dragCleanupRef.current = null;
       }
@@ -365,12 +529,20 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
     const onUp = () => {
       cleanup();
+      setSidebarWidth(latestWidth);
       persistPrefs();
     };
 
+    const onCancel = () => {
+      cleanup();
+      setSidebarWidth(startWidth);
+    };
+
     dragCleanupRef.current = cleanup;
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("blur", onCancel);
   };
 
   useEffect(() => {
@@ -527,17 +699,99 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     }
   }, [searchQuery, workspaceGroups, workspaceOrder, setWorkspaceOrder]);
 
-  const handleWorkspaceDrop = useCallback(
-    (targetWsKey: string, edge: "before" | "after") => {
-      const source = dragWsKey;
-      setDragWsKey(null);
-      setDropTarget(null);
-      if (!source || source === targetWsKey) return;
+  const startWorkspaceDrag = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>, sourceWsKey: string) => {
+      if (e.button !== 0 || searchQuery.trim() || workspaceGroups.length < 2) return;
+      if (e.target instanceof Element && e.target.closest("button")) return;
+
+      wsDragCleanupRef.current?.();
+      const startX = e.clientX;
+      const startY = e.clientY;
       const visibleKeys = workspaceGroups.map((g) => g.wsKey);
-      const next = reorderWorkspaceOrder(visibleKeys, workspaceOrder, source, targetWsKey, edge);
-      setWorkspaceOrder(next);
+      const baseOrder = workspaceOrder;
+      let active = false;
+      let latestTarget: WorkspaceDropTarget | null = null;
+      let prevUserSelect = "";
+      let prevCursor = "";
+
+      const updateTarget = (clientY: number) => {
+        const rects = visibleKeys.flatMap((key) => {
+          const el = wsGroupRefs.current.get(key);
+          if (!el) return [];
+          const rect = el.getBoundingClientRect();
+          return rect.height > 0 ? [{ wsKey: key, top: rect.top, bottom: rect.bottom }] : [];
+        });
+        const next = resolveWorkspaceDropTarget(clientY, rects, sourceWsKey);
+        latestTarget = next;
+        setDropTarget((prev) =>
+          prev?.wsKey === next?.wsKey && prev?.edge === next?.edge ? prev : next
+        );
+      };
+
+      const onMove = (ev: PointerEvent) => {
+        if (!active) {
+          if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 5) return;
+          active = true;
+          suppressWsClickRef.current = true;
+          prevUserSelect = document.body.style.userSelect;
+          prevCursor = document.body.style.cursor;
+          document.body.style.userSelect = "none";
+          document.body.style.cursor = "grabbing";
+          window.getSelection()?.removeAllRanges();
+          setMenuWorkspaceKey(null);
+          setDragWsKey(sourceWsKey);
+        }
+        updateTarget(ev.clientY);
+      };
+
+      const cleanup = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+        window.removeEventListener("blur", onCancel);
+        if (active) {
+          document.body.style.userSelect = prevUserSelect;
+          document.body.style.cursor = prevCursor;
+          requestAnimationFrame(() => {
+            suppressWsClickRef.current = false;
+          });
+        }
+        setDragWsKey(null);
+        setDropTarget(null);
+        if (wsDragCleanupRef.current === cleanup) {
+          wsDragCleanupRef.current = null;
+        }
+      };
+
+      const onUp = (ev: PointerEvent) => {
+        if (active) {
+          updateTarget(ev.clientY);
+          const target = latestTarget;
+          if (target && target.wsKey !== sourceWsKey) {
+            const next = reorderWorkspaceOrder(
+              visibleKeys,
+              baseOrder,
+              sourceWsKey,
+              target.wsKey,
+              target.edge
+            );
+            setWorkspaceOrder(next);
+          }
+        }
+        cleanup();
+      };
+
+      const onCancel = () => {
+        cleanup();
+      };
+
+      wsDragCleanupRef.current = cleanup;
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
+      window.addEventListener("blur", onCancel);
     },
-    [dragWsKey, workspaceGroups, workspaceOrder, setWorkspaceOrder]
+    [searchQuery, workspaceGroups, workspaceOrder, setWorkspaceOrder]
   );
 
   const handleNewSession = async (targetCwd?: string) => {
@@ -746,8 +1000,15 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       {!forceExpanded && (
         <Tooltip content={t("sidebar.resizeTip")} side="top">
           <div
-            onMouseDown={onResizeMouseDown}
-            className="absolute -right-1 top-0 bottom-0 w-2 cursor-col-resize z-20 group"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t("sidebar.resizeTip")}
+            onPointerDown={onResizePointerDown}
+            onDoubleClick={() => {
+              setSidebarWidth(288);
+              persistPrefs();
+            }}
+            className="absolute -right-1 top-0 bottom-0 w-2 cursor-col-resize z-20 group touch-none"
           >
             <div className="mx-auto h-full w-[2px] bg-transparent group-hover:bg-accent/50 transition-colors" />
           </div>
@@ -906,38 +1167,24 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 (workspaceGroups.length > 1 && !isActiveWs);
             const isDraggingThis = dragWsKey === group.wsKey;
             const dropEdge = dropTarget?.wsKey === group.wsKey ? dropTarget.edge : null;
+            const wsStatus = summarizeWorkspaceStatus(
+              group.sessions,
+              unreadCounts,
+              runStates,
+              activeRunSessionIds
+            );
+            const wsNeedsActionCount = wsStatus.questionCount + wsStatus.attentionCount;
             return (
               <div
                 key={group.wsKey}
-                onDragOver={(e) => {
-                  if (hasSearch || !dragWsKey || dragWsKey === group.wsKey) return;
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = "move";
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const edge = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
-                  if (dropTarget?.wsKey !== group.wsKey || dropTarget.edge !== edge) {
-                    setDropTarget({ wsKey: group.wsKey, edge });
+                ref={(el) => {
+                  if (el) {
+                    wsGroupRefs.current.set(group.wsKey, el);
+                  } else {
+                    wsGroupRefs.current.delete(group.wsKey);
                   }
                 }}
-                onDragLeave={(e) => {
-                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                    if (dropTarget?.wsKey === group.wsKey) {
-                      setDropTarget(null);
-                    }
-                  }
-                }}
-                onDrop={(e) => {
-                  if (hasSearch || !dragWsKey) return;
-                  e.preventDefault();
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const edge =
-                    dropTarget?.wsKey === group.wsKey
-                      ? dropTarget.edge
-                      : e.clientY < rect.top + rect.height / 2
-                        ? "before"
-                        : "after";
-                  handleWorkspaceDrop(group.wsKey, edge);
-                }}
+                data-workspace-group={group.wsKey}
                 className={`relative mt-3 first:mt-1 transition-opacity ${
                   isDraggingThis ? "opacity-50" : ""
                 }`}
@@ -952,23 +1199,15 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 <div
                   role="button"
                   tabIndex={0}
-                  draggable={!hasSearch}
                   aria-expanded={!isCollapsed}
-                  onDragStart={(e) => {
-                    if (hasSearch) {
-                      e.preventDefault();
+                  onPointerDown={(e) => startWorkspaceDrag(e, group.wsKey)}
+                  onClick={() => {
+                    if (suppressWsClickRef.current) {
+                      suppressWsClickRef.current = false;
                       return;
                     }
-                    setMenuWorkspaceKey(null);
-                    setDragWsKey(group.wsKey);
-                    e.dataTransfer.effectAllowed = "move";
-                    e.dataTransfer.setData("text/plain", group.wsKey);
+                    toggleWorkspace(group.wsKey, isCollapsed);
                   }}
-                  onDragEnd={() => {
-                    setDragWsKey(null);
-                    setDropTarget(null);
-                  }}
-                  onClick={() => toggleWorkspace(group.wsKey, isCollapsed)}
                   onKeyDown={(e) => {
                     // Nested action/menu buttons must keep their own Enter/Space.
                     if (e.target !== e.currentTarget) return;
@@ -990,10 +1229,40 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     >
                       {group.label}
                     </span>
-                    {!isCollapsed ? (
-                      <ChevronDown className="w-3 h-3 shrink-0 text-tx-tertiary" strokeWidth={1.5} />
-                    ) : (
-                      <ChevronRight className="w-3 h-3 shrink-0 text-tx-tertiary" strokeWidth={1.5} />
+                    <ChevronRight
+                      className={`w-3 h-3 shrink-0 text-tx-tertiary transition-transform duration-150 ${
+                        isCollapsed ? "" : "rotate-90"
+                      }`}
+                      strokeWidth={1.5}
+                    />
+                    {isCollapsed && wsNeedsActionCount > 0 && (
+                      <span
+                        data-ws-badge="question"
+                        title={t("sidebar.workspaceAttentionTitle", { count: wsNeedsActionCount })}
+                        className="inline-flex items-center gap-1 rounded-[4px] bg-warning/15 px-1.5 py-[1px] text-[10px] leading-[14px] font-medium text-warning tabular-nums shrink-0"
+                      >
+                        <span className="h-1.5 w-1.5 rounded-full bg-warning" />
+                        {wsNeedsActionCount}
+                      </span>
+                    )}
+                    {isCollapsed && wsStatus.completedUnreadCount > 0 && (
+                      <span
+                        data-ws-badge="completed"
+                        title={t("sidebar.workspaceUnreadTitle", { count: wsStatus.completedUnreadCount })}
+                        className="inline-flex items-center gap-1 rounded-[4px] bg-success/15 px-1.5 py-[1px] text-[10px] leading-[14px] font-medium text-success tabular-nums shrink-0"
+                      >
+                        <span className="h-1.5 w-1.5 rounded-full bg-success" />
+                        {wsStatus.completedUnreadCount}
+                      </span>
+                    )}
+                    {isCollapsed && wsStatus.errorCount > 0 && (
+                      <span
+                        data-ws-badge="error"
+                        className="h-2 w-2 rounded-full bg-danger shrink-0"
+                      />
+                    )}
+                    {isCollapsed && wsStatus.runningCount > 0 && (
+                      <Loader2 className="w-3 h-3 shrink-0 animate-spin text-accent" />
                     )}
                   </div>
 
@@ -1084,39 +1353,47 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 </div>
 
                 {/* Nested Sessions under Workspace */}
-                {!isCollapsed && group.sessions.length > 0 && (
-                  <div className="mt-[2px] space-y-[2px]">
-                    {group.sessions.map((s) => {
-                      const isActiveSess = Boolean(
-                        currentSessionId &&
-                          (s.sessionId === currentSessionId ||
-                            (currentSessionPath && normWs(s.sessionPath) === normWs(currentSessionPath)))
-                      );
-                      const unread = unreadCounts[s.sessionId] ?? 0;
-                      return (
-                        <SessionRow
-                          key={s.sessionPath}
-                          sessionId={s.sessionId}
-                          sessionPath={s.sessionPath}
-                          cwd={s.cwd}
-                          isolated={Boolean(s.projectCwd)}
-                          name={s.name || ""}
-                          label={s.name || s.previewText}
-                          isActive={isActiveSess}
-                          isPinned={pinnedSet.has(s.sessionId)}
-                          unread={unread}
-                          relTime={formatRelativeTime(s.updatedAt, t)}
-                          menuOpen={menuSessionPath === s.sessionPath}
-                          onOpen={handleOpenSession}
-                          onToggleMenu={handleToggleSessionMenu}
-                          onCloseMenu={handleCloseSessionMenu}
-                          onTogglePin={handleTogglePin}
-                          onRename={handleRenameFromMenu}
-                          onOpenInApp={handleOpenInApp}
-                          onArchive={handleArchiveFromMenu}
-                        />
-                      );
-                    })}
+                {group.sessions.length > 0 && (
+                  <div
+                    className="pragent-sidebar-collapse"
+                    data-open={!isCollapsed ? "true" : "false"}
+                    aria-hidden={isCollapsed}
+                  >
+                    <div className="pragent-sidebar-collapse-inner">
+                      <div className="mt-[2px] space-y-[2px]">
+                        {group.sessions.map((s) => {
+                          const isActiveSess = Boolean(
+                            currentSessionId &&
+                              (s.sessionId === currentSessionId ||
+                                (currentSessionPath && normWs(s.sessionPath) === normWs(currentSessionPath)))
+                          );
+                          const unread = unreadCounts[s.sessionId] ?? 0;
+                          return (
+                            <SessionRow
+                              key={s.sessionPath}
+                              sessionId={s.sessionId}
+                              sessionPath={s.sessionPath}
+                              cwd={s.cwd}
+                              isolated={Boolean(s.projectCwd)}
+                              name={s.name || ""}
+                              label={s.name || s.previewText}
+                              isActive={isActiveSess}
+                              isPinned={pinnedSet.has(s.sessionId)}
+                              unread={unread}
+                              relTime={formatRelativeTime(s.updatedAt, t)}
+                              menuOpen={menuSessionPath === s.sessionPath}
+                              onOpen={handleOpenSession}
+                              onToggleMenu={handleToggleSessionMenu}
+                              onCloseMenu={handleCloseSessionMenu}
+                              onTogglePin={handleTogglePin}
+                              onRename={handleRenameFromMenu}
+                              onOpenInApp={handleOpenInApp}
+                              onArchive={handleArchiveFromMenu}
+                            />
+                          );
+                        })}
+                      </div>
+                    </div>
                   </div>
                 )}
                 {dropEdge === "after" && (

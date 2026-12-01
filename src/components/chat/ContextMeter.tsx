@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { useI18n } from "@/lib/i18n";
-import { formatContextTokens, getContextBreakdown } from "@/lib/contextStats";
+import { describeRingArc, formatContextTokens, getContextBreakdown } from "@/lib/contextStats";
 import type { ContextStats } from "@/types/ipc";
 
 interface ContextMeterProps {
@@ -8,13 +8,16 @@ interface ContextMeterProps {
   className?: string;
 }
 
+const METER_CENTER = 24;
+const METER_RADIUS = 18;
+const METER_STROKE = 5.2;
+
 export const ContextMeter: React.FC<ContextMeterProps> = ({ stats, className = "" }) => {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
-  const pct = Math.min(100, Math.round(stats.usageRatio * 100));
-  const radius = 6.5;
-  const circumference = 2 * Math.PI * radius;
-  const dashOffset = circumference * (1 - pct / 100);
+  const ratio = Number.isFinite(stats.usageRatio) ? Math.max(0, Math.min(1, stats.usageRatio)) : 0;
+  const pct = Math.min(100, Math.round(ratio * 100));
+  const arc = describeRingArc(ratio, METER_CENTER, METER_CENTER, METER_RADIUS);
   const color =
     pct > 85 ? "var(--ui-danger)" : pct > 65 ? "var(--ui-warning)" : "var(--ui-accent)";
   const breakdown = getContextBreakdown(stats);
@@ -64,27 +67,41 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({ stats, className = "
         aria-label={t("stats.ctxUsedTitle") + ` ${pct}%`}
         aria-expanded={open}
       >
-        <svg width="16" height="16" viewBox="0 0 16 16" className="-rotate-90" aria-hidden="true">
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 48 48"
+          shapeRendering="geometricPrecision"
+          aria-hidden="true"
+        >
           <circle
-            cx="8"
-            cy="8"
-            r={radius}
+            cx={METER_CENTER}
+            cy={METER_CENTER}
+            r={METER_RADIUS}
             fill="none"
             stroke="currentColor"
             strokeOpacity="0.22"
-            strokeWidth="1.8"
+            strokeWidth={METER_STROKE}
           />
-          <circle
-            cx="8"
-            cy="8"
-            r={radius}
-            fill="none"
-            stroke={color}
-            strokeWidth="1.8"
-            strokeDasharray={circumference}
-            strokeDashoffset={dashOffset}
-            strokeLinecap="round"
-          />
+          {arc.kind === "full" && (
+            <circle
+              cx={METER_CENTER}
+              cy={METER_CENTER}
+              r={METER_RADIUS}
+              fill="none"
+              stroke={color}
+              strokeWidth={METER_STROKE}
+            />
+          )}
+          {arc.kind === "arc" && (
+            <path
+              d={arc.path}
+              fill="none"
+              stroke={color}
+              strokeWidth={METER_STROKE}
+              strokeLinecap="round"
+            />
+          )}
         </svg>
       </button>
 

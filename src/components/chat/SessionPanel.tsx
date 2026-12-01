@@ -24,8 +24,8 @@ import {
   toRelativeDisplayPath,
 } from "@/lib/agentHelpers";
 import { formatContextTokens, getContextBreakdown } from "@/lib/contextStats";
-import { calculateTokenCostUsd, formatUsd, lookupBuiltinModelCost } from "@/lib/modelPricing";
-import type { DisplayEntry, ModelCost } from "@/types/ipc";
+import { formatUsd } from "@/lib/modelPricing";
+import { summarizeSessionPanelMetrics } from "@/lib/sessionMetrics";
 
 interface BackgroundTask {
   id: string;
@@ -37,13 +37,6 @@ function formatCompactTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}K`;
   return String(n);
-}
-
-function isGoalContinueEntry(entry: DisplayEntry): boolean {
-  if (entry.kind !== "message" || entry.message.role !== "user") return false;
-  return entry.message.content
-    .filter((part): part is { type: "text"; text: string } => part.type === "text")
-    .some((part) => part.text.includes("<goal_continue"));
 }
 
 const CARD_CLASS =
@@ -102,53 +95,10 @@ const SessionPanelBody: React.FC = () => {
     }
   };
 
-  const costMap = useMemo(() => {
-    const map = new Map<string, ModelCost>();
-    for (const p of bundle?.resolvedProviders ?? []) {
-      for (const m of p.models) {
-        if (m.cost) {
-          map.set(`${m.provider}/${m.id}`.toLowerCase(), m.cost);
-        }
-      }
-    }
-    return map;
-  }, [bundle?.resolvedProviders]);
-
-  const metrics = useMemo(() => {
-    let turns = 0;
-    let steps = 0;
-    let totalIn = 0;
-    let totalOut = 0;
-    let cacheRead = 0;
-    let cacheWrite = 0;
-    let totalCostUsd = 0;
-    for (const entry of linearEntries ?? []) {
-      if (entry.kind !== "message") continue;
-      if (entry.message.role === "user") {
-        if (!isGoalContinueEntry(entry)) turns += 1;
-      } else if (entry.message.role === "assistant") {
-        steps += 1;
-        const usage = entry.message.usage;
-        if (usage) {
-          totalIn += usage.input;
-          totalOut += usage.output;
-          cacheRead += usage.cacheRead;
-          cacheWrite += usage.cacheWrite;
-          const cost =
-            costMap.get(`${entry.message.provider}/${entry.message.model}`.toLowerCase()) ??
-            lookupBuiltinModelCost(entry.message.model);
-          if (cost) {
-            totalCostUsd += calculateTokenCostUsd(usage, cost);
-          }
-        }
-      } else if (entry.message.role === "toolResult") {
-        steps += 1;
-      }
-    }
-    const totalTokens = totalIn + totalOut + cacheRead + cacheWrite;
-    const cachePct = totalIn + cacheRead > 0 ? (cacheRead / (totalIn + cacheRead)) * 100 : 0;
-    return { turns, steps, totalTokens, cachePct, totalCostUsd };
-  }, [linearEntries, costMap]);
+  const metrics = useMemo(
+    () => summarizeSessionPanelMetrics(linearEntries, bundle?.resolvedProviders),
+    [linearEntries, bundle?.resolvedProviders]
+  );
 
   const backgroundTasks = useMemo(() => {
     const tasks: BackgroundTask[] = [];

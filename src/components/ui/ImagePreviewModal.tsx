@@ -34,14 +34,14 @@ export function ImagePreviewModal({ image, onClose }: ImagePreviewModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-6 backdrop-blur-sm"
+      className="pragent-animate-backdrop fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-6 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={t("composer.previewImage")}
-        className="relative max-h-full max-w-full"
+        className="pragent-animate-modal relative max-h-full max-w-full"
         onClick={(event) => event.stopPropagation()}
       >
         <img

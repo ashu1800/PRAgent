@@ -452,18 +452,6 @@ fn read_file_preview_with_limit(
     let slice_len = buf.len().min(MAX_TEXT_PREVIEW_BYTES);
     let slice = &buf[..slice_len];
 
-    if slice[..slice.len().min(8192)].contains(&0) {
-        return Ok(FilePreviewPayload {
-            rel_path: rel_path.to_string(),
-            kind: "binary".to_string(),
-            content: None,
-            mime_type: None,
-            size,
-            truncated: false,
-            revision: None,
-        });
-    }
-
     let text_opt = match std::str::from_utf8(slice) {
         Ok(s) => Some(s.to_string()),
         Err(err) if truncated && err.error_len().is_none() => {
@@ -471,7 +459,9 @@ fn read_file_preview_with_limit(
             let valid_len = err.valid_up_to();
             Some(String::from_utf8_lossy(&slice[..valid_len]).into_owned())
         }
-        Err(_) => None,
+        // Legacy encodings (GB18030/GBK, UTF-16, Windows-1252) are common for
+        // Chinese Windows sources and logs; preview them instead of calling the file binary.
+        Err(_) => crate::text_encoding::decode_text(slice).map(|decoded| decoded.text),
     };
 
     match text_opt {

@@ -110,6 +110,10 @@ export const AppShell: React.FC = () => {
       }
 
       if (e.key === "Escape") {
+        if (appState.commandPaletteOpen) {
+          appState.setCommandPaletteOpen(false);
+          return;
+        }
         if (appState.shortcutsOpen) {
           appState.setShortcutsOpen(false);
           return;
@@ -122,6 +126,12 @@ export const AppShell: React.FC = () => {
           appState.setTreeModalOpen(false);
           return;
         }
+      }
+
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        appState.toggleCommandPalette();
+        return;
       }
 
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key === "/") {
@@ -276,7 +286,8 @@ export const AppShell: React.FC = () => {
         "--ui-details-w",
         DEFAULT_SESSION_PANEL_WIDTH
       );
-      setSessionPanelFits(canFitSessionPanel(width, panelWidth));
+      const currentFits = useAppStore.getState().sessionPanelFits;
+      setSessionPanelFits(canFitSessionPanel(width, panelWidth, currentFits));
     };
 
     measure(el.clientWidth);
@@ -314,10 +325,10 @@ export const AppShell: React.FC = () => {
         {mobileDrawerOpen && (
           <div className="fixed inset-0 z-50 flex md:hidden">
             <div
-              className="fixed inset-0 bg-black/30 backdrop-blur-[1px]"
+              className="pragent-animate-backdrop fixed inset-0 bg-black/30 backdrop-blur-[1px]"
               onClick={() => setMobileDrawerOpen(false)}
             />
-            <div className="relative z-10 flex h-full">
+            <div className="pragent-animate-drawer relative z-10 flex h-full">
               <LeftSidebar forceExpanded onCloseDrawer={() => setMobileDrawerOpen(false)} />
             </div>
           </div>

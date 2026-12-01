@@ -88,7 +88,27 @@ impl AgentTool for EditTool {
             )));
         }
 
-        let raw_content = tokio::fs::read_to_string(&resolved).await?;
+        let raw_bytes = tokio::fs::read(&resolved).await?;
+        let raw_content = match String::from_utf8(raw_bytes) {
+            Ok(text) => text,
+            Err(err) => {
+                // Never silently re-encode: rewriting a GBK/UTF-16 file as UTF-8 would
+                // corrupt every other consumer of that file.
+                let display = format_display_path(&resolved);
+                let hint = match crate::text_encoding::decode_text(err.as_bytes()) {
+                    Some(decoded) if !decoded.is_utf8() => {
+                        let encoding = decoded.encoding.to_uppercase();
+                        format!(
+                            "File is not UTF-8 text (detected {encoding}): {display}. The edit tool only writes UTF-8; convert it first, e.g. `iconv -f {encoding} -t UTF-8 \"{display}\" > \"{display}.tmp\" && mv \"{display}.tmp\" \"{display}\"`."
+                        )
+                    }
+                    _ => format!(
+                        "File is not valid UTF-8 text (it looks binary): {display}. Use `bash` to inspect the raw bytes."
+                    ),
+                };
+                return Ok(err_output(&hint));
+            }
+        };
         let (has_bom, without_bom) = match raw_content.strip_prefix('\u{FEFF}') {
             Some(s) => (true, s),
             None => (false, raw_content.as_str()),

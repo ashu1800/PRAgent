@@ -19,6 +19,7 @@ const BUILTIN_PRICES: readonly BuiltinModelRate[] = [
   { id: "gpt-4.1", input: 2.0, output: 8.0, cacheRead: 0.5, cacheWrite: 0 },
   { id: "gpt-4.1-mini", input: 0.4, output: 1.6, cacheRead: 0.1, cacheWrite: 0 },
   { id: "gpt-4.1-nano", input: 0.1, output: 0.4, cacheRead: 0.025, cacheWrite: 0 },
+  { id: "gpt-4.5", input: 75.0, output: 150.0, cacheRead: 37.5, cacheWrite: 0 },
   { id: "gpt-5", input: 1.25, output: 10.0, cacheRead: 0.125, cacheWrite: 0 },
   { id: "gpt-5-mini", input: 0.25, output: 2.0, cacheRead: 0.025, cacheWrite: 0 },
   { id: "gpt-5-nano", input: 0.05, output: 0.4, cacheRead: 0.005, cacheWrite: 0 },
@@ -30,12 +31,14 @@ const BUILTIN_PRICES: readonly BuiltinModelRate[] = [
   { id: "gpt-5.2", input: 1.75, output: 14.0, cacheRead: 0.175, cacheWrite: 0 },
   { id: "gpt-5.2-codex", input: 1.75, output: 14.0, cacheRead: 0.175, cacheWrite: 0 },
   { id: "gpt-5.2-pro", input: 21.0, output: 168.0, cacheRead: 0, cacheWrite: 0 },
+  { id: "gpt-5.3", input: 1.75, output: 14.0, cacheRead: 0.175, cacheWrite: 0 },
   { id: "gpt-5.3-codex", input: 1.75, output: 14.0, cacheRead: 0.175, cacheWrite: 0 },
   { id: "gpt-5.3-chat", input: 1.75, output: 14.0, cacheRead: 0.175, cacheWrite: 0 },
   { id: "gpt-5.4", input: 2.5, output: 15.0, cacheRead: 0.25, cacheWrite: 0 },
   { id: "gpt-5.4-mini", input: 0.75, output: 4.5, cacheRead: 0.075, cacheWrite: 0 },
   { id: "gpt-5.4-nano", input: 0.2, output: 1.25, cacheRead: 0.02, cacheWrite: 0 },
   { id: "gpt-5.4-pro", input: 30.0, output: 180.0, cacheRead: 0, cacheWrite: 0 },
+  { id: "codex-mini", input: 1.5, output: 6.0, cacheRead: 0.375, cacheWrite: 0 },
   { id: "o1", input: 15.0, output: 60.0, cacheRead: 7.5, cacheWrite: 0 },
   { id: "o1-pro", input: 150.0, output: 600.0, cacheRead: 0, cacheWrite: 0 },
   { id: "o3", input: 2.0, output: 8.0, cacheRead: 0.5, cacheWrite: 0 },
@@ -64,9 +67,11 @@ const BUILTIN_PRICES: readonly BuiltinModelRate[] = [
   { id: "gemini-2.5-pro", input: 1.25, output: 10.0, cacheRead: 0.125, cacheWrite: 0 },
   { id: "gemini-2.5-flash", input: 0.3, output: 2.5, cacheRead: 0.03, cacheWrite: 0 },
   { id: "gemini-2.5-flash-lite", input: 0.1, output: 0.4, cacheRead: 0.01, cacheWrite: 0 },
+  { id: "gemini-3-pro", input: 2.0, output: 12.0, cacheRead: 0.2, cacheWrite: 0 },
   { id: "gemini-3-flash", input: 0.5, output: 3.0, cacheRead: 0.05, cacheWrite: 0 },
   { id: "gemini-3.1-pro", input: 2.0, output: 12.0, cacheRead: 0.2, cacheWrite: 0 },
   { id: "gemini-3.1-flash-lite", input: 0.25, output: 1.5, cacheRead: 0.025, cacheWrite: 0 },
+  { id: "gemini-3.5-pro", input: 2.0, output: 12.0, cacheRead: 0.2, cacheWrite: 0 },
   { id: "gemini-3.5-flash", input: 1.5, output: 9.0, cacheRead: 0.15, cacheWrite: 0 },
   { id: "gemini-3.5-flash-lite", input: 0.3, output: 2.5, cacheRead: 0.03, cacheWrite: 0 },
   { id: "gemini-3.6-flash", input: 0.75, output: 3.75, cacheRead: 0.075, cacheWrite: 0 },
@@ -78,19 +83,27 @@ const BUILTIN_PRICES: readonly BuiltinModelRate[] = [
   { id: "deepseek-reasoner", input: 0.28, output: 0.42, cacheRead: 0.028, cacheWrite: 0 },
   { id: "deepseek-coder", input: 0.14, output: 0.28, cacheRead: 0.014, cacheWrite: 0 },
   { id: "deepseek-v3", input: 0.27, output: 1.1, cacheRead: 0.07, cacheWrite: 0 },
+  { id: "deepseek-v3.1", input: 0.28, output: 0.42, cacheRead: 0.028, cacheWrite: 0 },
   { id: "deepseek-v3.2", input: 0.28, output: 0.4, cacheRead: 0.028, cacheWrite: 0 },
   { id: "deepseek-r1", input: 0.55, output: 2.19, cacheRead: 0.14, cacheWrite: 0 },
   { id: "deepseek-flash", input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0 },
+  { id: "deepseek-v4", input: 1.32, output: 3.96, cacheRead: 0.044, cacheWrite: 0 },
   { id: "deepseek-v4-flash", input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0 },
   { id: "deepseek-v4-pro", input: 1.32, output: 3.96, cacheRead: 0.044, cacheWrite: 0 },
 
   // Zhipu GLM
+  { id: "glm-4-plus", input: 0.7, output: 0.7, cacheRead: 0, cacheWrite: 0 },
+  { id: "glm-4-air", input: 0.14, output: 0.14, cacheRead: 0, cacheWrite: 0 },
+  { id: "glm-4-flash", input: 0.01, output: 0.01, cacheRead: 0, cacheWrite: 0 },
   { id: "glm-4.5", input: 0.6, output: 2.2, cacheRead: 0.11, cacheWrite: 0 },
   { id: "glm-4.5-air", input: 0.2, output: 1.1, cacheRead: 0, cacheWrite: 0 },
   { id: "glm-4.5-airx", input: 1.1, output: 4.5, cacheRead: 0, cacheWrite: 0 },
+  { id: "glm-4.5-flash", input: 0.01, output: 0.01, cacheRead: 0, cacheWrite: 0 },
   { id: "glm-4.5-x", input: 2.2, output: 8.9, cacheRead: 0, cacheWrite: 0 },
   { id: "glm-4.6", input: 0.6, output: 2.2, cacheRead: 0.11, cacheWrite: 0 },
+  { id: "glm-4.6-flash", input: 0.01, output: 0.01, cacheRead: 0, cacheWrite: 0 },
   { id: "glm-4.7", input: 0.6, output: 2.2, cacheRead: 0.11, cacheWrite: 0 },
+  { id: "glm-4.7-flash", input: 0.01, output: 0.01, cacheRead: 0, cacheWrite: 0 },
   { id: "glm-5", input: 1.0, output: 3.2, cacheRead: 0.2, cacheWrite: 0 },
   { id: "glm-5-code", input: 1.2, output: 5.0, cacheRead: 0.3, cacheWrite: 0 },
   { id: "glm-5.1", input: 1.4, output: 4.4, cacheRead: 0.26, cacheWrite: 0 },
@@ -104,9 +117,18 @@ const BUILTIN_PRICES: readonly BuiltinModelRate[] = [
   { id: "qwen-plus", input: 0.4, output: 1.2, cacheRead: 0, cacheWrite: 0 },
   { id: "qwen-max", input: 1.6, output: 6.4, cacheRead: 0, cacheWrite: 0 },
   { id: "qwen-coder", input: 0.3, output: 1.5, cacheRead: 0, cacheWrite: 0 },
+  { id: "qwen3-flash", input: 0.05, output: 0.2, cacheRead: 0.01, cacheWrite: 0 },
+  { id: "qwen3-plus", input: 0.4, output: 1.2, cacheRead: 0.08, cacheWrite: 0 },
+  { id: "qwen3-max", input: 1.6, output: 6.4, cacheRead: 0.32, cacheWrite: 0 },
+  { id: "qwen3-coder-plus", input: 1.0, output: 5.0, cacheRead: 0.2, cacheWrite: 0 },
+  { id: "qwen3-coder-flash", input: 0.3, output: 1.5, cacheRead: 0.06, cacheWrite: 0 },
   { id: "qwen3-coder-480b-a35b", input: 0.45, output: 1.8, cacheRead: 0, cacheWrite: 0 },
   { id: "qwen3-235b-a22b", input: 0.22, output: 0.88, cacheRead: 0, cacheWrite: 0 },
   { id: "qwen3-32b", input: 0.15, output: 0.6, cacheRead: 0, cacheWrite: 0 },
+  { id: "qwen3.5-flash", input: 0.05, output: 0.2, cacheRead: 0.01, cacheWrite: 0 },
+  { id: "qwen3.5-plus", input: 0.4, output: 1.2, cacheRead: 0.08, cacheWrite: 0 },
+  { id: "qwen3.5-max", input: 1.6, output: 6.4, cacheRead: 0.32, cacheWrite: 0 },
+  { id: "qwen3.6-plus", input: 0.4, output: 1.2, cacheRead: 0.08, cacheWrite: 0 },
   { id: "qwen3.7-max", input: 2.5, output: 7.5, cacheRead: 0.5, cacheWrite: 3.125 },
   { id: "qwen3.8-max", input: 2.0, output: 6.0, cacheRead: 0.25, cacheWrite: 0 },
   { id: "qwen3.8-flash", input: 0.15, output: 0.47, cacheRead: 0.016, cacheWrite: 0.2 },
@@ -116,6 +138,8 @@ const BUILTIN_PRICES: readonly BuiltinModelRate[] = [
   { id: "moonshot-v1-8k", input: 0.2, output: 2.0, cacheRead: 0, cacheWrite: 0 },
   { id: "moonshot-v1-32k", input: 1.0, output: 3.0, cacheRead: 0, cacheWrite: 0 },
   { id: "moonshot-v1-128k", input: 2.0, output: 5.0, cacheRead: 0, cacheWrite: 0 },
+  { id: "kimi-k2", input: 0.6, output: 2.5, cacheRead: 0.15, cacheWrite: 0 },
+  { id: "kimi-for-coding", input: 0.6, output: 2.5, cacheRead: 0.15, cacheWrite: 0 },
   { id: "kimi-k2.5", input: 0.6, output: 3.0, cacheRead: 0.1, cacheWrite: 0 },
   { id: "kimi-k2.6", input: 0.95, output: 4.0, cacheRead: 0.16, cacheWrite: 0 },
   { id: "kimi-k2.7-code", input: 0.95, output: 4.0, cacheRead: 0.19, cacheWrite: 0 },
@@ -123,6 +147,7 @@ const BUILTIN_PRICES: readonly BuiltinModelRate[] = [
   { id: "kimi-k3.1-pro", input: 2.0, output: 10.0, cacheRead: 0.2, cacheWrite: 2.0 },
 
   // MiniMax
+  { id: "minimax-text-01", input: 0.2, output: 1.1, cacheRead: 0, cacheWrite: 0 },
   { id: "minimax-m2", input: 0.3, output: 1.2, cacheRead: 0.03, cacheWrite: 0.375 },
   { id: "minimax-m2.1", input: 0.3, output: 1.2, cacheRead: 0.03, cacheWrite: 0.375 },
   { id: "minimax-m2.5", input: 0.3, output: 1.2, cacheRead: 0.03, cacheWrite: 0.375 },
@@ -148,22 +173,58 @@ function normalizeModelKey(raw: string): string {
   let s = raw.trim().toLowerCase();
   const slashIdx = s.lastIndexOf("/");
   if (slashIdx >= 0) s = s.slice(slashIdx + 1);
-  const colonIdx = s.indexOf(":");
-  if (colonIdx >= 0) s = s.slice(0, colonIdx);
+  // Strip leading channel tags such as `[vip]claude-sonnet-4-6`.
+  s = s.replace(/^\[[^\]]+\]\s*/, "");
+  // Strip trailing variant/context qualifiers (`:thinking`, `@20250929`, `[1m]`, `(1m)`).
+  s = s.replace(/[:@\[(\s].*$/, "");
 
-  for (const prefix of ["anthropic.", "qwen.", "minimax.", "deepseek."]) {
+  for (const region of ["us.", "eu.", "global.", "apac.", "jp.", "au."]) {
+    if (s.startsWith(region)) {
+      s = s.slice(region.length);
+      break;
+    }
+  }
+  for (const prefix of [
+    "anthropic.",
+    "qwen.",
+    "minimax.",
+    "deepseek.",
+    "google.",
+    "openai.",
+    "zhipu.",
+    "moonshot.",
+    "xai.",
+    "mistralai.",
+  ]) {
     if (s.startsWith(prefix)) {
       s = s.slice(prefix.length);
       break;
     }
   }
-  for (const suffix of ["-latest", "-preview"]) {
-    if (s.endsWith(suffix)) s = s.slice(0, -suffix.length);
+  for (const suffix of ["-latest", "-preview", "-exp"]) {
+    if (s.length > suffix.length && s.endsWith(suffix)) {
+      s = s.slice(0, -suffix.length);
+    }
   }
   if (s.startsWith("claude-")) {
     s = s.replace(/\./g, "-");
+    // Normalize tier-after-version relay names (`claude-4-5-sonnet` -> `claude-sonnet-4-5`).
+    const tierFirst = s.match(/^claude-(\d+(?:-\d+)?)-(sonnet|opus|haiku)(.*)$/);
+    if (tierFirst) {
+      s = `claude-${tierFirst[2]}-${tierFirst[1]}${tierFirst[3]}`;
+    }
   }
   return s;
+}
+
+export function hasPositiveModelCost(cost?: ModelCost | null): cost is ModelCost {
+  if (!cost) return false;
+  return (
+    (Number.isFinite(cost.input) && cost.input > 0) ||
+    (Number.isFinite(cost.output) && cost.output > 0) ||
+    (Number.isFinite(cost.cacheRead) && cost.cacheRead > 0) ||
+    (Number.isFinite(cost.cacheWrite) && cost.cacheWrite > 0)
+  );
 }
 
 function isBoundaryPrefixMatch(candidate: string, canonical: string): boolean {

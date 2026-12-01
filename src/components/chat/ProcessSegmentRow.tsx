@@ -7,9 +7,12 @@ import {
   Loader2,
 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { formatToolDuration } from "@/lib/agentHelpers";
+import { markUserLayoutIntent } from "@/lib/layoutIntent";
 import { useSessionStore, type LiveToolExec } from "@/stores/useSessionStore";
 import { isToolSummaryError, type ProcessSegment } from "@/lib/processSegments";
 import { ToolCard, type ToolCardProps } from "@/components/tools/ToolCard";
+import { Collapse } from "@/components/ui/Collapse";
 import {
   CallsDiffStat,
   describeRunningCall,
@@ -130,7 +133,10 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = ({
     <div className="my-0.5 flex flex-col">
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          markUserLayoutIntent();
+          setOpen((v) => !v);
+        }}
         aria-expanded={open}
         className="group flex items-center gap-1.5 py-0.5 px-1 -mx-1 rounded-lg text-[13px] leading-[24px] text-tx-tertiary hover:bg-hover hover:text-tx-secondary transition-colors self-start max-w-full cursor-pointer"
       >
@@ -162,7 +168,7 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = ({
             </span>
           ) : totalDurationMs > 0 ? (
             <span className="text-[11px] text-tx-muted shrink-0 tabular-nums">
-              {totalDurationMs}ms
+              {formatToolDuration(totalDurationMs)}
             </span>
           ) : null)}
         <span className="text-tx-muted opacity-50 group-hover:opacity-100 transition-opacity shrink-0">
@@ -171,7 +177,7 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = ({
         {calls.length > 0 && <CallsDiffStat diff={diffStat} />}
       </button>
 
-      {open && (
+      <Collapse open={open}>
         <div className="mt-1 mb-1 ml-[10px] pl-3 border-l-[0.5px] border-bd-strong flex flex-col gap-0.5">
           {items.map((item) =>
             item.call ? (
@@ -185,7 +191,7 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = ({
             )
           )}
         </div>
-      )}
+      </Collapse>
     </div>
   );
 };

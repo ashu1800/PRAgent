@@ -1,6 +1,7 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { markUserLayoutIntent } from "@/lib/layoutIntent";
 import { EMPTY_PROCESS_PLAN, planProcessSegments } from "@/lib/processSegments";
 import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
@@ -8,6 +9,7 @@ import { isUserTurnBoundary, summarizeTurnDiff } from "@/lib/chatTurns";
 import { MessageBubble, type PairedToolResult } from "./MessageBubble";
 import { TurnReceipt } from "./TurnReceipt";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { Collapse } from "@/components/ui/Collapse";
 import type { DisplayEntry } from "@/types/ipc";
 
 export interface TurnUsage {
@@ -92,7 +94,13 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
   const showRetry = isLatestTurn && !hasAssistant && !running;
   const completed = hasAssistant && !running;
   const [open, setOpen] = useState(!completed);
+  // Keep processEntries merged via processPlan until Collapse finishes its closing animation.
+  const [processMounted, setProcessMounted] = useState(!completed);
   const wasCompleted = useRef(completed);
+
+  if ((!completed || open) && !processMounted) {
+    setProcessMounted(true);
+  }
 
   useEffect(() => {
     if (completed && !wasCompleted.current) {
@@ -133,11 +141,11 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
 
   // Merge thinking/tool calls between two texts across the entries actually shown.
   const processPlan = useMemo(() => {
-    if (!groupToolCalls || (completed && !open)) return EMPTY_PROCESS_PLAN;
+    if (!groupToolCalls || (completed && !open && !processMounted)) return EMPTY_PROCESS_PLAN;
     const finalId = completed ? pickFinalAnswer(entries)?.id : undefined;
     const shown = entries.filter((e) => !completed || (!isUserEntry(e) && e.id !== finalId));
     return planProcessSegments(shown, !hideThinking);
-  }, [entries, completed, open, groupToolCalls, hideThinking]);
+  }, [entries, completed, open, processMounted, groupToolCalls, hideThinking]);
   const processEntries = completed
     ? entries.filter(
         (entry) => !isUserEntry(entry) && (!finalEntry || entry.id !== finalEntry.id)
@@ -155,13 +163,7 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
   const renderEntry = (entry: DisplayEntry, compactProcess = false) =>
     // Fully merged into an earlier row; keep it if it carries the turn's usage footer.
     !compactProcess && processPlan.absorbed.has(entry.id) && !usageByEntryId[entry.id] ? null : (
-    <div
-      key={entry.id}
-      style={{
-        contentVisibility: "auto",
-        containIntrinsicSize: "auto 120px",
-      }}
-    >
+    <div key={entry.id}>
       <MessageBubble
         entry={entry}
         toolResultMap={toolResultMap}
@@ -188,7 +190,12 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
   }
 
   return (
-    <div data-turn-id={turnId} className="flex min-w-0 flex-col scroll-mt-4">
+    <div
+      data-turn-id={turnId}
+      className={`flex min-w-0 flex-col scroll-mt-4 ${
+        completed && !isLatestTurn && !open ? "pragent-turn-card" : ""
+      }`}
+    >
       {!completed ? (
         entries.map((entry) => renderEntry(entry))
       ) : (
@@ -199,7 +206,10 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
             <Tooltip content={open ? t("chat.collapseTask") : t("chat.expandTask")}>
               <button
                 type="button"
-                onClick={() => setOpen((value) => !value)}
+                onClick={() => {
+                  markUserLayoutIntent();
+                  setOpen((value) => !value);
+                }}
                 aria-expanded={open}
                 className="group/task flex max-w-full items-center gap-1 self-start rounded-lg px-1 py-1 -mx-1 text-[13px] leading-5 text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-secondary"
               >
@@ -223,7 +233,13 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
             </Tooltip>
           )}
 
-          {open && processEntries.map((entry) => renderEntry(entry))}
+          <Collapse
+            open={open}
+            durationMs={isLatestTurn ? 160 : 0}
+            onExited={() => setProcessMounted(false)}
+          >
+            {processEntries.map((entry) => renderEntry(entry))}
+          </Collapse>
 
           {finalEntry && renderEntry(finalEntry, true)}
           {turnDiffSummary && <TurnReceipt summary={turnDiffSummary} turnId={rewindTurnId} />}

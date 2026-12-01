@@ -171,6 +171,25 @@ function enqueueHighlight<T>(work: () => T): Promise<T> {
   });
 }
 
+export function peekHighlightedHtml(
+  code: string,
+  lang: string,
+  themeMode: "light" | "dark"
+): string | null {
+  const normalized = lang.toLowerCase();
+  if (!normalized || normalized === "text" || normalized === "plain") {
+    return null;
+  }
+  const cacheKey = `${themeMode}:${normalized}:${hashCodeKey(code)}`;
+  const cached = highlightCache.get(cacheKey);
+  if (cached !== undefined) {
+    highlightCache.delete(cacheKey);
+    highlightCache.set(cacheKey, cached);
+    return cached.html;
+  }
+  return null;
+}
+
 export async function highlightCodeHtml(
   code: string,
   lang: string,

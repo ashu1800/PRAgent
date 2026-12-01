@@ -40,6 +40,7 @@ import { useFocusTrap } from "@/lib/useFocusTrap";
 import { ToggleSwitch } from "@/components/ui/FormControls";
 import { BrandLogo } from "@/components/ui/BrandLogo";
 import { api } from "@/lib/tauri";
+import { ensureNotificationPermission } from "@/lib/notifications";
 import { ModelsSettings } from "./ModelsSettings";
 import { McpSettings } from "./McpSettings";
 import { InstructionsSettings } from "./InstructionsSettings";
@@ -220,6 +221,8 @@ export const SettingsModal: React.FC = () => {
   const setAutoCheckUpdates = useAppStore((s) => s.setAutoCheckUpdates);
   const enableContextMenu = useAppStore((s) => s.enableContextMenu);
   const setEnableContextMenu = useAppStore((s) => s.setEnableContextMenu);
+  const systemNotifications = useAppStore((s) => s.systemNotifications);
+  const setSystemNotifications = useAppStore((s) => s.setSystemNotifications);
 
   const updateStatus = useUpdateStore((s) => s.status);
   const currentVersion = useUpdateStore((s) => s.currentVersion);
@@ -390,7 +393,7 @@ export const SettingsModal: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px] p-4"
+      className="pragent-animate-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px] p-4"
       onClick={closeSettings}
     >
       <div
@@ -399,7 +402,7 @@ export const SettingsModal: React.FC = () => {
         aria-modal="true"
         aria-label={t("settings.title")}
         onClick={(e) => e.stopPropagation()}
-        className="flex h-[84vh] w-full max-w-[940px] overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-canvas dsw-shadow-popover"
+        className="pragent-animate-modal flex h-[84vh] w-full max-w-[940px] overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-canvas dsw-shadow-popover"
       >
         {/* Left Navigation Sidebar */}
         <aside className="flex w-[224px] shrink-0 flex-col border-r border-bd-subtle bg-sidebar p-3 select-none">
@@ -739,6 +742,20 @@ export const SettingsModal: React.FC = () => {
                       <ToggleSwitch
                         checked={enableContextMenu}
                         onChange={(checked) => setEnableContextMenu(checked)}
+                      />
+                    </SettingRow>
+
+                    <SettingRow
+                      asLabel
+                      title={t("settings.systemNotifications")}
+                      description={t("settings.systemNotificationsDesc")}
+                    >
+                      <ToggleSwitch
+                        checked={systemNotifications}
+                        onChange={(checked) => {
+                          setSystemNotifications(checked);
+                          if (checked) void ensureNotificationPermission();
+                        }}
                       />
                     </SettingRow>
                   </div>

@@ -2,12 +2,14 @@ import React, { Suspense, lazy, useEffect, useState } from "react";
 import { AlertTriangle, RotateCcw, X } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { AppDialogHost } from "@/components/ui/AppDialog";
+import { ToastHost } from "@/components/ui/ToastHost";
 import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useUpdateStore } from "@/stores/useUpdateStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { api } from "@/lib/tauri";
+import { initNotificationActionListener } from "@/lib/notifications";
 import { useI18n } from "@/lib/i18n";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import type { CliStartupOptions } from "@/types/ipc";
@@ -35,6 +37,11 @@ const UpdateProgressModal = lazy(() =>
     default: m.UpdateProgressModal,
   }))
 );
+const CommandPalette = lazy(() =>
+  import("@/components/layout/CommandPalette").then((m) => ({
+    default: m.CommandPalette,
+  }))
+);
 
 // Cache initial CLI startup flags across React StrictMode remounts & retries
 let cachedStartupPromise: Promise<CliStartupOptions | null> | null = null;
@@ -57,11 +64,32 @@ export const App: React.FC = () => {
   const setCwd = useWorkspaceStore((s) => s.setCwd);
   const settingsOpen = useAppStore((s) => s.settingsOpen);
   const shortcutsOpen = useAppStore((s) => s.shortcutsOpen);
+  const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
   const treeModalOpen = useAppStore((s) => s.treeModalOpen);
   const subagentInspectorOpen = useSessionStore((s) => s.subagentInspectorTarget !== null);
   const updateModalOpen = useUpdateStore((s) => s.modalOpen);
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    let dispose: (() => void) | undefined;
+    void initNotificationActionListener((sessionPath) => {
+      if (active) {
+        void useSessionStore.getState().openSession(sessionPath).catch(() => {});
+      }
+    }).then((unlisten) => {
+      if (active) {
+        dispose = unlisten;
+      } else {
+        unlisten();
+      }
+    });
+    return () => {
+      active = false;
+      dispose?.();
+    };
+  }, []);
 
   useEffect(() => {
     if (!autoCheckUpdates) return;
@@ -256,11 +284,13 @@ export const App: React.FC = () => {
       <Suspense fallback={null}>
         {settingsOpen && <SettingsModal />}
         {shortcutsOpen && <ShortcutCheatsheetModal />}
+        {commandPaletteOpen && <CommandPalette />}
         {treeModalOpen && <SessionTreeModal />}
         {subagentInspectorOpen && <SubagentInspectorModal />}
         {updateModalOpen && <UpdateProgressModal />}
       </Suspense>
       <AppDialogHost />
+      <ToastHost />
     </>
   );
 };

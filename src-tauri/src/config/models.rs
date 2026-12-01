@@ -335,7 +335,13 @@ fn to_resolved_model(
         cost: def
             .cost
             .clone()
-            .or_else(|| crate::config::pricing::lookup_builtin_model_cost(&def.id)),
+            .filter(crate::config::pricing::has_positive_model_cost)
+            .or_else(|| crate::config::pricing::lookup_builtin_model_cost(&def.id))
+            .or_else(|| {
+                def.name
+                    .as_deref()
+                    .and_then(crate::config::pricing::lookup_builtin_model_cost)
+            }),
         auth_header,
         compat,
     }

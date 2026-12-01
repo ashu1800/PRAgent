@@ -451,6 +451,7 @@ export interface PiSettings {
   disabledSkills?: string[];
   defaultTools?: string[];
   hideThinkingBlock?: boolean;
+  answerAnchor?: boolean;
   permissionMode?: "full" | "confirm" | "readOnly";
   shellPath?: string;
   bashAutoBackgroundSecs?: number;
@@ -702,6 +703,7 @@ export interface UiPreferences {
   lastThinkingLevel?: ThinkingLevel;
   autoCheckUpdates?: boolean;
   enableContextMenu?: boolean;
+  systemNotifications?: boolean;
 }
 
 export interface ProjectTrustStatus {
@@ -902,6 +904,8 @@ export interface ToolResultDetails {
   cancelled?: boolean;
   totalLines?: number;
   shownLines?: string;
+  encoding?: string;
+  encodingLossy?: boolean;
   durationMs?: number;
   childId?: string;
   name?: string;

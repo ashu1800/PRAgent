@@ -1004,3 +1004,246 @@ test("reasoning slider keeps xhigh and max as distinct selectable stops when bot
   await expect(maxStop).toHaveAttribute("aria-checked", "false");
   await expect(trigger).toContainText("XHigh");
 });
+
+test("the streaming thinking preview collapses smoothly instead of snapping", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark&speed=slow");
+  await composer(page).fill("长思考：思考结束后预览应该平滑收起而不是瞬移");
+  await composer(page).press("Enter");
+  await expect.poll(async () => (await probe(page)).activeRuns).toBe(1);
+
+  await page.waitForFunction(
+    () => {
+      const inner = document.querySelector(".dsh-thinking-scroll");
+      const block = inner?.closest(".dsh-collapse") as HTMLElement | null;
+      return Boolean(block && block.dataset.open === "true" && block.getBoundingClientRect().height > 60);
+    },
+    undefined,
+    { timeout: 60_000 }
+  );
+
+  // Sample the block height while it flips from expanded to collapsed. An instant
+  // unmount (the old behaviour) produced a single jump from full height to zero.
+  const heights = await page.evaluate(async () => {
+    const findBlock = () => {
+      const inner = document.querySelector(".dsh-thinking-scroll");
+      return (inner?.closest(".dsh-collapse") as HTMLElement | null) ?? null;
+    };
+    const closed: number[] = [];
+    let expanded: number | null = null;
+    const deadline = performance.now() + 60_000;
+    let closedAt = 0;
+    while (performance.now() < deadline) {
+      const block = findBlock();
+      if (!block) break;
+      const h = Math.round(block.getBoundingClientRect().height);
+      if (block.dataset.open === "true") {
+        expanded = h;
+      } else {
+        if (closedAt === 0) closedAt = performance.now();
+        closed.push(h);
+        if (performance.now() - closedAt > 400) break;
+      }
+      await new Promise((r) => requestAnimationFrame(r));
+    }
+    return { expanded, closed };
+  });
+
+  expect(heights.closed.length).toBeGreaterThan(2);
+  const start = heights.expanded ?? heights.closed[0] ?? 0;
+  const intermediate = heights.closed.filter((h) => h > 2 && h < start - 4);
+  expect(intermediate.length).toBeGreaterThan(1);
+  expect(heights.closed[heights.closed.length - 1]).toBeLessThan(4);
+});
+
+test("an automatic collapse above the reading position does not move the text", async ({ page }) => {
+  await open(page, "scenario=long&theme=dark");
+
+  // Expand a completed turn's process block (an explicit click), then park the
+  // scroller so the answer paragraph below it is the text being read.
+  const parked = await page.evaluate(() => {
+    const buttons = Array.from(
+      document.querySelectorAll<HTMLElement>("[data-turn-id] button[aria-expanded]")
+    );
+    const button = buttons.find(
+      (b) => /已完成|Completed/.test(b.textContent ?? "") && b.getAttribute("aria-expanded") !== "true"
+    );
+    if (!button) return null;
+    button.click();
+    let scroller: HTMLElement | null = document.querySelector("[data-turn-id]");
+    while (scroller && getComputedStyle(scroller).overflowY !== "auto") scroller = scroller.parentElement;
+    return scroller ? { ok: true } : null;
+  });
+  expect(parked).not.toBeNull();
+  await page.waitForTimeout(500);
+
+  const anchored = await page.evaluate(() => {
+    let scroller: HTMLElement | null = document.querySelector("[data-turn-id]");
+    while (scroller && getComputedStyle(scroller).overflowY !== "auto") scroller = scroller.parentElement;
+    if (!scroller) return null;
+    const collapse = Array.from(
+      document.querySelectorAll<HTMLElement>(".dsh-collapse[data-open='true']")
+    ).find((c) => c.getBoundingClientRect().height > 20);
+    if (!collapse) return null;
+    const offset =
+      collapse.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+    scroller.scrollTop = Math.max(0, offset - 40);
+    return { ok: true };
+  });
+  expect(anchored).not.toBeNull();
+  await page.waitForTimeout(400);
+
+  const before = await page.evaluate(() => {
+    let scroller: HTMLElement | null = document.querySelector("[data-turn-id]");
+    while (scroller && getComputedStyle(scroller).overflowY !== "auto") scroller = scroller.parentElement;
+    if (!scroller) return null;
+    const top = scroller.getBoundingClientRect().top;
+    for (const p of Array.from(document.querySelectorAll<HTMLElement>(".prose-dsh p"))) {
+      const rect = p.getBoundingClientRect();
+      if (rect.height > 8 && rect.top >= top + 10 && rect.bottom <= top + scroller.clientHeight) {
+        (window as unknown as { __anchorP?: HTMLElement }).__anchorP = p;
+        return { top: rect.top, scrollTop: scroller.scrollTop };
+      }
+    }
+    return null;
+  });
+  expect(before).not.toBeNull();
+
+  // Flip the block closed without a user click: this is the path the thinking
+  // preview takes when it finishes on its own.
+  const collapsedHeight = await page.evaluate(() => {
+    const target = Array.from(
+      document.querySelectorAll<HTMLElement>(".dsh-collapse[data-open='true']")
+    ).find((c) => c.getBoundingClientRect().height > 20);
+    if (!target) return 0;
+    const height = Math.round(target.getBoundingClientRect().height);
+    target.setAttribute("data-open", "false");
+    return height;
+  });
+  expect(collapsedHeight).toBeGreaterThan(20);
+  await page.waitForTimeout(500);
+
+  const after = await page.evaluate(() => {
+    let scroller: HTMLElement | null = document.querySelector("[data-turn-id]");
+    while (scroller && getComputedStyle(scroller).overflowY !== "auto") scroller = scroller.parentElement;
+    const anchor = (window as unknown as { __anchorP?: HTMLElement }).__anchorP;
+    if (!anchor || !scroller) return null;
+    return { top: anchor.getBoundingClientRect().top, scrollTop: scroller.scrollTop };
+  });
+  expect(after).not.toBeNull();
+  if (!before || !after) return;
+  // The paragraph keeps its screen position; the scroll offset absorbs the collapse.
+  expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(2);
+  expect(after.scrollTop).toBeLessThan(before.scrollTop);
+});
+
+test("small upward scroll via keyboard or scrollbar mid-stream is not yanked back to bottom", async ({
+  page,
+}) => {
+  await open(page, "scenario=long&theme=dark&speed=slow");
+  await composer(page).fill("再检查下一个模块");
+  await composer(page).press("Enter");
+  await expect.poll(async () => (await probe(page)).activeRuns).toBe(1);
+  await page.waitForTimeout(400);
+
+  // Move scrollTop up by 36px (inside the 64px auto-stick slack) without a wheel event,
+  // simulating a small scrollbar drag / trackpad nudge.
+  const nudged = await page.evaluate(() => {
+    const turn = document.querySelector("[data-turn-id]");
+    let el = turn?.parentElement ?? null;
+    while (el && getComputedStyle(el).overflowY !== "auto") el = el.parentElement;
+    if (!el) return null;
+    el.scrollTop = Math.max(0, el.scrollTop - 36);
+    return { scrollTop: el.scrollTop };
+  });
+  expect(nudged).not.toBeNull();
+  await page.waitForTimeout(1200);
+
+  // Streaming continued, yet the reader's 36px upward hold must not be snapped back down.
+  const metrics = await scrollMetrics(page);
+  expect(metrics.scrollTop).toBeLessThanOrEqual(nudged!.scrollTop + 4);
+  expect(metrics.distanceFromBottom).toBeGreaterThanOrEqual(30);
+  await waitForRunsToFinish(page);
+});
+
+test("manual toggle of a completed turn process group opens smoothly and keeps the clicked row put", async ({
+  page,
+}) => {
+  await open(page, "scenario=long&theme=dark");
+
+  const clicked = await page.evaluate(() => {
+    let scroller: HTMLElement | null = document.querySelector("[data-turn-id]");
+    while (scroller && getComputedStyle(scroller).overflowY !== "auto") scroller = scroller.parentElement;
+    if (!scroller) return null;
+    const buttons = Array.from(
+      document.querySelectorAll<HTMLElement>("[data-turn-id] button[aria-expanded]")
+    );
+    const completedButtons = buttons.filter(
+      (b) => /已完成|Completed/.test(b.textContent ?? "") && b.getAttribute("aria-expanded") !== "true"
+    );
+    const button = completedButtons[completedButtons.length - 1];
+    if (!button) return null;
+    const topInScroller =
+      button.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+    scroller.scrollTop = Math.max(0, topInScroller - 120);
+    return { beforeTop: button.getBoundingClientRect().top };
+  });
+  expect(clicked).not.toBeNull();
+  await page.waitForTimeout(150);
+
+  const result = await page.evaluate(async () => {
+    const buttons = Array.from(
+      document.querySelectorAll<HTMLElement>("[data-turn-id] button[aria-expanded]")
+    );
+    const completedButtons = buttons.filter(
+      (b) => /已完成|Completed/.test(b.textContent ?? "") && b.getAttribute("aria-expanded") !== "true"
+    );
+    const button = completedButtons[completedButtons.length - 1];
+    if (!button) return null;
+    const turn = button.closest("[data-turn-id]");
+    const beforeTop = button.getBoundingClientRect().top;
+    button.click();
+    const samples: number[] = [];
+    const deadline = performance.now() + 400;
+    while (performance.now() < deadline) {
+      const collapse = turn?.querySelector<HTMLElement>(".dsh-collapse");
+      if (collapse) samples.push(Math.round(collapse.getBoundingClientRect().height));
+      await new Promise((r) => requestAnimationFrame(r));
+    }
+    return { beforeTop, afterTop: button.getBoundingClientRect().top, samples };
+  });
+
+  expect(result).not.toBeNull();
+  if (!result) return;
+  expect(Math.abs(result.afterTop - result.beforeTop)).toBeLessThanOrEqual(2);
+  const maxH = Math.max(...result.samples);
+  const intermediate = result.samples.filter((h) => h > 2 && h < maxH - 4);
+  expect(intermediate.length).toBeGreaterThan(0);
+});
+
+test("workspaces in the left sidebar can be reordered by pointer dragging", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  const groups = page.locator("[data-workspace-group]");
+  await expect(groups).toHaveCount(2);
+
+  const beforeOrder = await groups.evaluateAll((els) =>
+    els.map((el) => el.getAttribute("data-workspace-group"))
+  );
+  const firstHeader = groups.nth(0).locator('[role="button"]').first();
+  const secondHeader = groups.nth(1).locator('[role="button"]').first();
+  const firstBox = await firstHeader.boundingBox();
+  const secondBox = await secondHeader.boundingBox();
+  expect(firstBox).not.toBeNull();
+  expect(secondBox).not.toBeNull();
+
+  // Drag the second workspace above the top half of the first workspace.
+  await page.mouse.move(secondBox!.x + secondBox!.width / 2, secondBox!.y + secondBox!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(firstBox!.x + firstBox!.width / 2, firstBox!.y + 4, { steps: 10 });
+  await page.mouse.up();
+
+  await expect
+    .poll(async () =>
+      groups.evaluateAll((els) => els.map((el) => el.getAttribute("data-workspace-group")))
+    )
+    .toEqual([beforeOrder[1], beforeOrder[0]]);
+});

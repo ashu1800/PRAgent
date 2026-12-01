@@ -1963,6 +1963,7 @@ async fn e2e_json_v1_cli_emits_header_and_terminal_event_on_stdout() {
     command
         .current_dir(&workspace)
         .env("PRAGENT_AGENT_DIR", &agent_dir)
+        .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(25),
