@@ -963,3 +963,44 @@ test("Settings Agent tab configures auto-background threshold and Observe/Enforc
   await page.getByRole("alertdialog").getByRole("button", { name: /放行 Enforce|Promote to Enforce/i }).click();
   await expect(dialog.getByText(/Enforce · 已放行|Enforce · Active/i)).toBeVisible();
 });
+
+test("reasoning slider keeps xhigh and max as distinct selectable stops when both are configured", async ({ page }) => {
+  await open(page, "scenario=session&theme=light");
+  await page.keyboard.press("Control+Comma");
+  const settings = page.getByRole("dialog", { name: "设置" });
+  await settings.getByRole("button", { name: "模型", exact: true }).click();
+  await settings.getByRole("button", { name: "编辑", exact: true }).click();
+  await settings.getByRole("button", { name: "Mock Sonnet", exact: true }).click();
+
+  await settings.getByRole("button", { name: "添加档位" }).click();
+  await settings.getByRole("combobox", { name: "档位 3" }).selectOption("xhigh");
+  await settings.getByRole("button", { name: "添加档位" }).click();
+  await settings.getByRole("combobox", { name: "档位 4" }).selectOption("max");
+
+  await settings.getByRole("button", { name: "保存更改" }).click();
+  await expect(settings.getByText("✓ 已保存")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(settings).toBeHidden();
+
+  const trigger = page.getByRole("button", { name: /Mock Sonnet/ });
+  await trigger.click();
+
+  const slider = page.getByRole("slider", { name: "推理等级" });
+  await expect(slider).toHaveAttribute("aria-valuemax", "4");
+  const xhighStop = slider.getByRole("menuitemradio", { name: "XHigh", exact: true });
+  const maxStop = slider.getByRole("menuitemradio", { name: "Max", exact: true });
+  await expect(xhighStop).toBeVisible();
+  await expect(maxStop).toBeVisible();
+
+  await maxStop.click();
+  await expect(slider).toHaveAttribute("aria-valuetext", "Max");
+  await expect(maxStop).toHaveAttribute("aria-checked", "true");
+  await expect(xhighStop).toHaveAttribute("aria-checked", "false");
+  await expect(trigger).toContainText("Max");
+
+  await xhighStop.click();
+  await expect(slider).toHaveAttribute("aria-valuetext", "XHigh");
+  await expect(xhighStop).toHaveAttribute("aria-checked", "true");
+  await expect(maxStop).toHaveAttribute("aria-checked", "false");
+  await expect(trigger).toContainText("XHigh");
+});

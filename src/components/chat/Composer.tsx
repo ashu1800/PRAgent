@@ -26,7 +26,7 @@ import {
   type PermissionPolicy,
 } from "@/lib/agentHelpers";
 import { useI18n } from "@/lib/i18n";
-import { modelThinkingLevels } from "@/lib/modelPresets";
+import { modelThinkingLevels, resolveThinkingLevel } from "@/lib/modelPresets";
 import { useComposerAutocomplete } from "@/hooks/useComposerAutocomplete";
 import { useComposerAttachments } from "@/hooks/useComposerAttachments";
 import { useComposerCommands } from "@/hooks/useComposerCommands";
@@ -40,7 +40,8 @@ const THINKING_OPTIONS: ThinkingOption[] = [
   { value: "low", label: "Low" },
   { value: "medium", label: "Medium" },
   { value: "high", label: "High" },
-  { value: "xhigh", label: "Max" },
+  { value: "xhigh", label: "XHigh" },
+  { value: "max", label: "Max" },
 ];
 
 const PERMISSION_OPTIONS: ReadonlyArray<{
@@ -300,15 +301,14 @@ export const Composer: React.FC<ComposerProps> = ({
       null
     : null;
   const displayModelObj = activeModelObj || heroFallbackModel;
-  const effectiveThinkingLevel: ThinkingLevel =
-    thinkingLevel ??
-    lastThinkingLevel ??
-    bundle?.effectiveSettings.defaultThinkingLevel ??
-    "off";
-  const visibleThinkingOptions = useMemo(() => {
-    const allowed = modelThinkingLevels(displayModelObj);
-    return THINKING_OPTIONS.filter((option) => allowed.includes(option.value));
-  }, [displayModelObj]);
+  const thinkingLevels = useMemo(() => modelThinkingLevels(displayModelObj), [displayModelObj]);
+  const currentThinkingLevel: ThinkingLevel =
+    thinkingLevel ?? lastThinkingLevel ?? bundle?.effectiveSettings.defaultThinkingLevel ?? "off";
+  const displayedThinkingLevel = resolveThinkingLevel(currentThinkingLevel, thinkingLevels);
+  const visibleThinkingOptions = useMemo(
+    () => THINKING_OPTIONS.filter(({ value }) => thinkingLevels.includes(value)),
+    [thinkingLevels],
+  );
 
   const selectPreset = async (choice: ModelPresetChoice) => {
     setApplyingPreset(true);
@@ -699,7 +699,7 @@ export const Composer: React.FC<ComposerProps> = ({
               unlistedModelId={hasSelectedProvider ? activeModelId?.trim() || undefined : undefined}
               hasMultipleProviders={hasMultipleProviders}
               isScoped={isScoped}
-              thinkingLevel={effectiveThinkingLevel}
+              thinkingLevel={displayedThinkingLevel}
               thinkingOptions={visibleThinkingOptions}
               projectCwd={cwd ? projectCwd : ""}
               presetDisabled={isRunning || isCompacting}
@@ -707,7 +707,7 @@ export const Composer: React.FC<ComposerProps> = ({
               onSelectPreset={selectPreset}
               onSelectModel={async (model) => {
                 if (!hasSession && cwd) {
-                  await createNewSession(cwd, model.provider, model.id, effectiveThinkingLevel);
+                  await createNewSession(cwd, model.provider, model.id, currentThinkingLevel);
                 } else {
                   await setModel(model.provider, model.id);
                 }

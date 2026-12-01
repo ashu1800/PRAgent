@@ -149,17 +149,29 @@ pub struct ResolvedModel {
 }
 
 impl ResolvedModel {
+    fn configured_reasoning_level(
+        &self,
+        level: crate::config::settings::ThinkingLevel,
+    ) -> Option<&ReasoningLevelOption> {
+        use crate::config::settings::ThinkingLevel;
+        let find = |name: &str| {
+            self.reasoning_levels
+                .iter()
+                .find(|option| option.level.eq_ignore_ascii_case(name))
+        };
+        find(level.as_str()).or_else(|| match level {
+            ThinkingLevel::Xhigh => find("max"),
+            ThinkingLevel::Max => find("xhigh"),
+            _ => None,
+        })
+    }
+
     pub fn supports_thinking_level(&self, level: crate::config::settings::ThinkingLevel) -> bool {
         use crate::config::settings::ThinkingLevel;
         level == ThinkingLevel::Off
             || (self.reasoning
                 && (self.reasoning_levels.is_empty()
-                    || self.reasoning_levels.iter().any(|option| {
-                        let name = option.level.to_ascii_lowercase();
-                        name == level.as_str()
-                            || (matches!(level, ThinkingLevel::Xhigh | ThinkingLevel::Max)
-                                && matches!(name.as_str(), "xhigh" | "max"))
-                    })))
+                    || self.configured_reasoning_level(level).is_some()))
     }
 
     pub fn resolve_reasoning_effort(
@@ -170,23 +182,10 @@ impl ResolvedModel {
         if !self.reasoning || level == ThinkingLevel::Off {
             return None;
         }
-        let target = match level {
-            ThinkingLevel::Minimal => "minimal",
-            ThinkingLevel::Low => "low",
-            ThinkingLevel::Medium => "medium",
-            ThinkingLevel::High => "high",
-            ThinkingLevel::Xhigh | ThinkingLevel::Max => "max",
-            ThinkingLevel::Off => return None,
-        };
-        if !self.reasoning_levels.is_empty() {
-            if let Some(found) = self.reasoning_levels.iter().find(|opt| {
-                let norm = opt.level.to_ascii_lowercase();
-                norm == target || (target == "max" && norm == "xhigh")
-            }) {
-                let val = found.api_value.trim();
-                if !val.is_empty() {
-                    return Some(val.to_string());
-                }
+        if let Some(option) = self.configured_reasoning_level(level) {
+            let value = option.api_value.trim();
+            if !value.is_empty() {
+                return Some(value.to_string());
             }
         }
         let fallback = match level {
@@ -460,4 +459,84 @@ pub fn is_model_enabled(enabled_models: Option<&[String]>, provider: &str, model
             mid == p
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::settings::ThinkingLevel;
+
+    fn reasoning_model(levels: &[(&str, &str)]) -> ResolvedModel {
+        let def = ModelDefinition {
+            id: "reasoning-test".into(),
+            reasoning: true,
+            reasoning_levels: levels
+                .iter()
+                .map(|&(level, api_value)| ReasoningLevelOption {
+                    level: level.into(),
+                    api_value: api_value.into(),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        to_resolved_model(
+            "test",
+            "https://example.invalid",
+            ApiProtocol::OpenaiResponses,
+            &HashMap::new(),
+            None,
+            None,
+            &def,
+        )
+    }
+
+    #[test]
+    fn reasoning_effort_prefers_exact_level_in_either_order() {
+        let xhigh = ("Xhigh", " custom-xhigh ");
+        let max = ("max", "custom-max");
+        for levels in [[xhigh, max], [max, xhigh]] {
+            let model = reasoning_model(&levels);
+            assert_eq!(
+                model
+                    .resolve_reasoning_effort(ThinkingLevel::Xhigh)
+                    .as_deref(),
+                Some("custom-xhigh")
+            );
+            assert_eq!(
+                model
+                    .resolve_reasoning_effort(ThinkingLevel::Max)
+                    .as_deref(),
+                Some("custom-max")
+            );
+        }
+    }
+
+    #[test]
+    fn reasoning_effort_keeps_single_level_aliases() {
+        for (configured, requested) in
+            [("xhigh", ThinkingLevel::Max), ("max", ThinkingLevel::Xhigh)]
+        {
+            let model = reasoning_model(&[(configured, "custom")]);
+            assert!(model.supports_thinking_level(requested));
+            assert_eq!(
+                model.resolve_reasoning_effort(requested).as_deref(),
+                Some("custom")
+            );
+        }
+    }
+
+    #[test]
+    fn reasoning_effort_keeps_fallback_for_empty_or_missing_mapping() {
+        let blank_xhigh = reasoning_model(&[("xhigh", "  "), ("max", "custom")]);
+        let no_levels = reasoning_model(&[]);
+        for model in [blank_xhigh, no_levels] {
+            assert_eq!(
+                model
+                    .resolve_reasoning_effort(ThinkingLevel::Xhigh)
+                    .as_deref(),
+                Some("high")
+            );
+            assert_eq!(model.resolve_reasoning_effort(ThinkingLevel::Off), None);
+        }
+    }
 }

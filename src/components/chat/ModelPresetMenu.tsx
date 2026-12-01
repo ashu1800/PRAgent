@@ -1,6 +1,6 @@
 import { useModelPresets } from "@/hooks/useModelPresets";
 import { useI18n } from "@/lib/i18n";
-import { getPresetModel, isPresetAvailable, MODEL_PRESET_SLOTS, normalizeThinkingLevel } from "@/lib/modelPresets";
+import { getPresetModel, isPresetAvailable, MODEL_PRESET_SLOTS, modelThinkingLevels, resolveThinkingLevel } from "@/lib/modelPresets";
 import type { ModelPresetChoice, ResolvedModel, ThinkingLevel } from "@/types/ipc";
 
 export function ModelPresetMenu({ projectCwd, models, selected, thinkingLevel, disabled, applying, onSelect }: {
@@ -32,9 +32,10 @@ export function ModelPresetMenu({ projectCwd, models, selected, thinkingLevel, d
           {configured.map(({ slot, preset }) => {
             const model = getPresetModel(models, preset);
             const available = isPresetAvailable(models, preset);
-            const level = normalizeThinkingLevel(preset.thinkingLevel);
+            const levels = modelThinkingLevels(model);
+            const level = resolveThinkingLevel(preset.thinkingLevel, levels);
             const matchesActive = selected?.id === preset.modelId && selected.provider === preset.provider
-              && normalizeThinkingLevel(thinkingLevel) === level;
+              && resolveThinkingLevel(thinkingLevel, levels) === level;
             const route = `${preset.provider}/${preset.modelId}`;
             return (
               <button key={slot} type="button" role="menuitem" disabled={disabled || applying || !available}

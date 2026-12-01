@@ -545,9 +545,39 @@ export function installMockIpc() {
             };
           }
           return null;
-        case "config_save_models":
-          mockConfig = { ...mockConfig, modelsConfig: p.models };
+        case "config_save_models": {
+          const modelsConfig = p.models as typeof mockConfig.modelsConfig;
+          const prevById = new Map(mockConfig.resolvedProviders.map((rp) => [rp.id, rp]));
+          const resolvedProviders = Object.entries(modelsConfig?.providers ?? {}).map(([pid, prov]) => {
+            const prevProv = prevById.get(pid);
+            const prevModelById = new Map((prevProv?.models ?? []).map((m) => [m.id, m]));
+            return {
+              id: pid,
+              name: prevProv?.name ?? pid,
+              baseUrl: prov.baseUrl ?? prevProv?.baseUrl ?? "",
+              api: prov.api ?? prevProv?.api ?? "openai-completions",
+              isBuiltin: prevProv?.isBuiltin ?? true,
+              models: (prov.models ?? []).map((m) => {
+                const prevModel = prevModelById.get(m.id);
+                return {
+                  id: m.id,
+                  name: m.name ?? prevModel?.name ?? m.id,
+                  provider: pid,
+                  api: m.api ?? prov.api ?? prevModel?.api ?? "openai-completions",
+                  baseUrl: prov.baseUrl ?? prevModel?.baseUrl ?? "",
+                  reasoning: m.reasoning ?? prevModel?.reasoning ?? false,
+                  supportsImage: m.input ? m.input.includes("image") : (prevModel?.supportsImage ?? false),
+                  contextWindow: m.contextWindow ?? prevModel?.contextWindow ?? 128_000,
+                  maxTokens: m.maxTokens ?? prevModel?.maxTokens ?? 16_384,
+                  headers: m.headers ?? prevModel?.headers ?? {},
+                  reasoningLevels: m.reasoningLevels,
+                };
+              }),
+            };
+          });
+          mockConfig = { ...mockConfig, modelsConfig, resolvedProviders };
           return null;
+        }
         case "config_save_auth_key":
         case "config_save_ui_prefs":
         case "auth_logout":

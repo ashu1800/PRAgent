@@ -558,6 +558,48 @@ async fn rejects_command_and_job_id_together() {
 }
 
 #[tokio::test]
+async fn ignores_empty_job_id_when_command_is_provided() {
+    let ctx = ctx();
+    let out = BashTool
+        .execute(
+            json!({ "command": posix("echo ok-empty-job-id"), "job_id": "  " }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(!out.is_error, "{}", text_of(&out));
+    assert!(text_of(&out).contains("ok-empty-job-id"));
+}
+
+#[tokio::test]
+async fn ignores_empty_command_when_job_id_is_provided() {
+    let ctx = ctx();
+    let started = BashTool
+        .execute(
+            json!({ "command": posix("echo ok-empty-cmd"), "run_in_background": true }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let job_id = started.details.unwrap()["jobId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let polled = BashTool
+        .execute(
+            json!({ "command": "  ", "job_id": job_id, "wait_secs": 2 }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(!polled.is_error, "{}", text_of(&polled));
+    assert!(text_of(&polled).contains("ok-empty-cmd"));
+}
+
+#[tokio::test]
 async fn background_job_releases_output_tx_shows_live_output_and_respects_wait_secs() {
     let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<(String, String)>();
     let mut ctx = ctx();

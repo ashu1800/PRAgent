@@ -205,7 +205,12 @@ pub async fn handle_team_tool(
             Ok(ok_json(task_view_to_json(&created_view), None))
         }
         "team_task_list" => {
-            let status_filter = match tc_args.get("status").and_then(|v| v.as_str()) {
+            let status_filter = match tc_args
+                .get("status")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 None => None,
                 Some("pending") => Some(TeamTaskStatus::Pending),
                 Some("in_progress") => Some(TeamTaskStatus::InProgress),

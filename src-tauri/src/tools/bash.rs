@@ -486,12 +486,12 @@ impl AgentTool for BashTool {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "command": { "type": "string", "description": "Shell command to execute. Cannot be combined with `job_id`." },
+                    "command": { "type": "string", "description": "Shell command to execute. Omit `job_id` when passing `command`." },
                     "timeout": { "type": "integer", "minimum": 1, "maximum": 86400, "description": "Optional timeout in seconds (defaults to 300). Applies to both foreground commands and background jobs." },
                     "cwd": { "type": "string", "description": "Optional working directory for this command (absolute, or relative to the workspace root). Defaults to the workspace root." },
                     "max_line_chars": { "type": "integer", "minimum": 100, "maximum": 20000, "description": "Fold any output line longer than this many characters (default 2000). The middle of the line is replaced with an ellipsis marker." },
                     "run_in_background": { "type": "boolean", "description": "Start the command detached from the call's lifetime and return its `job_id` immediately without blocking. Use this (not `&`/`nohup`) for servers, watchers, and long builds; poll with `job_id`." },
-                    "job_id": { "type": "string", "description": "Query a background job started by this session in the current process. Returns status, exit code, duration, and recent output. Cannot be combined with `command`." },
+                    "job_id": { "type": "string", "description": "Optional background job ID to inspect/stop (omit completely unless querying an existing job; do not pass alongside `command`)." },
                     "kill": { "type": "boolean", "description": "With `job_id`: terminate a running background job (and its entire process tree) and return its final status and output tail. Idempotent if the job has already finished." },
                     "wait_secs": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "With `job_id` (and without `kill`): wait up to this many seconds for the job to finish before returning its current status and output tail. 0 (default) returns immediately." }
                 },
@@ -506,14 +506,23 @@ impl AgentTool for BashTool {
         ctx: &ToolContext,
         cancel: CancellationToken,
     ) -> AppResult<ToolExecutionOutput> {
+        let raw_job = args
+            .get("job_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let command_str = args
+            .get("command")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
         // ---- background job management -----------------------------------
-        if let Some(raw_job) = args.get("job_id").and_then(|v| v.as_str()).map(str::trim) {
-            if args
-                .get("command")
-                .and_then(|v| v.as_str())
-                .is_some_and(|s| !s.trim().is_empty())
-            {
-                return Ok(bash_err("Pass either `job_id` or `command`, not both."));
+        if let Some(raw_job) = raw_job {
+            if command_str.is_some() {
+                return Ok(bash_err(&format!(
+                    "Pass either `job_id` or `command`, not both (received non-empty `job_id`={raw_job:?} alongside `command`)."
+                )));
             }
             if !is_valid_job_id(raw_job) {
                 return Ok(bash_err(
@@ -535,16 +544,11 @@ impl AgentTool for BashTool {
         }
 
         // ---- foreground / new job -----------------------------------------
-        let command_str = args
-            .get("command")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
-        if command_str.is_empty() {
+        let Some(command_str) = command_str else {
             return Ok(bash_err(
                 "Missing required parameter: command (or `job_id` to poll a background job).",
             ));
-        }
+        };
         let timeout_secs = match args.get("timeout").filter(|value| !value.is_null()) {
             None => DEFAULT_TIMEOUT_SECS,
             Some(value) => match value

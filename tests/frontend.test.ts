@@ -31,7 +31,7 @@ import {
 import { groupEntriesIntoTurns, mergePendingEntries, summarizeTurnDiff, windowTurnGroups } from "../src/lib/chatTurns.ts";
 import { planProcessSegments } from "../src/lib/processSegments.ts";
 import { applyContextUsage, getContextBreakdown } from "../src/lib/contextStats.ts";
-import { isPresetAvailable, modelThinkingLevels } from "../src/lib/modelPresets.ts";
+import { isPresetAvailable, modelThinkingLevels, resolveThinkingLevel } from "../src/lib/modelPresets.ts";
 import { appendTraceEvent } from "../src/lib/runTrace.ts";
 import { teamBlockers, updateTaskAttention, type TaskReminderItem } from "../src/lib/taskReminders.ts";
 import { advanceSmoothCursor } from "../src/lib/streamSmoothing.ts";
@@ -90,9 +90,25 @@ it("only offers model presets for exact catalog entries with supported reasoning
     reasoning: true, supportsImage: false, headers: {},
     reasoningLevels: [{ level: "Max", apiValue: "high" }],
   };
+  const bothModel: ResolvedModel = {
+    ...model,
+    id: "model/both",
+    reasoningLevels: [
+      { level: "xhigh", apiValue: "xhigh" },
+      { level: "max", apiValue: "max" },
+    ],
+  };
+  const defaultModel: ResolvedModel = { ...model, id: "model/default", reasoningLevels: [] };
   const preset = { provider: "local", modelId: "model/one", thinkingLevel: "max" as const };
-  assert.deepEqual(modelThinkingLevels(model), ["off", "xhigh"]);
+  assert.deepEqual(modelThinkingLevels(model), ["off", "max"]);
+  assert.deepEqual(modelThinkingLevels(bothModel), ["off", "xhigh", "max"]);
+  assert.deepEqual(modelThinkingLevels(defaultModel), ["off", "minimal", "low", "medium", "high", "xhigh"]);
+  assert.equal(resolveThinkingLevel("max", ["off", "xhigh"]), "xhigh");
+  assert.equal(resolveThinkingLevel("xhigh", ["off", "max"]), "max");
+  assert.equal(resolveThinkingLevel("max", ["off", "xhigh", "max"]), "max");
+  assert.equal(resolveThinkingLevel("xhigh", ["off", "xhigh", "max"]), "xhigh");
   assert.equal(isPresetAvailable([model], preset), true);
+  assert.equal(isPresetAvailable([model], { ...preset, thinkingLevel: "xhigh" }), true);
   assert.equal(isPresetAvailable([model], { ...preset, provider: "other" }), false);
   assert.equal(isPresetAvailable([model], { ...preset, modelId: "deleted" }), false);
   assert.equal(isPresetAvailable([model], { ...preset, thinkingLevel: "low" }), false);

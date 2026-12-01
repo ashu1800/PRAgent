@@ -1089,6 +1089,7 @@ async fn run_loop(
     let mut active_fallback = None;
     let mut pending_switch = None;
     let mut stale_timeline_steps: u32 = 0;
+    let mut last_failed_call: Option<(String, serde_json::Value, u32)> = None;
     struct ReportContext {
         snapshot: ReportSnapshot,
         mcp_tools: Vec<McpCatalogTool>,
@@ -2679,7 +2680,7 @@ async fn run_loop(
             let _ = fwd_handle.await;
 
             let duration_ms = started.elapsed().as_millis() as u64;
-            let tool_out = match exec_res {
+            let mut tool_out = match exec_res {
                 Ok(o) => o,
                 Err(AppError::Aborted) => {
                     persist_aborted_tool_results(session_arc, channel, &tool_calls[tc_idx..]).await;
@@ -2687,6 +2688,7 @@ async fn run_loop(
                 }
                 Err(e) => error_tool_output(format!("Tool execution failed: {e}")),
             };
+            annotate_repeated_tool_failure(&mut last_failed_call, tc_name, tc_args, &mut tool_out);
 
             persist_and_emit_tool_result(
                 session_arc,
@@ -3574,6 +3576,35 @@ pub(crate) async fn persist_subagent_inbox_items(
     }
     if failed > 0 {
         tracing::error!("{failed} of {total} undelivered subagent messages could not be persisted");
+    }
+}
+
+fn annotate_repeated_tool_failure(
+    tracker: &mut Option<(String, serde_json::Value, u32)>,
+    tool_name: &str,
+    args: &serde_json::Value,
+    out: &mut ToolExecutionOutput,
+) {
+    if !out.is_error {
+        *tracker = None;
+        return;
+    }
+    let count = match tracker {
+        Some((prev_name, prev_args, n)) if prev_name == tool_name && prev_args == args => {
+            *n = n.saturating_add(1);
+            *n
+        }
+        _ => {
+            *tracker = Some((tool_name.to_string(), args.clone(), 1));
+            1
+        }
+    };
+    if count >= 3 {
+        out.content.push(ToolResultContentPart::Text {
+            text: format!(
+                "[Repeated identical failing tool call detected ({count}x). Change parameters or try a different approach instead of retrying unchanged.]"
+            ),
+        });
     }
 }
 

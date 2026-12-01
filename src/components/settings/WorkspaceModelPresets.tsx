@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { useModelPresets } from "@/hooks/useModelPresets";
 import { useI18n } from "@/lib/i18n";
-import { isPresetAvailable, modelThinkingLevels, MODEL_PRESET_SLOTS, normalizeThinkingLevel } from "@/lib/modelPresets";
+import { isPresetAvailable, modelThinkingLevels, MODEL_PRESET_SLOTS, resolveThinkingLevel } from "@/lib/modelPresets";
 import { api } from "@/lib/tauri";
 import type { ModelPreset, ModelPresetSlot, ResolvedModel, ThinkingLevel } from "@/types/ipc";
 
@@ -53,13 +53,14 @@ function PresetForm({ slot, saved, models, onSave }: {
 }) {
   const { t } = useI18n();
   const [selection, setSelection] = useState(saved ? modelKey(saved.provider, saved.modelId) : "");
-  const [level, setLevel] = useState<ThinkingLevel>(saved ? normalizeThinkingLevel(saved.thinkingLevel) : "off");
+  const [levelChoice, setLevel] = useState<ThinkingLevel>(saved?.thinkingLevel ?? "off");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const model = models.find(({ provider, id }) => modelKey(provider, id) === selection);
   const levels = modelThinkingLevels(model);
+  const level = resolveThinkingLevel(levelChoice, levels);
   const changed = !saved || selection !== modelKey(saved.provider, saved.modelId)
-    || level !== normalizeThinkingLevel(saved.thinkingLevel);
+    || level !== resolveThinkingLevel(saved.thinkingLevel, levels);
   const savedUnavailable = saved && !isPresetAvailable(models, saved);
 
   return (

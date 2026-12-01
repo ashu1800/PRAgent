@@ -120,11 +120,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
 
   const currentThinkingIdx = Math.max(
     0,
-    thinkingOptions.findIndex(
-      (option) =>
-        option.value === thinkingLevel ||
-        (option.value === "xhigh" && thinkingLevel === "max")
-    )
+    thinkingOptions.findIndex(({ value }) => value === thinkingLevel),
   );
   const displayIdx = dragIdx ?? currentThinkingIdx;
   const activeThinking = thinkingOptions[displayIdx] ?? thinkingOptions[0];

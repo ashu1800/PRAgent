@@ -37,7 +37,12 @@ impl AgentTool for LsTool {
         ctx: &ToolContext,
         cancel: CancellationToken,
     ) -> AppResult<ToolExecutionOutput> {
-        let raw_path = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+        let raw_path = args
+            .get("path")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(".");
         let limit = args
             .get("limit")
             .and_then(|v| v.as_u64())
