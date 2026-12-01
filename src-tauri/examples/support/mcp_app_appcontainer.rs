@@ -757,8 +757,15 @@ fn copy_fixed_runtime(source: &Path, target: &Path) -> io::Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug)]
+enum BrowserController {
+    Wry,
+    Windowed,
+    Composition,
+}
+
 fn run_parent(
-    browser: bool,
+    browser: Option<BrowserController>,
     less_privileged: bool,
     com: bool,
     runtime: Option<&Path>,
@@ -835,7 +842,7 @@ fn run_parent(
             "Unrestricted control did not reach all AppContainer probe destinations".into(),
         );
     }
-    if browser {
+    if let Some(controller) = browser {
         if any_browser_delivery(&browser_delivery(&control_canaries)?)
             || any_browser_delivery(&browser_delivery(&canaries)?)
         {
@@ -843,7 +850,7 @@ fn run_parent(
                 "WebView2 observers received traffic before launching either worker".into(),
             );
         }
-        let control = inspect_browser(None, &executable, &render_dir, &control_input, com)?;
+        let control = inspect_browser(None, &executable, &render_dir, &control_input, controller)?;
         let control_observed = browser_delivery(&control_canaries)?;
         println!(
             "WebView2 control delivery (IPv4 loopback, IPv4 non-loopback, IPv6 loopback): {}",
@@ -860,10 +867,11 @@ fn run_parent(
                 "Isolated WebView2 observers received traffic during the control run".into(),
             );
         }
-        let isolated = inspect_browser(Some(&profile), &executable, &render_dir, &input, com);
+        let isolated =
+            inspect_browser(Some(&profile), &executable, &render_dir, &input, controller);
         let isolated_observed = browser_delivery(&canaries)?;
         println!(
-            "WebView2 isolated delivery (IPv4 loopback, IPv4 non-loopback, IPv6 loopback): {}; control processes {control}; isolated process verification: {isolated:?}; LPAC required: {less_privileged}; lpacCom requested: {com}",
+            "WebView2 isolated delivery (IPv4 loopback, IPv4 non-loopback, IPv6 loopback): {}; control processes {control}; isolated process verification: {isolated:?}; LPAC required: {less_privileged}; lpacCom requested: {com}; controller: {controller:?}",
             serde_json::to_string(&isolated_observed)?,
         );
         isolated?;
@@ -986,16 +994,18 @@ fn inspect_browser(
     executable: &Path,
     cwd: &Path,
     input: &ProbeInput,
-    native_controller: bool,
+    controller: BrowserController,
 ) -> ProbeResult<usize> {
     let lpac_required = profile.is_some_and(|profile| profile.less_privileged);
     let com = profile.and_then(|profile| profile.com.as_ref());
-    let mode = match profile {
-        Some(_) if com.is_some() => "--lpac-com-browser-child",
-        Some(_) if lpac_required => "--lpac-browser-child",
-        Some(_) => "--appcontainer-browser-child",
-        None if native_controller => "--lpac-native-browser-control",
-        None => "--appcontainer-browser-control",
+    let mode = match (controller, profile) {
+        (BrowserController::Composition, Some(_)) => "--lpac-com-composition-child",
+        (BrowserController::Composition, None) => "--lpac-composition-control",
+        (BrowserController::Windowed, Some(_)) if com.is_some() => "--lpac-com-browser-child",
+        (BrowserController::Windowed, Some(_)) => "--lpac-browser-child",
+        (BrowserController::Windowed, None) => "--lpac-native-browser-control",
+        (BrowserController::Wry, Some(_)) => "--appcontainer-browser-child",
+        (BrowserController::Wry, None) => "--appcontainer-browser-control",
     };
     let (process, mut stdin, stdout) = start(profile, executable, cwd, mode)?;
     serde_json::to_writer(&mut stdin, input)?;
@@ -1147,9 +1157,13 @@ fn create_native_webview_environment(
 fn create_native_webview_controller(
     environment: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment,
     hwnd: windows::Win32::Foundation::HWND,
+    composition: bool,
 ) -> ProbeResult<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller> {
-    use webview2_com::CreateCoreWebView2ControllerCompletedHandler;
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment10;
+    use webview2_com::{
+        CreateCoreWebView2CompositionControllerCompletedHandler,
+        CreateCoreWebView2ControllerCompletedHandler,
+    };
     use windows::core::Interface;
 
     let environment: ICoreWebView2Environment10 = environment.cast()?;
@@ -1157,6 +1171,28 @@ fn create_native_webview_controller(
         .map_err(|error| format!("WebView2 controller options failed: {error}"))?;
     unsafe { options.SetIsInPrivateModeEnabled(true) }
         .map_err(|error| format!("WebView2 controller private mode failed: {error}"))?;
+    if composition {
+        let (send, receive) = std::sync::mpsc::channel();
+        let handler = CreateCoreWebView2CompositionControllerCompletedHandler::create(Box::new(
+            move |status, controller| {
+                let _ = send.send((status, controller));
+                Ok(())
+            },
+        ));
+        unsafe {
+            environment.CreateCoreWebView2CompositionControllerWithOptions(hwnd, &options, &handler)
+        }
+        .map_err(|error| format!("WebView2 composition controller request failed: {error}"))?;
+        let (status, controller) = webview2_com::wait_with_pump(receive).map_err(|error| {
+            format!("WebView2 composition controller callback could not be read: {error}")
+        })?;
+        status.map_err(|error| {
+            format!("WebView2 composition controller completion failed: {error}")
+        })?;
+        return Ok(controller
+            .ok_or("WebView2 composition controller completion returned no controller")?
+            .cast()?);
+    }
     let (send, receive) = std::sync::mpsc::channel();
     let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
         move |status, controller| {
@@ -1176,7 +1212,7 @@ fn run_browser(
     isolated: bool,
     less_privileged: bool,
     com: bool,
-    native_controller: bool,
+    browser: BrowserController,
 ) -> ProbeResult<ExitCode> {
     use std::cell::Cell;
     use std::rc::Rc;
@@ -1262,11 +1298,15 @@ void run();
     );
     let wry_view;
     let controller;
-    let (environment, webview) = if native_controller {
+    let (environment, webview) = if !matches!(browser, BrowserController::Wry) {
         let environment = create_native_webview_environment(&profile_dir)?;
         eprintln!("Native WebView2 environment created");
-        let native = create_native_webview_controller(&environment, HWND(window.hwnd() as _))?;
-        eprintln!("Native WebView2 controller created");
+        let native = create_native_webview_controller(
+            &environment,
+            HWND(window.hwnd() as _),
+            matches!(browser, BrowserController::Composition),
+        )?;
+        eprintln!("Native WebView2 {browser:?} controller created");
         let webview = unsafe { native.CoreWebView2()? };
         let size = window.inner_size();
         unsafe {
@@ -1416,27 +1456,37 @@ void run();
 }
 
 pub(super) fn run(args: &[OsString]) -> Option<ProbeResult<ExitCode>> {
+    use BrowserController::{Composition, Windowed, Wry};
+
     if let [mode, directory] = args {
-        if mode == "--lpac-fixed-runtime" {
-            return Some(run_parent(true, true, false, Some(Path::new(directory))));
-        }
-        if mode == "--lpac-com-fixed-runtime" {
-            return Some(run_parent(true, true, true, Some(Path::new(directory))));
-        }
+        let (browser, com) = match mode.to_str()? {
+            "--lpac-fixed-runtime" => (Windowed, false),
+            "--lpac-com-fixed-runtime" => (Windowed, true),
+            "--lpac-com-composition-fixed-runtime" => (Composition, true),
+            _ => return None,
+        };
+        return Some(run_parent(
+            Some(browser),
+            true,
+            com,
+            Some(Path::new(directory)),
+        ));
     }
     let [mode] = args else { return None };
     match mode.to_str()? {
-        "--appcontainer-admission" => Some(run_parent(false, false, false, None)),
-        "--appcontainer-browser" => Some(run_parent(true, false, false, None)),
-        "--lpac-browser" => Some(run_parent(true, true, false, None)),
-        "--lpac-com-browser" => Some(run_parent(true, true, true, None)),
+        "--appcontainer-admission" => Some(run_parent(None, false, false, None)),
+        "--appcontainer-browser" => Some(run_parent(Some(Wry), false, false, None)),
+        "--lpac-browser" => Some(run_parent(Some(Windowed), true, false, None)),
+        "--lpac-com-browser" => Some(run_parent(Some(Windowed), true, true, None)),
         "--appcontainer-child" => Some(run_child(false)),
         "--appcontainer-descendant" => Some(run_child(true)),
-        "--appcontainer-browser-child" => Some(run_browser(true, false, false, false)),
-        "--appcontainer-browser-control" => Some(run_browser(false, false, false, false)),
-        "--lpac-native-browser-control" => Some(run_browser(false, false, false, true)),
-        "--lpac-browser-child" => Some(run_browser(true, true, false, true)),
-        "--lpac-com-browser-child" => Some(run_browser(true, true, true, true)),
+        "--appcontainer-browser-child" => Some(run_browser(true, false, false, Wry)),
+        "--appcontainer-browser-control" => Some(run_browser(false, false, false, Wry)),
+        "--lpac-native-browser-control" => Some(run_browser(false, false, false, Windowed)),
+        "--lpac-browser-child" => Some(run_browser(true, true, false, Windowed)),
+        "--lpac-com-browser-child" => Some(run_browser(true, true, true, Windowed)),
+        "--lpac-composition-control" => Some(run_browser(false, false, false, Composition)),
+        "--lpac-com-composition-child" => Some(run_browser(true, true, true, Composition)),
         _ => None,
     }
 }

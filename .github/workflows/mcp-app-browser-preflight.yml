@@ -111,7 +111,7 @@ jobs:
           $runtime = Join-Path $extracted 'Microsoft.WebView2.FixedVersionRuntime.158.0.4370.45.x64'
           $signature = Get-AuthenticodeSignature -LiteralPath (Join-Path $runtime 'msedgewebview2.exe')
           if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(?:^|, )O=Microsoft Corporation(?:,|$)') { throw 'Fixed Version executable is not signed by Microsoft' }
-          $outcomes = foreach ($mode in '--lpac-fixed-runtime', '--lpac-com-fixed-runtime') {
+          $outcomes = foreach ($mode in '--lpac-fixed-runtime', '--lpac-com-fixed-runtime', '--lpac-com-composition-fixed-runtime') {
             Write-Host "Running $mode"
             src-tauri/target/debug/examples/mcp_app_browser_preflight.exe $mode $runtime | Out-Host
             $LASTEXITCODE

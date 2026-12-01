@@ -24,6 +24,8 @@ Windows 的 `-- --lpac-browser` 另外验证 Less Privileged AppContainer（LPAC
 
 `-- --lpac-com-browser` 和 `-- --lpac-com-fixed-runtime <目录>` 在相同两类运行时上单独测试名为 `lpacCom` 的系统能力。父进程核验浏览器枚举的全部进程仍在同一 Job Object、使用 LPAC，且令牌没有 `lpacCom` 之外的能力；启动进程必须恰有这一项。未授予网络能力，也不更改 COM 服务、注册表或防火墙配置。这是用于区分 COM 初始化与 WebView2 启动的合成对照，不是批准产品扩大权限。
 
+`-- --lpac-com-composition-fixed-runtime <目录>` 使用同一份签名运行时、相同权限和探针，把两组都切换到 WebView2 的合成控制器 API。只验证合成控制器是否启动、页面脚本是否运行及流量是否送达，不创建宿主可见的合成画面，也不把回调成功当作断网证明。
+
 Linux／macOS 的 `-- --unix-browser-isolation` 是独立的网络实证：Linux 通过 Bubblewrap 新建网络命名空间；macOS 用 `sandbox-exec` 检测系统拒绝网络策略能否覆盖 WKWebView 委派的请求。对照必须完成原生 TCP／UDP 和浏览器 HTTP，隔离组必须仍能执行脚本且外部观察器无流量。WebRTC 会尝试发送，但若对照未观察到 WebRTC UDP，就不能把零计数当作该路径已覆盖。这两种夹具都不用于加载第三方内容或证明文件系统隔离；`sandbox-exec` 仅用于实验，不是发布方案。CI 单独报告此实验，不能把普通预检成功解释为准入成功。
 
 Linux 的 `-- --linux-dedicated-browser` 进一步启动沙箱内的 Xvfb 和 D-Bus 会话，不挂载宿主的显示或总线套接字、`HOME`、工作区和临时目录。只读挂载运行时及夹具可执行文件，清空继承环境，检查网络／挂载／PID 命名空间，以及宿主合成文件的读写和环境变量。非隔离对照必须成功读写同类合成文件；隔离组仍需执行浏览器脚本。该夹具不使用真实用户数据，也不把独立 Xvfb 当作已交付的桌面显示方案。
@@ -71,6 +73,7 @@ App 子文档通过独立 HTTP 响应加载，沙箱和拒绝网络的 CSP 由�
 - **Windows 单独授予 `lpacCom`（本机与 CI）**：本机 Evergreen 与官方签名 Fixed Version 158.0.4370.45 的非隔离组各收到 TCP 1、STUN 3。隔离组均通过 LPAC 令牌检查、初始化 COM STA 并创建窗口，但 WebView2 启动分别返回 `0x80070002` 和 `0x80070005`，没有执行页面；两组隔离观察端点均为零。[Windows CI 两组对照](https://github.com/ashu1800/PRAgent/actions/runs/46537621639/job/142267642917) 复现了相同错误码，零能力 AppContainer 在同轮另有 1 个 STUN 请求送达非回环端点。结果只验证 `lpacCom` 足以通过 COM 初始化，不说明能够断网渲染。
 - **Windows 按 WebView2 原生阶段复测（本机）**：拆开环境请求、异步完成和 Wry 视图构建。Evergreen 在 `CreateCoreWebView2EnvironmentWithOptions` 同步返回 `0x80070002`；同版本微软签名 Fixed Version 的环境异步完成成功，但随后 Wry 视图构建返回 `0x80070005`。未把后者进一步归因于控制器、浏览器子进程或特定权限。两类非隔离对照均正常加载并各送达 TCP 1、STUN 3；隔离组没有执行页面，仍不准入。
 - **Windows 原生控制器对照（本机与 CI）**：在 `lpacCom` 对照和其非隔离对照中均移除 Wry 视图构建，直接使用 `CreateCoreWebView2ControllerWithOptions` 和同一份合成页面。Evergreen 仍在环境请求同步失败（`0x80070002`）；官方 Fixed Version 的环境和控制器请求都成功发起，但控制器完成回调返回 `0x80070005`。两类非隔离正对照都正常渲染并各送达 TCP 1、STUN 3。[Windows CI](https://github.com/ashu1800/PRAgent/actions/runs/46541820714/job/142282179753) 复现两种失败，同轮零能力 AppContainer 另送达 2 个 STUN 请求。此对照排除了 Wry 视图初始化是 LPAC 启动失败的必要条件，未确定具体被拒访问的资源，也未改变能力或准入结论。
+- **Windows 合成控制器对照（本机）**：同一签名 Fixed Version 158.0.4370.45 下，非隔离组完成页面导航、运行脚本并送达 TCP 1、STUN 3；LPAC 组创建环境成功，但 `CreateCoreWebView2CompositionControllerWithOptions` 的完成回调返回 `0x8000FFFF`，没有执行页面。隔离端点零流量不算准入，切换公开控制器 API 没有解决离线启动。
 - **Linux Bubblewrap 网络预检**：[Ubuntu CI](https://github.com/ashu1800/PRAgent/actions/runs/46511244503/job/142174820551) 的 WebKitGTK 2.52.6 两组都执行了脚本。对照组原生 TCP／UDP 和浏览器 HTTP 各送达一次，隔离组进入另一个网络命名空间且三个端点都未送达。对照组未发出 WebRTC UDP，本结果不声称覆盖该路径。
 - **Linux 独立显示夹具初测**：[Ubuntu CI](https://github.com/ashu1800/PRAgent/actions/runs/46519691102/job/142204766978) 的非隔离组正常运行，但独立显示组启动时找不到通过 `/etc/alternatives` 指向的 `awk`，未产生浏览器报告。夹具只补目标可执行文件，不挂载整个宿主 `/etc`。
 - **Linux 独立显示夹具复测**：[补齐 `awk` 后的 CI](https://github.com/ashu1800/PRAgent/actions/runs/46520705578/job/142208375270) 已启动 Xvfb，但 D-Bus 无法解析当前 UID，仍未运行 WebKitGTK。夹具为此生成最小的 `passwd`、`group` 与 `nsswitch.conf`，不读取宿主账户数据库，并在私有 `/tmp` 中建好 X11 套接字目录。
