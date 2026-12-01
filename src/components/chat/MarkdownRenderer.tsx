@@ -190,25 +190,37 @@ const markdownUrlTransform: UrlTransform = (url, key) => {
 
 const MARKDOWN_COMPONENTS: Components = {
           h1: ({ children }) => (
-            <h1 className="text-lg font-semibold text-tx-primary mt-3 mb-1">{children}</h1>
+            <h1 className="text-[length:calc(var(--dsw-font-size-base)+7px)] leading-[calc(var(--dsw-font-size-base)+16px)] font-bold text-tx-primary mt-3.5 mb-1.5">
+              {children}
+            </h1>
           ),
           h2: ({ children }) => (
-            <h2 className="text-base font-semibold text-tx-primary mt-3 mb-1">{children}</h2>
+            <h2 className="text-[length:calc(var(--dsw-font-size-base)+5px)] leading-[calc(var(--dsw-font-size-base)+14px)] font-bold text-tx-primary mt-3 mb-1">
+              {children}
+            </h2>
           ),
           h3: ({ children }) => (
-            <h3 className="text-sm font-semibold text-tx-primary mt-2 mb-1">{children}</h3>
+            <h3 className="text-[length:calc(var(--dsw-font-size-base)+4px)] leading-[calc(var(--dsw-font-size-base)+12px)] font-bold text-tx-primary mt-2.5 mb-1">
+              {children}
+            </h3>
           ),
           h4: ({ children }) => (
-            <h4 className="text-sm font-semibold text-tx-primary mt-2 mb-1">{children}</h4>
+            <h4 className="text-[length:var(--dsw-font-size-base)] leading-[calc(var(--dsw-font-size-base)+10px)] font-semibold text-tx-primary mt-2 mb-1">
+              {children}
+            </h4>
           ),
-          p: ({ children }) => <p className="leading-relaxed">{children}</p>,
+          p: ({ children }) => (
+            <p className="leading-[calc(var(--dsw-font-size-base)+10px)]">{children}</p>
+          ),
           ul: ({ children }) => (
             <ul className="list-disc pl-5 space-y-1 marker:text-tx-tertiary">{children}</ul>
           ),
           ol: ({ children }) => (
             <ol className="list-decimal pl-5 space-y-1 marker:text-tx-tertiary">{children}</ol>
           ),
-          li: ({ children }) => <li className="leading-relaxed">{children}</li>,
+          li: ({ children }) => (
+            <li className="leading-[calc(var(--dsw-font-size-base)+10px)]">{children}</li>
+          ),
           a: ({ href, children }) => {
             if (isLocalFileHref(href)) {
               const targetPath = parseFileHrefPath(href) || extractPlainText(children);
@@ -378,7 +390,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ content
 
   return (
     <StreamingContext.Provider value={streaming}>
-      <div className="prose-dsh text-tx-primary leading-relaxed break-words space-y-2.5 text-[14px] [&>:first-child]:!mt-0 [&>ul+ul]:!mt-0">
+      <div className="prose-dsh text-tx-primary text-[length:var(--dsw-font-size-base)] leading-[calc(var(--dsw-font-size-base)+10px)] break-words space-y-2.5 [&>:first-child]:!mt-0 [&>ul+ul]:!mt-0">
         {settled.map((chunk, idx) => (
           <SettledMarkdownChunk key={idx} content={chunk} />
         ))}

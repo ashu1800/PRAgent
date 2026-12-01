@@ -57,6 +57,7 @@ export const TitleBar: React.FC = () => {
   const workbenchOpen = useAppStore((s) => s.workbenchOpen);
   const setWorkbenchOpen = useAppStore((s) => s.setWorkbenchOpen);
   const sessionStatusOpen = useAppStore((s) => s.sessionStatusOpen);
+  const sessionPanelFits = useAppStore((s) => s.sessionPanelFits);
   const setSessionStatusOpen = useAppStore((s) => s.setSessionStatusOpen);
   const sessionHistoryLen = useAppStore((s) => s.sessionHistory.length);
   const sessionHistoryIndex = useAppStore((s) => s.sessionHistoryIndex);
@@ -659,15 +660,20 @@ export const TitleBar: React.FC = () => {
           );
         })}
         {hasActiveConversation && (
-          <Tooltip content={t("session.panel.title")} side="bottom">
+          <Tooltip
+            content={sessionPanelFits ? t("session.panel.title") : t("session.panel.tooNarrow")}
+            side="bottom"
+            wrapperClassName="inline-flex"
+          >
             <button
               type="button"
+              disabled={!sessionPanelFits}
               onClick={() => setSessionStatusOpen(!sessionStatusOpen)}
               className={`${iconButton} ${
-                sessionStatusOpen ? "bg-hover text-accent" : ""
+                sessionStatusOpen && sessionPanelFits ? "bg-hover text-accent" : ""
               }`}
               aria-label={t("session.panel.title")}
-              aria-pressed={sessionStatusOpen}
+              aria-pressed={sessionStatusOpen && sessionPanelFits}
             >
               <Activity className="h-[15px] w-[15px]" />
             </button>

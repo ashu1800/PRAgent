@@ -80,6 +80,8 @@ import type {
   WorkspaceAgentEvent,
   WorkspaceAgentStatus,
   WslWorkspaceTarget,
+  WebSearchEngine,
+  WebSearchTestReport,
 } from "@/types/ipc";
 
 /**
@@ -482,6 +484,18 @@ export const api = {
     apiKey?: string
   ): Promise<ProviderTestReport> {
     return invoke("config_test_provider", { providerId, baseUrl, api, apiKey });
+  },
+
+  configTestWebSearch(opts: {
+    engine?: WebSearchEngine;
+    searxngUrl?: string;
+    apiKey?: string;
+    fallbackEnabled?: boolean;
+    timeoutSecs?: number;
+    proxyUrl?: string;
+    query?: string;
+  }): Promise<WebSearchTestReport> {
+    return invoke("config_test_web_search", opts);
   },
 
   configProbeModel(providerId: string, modelId: string): Promise<ModelProbeReport> {

@@ -70,7 +70,17 @@ test("scrolling up mid-stream is respected, and reaching the bottom re-pins", as
   expect(after.scrollTop).toBeLessThanOrEqual(before.scrollTop + 4);
   expect(after.distanceFromBottom).toBeGreaterThan(before.distanceFromBottom - 64);
 
-  await page.mouse.wheel(0, 100_000);
+  const scrollBtn = page.getByRole("button", { name: /^(回到底部|Scroll to bottom)$/i });
+  await expect(scrollBtn).toBeVisible();
+  const btnBox = await scrollBtn.boundingBox();
+  const composerBox = await page.locator("[data-composer-input]").boundingBox();
+  expect(btnBox).not.toBeNull();
+  expect(composerBox).not.toBeNull();
+  // Button sits right above the composer card (~8px above its top border), not far up in the viewport
+  expect(composerBox!.y - (btnBox!.y + btnBox!.height)).toBeLessThanOrEqual(24);
+  expect(composerBox!.y - (btnBox!.y + btnBox!.height)).toBeGreaterThanOrEqual(4);
+
+  await scrollBtn.click();
   await expect.poll(() => distanceFromBottom(page)).toBeLessThan(4);
   await waitForRunsToFinish(page);
   await expect.poll(() => distanceFromBottom(page)).toBeLessThan(4);
@@ -438,21 +448,36 @@ test("Ctrl+/ opens shortcut cheatsheet and links to hotkey settings", async ({ p
 
 test("font preferences toggle local Anthropic stack and custom fonts live", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
-  const initialSans = await page.evaluate(() =>
-    getComputedStyle(document.documentElement).getPropertyValue("--ui-font-sans")
-  );
-  expect(initialSans).toContain("Anthropic Sans Web Text");
+  const initialFonts = await page.evaluate(() => {
+    const rootStyle = getComputedStyle(document.documentElement);
+    const proseEl = document.querySelector(".prose-dsh");
+    return {
+      sans: rootStyle.getPropertyValue("--ui-font-sans"),
+      serif: rootStyle.getPropertyValue("--ui-font-serif"),
+      proseFamily: proseEl ? getComputedStyle(proseEl).fontFamily : "",
+    };
+  });
+  expect(initialFonts.sans).toContain("Anthropic Sans Web Text");
+  expect(initialFonts.serif).toContain("Anthropic Serif Web Text");
+  expect(initialFonts.proseFamily).toContain("Anthropic Serif Web Text");
 
   await page.keyboard.press("Control+Comma");
   const settings = page.getByRole("dialog", { name: /设置|Settings/i });
   await expect(settings).toBeVisible();
 
   await settings.getByText(/优先使用本机已安装的 Anthropic 字体|Prefer locally installed Anthropic fonts/i).click();
-  const toggledSans = await page.evaluate(() =>
-    getComputedStyle(document.documentElement).getPropertyValue("--ui-font-sans")
-  );
-  expect(toggledSans).not.toContain("Anthropic Sans Web Text");
-  expect(toggledSans).toContain("Noto Sans SC");
+  const toggledFonts = await page.evaluate(() => {
+    const rootStyle = getComputedStyle(document.documentElement);
+    const proseEl = document.querySelector(".prose-dsh");
+    return {
+      sans: rootStyle.getPropertyValue("--ui-font-sans"),
+      proseFamily: proseEl ? getComputedStyle(proseEl).fontFamily : "",
+    };
+  });
+  expect(toggledFonts.sans).not.toContain("Anthropic Sans Web Text");
+  expect(toggledFonts.sans).toContain("Noto Sans SC");
+  expect(toggledFonts.proseFamily).not.toContain("Anthropic Serif Web Text");
+  expect(toggledFonts.proseFamily).toContain("Noto Serif SC");
 
   await settings.getByPlaceholder(/JetBrains Mono/i).fill("Fira Code");
   const customMono = await page.evaluate(() =>
@@ -842,4 +867,70 @@ test("Sidebar usage button opens Usage Statistics dashboard in Settings", async 
   expect(lastCellBox!.x + lastCellBox!.width).toBeLessThanOrEqual(
     heatmapCardBox!.x + heatmapCardBox!.width
   );
+});
+
+test("SessionPanel auto-collapses when window is too narrow and restores when wide enough", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+
+  const sessionAside = page.locator("aside").filter({
+    has: page.getByRole("button", { name: /^(Git 变更|Git changes)$/i }),
+  });
+  const toggleBtn = page.getByRole("button", { name: /^(环境|Environment)$/ });
+
+  await expect(sessionAside).toBeVisible();
+  const initialBox = await sessionAside.boundingBox();
+  expect(initialBox).not.toBeNull();
+  expect(initialBox!.width).toBeGreaterThanOrEqual(300);
+  expect(initialBox!.x + initialBox!.width).toBeLessThanOrEqual(1347);
+
+  // Narrow the window below the threshold needed for sidebar + chat + SessionPanel
+  await page.setViewportSize({ width: 960, height: 800 });
+  await expect(sessionAside).toBeHidden();
+  await expect(toggleBtn).toBeDisabled();
+
+  // Widen the window back: SessionPanel automatically reappears completely
+  await page.setViewportSize({ width: 1347, height: 932 });
+  await expect(sessionAside).toBeVisible();
+  await expect(toggleBtn).toBeEnabled();
+  const restoredBox = await sessionAside.boundingBox();
+  expect(restoredBox).not.toBeNull();
+  expect(restoredBox!.width).toBeGreaterThanOrEqual(300);
+  expect(restoredBox!.x + restoredBox!.width).toBeLessThanOrEqual(1347);
+
+  // Opening the right workbench on a 1200px window also shrinks center width and auto-collapses SessionPanel
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await expect(sessionAside).toBeVisible();
+  await page.getByRole("button", { name: /^(文件|Files)$/i }).click();
+  await expect(sessionAside).toBeHidden();
+
+  // Closing the workbench restores SessionPanel
+  await page.getByRole("button", { name: /^(文件|Files)$/i }).first().click();
+  await expect(sessionAside).toBeVisible();
+
+  // Respect manual hide across narrow -> wide transitions
+  await toggleBtn.click();
+  await expect(sessionAside).toBeHidden();
+  await page.setViewportSize({ width: 960, height: 800 });
+  await page.setViewportSize({ width: 1347, height: 932 });
+  await expect(sessionAside).toBeHidden();
+});
+
+test("Settings Agent tab configures multi-engine Web Search and runs connectivity test", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+
+  await page.getByRole("button", { name: /设置|Settings/i }).first().click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: /智能体|Agent/i }).click();
+
+  const engineSelect = dialog.getByLabel(/默认搜索引擎|Default Search Engine/i);
+  await expect(engineSelect).toBeVisible();
+  await engineSelect.selectOption("bocha");
+  await expect(engineSelect).toHaveValue("bocha");
+
+  await dialog.getByRole("button", { name: /测试搜索|Test Search/i }).click();
+  await expect(dialog.getByRole("status").filter({ hasText: /连接成功|Connected via/i })).toBeVisible();
+
+  await dialog.getByPlaceholder(/输入 API Key|Enter API key/i).fill("bad-key");
+  await dialog.getByRole("button", { name: /测试搜索|Test Search/i }).click();
+  await expect(dialog.getByRole("status").filter({ hasText: /401/ })).toBeVisible();
 });

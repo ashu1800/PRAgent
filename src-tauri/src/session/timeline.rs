@@ -554,6 +554,48 @@ pub fn prioritized_tasks(trees: &[TimelineTree], limit: usize) -> Vec<Prioritize
     items
 }
 
+fn descendant_leaves_hint(
+    order: &[String],
+    tasks: &HashMap<String, TimelineTask>,
+    group_id: &str,
+) -> String {
+    let mut leaves: Vec<String> = Vec::new();
+    for cid in order {
+        let candidate = &tasks[cid];
+        if candidate.status == TaskStatus::Retired {
+            continue;
+        }
+        let mut is_descendant = false;
+        let mut cur = candidate.parent.as_deref();
+        while let Some(pid) = cur {
+            if pid == group_id {
+                is_descendant = true;
+                break;
+            }
+            cur = tasks.get(pid).and_then(|t| t.parent.as_deref());
+        }
+        if !is_descendant {
+            continue;
+        }
+        let has_children = order.iter().any(|other_id| {
+            let other = &tasks[other_id];
+            other.parent.as_deref() == Some(cid.as_str()) && other.status != TaskStatus::Retired
+        });
+        if !has_children {
+            leaves.push(format!("{} [{}]", candidate.id, candidate.status.as_str()));
+        }
+    }
+    const MAX_LISTED: usize = 8;
+    if leaves.len() > MAX_LISTED {
+        let extra = leaves.len() - MAX_LISTED;
+        format!("{} (+{extra} more)", leaves[..MAX_LISTED].join(", "))
+    } else if leaves.is_empty() {
+        "none".to_string()
+    } else {
+        leaves.join(", ")
+    }
+}
+
 pub fn patch_tasks(
     previous: &[TimelineTask],
     patches: &[TimelineTaskPatch],
@@ -575,6 +617,7 @@ pub fn patch_tasks(
         .map(|t| (t.id.clone(), t))
         .collect();
     let mut seen = HashSet::new();
+    let mut pending_note_checks: Vec<(String, Option<&'static str>)> = Vec::new();
 
     for patch in patches {
         let id = validate_id(&patch.id, "task id")?;
@@ -640,31 +683,31 @@ pub fn patch_tasks(
         let effective_note = patch.note.as_deref().or(derived_note.as_deref());
 
         let note_empty = effective_note.map(str::trim).is_none_or(|s| s.is_empty());
-        if before.is_some()
-            && (patch.status.is_some()
-                || patch.done.is_some()
-                || patch.parent.is_some()
-                || patch.time_share.is_some()
-                || patch.remaining.is_some())
-            && note_empty
-        {
-            return Err(format!(
-                "Batch rejected, no tasks were modified: updating task '{id}' (status/done/parent/weight) requires a non-empty `note` field explaining what changed (`details` alone does not replace `note`)."
-            ));
-        }
+        if let Some(prev_task) = before.as_ref() {
+            let state_field_changed = (patch.status.is_some() && status != prev_task.status)
+                || (patch.done.is_some() && done != prev_task.done)
+                || matches!(
+                    &patch.parent,
+                    Some(next_parent) if next_parent.as_deref() != prev_task.parent.as_deref()
+                )
+                || patch
+                    .time_share
+                    .is_some_and(|w| (w - prev_task.time_share).abs() > f64::EPSILON)
+                || patch.remaining.is_some_and(|r| r != prev_task.remaining);
 
-        if !is_checkpoint
-            && matches!(
-                status,
-                TaskStatus::Blocked | TaskStatus::Paused | TaskStatus::Retired
-            )
-            && note_empty
-            && before.as_ref().map(|b| b.status) != Some(status)
-        {
-            return Err(format!(
-                "Batch rejected, no tasks were modified: setting task '{id}' to `{}` requires a non-empty `note` explaining the reason.",
-                status.as_str()
-            ));
+            if note_empty {
+                if !is_checkpoint
+                    && matches!(
+                        status,
+                        TaskStatus::Blocked | TaskStatus::Paused | TaskStatus::Retired
+                    )
+                    && prev_task.status != status
+                {
+                    pending_note_checks.push((id.clone(), Some(status.as_str())));
+                } else if state_field_changed {
+                    pending_note_checks.push((id.clone(), None));
+                }
+            }
         }
 
         if before
@@ -860,9 +903,13 @@ pub fn patch_tasks(
         }
     }
 
-    // Validate non-retired parents & group invariants
+    // Validate non-retired parents & group invariants before leaf `note` checks so
+    // forbidden group state updates report the structural mistake instead of asking
+    // the caller to add a `note` to a disallowed edit.
     let patch_by_id: HashMap<&str, &TimelineTaskPatch> =
         patches.iter().map(|p| (p.id.trim(), p)).collect();
+    let mut batch_errors: Vec<String> = Vec::new();
+    let mut group_ids: HashSet<String> = HashSet::new();
     for id in &order {
         let task = &tasks[id];
         if task.status == TaskStatus::Retired {
@@ -881,10 +928,12 @@ pub fn patch_tasks(
             c.parent.as_deref() == Some(id.as_str()) && c.status != TaskStatus::Retired
         });
         if has_active_children {
+            group_ids.insert(id.clone());
             if let Some(p) = patch_by_id.get(id.as_str()) {
                 if p.done.is_some() || p.remaining.is_some() || p.status.is_some() {
-                    return Err(format!(
-                        "Group {id} derives progress and status from children. Keep the group; retry with state changes only on its leaves."
+                    let leaves_hint = descendant_leaves_hint(&order, &tasks, id);
+                    batch_errors.push(format!(
+                        "group '{id}' derives progress and status from its children—omit status/done/remaining on '{id}' (or pass status=\"retired\" with subtree=true to drop the branch), and update its leaves instead: {leaves_hint}."
                     ));
                 }
             }
@@ -893,6 +942,39 @@ pub fn patch_tasks(
                 t.remaining = None;
             }
         }
+    }
+
+    for (nid, reason_status) in pending_note_checks {
+        let rejected_as_group = group_ids.contains(&nid)
+            && patch_by_id
+                .get(nid.as_str())
+                .is_some_and(|p| p.done.is_some() || p.remaining.is_some() || p.status.is_some());
+        if rejected_as_group {
+            continue;
+        }
+        if let Some(status_label) = reason_status {
+            batch_errors.push(format!(
+                "setting task '{nid}' to `{status_label}` requires a non-empty `note` explaining the reason (or pass `details` as fallback)."
+            ));
+        } else {
+            batch_errors.push(format!(
+                "updating leaf task '{nid}' (status/done/parent/weight) requires a non-empty `note` field explaining what changed (or pass `details`, whose first sentence becomes the note)."
+            ));
+        }
+    }
+
+    if !batch_errors.is_empty() {
+        return Err(if batch_errors.len() == 1 {
+            format!(
+                "Batch rejected, no tasks were modified: {}",
+                batch_errors[0]
+            )
+        } else {
+            format!(
+                "Batch rejected, no tasks were modified:\n- {}",
+                batch_errors.join("\n- ")
+            )
+        });
     }
 
     let result: Vec<TimelineTask> = order
@@ -2369,5 +2451,69 @@ mod audit_regression_tests {
         };
         let err = patch_tasks(&base, &[p], 2000, 100, false).unwrap_err();
         assert!(err.to_lowercase().contains("cycle"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn group_state_rejection_precedes_note_and_lists_active_leaves() {
+        let mut c1 = sample_patch("ddg-config", "Config");
+        c1.parent = Some(Some("ddg-fix".to_string()));
+        let mut c2 = sample_patch("ddg-patch", "Patch");
+        c2.parent = Some(Some("ddg-fix".to_string()));
+        let base = patch_tasks(
+            &[],
+            &[sample_patch("ddg-fix", "Fix DDG"), c1, c2],
+            1000,
+            100,
+            false,
+        )
+        .unwrap();
+
+        // Group update without `note` must immediately explain the group rule and list leaves.
+        let group_no_note = TimelineTaskPatch {
+            id: "ddg-fix".to_string(),
+            done: Some([1.0, 1.0]),
+            ..Default::default()
+        };
+        let err = patch_tasks(&base, &[group_no_note], 2000, 100, false).unwrap_err();
+        assert!(
+            err.contains("group 'ddg-fix'")
+                && err.contains("ddg-config [pending]")
+                && err.contains("ddg-patch [pending]")
+                && !err.contains("requires a non-empty `note`"),
+            "unexpected err: {err}"
+        );
+
+        // Mixed batch with leaf missing `note` + group state update reports both once.
+        let leaf_no_note = TimelineTaskPatch {
+            id: "ddg-config".to_string(),
+            done: Some([1.0, 1.0]),
+            ..Default::default()
+        };
+        let group_with_note = TimelineTaskPatch {
+            id: "ddg-fix".to_string(),
+            done: Some([1.0, 1.0]),
+            note: Some("done".to_string()),
+            ..Default::default()
+        };
+        let mixed_err =
+            patch_tasks(&base, &[leaf_no_note, group_with_note], 2000, 100, false).unwrap_err();
+        assert!(
+            mixed_err.contains("group 'ddg-fix'") && mixed_err.contains("leaf task 'ddg-config'"),
+            "unexpected mixed_err: {mixed_err}"
+        );
+    }
+
+    #[test]
+    fn unchanged_state_fields_do_not_require_note_on_title_edit() {
+        let base = patch_tasks(&[], &[sample_patch("a", "A")], 1000, 100, false).unwrap();
+        let rename_only = TimelineTaskPatch {
+            id: "a".to_string(),
+            title: Some("A renamed".to_string()),
+            status: Some(TaskStatus::Pending),
+            done: Some([0.0, 1.0]),
+            ..Default::default()
+        };
+        let out = patch_tasks(&base, &[rename_only], 2000, 100, false).unwrap();
+        assert_eq!(out[0].title, "A renamed");
     }
 }

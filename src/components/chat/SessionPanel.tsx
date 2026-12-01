@@ -51,6 +51,7 @@ const CARD_CLASS =
 
 export const SessionPanel: React.FC = () => {
   const sessionStatusOpen = useAppStore((s) => s.sessionStatusOpen);
+  const sessionPanelFits = useAppStore((s) => s.sessionPanelFits);
   const hasSession = useSessionStore((s) => Boolean(s.current));
   const hasActiveConversation = useSessionStore((s) =>
     Boolean(
@@ -59,7 +60,9 @@ export const SessionPanel: React.FC = () => {
       )
     )
   );
-  if (!sessionStatusOpen || !hasSession || !hasActiveConversation) return null;
+  if (!sessionStatusOpen || !sessionPanelFits || !hasSession || !hasActiveConversation) {
+    return null;
+  }
   return <SessionPanelBody />;
 };
 
@@ -297,7 +300,7 @@ const SessionPanelBody: React.FC = () => {
   const totalTasks = backgroundTasks.length + (subagentTree?.subagents.length ?? 0);
 
   return (
-    <aside className="flex h-full w-[var(--ui-details-w)] shrink-0 flex-col bg-canvas px-[14px] pb-3 pt-2.5 select-none max-lg:absolute max-lg:right-0 max-lg:top-0 max-lg:z-30 max-lg:shadow-2xl">
+    <aside className="flex h-full w-[var(--ui-details-w)] shrink-0 flex-col bg-canvas px-[14px] pb-3 pt-2.5 select-none">
       <div className="min-h-0 flex-1 space-y-[10px] overflow-y-auto text-[12px]">
         {/* Environment Card */}
         <section className={CARD_CLASS}>

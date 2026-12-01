@@ -1,0 +1,410 @@
+import React, { useEffect, useState } from "react";
+import { CheckCircle2, Globe, Loader2, Trash2, XCircle } from "lucide-react";
+import { useConfigStore } from "@/stores/useConfigStore";
+import { api } from "@/lib/tauri";
+import { useI18n } from "@/lib/i18n";
+import { ToggleSwitch } from "@/components/ui/FormControls";
+import type {
+  AuthStatusEntry,
+  PiSettings,
+  WebSearchEngine,
+  WebSearchTestReport,
+} from "@/types/ipc";
+
+interface WebSearchSettingsProps {
+  saving: boolean;
+  updateGlobal: (
+    patch: Partial<PiSettings> | ((latest: PiSettings) => Partial<PiSettings>)
+  ) => Promise<void>;
+}
+
+const API_KEY_ENGINES: ReadonlyArray<{
+  id: Exclude<WebSearchEngine, "auto" | "bing" | "duckduckgo" | "searxng">;
+  label: string;
+}> = [
+  { id: "tavily", label: "Tavily AI" },
+  { id: "bocha", label: "博查 Bocha" },
+  { id: "brave", label: "Brave Search" },
+  { id: "serper", label: "Serper (Google)" },
+  { id: "exa", label: "Exa Search" },
+];
+
+export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
+  saving,
+  updateGlobal,
+}) => {
+  const bundle = useConfigStore((s) => s.bundle);
+  const saveAuthKey = useConfigStore((s) => s.saveAuthKey);
+  const { t } = useI18n();
+
+  const ws = bundle?.globalSettings?.webSearch ?? {};
+  const enabled = ws.enabled ?? true;
+  const engine: WebSearchEngine = ws.engine ?? "auto";
+  const fallbackEnabled = ws.fallbackEnabled ?? true;
+  const statuses: AuthStatusEntry[] = bundle?.webSearchStatuses ?? [];
+
+  const [searxngDraft, setSearxngDraft] = useState(ws.searxngUrl ?? "");
+  const [proxyDraft, setProxyDraft] = useState(ws.proxyUrl ?? "");
+  const [timeoutDraft, setTimeoutDraft] = useState(String(ws.timeoutSecs ?? 15));
+
+  const [selectedKeyEngine, setSelectedKeyEngine] = useState<string>("tavily");
+  const [apiKeyDraft, setApiKeyDraft] = useState("");
+  const [savingKey, setSavingKey] = useState(false);
+
+  const [testing, setTesting] = useState(false);
+  const [testReport, setTestReport] = useState<WebSearchTestReport | null>(null);
+
+  useEffect(() => {
+    setSearxngDraft(ws.searxngUrl ?? "");
+    setProxyDraft(ws.proxyUrl ?? "");
+    setTimeoutDraft(String(ws.timeoutSecs ?? 15));
+  }, [ws.searxngUrl, ws.proxyUrl, ws.timeoutSecs]);
+
+  useEffect(() => {
+    if (
+      engine === "tavily" ||
+      engine === "bocha" ||
+      engine === "brave" ||
+      engine === "serper" ||
+      engine === "exa" ||
+      engine === "searxng"
+    ) {
+      setSelectedKeyEngine(engine);
+    }
+  }, [engine]);
+
+  const statusFor = (eng: string): AuthStatusEntry | undefined =>
+    statuses.find((s) => s.provider === `websearch:${eng}`);
+
+  const activeKeyStatus = statusFor(selectedKeyEngine);
+
+  const patchWebSearch = (
+    patch: Partial<NonNullable<PiSettings["webSearch"]>>
+  ) =>
+    updateGlobal((latest) => ({
+      webSearch: {
+        ...(latest.webSearch ?? {}),
+        ...patch,
+      },
+    }));
+
+  const handleSaveKey = async () => {
+    const trimmed = apiKeyDraft.trim();
+    if (!trimmed || savingKey) return;
+    setSavingKey(true);
+    try {
+      await saveAuthKey(`websearch:${selectedKeyEngine}`, trimmed);
+      setApiKeyDraft("");
+      setTestReport(null);
+    } finally {
+      setSavingKey(false);
+    }
+  };
+
+  const handleClearKey = async (eng: string) => {
+    if (savingKey) return;
+    setSavingKey(true);
+    try {
+      await saveAuthKey(`websearch:${eng}`, null);
+      setTestReport(null);
+    } finally {
+      setSavingKey(false);
+    }
+  };
+
+  const handleTest = async () => {
+    if (testing) return;
+    setTesting(true);
+    setTestReport(null);
+    try {
+      const parsedTimeout = Number.parseInt(timeoutDraft.trim(), 10);
+      const report = await api.configTestWebSearch({
+        engine,
+        searxngUrl: searxngDraft.trim() || undefined,
+        apiKey: apiKeyDraft.trim() || undefined,
+        fallbackEnabled,
+        timeoutSecs:
+          Number.isFinite(parsedTimeout) && parsedTimeout >= 3
+            ? Math.min(60, parsedTimeout)
+            : 15,
+        proxyUrl: proxyDraft.trim() || undefined,
+      });
+      setTestReport(report);
+    } catch (err) {
+      setTestReport({
+        ok: false,
+        latencyMs: 0,
+        resultCount: 0,
+        error: String(err),
+      });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  return (
+    <section className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] p-4 space-y-3.5">
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5 font-medium text-tx-primary">
+            <Globe className="h-4 w-4 text-accent shrink-0" />
+            <span>{t("settings.webSearch")}</span>
+          </div>
+          <div className="mt-0.5 text-[11.5px] text-tx-muted">
+            {t("settings.webSearchDesc")}
+          </div>
+        </div>
+        <ToggleSwitch
+          checked={enabled}
+          disabled={saving}
+          onChange={(checked) => void patchWebSearch({ enabled: checked })}
+        />
+      </div>
+
+      {enabled && (
+        <div className="space-y-3 border-t border-bd-subtle pt-3">
+          {/* Primary Engine */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[12.5px] font-medium text-tx-primary">
+                {t("settings.webSearchEngine")}
+              </div>
+              <div className="text-[11px] text-tx-muted">
+                {t("settings.webSearchEngineDesc")}
+              </div>
+            </div>
+            <select
+              aria-label={t("settings.webSearchEngine")}
+              disabled={saving}
+              value={engine}
+              onChange={(e) => {
+                setTestReport(null);
+                void patchWebSearch({ engine: e.target.value as WebSearchEngine });
+              }}
+              className="w-64 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-[12px] text-tx-primary outline-none focus:border-accent"
+            >
+              <option value="auto">{t("settings.webSearchEngine.auto")}</option>
+              <option value="bing">{t("settings.webSearchEngine.bing")}</option>
+              <option value="duckduckgo">{t("settings.webSearchEngine.duckduckgo")}</option>
+              <option value="tavily">{t("settings.webSearchEngine.tavily")}</option>
+              <option value="bocha">{t("settings.webSearchEngine.bocha")}</option>
+              <option value="brave">{t("settings.webSearchEngine.brave")}</option>
+              <option value="serper">{t("settings.webSearchEngine.serper")}</option>
+              <option value="exa">{t("settings.webSearchEngine.exa")}</option>
+              <option value="searxng">{t("settings.webSearchEngine.searxng")}</option>
+            </select>
+          </div>
+
+          {/* Fallback toggle */}
+          <label className="flex items-center justify-between gap-3 cursor-pointer">
+            <div className="min-w-0">
+              <div className="text-[12.5px] font-medium text-tx-primary">
+                {t("settings.webSearchFallback")}
+              </div>
+              <div className="text-[11px] text-tx-muted">
+                {t("settings.webSearchFallbackDesc")}
+              </div>
+            </div>
+            <ToggleSwitch
+              checked={fallbackEnabled}
+              disabled={saving}
+              onChange={(checked) => void patchWebSearch({ fallbackEnabled: checked })}
+            />
+          </label>
+
+          {/* API Key manager */}
+          <div className="rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-canvas/60 p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[12px] font-medium text-tx-primary">
+                {t("settings.webSearchKeys")}
+              </span>
+              <div className="flex flex-wrap gap-1">
+                {API_KEY_ENGINES.map((item) => {
+                  const st = statusFor(item.id);
+                  const active = selectedKeyEngine === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedKeyEngine(item.id);
+                        setApiKeyDraft("");
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] border px-2 py-0.5 text-[11px] transition-colors cursor-pointer ${
+                        active
+                          ? "border-accent bg-active text-tx-primary font-medium"
+                          : "border-bd-subtle bg-composer text-tx-secondary hover:bg-hover"
+                      }`}
+                    >
+                      <span>{item.label}</span>
+                      {st?.configured && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-success" />
+                      )}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedKeyEngine("searxng");
+                    setApiKeyDraft("");
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] border px-2 py-0.5 text-[11px] transition-colors cursor-pointer ${
+                    selectedKeyEngine === "searxng"
+                      ? "border-accent bg-active text-tx-primary font-medium"
+                      : "border-bd-subtle bg-composer text-tx-secondary hover:bg-hover"
+                  }`}
+                >
+                  <span>SearXNG</span>
+                  {(Boolean(ws.searxngUrl?.trim()) || statusFor("searxng")?.configured) && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-success" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {selectedKeyEngine === "searxng" && (
+              <div className="flex items-center gap-2">
+                <input
+                  type="url"
+                  aria-label={t("settings.webSearchSearxngUrl")}
+                  value={searxngDraft}
+                  onChange={(e) => setSearxngDraft(e.target.value)}
+                  onBlur={() => {
+                    const next = searxngDraft.trim() || undefined;
+                    if (next === (ws.searxngUrl || undefined)) return;
+                    void patchWebSearch({ searxngUrl: next });
+                  }}
+                  placeholder="https://search.example.com"
+                  className="min-w-0 flex-1 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 font-mono text-[12px] text-tx-primary placeholder:text-tx-muted outline-none focus:border-accent"
+                />
+              </div>
+            )}
+
+            <div className="flex items-center gap-2">
+              <input
+                type="password"
+                aria-label={t("settings.webSearchApiKeyPlaceholder")}
+                value={apiKeyDraft}
+                onChange={(e) => setApiKeyDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleSaveKey();
+                  }
+                }}
+                placeholder={
+                  activeKeyStatus?.configured
+                    ? `${activeKeyStatus.maskedPreview ?? "••••"} (${activeKeyStatus.source})`
+                    : selectedKeyEngine === "searxng"
+                      ? t("settings.webSearchSearxngTokenPlaceholder")
+                      : t("settings.webSearchApiKeyPlaceholder")
+                }
+                className="min-w-0 flex-1 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 font-mono text-[12px] text-tx-primary placeholder:text-tx-muted outline-none focus:border-accent"
+              />
+              <button
+                type="button"
+                disabled={!apiKeyDraft.trim() || savingKey}
+                onClick={() => void handleSaveKey()}
+                className="shrink-0 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-surface px-2.5 py-1.5 text-[11.5px] text-tx-primary hover:bg-hover disabled:opacity-45 cursor-pointer"
+              >
+                {t("settings.webSearchSaveKey")}
+              </button>
+              {activeKeyStatus?.configured && activeKeyStatus.source === "auth.json" && (
+                <button
+                  type="button"
+                  disabled={savingKey}
+                  onClick={() => void handleClearKey(selectedKeyEngine)}
+                  aria-label={t("settings.webSearchClearKey")}
+                  title={t("settings.webSearchClearKey")}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-surface text-tx-secondary hover:bg-danger-bg hover:text-danger disabled:opacity-45 cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Timeout, Proxy & Connectivity Test */}
+          <div className="grid grid-cols-1 sm:grid-cols-[120px_1fr_auto] gap-2 items-center">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11.5px] text-tx-secondary shrink-0">
+                {t("settings.webSearchTimeout")}
+              </span>
+              <input
+                type="number"
+                min={3}
+                max={60}
+                aria-label={t("settings.webSearchTimeout")}
+                value={timeoutDraft}
+                onChange={(e) => setTimeoutDraft(e.target.value)}
+                onBlur={() => {
+                  const parsed = Number.parseInt(timeoutDraft.trim(), 10);
+                  const val = Number.isFinite(parsed) ? Math.max(3, Math.min(60, parsed)) : 15;
+                  setTimeoutDraft(String(val));
+                  if (val === (ws.timeoutSecs ?? 15)) return;
+                  void patchWebSearch({ timeoutSecs: val });
+                }}
+                className="w-16 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2 py-1 text-right font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
+              />
+            </div>
+
+            <input
+              type="text"
+              aria-label={t("settings.webSearchProxyPlaceholder")}
+              value={proxyDraft}
+              onChange={(e) => setProxyDraft(e.target.value)}
+              onBlur={() => {
+                const next = proxyDraft.trim() || undefined;
+                if (next === (ws.proxyUrl || undefined)) return;
+                void patchWebSearch({ proxyUrl: next });
+              }}
+              placeholder={t("settings.webSearchProxyPlaceholder")}
+              className="min-w-0 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1 font-mono text-[11.5px] text-tx-primary placeholder:text-tx-muted outline-none focus:border-accent"
+            />
+
+            <button
+              type="button"
+              disabled={testing}
+              onClick={() => void handleTest()}
+              className="inline-flex items-center justify-center gap-1.5 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-3 py-1 text-[12px] text-tx-primary hover:bg-hover disabled:opacity-50 cursor-pointer"
+            >
+              {testing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              <span>{testing ? t("settings.webSearchTesting") : t("settings.webSearchTest")}</span>
+            </button>
+          </div>
+
+          {testReport && (
+            <div
+              role="status"
+              className={`flex items-start gap-2 rounded-[var(--ui-radius-pill)] px-3 py-2 text-[11.5px] ${
+                testReport.ok ? "bg-success-bg text-success" : "bg-danger-bg text-danger"
+              }`}
+            >
+              {testReport.ok ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+              ) : (
+                <XCircle className="h-4 w-4 shrink-0 mt-0.5" />
+              )}
+              <div className="min-w-0 break-words">
+                {testReport.ok ? (
+                  <span>
+                    {t("settings.webSearchTestOk", {
+                      engine: testReport.usedEngine ?? engine,
+                      count: testReport.resultCount,
+                      ms: testReport.latencyMs,
+                    })}
+                    {testReport.fallbackFrom ? ` (${t("settings.webSearchFallbackTag", { from: testReport.fallbackFrom })})` : ""}
+                    {testReport.sampleTitle ? ` — ${testReport.sampleTitle}` : ""}
+                  </span>
+                ) : (
+                  <span>{testReport.error || t("settings.webSearchTestFailed")}</span>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+};

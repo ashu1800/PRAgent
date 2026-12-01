@@ -446,6 +446,7 @@ mod tests {
             allow_outside_workspace: false,
             file_rewind: None,
             jobs: None,
+            web_search: None,
         };
         let out = EditTool
             .execute(

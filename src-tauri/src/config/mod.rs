@@ -182,6 +182,8 @@ pub struct ConfigBundle {
     pub models_config: ModelsConfig,
     pub resolved_providers: Vec<ResolvedProvider>,
     pub auth_statuses: Vec<AuthStatusEntry>,
+    #[serde(default)]
+    pub web_search_statuses: Vec<AuthStatusEntry>,
     pub ui_prefs: UiPreferences,
 }
 
@@ -206,6 +208,7 @@ pub fn load_config_bundle(cwd: Option<&std::path::Path>) -> AppResult<ConfigBund
     }
     let auth_store = AuthStore::load(&paths.auth_path())?;
     let auth_statuses = auth_store.list_statuses(&resolved_providers, &models_config);
+    let web_search_statuses = auth_store.list_web_search_statuses();
     let ui_prefs = ui_prefs::load_ui_prefs(&paths.ui_prefs_path())?;
 
     // Security invariant: the webview never receives models.json API keys. `auth_statuses`
@@ -228,6 +231,7 @@ pub fn load_config_bundle(cwd: Option<&std::path::Path>) -> AppResult<ConfigBund
         models_config: redacted_models_config,
         resolved_providers,
         auth_statuses,
+        web_search_statuses,
         ui_prefs,
     })
 }

@@ -32,8 +32,8 @@
    * applyDomFonts (useAppStore) reads the --ui-font-fallback-* vars and prepends the Anthropic/custom faces at runtime. */
   --ui-font-fallback-sans: "Noto Sans SC", "Source Han Sans SC", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
   --ui-font-fallback-serif: Georgia, "Times New Roman", "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", serif;
-  /* Mono stack lists only monospaced faces: proportional CJK faces here would swallow Latin/digits before any mono font. */
-  --ui-font-fallback-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", "Cascadia Mono", Consolas, Menlo, monospace;
+  /* Mono stack lists monospaced Latin faces first so proportional CJK faces never swallow ASCII/digits. */
+  --ui-font-fallback-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", "Cascadia Mono", Consolas, Menlo, "Source Han Sans SC", "Noto Sans SC", "Microsoft YaHei", monospace;
   --ui-font-sans: "Anthropic Sans Web Text", var(--ui-font-fallback-sans);
   --ui-font-serif: "Anthropic Serif Web Text", var(--ui-font-fallback-serif);
   --ui-font-mono: "Anthropic Mono Variable", var(--ui-font-fallback-mono);

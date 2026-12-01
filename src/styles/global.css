@@ -63,9 +63,10 @@ body,
   font-size: var(--dsw-font-size-base);
 }
 
-/* Markdown prose uses the UI sans face, as the Code tab does; code keeps mono. */
+/* Conversation Markdown prose, headings, and tables use the editorial serif face
+ * (matching dsh-anthropic-fonts); code keeps mono and file chips keep UI sans. */
 .prose-dsh {
-  font-family: var(--dsw-font-sans);
+  font-family: var(--dsw-font-serif);
 }
 
 .prose-dsh code,
@@ -88,9 +89,9 @@ body,
 
 .pragent-md-table th {
   padding: 9px 15px;
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.45;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 22px;
   color: var(--dsw-text-secondary);
   border-bottom: 1px solid var(--dsw-border-strong);
   vertical-align: bottom;
@@ -121,7 +122,7 @@ body,
 .pragent-md-table td {
   padding: 10px 15px;
   font-size: 13px;
-  line-height: 1.62;
+  line-height: 22px;
   color: var(--dsw-text-primary);
   vertical-align: top;
 }

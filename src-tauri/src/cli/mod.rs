@@ -2311,6 +2311,7 @@ where
                         allow_outside_workspace: false,
                         file_rewind: None,
                         jobs: None,
+                        web_search: None,
                     };
                     let res = BashTool
                         .execute(json!({ "command": command }), &ctx, cancel.clone())

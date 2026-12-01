@@ -132,7 +132,7 @@ const StreamingTurnSection: React.FC<{ hideThinking: boolean }> = memo(
     // Sticking to the bottom is handled once, by ChatView's ResizeObserver.
     if (out.length === 0) return null;
 
-    return <div className="my-4 flex flex-col gap-1.5">{out}</div>;
+    return <div className="my-4 flex min-w-0 flex-col gap-1.5">{out}</div>;
   }
 );
 
@@ -161,7 +161,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
 
   const projectCwd = useWorkspaceStore((s) => s.projectCwd);
   const recentCwds = useAppStore((s) => s.recentCwds);
-  const sessionStatusOpen = useAppStore((s) => s.sessionStatusOpen);
   const hideThinking = useConfigStore(
     (s) => s.bundle?.effectiveSettings.hideThinkingBlock ?? false
   );
@@ -525,8 +524,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   if (isHeroPhase) {
     const wsName = projectCwd ? projectCwd.split(/[\\/]/).filter(Boolean).pop() || projectCwd : undefined;
     return (
-      <div className="ui-hero-grid flex flex-1 min-h-0 flex-col items-center justify-center px-6 pb-10">
-        <div className="w-full max-w-[752px] flex flex-col gap-3">
+      <div className="ui-hero-grid flex flex-1 min-h-0 min-w-0 flex-col items-center justify-center px-6 pb-10">
+        <div className="w-full max-w-[752px] min-w-0 flex flex-col gap-3">
           {/* Headline */}
           <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-3 font-sans text-[28px] leading-[36px] font-medium tracking-tight text-tx-primary mb-2">
             <BrandLogo
@@ -598,16 +597,12 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   }
 
   return (
-    <div className="relative flex-1 min-h-0 flex flex-col">
+    <div className="relative flex-1 min-h-0 min-w-0 flex flex-col">
       <div
         ref={scrollRef}
         onScroll={handleScroll}
         onWheel={handleWheel}
-        className={`no-scrollbar relative flex-1 overflow-y-auto flex flex-col ${
-          sessionStatusOpen
-            ? "pl-4 max-lg:pr-[var(--ui-details-reserve)] lg:px-4 xl:pl-3"
-            : "px-4 xl:pl-3"
-        }`}
+        className="relative flex-1 min-w-0 overflow-y-auto flex flex-col px-4 xl:pl-3"
       >
         {/* Left-edge DSH TurnNavigator rail */}
         {sessionId && (
@@ -620,7 +615,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
 
         <div
           ref={contentRef}
-          className="mx-auto w-full max-w-[740px] xl:max-w-[780px] xl:pl-10 pt-4 pb-6 flex-1"
+          className="mx-auto w-full min-w-0 max-w-[740px] xl:max-w-[780px] xl:pl-10 pt-4 pb-6 flex-1"
         >
           {worktreeNotice}
           {hasUnknownToolOutcomes && (
@@ -732,8 +727,20 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         </div>
 
         {/* Sticky Docked Composer */}
-        <div ref={footerRef} className="sticky bottom-0 z-10 mt-auto dsw-composer-mask pt-7 pb-2.5">
-          <div className="mx-auto w-full max-w-[772px]">
+        <div ref={footerRef} className="sticky bottom-0 z-10 mt-auto min-w-0 dsw-composer-mask pt-7 pb-2.5">
+          <div className="relative mx-auto w-full min-w-0 max-w-[772px]">
+            {!autoStick && (
+              <Tooltip content={t("chat.scrollToBottom")}>
+                <button
+                  type="button"
+                  onClick={scrollToBottom}
+                  aria-label={t("chat.scrollToBottom")}
+                  className="absolute -top-10 right-2 z-20 flex h-8 w-8 items-center justify-center rounded-full bg-elevated dsw-shadow-popover text-tx-primary hover:bg-hover-solid transition-colors cursor-pointer"
+                >
+                  <ArrowDown className="w-4 h-4 text-accent" />
+                </button>
+              </Tooltip>
+            )}
             <GoalBanner />
             <QueueBanner />
             <TaskDock />
@@ -741,21 +748,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
           </div>
         </div>
       </div>
-
-      {!autoStick && (
-        <Tooltip content={t("chat.scrollToBottom")}>
-          <button
-            type="button"
-            onClick={scrollToBottom}
-            aria-label={t("chat.scrollToBottom")}
-            className={`absolute bottom-36 z-20 flex h-8 w-8 items-center justify-center rounded-full bg-elevated dsw-shadow-popover text-tx-primary hover:bg-hover-solid transition-colors ${
-              sessionStatusOpen ? "max-lg:right-[var(--ui-details-reserve)] lg:right-6" : "right-6"
-            }`}
-          >
-            <ArrowDown className="w-4 h-4 text-accent" />
-          </button>
-        </Tooltip>
-      )}
     </div>
   );
 };

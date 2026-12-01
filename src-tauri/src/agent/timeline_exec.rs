@@ -182,9 +182,24 @@ pub async fn handle_timeline_tool(
                         bad.id
                     )
                 } else {
+                    let existing_hint = if tree.tasks.is_empty() {
+                        "This tree currently has no tasks.".to_string()
+                    } else {
+                        let listed: Vec<&str> =
+                            tree.tasks.iter().take(12).map(|t| t.id.as_str()).collect();
+                        if tree.tasks.len() > 12 {
+                            format!(
+                                "Existing ids: {} (+{} more).",
+                                listed.join(", "),
+                                tree.tasks.len() - 12
+                            )
+                        } else {
+                            format!("Existing ids: {}.", listed.join(", "))
+                        }
+                    };
                     format!(
-                        "Task id '{}' does not exist in this tree; create it with timeline_task_create (with a `title`).",
-                        bad.id
+                        "Task id '{}' does not exist in this tree; create it with timeline_task_create (with a `title`), or check the existing ids. {}",
+                        bad.id, existing_hint
                     )
                 }));
             }
@@ -237,12 +252,43 @@ pub async fn handle_timeline_tool(
                     .get(&None)
                     .map(|m| json!({ "progress": m.progress, "status": m.status }))
             });
+            let (groups, open_leaves) = current_tree.map_or((Vec::new(), Vec::new()), |t| {
+                let active_parents: HashSet<&str> = t
+                    .tasks
+                    .iter()
+                    .filter(|task| task.status != TaskStatus::Retired)
+                    .filter_map(|task| task.parent.as_deref())
+                    .collect();
+                let groups: Vec<&str> = t
+                    .tasks
+                    .iter()
+                    .filter(|task| {
+                        task.status != TaskStatus::Retired
+                            && active_parents.contains(task.id.as_str())
+                    })
+                    .map(|task| task.id.as_str())
+                    .collect();
+                let open_leaves: Vec<Value> = t
+                    .tasks
+                    .iter()
+                    .filter(|task| {
+                        task.status != TaskStatus::Retired
+                            && task.status != TaskStatus::Done
+                            && !active_parents.contains(task.id.as_str())
+                    })
+                    .take(12)
+                    .map(|task| json!({ "id": task.id, "status": task.status }))
+                    .collect();
+                (groups, open_leaves)
+            });
             let priorities = prioritized_tasks(&updated_view.trees, 12);
 
             Ok(ok_json(
                 json!({
                     "tree": edited_id,
                     "progress": progress,
+                    "groups": groups,
+                    "openLeaves": open_leaves,
                     "priorities": priorities,
                 }),
                 Some(json!({ "timeline": receipt })),
@@ -923,5 +969,42 @@ mod tests {
         .await
         .unwrap();
         assert!(!ok.is_error);
+
+        // Unknown id hint lists existing ids, and creating a parent+child reports groups & openLeaves.
+        let typo = handle_timeline_tool(
+            "timeline_task_update",
+            "c7",
+            &json!({ "tasks": [{ "id": "a_typo", "done": [1, 1], "note": "x" }] }),
+            &arc,
+            &settings,
+            &sink,
+        )
+        .await
+        .unwrap();
+        assert!(typo.is_error);
+        assert!(text_of(&typo).contains("Existing ids: a"));
+
+        let branch = handle_timeline_tool(
+            "timeline_task_create",
+            "c8",
+            &json!({
+                "tasks": [
+                    { "id": "grp", "title": "Group" },
+                    { "id": "leaf1", "parent": "grp", "title": "Leaf 1" }
+                ]
+            }),
+            &arc,
+            &settings,
+            &sink,
+        )
+        .await
+        .unwrap();
+        assert!(!branch.is_error);
+        let parsed: serde_json::Value = serde_json::from_str(&text_of(&branch)).unwrap();
+        assert_eq!(parsed["groups"], json!(["grp"]));
+        assert_eq!(
+            parsed["openLeaves"],
+            json!([{ "id": "leaf1", "status": "pending" }])
+        );
     }
 }

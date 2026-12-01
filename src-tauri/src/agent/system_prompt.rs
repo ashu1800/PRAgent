@@ -18,6 +18,8 @@ fn tool_description_bullet(name: &str) -> Option<&'static str> {
         "grep" => Some("- `grep`: Search file contents with regex or literal pattern (respects .gitignore). Prefer `grep` over shelling out to ripgrep/grep."),
         "find" => Some("- `find`: Find files and directories by glob pattern (respects .gitignore, returns workspace-relative paths newest-first). Prefer `find` over shelling out to find."),
         "ls" => Some("- `ls`: List directory contents sorted alphabetically (includes hidden dotfiles)."),
+        "web_search" => Some("- `web_search`: Search the public web across multiple engines (`auto`, `bing`, `duckduckgo`, `tavily`, `bocha`, `brave`, `serper`, `exa`, `searxng`) for external docs, releases, or errors."),
+        "web_fetch" => Some("- `web_fetch`: Fetch a public `http://` or `https://` page and extract clean readable text/Markdown (supports `offset`/`max_chars` paging)."),
         _ => None,
     }
 }
@@ -53,7 +55,7 @@ pub fn build_default_base_prompt(selected_tools: Option<&[String]>) -> String {
         {tools_section}\n\n\
         Guidelines:\n\
         - Inspect relevant files with `read`, `grep`, `find`, or `ls` before making assumptions.\n\
-        - Prefer dedicated `grep`, `find`, `ls`, `read`, `edit`, and `write` tools over `bash` for file exploration and edits.\n\
+        - Prefer dedicated `grep`, `find`, `ls`, `read`, `edit`, and `write` tools over `bash` for file exploration and edits; use `web_search` and `web_fetch` only when external or up-to-date web information is needed.\n\
         - Keep responses concise, accurate, and grounded in observed tool outputs and file paths.\n\
         - When reporting code changes or test results, mention exact file paths and observed outcomes."
     )
@@ -168,7 +170,7 @@ pub const TIMELINE_PLANNING_INSTRUCTIONS: &str = r#"## Task planning with Timeli
 
 Before substantive multi-step work, reuse the goal's tree or start one with timeline_tree. Group work by deliverable and split large steps into checkable child tasks. Create tasks with timeline_task_create and update them with timeline_task_update at meaningful checkpoints; revise the tree as scope changes. Preserve completed work.
 
-timeline_task_create only adds new ids and every item MUST include `title` (`description` alone cannot replace `title`). timeline_task_update only patches existing ids: NEVER set `status` or `done` directly on a group/parent task (only update leaves, or retire a whole subtree with `status="retired"` and `subtree=true`), and ANY change to `status`, `done`, `parent`, or `weight` MUST include a non-empty `note` summarizing what changed. Write `note` explicitly; if only `details` is given, its first sentence becomes the note.
+timeline_task_create only adds new ids and every item MUST include `title` (`description` alone cannot replace `title`). timeline_task_update only patches existing ids: update `status`/`done` ONLY on leaves—never include parent/group IDs to report progress (their progress updates automatically from children; only pass `status="retired"` with `subtree=true` on a group to drop that branch), and ANY change to `status`, `done`, `parent`, or `weight` MUST include a non-empty `note` (e.g. `{"id":"leaf-1","done":[1,1],"note":"Finished X"}`; if only `details` is given, its first sentence becomes the note).
 
 Before a final answer on planned work, save progress and call timeline_pull for that goal. Continue eligible work in scope and repeat the check. Recheck blocked dependencies once and record remaining blockers. Resume paused work only at the user's request.
 

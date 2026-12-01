@@ -188,7 +188,7 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
   }
 
   return (
-    <div data-turn-id={turnId} className="flex flex-col scroll-mt-4">
+    <div data-turn-id={turnId} className="flex min-w-0 flex-col scroll-mt-4">
       {!completed ? (
         entries.map((entry) => renderEntry(entry))
       ) : (

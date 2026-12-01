@@ -47,6 +47,12 @@ export function summarizeCompletedCalls(
       case "ls":
         pushUnique(t("tool.verb.ls"));
         break;
+      case "web_search":
+        pushUnique(t("tool.verb.webSearch"));
+        break;
+      case "web_fetch":
+        pushUnique(t("tool.verb.webFetch"));
+        break;
       case "exit_plan_mode":
         pushUnique(t("tool.verb.plan"));
         break;
@@ -102,9 +108,17 @@ export function describeRunningCall(c: ToolCardProps, t: TranslateFn): string {
             ? typeof c.argumentsObj?.objective === "string"
               ? c.argumentsObj.objective
               : ""
-            : typeof c.argumentsObj?.path === "string"
-              ? c.argumentsObj.path
-              : "";
+            : c.toolName === "web_search"
+              ? typeof c.argumentsObj?.query === "string"
+                ? c.argumentsObj.query
+                : ""
+              : c.toolName === "web_fetch"
+                ? typeof c.argumentsObj?.url === "string"
+                  ? c.argumentsObj.url
+                  : ""
+                : typeof c.argumentsObj?.path === "string"
+                  ? c.argumentsObj.path
+                  : "";
   const verb = (() => {
     switch (c.toolName) {
       case "bash":
@@ -121,6 +135,10 @@ export function describeRunningCall(c: ToolCardProps, t: TranslateFn): string {
         return t("tool.running.find");
       case "ls":
         return t("tool.running.ls");
+      case "web_search":
+        return t("tool.running.webSearch");
+      case "web_fetch":
+        return t("tool.running.webFetch");
       case "exit_plan_mode":
         return t("tool.running.plan");
       case "get_goal":
@@ -231,7 +249,7 @@ const GroupedCallsInner: React.FC<{
   const diffStat = runningCall ? null : summarizeCallsDiff(calls);
 
   return (
-    <div className="my-0.5 flex flex-col">
+    <div className="my-0.5 flex min-w-0 flex-col">
       {/* DSH Fold Header matching ">_ 执行了命令，已读取图片，修改了文件" */}
       <button
         type="button"

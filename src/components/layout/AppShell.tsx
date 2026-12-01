@@ -1,8 +1,13 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useLayoutEffect, useRef } from "react";
 import { DEFAULT_HOTKEYS, type HotkeyAction, useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
+import {
+  canFitSessionPanel,
+  DEFAULT_SESSION_PANEL_WIDTH,
+  readCssPixelVar,
+} from "@/lib/layout";
 import { TitleBar } from "./TitleBar";
 import { LeftSidebar } from "./LeftSidebar";
 import { RightWorkbench } from "./RightWorkbench";
@@ -38,6 +43,8 @@ export const AppShell: React.FC = () => {
   const setWorkbenchOpen = useAppStore((s) => s.setWorkbenchOpen);
   const setTreeModalOpen = useAppStore((s) => s.setTreeModalOpen);
   const openSettings = useAppStore((s) => s.openSettings);
+  const setSessionPanelFits = useAppStore((s) => s.setSessionPanelFits);
+  const centerCanvasRef = useRef<HTMLDivElement>(null);
 
   const sessionPath = useSessionStore((s) => s.current?.sessionPath);
   const isEmptySession = useSessionStore(
@@ -258,6 +265,37 @@ export const AppShell: React.FC = () => {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [hotkeys, setWorkbenchOpen, setTreeModalOpen, openSettings]);
 
+  useLayoutEffect(() => {
+    const el = centerCanvasRef.current;
+    if (!el) return;
+
+    const measure = (width: number) => {
+      if (width <= 0) return;
+      const panelWidth = readCssPixelVar(
+        document.documentElement,
+        "--ui-details-w",
+        DEFAULT_SESSION_PANEL_WIDTH
+      );
+      setSessionPanelFits(canFitSessionPanel(width, panelWidth));
+    };
+
+    measure(el.clientWidth);
+
+    if (typeof ResizeObserver === "undefined") {
+      const onResize = () => measure(el.clientWidth);
+      window.addEventListener("resize", onResize);
+      return () => window.removeEventListener("resize", onResize);
+    }
+
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[entries.length - 1];
+      const nextWidth = entry ? entry.contentRect.width : el.clientWidth;
+      measure(nextWidth);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [setSessionPanelFits]);
+
   const isHeroPhase = isEmptySession;
 
   return (
@@ -286,7 +324,10 @@ export const AppShell: React.FC = () => {
         )}
 
         {/* Center Canvas (borderless against sidebar; background contrast only) */}
-        <div className="relative flex flex-1 min-w-0 flex-col bg-canvas overflow-hidden">
+        <div
+          ref={centerCanvasRef}
+          className="relative flex flex-1 min-w-0 flex-col bg-canvas overflow-hidden"
+        >
           <div className="flex min-h-0 min-w-0 flex-1">
             <ChatView isHeroPhase={isHeroPhase} />
             <SessionPanel />

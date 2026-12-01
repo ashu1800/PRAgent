@@ -6,6 +6,7 @@ pub mod isolation;
 pub mod jobs;
 pub mod ls;
 pub mod read;
+pub mod web;
 pub mod write;
 
 use std::path::{Path, PathBuf};
@@ -64,6 +65,7 @@ pub struct ToolContext {
     pub allow_outside_workspace: bool,
     pub file_rewind: Option<crate::session::file_rewind::FileRewindRecorder>,
     pub jobs: Option<jobs::JobContext>,
+    pub web_search: Option<web::WebSearchRuntimeConfig>,
 }
 
 #[async_trait]
@@ -77,8 +79,17 @@ pub trait AgentTool: Send + Sync {
     ) -> AppResult<ToolExecutionOutput>;
 }
 
-pub const ALL_BUILTIN_TOOL_NAMES: &[&str] =
-    &["read", "write", "edit", "bash", "grep", "find", "ls"];
+pub const ALL_BUILTIN_TOOL_NAMES: &[&str] = &[
+    "read",
+    "write",
+    "edit",
+    "bash",
+    "grep",
+    "find",
+    "ls",
+    "web_search",
+    "web_fetch",
+];
 
 pub fn all_builtin_tools() -> Vec<Box<dyn AgentTool>> {
     vec![
@@ -89,6 +100,8 @@ pub fn all_builtin_tools() -> Vec<Box<dyn AgentTool>> {
         Box::new(grep::GrepTool),
         Box::new(find::FindTool),
         Box::new(ls::LsTool),
+        Box::new(web::WebSearchTool),
+        Box::new(web::WebFetchTool),
     ]
 }
 
@@ -492,10 +505,10 @@ pub fn timeline_tool_definitions(task_prompt: &str, max_tasks: usize) -> Vec<Too
         format!("\n\nTask writing guidance:\n{}", task_prompt.trim())
     };
     let create_desc = format!(
-        "Create one unowned pending task on the shared task tree. Send parents and children in the same batch when adding a branch. Every item MUST include both `id` and `title`; existing ids are rejected (use timeline_task_update for those). The batch is atomic.{guidance}"
+        "Create new pending tasks on the shared task tree (atomic batch; send parents and children together). Every item MUST include `id` and `title`; existing ids are rejected. Any task that receives children becomes a group whose progress/status is derived automatically—later progress updates go only on its leaves.{guidance}"
     );
     let update_desc = format!(
-        "Patch existing tasks in one tree. Omitted tasks and fields stay unchanged; the batch is atomic. Every item MUST reference an existing `id` (use timeline_task_create for new tasks). Two strict rules: (1) NEVER set `status` or `done` directly on a group/parent task — groups derive progress from their leaves (to drop a group, set `status=\"retired\"` with `subtree=true`); (2) ANY change to `status`, `done`, `parent`, or `weight` MUST include a non-empty `note` summarizing what changed (`details` cannot replace `note`).{guidance}"
+        "Patch existing tasks in one tree (atomic batch; omitted tasks/fields stay unchanged). Every item MUST reference an existing `id`. Rules:\n1) Leaves only for progress: NEVER send `status`, `done`, or `remaining` on a parent/group task (its progress derives from its leaves; only pass `status=\"retired\"` + `subtree=true` on a group to drop that branch).\n2) Explain state changes: ANY change to `status`, `done`, `parent`, or `weight` requires a non-empty `note` (e.g. `{{\"id\":\"leaf-1\",\"done\":[1,1],\"note\":\"Implemented fix\"}}`; if `note` is omitted, the first sentence of `details` is used as a fallback).{guidance}"
     );
     let pull_default = max_tasks.min(12);
 
@@ -608,12 +621,12 @@ pub fn timeline_tool_definitions(task_prompt: &str, max_tasks: usize) -> Vec<Too
                                 "status": {
                                     "type": "string",
                                     "enum": ["pending", "active", "paused", "blocked", "done", "retired"],
-                                    "description": "Leaf state. pending means not started, paused means deferred, blocked means waiting for a dependency, and retired means removed from the plan. For groups, omit status unless retiring with subtree: true."
+                                    "description": "Leaf only (omit for groups unless retiring with subtree: true). pending=not started, active=in progress, paused=deferred, blocked=waiting on dependency, done=completed, retired=removed."
                                 },
                                 "done": {
                                     "type": "array",
                                     "items": { "type": "number" },
-                                    "description": "Leaf only. [completed, total], with 0 <= completed <= total and total > 0. If status is omitted, this sets pending, active, or done. Status done completes all units."
+                                    "description": "Leaf only (never set on groups). [completed, total], with 0 <= completed <= total and total > 0. If status is omitted, sets pending/active/done automatically."
                                 },
                                 "weight": {
                                     "type": "number",
@@ -621,11 +634,11 @@ pub fn timeline_tool_definitions(task_prompt: &str, max_tasks: usize) -> Vec<Too
                                 },
                                 "note": {
                                     "type": "string",
-                                    "description": "Brief result or change summary (1–400 non-empty characters). REQUIRED whenever updating `status`, `done`, `parent`, or `weight` on an existing task, or setting status to `paused`, `blocked`, or `retired`. Prefer writing `note` explicitly; if you only pass `details`, its first sentence is used as the note."
+                                    "description": "Short 1-sentence change summary (1–400 non-empty chars). Required whenever changing `status`, `done`, `parent`, or `weight` (if omitted, the first sentence of `details` is used as fallback)."
                                 },
                                 "details": {
                                     "type": "string",
-                                    "description": "Optional detailed evidence, limits, and impact on the goal in 2–4 self-contained sentences (at most 4000 characters). Does NOT replace `note`."
+                                    "description": "Optional detailed evidence, limits, and impact on the goal in 2–4 sentences (at most 4000 chars). Prefer passing `note` alongside `details`; if `note` is omitted, its first sentence becomes the note."
                                 },
                                 "subtree": {
                                     "type": "boolean",

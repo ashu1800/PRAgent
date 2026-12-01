@@ -617,6 +617,7 @@ pub async fn agent_run_inline_bash(
         allow_outside_workspace: false,
         file_rewind: None,
         jobs: None,
+        web_search: None,
     };
     let exec_res = BashTool
         .execute(

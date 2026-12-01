@@ -138,6 +138,7 @@ pub async fn config_save_settings(
         settings.shell_isolation = None;
         settings.default_tools = None;
         settings.subagent = None;
+        settings.web_search = None;
         settings.default_max_goal_rounds = None;
         settings.project_doc_max_bytes = None;
         settings.project_doc_fallback_filenames = None;
@@ -186,6 +187,70 @@ pub async fn config_save_auth_key(provider: String, api_key: Option<String>) -> 
 pub async fn config_save_ui_prefs(prefs: UiPreferences) -> AppResult<()> {
     let paths = PiPaths::resolve();
     save_ui_prefs(&paths.ui_prefs_path(), &prefs)
+}
+
+#[tauri::command]
+pub async fn config_test_web_search(
+    engine: Option<crate::config::settings::WebSearchEngine>,
+    searxng_url: Option<String>,
+    api_key: Option<String>,
+    fallback_enabled: Option<bool>,
+    timeout_secs: Option<u64>,
+    proxy_url: Option<String>,
+    query: Option<String>,
+) -> AppResult<crate::tools::web::WebSearchTestReport> {
+    let paths = PiPaths::resolve();
+    let global_settings = load_settings(&paths.global_settings_path())?;
+    let auth_store = AuthStore::load(&paths.auth_path())?;
+    let mut merged_ws = global_settings.web_search.unwrap_or_default();
+    if let Some(e) = engine {
+        merged_ws.engine = Some(e);
+    }
+    if let Some(u) = searxng_url {
+        let trimmed = u.trim().to_string();
+        merged_ws.searxng_url = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        };
+    }
+    if let Some(fb) = fallback_enabled {
+        merged_ws.fallback_enabled = Some(fb);
+    }
+    if let Some(t) = timeout_secs {
+        merged_ws.timeout_secs = Some(t);
+    }
+    if let Some(p) = proxy_url {
+        let trimmed = p.trim().to_string();
+        merged_ws.proxy_url = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        };
+    }
+    let mut runtime = crate::tools::web::WebSearchRuntimeConfig::from_settings_and_auth(
+        Some(&merged_ws),
+        Some(&auth_store),
+    );
+    if let Some(draft_key) = api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let target_engine = merged_ws.effective_engine();
+        if !matches!(
+            target_engine,
+            crate::config::settings::WebSearchEngine::Auto
+                | crate::config::settings::WebSearchEngine::Bing
+                | crate::config::settings::WebSearchEngine::DuckDuckGo
+        ) {
+            runtime
+                .keys
+                .insert(target_engine.as_str().to_string(), draft_key.to_string());
+        }
+    }
+    Ok(crate::tools::web::test_web_search(
+        &runtime,
+        query.as_deref(),
+        tokio_util::sync::CancellationToken::new(),
+    )
+    .await)
 }
 
 async fn probe_models_endpoint(

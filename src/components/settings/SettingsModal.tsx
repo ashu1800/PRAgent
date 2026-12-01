@@ -49,6 +49,7 @@ import { ArchivedSessionsSettings } from "./ArchivedSessionsSettings";
 import { TimelineSettings } from "./TimelineSettings";
 import { ProjectTrustSettings } from "./ProjectTrustSettings";
 import { ProjectMcpSettings } from "./ProjectMcpSettings";
+import { WebSearchSettings } from "./WebSearchSettings";
 import type { PiSettings, ShellOption, ThinkingLevel } from "@/types/ipc";
 
 interface NavItem {
@@ -84,7 +85,7 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
       {
         id: "agent",
         labelKey: "settings.nav.agent",
-        keywords: "agent compaction tools permission subagent shell project trust sandbox 压缩 工具 权限 子代理 项目信任 沙箱",
+        keywords: "agent compaction tools permission subagent shell project trust sandbox web search web_search web_fetch bing duckduckgo tavily bocha brave serper exa searxng 压缩 工具 权限 子代理 项目信任 沙箱 联网 搜索",
         icon: Code2,
       },
       {
@@ -605,7 +606,40 @@ export const SettingsModal: React.FC = () => {
                     <SettingRow
                       asLabel
                       title={t("settings.preferLocalAnthropicFonts")}
-                      description={t("settings.preferLocalAnthropicFontsDesc")}
+                      description={
+                        <div className="space-y-1.5">
+                          <div>{t("settings.preferLocalAnthropicFontsDesc")}</div>
+                          {preferLocalAnthropicFonts && typeof document !== "undefined" && "fonts" in document && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {[
+                                { label: "Sans", face: "Anthropic Sans Web Text" },
+                                { label: "Serif (Markdown)", face: "Anthropic Serif Web Text" },
+                                { label: "Mono", face: "Anthropic Mono Variable" },
+                              ].map((item) => {
+                                let installed = false;
+                                try {
+                                  installed = document.fonts.check(`14px "${item.face}"`);
+                                } catch {
+                                  installed = false;
+                                }
+                                return (
+                                  <span
+                                    key={item.face}
+                                    className={`inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] border px-1.5 py-0.5 text-[10.5px] ${
+                                      installed
+                                        ? "border-success/30 bg-success-bg text-success"
+                                        : "border-bd-subtle bg-surface text-tx-muted"
+                                    }`}
+                                  >
+                                    <span>{installed ? "✓" : "·"}</span>
+                                    <span>{item.label}</span>
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      }
                     >
                       <ToggleSwitch
                         checked={preferLocalAnthropicFonts}
@@ -1031,6 +1065,7 @@ export const SettingsModal: React.FC = () => {
                 </section>
 
                 <ProjectTrustSettings key={cwd} cwd={cwd} />
+                <WebSearchSettings saving={saving} updateGlobal={updateGlobal} />
                 {/* Execution Permission Policy */}
                 <section className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] p-4 space-y-3">
                   <div>

@@ -22,9 +22,11 @@ import {
   Clock,
   OctagonX,
   ExternalLink,
+  Globe,
   ListTree,
   MessageCircleQuestion,
 } from "lucide-react";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import type { ToolResultContentPart, ToolResultDetails } from "@/types/ipc";
 import { DiffView } from "./DiffView";
 import { TaskReceiptCard } from "@/components/timeline/TaskReceiptCard";
@@ -147,9 +149,11 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                                 ? Clock
                                 : toolName === "interrupt_agent"
                                   ? OctagonX
-                                  : toolName.startsWith("timeline_")
-                                    ? ListTree
-                                    : Terminal;
+                                  : toolName === "web_search" || toolName === "web_fetch"
+                                    ? Globe
+                                    : toolName.startsWith("timeline_")
+                                      ? ListTree
+                                      : Terminal;
 
   const isDone = status === "done";
   const titleLabel = (() => {
@@ -168,6 +172,10 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
           return t("tool.running.find");
         case "ls":
           return t("tool.running.ls");
+        case "web_search":
+          return t("tool.running.webSearch");
+        case "web_fetch":
+          return t("tool.running.webFetch");
         case "exit_plan_mode":
           return t("tool.running.plan");
         case "get_goal":
@@ -220,6 +228,10 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
           return t("tool.verb.find");
         case "ls":
           return t("tool.verb.ls");
+        case "web_search":
+          return t("tool.verb.webSearch");
+        case "web_fetch":
+          return t("tool.verb.webFetch");
         case "exit_plan_mode":
           return t("tool.verb.plan");
         case "get_goal":
@@ -270,6 +282,10 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
               ? t("tool.find")
               : toolName === "ls"
                 ? t("tool.ls")
+                : toolName === "web_search"
+                  ? t("tool.webSearch")
+                  : toolName === "web_fetch"
+                    ? t("tool.webFetch")
                 : toolName === "exit_plan_mode"
                   ? t("tool.plan")
                   : toolName === "get_goal" || toolName === "create_goal" || toolName === "update_goal"
@@ -318,6 +334,15 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     }
     if (toolName === "ls") {
       return pathArg || ".";
+    }
+    if (toolName === "web_search") {
+      const q = typeof argumentsObj?.query === "string" ? argumentsObj.query : "";
+      const eng = details?.webSearch?.engine;
+      return eng ? `${q} (${eng})` : q || "...";
+    }
+    if (toolName === "web_fetch") {
+      const u = typeof argumentsObj?.url === "string" ? argumentsObj.url : "";
+      return details?.webFetch?.title ? `${details.webFetch.title} · ${u}` : u || "...";
     }
     if (toolName === "exit_plan_mode") return planTitleArg || t("plan.reviewDefaultTitle");
     if (toolName === "create_goal") {
@@ -406,7 +431,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   };
 
   return (
-    <div className="flex flex-col">
+    <div className="flex min-w-0 flex-col">
       {/* DSH ToolRow: 24px single-line borderless disclosure row */}
       <div
         role="button"
@@ -605,6 +630,47 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
           ) : isTimelineTaskTool(toolName) && details?.timeline && !isError ? (
             <div className="p-2 bg-canvas">
               <TaskReceiptCard receipt={details.timeline} onOpenTask={openTimelineTask} />
+            </div>
+          ) : toolName === "web_search" && details?.webSearch && !isError ? (
+            <div className="divide-y-[0.5px] divide-bd-subtle bg-canvas text-[12px]">
+              <div className="flex items-center justify-between gap-2 px-4 py-2 text-[11px] text-tx-muted">
+                <span>
+                  {t("tool.webSearch.meta", {
+                    engine: details.webSearch.engine,
+                    count: details.webSearch.results.length,
+                  })}
+                  {details.webSearch.fallbackFrom
+                    ? ` · ${t("settings.webSearchFallbackTag", { from: details.webSearch.fallbackFrom })}`
+                    : ""}
+                </span>
+              </div>
+              {details.webSearch.results.length === 0 ? (
+                <div className="px-4 py-3 text-tx-muted">{t("tool.noOutput")}</div>
+              ) : (
+                <div className="divide-y-[0.5px] divide-bd-subtle max-h-[260px] overflow-y-auto">
+                  {details.webSearch.results.map((item, idx) => (
+                    <div key={`${item.url}-${idx}`} className="px-4 py-2.5 space-y-0.5 hover:bg-hover/60">
+                      <button
+                        type="button"
+                        onClick={() => void openUrl(item.url).catch(() => {})}
+                        className="inline-flex max-w-full items-center gap-1.5 text-left text-[12.5px] font-medium text-accent hover:underline cursor-pointer"
+                      >
+                        <span className="truncate">{item.title}</span>
+                        <ExternalLink className="h-3 w-3 shrink-0" />
+                      </button>
+                      <div className="truncate font-mono text-[10.5px] text-tx-muted">
+                        {item.url}
+                        {item.publishedAt ? ` · ${item.publishedAt}` : ""}
+                      </div>
+                      {item.snippet && (
+                        <p className="text-[11.5px] leading-relaxed text-tx-secondary line-clamp-2">
+                          {item.snippet}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           ) : (toolName === "edit" || toolName === "write") &&
           details?.hunks &&

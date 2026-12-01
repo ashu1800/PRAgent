@@ -309,6 +309,50 @@ impl AuthStore {
         None
     }
 
+    pub fn resolve_web_search_key(&self, engine: &str) -> Option<(String, &'static str)> {
+        let store_key = format!("websearch:{engine}");
+        if let Some(AuthCredential::ApiKey { key }) = self.entries.get(&store_key) {
+            if is_usable_secret(key) {
+                return Some((key.clone(), "auth.json"));
+            }
+        }
+        for env_name in env_vars_for_web_search(engine) {
+            if let Ok(val) = std::env::var(env_name) {
+                if !val.trim().is_empty() {
+                    return Some((val.trim().to_string(), "env"));
+                }
+            }
+        }
+        None
+    }
+
+    pub fn list_web_search_statuses(&self) -> Vec<AuthStatusEntry> {
+        const ENGINES: &[&str] = &["tavily", "bocha", "brave", "serper", "exa", "searxng"];
+        ENGINES
+            .iter()
+            .map(|engine| match self.resolve_web_search_key(engine) {
+                Some((key, source)) => AuthStatusEntry {
+                    provider: format!("websearch:{engine}"),
+                    configured: true,
+                    source: source.to_string(),
+                    masked_preview: Some(mask_key(&key)),
+                    auth_type: if source == "auth.json" {
+                        "api_key".to_string()
+                    } else {
+                        source.to_string()
+                    },
+                },
+                None => AuthStatusEntry {
+                    provider: format!("websearch:{engine}"),
+                    configured: false,
+                    source: "none".to_string(),
+                    masked_preview: None,
+                    auth_type: "none".to_string(),
+                },
+            })
+            .collect()
+    }
+
     pub fn list_statuses(
         &self,
         providers: &[ResolvedProvider],
@@ -372,6 +416,18 @@ fn env_vars_for_provider(provider: &str) -> &'static [&'static str] {
         "google" => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
         "deepseek" => &["DEEPSEEK_API_KEY"],
         "openrouter" => &["OPENROUTER_API_KEY"],
+        _ => &[],
+    }
+}
+
+fn env_vars_for_web_search(engine: &str) -> &'static [&'static str] {
+    match engine {
+        "tavily" => &["TAVILY_API_KEY"],
+        "bocha" => &["BOCHA_API_KEY"],
+        "brave" => &["BRAVE_SEARCH_API_KEY", "BRAVE_API_KEY"],
+        "serper" => &["SERPER_API_KEY"],
+        "exa" => &["EXA_API_KEY"],
+        "searxng" => &["SEARXNG_API_KEY"],
         _ => &[],
     }
 }

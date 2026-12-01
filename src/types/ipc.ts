@@ -73,6 +73,44 @@ export interface SubagentSettings {
   defaultThinkingLevel?: ThinkingLevel;
 }
 
+export type WebSearchEngine =
+  | "auto"
+  | "bing"
+  | "duckduckgo"
+  | "tavily"
+  | "bocha"
+  | "brave"
+  | "serper"
+  | "exa"
+  | "searxng";
+
+export interface WebSearchSettings {
+  enabled?: boolean;
+  engine?: WebSearchEngine;
+  searxngUrl?: string;
+  fallbackEnabled?: boolean;
+  timeoutSecs?: number;
+  proxyUrl?: string;
+}
+
+export interface WebSearchTestReport {
+  ok: boolean;
+  usedEngine?: string;
+  fallbackFrom?: string;
+  latencyMs: number;
+  resultCount: number;
+  sampleTitle?: string;
+  error?: string;
+}
+
+export interface WebSearchResultItem {
+  title: string;
+  url: string;
+  snippet: string;
+  publishedAt?: string;
+  sourceEngine?: string;
+}
+
 export type TimelineLanguage =
   | "ui"
   | "chat"
@@ -369,6 +407,7 @@ export interface PiSettings {
   retry?: RetrySettings;
   subagent?: SubagentSettings;
   timeline?: TimelineSettings;
+  webSearch?: WebSearchSettings;
   defaultMaxGoalRounds?: number;
   projectDocMaxBytes?: number;
   projectDocFallbackFilenames?: string[];
@@ -636,6 +675,7 @@ export interface ConfigBundle {
   modelsConfig: ModelsConfig;
   resolvedProviders: ResolvedProvider[];
   authStatuses: AuthStatusEntry[];
+  webSearchStatuses?: AuthStatusEntry[];
   uiPrefs: UiPreferences;
 }
 
@@ -824,6 +864,22 @@ export interface ToolResultDetails {
   status?: string;
   timeline?: TimelineTaskReceipt | null;
   userQuestion?: UserQuestionResult;
+  webSearch?: {
+    query: string;
+    engine: string;
+    fallbackFrom?: string;
+    results: WebSearchResultItem[];
+  };
+  webFetch?: {
+    url: string;
+    title?: string;
+    contentType: string;
+    totalChars: number;
+    returnedChars: number;
+    offset: number;
+    nextOffset?: number;
+    truncated: boolean;
+  };
 }
 
 export interface FileRewindPreview {

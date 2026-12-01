@@ -36,6 +36,11 @@ import { advanceSmoothCursor } from "../src/lib/streamSmoothing.ts";
 import { splitStreamingMarkdownBlocks } from "../src/lib/markdownBlocks.ts";
 import { resolveProviderIconKey } from "../src/lib/providerBrand.ts";
 import { wheelTargetsNestedScroller } from "../src/lib/scroll.ts";
+import {
+  canFitSessionPanel,
+  DEFAULT_SESSION_PANEL_WIDTH,
+  MIN_CHAT_WIDTH_FOR_SESSION_PANEL,
+} from "../src/lib/layout.ts";
 
 import {
   extractFileName,
@@ -1277,5 +1282,21 @@ describe("nested scroller wheel chaining", () => {
       // Scrolling down is still consumed by the code block itself.
       assert.equal(wheelTargetsNestedScroller(line, chat, 120), true);
     });
+  });
+});
+
+describe("canFitSessionPanel", () => {
+  it("requires center width >= panelWidth + MIN_CHAT_WIDTH_FOR_SESSION_PANEL", () => {
+    const threshold = DEFAULT_SESSION_PANEL_WIDTH + MIN_CHAT_WIDTH_FOR_SESSION_PANEL;
+    assert.equal(canFitSessionPanel(threshold), true);
+    assert.equal(canFitSessionPanel(threshold - 1), false);
+    assert.equal(canFitSessionPanel(threshold + 200), true);
+  });
+
+  it("supports custom panel widths and rejects invalid numbers", () => {
+    assert.equal(canFitSessionPanel(750, 250), true);
+    assert.equal(canFitSessionPanel(749, 250), false);
+    assert.equal(canFitSessionPanel(Number.NaN), false);
+    assert.equal(canFitSessionPanel(1000, 0), false);
   });
 });

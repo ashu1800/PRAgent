@@ -1230,10 +1230,36 @@ async fn run_loop(
         .then(|| configured_fallback(&paths, &project))
         .flatten();
 
-        let effective_tool_selection = options
+        let raw_tool_selection = options
             .tools_override
             .clone()
             .or_else(|| settings.default_tools.clone());
+        let web_search_enabled = !options.workspace_read_only
+            && settings.web_search.as_ref().is_none_or(|w| w.is_enabled());
+        let effective_tool_selection = if web_search_enabled {
+            raw_tool_selection
+        } else {
+            let base: Vec<String> = raw_tool_selection.unwrap_or_else(|| {
+                crate::tools::ALL_BUILTIN_TOOL_NAMES
+                    .iter()
+                    .map(|s| (*s).to_string())
+                    .collect()
+            });
+            Some(
+                base.into_iter()
+                    .filter(|name| {
+                        !matches!(
+                            name.trim().to_ascii_lowercase().as_str(),
+                            "web_search" | "web_fetch"
+                        )
+                    })
+                    .collect(),
+            )
+        };
+        let web_search_runtime = crate::tools::web::WebSearchRuntimeConfig::from_settings_and_auth(
+            settings.web_search.as_ref(),
+            AuthStore::load(&paths.auth_path()).ok().as_ref(),
+        );
         let tools_impl = Arc::new(tools_for_selection(effective_tool_selection.as_deref()));
         let allow_special_tools = !options.workspace_read_only
             && effective_tool_selection
@@ -2169,6 +2195,7 @@ async fn run_loop(
                         allow_outside_workspace,
                         file_rewind: None,
                         jobs: None,
+                        web_search: Some(web_search_runtime.clone()),
                     };
                     let tc_id = tc_id.clone();
                     let tc_name = tc_name.clone();
@@ -2266,6 +2293,7 @@ async fn run_loop(
                 shell_isolation: settings.shell_isolation.unwrap_or_default(),
                 output_tx: Some(out_tx),
                 allow_outside_workspace,
+                web_search: Some(web_search_runtime.clone()),
                 jobs: (tc_name == "bash").then(|| {
                     let context = crate::tools::jobs::JobContext::new(
                         Arc::clone(&state.jobs),
@@ -2811,7 +2839,7 @@ fn append_transient_user_reminder(messages: &mut Vec<AgentMessage>, reminder: St
 }
 
 fn is_parallel_readonly_tool(name: &str) -> bool {
-    WORKSPACE_READ_TOOLS.contains(&name)
+    WORKSPACE_READ_TOOLS.contains(&name) || matches!(name, "web_search" | "web_fetch")
 }
 
 fn error_tool_output(text: String) -> ToolExecutionOutput {

@@ -108,6 +108,7 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::config_cmd::config_save_ui_prefs,
             commands::config_cmd::config_fetch_models,
             commands::config_cmd::config_test_provider,
+            commands::config_cmd::config_test_web_search,
             commands::config_cmd::config_probe_model,
             commands::config_cmd::config_probe_draft_model,
             commands::config_cmd::system_list_shells,
@@ -302,6 +303,7 @@ mod tests {
             allow_outside_workspace: false,
             file_rewind: None,
             jobs: None,
+            web_search: None,
         };
         let tool = EditTool;
         let out = tool
@@ -410,6 +412,7 @@ mod tests {
             allow_outside_workspace: false,
             file_rewind: None,
             jobs: None,
+            web_search: None,
         };
         let out = ReadTool
             .execute(
@@ -455,6 +458,7 @@ mod tests {
             allow_outside_workspace: false,
             file_rewind: None,
             jobs: None,
+            web_search: None,
         };
         let out = crate::tools::bash::BashTool
             .execute(
@@ -2237,6 +2241,7 @@ mod tests {
             allow_outside_workspace: false,
             file_rewind: None,
             jobs: None,
+            web_search: None,
         };
 
         let read_out = ReadTool

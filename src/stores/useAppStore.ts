@@ -54,6 +54,8 @@ interface AppStoreState {
   workbenchWidth: number;
   activeWorkbenchTab: WorkbenchTab;
   sessionStatusOpen: boolean;
+  /** Runtime layout fit flag: false when the center canvas cannot fit SessionPanel alongside chat. */
+  sessionPanelFits: boolean;
   transcriptExpanded: boolean;
   groupToolCalls: boolean;
   settingsOpen: boolean;
@@ -94,6 +96,7 @@ interface AppStoreState {
   setWorkbenchWidth: (width: number) => void;
   setActiveWorkbenchTab: (tab: WorkbenchTab) => void;
   setSessionStatusOpen: (open: boolean) => void;
+  setSessionPanelFits: (fits: boolean) => void;
   toggleTranscriptExpanded: () => void;
   setGroupToolCalls: (enabled: boolean) => void;
   openSettings: (section?: SettingsSection) => void;
@@ -135,7 +138,7 @@ const FALLBACK_FONT_SANS =
 const FALLBACK_FONT_SERIF =
   'Georgia, "Times New Roman", "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", serif';
 const FALLBACK_FONT_MONO =
-  'ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", "Cascadia Mono", Consolas, Menlo, monospace';
+  'ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", "Cascadia Mono", Consolas, Menlo, "Source Han Sans SC", "Noto Sans SC", "Microsoft YaHei", monospace';
 
 function readCssFontFallback(name: string, hardCoded: string): string {
   const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -355,6 +358,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   workbenchWidth: 420,
   activeWorkbenchTab: "files",
   sessionStatusOpen: true,
+  sessionPanelFits: true,
   transcriptExpanded: false,
   groupToolCalls: true,
   settingsOpen: false,
@@ -507,6 +511,12 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   setSessionStatusOpen(open) {
     set({ sessionStatusOpen: open });
     get().persistPrefs();
+  },
+
+  setSessionPanelFits(fits) {
+    if (get().sessionPanelFits !== fits) {
+      set({ sessionPanelFits: fits });
+    }
   },
 
   toggleTranscriptExpanded() {

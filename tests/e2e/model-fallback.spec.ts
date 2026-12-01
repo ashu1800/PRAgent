@@ -8,7 +8,7 @@ async function openFallbackSettings(page: Page) {
   return dialog;
 }
 
-test("fallback is opt-in, shows the actual model, and leaves the main selection intact", async ({ page }) => {
+test("fallback is opt-in, shows fallback notice, and leaves the main selection intact", async ({ page }) => {
   await page.goto("/?scenario=session&presets=1");
   const settings = await openFallbackSettings(page);
   const route = settings.getByRole("combobox", { name: "备用路由" });
@@ -24,7 +24,7 @@ test("fallback is opt-in, shows the actual model, and leaves the main selection 
   await page.locator("[data-composer-input]").fill("测试备用模型");
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
   await expect(page.getByRole("status").filter({ hasText: "mock/mock-sonnet → mock/mock-fast" })).toBeVisible();
-  await expect(page.getByText("实际模型：mock/mock-fast", { exact: true })).toBeVisible();
+  await expect(page.getByText(/实际模型：/)).toHaveCount(0);
   await expect(page.locator('button[aria-haspopup="menu"]').filter({ hasText: "Mock Sonnet" })).toBeVisible();
 
   await openFallbackSettings(page);

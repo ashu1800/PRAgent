@@ -186,6 +186,73 @@ impl TimelineSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum WebSearchEngine {
+    #[default]
+    Auto,
+    Bing,
+    #[serde(rename = "duckduckgo")]
+    DuckDuckGo,
+    Tavily,
+    Bocha,
+    Brave,
+    Serper,
+    Exa,
+    Searxng,
+}
+
+impl WebSearchEngine {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Bing => "bing",
+            Self::DuckDuckGo => "duckduckgo",
+            Self::Tavily => "tavily",
+            Self::Bocha => "bocha",
+            Self::Brave => "brave",
+            Self::Serper => "serper",
+            Self::Exa => "exa",
+            Self::Searxng => "searxng",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WebSearchSettings {
+    /// Whether built-in `web_search` and `web_fetch` tools are enabled (default: true).
+    pub enabled: Option<bool>,
+    /// Preferred search engine (`auto` prioritizes configured API keys, then keyless Bing/DuckDuckGo).
+    pub engine: Option<WebSearchEngine>,
+    /// Optional custom SearXNG instance URL (e.g. `https://search.example.com`).
+    pub searxng_url: Option<String>,
+    /// Whether to automatically fall back to other available engines on failure (default: true).
+    pub fallback_enabled: Option<bool>,
+    /// Timeout in seconds for search/fetch HTTP calls (default: 15, clamped 3..=60).
+    pub timeout_secs: Option<u64>,
+    /// Optional proxy URL override (e.g. `http://127.0.0.1:7890`); omit to use system proxy.
+    pub proxy_url: Option<String>,
+}
+
+impl WebSearchSettings {
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
+
+    pub fn effective_engine(&self) -> WebSearchEngine {
+        self.engine.unwrap_or(WebSearchEngine::Auto)
+    }
+
+    pub fn is_fallback_enabled(&self) -> bool {
+        self.fallback_enabled.unwrap_or(true)
+    }
+
+    pub fn effective_timeout_secs(&self) -> u64 {
+        self.timeout_secs.unwrap_or(15).clamp(3, 60)
+    }
+}
+
 pub const DEFAULT_PROJECT_DOC_MAX_BYTES: usize = 32 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -221,6 +288,8 @@ pub struct PiSettings {
     pub subagent: Option<SubagentSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeline: Option<TimelineSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web_search: Option<WebSearchSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_max_goal_rounds: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]

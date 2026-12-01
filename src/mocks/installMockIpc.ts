@@ -556,6 +556,14 @@ export function installMockIpc() {
           const outcome = String(p.baseUrl).includes("invalid-catalog") ? "invalidCatalog" : p.apiKey === "bad-key" ? "authRejected" : "catalogAvailable";
           return { outcome, ok: outcome === "catalogAvailable", statusCode: outcome === "authRejected" ? 401 : 200, latencyMs: 21, modelCount: outcome === "catalogAvailable" ? 1 : null };
         }
+        case "config_test_web_search": {
+          const eng = String(p.engine || "auto");
+          if (p.apiKey === "bad-key") {
+            return { ok: false, latencyMs: 18, resultCount: 0, error: `${eng}: HTTP 401 Unauthorized` };
+          }
+          const used = eng === "auto" ? "bing" : eng;
+          return { ok: true, usedEngine: used, latencyMs: 32, resultCount: 3, sampleTitle: "Mock Web Search Result" };
+        }
         case "config_probe_draft_model":
           return { outcome: p.modelId === MOCK_MODEL ? "passed" : "requestFailed", latencyMs: 42 };
         case "config_probe_model":

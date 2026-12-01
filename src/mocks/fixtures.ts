@@ -258,6 +258,7 @@ export function buildConfig(theme: MockTheme): ConfigBundle {
       },
     ],
     authStatuses: [{ provider: MOCK_PROVIDER, configured: true, source: "mock" }],
+    webSearchStatuses: [],
     uiPrefs,
   };
 }

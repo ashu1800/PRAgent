@@ -662,12 +662,6 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
       {/* Local boundary: one bad ToolCard/Markdown subtree must not take down the whole app. */}
       <ErrorBoundary compact>{renderedParts}</ErrorBoundary>
 
-      {!isPending && message.provider && message.model && message.content.some((part) => part.type === "text" && part.text.trim()) && (
-        <span className="self-start break-all text-[11px] text-tx-secondary">
-          {t("msg.actualModel", { route: `${message.provider}/${message.model}` })}
-        </span>
-      )}
-
       {showAbortedBadge && (
         <div className="inline-flex items-center gap-1.5 self-start rounded-full border-[0.5px] border-bd-subtle bg-surface/75 px-2.5 py-0.5 text-[11px] leading-4 text-tx-muted select-none">
           <span className="h-1.5 w-1.5 shrink-0 rounded-[1px] bg-tx-muted/75" />

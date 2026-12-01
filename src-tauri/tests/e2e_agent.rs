@@ -3552,6 +3552,7 @@ async fn enterprise_tools_security_atomic_and_cli_parser() {
         allow_outside_workspace: false,
         file_rewind: None,
         jobs: None,
+        web_search: None,
     };
 
     // grep respects .gitignore + context lines + glob
@@ -3667,6 +3668,7 @@ async fn e2e_file_tools_ergonomics_and_clean_paths() {
         allow_outside_workspace: false,
         file_rewind: None,
         jobs: None,
+        web_search: None,
     };
 
     // 1. Reading a directory omits `\\?\` prefix and hints `ls`/`find`.
@@ -3775,6 +3777,7 @@ async fn e2e_write_preserves_bom_crlf_and_read_rejects_negative_offset() {
         allow_outside_workspace: false,
         file_rewind: None,
         jobs: None,
+        web_search: None,
     };
 
     // Overwriting with LF JSON text preserves BOM and CRLF.
