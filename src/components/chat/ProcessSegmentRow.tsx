@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   AlertCircle,
   Atom,
@@ -9,6 +9,8 @@ import {
 import { useI18n } from "@/lib/i18n";
 import { formatToolDuration } from "@/lib/agentHelpers";
 import { markUserLayoutIntent } from "@/lib/layoutIntent";
+import { mergeFileToolCalls } from "@/lib/fileRowMerge";
+import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore, type LiveToolExec } from "@/stores/useSessionStore";
 import { isToolSummaryError, type ProcessSegment } from "@/lib/processSegments";
 import { ToolCard, type ToolCardProps } from "@/components/tools/ToolCard";
@@ -19,6 +21,12 @@ import {
   summarizeCallsDiff,
   summarizeCompletedCalls,
 } from "@/components/tools/ToolCallGroup";
+import {
+  FlipDiffDigits,
+  ProcessColumnContainer,
+  RollingSummaryText,
+  TextShimmer,
+} from "@/components/chat/MotionPrimitives";
 import { ThinkingBlock } from "./ThinkingBlock";
 import type { PairedToolResult } from "./MessageBubble";
 
@@ -83,6 +91,7 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const { locale, t } = useI18n();
+  const processLayout = useAppStore((s) => s.experience.processLayout);
   const hasUnpaired = segment.refs.some(
     (r) => r.part.type === "toolCall" && !toolResultMap[r.part.id]
   );
@@ -123,11 +132,60 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = ({
     return { key: ref.part.id, call };
   });
 
+  const mergedCallEntries = useMemo(() => mergeFileToolCalls(calls), [calls]);
+  const mergedCallMap = useMemo(() => {
+    const firstCallById = new Map<string, (typeof mergedCallEntries)[number]>();
+    const consumedSecondary = new Set<string>();
+    for (const entry of mergedCallEntries) {
+      if (entry.mergedCalls && entry.mergedCalls.length > 1) {
+        const firstId = entry.mergedCalls[0].toolCallId;
+        firstCallById.set(firstId, entry);
+        for (let i = 1; i < entry.mergedCalls.length; i++) {
+          consumedSecondary.add(entry.mergedCalls[i].toolCallId);
+        }
+      } else {
+        firstCallById.set(entry.call.toolCallId, entry);
+      }
+    }
+    return { firstCallById, consumedSecondary };
+  }, [mergedCallEntries]);
+
+  const displayItems = useMemo(() => {
+    const out: Array<{
+      key: string;
+      call?: ToolCardProps;
+      mergedFileCalls?: ToolCardProps[];
+      thinking?: string;
+      durationMs?: number;
+    }> = [];
+    for (const item of items) {
+      if (!item.call) {
+        out.push(item);
+        continue;
+      }
+      if (mergedCallMap.consumedSecondary.has(item.call.toolCallId)) {
+        continue;
+      }
+      const merged = mergedCallMap.firstCallById.get(item.call.toolCallId);
+      if (merged) {
+        out.push({
+          key: merged.key,
+          call: merged.call,
+          mergedFileCalls: merged.mergedCalls,
+        });
+      } else {
+        out.push(item);
+      }
+    }
+    return out;
+  }, [items, mergedCallMap]);
+
   const runningCall = calls.find((c) => c.status === "running" || c.status === "streamingArgs");
   const errorCount = calls.filter(isToolSummaryError).length;
   const completedCount = calls.filter((c) => c.status === "done" || c.status === "error").length;
   const totalDurationMs = calls.reduce((acc, c) => acc + (c.durationMs ?? 0), 0);
   const diffStat = runningCall ? null : summarizeCallsDiff(calls);
+  const isActive = Boolean(runningCall || awaitingFollowup);
   const summary = runningCall
     ? describeRunningCall(runningCall, t)
     : calls.length > 0
@@ -154,12 +212,14 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = ({
         ) : null}
         <span
           className={`truncate ${
-            runningCall || awaitingFollowup
+            isActive
               ? "text-tx-primary"
               : "text-tx-tertiary group-hover:text-tx-secondary"
           }`}
         >
-          {summary}
+          <TextShimmer active={isActive} shimmerText={summary}>
+            <RollingSummaryText text={summary} />
+          </TextShimmer>
         </span>
         {runningCall ? (
           <span className="inline-flex items-center rounded-full bg-accent-subtle px-1.5 py-0 text-[10px] leading-4 font-medium text-accent shrink-0 tabular-nums">
@@ -186,23 +246,50 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = ({
         <span className="text-tx-muted opacity-50 group-hover:opacity-100 transition-opacity shrink-0">
           {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
         </span>
-        {calls.length > 0 && <CallsDiffStat diff={diffStat} />}
+        {calls.length > 0 &&
+          (diffStat ? (
+            <FlipDiffDigits
+              added={diffStat.addedLines}
+              removed={diffStat.removedLines}
+              className="ml-0.5"
+            />
+          ) : (
+            <CallsDiffStat diff={diffStat} />
+          ))}
       </button>
 
       <Collapse open={open}>
-        <div className="mt-1 mb-1 ml-[10px] pl-3 border-l-[0.5px] border-bd-strong flex flex-col gap-0.5">
-          {items.map((item) =>
-            item.call ? (
-              <ToolCard key={item.key} {...item.call} />
+        <ProcessColumnContainer
+          layout={processLayout}
+          open={open}
+          running={Boolean(runningCall)}
+          itemCount={displayItems.length}
+        >
+          {displayItems.map((item) => {
+            const node = item.call ? (
+              <ToolCard
+                key={item.key}
+                {...item.call}
+                processColumn={processLayout === "column"}
+                mergedFileCalls={item.mergedFileCalls}
+              />
             ) : (
               <ThinkingBlock
                 key={item.key}
                 thinking={item.thinking ?? ""}
                 durationMs={item.durationMs}
+                inProcessColumn={processLayout === "column"}
               />
-            )
-          )}
-        </div>
+            );
+            return processLayout === "column" ? (
+              <div key={item.key} className="dsh-process-column-item">
+                {node}
+              </div>
+            ) : (
+              node
+            );
+          })}
+        </ProcessColumnContainer>
       </Collapse>
     </div>
   );

@@ -33,6 +33,7 @@ import { useComposerCommands } from "@/hooks/useComposerCommands";
 import { ModelEffortSelector, type ThinkingOption } from "./ModelEffortSelector";
 import { ContextMeter } from "./ContextMeter";
 import { ComposerInput } from "./ComposerInput";
+import { MarkdownRenderer } from "./MarkdownRenderer";
 import type { ModelPresetChoice, ThinkingLevel } from "@/types/ipc";
 
 const THINKING_OPTIONS: ThinkingOption[] = [
@@ -57,9 +58,17 @@ const PERMISSION_OPTIONS: ReadonlyArray<{
 
 interface ComposerProps {
   onPickWorkspace?: () => void;
+  /** `"inline"` matches DSH Claude Style's flat 14px chat box + external 28px bar; `"card"` renders floating 18px hero card. */
+  variant?: "inline" | "card";
+  /** Optional seamless bottom tray attached under the hero card (`border-radius: 0 0 18px 18px`). */
+  bottomTray?: React.ReactNode;
 }
 
-export const Composer: React.FC<ComposerProps> = ({ onPickWorkspace }) => {
+export const Composer: React.FC<ComposerProps> = ({
+  onPickWorkspace,
+  variant = "inline",
+  bottomTray,
+}) => {
   const hasSession = useSessionStore((s) => Boolean(s.current));
   const activeProvider = useSessionStore((s) => s.current?.activeProvider);
   const activeModelId = useSessionStore((s) => s.current?.activeModelId);
@@ -313,6 +322,266 @@ export const Composer: React.FC<ComposerProps> = ({ onPickWorkspace }) => {
     }
   };
 
+  const composerMarkdownEnabled = useAppStore((s) => s.experience.composerMarkdownEnabled);
+  const effectiveVariant = isWorkspaceTrigger ? "card" : variant;
+  const isInline = effectiveVariant === "inline";
+  const showMarkdownPreview =
+    composerMarkdownEnabled &&
+    Boolean(text.trim()) &&
+    (/(^|\n)(```|#{1,6}\s|>\s|[-*+]\s|\d+\.\s)/.test(text) || /\*\*[^*]+\*\*/.test(text));
+
+  const markdownPreviewStrip = showMarkdownPreview && (
+    <div className="mb-1.5 max-h-36 overflow-y-auto rounded-[12px] border-[0.5px] border-bd-subtle bg-surface/80 px-3 py-2 text-[12.5px]">
+      <MarkdownRenderer content={text} />
+    </div>
+  );
+
+  const hiddenFileInput = (
+    <input
+      ref={fileInputRef}
+      type="file"
+      accept="image/png,image/jpeg,image/webp,image/gif"
+      multiple
+      className="hidden"
+      onChange={(e) => {
+        if (e.target.files) void handleFilesToImages(e.target.files);
+        e.target.value = "";
+      }}
+    />
+  );
+
+  const attachTriggerBtn = (
+    <Tooltip content={t("composer.attachImage")} wrapperClassName="inline-flex shrink-0">
+      <button
+        type="button"
+        disabled={isWorkspaceTrigger}
+        onClick={(e) => {
+          e.stopPropagation();
+          fileInputRef.current?.click();
+        }}
+        className={`grid place-items-center shrink-0 text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors disabled:opacity-40 cursor-pointer ${
+          isInline ? "h-[26px] w-[26px] rounded-[7px]" : "h-7 w-7 rounded-[var(--ui-radius-pill)]"
+        }`}
+        aria-label={t("composer.attachImage")}
+      >
+        <Plus className="w-4 h-4" strokeWidth={1.75} />
+      </button>
+    </Tooltip>
+  );
+
+  const imageRail = images.length > 0 && (
+    <div
+      className={
+        isInline
+          ? "dsh-attachment-rail flex flex-wrap gap-2.5 rounded-t-[14px] rounded-b-none border border-b-0 border-bd-strong bg-composer px-3 py-2.5 transition-colors group-focus-within/composer:border-accent/65"
+          : "flex flex-wrap gap-2 px-1 pt-0.5"
+      }
+    >
+      {images.map((im, idx) => (
+        <div key={idx} className="relative group">
+          <Tooltip content={t("composer.previewImage")}>
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                setPreviewImage(im);
+              }}
+              aria-label={t("composer.previewImage")}
+              className="block cursor-zoom-in"
+            >
+              <img
+                src={`data:${im.mimeType};base64,${im.data}`}
+                alt={im.name || "image"}
+                className={`rounded-xl object-cover border-[0.5px] border-bd-strong ${
+                  isInline ? "h-[96px] w-[96px]" : "h-14 w-14"
+                }`}
+              />
+            </button>
+          </Tooltip>
+          <Tooltip content={t("composer.removeImage")}>
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                setImages(images.filter((_, i) => i !== idx));
+              }}
+              className="absolute -top-1.5 -right-1.5 rounded-full bg-brand text-brand-fg p-0.5 shadow cursor-pointer"
+              aria-label={t("composer.removeImage")}
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </Tooltip>
+        </div>
+      ))}
+    </div>
+  );
+
+  const statusFeedback = (unavailableModel || notice || inlineBashMode) && (
+    <div className="flex flex-col gap-1 px-1 pb-1">
+      {unavailableModel && (
+        <div role="status" className="break-words text-[11px] text-warning">
+          {t("composer.unavailableModel", {
+            model: [activeProvider, activeModelId].filter(Boolean).join("/"),
+          })}
+        </div>
+      )}
+      {(notice || inlineBashMode) && (
+        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+          {inlineBashMode && (
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-0.5 font-mono ${
+                inlineBashMode === "excluded"
+                  ? "bg-surface text-tx-secondary border-[0.5px] border-bd-strong"
+                  : "bg-accent-subtle text-accent"
+              }`}
+            >
+              <Terminal className="w-3 h-3" />
+              <span>
+                {inlineBashMode === "excluded"
+                  ? t("composer.bashExcludeHint")
+                  : t("composer.bashIncludeHint")}
+              </span>
+            </span>
+          )}
+          {notice && (
+            <span className={notice.isError ? "text-danger font-medium" : "text-success font-medium"}>
+              {notice.text}
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
+  const actionControls = (
+    <div className="flex items-center gap-1.5 shrink-0">
+      {isRunning && hasDraft && (
+        <div className="inline-flex items-center rounded-[var(--ui-radius-pill)] border-[0.5px] border-bd-strong bg-surface p-0.5 text-[11px]">
+          <Tooltip content={t("composer.steerTip")}>
+            <button
+              type="button"
+              onClick={() => setQueueMode("steer")}
+              className={`rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
+                queueMode === "steer"
+                  ? "bg-active text-accent font-medium"
+                  : "text-tx-tertiary hover:text-tx-primary"
+              }`}
+            >
+              {t("composer.steerLabel")}
+            </button>
+          </Tooltip>
+          <Tooltip content={t("composer.followUpTip")}>
+            <button
+              type="button"
+              onClick={() => setQueueMode("followUp")}
+              className={`rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
+                queueMode === "followUp"
+                  ? "bg-active text-accent font-medium"
+                  : "text-tx-tertiary hover:text-tx-primary"
+              }`}
+            >
+              {t("composer.followUpLabel")}
+            </button>
+          </Tooltip>
+        </div>
+      )}
+
+      {showStopButton ? (
+        <Tooltip content={t("composer.stop")}>
+          <button
+            type="button"
+            onClick={abortRun}
+            className={`grid place-items-center transition-colors cursor-pointer ${
+              isInline
+                ? "h-[26px] w-[26px] rounded-[7px] border border-bd-strong bg-surface text-tx-primary hover:bg-hover"
+                : "h-7 w-7 rounded-[var(--ui-radius-pill)] bg-accent text-white hover:bg-accent-hover"
+            }`}
+            aria-label={t("composer.stop")}
+          >
+            <span
+              className={`h-2.5 w-2.5 rounded-[2px] block ${
+                isInline ? "bg-accent" : "bg-white"
+              }`}
+            />
+          </button>
+        </Tooltip>
+      ) : (
+        <Tooltip
+          wrapperClassName="inline-flex"
+          content={
+            isRunning
+              ? queueMode === "followUp"
+                ? t("composer.followUpTip")
+                : t("composer.steerTip")
+              : t("composer.sendTip")
+          }
+        >
+          <button
+            type="button"
+            disabled={!cwd || !hasDraft || applyingPreset}
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleSubmit();
+            }}
+            className={`grid place-items-center transition-colors ${
+              isInline
+                ? hasDraft && cwd
+                  ? "h-[26px] w-[26px] rounded-[7px] bg-accent text-white hover:bg-accent-hover cursor-pointer"
+                  : "h-[26px] w-[26px] rounded-[7px] text-tx-muted/65 cursor-default"
+                : hasDraft && cwd
+                  ? "h-7 w-7 rounded-[var(--ui-radius-pill)] bg-accent text-white hover:bg-accent-hover cursor-pointer"
+                  : "h-7 w-7 rounded-[var(--ui-radius-pill)] text-tx-muted cursor-default"
+            }`}
+            aria-label={t("composer.sendTip")}
+          >
+            {isRunning ? (
+              <FastForward className="w-3.5 h-3.5" />
+            ) : hasDraft ? (
+              isInline ? (
+                <CornerDownLeft className="w-3.5 h-3.5 stroke-[2]" />
+              ) : (
+                <ArrowUp className="w-4 h-4 stroke-[2]" />
+              )
+            ) : (
+              <CornerDownLeft className="w-3.5 h-3.5" strokeWidth={1.5} />
+            )}
+          </button>
+        </Tooltip>
+      )}
+    </div>
+  );
+
+  const composerEditorNode = (
+    <ComposerInput
+      key={sessionId ?? cwd}
+      editorRef={editorRef}
+      disabled={isWorkspaceTrigger}
+      value={text}
+      onChange={(value) => {
+        suppressSlashAcRef.current = false;
+        setText(value);
+      }}
+      onKeyDown={(event) => {
+        handlePasteShortcut(event);
+        if (applyingPreset && event.key === "Enter" && !event.shiftKey) {
+          if (!event.nativeEvent.isComposing) event.preventDefault();
+          return;
+        }
+        handleKeyDown(event);
+      }}
+      onPaste={handlePaste}
+      placeholder={
+        isWorkspaceTrigger
+          ? t("composer.placeholderPickWs")
+          : isRunning
+            ? t("composer.placeholderRunning")
+            : planMode
+              ? t("composer.placeholderPlan")
+              : t("composer.placeholderIdle")
+      }
+    />
+  );
+
   return (
     <div className="relative w-full">
       {/* Slash / File Autocomplete Popover */}
@@ -348,239 +617,73 @@ export const Composer: React.FC<ComposerProps> = ({ onPickWorkspace }) => {
         </div>
       )}
 
-      {/* Composer Card: 14px radius, upward-growing attachments, single-row ~44px baseline */}
-      <div
-        onClick={isWorkspaceTrigger ? onPickWorkspace : undefined}
-        className={`relative flex flex-col gap-2 rounded-[var(--ui-radius-composer)] bg-composer px-2.5 py-2 transition-all ${
-          isWorkspaceTrigger
-            ? "cursor-pointer border border-dashed border-bd-divider hover:border-accent"
-            : planMode
-              ? "dsw-shadow-composer ring-1 ring-warning/45"
-              : "dsw-shadow-composer"
-        }`}
-      >
-        {/* Image Previews (grow card upward) */}
-        {images.length > 0 && (
-          <div className="flex flex-wrap gap-2 px-1 pt-0.5">
-            {images.map((im, idx) => (
-              <div key={idx} className="relative group">
-                <Tooltip content={t("composer.previewImage")}>
-                  <button
-                    type="button"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      setPreviewImage(im);
-                    }}
-                    aria-label={t("composer.previewImage")}
-                    className="block cursor-zoom-in"
-                  >
-                    <img
-                      src={`data:${im.mimeType};base64,${im.data}`}
-                      alt={im.name || "image"}
-                      className="h-14 w-14 rounded-xl object-cover border-[0.5px] border-bd-strong"
-                    />
-                  </button>
-                </Tooltip>
-                <Tooltip content={t("composer.removeImage")}>
-                  <button
-                    type="button"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      setImages(images.filter((_, i) => i !== idx));
-                    }}
-                    className="absolute -top-1.5 -right-1.5 rounded-full bg-brand text-brand-fg p-0.5 shadow"
-                    aria-label={t("composer.removeImage")}
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </Tooltip>
-              </div>
-            ))}
-          </div>
-        )}
+      {hiddenFileInput}
 
-        {unavailableModel && (
-          <div role="status" className="break-words px-1 text-[11px] text-warning">
-            {t("composer.unavailableModel", { model: [activeProvider, activeModelId].filter(Boolean).join("/") })}
-          </div>
-        )}
-
-        {/* Inline Feedback / Shell Indicator */}
-        {(notice || inlineBashMode) && (
-          <div className="flex flex-wrap items-center gap-2 px-1 text-[11px]">
-            {inlineBashMode && (
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-0.5 font-mono ${
-                  inlineBashMode === "excluded"
-                    ? "bg-surface text-tx-secondary border-[0.5px] border-bd-strong"
-                    : "bg-accent-subtle text-accent"
-                }`}
-              >
-                <Terminal className="w-3 h-3" />
-                <span>
-                  {inlineBashMode === "excluded"
-                    ? t("composer.bashExcludeHint")
-                    : t("composer.bashIncludeHint")}
-                </span>
-              </span>
-            )}
-            {notice && (
-              <span className={notice.isError ? "text-danger font-medium" : "text-success font-medium"}>
-                {notice.text}
-              </span>
-            )}
-          </div>
-        )}
-
-        {/* Primary Input Row */}
-        <div className="flex items-end gap-2">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
-            multiple
-            className="hidden"
-            onChange={(e) => {
-              if (e.target.files) void handleFilesToImages(e.target.files);
-              e.target.value = "";
-            }}
-          />
-          <Tooltip content={t("composer.attachImage")} wrapperClassName="inline-flex shrink-0">
-            <button
-              type="button"
-              disabled={isWorkspaceTrigger}
-              onClick={(e) => {
-                e.stopPropagation();
-                fileInputRef.current?.click();
-              }}
-              className="grid place-items-center h-7 w-7 shrink-0 rounded-[var(--ui-radius-pill)] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors disabled:opacity-40 cursor-pointer"
-              aria-label={t("composer.attachImage")}
+      {isInline ? (
+        <div className="group/composer flex flex-col">
+          {markdownPreviewStrip}
+          {statusFeedback}
+          <div className="dsw-shadow-composer flex flex-col rounded-[14px]">
+            {imageRail}
+            <div
+              data-composer-box="true"
+              className={`relative flex items-end gap-2 bg-composer border border-bd-strong px-3.5 py-1.5 min-h-[42px] transition-colors focus-within:border-accent/65 ${
+                images.length > 0
+                  ? "rounded-b-[14px] rounded-t-none -mt-[1px]"
+                  : "rounded-[14px]"
+              } ${planMode ? "ring-1 ring-warning/40" : ""}`}
             >
-              <Plus className="w-4 h-4" strokeWidth={1.75} />
-            </button>
-          </Tooltip>
-
-          <ComposerInput
-            key={sessionId ?? cwd}
-            editorRef={editorRef}
-            disabled={isWorkspaceTrigger}
-            value={text}
-            onChange={(value) => {
-              suppressSlashAcRef.current = false;
-              setText(value);
-            }}
-            onKeyDown={(event) => {
-              handlePasteShortcut(event);
-              if (applyingPreset && event.key === "Enter" && !event.shiftKey) {
-                if (!event.nativeEvent.isComposing) event.preventDefault();
-                return;
-              }
-              handleKeyDown(event);
-            }}
-            onPaste={handlePaste}
-            placeholder={
-              isWorkspaceTrigger
-                ? t("composer.placeholderPickWs")
-                : isRunning
-                  ? t("composer.placeholderRunning")
-                  : planMode
-                    ? t("composer.placeholderPlan")
-                    : t("composer.placeholderIdle")
-            }
-          />
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            {isRunning && hasDraft && (
-              <div className="inline-flex items-center rounded-[var(--ui-radius-pill)] border-[0.5px] border-bd-strong bg-surface p-0.5 text-[11px]">
-                <Tooltip content={t("composer.steerTip")}>
-                  <button
-                    type="button"
-                    onClick={() => setQueueMode("steer")}
-                    className={`rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
-                      queueMode === "steer"
-                        ? "bg-active text-accent font-medium"
-                        : "text-tx-tertiary hover:text-tx-primary"
-                    }`}
-                  >
-                    {t("composer.steerLabel")}
-                  </button>
-                </Tooltip>
-                <Tooltip content={t("composer.followUpTip")}>
-                  <button
-                    type="button"
-                    onClick={() => setQueueMode("followUp")}
-                    className={`rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
-                      queueMode === "followUp"
-                        ? "bg-active text-accent font-medium"
-                        : "text-tx-tertiary hover:text-tx-primary"
-                    }`}
-                  >
-                    {t("composer.followUpLabel")}
-                  </button>
-                </Tooltip>
+              <div className="flex-1 min-w-0 max-h-[180px] overflow-y-auto py-0.5">
+                {composerEditorNode}
               </div>
-            )}
-
-            {showStopButton ? (
-              <Tooltip content={t("composer.stop")}>
-                <button
-                  type="button"
-                  onClick={abortRun}
-                  className="grid place-items-center h-7 w-7 rounded-[var(--ui-radius-pill)] bg-accent text-white hover:bg-accent-hover transition-colors cursor-pointer"
-                  aria-label={t("composer.stop")}
-                >
-                  <span className="h-2.5 w-2.5 rounded-[2px] bg-white block" />
-                </button>
-              </Tooltip>
-            ) : (
-              <Tooltip
-                wrapperClassName="inline-flex"
-                content={
-                  isRunning
-                    ? queueMode === "followUp"
-                      ? t("composer.followUpTip")
-                      : t("composer.steerTip")
-                    : t("composer.sendTip")
-                }
-              >
-                <button
-                  type="button"
-                  disabled={!cwd || !hasDraft || applyingPreset}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void handleSubmit();
-                  }}
-                  className={`grid place-items-center h-7 w-7 rounded-[var(--ui-radius-pill)] transition-colors ${
-                    hasDraft && cwd
-                      ? "bg-accent text-white hover:bg-accent-hover cursor-pointer"
-                      : "text-tx-muted cursor-default"
-                  }`}
-                  aria-label={t("composer.sendTip")}
-                >
-                  {isRunning ? (
-                    <FastForward className="w-3.5 h-3.5" />
-                  ) : hasDraft ? (
-                    <ArrowUp className="w-4 h-4 stroke-[2]" />
-                  ) : (
-                    <CornerDownLeft className="w-3.5 h-3.5" strokeWidth={1.5} />
-                  )}
-                </button>
-              </Tooltip>
-            )}
+              {actionControls}
+            </div>
           </div>
         </div>
-      </div>
+      ) : (
+        <div className="flex flex-col">
+          <div
+            data-composer-box="true"
+            onClick={isWorkspaceTrigger ? onPickWorkspace : undefined}
+            className={`relative flex flex-col gap-2 bg-composer px-3 py-2.5 transition-all ${
+              bottomTray ? "rounded-t-[18px] rounded-b-none" : "rounded-[18px]"
+            } ${
+              isWorkspaceTrigger
+                ? "cursor-pointer border border-dashed border-bd-divider hover:border-accent"
+                : planMode
+                  ? "dsw-shadow-composer ring-1 ring-warning/45"
+                  : "dsw-shadow-composer border-[0.5px] border-bd-subtle"
+            }`}
+          >
+            {imageRail}
+            {statusFeedback}
+            <div className="flex items-end gap-2">
+              {attachTriggerBtn}
+              {composerEditorNode}
+              {actionControls}
+            </div>
+          </div>
+          {bottomTray}
+        </div>
+      )}
 
-      {/* Status Row below Composer Card: Permission Mode (left) · Model/Effort + Context Ring (right) */}
-      <div className="mt-1.5 flex items-center justify-between gap-2 px-1 text-[12px]">
-        <div className="relative flex items-center gap-2 min-w-0">
+      {/* External Status / Controls Bar (28px height matching inline-bar.css) */}
+      <div
+        className={`flex items-center justify-between gap-2 text-[12px] ${
+          isInline ? "mt-1.5 min-h-[28px] px-0.5" : "mt-2 px-1"
+        }`}
+      >
+        <div className="relative flex items-center gap-1.5 min-w-0">
+          {isInline && attachTriggerBtn}
           <Tooltip content={`${permissionTip} (Ctrl+Shift+M)`} disabled={permMenuOpen}>
             <button
               type="button"
               onClick={() => setPermMenuOpen((open) => !open)}
               aria-haspopup="menu"
               aria-expanded={permMenuOpen}
-              className={`inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] px-1.5 py-0.5 text-[12px] transition-colors hover:bg-hover cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 text-[12px] transition-colors hover:bg-hover cursor-pointer ${
+                isInline ? "h-[26px] rounded-[7px] px-2" : "rounded-[var(--ui-radius-pill)] px-1.5 py-0.5"
+              } ${
                 permissionMode === "full"
                   ? "text-danger"
                   : permissionMode === "readOnly"
@@ -690,6 +793,7 @@ export const Composer: React.FC<ComposerProps> = ({ onPickWorkspace }) => {
               projectCwd={cwd ? projectCwd : ""}
               presetDisabled={isRunning || isCompacting}
               applyingPreset={applyingPreset}
+              compactInline={isInline}
               onSelectPreset={selectPreset}
               onSelectModel={async (model) => {
                 if (!hasSession && cwd) {

@@ -13,6 +13,10 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
+## Code & Performance Reviews
+
+代码评审、性能评审等审查工作的发现和修复建议，**只在对话/PR 描述/commit message 中呈现，不要在仓库根目录（或任何目录）创建独立的审评记录文件**（例如 `CODE_REVIEW_*.md`、`PERFORMANCE_REVIEW_*.md`、`FIXES_*.md` 等命名模式）。这类文件容易过时、无人维护，并污染项目目录结构。若确有必要修复问题，直接修改相关代码并在 commit message 中说明即可。
+
 ## Releasing a New Version
 
 **Release notes language: always write `--message` in Simplified Chinese (简体中文).** The message becomes the release commit title (`Release vX.Y.Z: <summary>`), the annotated tag message, and the user-facing summary on the GitHub Release page, so it must be readable by Chinese-speaking users. Keep code identifiers, tool names, and version numbers in their original form.

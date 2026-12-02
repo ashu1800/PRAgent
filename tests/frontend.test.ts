@@ -134,6 +134,9 @@ import { applyGithubAlertsAst, parseAlertMarker, type MdastNode } from "../src/l
 import { applyMarkdownFileLinksAst } from "../src/lib/markdownFileLinks.ts";
 import { calculateTokenCostUsd, formatUsd, lookupBuiltinModelCost } from "../src/lib/modelPricing.ts";
 import { summarizeSessionPanelMetrics } from "../src/lib/sessionMetrics.ts";
+import { mergeFileToolCalls } from "../src/lib/fileRowMerge.ts";
+import { DEFAULT_EXPERIENCE_PREFS, sanitizeExperiencePrefs } from "../src/lib/experiencePrefs.ts";
+import { getRevisionChain, isSupersededSessionPath, recordRevision } from "../src/lib/revisionHistory.ts";
 import {
   bumpCargoTomlVersion,
   bumpJsonVersion,
@@ -2285,6 +2288,115 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
     assert.equal(
       resolveSlideGrowthPx({ movedPx: 42, grewPx: 60, restoredClamp: false }),
       42
+    );
+  });
+
+  it("merges consecutive or repeated read/write/edit calls on the same normalized file path", () => {
+    const merged = mergeFileToolCalls([
+      {
+        toolCallId: "t1",
+        toolName: "read",
+        argumentsObj: { path: "e:\\PRAgent\\src\\App.tsx" },
+        status: "done" as const,
+        durationMs: 12,
+      },
+      {
+        toolCallId: "t2",
+        toolName: "bash",
+        argumentsObj: { command: "pnpm lint" },
+        status: "done" as const,
+        durationMs: 40,
+      },
+      {
+        toolCallId: "t3",
+        toolName: "edit",
+        argumentsObj: { path: "E:/PRAgent/src/App.tsx" },
+        status: "done" as const,
+        durationMs: 25,
+        details: { addedLines: 5, removedLines: 2 },
+      },
+      {
+        toolCallId: "t4",
+        toolName: "edit",
+        argumentsObj: { path: "E:/PRAgent/src/App.tsx" },
+        status: "running" as const,
+        details: { addedLines: 3, removedLines: 0 },
+      },
+    ]);
+
+    assert.equal(merged.length, 2);
+    assert.equal(merged[0].kind, "file");
+    assert.equal(merged[0].mergedCalls?.length, 3);
+    assert.equal(merged[0].latestOp, "edit");
+    assert.equal(merged[0].readCount, 1);
+    assert.equal(merged[0].editCount, 2);
+    assert.equal(merged[0].addedLines, 8);
+    assert.equal(merged[0].removedLines, 2);
+    assert.equal(merged[0].call.status, "running");
+    assert.equal(merged[1].kind, "single");
+    assert.equal(merged[1].call.toolCallId, "t2");
+  });
+
+  it("sanitizes experience preferences cleanly and preserves valid fields", () => {
+    const sanitized = sanitizeExperiencePrefs({
+      palettePreset: "deepseek",
+      homeLayout: "studio",
+      processLayout: "invalid" as unknown as "column",
+      collapseTiming: "immediate",
+      mascotKind: "whalegirl",
+      turnNavPosition: "right-center",
+      composerMarkdownEnabled: true,
+    });
+
+    assert.equal(sanitized.palettePreset, "deepseek");
+    assert.equal(sanitized.homeLayout, "studio");
+    assert.equal(sanitized.processLayout, DEFAULT_EXPERIENCE_PREFS.processLayout);
+    assert.equal(sanitized.collapseTiming, "immediate");
+    assert.equal(sanitized.mascotKind, "whalegirl");
+    assert.equal(sanitized.turnNavPosition, "right-center");
+    assert.equal(sanitized.composerMarkdownEnabled, true);
+    assert.equal(sanitized.sendFlightEnabled, DEFAULT_EXPERIENCE_PREFS.sendFlightEnabled);
+  });
+
+  it("tracks revision lineage chains across forked session paths in memory/storage", () => {
+    const store = new Map<string, string>();
+    (globalThis as unknown as { localStorage: Storage }).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+      clear: () => { store.clear(); },
+      key: () => null,
+      length: 0,
+    };
+
+    recordRevision({
+      sessionId: "s2",
+      sessionPath: "/tmp/s2.jsonl",
+      title: "Edited prompt",
+      parentSessionPath: "/tmp/s1.jsonl",
+      parentEntryId: "e1",
+      kind: "edit",
+      createdAt: 1000,
+    });
+    recordRevision({
+      sessionId: "s3",
+      sessionPath: "/tmp/s3.jsonl",
+      title: "Rerun prompt",
+      parentSessionPath: "/tmp/s2.jsonl",
+      parentEntryId: "e2",
+      kind: "rerun",
+      createdAt: 2000,
+    });
+
+    assert.equal(isSupersededSessionPath("/tmp/s1.jsonl"), true);
+    assert.equal(isSupersededSessionPath("/tmp/s2.jsonl"), true);
+    assert.equal(isSupersededSessionPath("/tmp/s3.jsonl"), false);
+
+    const chain = getRevisionChain("/tmp/s2.jsonl");
+    assert.equal(chain.length, 3);
+    assert.deepEqual(
+      chain.map((r) => r.sessionPath),
+      ["/tmp/s1.jsonl", "/tmp/s2.jsonl", "/tmp/s3.jsonl"]
     );
   });
 });

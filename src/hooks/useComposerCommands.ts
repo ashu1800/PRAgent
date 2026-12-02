@@ -17,6 +17,7 @@ import { appToast } from "@/lib/toast";
 import type { I18nKey } from "@/lib/i18n";
 import type { ImageAttachment } from "@/types/ipc";
 import { getComposerOffsets, getComposerRange } from "@/lib/composerEditor";
+import { captureSendFlightSource } from "@/lib/sendFlight";
 import type { AutocompleteItem } from "./useComposerAutocomplete";
 
 interface UseComposerCommandsOptions {
@@ -502,6 +503,9 @@ export function useComposerCommands({
       }
       historyIdxRef.current = -1;
       draftBeforeHistoryRef.current = "";
+      if (useAppStore.getState().experience.sendFlightEnabled) {
+        captureSendFlightSource(outgoing);
+      }
       clearDraftNow();
 
       const mode = isRunning ? modeOverride || queueMode : "normal";

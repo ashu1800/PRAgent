@@ -26,6 +26,8 @@ interface ModelEffortSelectorProps {
   onSelectModel: (model: ResolvedModel) => Promise<void>;
   onSelectThinking: (level: ThinkingLevel) => Promise<void>;
   onError: (message: string) => void;
+  /** Compact inline bar style: flat 26px trigger without trailing chevron. */
+  compactInline?: boolean;
 }
 
 function effortToneClass(level: ThinkingLevel): string {
@@ -94,6 +96,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   onSelectModel,
   onSelectThinking,
   onError,
+  compactInline = false,
 }) => {
   const { t } = useI18n();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -287,7 +290,11 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
               setEffortMode(false);
             }
           }}
-          className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] px-1.5 py-0.5 text-[12px] leading-5 transition-colors hover:bg-hover cursor-pointer"
+          className={`inline-flex items-center gap-1.5 text-[12px] leading-5 transition-colors hover:bg-hover cursor-pointer ${
+            compactInline
+              ? "h-[26px] rounded-[7px] px-2"
+              : "rounded-[var(--ui-radius-pill)] px-1.5 py-0.5"
+          }`}
           aria-haspopup="menu"
           aria-expanded={open}
         >
@@ -302,7 +309,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
           {selected?.reasoning && activeThinking && (
             <span className="text-[12px] text-tx-tertiary">· {activeThinking.label}</span>
           )}
-          <ChevronDown className="h-3 w-3 shrink-0 text-tx-tertiary" />
+          {!compactInline && <ChevronDown className="h-3 w-3 shrink-0 text-tx-tertiary" />}
         </button>
       </Tooltip>
 

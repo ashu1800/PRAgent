@@ -31,6 +31,7 @@ import type { ToolResultContentPart, ToolResultDetails } from "@/types/ipc";
 import { DiffView } from "./DiffView";
 import { TaskReceiptCard } from "@/components/timeline/TaskReceiptCard";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { FlipDiffDigits, SwappingText, TextShimmer } from "@/components/chat/MotionPrimitives";
 import { formatProgress } from "@/lib/timeline";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -54,6 +55,10 @@ export interface ToolCardProps {
   resultContent?: ToolResultContentPart[];
   details?: ToolResultDetails;
   awaitingFollowup?: boolean;
+  /** When inside a `process-column` layout card, apply 36px flat row & rotating chevron styling. */
+  processColumn?: boolean;
+  /** Merged consecutive/same-group file operations on the same normalized file path. */
+  mergedFileCalls?: ToolCardProps[];
 }
 
 function formatToolElapsed(ms: number): string {
@@ -87,6 +92,8 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   resultContent,
   details,
   awaitingFollowup = false,
+  processColumn = false,
+  mergedFileCalls,
 }) => {
   const initialBashTitle = toolName === "bash" ? bashCommandTitle(argumentsObj) : undefined;
   const [expanded, setExpanded] = useState(
@@ -97,8 +104,27 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     fallbackStartRef.current = startedAt;
   }
 
-  const isRunning = status === "running" || status === "streamingArgs";
-  const isError = status === "error";
+  const isMergedFile = Boolean(mergedFileCalls && mergedFileCalls.length > 1);
+  const effectiveRunning = isMergedFile
+    ? mergedFileCalls!.some((c) => c.status === "running" || c.status === "streamingArgs")
+    : status === "running" || status === "streamingArgs";
+  const effectiveError = isMergedFile
+    ? mergedFileCalls!.some((c) => c.status === "error") && !effectiveRunning
+    : status === "error";
+  const effectiveAwaitingFollowup = isMergedFile
+    ? mergedFileCalls!.some((c) => Boolean(c.awaitingFollowup))
+    : awaitingFollowup;
+  const mergedAdded = isMergedFile
+    ? mergedFileCalls!.reduce((acc, c) => acc + (c.details?.addedLines ?? 0), 0)
+    : (details?.addedLines ?? 0);
+  const mergedRemoved = isMergedFile
+    ? mergedFileCalls!.reduce((acc, c) => acc + (c.details?.removedLines ?? 0), 0)
+    : (details?.removedLines ?? 0);
+  const effectiveDurationMs = isMergedFile
+    ? mergedFileCalls!.reduce((acc, c) => acc + (c.durationMs ?? 0), 0) || durationMs
+    : durationMs;
+  const isRunning = effectiveRunning;
+  const isError = effectiveError;
 
   const openFilePreview = useWorkspaceStore((s) => s.openFilePreview);
   const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
@@ -469,29 +495,43 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
             setExpanded((v) => !v);
           }
         }}
-        className={`group/row flex items-center min-h-[24px] py-0.5 px-1 -mx-1 rounded-lg cursor-pointer select-none transition-colors hover:bg-hover ${
+        className={`group/row flex items-center cursor-pointer select-none transition-colors ${
+          processColumn
+            ? "min-h-[36px] py-1.5 px-0 mx-0 rounded-none"
+            : "min-h-[24px] py-0.5 px-1 -mx-1 rounded-lg hover:bg-hover"
+        } ${
           expanded ? "text-tx-primary" : "text-tx-tertiary hover:text-tx-secondary"
         }`}
       >
-        {/* 16px leading status/tool glyph */}
-        <span className="flex h-4 w-4 shrink-0 items-center justify-center mr-1.5">
-          {isRunning || awaitingFollowup ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
-          ) : isError ? (
-            <XCircle className="w-3.5 h-3.5 text-danger" />
-          ) : (
-            <Icon className="w-3.5 h-3.5 text-tx-tertiary group-hover/row:text-tx-secondary" />
-          )}
-        </span>
+        {/* 16px leading status/tool glyph (hidden on settled rows in processColumn mode) */}
+        {(!processColumn || isRunning || effectiveAwaitingFollowup || isError) && (
+          <span className="flex h-4 w-4 shrink-0 items-center justify-center mr-1.5">
+            {isRunning || effectiveAwaitingFollowup ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+            ) : isError ? (
+              <XCircle className="w-3.5 h-3.5 text-danger" />
+            ) : (
+              <Icon className="w-3.5 h-3.5 text-tx-tertiary group-hover/row:text-tx-secondary" />
+            )}
+          </span>
+        )}
 
-        {/* Title (13px) */}
+        {/* Title (13px, SwappingText + TextShimmer on active state) */}
         <span
           className={`text-[13px] leading-[24px] shrink-0 ${
-            isRunning ? "text-tx-primary animate-pulse" : ""
+            isRunning ? "text-tx-primary font-medium" : ""
           }`}
         >
-          {titleLabel}
+          <TextShimmer active={isRunning} shimmerText={titleLabel}>
+            <SwappingText text={titleLabel} />
+          </TextShimmer>
         </span>
+
+        {isMergedFile && (
+          <span className="ml-1 inline-flex items-center rounded px-1 py-0 text-[10px] leading-4 font-mono text-tx-muted bg-elevated shrink-0">
+            ×{mergedFileCalls!.length}
+          </span>
+        )}
 
         {/* 2x2px DSH dot separator */}
         <span className="w-[2px] h-[2px] rounded-[1px] bg-tx-muted mx-2 shrink-0" />
@@ -519,19 +559,9 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
             </span>
           )}
 
-          {/* Diff +/- mono stat (always highlighted in semantic green/red) */}
-          {(details?.addedLines !== undefined || details?.removedLines !== undefined) && (
-            <span className="ml-1 font-mono text-[11px] shrink-0 translate-y-[0.5px]">
-              {Boolean(details.addedLines) && (
-                <span className="text-success">+{details.addedLines}</span>
-              )}
-              {Boolean(details.addedLines) && Boolean(details.removedLines) && (
-                <span className="mx-0.5" />
-              )}
-              {Boolean(details.removedLines) && (
-                <span className="text-danger">-{details.removedLines}</span>
-              )}
-            </span>
+          {/* Diff +/- mono stat with 3D flip digits */}
+          {(mergedAdded > 0 || mergedRemoved > 0) && (
+            <FlipDiffDigits added={mergedAdded} removed={mergedRemoved} className="ml-1 translate-y-[0.5px]" />
           )}
         </div>
 
@@ -584,7 +614,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
               {` · `}
               <ElapsedText startedAt={startedAt ?? fallbackStartRef.current} />
             </span>
-          ) : awaitingFollowup ? (
+          ) : effectiveAwaitingFollowup ? (
             <span className="inline-flex items-center rounded-full bg-accent-subtle px-1.5 py-0 text-[10px] leading-4 font-medium text-accent">
               {t("session.status.waitingModel")}
             </span>
@@ -605,7 +635,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
             <span className="rounded-full bg-surface px-1.5 text-[10px] leading-4 text-tx-secondary">
               {t(questionResult.status === "cancelled" ? "question.cancelled" : "question.answered")}
             </span>
-          ) : status === "done" ? (
+          ) : !isRunning && !isError && status === "done" ? (
             <span className="inline-flex items-center gap-0.5 rounded-full bg-success-bg px-1.5 py-0 text-[10px] leading-4 text-success">
               <Check className="w-2.5 h-2.5" />
               {t("tool.status.done")}
@@ -616,14 +646,20 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
             </span>
           ) : null}
 
-          {durationMs !== undefined && (
+          {effectiveDurationMs !== undefined && (
             <span className="text-[11px] text-tx-muted tabular-nums">
-              {formatToolDuration(durationMs)}
+              {formatToolDuration(effectiveDurationMs)}
             </span>
           )}
 
           <span className="text-tx-muted opacity-50 group-hover/row:opacity-100 transition-opacity">
-            {expanded ? (
+            {processColumn ? (
+              <ChevronRight
+                className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                  expanded ? "rotate-90" : ""
+                }`}
+              />
+            ) : expanded ? (
               <ChevronDown className="w-3.5 h-3.5" />
             ) : (
               <ChevronRight className="w-3.5 h-3.5" />
@@ -697,6 +733,45 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                   ))}
                 </div>
               )}
+            </div>
+          ) : isMergedFile ? (
+            <div className="divide-y-[0.5px] divide-bd-strong">
+              {mergedFileCalls!.map((fc, idx) => {
+                const fcOutput =
+                  fc.liveOutput ||
+                  fc.resultContent
+                    ?.filter((p) => p.type === "text")
+                    .map((p) => p.text)
+                    .join("\n");
+                return (
+                  <div key={fc.toolCallId} className="text-[12px]">
+                    <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-surface/60 text-[11px] text-tx-secondary font-mono">
+                      <span>
+                        #{idx + 1} · {fc.toolName}
+                        {fc.details?.shownLines ? ` (${fc.details.shownLines})` : ""}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <FlipDiffDigits
+                          added={fc.details?.addedLines}
+                          removed={fc.details?.removedLines}
+                        />
+                        {fc.durationMs !== undefined && (
+                          <span className="text-tx-muted">{formatToolDuration(fc.durationMs)}</span>
+                        )}
+                      </div>
+                    </div>
+                    {(fc.toolName === "edit" || fc.toolName === "write") &&
+                    fc.details?.hunks &&
+                    fc.details.hunks.length > 0 ? (
+                      <DiffView hunks={fc.details.hunks} />
+                    ) : fcOutput ? (
+                      <pre className="px-4 py-2.5 max-h-[180px] overflow-y-auto font-mono text-[11.5px] text-tx-secondary whitespace-pre-wrap break-words">
+                        {fcOutput}
+                      </pre>
+                    ) : null}
+                  </div>
+                );
+              })}
             </div>
           ) : (toolName === "edit" || toolName === "write") &&
           details?.hunks &&

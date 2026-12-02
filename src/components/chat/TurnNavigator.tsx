@@ -1,4 +1,5 @@
-import React, { memo, useMemo, useRef, useState } from "react";
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useAppStore } from "@/stores/useAppStore";
 import { useI18n } from "@/lib/i18n";
 import { extractUserPromptText } from "@/lib/agentHelpers";
 import { isUserTurnBoundary } from "@/lib/chatTurns";
@@ -10,92 +11,215 @@ interface TurnNavigatorProps {
   onSelectTurn: (entryId: string) => void;
 }
 
-export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(({
-  entries,
-  activeTurnId,
-  onSelectTurn,
-}) => {
-  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
-  const [hoveredTop, setHoveredTop] = useState<number>(0);
-  const listRef = useRef<HTMLDivElement>(null);
-  const { t } = useI18n();
+const ITEM_PITCH_PX = 24;
 
-  const userTurns = useMemo(() => {
-    const out: Array<{ id: string; index: number; preview: string }> = [];
-    for (const e of entries) {
-      // Same boundary rule as turn grouping, so every dot maps to a rendered turn.
-      if (!isUserTurnBoundary(e) || e.kind !== "message") continue;
-      const clean = extractUserPromptText(e.message.content);
-      out.push({
-        id: e.id,
-        index: out.length + 1,
-        preview: clean || t("turn.imageMsg"),
-      });
+function triggerLandingHighlight(entryId: string) {
+  const el = document.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(entryId)}"]`);
+  if (!el) return;
+  el.setAttribute("data-turn-nav-landed", "true");
+  window.setTimeout(() => {
+    if (el.isConnected) el.removeAttribute("data-turn-nav-landed");
+  }, 1400);
+}
+
+export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
+  ({ entries, activeTurnId, onSelectTurn }) => {
+    const position = useAppStore((s) => s.experience.turnNavPosition);
+    const [directoryOpen, setDirectoryOpen] = useState(false);
+    const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+    const railRef = useRef<HTMLDivElement>(null);
+    const dirRef = useRef<HTMLDivElement>(null);
+    const closeTimerRef = useRef<number | null>(null);
+    const { t } = useI18n();
+
+    const userTurns = useMemo(() => {
+      const out: Array<{ id: string; index: number; preview: string }> = [];
+      for (const e of entries) {
+        if (!isUserTurnBoundary(e) || e.kind !== "message") continue;
+        const clean = extractUserPromptText(e.message.content);
+        out.push({
+          id: e.id,
+          index: out.length + 1,
+          preview: clean || t("turn.imageMsg"),
+        });
+      }
+      return out;
+    }, [entries, t]);
+
+    const jumpWithLanding = useCallback(
+      (entryId: string) => {
+        onSelectTurn(entryId);
+        window.requestAnimationFrame(() => triggerLandingHighlight(entryId));
+      },
+      [onSelectTurn]
+    );
+
+    // Alt + ArrowUp / ArrowDown turn stepping
+    useEffect(() => {
+      if (userTurns.length < 2) return;
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+        if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
+        e.preventDefault();
+        const curIdx = userTurns.findIndex((u) => u.id === activeTurnId);
+        const resolvedIdx = curIdx >= 0 ? curIdx : userTurns.length - 1;
+        const nextIdx =
+          e.key === "ArrowUp"
+            ? Math.max(0, resolvedIdx - 1)
+            : Math.min(userTurns.length - 1, resolvedIdx + 1);
+        const targetTurn = userTurns[nextIdx];
+        if (targetTurn) jumpWithLanding(targetTurn.id);
+      };
+      window.addEventListener("keydown", onKeyDown);
+      return () => window.removeEventListener("keydown", onKeyDown);
+    }, [userTurns, activeTurnId, jumpWithLanding]);
+
+    useEffect(() => {
+      return () => {
+        if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
+      };
+    }, []);
+
+    if (userTurns.length < 2) {
+      return null;
     }
-    return out;
-  }, [entries, t]);
 
-  if (userTurns.length < 2) {
-    return null;
-  }
+    const scheduleOpen = () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      setDirectoryOpen(true);
+    };
 
-  return (
-    <div className="hidden xl:block sticky top-1/2 z-30 h-0 self-start pointer-events-none">
-      <div className="relative -translate-y-1/2 pointer-events-auto">
-        <div
-          ref={listRef}
-          className="flex max-h-[60vh] flex-col gap-[6px] overflow-y-auto py-2 pr-1"
-        >
-          {userTurns.map((turn, i) => {
-            const isActive = activeTurnId === turn.id || (!activeTurnId && i === userTurns.length - 1);
-            const isHovered = hoveredIdx === i;
-            return (
-              <button
-                key={turn.id}
-                type="button"
-                onMouseEnter={(e) => {
-                  setHoveredIdx(i);
-                  setHoveredTop(Math.max(0, e.currentTarget.offsetTop - (listRef.current?.scrollTop ?? 0) - 16));
-                }}
-                onMouseLeave={() => setHoveredIdx(null)}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelectTurn(turn.id);
-                }}
-                className="group relative flex h-[8px] w-7 shrink-0 items-center cursor-pointer"
-                aria-label={t("turn.jumpTo", { index: turn.index })}
-              >
-                <span
-                  className={`block h-[2px] rounded-full transition-all duration-150 ${
-                    isActive
-                      ? "w-5 bg-tx-primary"
-                      : isHovered
-                        ? "w-4 bg-tx-secondary"
-                        : "w-2.5 bg-bd-divider group-hover:w-4 group-hover:bg-tx-secondary"
-                  }`}
-                />
-              </button>
-            );
-          })}
-        </div>
+    const scheduleClose = () => {
+      if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = window.setTimeout(() => {
+        setDirectoryOpen(false);
+        setHoveredIdx(null);
+      }, 140);
+    };
 
-        {/* Floating Turn Preview Tooltip */}
-        {hoveredIdx !== null && userTurns[hoveredIdx] && (
+    const isRight = position === "right-center";
+    const wrapperPosClass =
+      position === "left-top"
+        ? "left-3 top-14"
+        : position === "right-center"
+          ? "right-3 top-1/2 -translate-y-1/2"
+          : "left-3 top-1/2 -translate-y-1/2";
+
+    const syncScroll = (source: HTMLDivElement | null, peer: HTMLDivElement | null) => {
+      if (!source || !peer) return;
+      if (Math.abs(peer.scrollTop - source.scrollTop) > 1) {
+        peer.scrollTop = source.scrollTop;
+      }
+    };
+
+    return (
+      <div
+        onMouseEnter={scheduleOpen}
+        onMouseLeave={scheduleClose}
+        className={`hidden min-[900px]:flex absolute z-20 items-start ${wrapperPosClass}`}
+      >
+        <div className="relative flex items-center">
+          {/* 24px-pitch tick marks with vertical fade edge mask */}
           <div
-            style={{ top: `${hoveredTop}px` }}
-            className="absolute left-9 w-64 rounded-2xl bg-elevated dsw-shadow-popover px-3 py-2.5 pointer-events-none z-30"
+            ref={railRef}
+            onScroll={() => syncScroll(railRef.current, dirRef.current)}
+            className="flex max-h-[min(56vh,360px)] flex-col overflow-y-auto py-2 px-1 [mask-image:linear-gradient(to_bottom,transparent_0,#000_14px,#000_calc(100%-14px),transparent_100%)]"
           >
-            <div className="text-[11px] font-medium text-tx-muted mb-1">
-              {t("turn.label", { index: userTurns[hoveredIdx].index })}
-            </div>
-            <div className="text-[12px] leading-relaxed text-tx-primary line-clamp-2">
-              {userTurns[hoveredIdx].preview}
-            </div>
+            {userTurns.map((turn, i) => {
+              const isActive =
+                activeTurnId === turn.id || (!activeTurnId && i === userTurns.length - 1);
+              const isHovered = hoveredIdx === i;
+              return (
+                <button
+                  key={turn.id}
+                  type="button"
+                  onMouseEnter={() => setHoveredIdx(i)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    jumpWithLanding(turn.id);
+                  }}
+                  style={{ height: `${ITEM_PITCH_PX}px` }}
+                  className={`group relative flex w-7 shrink-0 items-center cursor-pointer ${
+                    isRight ? "justify-end" : "justify-start"
+                  }`}
+                  aria-label={t("turn.jumpTo", { index: turn.index })}
+                >
+                  <span
+                    className={`block h-[2px] rounded-full transition-all duration-150 ${
+                      isActive
+                        ? "w-5 bg-tx-primary"
+                        : isHovered
+                          ? "w-4 bg-accent"
+                          : "w-2.5 bg-bd-divider group-hover:w-4 group-hover:bg-tx-secondary"
+                    }`}
+                  />
+                </button>
+              );
+            })}
           </div>
-        )}
+
+          {/* 288px aligned hover directory card */}
+          {directoryOpen && (
+            <div
+              onMouseEnter={scheduleOpen}
+              onMouseLeave={scheduleClose}
+              className={`pragent-animate-popover absolute top-0 z-30 w-[288px] rounded-2xl border-[0.5px] border-bd-strong bg-elevated/95 p-1.5 backdrop-blur-sm dsw-shadow-popover ${
+                isRight ? "right-full mr-1.5" : "left-full ml-1.5"
+              }`}
+            >
+              <div
+                ref={dirRef}
+                onScroll={() => syncScroll(dirRef.current, railRef.current)}
+                className="max-h-[min(56vh,360px)] overflow-y-auto py-1"
+              >
+                {userTurns.map((turn, i) => {
+                  const isActive =
+                    activeTurnId === turn.id || (!activeTurnId && i === userTurns.length - 1);
+                  return (
+                    <button
+                      key={turn.id}
+                      type="button"
+                      onMouseEnter={() => setHoveredIdx(i)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        jumpWithLanding(turn.id);
+                        setDirectoryOpen(false);
+                      }}
+                      style={{ height: `${ITEM_PITCH_PX}px` }}
+                      className={`flex w-full items-center gap-2 rounded-lg px-2 text-left text-[12px] transition-colors cursor-pointer ${
+                        isActive
+                          ? "bg-accent-subtle text-tx-primary font-medium"
+                          : hoveredIdx === i
+                            ? "bg-hover text-tx-primary"
+                            : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
+                      }`}
+                    >
+                      <span className="w-5 shrink-0 font-mono text-[10.5px] text-tx-muted tabular-nums">
+                        #{turn.index}
+                      </span>
+                      <span className="truncate flex-1">{turn.preview}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
-    </div>
-  );
-});
+    );
+  }
+);
 
 TurnNavigator.displayName = "TurnNavigator";

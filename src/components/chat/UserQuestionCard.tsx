@@ -50,52 +50,89 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
           void submit({ type: "answer", optionId, text: answer || undefined });
         }
       }}
-      className="mb-2 overflow-hidden rounded-2xl border border-bd-strong bg-elevated dsw-shadow-popover"
+      className="mb-2 overflow-hidden rounded-[14px] border border-bd-strong bg-elevated dsw-shadow-popover"
     >
-      <h3 id={`${formId}-title`} className="flex items-center gap-2 border-b border-bd-subtle px-4 py-2.5 text-sm font-semibold text-tx-primary">
+      <h3
+        id={`${formId}-title`}
+        style={{ backgroundColor: "var(--ui-table-head, var(--ui-bg-surface))" }}
+        className="flex items-center gap-2 border-b-[0.5px] border-bd-subtle px-4 py-2.5 text-[13.5px] font-semibold text-tx-primary"
+      >
         <MessageCircleQuestion aria-hidden="true" className="h-4 w-4 shrink-0 text-accent" />
-        {t("question.title")}
-        <span role="status" className="ml-auto text-xs font-normal text-tx-secondary">
+        <span>{t("question.title")}</span>
+        <span role="status" className="ml-auto text-[11.5px] font-normal text-tx-secondary">
           {t("session.status.awaitingAnswer")}
         </span>
       </h3>
+
       <div className="max-h-[min(42vh,22rem)] space-y-3 overflow-y-auto overscroll-contain px-4 py-3">
-        <p id={`${formId}-question`} className="whitespace-pre-wrap break-words text-sm leading-relaxed text-tx-primary">
+        <p id={`${formId}-question`} className="whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-tx-primary">
           {request.question.question}
         </p>
+
         {request.question.options.length > 0 && (
-          <fieldset aria-describedby={`${formId}-question`} disabled={submitting} className="space-y-1.5">
-            <legend className="mb-1.5 text-xs font-medium text-tx-secondary">{t("question.options")}</legend>
-            {request.question.options.map((option) => (
-              <label key={option.id} className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-bd-subtle bg-canvas px-3 py-2 text-sm text-tx-primary hover:bg-hover has-[:checked]:border-accent">
-                <input
-                  type="radio"
-                  name={`${formId}-choice`}
-                  checked={optionId === option.id}
-                  onChange={() => setOptionId(option.id)}
-                  className="mt-1 shrink-0 accent-[var(--color-accent)]"
-                />
-                <span className="min-w-0 break-words">
-                  {option.label}
-                  {option.description && <span className="mt-0.5 block text-xs text-tx-secondary">{option.description}</span>}
-                </span>
-              </label>
-            ))}
-            {optionId && (
-              <button
-                type="button"
-                onClick={() => {
-                  setOptionId(undefined);
-                  answerRef.current?.focus();
-                }}
-                className="rounded px-1 py-1 text-xs text-tx-secondary underline underline-offset-2 hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-bd-focus"
-              >
-                {t("question.textOnly")}
-              </button>
-            )}
+          <fieldset
+            aria-describedby={`${formId}-question`}
+            disabled={submitting}
+            className="overflow-hidden rounded-xl border-[0.5px] border-bd-subtle bg-canvas divide-y-[0.5px] divide-bd-subtle"
+          >
+            <legend className="sr-only">{t("question.options")}</legend>
+            {request.question.options.map((option) => {
+              const selected = optionId === option.id;
+              return (
+                <label
+                  key={option.id}
+                  className={`flex cursor-pointer items-center gap-3 px-3.5 py-2.5 text-[13.5px] transition-colors ${
+                    selected ? "bg-accent-subtle/35 text-tx-primary" : "text-tx-primary hover:bg-hover"
+                  }`}
+                >
+                  {/* Custom 20px radio ring with accessible clickable radio overlay */}
+                  <span className="relative h-5 w-5 shrink-0">
+                    <span
+                      aria-hidden="true"
+                      className="block h-full w-full rounded-full transition-all duration-150"
+                      style={{
+                        border: selected
+                          ? "5px solid var(--dsh-claude-field-ring, var(--ui-accent))"
+                          : "1.5px solid var(--ui-border-strong)",
+                        backgroundColor: "var(--ui-bg-canvas)",
+                      }}
+                    />
+                    <input
+                      type="radio"
+                      name={`${formId}-choice`}
+                      checked={selected}
+                      onChange={() => setOptionId(option.id)}
+                      className="absolute inset-0 m-0 h-full w-full cursor-pointer opacity-0"
+                    />
+                  </span>
+                  <span className="min-w-0 flex-1 break-words">
+                    <span className={selected ? "font-medium" : ""}>{option.label}</span>
+                    {option.description && (
+                      <span className="mt-0.5 block text-[12px] text-tx-secondary">
+                        {option.description}
+                      </span>
+                    )}
+                  </span>
+                </label>
+              );
+            })}
           </fieldset>
         )}
-        <label className="block text-xs font-medium text-tx-secondary">
+
+        {optionId && (
+          <button
+            type="button"
+            onClick={() => {
+              setOptionId(undefined);
+              answerRef.current?.focus();
+            }}
+            className="rounded px-1 py-0.5 text-[11.5px] text-tx-secondary underline underline-offset-2 hover:text-tx-primary cursor-pointer"
+          >
+            {t("question.textOnly")}
+          </button>
+        )}
+
+        <label className="block text-[12px] font-medium text-tx-secondary">
           {t(optionId ? "question.additionalAnswer" : "question.answer")}
           <textarea
             ref={answerRef}
@@ -106,25 +143,34 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
             aria-invalid={tooLong || undefined}
             aria-describedby={`${formId}-question${tooLong ? ` ${formId}-length-error` : ""}`}
             onChange={(event) => setText(event.target.value)}
-            className="mt-1.5 block min-h-16 w-full resize-y rounded-lg border border-bd-strong bg-canvas px-3 py-2 text-sm text-tx-primary focus-visible:outline-2 focus-visible:outline-bd-focus"
+            className="mt-1.5 block min-h-14 w-full resize-y rounded-[10px] border border-bd-strong bg-canvas px-3 py-2 text-[13.5px] text-tx-primary outline-none transition-colors focus:border-accent"
           />
         </label>
-        {tooLong && <p id={`${formId}-length-error`} className="text-xs text-danger">{t("question.answerTooLong", { max: MAX_ANSWER_LENGTH })}</p>}
-        {error && <p role="alert" className="break-words text-xs text-danger">{error}</p>}
+        {tooLong && (
+          <p id={`${formId}-length-error`} className="text-xs text-danger">
+            {t("question.answerTooLong", { max: MAX_ANSWER_LENGTH })}
+          </p>
+        )}
+        {error && (
+          <p role="alert" className="break-words text-xs text-danger">
+            {error}
+          </p>
+        )}
       </div>
-      <div className="flex flex-wrap justify-end gap-2 border-t border-bd-subtle px-4 py-2.5">
+
+      <div className="flex flex-wrap justify-end gap-2 border-t-[0.5px] border-bd-subtle bg-surface/50 px-4 py-2.5">
         <button
           type="button"
           disabled={submitting}
           onClick={() => void submit({ type: "cancel" })}
-          className="min-h-9 cursor-pointer rounded-lg border border-bd-strong px-3 text-xs font-medium text-tx-secondary hover:bg-hover focus-visible:outline-2 focus-visible:outline-bd-focus disabled:opacity-40"
+          className="h-8 cursor-pointer rounded-[var(--ui-radius-pill)] border border-bd-strong bg-canvas px-3.5 text-[12px] font-medium text-tx-secondary hover:bg-hover focus-visible:outline-2 focus-visible:outline-bd-focus disabled:opacity-40"
         >
           {t("question.cancel")}
         </button>
         <button
           type="submit"
           disabled={submitting || tooLong || (!optionId && !answer)}
-          className="min-h-9 cursor-pointer rounded-lg bg-brand px-3.5 text-xs font-semibold text-brand-fg hover:opacity-90 focus-visible:outline-2 focus-visible:outline-bd-focus disabled:opacity-40"
+          className="h-8 cursor-pointer rounded-[var(--ui-radius-pill)] bg-accent px-4 text-[12px] font-semibold text-white hover:bg-accent-hover focus-visible:outline-2 focus-visible:outline-bd-focus disabled:opacity-40"
         >
           {t("question.submit")}
         </button>

@@ -124,6 +124,24 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    const syncFocus = () => {
+      if (typeof document === "undefined") return;
+      if (document.hasFocus()) {
+        document.documentElement.removeAttribute("data-window-blur");
+      } else {
+        document.documentElement.setAttribute("data-window-blur", "true");
+      }
+    };
+    syncFocus();
+    window.addEventListener("focus", syncFocus);
+    window.addEventListener("blur", syncFocus);
+    return () => {
+      window.removeEventListener("focus", syncFocus);
+      window.removeEventListener("blur", syncFocus);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!autoCheckUpdates) return;
     const runVisibleCheck = () => {
       if (document.visibilityState === "visible") {

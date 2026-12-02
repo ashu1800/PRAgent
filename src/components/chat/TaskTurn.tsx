@@ -12,6 +12,7 @@ import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { isUserTurnBoundary, summarizeTurnDiff } from "@/lib/chatTurns";
 import { MessageBubble, type PairedToolResult } from "./MessageBubble";
+import type { TurnUsageSummary } from "./MessageActionsExtras";
 import { TurnReceipt } from "./TurnReceipt";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { Collapse } from "@/components/ui/Collapse";
@@ -110,12 +111,20 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
     setProcessMounted(true);
   }
 
+  const collapseTiming = useAppStore((s) => s.experience.collapseTiming);
+  const wasLatestTurn = useRef(isLatestTurn);
+
   useEffect(() => {
-    if (completed && !wasCompleted.current) {
+    const justCompleted = completed && !wasCompleted.current;
+    const lostLatest = completed && wasLatestTurn.current && !isLatestTurn;
+    if (justCompleted && (collapseTiming === "immediate" || !isLatestTurn)) {
+      setOpen(false);
+    } else if (lostLatest && collapseTiming === "next-input") {
       setOpen(false);
     }
     wasCompleted.current = completed;
-  }, [completed]);
+    wasLatestTurn.current = isLatestTurn;
+  }, [completed, isLatestTurn, collapseTiming]);
 
   const groupToolCalls = useAppStore((s) => s.groupToolCalls);
   const transcriptExpanded = useAppStore((s) => s.transcriptExpanded);
@@ -142,6 +151,39 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
     lastAssistantEntry.message.role === "assistant" &&
     lastAssistantEntry.message.stopReason === "aborted";
   const finalEntry = completed ? pickFinalAnswer(entries) : null;
+
+  const turnFullUsage = useMemo<TurnUsageSummary | null>(() => {
+    let input = 0;
+    let cacheRead = 0;
+    let cacheWrite = 0;
+    let output = 0;
+    let model = "";
+    for (const assistant of turnAssistants) {
+      if (assistant.kind !== "message" || assistant.message.role !== "assistant") continue;
+      if (assistant.message.model) model = assistant.message.model;
+      const u = assistant.message.usage;
+      if (!u) continue;
+      input += u.input;
+      cacheRead += u.cacheRead;
+      cacheWrite += u.cacheWrite;
+      output += u.output;
+    }
+    if (input + cacheRead + cacheWrite + output <= 0) return null;
+    return { model: model || "-", input, cacheRead, cacheWrite, output };
+  }, [turnAssistants]);
+
+  const primaryUserBoundary = entries.find(isUserTurnBoundary);
+  const turnPromptPayload = useMemo(() => {
+    if (!primaryUserBoundary || primaryUserBoundary.kind !== "message") return null;
+    const text = primaryUserBoundary.message.content
+      .filter((p): p is { type: "text"; text: string } => p.type === "text")
+      .map((p) => p.text)
+      .join("\n");
+    const images = primaryUserBoundary.message.content
+      .filter((p): p is { type: "image"; data: string; mimeType: string } => p.type === "image")
+      .map((p) => ({ data: p.data, mimeType: p.mimeType }));
+    return { entryId: primaryUserBoundary.id, text, images };
+  }, [primaryUserBoundary]);
   const turnDiffSummary = useMemo(
     () => (completed ? summarizeTurnDiff(entries) : null),
     [completed, entries]
@@ -224,6 +266,10 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
         processPlan={compactProcess ? undefined : processPlan.byEntry.get(entry.id)}
         trailingProcessSegmentKey={compactProcess ? null : processPlan.trailingSegmentKey}
         latestAssistantId={effectiveLatestAssistantId}
+        turnUsage={compactProcess && completed ? turnFullUsage : undefined}
+        turnUserEntryId={compactProcess && completed ? turnPromptPayload?.entryId : undefined}
+        turnUserText={compactProcess && completed ? turnPromptPayload?.text : undefined}
+        turnUserImages={compactProcess && completed ? turnPromptPayload?.images : undefined}
         suppressAbortedNote={
           compactProcess &&
           processEntries.length > 0 &&
@@ -294,7 +340,9 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
           </Collapse>
 
           {finalEntry && renderEntry(finalEntry, true)}
-          {turnDiffSummary && <TurnReceipt summary={turnDiffSummary} turnId={rewindTurnId} />}
+          {turnDiffSummary && turnDiffSummary.fileCount > 0 && (
+            <TurnReceipt summary={turnDiffSummary} turnId={rewindTurnId} />
+          )}
         </>
       )}
     </div>

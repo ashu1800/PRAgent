@@ -1,8 +1,8 @@
 /*
- * Design tokens (docs/06 §1.4): a hue-free gray ramp, translucent text / border / hover layers so
- * one token reads correctly on any surface, and a blue accent.
- * Components still read the legacy --dsw-* names, aliased to --ui-* at the bottom of this file;
- * new layout work should read --ui-* directly.
+ * Design tokens aligned 1:1 with DeepSeek Harness + dsh-claude-style (docs/STYLE.md).
+ * Six built-in palette cards (claude default, deepseek, parchment, forest, dusk, rose),
+ * dual light/dark canvases, semantic context/diff tones, and unified motion tokens.
+ * Legacy --dsw-* names alias to --ui-* at the bottom of this file.
  */
 :root {
   /* Geometry & motion — theme-independent. */
@@ -17,9 +17,12 @@
   --ui-control-h-xs: 24px;
   --ui-radius: 10px;
   --ui-radius-composer: 14px;
+  --ui-radius-hero-composer: 18px;
   --ui-radius-card: 8px;
   --ui-radius-dialog: 16px;
-  --ui-radius-pill: 6px;
+  --ui-radius-popover: 12px;
+  --ui-radius-pill: 7px;
+
   --ui-dur-fast: 60ms;
   --ui-dur-snap: 120ms;
   --ui-dur-base: 200ms;
@@ -28,156 +31,725 @@
   --ui-ease-snap: cubic-bezier(0.32, 0.72, 0, 1);
   --ui-ease-overshoot: cubic-bezier(0.34, 1.3, 0.64, 1);
 
-  /* Local-first stack (uses OS-installed Anthropic fonts if present, never bundled) with Noto/Source Han & system fallbacks.
-   * applyDomFonts (useAppStore) reads the --ui-font-fallback-* vars and prepends the Anthropic/custom faces at runtime. */
-  --ui-font-fallback-sans: "Noto Sans SC", "Source Han Sans SC", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
-  --ui-font-fallback-serif: Georgia, "Times New Roman", "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", serif;
-  /* Mono stack lists monospaced Latin faces first so proportional CJK faces never swallow ASCII/digits. */
-  --ui-font-fallback-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", "Cascadia Mono", Consolas, Menlo, "Source Han Sans SC", "Noto Sans SC", "Microsoft YaHei", monospace;
+  /* dsh-claude-style motion tokens (D9) */
+  --dsh-claude-duration-instant: 80ms;
+  --dsh-claude-duration-feedback: 120ms;
+  --dsh-claude-duration-reveal: 120ms;
+  --dsh-claude-duration-stream-fade: 240ms;
+  --dsh-claude-duration-enter: 320ms;
+  --dsh-claude-duration-surface: 150ms;
+  --dsh-claude-duration-exit: 120ms;
+  --dsh-claude-duration-hint-delay: 80ms;
+  --dsh-claude-duration-hint-exit: 50ms;
+  --dsh-claude-duration-open: 250ms;
+  --dsh-claude-duration-swap: 150ms;
+  --dsh-claude-duration-swap-gap: 50ms;
+  --dsh-claude-duration-roll: 160ms;
+  --dsh-claude-duration-move: 200ms;
+  --dsh-claude-duration-count: 220ms;
+  --dsh-claude-duration-slide: 240ms;
+  --dsh-claude-duration-fade: 300ms;
+  --dsh-claude-duration-bounce: 350ms;
+  --dsh-claude-duration-tab-underline: 280ms;
+  --dsh-claude-duration-flight: 400ms;
+  --dsh-claude-duration-step: 500ms;
+  --dsh-claude-duration-pop: 500ms;
+  --dsh-claude-duration-rise: 500ms;
+  --dsh-claude-duration-stagger: 70ms;
+  --dsh-claude-duration-dot-morph: 680ms;
+  --dsh-claude-duration-dot-settle: 80ms;
+  --dsh-claude-duration-reduced: 0.01ms;
+
+  --dsh-claude-period-dot-orbit: 2400ms;
+  --dsh-claude-period-dot-cross: 1200ms;
+  --dsh-claude-period-dot-bounce: 1200ms;
+  --dsh-claude-period-dot-line: 1250ms;
+  --dsh-claude-period-host-sweep: 1500ms;
+  --dsh-claude-duration-host-sweep-delay: 300ms;
+  --dsh-claude-period-blink: 1000ms;
+  --dsh-claude-period-landed: 1400ms;
+  --dsh-claude-period-hold: 840ms;
+  --dsh-claude-period-pulse: 1600ms;
+
+  --dsh-claude-ease-standard: ease;
+  --dsh-claude-ease-out: ease-out;
+  --dsh-claude-ease-enter: cubic-bezier(0.34, 1.3, 0.64, 1);
+  --dsh-claude-ease-in-out: ease-in-out;
+  --dsh-claude-ease-glide: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --dsh-claude-ease-tab-leading-edge: cubic-bezier(0.2, 0, 0.32, 1.28);
+  --dsh-claude-ease-tab-trailing-edge: cubic-bezier(0.52, 0, 0.72, 1);
+  --dsh-claude-ease-roll: cubic-bezier(0.4, 0, 0.2, 1);
+  --dsh-claude-ease-spring: cubic-bezier(0.34, 1.45, 0.64, 1);
+  --dsh-claude-ease-settle: cubic-bezier(0.22, 1, 0.36, 1);
+  --dsh-claude-ease-harmonic: cubic-bezier(0.37, 0, 0.63, 1);
+  --dsh-claude-ease-dot-wave: cubic-bezier(0.45, 0, 0.55, 1);
+  --dsh-claude-ease-dot-swirl: cubic-bezier(0.28, 0, 0.2, 1);
+  --dsh-claude-ease-host-sweep: steps(48, end);
+  --dsh-claude-timing-feedback: var(--dsh-claude-duration-feedback) var(--dsh-claude-ease-standard);
+
+  --dsh-claude-distance-nudge: 4px;
+  --dsh-claude-distance-travel: 8px;
+  --dsh-claude-distance-rise: 12px;
+  --dsh-claude-blur-soft: 2px;
+  --dsh-claude-blur-enter: 3px;
+  --dsh-claude-scale-surface: 0.98;
+  --dsh-claude-scale-dropdown: 0.97;
+
+  --dsh-composer-fade-h: 40px;
+  --dsh-chat-content-width: 748px;
+  --dsh-composer-card-max-width: 780px;
+  --dsh-composer-side-clearance: 16px;
+  --dsh-claude-footer-control-height: 26px;
+  --dsh-claude-footer-ink-opacity: 0.68;
+
+  /* Local-first stack (uses OS-installed Anthropic fonts if present, never bundled) with SIL OFL look-alikes & CJK fallbacks.
+   * applyDomFonts (useAppStore) reads --ui-font-fallback-* and prepends Anthropic/custom faces at runtime. */
+  --ui-font-fallback-sans: "Claude Style Inter", "Claude Style Symbols", "Noto Sans SC", "Source Han Sans SC", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+  --ui-font-fallback-serif: "Claude Style Noto Serif", "Noto Serif SC", "Claude Style Symbols", "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Georgia, serif;
+  --ui-font-fallback-mono: "JetBrains Mono", ui-monospace, "SF Mono", "Fira Code", "Cascadia Mono", Consolas, Menlo, "Source Han Sans SC", "Noto Sans SC", "Microsoft YaHei", monospace;
   --ui-font-sans: "Anthropic Sans Web Text", var(--ui-font-fallback-sans);
   --ui-font-serif: "Anthropic Serif Web Text", var(--ui-font-fallback-serif);
+  --ui-font-prose: var(--ui-font-serif);
   --ui-font-mono: "Anthropic Mono Variable", var(--ui-font-fallback-mono);
-
-  --ui-accent: #257de0;
-  --ui-accent-hover: #2171ca;
-  --ui-accent-subtle: rgba(37, 125, 224, 0.12);
-  --ui-accent-border: rgba(37, 125, 224, 0.22);
 }
 
+/* =========================================================
+ * Palette: Claude (Default)
+ * ========================================================= */
 :root,
 [data-theme="light"] {
   color-scheme: light;
 
-  --ui-bg-sidebar: #fcfcfc;
-  --ui-bg-canvas: #fcfcfc;
-  --ui-bg-surface: #f3f3f3;
+  --ui-accent: #d97757;
+  --ui-accent-hover: #c46343;
+  --ui-accent-subtle: rgba(217, 119, 87, 0.14);
+  --ui-accent-border: rgba(217, 119, 87, 0.28);
+  --ui-accent-tint: #f6ded7;
+  --ui-accent-ink: #bf6446;
+
+  --ui-bg-sidebar: #fafafa;
+  --ui-bg-canvas: #ffffff;
+  --ui-bg-surface: #ffffff;
   --ui-bg-elevated: #ffffff;
   --ui-bg-composer: #ffffff;
   --ui-bg-popover: #ffffff;
-  --ui-bg-selector: #efefef;
-  --ui-bg-user-bubble: rgba(0, 0, 0, 0.05);
-  --ui-bg-hover: rgba(0, 0, 0, 0.035);
-  --ui-bg-hover-solid: #efefef;
-  --ui-bg-active: rgba(0, 0, 0, 0.05);
-  --ui-bg-code: #f0f0f0;
-  --ui-bg-card: rgba(0, 0, 0, 0.035);
-  --ui-border-card: #e3e3e2;
+  --ui-bg-selector: #fefefe;
+  --ui-bg-user-bubble: #f4f2f3;
+  --ui-bg-hover: rgba(6, 6, 6, 0.08);
+  --ui-bg-hover-solid: #f4f4f4;
+  --ui-bg-active: rgba(246, 136, 98, 0.26);
+  --ui-bg-code: #ffffff;
+  --ui-bg-card: #ffffff;
+  --ui-border-card: #e9e9e9;
   --ui-track: #ebeae9;
-  --ui-data-blue: #2a78d6;
-  --ui-data-orange: #eb6834;
-  --ui-data-green: #1baf7a;
+  --ui-chip: #f9f9f9;
+  --ui-table-head: #f4f4f4;
+
+  --ui-data-blue: #3b6ecf;
+  --ui-data-orange: #ec7a2c;
+  --ui-data-green: #25a06b;
   --ui-data-amber: #eda100;
   --ui-data-gray: #898781;
 
-  --ui-text-primary: rgba(0, 0, 0, 0.9);
-  --ui-text-secondary: rgba(0, 0, 0, 0.6);
-  --ui-text-tertiary: rgba(0, 0, 0, 0.47);
-  --ui-text-muted: rgba(0, 0, 0, 0.35);
+  --ui-text-primary: #161616;
+  --ui-text-secondary: #70696b;
+  --ui-text-tertiary: #91888b;
+  --ui-text-muted: #b2acae;
 
-  --ui-border-subtle: rgba(0, 0, 0, 0.08);
-  --ui-border-strong: rgba(0, 0, 0, 0.12);
-  --ui-border-divider: rgba(0, 0, 0, 0.1);
+  --ui-border-subtle: #e9e9e9;
+  --ui-border-strong: #dedede;
+  --ui-border-divider: rgba(22, 22, 22, 0.05);
+  --ui-border-l3: #cfcfcf;
 
-  --ui-brand: #191919;
+  --ui-brand: #d97757;
   --ui-brand-fg: #ffffff;
-  --ui-accent-tint: #e5effb;
-  --ui-accent-ink: #1757ac;
   --ui-state-done: #5437b8;
 
-  --ui-success: #006c10;
-  --ui-success-bg: rgba(16, 161, 34, 0.14);
-  --ui-warning: #895902;
-  --ui-warning-bg: rgba(251, 179, 21, 0.12);
-  --ui-danger: #a42528;
+  --ui-success: #3d7550;
+  --ui-success-bg: rgba(37, 160, 107, 0.14);
+  --ui-warning: #a4621d;
+  --ui-warning-bg: rgba(250, 178, 25, 0.14);
+  --ui-danger: #ba2723;
   --ui-danger-bg: rgba(220, 60, 61, 0.12);
 
-  --ui-diff-add-bg: rgba(16, 161, 34, 0.12);
-  --ui-diff-add-text: #006c10;
-  --ui-diff-del-bg: rgba(220, 60, 61, 0.12);
-  --ui-diff-del-text: #a42528;
+  --ui-diff-add-bg: rgba(1, 162, 65, 0.11);
+  --ui-diff-add-text: rgb(1, 162, 65);
+  --ui-diff-del-bg: rgba(186, 39, 35, 0.11);
+  --ui-diff-del-text: rgb(186, 39, 35);
 
-  --ui-shadow-composer: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(11, 11, 11, 0.06), 0 2px 8px rgba(11, 11, 11, 0.08);
-  --ui-shadow-popover: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 8px 24px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.08);
-  --ui-shadow-sidebar-edge: rgba(0, 0, 0, 0.09);
-  --ui-shadow-sidebar-glow: rgba(0, 0, 0, 0.055);
+  --dsh-claude-link: #184f95;
+  --dsh-claude-link-underline: rgba(24, 79, 149, 0.6);
+  --dsh-claude-link-hover: #a35035;
+  --dsh-claude-inline-code-bg: rgba(6, 6, 6, 0.05);
+  --dsh-claude-inline-code-fg: #161616;
+  --dsh-claude-focus-ring: rgba(20, 20, 19, 0.45);
+  --dsh-claude-field-ring: #2a78d6;
+  --dsh-claude-logo-ink: #161616;
+  --dsh-claude-shimmer: #161616;
+  --dsh-claude-status-unread: #2a78d6;
+  --dsh-claude-status-awaiting: #fab219;
+  --dsh-claude-status-running: #898781;
 
-  --ui-scrollbar: rgba(0, 0, 0, 0.3);
-  --ui-scrollbar-hover: rgba(0, 0, 0, 0.45);
+  --dsh-claude-context-messages: #3783f0;
+  --dsh-claude-context-assistant: #8a6ee2;
+  --dsh-claude-context-tool-call: #c04f8e;
+  --dsh-claude-context-tool-result: #2695ac;
+  --dsh-claude-context-tools: #df5200;
+  --dsh-claude-context-attachment: #009e7d;
+  --dsh-claude-context-system: #b67800;
+  --dsh-claude-context-fixed: #8f8f8f;
 
-  /* xterm needs opaque colours it can parse; TerminalTab reads these at runtime. */
-  --ui-term-bg: #fcfcfc;
-  --ui-term-fg: #1a1a1a;
-  --ui-term-cursor: #257de0;
-  --ui-term-selection: rgba(37, 125, 224, 0.25);
+  --ui-shadow-composer: 0 4px 12px rgba(20, 20, 19, 0.04), 0 1px 3px rgba(20, 20, 19, 0.02);
+  --ui-shadow-composer-focus: 0 0 0 1px rgba(20, 20, 19, 0.065), 0 6px 18px rgba(20, 20, 19, 0.03), 0 2px 6px rgba(20, 20, 19, 0.015);
+  --ui-shadow-popover: 0 4px 18px rgba(20, 20, 19, 0.10), 0 1px 3px rgba(20, 20, 19, 0.05);
+  --ui-shadow-sidebar-edge: rgba(22, 22, 22, 0.06);
+  --ui-shadow-sidebar-glow: rgba(22, 22, 22, 0.03);
+
+  --ui-scrollbar: rgba(213, 213, 213, 0.9);
+  --ui-scrollbar-hover: rgba(138, 138, 138, 0.8);
+
+  --ui-term-bg: #ffffff;
+  --ui-term-fg: #161616;
+  --ui-term-cursor: #d97757;
+  --ui-term-selection: rgba(51, 102, 208, 0.25);
 }
 
 [data-theme="dark"] {
   color-scheme: dark;
 
-  --ui-bg-sidebar: #111111;
-  --ui-bg-canvas: #151515;
-  --ui-bg-surface: #1d1d1d;
-  --ui-bg-elevated: #1f1f1f;
-  --ui-bg-composer: #202020;
-  --ui-bg-popover: #303030;
-  --ui-bg-selector: #2c2c2c;
-  --ui-bg-user-bubble: rgba(255, 255, 255, 0.05);
-  --ui-bg-hover: rgba(255, 255, 255, 0.05);
-  --ui-bg-hover-solid: #202020;
-  --ui-bg-active: rgba(255, 255, 255, 0.075);
+  --ui-accent: #d97757;
+  --ui-accent-hover: #eb9170;
+  --ui-accent-subtle: rgba(217, 119, 87, 0.18);
+  --ui-accent-border: rgba(217, 119, 87, 0.35);
+  --ui-accent-tint: #48261b;
+  --ui-accent-ink: #eaa088;
+
+  --ui-bg-sidebar: #1f1f1f;
+  --ui-bg-canvas: #191919;
+  --ui-bg-surface: #212121;
+  --ui-bg-elevated: #282828;
+  --ui-bg-composer: #141414;
+  --ui-bg-popover: #282828;
+  --ui-bg-selector: #323232;
+  --ui-bg-user-bubble: rgba(255, 255, 255, 0.06);
+  --ui-bg-hover: rgba(255, 255, 255, 0.08);
+  --ui-bg-hover-solid: #323232;
+  --ui-bg-active: rgba(217, 119, 87, 0.3);
   --ui-bg-code: #212121;
-  --ui-bg-card: rgba(255, 255, 255, 0.03);
-  --ui-border-card: #2d2d2d;
+  --ui-bg-card: #232323;
+  --ui-border-card: rgba(255, 255, 255, 0.09);
   --ui-track: #292827;
-  --ui-data-blue: #3987e5;
-  --ui-data-orange: #d95926;
-  --ui-data-green: #199e70;
-  --ui-data-amber: #c98500;
-  --ui-data-gray: #97958d;
+  --ui-chip: #323232;
+  --ui-table-head: #282828;
 
-  --ui-text-primary: rgba(255, 255, 255, 0.93);
-  --ui-text-secondary: rgba(255, 255, 255, 0.57);
-  --ui-text-tertiary: rgba(255, 255, 255, 0.4);
-  --ui-text-muted: rgba(255, 255, 255, 0.3);
+  --ui-data-blue: #6aa2ff;
+  --ui-data-orange: #ff9b55;
+  --ui-data-green: #45c98c;
+  --ui-data-amber: #e2a45f;
+  --ui-data-gray: #9c9395;
 
-  --ui-border-subtle: rgba(255, 255, 255, 0.08);
-  --ui-border-strong: rgba(255, 255, 255, 0.12);
-  --ui-border-divider: rgba(255, 255, 255, 0.1);
+  --ui-text-primary: #fdfdfd;
+  --ui-text-secondary: #beb6b8;
+  --ui-text-tertiary: #9c9395;
+  --ui-text-muted: #776f71;
 
-  --ui-brand: #efefef;
-  --ui-brand-fg: #191919;
-  --ui-accent-tint: #1a2531;
-  --ui-accent-ink: #6aabf1;
+  --ui-border-subtle: rgba(255, 255, 255, 0.09);
+  --ui-border-strong: rgba(255, 255, 255, 0.18);
+  --ui-border-divider: rgba(255, 255, 255, 0.06);
+  --ui-border-l3: rgba(255, 255, 255, 0.3);
+
+  --ui-brand: #d97757;
+  --ui-brand-fg: #fbfbfb;
   --ui-state-done: #a89af0;
 
-  --ui-success: #53c556;
-  --ui-success-bg: rgba(16, 161, 34, 0.12);
-  --ui-warning: #e49c06;
-  --ui-warning-bg: rgba(251, 179, 21, 0.08);
+  --ui-success: #8cbf96;
+  --ui-success-bg: rgba(69, 201, 140, 0.14);
+  --ui-warning: #e2a45f;
+  --ui-warning-bg: rgba(250, 178, 25, 0.1);
   --ui-danger: #fa8080;
   --ui-danger-bg: rgba(220, 60, 61, 0.2);
 
-  --ui-diff-add-bg: rgba(16, 161, 34, 0.16);
-  --ui-diff-add-text: #53c556;
-  --ui-diff-del-bg: rgba(220, 60, 61, 0.18);
-  --ui-diff-del-text: #f17778;
+  --ui-diff-add-bg: rgba(65, 201, 119, 0.14);
+  --ui-diff-add-text: rgb(65, 201, 119);
+  --ui-diff-del-bg: rgba(250, 66, 62, 0.16);
+  --ui-diff-del-text: rgb(250, 66, 62);
 
-  --ui-shadow-composer: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 2px 8px rgba(0, 0, 0, 0.24);
-  --ui-shadow-popover: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 8px 24px rgba(0, 0, 0, 0.32), 0 2px 6px rgba(0, 0, 0, 0.2);
-  --ui-shadow-sidebar-edge: rgba(0, 0, 0, 0.36);
-  --ui-shadow-sidebar-glow: rgba(0, 0, 0, 0.2);
+  --dsh-claude-link: #8ab4f8;
+  --dsh-claude-link-underline: rgba(138, 180, 248, 0.6);
+  --dsh-claude-link-hover: #ffbea6;
+  --dsh-claude-inline-code-bg: rgba(255, 255, 255, 0.05);
+  --dsh-claude-inline-code-fg: #fdfdfd;
+  --dsh-claude-focus-ring: rgba(250, 249, 245, 0.60);
+  --dsh-claude-logo-ink: #fdfdfd;
+  --dsh-claude-shimmer: #fdfdfd;
 
-  --ui-scrollbar: rgba(255, 255, 255, 0.3);
-  --ui-scrollbar-hover: rgba(255, 255, 255, 0.45);
+  --dsh-claude-context-messages: #64a5ff;
+  --dsh-claude-context-assistant: #a88eff;
+  --dsh-claude-context-tool-call: #e07ab0;
+  --dsh-claude-context-tool-result: #4db4cc;
+  --dsh-claude-context-tools: #ff7333;
+  --dsh-claude-context-attachment: #2bbe9b;
+  --dsh-claude-context-system: #da950b;
+  --dsh-claude-context-fixed: #8a8a8a;
 
-  --ui-term-bg: #151515;
-  --ui-term-fg: #ededed;
-  --ui-term-cursor: #6aabf1;
-  --ui-term-selection: rgba(37, 125, 224, 0.35);
+  --ui-shadow-composer: 0 4px 12px rgba(0, 0, 0, 0.30), 0 1px 3px rgba(0, 0, 0, 0.15);
+  --ui-shadow-composer-focus: 0 0 0 1px rgba(250, 249, 245, 0.09), 0 4px 16px rgba(0, 0, 0, 0.20);
+  --ui-shadow-popover: 0 4px 16px rgba(0, 0, 0, 0.30), 0 1px 3px rgba(0, 0, 0, 0.14);
+  --ui-shadow-sidebar-edge: rgba(0, 0, 0, 0.28);
+  --ui-shadow-sidebar-glow: rgba(0, 0, 0, 0.14);
+
+  --ui-scrollbar: rgba(62, 62, 62, 0.9);
+  --ui-scrollbar-hover: rgba(113, 113, 113, 0.9);
+
+  --ui-term-bg: #191919;
+  --ui-term-fg: #fdfdfd;
+  --ui-term-cursor: #d97757;
+  --ui-term-selection: rgba(138, 180, 248, 0.3);
 }
 
-/* Legacy names read by components and global.css. Same element as the theme blocks, so each
- * var() resolves against the active theme. */
+/* =========================================================
+ * Palette: DeepSeek
+ * ========================================================= */
+[data-theme="light"][data-palette="deepseek"] {
+  --ui-accent: #4d6bfe;
+  --ui-accent-hover: #3d56e9;
+  --ui-accent-subtle: rgba(77, 107, 254, 0.14);
+  --ui-accent-border: rgba(77, 107, 254, 0.28);
+  --ui-accent-tint: #dce4f7;
+  --ui-accent-ink: #3e57e0;
+  --ui-brand: #4d6bfe;
+  --ui-brand-fg: #fbfcff;
+  --ui-bg-sidebar: #f7f9ff;
+  --ui-bg-canvas: #fbfcff;
+  --ui-bg-surface: #fbfcff;
+  --ui-bg-elevated: #ffffff;
+  --ui-bg-composer: #ffffff;
+  --ui-bg-popover: #ffffff;
+  --ui-bg-selector: #fafbfe;
+  --ui-bg-user-bubble: #ecf0ff;
+  --ui-bg-hover: rgba(4, 4, 6, 0.08);
+  --ui-bg-hover-solid: #f0f1f4;
+  --ui-bg-active: rgba(95, 124, 255, 0.26);
+  --ui-bg-code: #ffffff;
+  --ui-bg-card: #fbfcff;
+  --ui-chip: #f5f6f9;
+  --ui-table-head: #f0f1f4;
+  --ui-text-primary: #131416;
+  --ui-text-secondary: #646871;
+  --ui-text-tertiary: #848892;
+  --ui-text-muted: #a7abb3;
+  --ui-border-subtle: rgba(19, 20, 22, 0.09);
+  --ui-border-strong: rgba(19, 20, 22, 0.16);
+  --ui-border-divider: rgba(19, 20, 22, 0.05);
+  --dsh-claude-link: #3b56d9;
+  --dsh-claude-link-underline: rgba(59, 86, 217, 0.6);
+  --dsh-claude-link-hover: #2e41c0;
+  --dsh-claude-inline-code-bg: rgba(4, 4, 6, 0.05);
+  --dsh-claude-inline-code-fg: #0f1115;
+  --dsh-claude-logo-ink: #4d6bfe;
+  --dsh-claude-shimmer: #131416;
+  --ui-scrollbar: rgba(209, 210, 213, 0.9);
+  --ui-scrollbar-hover: rgba(134, 135, 138, 0.8);
+}
+
+[data-theme="dark"][data-palette="deepseek"] {
+  --ui-accent: #4d6bfe;
+  --ui-accent-hover: #6a84ff;
+  --ui-accent-subtle: rgba(77, 107, 254, 0.18);
+  --ui-accent-border: rgba(77, 107, 254, 0.35);
+  --ui-accent-tint: #252f4c;
+  --ui-accent-ink: #7594fd;
+  --ui-brand: #4d6bfe;
+  --ui-brand-fg: #f2f7ff;
+  --ui-bg-sidebar: #13161d;
+  --ui-bg-canvas: #13161d;
+  --ui-bg-surface: #1b1e26;
+  --ui-bg-elevated: #22252d;
+  --ui-bg-composer: #0e1117;
+  --ui-bg-popover: #22252d;
+  --ui-bg-selector: #2b2f37;
+  --ui-bg-user-bubble: #262b36;
+  --ui-bg-hover: rgba(251, 255, 255, 0.08);
+  --ui-bg-hover-solid: #2b2f37;
+  --ui-bg-active: rgba(77, 107, 254, 0.3);
+  --ui-bg-code: #1b1e26;
+  --ui-bg-card: #1d2028;
+  --ui-chip: #2b2f37;
+  --ui-table-head: #22252d;
+  --ui-text-primary: #f4f9ff;
+  --ui-text-secondary: #acb5c0;
+  --ui-text-tertiary: #88929f;
+  --ui-text-muted: #656e79;
+  --ui-border-subtle: #23262e;
+  --ui-border-strong: #2c3038;
+  --ui-border-divider: rgba(251, 255, 255, 0.06);
+  --ui-border-l3: #3a3d46;
+  --dsh-claude-link: #8fa4ff;
+  --dsh-claude-link-underline: rgba(143, 164, 255, 0.6);
+  --dsh-claude-link-hover: #91b1ff;
+  --dsh-claude-inline-code-bg: rgba(251, 255, 255, 0.05);
+  --dsh-claude-inline-code-fg: #eef1f8;
+  --dsh-claude-logo-ink: #4d6bfe;
+  --dsh-claude-shimmer: #f4f9ff;
+  --ui-scrollbar: rgba(55, 59, 64, 0.9);
+  --ui-scrollbar-hover: rgba(105, 109, 115, 0.9);
+}
+
+/* =========================================================
+ * Palette: Parchment (羊皮纸)
+ * ========================================================= */
+[data-theme="light"][data-palette="parchment"] {
+  --ui-accent: #b5673a;
+  --ui-accent-hover: #a15425;
+  --ui-accent-subtle: rgba(181, 103, 58, 0.14);
+  --ui-accent-border: rgba(181, 103, 58, 0.28);
+  --ui-accent-tint: #f4dfd4;
+  --ui-accent-ink: #9c542a;
+  --ui-brand: #b5673a;
+  --ui-brand-fg: #f7f1e3;
+  --ui-bg-sidebar: #f7f0e1;
+  --ui-bg-canvas: #f7f1e3;
+  --ui-bg-surface: #f7f1e3;
+  --ui-bg-elevated: #f5f5f5;
+  --ui-bg-composer: #f5f5f5;
+  --ui-bg-popover: #f5f5f5;
+  --ui-bg-selector: #f6f0e2;
+  --ui-bg-user-bubble: #ebe5d5;
+  --ui-bg-hover: rgba(3, 1, 0, 0.08);
+  --ui-bg-hover-solid: #ece6d8;
+  --ui-bg-active: rgba(208, 121, 68, 0.26);
+  --ui-bg-code: #f5f5f5;
+  --ui-bg-card: #f7f1e3;
+  --ui-chip: #f1ebdd;
+  --ui-table-head: #ece6d8;
+  --ui-text-primary: #100c04;
+  --ui-text-secondary: #665e4c;
+  --ui-text-tertiary: #867d6a;
+  --ui-text-muted: #a7a08e;
+  --ui-border-subtle: #e1dbcd;
+  --ui-border-strong: #d7d1c3;
+  --ui-border-divider: rgba(16, 12, 4, 0.05);
+  --ui-border-l3: #c8c2b5;
+  --dsh-claude-link: #8f4a1c;
+  --dsh-claude-link-underline: rgba(143, 74, 28, 0.6);
+  --dsh-claude-link-hover: #824117;
+  --dsh-claude-inline-code-bg: rgba(3, 1, 0, 0.05);
+  --dsh-claude-inline-code-fg: #2a241c;
+  --dsh-claude-logo-ink: #100c04;
+  --dsh-claude-shimmer: #100c04;
+  --ui-scrollbar: rgba(205, 199, 186, 0.9);
+  --ui-scrollbar-hover: rgba(130, 125, 113, 0.8);
+}
+
+[data-theme="dark"][data-palette="parchment"] {
+  --ui-accent: #b5673a;
+  --ui-accent-hover: #c78055;
+  --ui-accent-subtle: rgba(181, 103, 58, 0.18);
+  --ui-accent-border: rgba(181, 103, 58, 0.35);
+  --ui-accent-tint: #462716;
+  --ui-accent-ink: #c78d6e;
+  --ui-brand: #b5673a;
+  --ui-brand-fg: #fffdf7;
+  --ui-bg-sidebar: #1d1a16;
+  --ui-bg-canvas: #1d1a16;
+  --ui-bg-surface: #26221e;
+  --ui-bg-elevated: #2d2925;
+  --ui-bg-composer: #171511;
+  --ui-bg-popover: #2d2925;
+  --ui-bg-selector: #36332f;
+  --ui-bg-user-bubble: rgba(255, 255, 250, 0.06);
+  --ui-bg-hover: rgba(255, 255, 250, 0.08);
+  --ui-bg-hover-solid: #36332f;
+  --ui-bg-active: rgba(181, 103, 58, 0.3);
+  --ui-bg-code: #26221e;
+  --ui-bg-card: #282420;
+  --ui-chip: #36332f;
+  --ui-table-head: #2d2925;
+  --ui-text-primary: #fffef9;
+  --ui-text-secondary: #bcbaae;
+  --ui-text-tertiary: #99978a;
+  --ui-text-muted: #747267;
+  --ui-border-subtle: rgba(255, 255, 250, 0.09);
+  --ui-border-strong: rgba(255, 255, 250, 0.18);
+  --ui-border-divider: rgba(255, 255, 250, 0.06);
+  --ui-border-l3: rgba(255, 255, 250, 0.3);
+  --dsh-claude-link: #e3a676;
+  --dsh-claude-link-underline: rgba(227, 166, 118, 0.6);
+  --dsh-claude-link-hover: #e4a98a;
+  --dsh-claude-inline-code-bg: rgba(255, 255, 250, 0.05);
+  --dsh-claude-inline-code-fg: #f3ecdf;
+  --dsh-claude-logo-ink: #fffef9;
+  --dsh-claude-shimmer: #fffef9;
+  --ui-scrollbar: rgba(64, 63, 59, 0.9);
+  --ui-scrollbar-hover: rgba(115, 114, 109, 0.9);
+}
+
+/* =========================================================
+ * Palette: Forest (森林)
+ * ========================================================= */
+[data-theme="light"][data-palette="forest"] {
+  --ui-accent: #3f8f6f;
+  --ui-accent-hover: #287c5d;
+  --ui-accent-subtle: rgba(63, 143, 111, 0.14);
+  --ui-accent-border: rgba(63, 143, 111, 0.28);
+  --ui-accent-tint: #d4eadf;
+  --ui-accent-ink: #2d795c;
+  --ui-brand: #3f8f6f;
+  --ui-brand-fg: #f7fbf7;
+  --ui-bg-sidebar: #f6fbf6;
+  --ui-bg-canvas: #f7fbf7;
+  --ui-bg-surface: #f7fbf7;
+  --ui-bg-elevated: #fdfdfd;
+  --ui-bg-composer: #fdfdfd;
+  --ui-bg-popover: #fdfdfd;
+  --ui-bg-selector: #f6faf6;
+  --ui-bg-user-bubble: #eaefea;
+  --ui-bg-hover: rgba(3, 4, 3, 0.08);
+  --ui-bg-hover-solid: #ecf0ec;
+  --ui-bg-active: rgba(74, 166, 131, 0.26);
+  --ui-bg-code: #fdfdfd;
+  --ui-bg-card: #f7fbf7;
+  --ui-chip: #f1f5f1;
+  --ui-table-head: #ecf0ec;
+  --ui-text-primary: #101310;
+  --ui-text-secondary: #606960;
+  --ui-text-tertiary: #7f897f;
+  --ui-text-muted: #a3aba3;
+  --ui-border-subtle: rgba(16, 19, 16, 0.09);
+  --ui-border-strong: rgba(16, 19, 16, 0.16);
+  --ui-border-divider: rgba(16, 19, 16, 0.05);
+  --dsh-claude-link: #256b50;
+  --dsh-claude-link-underline: rgba(37, 107, 80, 0.6);
+  --dsh-claude-link-hover: #196348;
+  --dsh-claude-inline-code-bg: rgba(3, 4, 3, 0.05);
+  --dsh-claude-inline-code-fg: #14201a;
+  --dsh-claude-logo-ink: #101310;
+  --dsh-claude-shimmer: #101310;
+  --ui-scrollbar: rgba(205, 209, 205, 0.9);
+  --ui-scrollbar-hover: rgba(130, 134, 130, 0.8);
+}
+
+[data-theme="dark"][data-palette="forest"] {
+  --ui-accent: #3f8f6f;
+  --ui-accent-hover: #5ba487;
+  --ui-accent-subtle: rgba(63, 143, 111, 0.18);
+  --ui-accent-border: rgba(63, 143, 111, 0.35);
+  --ui-accent-tint: #0f3929;
+  --ui-accent-ink: #74a991;
+  --ui-brand: #3f8f6f;
+  --ui-brand-fg: #f5fdf8;
+  --ui-bg-sidebar: #151a17;
+  --ui-bg-canvas: #151a17;
+  --ui-bg-surface: #1d221f;
+  --ui-bg-elevated: #242926;
+  --ui-bg-composer: #101512;
+  --ui-bg-popover: #242926;
+  --ui-bg-selector: #2e3330;
+  --ui-bg-user-bubble: #27302b;
+  --ui-bg-hover: rgba(249, 255, 252, 0.08);
+  --ui-bg-hover-solid: #2e3330;
+  --ui-bg-active: rgba(63, 143, 111, 0.3);
+  --ui-bg-code: #1d221f;
+  --ui-bg-card: #1f2421;
+  --ui-chip: #2e3330;
+  --ui-table-head: #242926;
+  --ui-text-primary: #f7fffa;
+  --ui-text-secondary: #aebcb4;
+  --ui-text-tertiary: #8a9a90;
+  --ui-text-muted: #67756c;
+  --ui-border-subtle: #252a27;
+  --ui-border-strong: #2f3431;
+  --ui-border-divider: rgba(249, 255, 252, 0.06);
+  --ui-border-l3: #3c423e;
+  --dsh-claude-link: #7fcfae;
+  --dsh-claude-link-underline: rgba(127, 207, 174, 0.6);
+  --dsh-claude-link-hover: #90c5ad;
+  --dsh-claude-inline-code-bg: rgba(249, 255, 252, 0.05);
+  --dsh-claude-inline-code-fg: #e9f2ec;
+  --dsh-claude-logo-ink: #f7fffa;
+  --dsh-claude-shimmer: #f7fffa;
+  --ui-scrollbar: rgba(57, 64, 60, 0.9);
+  --ui-scrollbar-hover: rgba(108, 115, 110, 0.9);
+}
+
+/* =========================================================
+ * Palette: Dusk (暮色)
+ * ========================================================= */
+[data-theme="light"][data-palette="dusk"] {
+  --ui-accent: #8a6ae6;
+  --ui-accent-hover: #7856d1;
+  --ui-accent-subtle: rgba(138, 106, 230, 0.14);
+  --ui-accent-border: rgba(138, 106, 230, 0.28);
+  --ui-accent-tint: #e4e1f6;
+  --ui-accent-ink: #7657ca;
+  --ui-brand: #8a6ae6;
+  --ui-brand-fg: #faf8ff;
+  --ui-bg-sidebar: #faf7ff;
+  --ui-bg-canvas: #faf8ff;
+  --ui-bg-surface: #faf8ff;
+  --ui-bg-elevated: #fdfdfd;
+  --ui-bg-composer: #fdfdfd;
+  --ui-bg-popover: #fdfdfd;
+  --ui-bg-selector: #f9f7fe;
+  --ui-bg-user-bubble: #eeebf4;
+  --ui-bg-hover: rgba(3, 3, 6, 0.08);
+  --ui-bg-hover-solid: #efedf4;
+  --ui-bg-active: rgba(161, 123, 255, 0.26);
+  --ui-bg-code: #fdfdfd;
+  --ui-bg-card: #faf8ff;
+  --ui-chip: #f4f2f9;
+  --ui-table-head: #efedf4;
+  --ui-text-primary: #121116;
+  --ui-text-secondary: #666370;
+  --ui-text-tertiary: #868391;
+  --ui-text-muted: #a8a6b2;
+  --ui-border-subtle: rgba(18, 17, 22, 0.09);
+  --ui-border-strong: rgba(18, 17, 22, 0.16);
+  --ui-border-divider: rgba(18, 17, 22, 0.05);
+  --dsh-claude-link: #5b3fc4;
+  --dsh-claude-link-underline: rgba(91, 63, 196, 0.6);
+  --dsh-claude-link-hover: #6142ad;
+  --dsh-claude-inline-code-bg: rgba(3, 3, 6, 0.05);
+  --dsh-claude-inline-code-fg: #17132a;
+  --dsh-claude-logo-ink: #121116;
+  --dsh-claude-shimmer: #121116;
+  --ui-scrollbar: rgba(208, 206, 213, 0.9);
+  --ui-scrollbar-hover: rgba(133, 131, 138, 0.8);
+}
+
+[data-theme="dark"][data-palette="dusk"] {
+  --ui-accent: #8a6ae6;
+  --ui-accent-hover: #a183f4;
+  --ui-accent-subtle: rgba(138, 106, 230, 0.18);
+  --ui-accent-border: rgba(138, 106, 230, 0.35);
+  --ui-accent-tint: #312b4a;
+  --ui-accent-ink: #a593ed;
+  --ui-brand: #8a6ae6;
+  --ui-brand-fg: #faf7ff;
+  --ui-bg-sidebar: #18161f;
+  --ui-bg-canvas: #18161f;
+  --ui-bg-surface: #201e28;
+  --ui-bg-elevated: #27252f;
+  --ui-bg-composer: #131119;
+  --ui-bg-popover: #27252f;
+  --ui-bg-selector: #312f39;
+  --ui-bg-user-bubble: #2d2a37;
+  --ui-bg-hover: rgba(255, 254, 255, 0.08);
+  --ui-bg-hover-solid: #312f39;
+  --ui-bg-active: rgba(138, 106, 230, 0.3);
+  --ui-bg-code: #201e28;
+  --ui-bg-card: #22202a;
+  --ui-chip: #312f39;
+  --ui-table-head: #27252f;
+  --ui-text-primary: #fcf9ff;
+  --ui-text-secondary: #b9b3bf;
+  --ui-text-tertiary: #97909d;
+  --ui-text-muted: #726c77;
+  --ui-border-subtle: #282630;
+  --ui-border-strong: #32303a;
+  --ui-border-divider: rgba(255, 254, 255, 0.06);
+  --ui-border-l3: #403d48;
+  --dsh-claude-link: #b3a1ff;
+  --dsh-claude-link-underline: rgba(179, 161, 255, 0.6);
+  --dsh-claude-link-hover: #c1b0ff;
+  --dsh-claude-inline-code-bg: rgba(255, 254, 255, 0.05);
+  --dsh-claude-inline-code-fg: #efecfa;
+  --dsh-claude-logo-ink: #fcf9ff;
+  --dsh-claude-shimmer: #fcf9ff;
+  --ui-scrollbar: rgba(61, 59, 64, 0.9);
+  --ui-scrollbar-hover: rgba(112, 109, 115, 0.9);
+}
+
+/* =========================================================
+ * Palette: Rose (蔷薇)
+ * ========================================================= */
+[data-theme="light"][data-palette="rose"] {
+  --ui-accent: #d4577c;
+  --ui-accent-hover: #bf426a;
+  --ui-accent-subtle: rgba(212, 87, 124, 0.14);
+  --ui-accent-border: rgba(212, 87, 124, 0.28);
+  --ui-accent-tint: #f5dde1;
+  --ui-accent-ink: #b94569;
+  --ui-brand: #d4577c;
+  --ui-brand-fg: #fdf1f2;
+  --ui-bg-sidebar: #fef0f1;
+  --ui-bg-canvas: #fdf1f2;
+  --ui-bg-surface: #fdf1f2;
+  --ui-bg-elevated: #f8f8f8;
+  --ui-bg-composer: #f8f8f8;
+  --ui-bg-popover: #f8f8f8;
+  --ui-bg-selector: #fcf0f1;
+  --ui-bg-user-bubble: #f2e4e5;
+  --ui-bg-hover: rgba(4, 1, 2, 0.08);
+  --ui-bg-hover-solid: #f2e6e7;
+  --ui-bg-active: rgba(243, 101, 141, 0.26);
+  --ui-bg-code: #f8f8f8;
+  --ui-bg-card: #fdf1f2;
+  --ui-chip: #f7ebec;
+  --ui-table-head: #f2e6e7;
+  --ui-text-primary: #140c0d;
+  --ui-text-secondary: #6e5c5e;
+  --ui-text-tertiary: #8f7b7d;
+  --ui-text-muted: #b09ea0;
+  --ui-border-subtle: #e7dbdc;
+  --ui-border-strong: #dcd1d2;
+  --ui-border-divider: rgba(20, 12, 13, 0.05);
+  --ui-border-l3: #cec2c3;
+  --dsh-claude-link: #a8325a;
+  --dsh-claude-link-underline: rgba(168, 50, 90, 0.6);
+  --dsh-claude-link-hover: #9d3254;
+  --dsh-claude-inline-code-bg: rgba(4, 1, 2, 0.05);
+  --dsh-claude-inline-code-fg: #24141a;
+  --dsh-claude-logo-ink: #140c0d;
+  --dsh-claude-shimmer: #140c0d;
+  --ui-scrollbar: rgba(211, 199, 200, 0.9);
+  --ui-scrollbar-hover: rgba(136, 125, 126, 0.8);
+}
+
+[data-theme="dark"][data-palette="rose"] {
+  --ui-accent: #d4577c;
+  --ui-accent-hover: #e8738f;
+  --ui-accent-subtle: rgba(212, 87, 124, 0.18);
+  --ui-accent-border: rgba(212, 87, 124, 0.35);
+  --ui-accent-tint: #47242d;
+  --ui-accent-ink: #e3879e;
+  --ui-brand: #d4577c;
+  --ui-brand-fg: #fff7fa;
+  --ui-bg-sidebar: #1d1618;
+  --ui-bg-canvas: #1d1618;
+  --ui-bg-surface: #261e20;
+  --ui-bg-elevated: #2d2527;
+  --ui-bg-composer: #171113;
+  --ui-bg-popover: #2d2527;
+  --ui-bg-selector: #372f31;
+  --ui-bg-user-bubble: rgba(255, 253, 255, 0.06);
+  --ui-bg-hover: rgba(255, 253, 255, 0.08);
+  --ui-bg-hover-solid: #372f31;
+  --ui-bg-active: rgba(212, 87, 124, 0.3);
+  --ui-bg-code: #261e20;
+  --ui-bg-card: #282022;
+  --ui-chip: #372f31;
+  --ui-table-head: #2d2527;
+  --ui-text-primary: #fff9fc;
+  --ui-text-secondary: #bfb3b9;
+  --ui-text-tertiary: #9d8f96;
+  --ui-text-muted: #776b72;
+  --ui-border-subtle: rgba(255, 253, 255, 0.09);
+  --ui-border-strong: rgba(255, 253, 255, 0.18);
+  --ui-border-divider: rgba(255, 253, 255, 0.06);
+  --ui-border-l3: rgba(255, 253, 255, 0.3);
+  --dsh-claude-link: #f29bb4;
+  --dsh-claude-link-underline: rgba(242, 155, 180, 0.6);
+  --dsh-claude-link-hover: #ffa4ba;
+  --dsh-claude-inline-code-bg: rgba(255, 253, 255, 0.05);
+  --dsh-claude-inline-code-fg: #f8ecef;
+  --dsh-claude-logo-ink: #fff9fc;
+  --dsh-claude-shimmer: #fff9fc;
+  --ui-scrollbar: rgba(64, 59, 61, 0.9);
+  --ui-scrollbar-hover: rgba(115, 109, 112, 0.9);
+}
+
+/* Legacy --dsw-* aliases read by components and global.css. */
 :root {
   --dsw-brand-primary: var(--ui-brand);
   --dsw-brand-primary-fg: var(--ui-brand-fg);
@@ -208,7 +780,7 @@
   --dsw-border-subtle: var(--ui-border-subtle);
   --dsw-border-strong: var(--ui-border-strong);
   --dsw-border-divider: var(--ui-border-divider);
-  --dsw-border-focus: var(--ui-accent);
+  --dsw-border-focus: var(--dsh-claude-focus-ring);
   --dsw-shadow-composer: var(--ui-shadow-composer);
   --dsw-shadow-popover: var(--ui-shadow-popover);
 

@@ -13,6 +13,7 @@ import { LeftSidebar } from "./LeftSidebar";
 import { RightWorkbench } from "./RightWorkbench";
 import { ChatView } from "@/components/chat/ChatView";
 import { SessionPanel } from "@/components/chat/SessionPanel";
+import { MascotWidget } from "@/components/chat/MascotWidget";
 
 function matchesHotkey(e: KeyboardEvent, combo: string): boolean {
   if (!combo) return false;
@@ -343,6 +344,7 @@ export const AppShell: React.FC = () => {
             <ChatView isHeroPhase={isHeroPhase} />
             <SessionPanel />
           </div>
+          <MascotWidget isHeroPhase={isHeroPhase} />
         </div>
 
         {/* Right Multi-tab Workbench kept mounted to preserve live PTY terminals */}

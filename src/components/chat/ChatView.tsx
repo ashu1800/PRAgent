@@ -1,21 +1,13 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
-  FolderOpen,
-  FolderClosed,
-  ChevronDown,
   AlertTriangle,
   RefreshCw,
   RotateCcw,
-  Compass,
-  SlidersHorizontal,
-  Keyboard,
-  Search,
   Upload,
   Loader2,
 } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
-import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { api } from "@/lib/tauri";
@@ -42,6 +34,8 @@ import {
 } from "@/lib/streamSlide";
 import { isCollapseBusy, isUserLayoutIntent } from "@/lib/layoutIntent";
 import { isMotionReduced } from "@/lib/motion";
+import { isSendFlightLocked } from "@/lib/sendFlight";
+import { useChatReveal } from "@/lib/useChatReveal";
 import { useShallow } from "zustand/react/shallow";
 import { taskReminderKey } from "@/lib/taskReminders";
 import {
@@ -56,13 +50,14 @@ import { ToolCallGroup } from "@/components/tools/ToolCallGroup";
 import { Composer } from "./Composer";
 import { QueueBanner } from "./QueueBanner";
 import { TurnNavigator } from "./TurnNavigator";
+import { HeroView } from "./HeroView";
+import { StickyRunningStatus } from "./StickyRunningStatus";
 import { PlanReviewCard } from "./PlanReviewCard";
 import { ToolApprovalCard } from "./ToolApprovalCard";
 import { UserQuestionCard } from "./UserQuestionCard";
 import { GoalBanner } from "./GoalBanner";
 import { TaskDock } from "@/components/timeline/TaskDock";
 import { Tooltip } from "@/components/ui/Tooltip";
-import { BrandLogo } from "@/components/ui/BrandLogo";
 import type { ToolCardProps } from "@/components/tools/ToolCard";
 
 // Keep the initial mount bounded for very long sessions; older entries are one click away.
@@ -300,6 +295,7 @@ const UPWARD_SCROLL_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
 export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const sessionId = useSessionStore((s) => s.current?.sessionId);
   const searchTarget = useAppStore((s) => s.sessionSearchTarget);
+  const chatRevealEnabled = useAppStore((s) => s.experience.chatRevealEnabled);
   const linearEntries = useSessionStore((s) => s.current?.linearEntries);
   const loadWarnings = useSessionStore((s) => s.current?.loadWarnings);
   const hasUnknownToolOutcomes = useSessionStore((s) => s.current?.hasUnknownToolOutcomes);
@@ -310,8 +306,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const isRunningInSession = useSessionStore((s) =>
     Boolean(s.isRunning && s.runningSessionId === s.current?.sessionId)
   );
-  const projectCwd = useWorkspaceStore((s) => s.projectCwd);
-  const recentCwds = useAppStore((s) => s.recentCwds);
   const hideThinking = useConfigStore(
     (s) => s.bundle?.effectiveSettings.hideThinkingBlock ?? false
   );
@@ -336,6 +330,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  useChatReveal(contentRef, chatRevealEnabled, isRunningInSession);
   const spacerRef = useRef<HTMLDivElement>(null);
   const bottomSpacerPxRef = useRef(0);
   const lastContentHeightRef = useRef<number | null>(null);
@@ -955,6 +950,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         stopSlide();
       } else if (
         sticking &&
+        !isSendFlightLocked() &&
         shouldSlide({
           following: autoStickRef.current,
           streaming: isRunningInSession,
@@ -1311,104 +1307,40 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   ) : null;
 
   if (isHeroPhase) {
-    const wsName = projectCwd ? projectCwd.split(/[\\/]/).filter(Boolean).pop() || projectCwd : undefined;
     return (
-      <div
-        {...dropZoneHandlers}
-        className="ui-hero-grid relative flex flex-1 min-h-0 min-w-0 flex-col items-center justify-center px-6 pb-10"
-      >
-        {dragOverlay}
-        <div className="w-full max-w-[752px] min-w-0 flex flex-col gap-3">
-          {/* Headline */}
-          <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-3 font-sans text-[28px] leading-[36px] font-medium tracking-tight text-tx-primary mb-2">
-            <BrandLogo
-              variant="glyph"
-              size={30}
-              className="text-tx-primary transition-transform duration-300 hover:-rotate-6"
-            />
-            <span>{t("hero.headline")}</span>
-          </div>
-
-          {/* Workspace Chip Row */}
-          <div className="relative pl-4 flex items-center" ref={wsMenuRef}>
-            <button
-              type="button"
-              onClick={() => (recentCwds.length > 0 ? setWsMenuOpen((v) => !v) : handleOpenFolder())}
-              className={`inline-flex items-center gap-1.5 h-7 px-2 rounded-lg text-[13px] font-medium text-tx-primary transition-colors ${
-                wsMenuOpen ? "bg-hover" : "hover:bg-hover"
-              }`}
-            >
-              {wsName ? (
-                <FolderOpen className="w-4 h-4 text-accent shrink-0" />
-              ) : (
-                <FolderClosed className="w-4 h-4 text-tx-primary shrink-0" />
-              )}
-              <span className="truncate max-w-[300px]">
-                {wsName || t("hero.chooseWorkspace")}
-              </span>
-              <ChevronDown className="w-3 h-3 text-tx-muted shrink-0" />
-            </button>
-
-            {wsMenuOpen && (
-              <div className="pragent-animate-popover absolute left-4 top-full mt-1 w-80 rounded-2xl bg-elevated dsw-shadow-popover p-1.5 z-30 text-xs">
-                <button
-                  type="button"
-                  onClick={() => handleOpenFolder()}
-                  className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-accent hover:bg-hover font-medium"
-                >
-                  <FolderOpen className="w-3.5 h-3.5" />
-                  <span>{t("hero.browseFolder")}</span>
-                </button>
-                {recentCwds.length > 0 && (
-                  <div className="mt-1 pt-1 border-t-[0.5px] border-bd-subtle space-y-0.5">
-                    <div className="px-2.5 py-1 text-[10px] text-tx-muted">{t("hero.recent")}</div>
-                    {recentCwds.map((rc) => (
-                      <button
-                        key={rc}
-                        type="button"
-                        onClick={() => handleOpenFolder(rc)}
-                        className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-tx-secondary hover:bg-hover hover:text-tx-primary text-left"
-                      >
-                        <FolderOpen className="w-3.5 h-3.5 shrink-0 text-tx-muted" />
-                        <span className="truncate font-mono text-[11px]">{rc}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          {worktreeBranch && !worktreeUnavailable && <p title={sessionCwd} className="truncate text-xs text-tx-secondary">{t("worktree.label")} · <code>{worktreeBranch}</code></p>}
-          {worktreeNotice}
-          <GoalBanner />
-          <QueueBanner />
-          {!worktreeUnavailable && <Composer onPickWorkspace={() => handleOpenFolder()} />}
-          <HeroQuickActions />
-        </div>
-      </div>
+      <HeroView
+        dropZoneHandlers={dropZoneHandlers}
+        dragOverlay={dragOverlay}
+        worktreeBranch={worktreeBranch}
+        worktreeUnavailable={worktreeUnavailable}
+        sessionCwd={sessionCwd}
+        worktreeNotice={worktreeNotice}
+        wsMenuOpen={wsMenuOpen}
+        setWsMenuOpen={setWsMenuOpen}
+        wsMenuRef={wsMenuRef}
+        handleOpenFolder={handleOpenFolder}
+      />
     );
   }
 
   return (
     <div {...dropZoneHandlers} className="relative flex-1 min-h-0 min-w-0 flex flex-col">
       {dragOverlay}
+      {sessionId && (
+        <TurnNavigator
+          entries={entries}
+          activeTurnId={activeTurnId}
+          onSelectTurn={handleJumpTurn}
+        />
+      )}
       <div
         ref={scrollRef}
         onScroll={handleScroll}
         onWheel={handleWheel}
         onPointerDown={handlePointerDown}
         onKeyDown={handleKeyDown}
-        className="relative flex-1 min-w-0 overflow-y-auto flex flex-col px-4 xl:pl-3 [overflow-anchor:none]"
+        className="relative flex flex-1 min-w-0 overflow-y-auto flex-col px-4 xl:pl-3 [overflow-anchor:none]"
       >
-        {/* Left-edge DSH TurnNavigator rail */}
-        {sessionId && (
-          <TurnNavigator
-            entries={entries}
-            activeTurnId={activeTurnId}
-            onSelectTurn={handleJumpTurn}
-          />
-        )}
 
         {/* Clip vertical compositor slide overflow so `translateY(+N)` never inflates scrollHeight */}
         <div className="flex-1 min-w-0 flex flex-col [overflow-y:clip]">
@@ -1480,14 +1412,17 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         </div>
 
         {/* Sticky Docked Composer */}
-        <div ref={footerRef} className="sticky bottom-0 z-10 mt-auto min-w-0 dsw-composer-mask pt-7 pb-2.5">
+        <div ref={footerRef} className="sticky bottom-0 z-10 mt-auto min-w-0 dsw-composer-seat pt-7 pb-2.5">
           <div className="relative mx-auto w-full min-w-0 max-w-[772px]">
             <ScrollToBottomPill visible={!autoStick} isRunning={isRunningInSession} onClick={scrollToBottom} />
+            <div className="pointer-events-none absolute bottom-full left-0 right-0 z-10 mb-2">
+              <StickyRunningStatus visible={isRunningInSession && autoStick} />
+            </div>
             <GoalBanner />
             <QueueBanner />
             <TaskDock />
             <UserQuestionCard />
-            {!worktreeUnavailable && <Composer />}
+            {!worktreeUnavailable && <Composer variant="inline" />}
           </div>
         </div>
       </div>
@@ -1634,7 +1569,7 @@ const ScrollToBottomPill: React.FC<{
 
   return (
     <div
-      className={`pointer-events-none absolute -top-10 right-2 z-20 transition-all duration-150 ${
+      className={`pointer-events-none absolute -top-11 left-1/2 -translate-x-1/2 z-20 transition-all duration-150 ${
         visible ? "opacity-100 translate-y-0" : "opacity-0 translate-y-1.5 invisible"
       }`}
     >
@@ -1678,50 +1613,3 @@ const ChatDropOverlay: React.FC = () => {
     </div>
   );
 };
-
-const HeroQuickActions: React.FC = memo(() => {
-  const { t } = useI18n();
-  const planMode = useSessionStore((s) => s.current?.planMode ?? s.draftPlanMode);
-  const chipCls =
-    "inline-flex items-center gap-1.5 rounded-full border-[0.5px] border-bd-subtle bg-elevated/80 px-3 py-1 text-[11px] font-medium text-tx-secondary transition-colors hover:border-bd-strong hover:bg-hover hover:text-tx-primary cursor-pointer";
-
-  return (
-    <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
-      <button
-        type="button"
-        onClick={() => useSessionStore.getState().togglePlanMode()}
-        aria-pressed={planMode}
-        className={`${chipCls} ${planMode ? "border-accent/50 bg-accent-subtle text-accent hover:bg-accent/20" : ""}`}
-      >
-        <Compass className="h-3.5 w-3.5 shrink-0" />
-        <span>{t("hero.quickPlan")}</span>
-      </button>
-      <button
-        type="button"
-        onClick={() => useAppStore.getState().openSettings("models")}
-        className={chipCls}
-      >
-        <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
-        <span>{t("hero.quickSettings")}</span>
-      </button>
-      <button
-        type="button"
-        onClick={() => useAppStore.getState().setCommandPaletteOpen(true)}
-        className={chipCls}
-      >
-        <Search className="h-3.5 w-3.5 shrink-0" />
-        <span>{t("palette.trigger")}</span>
-        <kbd className="rounded bg-hover px-1 py-px font-mono text-[10px] text-tx-muted">Ctrl+K</kbd>
-      </button>
-      <button
-        type="button"
-        onClick={() => useAppStore.getState().setShortcutsOpen(true)}
-        className={chipCls}
-      >
-        <Keyboard className="h-3.5 w-3.5 shrink-0" />
-        <span>{t("hero.quickShortcuts")}</span>
-      </button>
-    </div>
-  );
-});
-HeroQuickActions.displayName = "HeroQuickActions";

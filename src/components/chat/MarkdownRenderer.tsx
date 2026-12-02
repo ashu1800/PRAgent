@@ -268,7 +268,7 @@ const MARKDOWN_COMPONENTS: Components = {
                     openUrl(href).catch(() => {});
                   }}
                   rel="noreferrer"
-                  className="text-accent-ink underline decoration-accent-ink/40 underline-offset-2 hover:text-accent hover:decoration-accent cursor-pointer"
+                  className="dsh-claude-link cursor-pointer"
                 >
                   {children}
                 </a>
@@ -296,25 +296,15 @@ const MARKDOWN_COMPONENTS: Components = {
                 </div>
               );
             }
-            return (
-              <blockquote className="rounded-r-lg border-l-2 border-bd-strong bg-surface/60 py-1.5 pl-3 pr-2 text-tx-secondary italic">
-                {children}
-              </blockquote>
-            );
+            return <blockquote>{children}</blockquote>;
           },
           strong: ({ children }) => (
             <strong className="font-semibold text-tx-primary">{children}</strong>
           ),
           em: ({ children }) => <em className="text-tx-secondary italic">{children}</em>,
           del: ({ children }) => <del className="text-tx-muted line-through">{children}</del>,
-          hr: () => <hr className="my-4 border-bd-subtle" />,
-          table: ({ children }) => (
-            <div className="my-3 overflow-hidden rounded-[var(--ui-radius-card)] border border-bd-subtle bg-elevated/45">
-              <div className="overflow-x-auto">
-                <table className="pragent-md-table">{children}</table>
-              </div>
-            </div>
-          ),
+          hr: () => <hr />,
+          table: ({ children }) => <TableScrollFrame>{children}</TableScrollFrame>,
           th: ({ children, node: _node, className: _className, ...props }) => (
             <th {...props}>{children}</th>
           ),
@@ -395,7 +385,10 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ content
 
   return (
     <StreamingContext.Provider value={streaming}>
-      <div className="prose-dsh text-tx-primary text-[length:var(--dsw-font-size-base)] leading-[calc(var(--dsw-font-size-base)+10px)] break-words space-y-2.5 [&>:first-child]:!mt-0 [&>ul+ul]:!mt-0">
+      <div
+        data-streaming={streaming ? "" : undefined}
+        className="prose-dsh text-tx-primary text-[length:var(--dsw-font-size-base)] leading-[calc(var(--dsw-font-size-base)+9px)] break-words [&>ul+ul]:!mt-0"
+      >
         {settled.map((chunk, idx) => (
           <SettledMarkdownChunk key={idx} content={chunk} />
         ))}
@@ -454,12 +447,53 @@ const InlineCodeChip: React.FC<{
     );
   }
   return (
-    <code
-      className={`rounded-[var(--ui-radius-pill)] bg-code px-1.5 py-0.5 font-mono text-[0.88em] text-tx-primary border border-bd-subtle${className ? ` ${className}` : ""}`}
-      {...props}
-    >
+    <code className={className} {...props}>
       {children}
     </code>
+  );
+};
+
+const TableScrollFrame: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState<{ left: boolean; right: boolean }>({ left: false, right: false });
+
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const sync = () => {
+      const left = el.scrollLeft > 1;
+      const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+      setEdges((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+    };
+    sync();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", sync);
+      return () => window.removeEventListener("resize", sync);
+    }
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [children]);
+
+  return (
+    <div
+      className="pragent-table-shell"
+      data-scroll-left={edges.left ? "true" : undefined}
+      data-scroll-right={edges.right ? "true" : undefined}
+    >
+      <div
+        ref={scrollerRef}
+        className="pragent-table-scroll"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          const left = el.scrollLeft > 1;
+          const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+          setEdges((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+        }}
+      >
+        <table className="pragent-md-table">{children}</table>
+      </div>
+    </div>
   );
 };
 
@@ -559,13 +593,13 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
       : null;
 
   return (
-    <div className="my-2 overflow-hidden rounded-lg border border-bd-subtle bg-code">
-      <div className="flex items-center justify-between border-b border-bd-subtle/80 bg-surface px-3 py-1.5 text-[11px] text-tx-muted">
+    <div className="md-code-block my-3 overflow-hidden rounded-[12px] border border-bd-subtle bg-code">
+      <div className="flex items-center justify-between border-b border-bd-subtle/80 bg-elevated px-3 py-1.5 text-[11px] text-tx-muted">
         <span className="font-mono">{lang}</span>
         <button
           type="button"
           onClick={handleCopy}
-          className="inline-flex items-center gap-1 hover:text-tx-primary transition-colors"
+          className="inline-flex items-center gap-1 hover:text-tx-primary transition-colors cursor-pointer"
         >
           {copied ? <Check className="w-3 h-3 text-success" /> : <Copy className="w-3 h-3" />}
           <span>{copied ? t("code.copied") : t("code.copy")}</span>

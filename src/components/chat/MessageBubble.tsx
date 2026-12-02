@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useRef, useState } from "react";
+import React, { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Bookmark,
   ChevronDown,
@@ -15,9 +15,25 @@ import {
   Bot,
   Pencil,
   ZoomIn,
+  Undo2,
+  History,
+  Trash2,
+  RefreshCw,
 } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import type { DisplayEntry, ToolResultContentPart, ToolResultDetails } from "@/types/ipc";
+import type {
+  DisplayEntry,
+  ImageAttachment,
+  ToolResultContentPart,
+  ToolResultDetails,
+} from "@/types/ipc";
+import {
+  RewindConfirmModal,
+  RevisionHistoryModal,
+  TurnUsageBadge,
+  type RewindRequest,
+  type TurnUsageSummary,
+} from "./MessageActionsExtras";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { ToolCallGroup } from "@/components/tools/ToolCallGroup";
@@ -26,9 +42,12 @@ import { ToolCard, type ToolCardProps } from "@/components/tools/ToolCard";
 import type { EntryProcessPlan } from "@/lib/processSegments";
 import { ProcessSegmentRow, toolCardPropsFor } from "./ProcessSegmentRow";
 import { useConfigStore } from "@/stores/useConfigStore";
+import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore, type LiveToolExec } from "@/stores/useSessionStore";
+import { launchSendFlight } from "@/lib/sendFlight";
 import { useI18n } from "@/lib/i18n";
-import { appAlert, appPrompt } from "@/components/ui/AppDialog";
+import { appPrompt } from "@/components/ui/AppDialog";
+import { getRevisionChain } from "@/lib/revisionHistory";
 import { ImagePreviewModal, type PreviewImageData } from "@/components/ui/ImagePreviewModal";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { safeCopyText } from "@/lib/clipboard";
@@ -64,6 +83,18 @@ interface MessageBubbleProps {
   runActiveOverride?: boolean;
   /** Suppress redundant stopped badge when the turn summary header already conveys aborted status. */
   suppressAbortedNote?: boolean;
+  /** Accumulated usage breakdown for this completed turn (`TurnUsageBadge`). */
+  turnUsage?: TurnUsageSummary | null;
+  /** Primary user boundary id of this turn (enables Rerun / Delete turn on assistant reply). */
+  turnUserEntryId?: string;
+  turnUserText?: string;
+  turnUserImages?: ImageAttachment[];
+}
+
+function formatMessageClock(ts?: number): string {
+  if (!ts || !Number.isFinite(ts) || ts <= 0) return "";
+  const d = new Date(ts);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
 interface SubagentNoticeBubbleProps {
@@ -135,6 +166,70 @@ const SubagentNoticeBubble: React.FC<SubagentNoticeBubbleProps> = ({
   );
 };
 
+const MESSAGE_FOLD_THRESHOLD_PX = 360;
+
+/** Wraps tall user messages with a 320px fade clamp + Show more/less toggle (`message-fold`). */
+const FoldableUserBubble: React.FC<{
+  isImageOnly: boolean;
+  pendingFlight?: boolean;
+  children: React.ReactNode;
+}> = ({ isImageOnly, pendingFlight = false, children }) => {
+  const messageFoldEnabled = useAppStore((s) => s.experience.messageFoldEnabled);
+  const { t } = useI18n();
+  const bubbleRef = useRef<HTMLDivElement>(null);
+  const [overflowing, setOverflowing] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+
+  useLayoutEffect(() => {
+    const el = bubbleRef.current;
+    if (el && pendingFlight) {
+      launchSendFlight(el);
+    }
+  }, [pendingFlight]);
+
+  useLayoutEffect(() => {
+    const el = bubbleRef.current;
+    if (!el || !messageFoldEnabled) {
+      setOverflowing(false);
+      return;
+    }
+    const measure = () => {
+      setOverflowing(el.scrollHeight >= MESSAGE_FOLD_THRESHOLD_PX);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [messageFoldEnabled, children]);
+
+  const folded = messageFoldEnabled && overflowing && !expanded;
+
+  return (
+    <div className="flex w-full flex-col items-end">
+      <div
+        ref={bubbleRef}
+        data-user-bubble
+        className={`max-w-[85%] rounded-[var(--ui-radius-composer)] bg-user-bubble text-[14px] leading-[22px] text-tx-primary flex flex-col ${
+          isImageOnly ? "p-2 gap-2" : "px-3.5 py-2.5 gap-2.5"
+        } ${folded ? "dsh-message-fold-collapsed" : ""}`}
+      >
+        {children}
+      </div>
+      {messageFoldEnabled && overflowing && (
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          className="mt-1 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium text-tx-tertiary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
+        >
+          <span>{expanded ? t("chat.messageCollapse") : t("chat.messageExpand")}</span>
+          {expanded ? <ChevronDown className="w-3 h-3 rotate-180" /> : <ChevronDown className="w-3 h-3" />}
+        </button>
+      )}
+    </div>
+  );
+};
+
 export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   entry,
   toolResultMap,
@@ -147,6 +242,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   readOnly = false,
   runActiveOverride,
   suppressAbortedNote = false,
+  turnUsage,
+  turnUserEntryId,
+  turnUserText,
+  turnUserImages,
 }) => {
   const hideThinking = useConfigStore(
     (s) => s.bundle?.effectiveSettings.hideThinkingBlock ?? false
@@ -195,8 +294,12 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   const [openAttachmentKey, setOpenAttachmentKey] = useState<string | null>(null);
   const [previewImage, setPreviewImage] = useState<PreviewImageData | null>(null);
   const [copied, setCopied] = useState(false);
+  const [inlineEditing, setInlineEditing] = useState(false);
+  const [inlineDraft, setInlineDraft] = useState("");
+  const [rewindReq, setRewindReq] = useState<RewindRequest | null>(null);
+  const [revisionsOpen, setRevisionsOpen] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
-  const editingInProgress = useRef(false);
+  const currentSessionPath = useSessionStore((s) => s.current?.sessionPath ?? "");
   const { t } = useI18n();
 
   useEffect(() => {
@@ -367,8 +470,23 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   };
 
   const isUserMessage = message.role === "user";
+  const msgClock = formatMessageClock(message.timestamp);
+  const userImagesForDraft = isUserMessage
+    ? message.content.flatMap((part) =>
+        part.type === "image" ? [{ data: part.data, mimeType: part.mimeType }] : []
+      )
+    : [];
+  const canMutateTurn =
+    !isPending &&
+    !readOnly &&
+    !isRunning &&
+    Boolean(currentSessionId) &&
+    !entry.source &&
+    !parseGoalContinuation(plainText) &&
+    !parseBackgroundJobNotice(plainText);
+  const revisionCount = currentSessionPath ? getRevisionChain(currentSessionPath).length : 0;
 
-  // DSH 28px circle icon actions
+  // DSH message actions bar (hover-revealed pill buttons + timestamps + revisions + rewind)
   const isToolProcessMessage =
     message.role === "assistant" &&
     message.content.some((part) => part.type === "toolCall");
@@ -380,12 +498,17 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
           : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
       } transition-opacity flex items-center gap-0.5 text-tx-tertiary`}
     >
+      {isUserMessage && msgClock && (
+        <span className="mr-1 font-mono text-[10.5px] text-tx-muted tabular-nums select-none">
+          {msgClock}
+        </span>
+      )}
       {copyText && (
         <Tooltip content={t("msg.copy")}>
           <button
             type="button"
             onClick={handleCopy}
-            className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors"
+            className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
             aria-label={t("msg.copy")}
           >
             {copied ? <Check className="w-[14px] h-[14px] text-success" /> : <Copy className="w-[14px] h-[14px]" />}
@@ -394,28 +517,65 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
       )}
       {isUserMessage ? (
         <>
-          {!isPending && !readOnly && !isRunning && !entry.source && !parseGoalContinuation(plainText) && !parseBackgroundJobNotice(plainText) && (
-            <Tooltip content={t("msg.editReplayHint")}>
+          {canMutateTurn && (
+            <>
+              <Tooltip content={t("msg.editReplayHint")}>
+                <button
+                  type="button"
+                  aria-label={t("msg.editReplay")}
+                  className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
+                  onClick={() => void forkFrom(entry.id, { text: copyText, images: userImagesForDraft })}
+                >
+                  <Pencil className="size-3.5" />
+                </button>
+              </Tooltip>
+              <Tooltip content={t("chat.action.retract")}>
+                <button
+                  type="button"
+                  aria-label={t("chat.action.retract")}
+                  className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
+                  onClick={() => {
+                    if (!currentSessionId) return;
+                    setRewindReq({
+                      mode: "retract",
+                      sessionId: currentSessionId,
+                      sessionPath: currentSessionPath,
+                      entryId: entry.id,
+                      title: copyText.slice(0, 60) || "Retracted prompt",
+                      draftText: copyText,
+                      draftImages: userImagesForDraft,
+                    });
+                  }}
+                >
+                  <Undo2 className="size-3.5" />
+                </button>
+              </Tooltip>
+              <Tooltip content={t("chat.action.edit")}>
+                <button
+                  type="button"
+                  aria-label={t("chat.action.edit")}
+                  className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
+                  onClick={() => {
+                    setInlineDraft(copyText);
+                    setInlineEditing(true);
+                  }}
+                >
+                  <Bot className="hidden" />
+                  <span className="font-mono text-[11px] font-semibold leading-none">Aa</span>
+                </button>
+              </Tooltip>
+            </>
+          )}
+          {revisionCount > 1 && (
+            <Tooltip content={t("chat.action.revisions")}>
               <button
                 type="button"
-                aria-label={t("msg.editReplay")}
-                className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary"
-                onClick={async () => {
-                  if (editingInProgress.current) return;
-                  editingInProgress.current = true;
-                  try {
-                    const images = message.content.flatMap((part) => part.type === "image"
-                      ? [{ data: part.data, mimeType: part.mimeType }]
-                      : []);
-                    await forkFrom(entry.id, { text: copyText, images });
-                  } catch (error) {
-                    await appAlert({ title: t("msg.editReplay"), message: String(error) });
-                  } finally {
-                    editingInProgress.current = false;
-                  }
-                }}
+                aria-label={t("chat.action.revisions")}
+                className="inline-flex items-center gap-0.5 h-7 rounded-full px-1.5 hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer text-[11px] font-mono"
+                onClick={() => setRevisionsOpen(true)}
               >
-                <Pencil className="size-3.5" />
+                <History className="size-3.5" />
+                <span>{revisionCount}</span>
               </button>
             </Tooltip>
           )}
@@ -424,7 +584,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
               <button
                 type="button"
                 onClick={handleRetry}
-                className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors"
+                className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
                 aria-label={t("app.retry")}
               >
                 <RotateCcw className="w-[14px] h-[14px]" />
@@ -435,11 +595,53 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
       ) : (
         !isPending && !readOnly && (
           <>
+            {!isRunning && currentSessionId && turnUserEntryId && (
+              <>
+                <Tooltip content={t("chat.action.rerun")}>
+                  <button
+                    type="button"
+                    aria-label={t("chat.action.rerun")}
+                    className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
+                    onClick={() =>
+                      setRewindReq({
+                        mode: "rerun",
+                        sessionId: currentSessionId,
+                        sessionPath: currentSessionPath,
+                        entryId: turnUserEntryId,
+                        title: (turnUserText || copyText).slice(0, 60) || "Rerun turn",
+                        draftText: turnUserText ?? "",
+                        draftImages: turnUserImages ?? [],
+                      })
+                    }
+                  >
+                    <RefreshCw className="w-[13.5px] h-[13.5px]" />
+                  </button>
+                </Tooltip>
+                <Tooltip content={t("chat.action.deleteTurn")}>
+                  <button
+                    type="button"
+                    aria-label={t("chat.action.deleteTurn")}
+                    className="grid place-items-center h-7 w-7 rounded-full hover:bg-danger-bg hover:text-danger transition-colors cursor-pointer"
+                    onClick={() =>
+                      setRewindReq({
+                        mode: "delete",
+                        sessionId: currentSessionId,
+                        sessionPath: currentSessionPath,
+                        entryId: turnUserEntryId,
+                        title: (turnUserText || copyText).slice(0, 60) || "Delete turn",
+                      })
+                    }
+                  >
+                    <Trash2 className="w-[13.5px] h-[13.5px]" />
+                  </button>
+                </Tooltip>
+              </>
+            )}
             <Tooltip content={t("msg.label")}>
               <button
                 type="button"
                 onClick={handleLabel}
-                className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors"
+                className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
                 aria-label={t("msg.label")}
               >
                 <Bookmark className="w-[14px] h-[14px]" />
@@ -449,7 +651,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
               <button
                 type="button"
                 onClick={() => forkFrom(entry.id)}
-                className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors"
+                className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
                 aria-label={t("msg.fork")}
               >
                 <GitFork className="w-[14px] h-[14px]" />
@@ -460,7 +662,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
                 <button
                   type="button"
                   onClick={() => switchBranch(entry.id, false)}
-                  className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors"
+                  className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
                   aria-label={t("msg.jump")}
                 >
                   <ArrowRight className="w-[14px] h-[14px]" />
@@ -540,70 +742,134 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
             {label}
           </span>
         )}
-        <div
-          data-user-bubble
-          className={`max-w-[85%] rounded-[var(--ui-radius-composer)] bg-user-bubble text-[14px] leading-[22px] text-tx-primary flex flex-col ${
-            isImageOnlyUserMsg ? "p-2 gap-2" : "px-3.5 py-2.5 gap-2.5"
-          }`}
-        >
-          {userGroups.map((group, gIdx) => {
-            if (group.kind === "images") {
+        {inlineEditing ? (
+          <div className="dsh-claude-message-editor w-full max-w-[85%] rounded-[14px] border border-accent/65 bg-composer p-3 dsw-shadow-composer">
+            <textarea
+              autoFocus
+              rows={Math.min(10, Math.max(2, inlineDraft.split("\n").length))}
+              value={inlineDraft}
+              onChange={(e) => setInlineDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setInlineEditing(false);
+                } else if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  if (!inlineDraft.trim() || !currentSessionId) return;
+                  setInlineEditing(false);
+                  setRewindReq({
+                    mode: "edit",
+                    sessionId: currentSessionId,
+                    sessionPath: currentSessionPath,
+                    entryId: entry.id,
+                    title: inlineDraft.trim().slice(0, 60),
+                    draftText: inlineDraft.trim(),
+                    draftImages: userImagesForDraft,
+                  });
+                }
+              }}
+              className="w-full resize-y bg-transparent text-[14px] leading-[22px] text-tx-primary outline-none"
+            />
+            <div className="mt-2 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setInlineEditing(false)}
+                className="h-7 rounded-lg border border-bd-strong px-2.5 text-[11.5px] text-tx-secondary hover:bg-hover cursor-pointer"
+              >
+                {t("chat.action.cancelEdit")}
+              </button>
+              <button
+                type="button"
+                disabled={!inlineDraft.trim()}
+                onClick={() => {
+                  if (!inlineDraft.trim() || !currentSessionId) return;
+                  setInlineEditing(false);
+                  setRewindReq({
+                    mode: "edit",
+                    sessionId: currentSessionId,
+                    sessionPath: currentSessionPath,
+                    entryId: entry.id,
+                    title: inlineDraft.trim().slice(0, 60),
+                    draftText: inlineDraft.trim(),
+                    draftImages: userImagesForDraft,
+                  });
+                }}
+                className="h-7 rounded-lg bg-accent px-3 text-[11.5px] font-medium text-white hover:bg-accent-hover disabled:opacity-40 cursor-pointer"
+              >
+                {t("chat.action.saveEdit")}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <FoldableUserBubble
+            isImageOnly={isImageOnlyUserMsg}
+            pendingFlight={entry.id.startsWith("pending-")}
+          >
+            {userGroups.map((group, gIdx) => {
+              if (group.kind === "images") {
+                return (
+                  <UserImageGallery
+                    key={`imgs-${gIdx}`}
+                    images={group.images}
+                    previewLabel={t("composer.previewImage")}
+                    onPreview={(img) => setPreviewImage(img)}
+                  />
+                );
+              }
+              const { prompt, files, sourceIndex } = group.block;
+              const activeAttachment = openAttachmentKey?.startsWith(`${sourceIndex}:`)
+                ? files[Number(openAttachmentKey.slice(`${sourceIndex}:`.length))]
+                : undefined;
               return (
-                <UserImageGallery
-                  key={`imgs-${gIdx}`}
-                  images={group.images}
-                  previewLabel={t("composer.previewImage")}
-                  onPreview={(img) => setPreviewImage(img)}
-                />
-              );
-            }
-            const { prompt, files, sourceIndex } = group.block;
-            const activeAttachment = openAttachmentKey?.startsWith(`${sourceIndex}:`)
-              ? files[Number(openAttachmentKey.slice(`${sourceIndex}:`.length))]
-              : undefined;
-            return (
-              <div key={`txt-${sourceIndex}`} className="flex flex-col gap-2">
-                {prompt && <UserRichText text={prompt} />}
-                {files.length > 0 && (
-                  <div
-                    className={`flex flex-col gap-1.5 ${
-                      prompt ? "border-t-[0.5px] border-bd-subtle pt-2" : ""
-                    }`}
-                  >
-                    <div className="flex flex-wrap gap-1.5">
-                      {files.map((af, fIdx) => {
-                        const key = `${sourceIndex}:${fIdx}`;
-                        return (
-                          <button
-                            key={fIdx}
-                            type="button"
-                            onClick={() =>
-                              setOpenAttachmentKey((prev) => (prev === key ? null : key))
-                            }
-                            className="inline-flex items-center gap-1 rounded-lg border-[0.5px] border-bd-strong bg-surface/80 px-2 py-0.5 text-[11px] font-mono text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
-                          >
-                            <Paperclip className="w-3 h-3 text-accent shrink-0" />
-                            <span>{af.path}</span>
-                            {af.note && <span className="text-tx-muted">({af.note})</span>}
-                          </button>
-                        );
-                      })}
+                <div key={`txt-${sourceIndex}`} className="flex flex-col gap-2">
+                  {prompt && <UserRichText text={prompt} />}
+                  {files.length > 0 && (
+                    <div
+                      className={`flex flex-col gap-1.5 ${
+                        prompt ? "border-t-[0.5px] border-bd-subtle pt-2" : ""
+                      }`}
+                    >
+                      <div className="flex flex-wrap gap-1.5">
+                        {files.map((af, fIdx) => {
+                          const key = `${sourceIndex}:${fIdx}`;
+                          return (
+                            <button
+                              key={fIdx}
+                              type="button"
+                              onClick={() =>
+                                setOpenAttachmentKey((prev) => (prev === key ? null : key))
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg border-[0.5px] border-bd-strong bg-surface/80 px-2 py-0.5 text-[11px] font-mono text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
+                            >
+                              <Paperclip className="w-3 h-3 text-accent shrink-0" />
+                              <span>{af.path}</span>
+                              {af.note && <span className="text-tx-muted">({af.note})</span>}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {activeAttachment && activeAttachment.body && (
+                        <pre className="max-h-56 overflow-auto rounded-xl border-[0.5px] border-bd-subtle bg-surface/90 p-2.5 text-[11px] font-mono text-tx-secondary whitespace-pre-wrap break-words">
+                          {activeAttachment.body}
+                        </pre>
+                      )}
                     </div>
-                    {activeAttachment && activeAttachment.body && (
-                      <pre className="max-h-56 overflow-auto rounded-xl border-[0.5px] border-bd-subtle bg-surface/90 p-2.5 text-[11px] font-mono text-tx-secondary whitespace-pre-wrap break-words">
-                        {activeAttachment.body}
-                      </pre>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+                  )}
+                </div>
+              );
+            })}
+          </FoldableUserBubble>
+        )}
         <div className="mt-0.5">{ActionBar}</div>
         <ImagePreviewModal
           image={previewImage}
           onClose={() => setPreviewImage(null)}
+        />
+        <RewindConfirmModal request={rewindReq} onClose={() => setRewindReq(null)} />
+        <RevisionHistoryModal
+          open={revisionsOpen}
+          sessionPath={currentSessionPath}
+          onClose={() => setRevisionsOpen(false)}
         />
       </div>
     );
@@ -741,13 +1007,25 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
         </div>
       )}
 
-      {!isPending && ActionBar ? (
-        <div className="pointer-events-none relative h-[34px]">
-          <div className="pointer-events-auto absolute right-0 top-0 z-10 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 flex items-center rounded-full border-[0.5px] border-bd-subtle bg-elevated/95 px-1 py-0.5 dsw-shadow-card">
-            {ActionBar}
+      {!isPending && (ActionBar || turnUsage) ? (
+        <div className="mt-0.5 flex min-h-[28px] items-center justify-between gap-2">
+          <div>{ActionBar}</div>
+          <div className="ml-auto flex items-center gap-2">
+            {turnUsage && <TurnUsageBadge usage={turnUsage} />}
+            {msgClock && (
+              <span className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity font-mono text-[10.5px] text-tx-muted tabular-nums select-none">
+                {msgClock}
+              </span>
+            )}
           </div>
         </div>
       ) : null}
+      <RewindConfirmModal request={rewindReq} onClose={() => setRewindReq(null)} />
+      <RevisionHistoryModal
+        open={revisionsOpen}
+        sessionPath={currentSessionPath}
+        onClose={() => setRevisionsOpen(false)}
+      />
     </div>
   );
 });

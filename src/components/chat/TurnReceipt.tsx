@@ -22,6 +22,8 @@ export function TurnReceipt({ summary, turnId }: { summary: TurnDiffSummary; tur
   const runActive = useSessionStore((state) => state.isRunning);
   const planMode = useSessionStore((state) => state.current?.planMode ?? false);
 
+  if (summary.fileCount <= 0) return null;
+
   const rewind = async () => {
     if (!sessionId || !turnId || busy || rewound !== null) return;
     setBusy(true);

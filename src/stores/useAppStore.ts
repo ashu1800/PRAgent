@@ -1,6 +1,12 @@
 import { create } from "zustand";
 import { api } from "@/lib/tauri";
 import { normalizeWorkspaceOrderList } from "@/lib/agentHelpers";
+import {
+  applyDomExperiencePrefs,
+  loadExperiencePrefs,
+  saveExperiencePrefs,
+  type ExperiencePrefs,
+} from "@/lib/experiencePrefs";
 import type { AppLocale, ThinkingLevel, UiPreferences } from "@/types/ipc";
 
 export type WorkbenchTab = "files" | "changes" | "terminal" | "plan" | "tasks" | "context";
@@ -82,8 +88,10 @@ interface AppStoreState {
   autoCheckUpdates: boolean;
   enableContextMenu: boolean;
   systemNotifications: boolean;
+  experience: ExperiencePrefs;
 
   hydrateFromPrefs: (prefs: UiPreferences) => void;
+  setExperiencePrefs: (patch: Partial<ExperiencePrefs>) => void;
   setLocale: (locale: AppLocale) => void;
   setTheme: (theme: "system" | "light" | "dark") => void;
   setFontSize: (size: number) => void;
@@ -139,11 +147,11 @@ interface AppStoreState {
 
 // Last-resort copy of tokens.css --ui-font-fallback-* (read at runtime below); keep the mono stack monospace-only.
 const FALLBACK_FONT_SANS =
-  '"Noto Sans SC", "Source Han Sans SC", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif';
+  '"Claude Style Inter", "Claude Style Symbols", "Noto Sans SC", "Source Han Sans SC", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif';
 const FALLBACK_FONT_SERIF =
-  'Georgia, "Times New Roman", "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", serif';
+  '"Claude Style Noto Serif", "Noto Serif SC", "Claude Style Symbols", "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Georgia, serif';
 const FALLBACK_FONT_MONO =
-  'ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", "Cascadia Mono", Consolas, Menlo, "Source Han Sans SC", "Noto Sans SC", "Microsoft YaHei", monospace';
+  '"JetBrains Mono", ui-monospace, "SF Mono", "Fira Code", "Cascadia Mono", Consolas, Menlo, "Source Han Sans SC", "Noto Sans SC", "Microsoft YaHei", monospace';
 
 function readCssFontFallback(name: string, hardCoded: string): string {
   const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -178,10 +186,13 @@ function applyDomFonts(
         readCssFontFallback("--ui-font-fallback-sans", FALLBACK_FONT_SANS)
       )
     );
-    root.setProperty(
-      "--ui-font-serif",
-      buildFontStack("", preferLocal ? "Anthropic Serif Web Text" : null, readCssFontFallback("--ui-font-fallback-serif", FALLBACK_FONT_SERIF))
+    const serifStack = buildFontStack(
+      "",
+      preferLocal ? "Anthropic Serif Web Text" : null,
+      readCssFontFallback("--ui-font-fallback-serif", FALLBACK_FONT_SERIF)
     );
+    root.setProperty("--ui-font-serif", serifStack);
+    root.setProperty("--ui-font-prose", serifStack);
     root.setProperty(
       "--ui-font-mono",
       buildFontStack(
@@ -391,6 +402,18 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   autoCheckUpdates: true,
   enableContextMenu: false,
   systemNotifications: true,
+  experience: (() => {
+    const prefs = loadExperiencePrefs();
+    applyDomExperiencePrefs(prefs);
+    return prefs;
+  })(),
+
+  setExperiencePrefs(patch) {
+    const next = { ...get().experience, ...patch };
+    applyDomExperiencePrefs(next);
+    saveExperiencePrefs(next);
+    set({ experience: next });
+  },
 
   hydrateFromPrefs(prefs) {
     const resolved = applyDomTheme(prefs.theme, prefs.fontSize);

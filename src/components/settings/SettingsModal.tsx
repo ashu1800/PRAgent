@@ -52,6 +52,7 @@ import { ProjectTrustSettings } from "./ProjectTrustSettings";
 import { ProjectMcpSettings } from "./ProjectMcpSettings";
 import { WebSearchSettings } from "./WebSearchSettings";
 import { ScheduleSettings } from "./ScheduleSettings";
+import { ExperienceSettingsSection } from "./ExperienceSettingsSection";
 import type { PiSettings, ShellOption, ThinkingLevel } from "@/types/ipc";
 
 interface NavItem {
@@ -204,8 +205,6 @@ export const SettingsModal: React.FC = () => {
   const setTheme = useAppStore((s) => s.setTheme);
   const fontSize = useAppStore((s) => s.fontSize);
   const setFontSize = useAppStore((s) => s.setFontSize);
-  const preferLocalAnthropicFonts = useAppStore((s) => s.preferLocalAnthropicFonts);
-  const setPreferLocalAnthropicFonts = useAppStore((s) => s.setPreferLocalAnthropicFonts);
   const fontFamilySans = useAppStore((s) => s.fontFamilySans);
   const setFontFamilySans = useAppStore((s) => s.setFontFamilySans);
   const fontFamilyMono = useAppStore((s) => s.fontFamilyMono);
@@ -608,50 +607,6 @@ export const SettingsModal: React.FC = () => {
                     </SettingRow>
 
                     <SettingRow
-                      asLabel
-                      title={t("settings.preferLocalAnthropicFonts")}
-                      description={
-                        <div className="space-y-1.5">
-                          <div>{t("settings.preferLocalAnthropicFontsDesc")}</div>
-                          {preferLocalAnthropicFonts && typeof document !== "undefined" && "fonts" in document && (
-                            <div className="flex flex-wrap gap-1.5">
-                              {[
-                                { label: "Sans", face: "Anthropic Sans Web Text" },
-                                { label: "Serif (Markdown)", face: "Anthropic Serif Web Text" },
-                                { label: "Mono", face: "Anthropic Mono Variable" },
-                              ].map((item) => {
-                                let installed = false;
-                                try {
-                                  installed = document.fonts.check(`14px "${item.face}"`);
-                                } catch {
-                                  installed = false;
-                                }
-                                return (
-                                  <span
-                                    key={item.face}
-                                    className={`inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] border px-1.5 py-0.5 text-[10.5px] ${
-                                      installed
-                                        ? "border-success/30 bg-success-bg text-success"
-                                        : "border-bd-subtle bg-surface text-tx-muted"
-                                    }`}
-                                  >
-                                    <span>{installed ? "✓" : "·"}</span>
-                                    <span>{item.label}</span>
-                                  </span>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      }
-                    >
-                      <ToggleSwitch
-                        checked={preferLocalAnthropicFonts}
-                        onChange={(checked) => setPreferLocalAnthropicFonts(checked)}
-                      />
-                    </SettingRow>
-
-                    <SettingRow
                       title={t("settings.customSansFont")}
                       description={t("settings.customSansFontPlaceholder")}
                     >
@@ -705,6 +660,8 @@ export const SettingsModal: React.FC = () => {
                     </SettingRow>
                   </div>
                 </section>
+
+                <ExperienceSettingsSection />
 
                 <section>
                   <h3 className="mb-1 text-[14px] font-semibold text-tx-primary">

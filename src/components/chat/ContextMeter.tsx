@@ -19,35 +19,39 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({ stats, className = "
   const pct = Math.min(100, Math.round(ratio * 100));
   const arc = describeRingArc(ratio, METER_CENTER, METER_CENTER, METER_RADIUS);
   const color =
-    pct > 85 ? "var(--ui-danger)" : pct > 65 ? "var(--ui-warning)" : "var(--ui-accent)";
+    pct > 85
+      ? "var(--dsh-claude-context-ring-danger, var(--ui-danger))"
+      : pct > 65
+        ? "var(--dsh-claude-context-ring-warn, var(--ui-warning))"
+        : "var(--dsh-claude-context-ring-ok, var(--ui-accent))";
   const breakdown = getContextBreakdown(stats);
 
   const rows = [
     {
       key: "messages",
       label: t("stats.ctxConversation"),
-      color: "bg-accent",
+      colorVar: "var(--dsh-claude-context-messages, var(--ui-accent))",
       tokens: breakdown.messagesTokens,
       pct: breakdown.messagesPct,
     },
     {
       key: "tools",
       label: t("stats.ctxToolsDef"),
-      color: "bg-warning",
+      colorVar: "var(--dsh-claude-context-tools, var(--ui-warning))",
       tokens: breakdown.toolsTokens,
       pct: breakdown.toolsPct,
     },
     {
       key: "system",
       label: t("stats.ctxSystemPrompt"),
-      color: "bg-success",
+      colorVar: "var(--dsh-claude-context-system, var(--ui-success))",
       tokens: breakdown.systemPromptTokens,
       pct: breakdown.systemPromptPct,
     },
     {
       key: "free",
       label: t("stats.ctxFreeSpace"),
-      color: "bg-hover-solid",
+      colorVar: "var(--dsh-claude-context-free, var(--ui-border-strong))",
       tokens: breakdown.freeTokens,
       pct: breakdown.freePct,
     },
@@ -124,8 +128,12 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({ stats, className = "
                 row.tokens > 0 && (
                   <div
                     key={row.key}
-                    className={`h-full rounded-full ${row.color}`}
-                    style={{ width: `${row.pct}%`, minWidth: "3px" }}
+                    className="h-full rounded-full"
+                    style={{
+                      width: `${row.pct}%`,
+                      minWidth: "3px",
+                      backgroundColor: row.colorVar,
+                    }}
                   />
                 )
             )}
@@ -135,7 +143,10 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({ stats, className = "
             {rows.map((row) => (
               <div key={row.key} className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-tx-secondary">
-                  <span className={`h-2.5 w-2.5 shrink-0 rounded-[3px] ${row.color}`} />
+                  <span
+                    className="h-2.5 w-2.5 shrink-0 rounded-[3px]"
+                    style={{ backgroundColor: row.colorVar }}
+                  />
                   <span>{row.label}</span>
                 </div>
                 <div className="flex items-center gap-2 font-mono tabular-nums">

@@ -42,6 +42,7 @@ import {
   summarizeWorkspaceStatus,
   type SidebarSessionBadgeKind,
 } from "@/lib/sessionNotifications";
+import { isSupersededSessionPath } from "@/lib/revisionHistory";
 import { useI18n, type I18nKey } from "@/lib/i18n";
 import { appAlert, appConfirm, appPrompt } from "@/components/ui/AppDialog";
 import { BrandLogo } from "@/components/ui/BrandLogo";
@@ -628,6 +629,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     const archived = new Set(archivedSessionIds);
     for (const s of sessions) {
       if (archived.has(s.sessionId)) continue;
+      if (s.sessionId !== currentSessionId && isSupersededSessionPath(s.sessionPath)) continue;
       const project = s.projectCwd ?? s.cwd;
       const wsKey = normWs(project);
       if (hiddenKeys.has(wsKey)) continue;

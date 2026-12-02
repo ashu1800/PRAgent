@@ -1,4 +1,4 @@
-import React, { memo, useState } from "react";
+import React, { memo, useMemo, useState } from "react";
 import {
   AlertCircle,
   ChevronDown,
@@ -9,10 +9,17 @@ import { useI18n } from "@/lib/i18n";
 import { formatToolDuration } from "@/lib/agentHelpers";
 import { describeRunningCall, summarizeCompletedCalls } from "@/lib/toolSummary";
 import { markUserLayoutIntent } from "@/lib/layoutIntent";
+import { mergeFileToolCalls } from "@/lib/fileRowMerge";
 import { isToolSummaryError } from "@/lib/processSegments";
 import { useAppStore } from "@/stores/useAppStore";
 import { ToolCard, type ToolCardProps } from "./ToolCard";
 import { Collapse } from "@/components/ui/Collapse";
+import {
+  FlipDiffDigits,
+  ProcessColumnContainer,
+  RollingSummaryText,
+  TextShimmer,
+} from "@/components/chat/MotionPrimitives";
 
 export { describeRunningCall, summarizeCompletedCalls };
 
@@ -101,6 +108,8 @@ const GroupedCallsInner: React.FC<{
 }> = ({ calls, runningCall, errorCount, awaitingFollowup }) => {
   const [open, setOpen] = useState(false);
   const { locale, t } = useI18n();
+  const processLayout = useAppStore((s) => s.experience.processLayout);
+  const mergedEntries = useMemo(() => mergeFileToolCalls(calls), [calls]);
 
   const summary = runningCall
     ? describeRunningCall(runningCall, t)
@@ -110,6 +119,7 @@ const GroupedCallsInner: React.FC<{
   ).length;
   const totalDurationMs = calls.reduce((acc, c) => acc + (c.durationMs ?? 0), 0);
   const diffStat = runningCall ? null : summarizeCallsDiff(calls);
+  const isRunning = Boolean(runningCall || awaitingFollowup);
 
   return (
     <div className="my-0.5 flex min-w-0 flex-col">
@@ -129,12 +139,14 @@ const GroupedCallsInner: React.FC<{
         ) : null}
         <span
           className={`truncate ${
-            runningCall || awaitingFollowup
+            isRunning
               ? "text-tx-primary"
               : "text-tx-tertiary group-hover:text-tx-secondary"
           }`}
         >
-          {summary}
+          <TextShimmer active={isRunning} shimmerText={summary}>
+            <RollingSummaryText text={summary} />
+          </TextShimmer>
         </span>
         {runningCall ? (
           <span className="inline-flex items-center rounded-full bg-accent-subtle px-1.5 py-0 text-[10px] leading-4 font-medium text-accent shrink-0 tabular-nums">
@@ -163,15 +175,38 @@ const GroupedCallsInner: React.FC<{
             <ChevronRight className="w-3.5 h-3.5" />
           )}
         </span>
-        <CallsDiffStat diff={diffStat} />
+        {diffStat ? (
+          <FlipDiffDigits added={diffStat.addedLines} removed={diffStat.removedLines} className="ml-0.5" />
+        ) : (
+          <CallsDiffStat diff={diffStat} />
+        )}
       </button>
 
       <Collapse open={open}>
-        <div className="mt-1 mb-1 ml-[10px] pl-3 border-l-[0.5px] border-bd-strong flex flex-col gap-0.5">
-          {calls.map((c) => (
-            <ToolCard key={c.toolCallId} {...c} />
-          ))}
-        </div>
+        <ProcessColumnContainer
+          layout={processLayout}
+          open={open}
+          running={Boolean(runningCall)}
+          itemCount={mergedEntries.length}
+        >
+          {mergedEntries.map((entry) => {
+            const card = (
+              <ToolCard
+                key={entry.key}
+                {...entry.call}
+                processColumn={processLayout === "column"}
+                mergedFileCalls={entry.mergedCalls}
+              />
+            );
+            return processLayout === "column" ? (
+              <div key={entry.key} className="dsh-process-column-item">
+                {card}
+              </div>
+            ) : (
+              card
+            );
+          })}
+        </ProcessColumnContainer>
       </Collapse>
     </div>
   );
