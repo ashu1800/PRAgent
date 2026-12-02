@@ -440,6 +440,146 @@ pub fn resolve_session_model(
     find_resolved_model(providers, provider_id, model_id)
 }
 
+fn to_level_options(levels: &[&str]) -> Vec<ReasoningLevelOption> {
+    levels
+        .iter()
+        .map(|&level| ReasoningLevelOption {
+            level: level.to_string(),
+            api_value: level.to_string(),
+        })
+        .collect()
+}
+
+fn normalize_model_lookup_id(model_id: &str) -> String {
+    let trimmed = model_id.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let after_slash = trimmed.rsplit('/').next().unwrap_or(&trimmed);
+    after_slash
+        .split(':')
+        .next()
+        .unwrap_or(after_slash)
+        .to_string()
+}
+
+/// Infers `(reasoning, reasoning_levels)` for known model families so fetched or newly added
+/// models pre-populate the supported reasoning effort tiers automatically.
+pub fn infer_model_reasoning_profile(model_id: &str) -> (bool, Vec<ReasoningLevelOption>) {
+    let base = normalize_model_lookup_id(model_id);
+    if base.is_empty()
+        || base.starts_with("gpt-5-chat")
+        || base.ends_with("-non-reasoning")
+        || base.ends_with("-instruct")
+        || base.starts_with("text-embedding")
+        || base.starts_with("embedding")
+        || base.starts_with("whisper")
+        || base.starts_with("tts-")
+        || base.starts_with("dall-e")
+    {
+        return (false, Vec::new());
+    }
+
+    if base.starts_with("gpt-5.2")
+        || base.starts_with("gpt-5.3")
+        || base.starts_with("gpt-5.4")
+        || base.starts_with("gpt-5.1-codex-max")
+    {
+        let levels: &[&str] = if base.contains("-pro") {
+            &["medium", "high", "xhigh"]
+        } else {
+            &["low", "medium", "high", "xhigh"]
+        };
+        return (true, to_level_options(levels));
+    }
+    if base.starts_with("gpt-5") && base.contains("codex") {
+        return (true, to_level_options(&["low", "medium", "high"]));
+    }
+    if base.starts_with("gpt-5") {
+        let levels: &[&str] = if base.contains("-pro") {
+            &["medium", "high", "xhigh"]
+        } else {
+            &["minimal", "low", "medium", "high"]
+        };
+        return (true, to_level_options(levels));
+    }
+    if base == "o1"
+        || base.starts_with("o1-pro")
+        || base.starts_with("o1-preview")
+        || base.starts_with("o3")
+        || base.starts_with("o4")
+        || base.starts_with("codex-mini")
+    {
+        return (true, to_level_options(&["low", "medium", "high"]));
+    }
+
+    if base.starts_with("claude-opus-4-6")
+        || base.starts_with("claude-opus-4.6")
+        || base.starts_with("claude-sonnet-4-6")
+        || base.starts_with("claude-sonnet-4.6")
+    {
+        return (true, to_level_options(&["low", "medium", "high", "max"]));
+    }
+    if base.starts_with("claude-3-7-sonnet")
+        || base.starts_with("claude-3.7-sonnet")
+        || base.starts_with("claude-sonnet-4")
+        || base.starts_with("claude-opus-4")
+        || base.starts_with("claude-haiku-4-5")
+        || base.starts_with("claude-haiku-4.5")
+        || base.starts_with("claude-4")
+    {
+        return (true, to_level_options(&["low", "medium", "high"]));
+    }
+
+    if base.starts_with("glm-5")
+        || base.starts_with("glm-4.7")
+        || base.starts_with("glm-4.6")
+        || base.starts_with("glm-4.5")
+        || base.starts_with("glm-z1")
+    {
+        return (true, to_level_options(&["low", "medium", "high"]));
+    }
+
+    if base.starts_with("gemini-3") {
+        let levels: &[&str] = if base.contains("-pro") {
+            &["low", "high"]
+        } else {
+            &["minimal", "low", "medium", "high"]
+        };
+        return (true, to_level_options(levels));
+    }
+    if base.starts_with("gemini-2.5")
+        || base.starts_with("gemini-2-5")
+        || base.starts_with("gemini-2.0-flash-thinking")
+        || base.starts_with("gemini-2-0-flash-thinking")
+    {
+        return (true, to_level_options(&["low", "medium", "high"]));
+    }
+
+    if base.starts_with("grok-3-mini") || base.starts_with("grok-4") {
+        return (true, to_level_options(&["low", "high"]));
+    }
+
+    if base.starts_with("deepseek-reasoner")
+        || base.starts_with("deepseek-r1")
+        || base.starts_with("qwq")
+        || base.starts_with("qwen3")
+        || base.starts_with("kimi-k2-thinking")
+        || base.starts_with("kimi-k2.5")
+        || base.starts_with("kimi-thinking")
+        || base.starts_with("minimax-m1")
+        || base.starts_with("minimax-m2")
+        || base.starts_with("doubao-seed-1")
+        || base.contains("-r1")
+        || base.contains("reasoner")
+        || base.contains("thinking")
+    {
+        return (true, to_level_options(&["low", "medium", "high"]));
+    }
+
+    (false, Vec::new())
+}
+
 /// Checks whether a model passes the configured `enabledModels` scope filter.
 /// Empty or unset scope lists allow all configured models.
 pub fn is_model_enabled(enabled_models: Option<&[String]>, provider: &str, model_id: &str) -> bool {
@@ -544,5 +684,43 @@ mod tests {
             );
             assert_eq!(model.resolve_reasoning_effort(ThinkingLevel::Off), None);
         }
+    }
+
+    #[test]
+    fn infers_supported_reasoning_levels_for_model_families() {
+        let (r_glm, l_glm) = infer_model_reasoning_profile("glm-5.3-flash");
+        assert!(r_glm);
+        assert_eq!(
+            l_glm.iter().map(|o| o.level.as_str()).collect::<Vec<_>>(),
+            vec!["low", "medium", "high"]
+        );
+
+        let (r_gpt52, l_gpt52) = infer_model_reasoning_profile("openai/gpt-5.2-codex");
+        assert!(r_gpt52);
+        assert_eq!(
+            l_gpt52.iter().map(|o| o.level.as_str()).collect::<Vec<_>>(),
+            vec!["low", "medium", "high", "xhigh"]
+        );
+
+        let (r_opus, l_opus) = infer_model_reasoning_profile("claude-opus-4-6");
+        assert!(r_opus);
+        assert_eq!(
+            l_opus.iter().map(|o| o.level.as_str()).collect::<Vec<_>>(),
+            vec!["low", "medium", "high", "max"]
+        );
+
+        let (r_gemini3, l_gemini3) = infer_model_reasoning_profile("gemini-3-pro-preview");
+        assert!(r_gemini3);
+        assert_eq!(
+            l_gemini3
+                .iter()
+                .map(|o| o.level.as_str())
+                .collect::<Vec<_>>(),
+            vec!["low", "high"]
+        );
+
+        let (r_plain, l_plain) = infer_model_reasoning_profile("gpt-4o-mini");
+        assert!(!r_plain);
+        assert!(l_plain.is_empty());
     }
 }

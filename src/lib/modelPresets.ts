@@ -1,8 +1,184 @@
-import type { ModelPreset, ResolvedModel, ThinkingLevel } from "../types/ipc.ts";
+import type { ApiProtocol, ModelPreset, ReasoningLevelOption, ResolvedModel, ThinkingLevel } from "../types/ipc.ts";
 
 export const MODEL_PRESET_SLOTS = ["fast", "deep", "review"] as const;
 
 const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+
+function toLevelOptions(levels: readonly string[]): ReasoningLevelOption[] {
+  return levels.map((level) => ({ level, apiValue: level }));
+}
+
+function normalizeModelLookupId(modelId: string): string {
+  const trimmed = modelId.trim().toLowerCase();
+  if (!trimmed) return "";
+  const afterSlash = trimmed.includes("/") ? trimmed.slice(trimmed.lastIndexOf("/") + 1) : trimmed;
+  return afterSlash.includes(":") ? afterSlash.slice(0, afterSlash.indexOf(":")) : afterSlash;
+}
+
+export interface InferredReasoningProfile {
+  matched: boolean;
+  reasoning: boolean;
+  reasoningLevels: ReasoningLevelOption[];
+}
+
+/**
+ * Infers whether a model supports reasoning and which effort tiers it accepts based on model ID.
+ * Used when adding or fetching models in the catalog editor so tiers match the model out of the box.
+ */
+export function inferModelReasoningProfile(modelId: string): InferredReasoningProfile {
+  const base = normalizeModelLookupId(modelId);
+  if (!base) {
+    return { matched: false, reasoning: false, reasoningLevels: [] };
+  }
+
+  // Explicitly non-reasoning variants even under reasoning-capable families.
+  if (
+    base.startsWith("gpt-5-chat") ||
+    base.endsWith("-non-reasoning") ||
+    base.endsWith("-instruct") ||
+    base.startsWith("text-embedding") ||
+    base.startsWith("embedding") ||
+    base.startsWith("whisper") ||
+    base.startsWith("tts-") ||
+    base.startsWith("dall-e")
+  ) {
+    return { matched: true, reasoning: false, reasoningLevels: [] };
+  }
+
+  // OpenAI GPT-5 & o-series / Codex reasoning models
+  if (
+    base.startsWith("gpt-5.2") ||
+    base.startsWith("gpt-5.3") ||
+    base.startsWith("gpt-5.4") ||
+    base.startsWith("gpt-5.1-codex-max")
+  ) {
+    if (base.includes("-pro")) {
+      return { matched: true, reasoning: true, reasoningLevels: toLevelOptions(["medium", "high", "xhigh"]) };
+    }
+    return { matched: true, reasoning: true, reasoningLevels: toLevelOptions(["low", "medium", "high", "xhigh"]) };
+  }
+  if (base.startsWith("gpt-5") && base.includes("codex")) {
+    return { matched: true, reasoning: true, reasoningLevels: toLevelOptions(["low", "medium", "high"]) };
+  }
+  if (base.startsWith("gpt-5")) {
+    if (base.includes("-pro")) {
+      return { matched: true, reasoning: true, reasoningLevels: toLevelOptions(["medium", "high", "xhigh"]) };
+    }
+    return { matched: true, reasoning: true, reasoningLevels: toLevelOptions(["minimal", "low", "medium", "high"]) };
+  }
+  if (
+    base === "o1" ||
+    base.startsWith("o1-pro") ||
+    base.startsWith("o1-preview") ||
+    base.startsWith("o3") ||
+    base.startsWith("o4") ||
+    base.startsWith("codex-mini")
+  ) {
+    return { matched: true, reasoning: true, reasoningLevels: toLevelOptions(["low", "medium", "high"]) };
+  }
+
+  // Anthropic Claude 3.7 / 4.x / 4.5 / 4.6 models
+  if (
+    base.startsWith("claude-opus-4-6") ||
+    base.startsWith("claude-opus-4.6") ||
+    base.startsWith("claude-sonnet-4-6") ||
+    base.startsWith("claude-sonnet-4.6")
+  ) {
+    return { matched: true, reasoning: true, reasoningLevels: toLevelOptions(["low", "medium", "high", "max"]) };
+  }
+  if (
+    base.startsWith("claude-3-7-sonnet") ||
+    base.startsWith("claude-3.7-sonnet") ||
+    base.startsWith("claude-sonnet-4") ||
+    base.startsWith("claude-opus-4") ||
+    base.startsWith("claude-haiku-4-5") ||
+    base.startsWith("claude-haiku-4.5") ||
+    base.startsWith("claude-4")
+  ) {
+    return { matched: true, reasoning: true, reasoningLevels: toLevelOptions(["low", "medium", "high"]) };
+  }
+
+  // Zhipu GLM-4.5 / 4.6 / 4.7 / 5 / Z1 series
+  if (
+    base.startsWith("glm-5") ||
+    base.startsWith("glm-4.7") ||
+    base.startsWith("glm-4.6") ||
+    base.startsWith("glm-4.5") ||
+    base.startsWith("glm-z1")
+  ) {
+    return { matched: true, reasoning: true, reasoningLevels: toLevelOptions(["low", "medium", "high"]) };
+  }
+
+  // Google Gemini 2.5 / 3 / 2.0-thinking series
+  if (base.startsWith("gemini-3")) {
+    if (base.includes("-pro")) {
+      return { matched: true, reasoning: true, reasoningLevels: toLevelOptions(["low", "high"]) };
+    }
+    return { matched: true, reasoning: true, reasoningLevels: toLevelOptions(["minimal", "low", "medium", "high"]) };
+  }
+  if (
+    base.startsWith("gemini-2.5") ||
+    base.startsWith("gemini-2-5") ||
+    base.startsWith("gemini-2.0-flash-thinking") ||
+    base.startsWith("gemini-2-0-flash-thinking")
+  ) {
+    return { matched: true, reasoning: true, reasoningLevels: toLevelOptions(["low", "medium", "high"]) };
+  }
+
+  // xAI Grok reasoning models
+  if (base.startsWith("grok-3-mini") || base.startsWith("grok-4")) {
+    return { matched: true, reasoning: true, reasoningLevels: toLevelOptions(["low", "high"]) };
+  }
+
+  // DeepSeek / Qwen3 / QwQ / Kimi / MiniMax / Seed / generic reasoning tags
+  if (
+    base.startsWith("deepseek-reasoner") ||
+    base.startsWith("deepseek-r1") ||
+    base.startsWith("qwq") ||
+    base.startsWith("qwen3") ||
+    base.startsWith("kimi-k2-thinking") ||
+    base.startsWith("kimi-k2.5") ||
+    base.startsWith("kimi-thinking") ||
+    base.startsWith("minimax-m1") ||
+    base.startsWith("minimax-m2") ||
+    base.startsWith("doubao-seed-1") ||
+    base.includes("-r1") ||
+    base.includes("reasoner") ||
+    base.includes("thinking")
+  ) {
+    return { matched: true, reasoning: true, reasoningLevels: toLevelOptions(["low", "medium", "high"]) };
+  }
+
+  return { matched: false, reasoning: false, reasoningLevels: [] };
+}
+
+export function defaultReasoningLevelsForModel(
+  modelId: string,
+  protocol?: ApiProtocol
+): ReasoningLevelOption[] {
+  const inferred = inferModelReasoningProfile(modelId);
+  if (inferred.reasoningLevels.length > 0) {
+    return inferred.reasoningLevels;
+  }
+  if (protocol === "anthropic-messages") {
+    return toLevelOptions(["low", "medium", "high", "max"]);
+  }
+  return toLevelOptions(["low", "medium", "high"]);
+}
+
+export function sameReasoningLevels(
+  a?: readonly ReasoningLevelOption[],
+  b?: readonly ReasoningLevelOption[]
+): boolean {
+  const left = a ?? [];
+  const right = b ?? [];
+  if (left.length !== right.length) return false;
+  return left.every(
+    (item, idx) =>
+      item.level.toLowerCase() === right[idx].level.toLowerCase() &&
+      item.apiValue.trim() === right[idx].apiValue.trim()
+  );
+}
 
 export function modelThinkingLevels(model?: ResolvedModel | null): ThinkingLevel[] {
   if (!model?.reasoning) return ["off"];

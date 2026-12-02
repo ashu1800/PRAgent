@@ -36,9 +36,26 @@ export interface ProcessPlan {
   byEntry: Map<string, EntryProcessPlan>;
   /** Assistant entries with nothing left to render once merged parts are removed. */
   absorbed: Set<string>;
+  /** Segment key when the tail of the analyzed entries ends directly in a merged segment. */
+  trailingSegmentKey: string | null;
 }
 
-export const EMPTY_PROCESS_PLAN: ProcessPlan = { byEntry: new Map(), absorbed: new Set() };
+export const EMPTY_PROCESS_PLAN: ProcessPlan = {
+  byEntry: new Map(),
+  absorbed: new Set(),
+  trailingSegmentKey: null,
+};
+
+export const LIVE_PROCESS_ENTRY_ID = "__live_streaming_process__";
+
+export interface StreamProcessPartLike {
+  type: string;
+  thinking?: string;
+  text?: string;
+  id?: string;
+  name?: string;
+  arguments?: Record<string, unknown>;
+}
 
 /**
  * Splits the rendered entries at visible text (and any non-assistant bubble) and merges every
@@ -48,12 +65,14 @@ export const EMPTY_PROCESS_PLAN: ProcessPlan = { byEntry: new Map(), absorbed: n
 export function planProcessSegments(entries: DisplayEntry[], includeThinking: boolean): ProcessPlan {
   const byEntry = new Map<string, EntryProcessPlan>();
   let refs: ProcessRef[] = [];
-  const flush = () => {
+  let trailingSegmentKey: string | null = null;
+  const flush = (atTail = false) => {
     if (refs.length >= 2) {
       const segment: ProcessSegment = {
         key: `seg-${refs[0].entryId}-${refs[0].partIdx}`,
         refs,
       };
+      if (atTail) trailingSegmentKey = segment.key;
       refs.forEach((ref, i) => {
         let byPart = byEntry.get(ref.entryId);
         if (!byPart) {
@@ -89,7 +108,7 @@ export function planProcessSegments(entries: DisplayEntry[], includeThinking: bo
       }
     });
   }
-  flush();
+  flush(true);
 
   const absorbed = new Set<string>();
   for (const entry of entries) {
@@ -103,5 +122,86 @@ export function planProcessSegments(entries: DisplayEntry[], includeThinking: bo
     );
     if (empty) absorbed.add(entry.id);
   }
-  return { byEntry, absorbed };
+  return { byEntry, absorbed, trailingSegmentKey };
+}
+
+/**
+ * Returns true when `entries` ends in an open process sequence (tool calls or visible thinking
+ * with no subsequent visible text or non-assistant message).
+ */
+export function hasTrailingProcessEntries(
+  entries: readonly DisplayEntry[],
+  includeThinking: boolean
+): boolean {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i];
+    if (!entry || entry.kind !== "message") return false;
+    if (entry.message.role === "toolResult") continue;
+    if (entry.message.role !== "assistant") return false;
+    for (let j = entry.message.content.length - 1; j >= 0; j -= 1) {
+      const part = entry.message.content[j];
+      if (part.type === "text" && part.text.trim()) return false;
+      if (part.type === "toolCall") return true;
+      if (part.type === "thinking" && includeThinking && part.thinking.trim()) return true;
+    }
+  }
+  return false;
+}
+
+/** Returns true when the trailing persisted assistant message contains at least one tool call. */
+export function hasTrailingProcessToolCall(entries: readonly DisplayEntry[]): boolean {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i];
+    if (!entry || entry.kind !== "message") return false;
+    if (entry.message.role === "toolResult") continue;
+    if (entry.message.role !== "assistant") return false;
+    if (entry.message.content.some((p) => p.type === "toolCall")) return true;
+    if (entry.message.content.some((p) => p.type === "text" && p.text.trim())) return false;
+  }
+  return false;
+}
+
+/**
+ * Computes how many leading `streaming.parts` can fold into the active turn's trailing process row
+ * so persisted and live streaming steps share a single compact line without jumping.
+ */
+export function countMergedStreamProcessPrefix(
+  entries: readonly DisplayEntry[],
+  parts: readonly (StreamProcessPartLike | null | undefined)[] | undefined,
+  includeThinking: boolean,
+  activeThinkingIdx: number
+): number {
+  if (!parts || parts.length === 0) return 0;
+  if (!hasTrailingProcessEntries(entries, includeThinking)) return 0;
+
+  let mergeCount = 0;
+  let hasProcessContent = false;
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i];
+    if (!part) {
+      mergeCount = i + 1;
+      continue;
+    }
+    if (part.type === "toolCall" && part.id && part.name) {
+      mergeCount = i + 1;
+      hasProcessContent = true;
+      continue;
+    }
+    if (part.type === "thinking") {
+      // Keep an actively streaming thinking block in StreamingTurnSection so its 260px
+      // preview streams smoothly and collapses gracefully when answer text starts.
+      if (includeThinking && i === activeThinkingIdx && part.thinking?.trim()) {
+        break;
+      }
+      mergeCount = i + 1;
+      if (includeThinking && part.thinking?.trim()) hasProcessContent = true;
+      continue;
+    }
+    if (part.type === "text" && !part.text) {
+      mergeCount = i + 1;
+      continue;
+    }
+    break;
+  }
+  return hasProcessContent ? mergeCount : 0;
 }

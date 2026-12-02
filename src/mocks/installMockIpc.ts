@@ -140,6 +140,70 @@ async function streamReply(sessionId: string, text: string, ch: ChannelRef, save
     probe.activeRuns--;
     return;
   }
+  if (text === "测试多步MCP合并") {
+    const step1Calls = [
+      { id: `${toolCallId}-1`, name: "mcp__ssh__execute_command", args: { command: "ls -la /app" }, out: "docker-compose.yml" },
+      { id: `${toolCallId}-2`, name: "mcp__ssh__start_background_command", args: { command: "docker ps" }, out: "job_123" },
+      { id: `${toolCallId}-3`, name: "mcp__ssh__get_background_command", args: { job_id: "job_123" }, out: "healthy" },
+    ];
+    const timestamp1 = Date.now();
+    const iso1 = new Date(timestamp1).toISOString();
+    emit({ type: "messageStart", entryId, role: "assistant" });
+    step1Calls.forEach((c, idx) => {
+      emit({ type: "toolCallStart", contentIndex: idx, toolCallId: c.id, toolName: c.name });
+      emit({ type: "toolCallReady", toolCallId: c.id, toolName: c.name, arguments: c.args });
+    });
+    emit({ type: "messageEnd", entryId, stopReason: "toolUse", api: "anthropic-messages", provider: MOCK_PROVIDER, modelId: MOCK_MODEL });
+    for (const c of step1Calls) {
+      emit({ type: "toolExecStart", toolCallId: c.id, toolName: c.name });
+      emit({ type: "toolExecEnd", toolCallId: c.id, toolName: c.name, isError: false, durationMs: 420, result: { content: [{ type: "text", text: c.out }] } });
+    }
+    await sleep(80);
+    const liveCallId = `${toolCallId}-4`;
+    const liveCmd = "ps -eo pid,etime,cmd | grep docker";
+    const entry2Id = `${entryId}-step2`;
+    emit({ type: "messageStart", entryId: entry2Id, role: "assistant" });
+    emit({ type: "toolCallStart", contentIndex: 0, toolCallId: liveCallId, toolName: "mcp__ssh__execute_command" });
+    emit({ type: "toolCallReady", toolCallId: liveCallId, toolName: "mcp__ssh__execute_command", arguments: { command: liveCmd } });
+    emit({ type: "toolExecStart", toolCallId: liveCallId, toolName: "mcp__ssh__execute_command" });
+    await sleep(650);
+    emit({ type: "toolExecEnd", toolCallId: liveCallId, toolName: "mcp__ssh__execute_command", isError: false, durationMs: 650, result: { content: [{ type: "text", text: "101 02:10 dockerd" }] } });
+    emit({ type: "textDelta", contentIndex: 1, delta: "服务进程正常运行中。" });
+    emit({ type: "messageEnd", entryId: entry2Id, stopReason: "stop", api: "anthropic-messages", provider: MOCK_PROVIDER, modelId: MOCK_MODEL });
+
+    const timestamp2 = Date.now();
+    const iso2 = new Date(timestamp2).toISOString();
+    save([
+      { kind: "message", id: `${entryId}-user`, timestamp: iso1,
+        message: { role: "user", timestamp: timestamp1, content: [{ type: "text", text }] } },
+      { kind: "message", id: entryId, timestamp: iso1, message: {
+        role: "assistant",
+        content: step1Calls.map((c) => ({ type: "toolCall" as const, id: c.id, name: c.name, arguments: c.args as Record<string, unknown> })),
+        timestamp: timestamp1, stopReason: "toolUse", api: "anthropic-messages", provider: MOCK_PROVIDER, model: MOCK_MODEL,
+      } },
+      ...step1Calls.map((c, idx) => ({
+        kind: "message" as const,
+        id: `${entryId}-res-${idx}`,
+        timestamp: iso1,
+        message: { role: "toolResult" as const, toolCallId: c.id, toolName: c.name, content: [{ type: "text" as const, text: c.out }], isError: false, timestamp: timestamp1 },
+      })),
+      { kind: "message", id: entry2Id, timestamp: iso2, message: {
+        role: "assistant",
+        content: [
+          { type: "toolCall" as const, id: liveCallId, name: "mcp__ssh__execute_command", arguments: { command: liveCmd } },
+          { type: "text" as const, text: "服务进程正常运行中。" },
+        ],
+        timestamp: timestamp2, stopReason: "stop", api: "anthropic-messages", provider: MOCK_PROVIDER, model: MOCK_MODEL,
+      } },
+      { kind: "message", id: `${entry2Id}-res`, timestamp: iso2,
+        message: { role: "toolResult", toolCallId: liveCallId, toolName: "mcp__ssh__execute_command", content: [{ type: "text", text: "101 02:10 dockerd" }], isError: false, timestamp: timestamp2 } },
+    ]);
+    mockRuns.delete(sessionId);
+    emit({ type: "runFinished", sessionId, runId, status: "completed" });
+    out.end();
+    probe.activeRuns--;
+    return;
+  }
   if (text === "测试文档预览") {
     const reply = "`go vet` 无告警，全部包测试通过，文档（README + `docs/workflow.md` 7.9 节 + docs/guide.md）已更新，另见 CHANGELOG.md。";
     const timestamp = Date.now();

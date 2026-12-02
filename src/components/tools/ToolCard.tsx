@@ -36,7 +36,7 @@ import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
-import { bashCommandTitle, formatToolDuration } from "@/lib/agentHelpers";
+import { bashCommandTitle, formatCompactToolName, formatToolDuration, pickCompactToolArg } from "@/lib/agentHelpers";
 import { markUserLayoutIntent } from "@/lib/layoutIntent";
 
 /** Both task-writing tools return the same `details.timeline` receipt payload. */
@@ -223,7 +223,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
         case "timeline_reply":
           return t("tl.tool.running.reply");
         default:
-          return t("tool.running.other", { name: toolName });
+          return t("tool.running.other", { name: formatCompactToolName(toolName) });
       }
     }
     if (isDone) {
@@ -279,7 +279,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
         case "timeline_reply":
           return t("tl.tool.verb.reply");
         default:
-          return t("tool.verb.other", { name: toolName });
+          return t("tool.verb.other", { name: formatCompactToolName(toolName) });
       }
     }
     return toolName === "read"
@@ -330,7 +330,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                                             ? t("tl.tool.verb.reply")
                                             : toolName === "bash"
                                               ? t("tool.bash")
-                                              : toolName;
+                                              : formatCompactToolName(toolName);
   })();
 
   const summaryText = useMemo(() => {
@@ -421,6 +421,8 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
       return pathArg;
     }
     if (Object.keys(argumentsObj).length === 0) return "...";
+    const picked = pickCompactToolArg(argumentsObj);
+    if (picked) return picked.length > 200 ? `${picked.slice(0, 200)}…` : picked;
     // `write` carries whole file bodies in `content`; a multi-MB title attribute is unusable.
     const json = JSON.stringify(argumentsObj);
     return json.length > 200 ? `${json.slice(0, 200)}…` : json;

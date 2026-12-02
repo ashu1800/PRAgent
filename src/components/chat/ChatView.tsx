@@ -42,6 +42,10 @@ import { isCollapseBusy, isUserLayoutIntent } from "@/lib/layoutIntent";
 import { isMotionReduced } from "@/lib/motion";
 import { useShallow } from "zustand/react/shallow";
 import { taskReminderKey } from "@/lib/taskReminders";
+import {
+  countMergedStreamProcessPrefix,
+  hasTrailingProcessToolCall,
+} from "@/lib/processSegments";
 import type { PairedToolResult } from "./MessageBubble";
 import { TaskTurn, type TurnUsage } from "./TaskTurn";
 import { ThinkingBlock } from "./ThinkingBlock";
@@ -112,8 +116,12 @@ const StreamingWaitElapsed: React.FC<{ startedAt: number }> = memo(({ startedAt 
 });
 StreamingWaitElapsed.displayName = "StreamingWaitElapsed";
 
-const StreamingTurnSection: React.FC<{ hideThinking: boolean }> = memo(
-  ({ hideThinking }) => {
+const StreamingTurnSection: React.FC<{
+  hideThinking: boolean;
+  skipPartsCount?: number;
+  suppressTrailingWait?: boolean;
+}> = memo(
+  ({ hideThinking, skipPartsCount = 0, suppressTrailingWait = false }) => {
     const { t } = useI18n();
     const parts = useSessionStore(useShallow((s) => s.streaming?.parts ?? EMPTY_STREAM_PARTS));
     const thinkingStartedAt = useSessionStore((s) => s.streaming?.thinkingStartedAt);
@@ -122,6 +130,7 @@ const StreamingTurnSection: React.FC<{ hideThinking: boolean }> = memo(
     const waitingForModel = useSessionStore((s) => s.waitingForModel);
     const runStartedAt = useSessionStore((s) => s.runStartedAt);
     const showInitialWaitRow = useSessionStore((s) => {
+      if (suppressTrailingWait) return false;
       if (!(s.isRunning && s.runningSessionId === s.current?.sessionId)) return false;
       if (
         s.isCompacting ||
@@ -169,7 +178,7 @@ const StreamingTurnSection: React.FC<{ hideThinking: boolean }> = memo(
     };
 
     parts.forEach((part, idx) => {
-      if (!part) return;
+      if (idx < skipPartsCount || !part) return;
       if (part.type === "thinking") {
         if (hideThinking || !part.thinking?.trim()) {
           return;
@@ -566,6 +575,27 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         ? { visible: allTurnGroups, hiddenEntryCount: 0 }
         : windowTurnGroups(allTurnGroups, MAX_RENDERED_ENTRIES),
     [allTurnGroups, showAllEntries]
+  );
+  const groupToolCalls = useAppStore((s) => s.groupToolCalls);
+  const lastTurnEntries =
+    groupToolCalls && isRunningInSession && visibleTurnGroups.length > 0
+      ? visibleTurnGroups[visibleTurnGroups.length - 1].entries
+      : undefined;
+  const mergedLiveProcessParts = useSessionStore(
+    useShallow((s) => {
+      if (!lastTurnEntries || !s.streaming?.parts?.length) {
+        return EMPTY_STREAM_PARTS;
+      }
+      const streamParts = s.streaming.parts;
+      const activeIdx = findActiveThinkingIndex(streamParts);
+      const count = countMergedStreamProcessPrefix(
+        lastTurnEntries,
+        streamParts,
+        !hideThinking,
+        activeIdx
+      );
+      return count > 0 ? streamParts.slice(0, count) : EMPTY_STREAM_PARTS;
+    })
   );
 
   const releaseAutoStick = useCallback(() => {
@@ -1363,11 +1393,19 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
                 latestAssistantId={isLast ? latestAssistantId : undefined}
                 running={isRunningInSession && isLast}
                 isLatestTurn={isLast}
+                liveProcessParts={isLast && isRunningInSession ? mergedLiveProcessParts : undefined}
               />
             );
           })}
 
-          <StreamingTurnSection hideThinking={hideThinking} />
+          <StreamingTurnSection
+            hideThinking={hideThinking}
+            skipPartsCount={mergedLiveProcessParts.length}
+            suppressTrailingWait={Boolean(
+              lastTurnEntries &&
+                (mergedLiveProcessParts.length > 0 || hasTrailingProcessToolCall(lastTurnEntries))
+            )}
+          />
 
           <ChatStatusBanners />
           </div>

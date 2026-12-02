@@ -2,7 +2,12 @@ import React, { memo, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { markUserLayoutIntent } from "@/lib/layoutIntent";
-import { EMPTY_PROCESS_PLAN, planProcessSegments } from "@/lib/processSegments";
+import {
+  EMPTY_PROCESS_PLAN,
+  LIVE_PROCESS_ENTRY_ID,
+  planProcessSegments,
+  type StreamProcessPartLike,
+} from "@/lib/processSegments";
 import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { isUserTurnBoundary, summarizeTurnDiff } from "@/lib/chatTurns";
@@ -10,7 +15,7 @@ import { MessageBubble, type PairedToolResult } from "./MessageBubble";
 import { TurnReceipt } from "./TurnReceipt";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { Collapse } from "@/components/ui/Collapse";
-import type { DisplayEntry } from "@/types/ipc";
+import type { AssistantContentPart, DisplayEntry } from "@/types/ipc";
 
 export interface TurnUsage {
   model: string;
@@ -26,6 +31,8 @@ interface TaskTurnProps {
   latestAssistantId?: string;
   running: boolean;
   isLatestTurn?: boolean;
+  /** Leading streaming process parts merged directly into the active turn's trailing process row. */
+  liveProcessParts?: readonly (StreamProcessPartLike | undefined)[];
 }
 
 function entryTime(entry: DisplayEntry): number | null {
@@ -88,6 +95,7 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
   latestAssistantId,
   running,
   isLatestTurn = false,
+  liveProcessParts,
 }) => {
   const { t } = useI18n();
   const hasAssistant = entries.some(isAssistantEntry);
@@ -139,13 +147,56 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
     [completed, entries]
   );
 
+  const liveEntry = useMemo<DisplayEntry | null>(() => {
+    if (!running || !liveProcessParts || liveProcessParts.length === 0) return null;
+    const content: AssistantContentPart[] = [];
+    for (const part of liveProcessParts) {
+      if (!part) continue;
+      if (part.type === "toolCall" && part.id && part.name) {
+        content.push({
+          type: "toolCall",
+          id: part.id,
+          name: part.name,
+          arguments: part.arguments ?? {},
+        });
+      } else if (part.type === "thinking" && part.thinking?.trim()) {
+        content.push({
+          type: "thinking",
+          thinking: part.thinking,
+        });
+      }
+    }
+    if (content.length === 0) return null;
+    return {
+      kind: "message",
+      id: LIVE_PROCESS_ENTRY_ID,
+      timestamp: "",
+      message: {
+        role: "assistant",
+        content,
+        api: "openai-completions",
+        provider: "",
+        model: "",
+        timestamp: 0,
+      },
+    };
+  }, [running, liveProcessParts]);
+
+  const effectiveEntries = useMemo(
+    () => (liveEntry ? [...entries, liveEntry] : entries),
+    [entries, liveEntry]
+  );
+  const effectiveLatestAssistantId = liveEntry ? LIVE_PROCESS_ENTRY_ID : latestAssistantId;
+
   // Merge thinking/tool calls between two texts across the entries actually shown.
   const processPlan = useMemo(() => {
     if (!groupToolCalls || (completed && !open && !processMounted)) return EMPTY_PROCESS_PLAN;
     const finalId = completed ? pickFinalAnswer(entries)?.id : undefined;
-    const shown = entries.filter((e) => !completed || (!isUserEntry(e) && e.id !== finalId));
+    const shown = effectiveEntries.filter(
+      (e) => !completed || (!isUserEntry(e) && e.id !== finalId)
+    );
     return planProcessSegments(shown, !hideThinking);
-  }, [entries, completed, open, processMounted, groupToolCalls, hideThinking]);
+  }, [entries, effectiveEntries, completed, open, processMounted, groupToolCalls, hideThinking]);
   const processEntries = completed
     ? entries.filter(
         (entry) => !isUserEntry(entry) && (!finalEntry || entry.id !== finalEntry.id)
@@ -167,11 +218,12 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
       <MessageBubble
         entry={entry}
         toolResultMap={toolResultMap}
-        isLatestAssistant={entry.id === latestAssistantId}
+        isLatestAssistant={entry.id === effectiveLatestAssistantId}
         compactProcess={compactProcess}
         showRetry={showRetry && isUserEntry(entry)}
         processPlan={compactProcess ? undefined : processPlan.byEntry.get(entry.id)}
-        latestAssistantId={latestAssistantId}
+        trailingProcessSegmentKey={compactProcess ? null : processPlan.trailingSegmentKey}
+        latestAssistantId={effectiveLatestAssistantId}
         suppressAbortedNote={
           compactProcess &&
           processEntries.length > 0 &&
@@ -197,7 +249,7 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
       }`}
     >
       {!completed ? (
-        entries.map((entry) => renderEntry(entry))
+        effectiveEntries.map((entry) => renderEntry(entry))
       ) : (
         <>
           {userEntries.map((entry) => renderEntry(entry))}
@@ -266,11 +318,25 @@ function sameTurnUsage(a?: TurnUsage, b?: TurnUsage): boolean {
   );
 }
 
+function sameLiveProcessParts(
+  a?: readonly (StreamProcessPartLike | undefined)[],
+  b?: readonly (StreamProcessPartLike | undefined)[]
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 function areTaskTurnPropsEqual(prev: TaskTurnProps, next: TaskTurnProps): boolean {
   if (
     prev.running !== next.running ||
     prev.isLatestTurn !== next.isLatestTurn ||
     (next.isLatestTurn && prev.latestAssistantId !== next.latestAssistantId) ||
+    !sameLiveProcessParts(prev.liveProcessParts, next.liveProcessParts) ||
     prev.entries.length !== next.entries.length
   ) {
     return false;

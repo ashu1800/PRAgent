@@ -55,6 +55,8 @@ interface MessageBubbleProps {
   showRetry?: boolean;
   /** Cross-message merge plan for this entry's thinking/tool-call parts. */
   processPlan?: EntryProcessPlan;
+  /** Segment key of the active trailing process row when the turn ends on a merged segment. */
+  trailingProcessSegmentKey?: string | null;
   latestAssistantId?: string;
   /** Hide actions that act on the main session (label/fork/jump); copy stays. */
   readOnly?: boolean;
@@ -140,6 +142,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   compactProcess = false,
   showRetry = false,
   processPlan,
+  trailingProcessSegmentKey = null,
   latestAssistantId,
   readOnly = false,
   runActiveOverride,
@@ -168,15 +171,20 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   );
   const activeRunInThisSession =
     runActiveOverride ?? (isRunning && runningSessionId === currentSessionId);
-  const awaitingFollowup = useSessionStore((s) =>
-    Boolean(
-      activeRunInThisSession &&
-        isLatestAssistant &&
-        !s.isCompacting &&
-        s.waitingForModel &&
-        !s.streaming
-    )
-  );
+  const canAwaitFollowup = useSessionStore((s) => {
+    if (!activeRunInThisSession || s.isCompacting || !s.waitingForModel) return false;
+    const parts = s.streaming?.parts;
+    if (!parts || parts.length === 0) return true;
+    return !parts.some((p) => {
+      if (!p) return false;
+      if (p.type === "text" && p.text) return true;
+      if (p.type === "thinking" && !hideThinking && p.thinking?.trim()) {
+        return !parts.some((q) => q?.type === "toolCall");
+      }
+      return false;
+    });
+  });
+  const awaitingFollowup = isLatestAssistant && canAwaitFollowup;
   const forkFrom = useSessionStore((s) => s.forkFrom);
   const switchBranch = useSessionStore((s) => s.switchBranch);
   const setLabel = useSessionStore((s) => s.setLabel);
@@ -642,6 +650,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
         // Part belongs to a merged segment: render the row at its first part only.
         flush(false);
         if (planned) {
+          const isTrailingMergedSegment =
+            trailingProcessSegmentKey !== null
+              ? planned.key === trailingProcessSegmentKey
+              : idx === tailSegmentIdx;
           nodes.push(
             <ProcessSegmentRow
               key={planned.key}
@@ -649,7 +661,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
               toolResultMap={toolResultMap}
               latestAssistantId={latestAssistantId}
               runActiveOverride={runActiveOverride}
-              awaitingFollowup={awaitingFollowup && idx === tailSegmentIdx}
+              awaitingFollowup={canAwaitFollowup && isTrailingMergedSegment}
             />
           );
         }

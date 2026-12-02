@@ -16,6 +16,7 @@ import {
   extractUserPromptText,
   filterScopedModels,
   formatCacheHitRate,
+  formatCompactToolName,
   formatElapsedDuration,
   formatThinkingDuration,
   formatToolDuration,
@@ -26,15 +27,31 @@ import {
   nextPermissionPolicy,
   normalizePermissionPolicy,
   normalizeWorkspacePathKey,
+  pickCompactToolArg,
   reorderWorkspaceOrder,
   resolveWorkspaceDropTarget,
   sortWorkspaceGroups,
   toRelativeDisplayPath,
 } from "../src/lib/agentHelpers.ts";
 import { groupEntriesIntoTurns, mergePendingEntries, summarizeTurnDiff, windowTurnGroups } from "../src/lib/chatTurns.ts";
-import { isToolSummaryError, planProcessSegments } from "../src/lib/processSegments.ts";
+import {
+  countMergedStreamProcessPrefix,
+  hasTrailingProcessEntries,
+  hasTrailingProcessToolCall,
+  isToolSummaryError,
+  LIVE_PROCESS_ENTRY_ID,
+  planProcessSegments,
+} from "../src/lib/processSegments.ts";
+import { describeRunningCall, summarizeCompletedCalls } from "../src/lib/toolSummary.ts";
 import { applyContextUsage, describeRingArc, getContextBreakdown } from "../src/lib/contextStats.ts";
-import { isPresetAvailable, modelThinkingLevels, resolveThinkingLevel } from "../src/lib/modelPresets.ts";
+import {
+  defaultReasoningLevelsForModel,
+  inferModelReasoningProfile,
+  isPresetAvailable,
+  modelThinkingLevels,
+  resolveThinkingLevel,
+  sameReasoningLevels,
+} from "../src/lib/modelPresets.ts";
 import { appendTraceEvent } from "../src/lib/runTrace.ts";
 import { teamBlockers, updateTaskAttention, type TaskReminderItem } from "../src/lib/taskReminders.ts";
 import { advanceSmoothCursor } from "../src/lib/streamSmoothing.ts";
@@ -2036,5 +2053,180 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
     );
     assert.equal(remoteUrlLink, undefined);
     assert.equal(ast.children?.[1]?.type, "code");
+  });
+
+  it("infers supported reasoning levels cleanly across model families when adding models", () => {
+    const glm = inferModelReasoningProfile("glm-5.3-flash");
+    assert.equal(glm.matched, true);
+    assert.equal(glm.reasoning, true);
+    assert.deepEqual(glm.reasoningLevels.map((l) => l.level), ["low", "medium", "high"]);
+
+    const opus = inferModelReasoningProfile("claude-opus-4-6");
+    assert.equal(opus.reasoning, true);
+    assert.deepEqual(opus.reasoningLevels.map((l) => l.level), ["low", "medium", "high", "max"]);
+
+    const codex = inferModelReasoningProfile("openai/gpt-5.2-codex");
+    assert.equal(codex.reasoning, true);
+    assert.deepEqual(codex.reasoningLevels.map((l) => l.level), ["low", "medium", "high", "xhigh"]);
+
+    const nonReasoning = inferModelReasoningProfile("gpt-4o-mini");
+    assert.equal(nonReasoning.reasoning, false);
+    assert.deepEqual(nonReasoning.reasoningLevels, []);
+
+    assert.deepEqual(
+      defaultReasoningLevelsForModel("unknown-custom", "anthropic-messages").map((l) => l.level),
+      ["low", "medium", "high", "max"]
+    );
+    assert.equal(sameReasoningLevels(glm.reasoningLevels, defaultReasoningLevelsForModel("glm-5.4")), true);
+  });
+
+  it("summarizes consecutive MCP and custom tools without repeating verbs and formats running args", () => {
+    const tZh = (key: string, vars?: Record<string, string | number>) => {
+      const dict: Record<string, string> = {
+        "tool.verb.read": "已读取",
+        "tool.verb.other": "已执行 {name}",
+        "tool.verb.otherMany": "已执行 {first} 等 {count} 项",
+        "tool.running.other": "正在执行 {name}",
+      };
+      let out = dict[key] ?? key;
+      if (vars) {
+        for (const [k, v] of Object.entries(vars)) out = out.replace(`{${k}}`, String(v));
+      }
+      return out;
+    };
+    const tEn = (key: string, vars?: Record<string, string | number>) => {
+      const dict: Record<string, string> = {
+        "tool.verb.read": "Read",
+        "tool.verb.other": "Ran {name}",
+        "tool.verb.otherMany": "Ran {count} tools ({first}…)",
+        "tool.running.other": "Running {name}",
+      };
+      let out = dict[key] ?? key;
+      if (vars) {
+        for (const [k, v] of Object.entries(vars)) out = out.replace(`{${k}}`, String(v));
+      }
+      return out;
+    };
+
+    const threeMcpCalls = [
+      { toolCallId: "1", toolName: "mcp__ssh__execute_command", argumentsObj: {}, status: "done" as const },
+      { toolCallId: "2", toolName: "mcp__ssh__start_background_command", argumentsObj: {}, status: "done" as const },
+      { toolCallId: "3", toolName: "mcp__ssh__get_background_command", argumentsObj: {}, status: "done" as const },
+    ];
+    assert.equal(
+      summarizeCompletedCalls(threeMcpCalls, tZh as never, "zh-CN"),
+      "已执行 ssh · execute_command 等 3 项"
+    );
+    assert.equal(
+      summarizeCompletedCalls(threeMcpCalls, tEn as never, "en"),
+      "Ran 3 tools (ssh · execute_command…)"
+    );
+    assert.equal(
+      summarizeCompletedCalls(threeMcpCalls.slice(0, 2), tZh as never, "zh-CN"),
+      "已执行 ssh · execute_command、start_background_command"
+    );
+    assert.equal(
+      summarizeCompletedCalls(
+        [{ toolCallId: "0", toolName: "read", argumentsObj: {}, status: "done" as const }, ...threeMcpCalls],
+        tZh as never,
+        "zh-CN"
+      ),
+      "已读取，已执行 ssh · execute_command 等 3 项"
+    );
+    assert.equal(formatCompactToolName("mcp__ssh__execute_command"), "ssh · execute_command");
+    assert.equal(
+      pickCompactToolArg({ command: "ps -eo pid,etime,cmd" }),
+      "ps -eo pid,etime,cmd"
+    );
+    assert.equal(
+      describeRunningCall(
+        {
+          toolCallId: "4",
+          toolName: "mcp__ssh__execute_command",
+          argumentsObj: { command: "ps -eo pid,etime,cmd | grep docker" },
+          status: "running",
+        },
+        tZh as never
+      ),
+      "正在执行 ssh · execute_command · ps -eo pid,etime,cmd | grep docker"
+    );
+  });
+
+  it("folds leading live streaming tool calls into the trailing persisted process segment", () => {
+    const persisted = [
+      {
+        kind: "message" as const,
+        id: "u1",
+        timestamp: "2026-01-01T00:00:00Z",
+        message: { role: "user" as const, content: [{ type: "text" as const, text: "check" }], timestamp: 1 },
+      },
+      {
+        kind: "message" as const,
+        id: "a1",
+        timestamp: "2026-01-01T00:00:01Z",
+        message: {
+          role: "assistant" as const,
+          content: [{ type: "toolCall" as const, id: "tc1", name: "mcp__ssh__execute_command", arguments: {} }],
+          api: "openai-completions" as const,
+          provider: "p",
+          model: "m",
+          timestamp: 2,
+        },
+      },
+      {
+        kind: "message" as const,
+        id: "tr1",
+        timestamp: "2026-01-01T00:00:02Z",
+        message: {
+          role: "toolResult" as const,
+          toolCallId: "tc1",
+          toolName: "mcp__ssh__execute_command",
+          content: [{ type: "text" as const, text: "ok" }],
+          isError: false,
+          timestamp: 3,
+        },
+      },
+    ];
+    assert.equal(hasTrailingProcessEntries(persisted, true), true);
+    assert.equal(hasTrailingProcessToolCall(persisted), true);
+
+    // Live tool call merges into the single trailing row, leaving subsequent answer text in streaming section.
+    const mergedCount = countMergedStreamProcessPrefix(
+      persisted,
+      [
+        { type: "toolCall", id: "tc2", name: "mcp__ssh__start_background_command", arguments: {} },
+        { type: "text", text: "Done" },
+      ],
+      true,
+      -1
+    );
+    assert.equal(mergedCount, 1);
+
+    // Active streaming thinking block stays unmerged until a toolCall supersedes it.
+    assert.equal(
+      countMergedStreamProcessPrefix(persisted, [{ type: "thinking", thinking: "pondering" }], true, 0),
+      0
+    );
+
+    const withLive = [
+      ...persisted,
+      {
+        kind: "message" as const,
+        id: LIVE_PROCESS_ENTRY_ID,
+        timestamp: "",
+        message: {
+          role: "assistant" as const,
+          content: [{ type: "toolCall" as const, id: "tc2", name: "mcp__ssh__start_background_command", arguments: {} }],
+          api: "openai-completions" as const,
+          provider: "p",
+          model: "m",
+          timestamp: 0,
+        },
+      },
+    ];
+    const plan = planProcessSegments(withLive, true);
+    assert.equal(plan.trailingSegmentKey, "seg-a1-0");
+    assert.equal(plan.absorbed.has(LIVE_PROCESS_ENTRY_ID), true);
+    assert.equal(plan.byEntry.get("a1")?.get(0)?.refs.length, 2);
   });
 });

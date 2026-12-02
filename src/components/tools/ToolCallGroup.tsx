@@ -5,171 +5,20 @@ import {
   ChevronRight,
   Loader2,
 } from "lucide-react";
-import { useI18n, type I18nKey } from "@/lib/i18n";
-import { bashCommandTitle, formatToolDuration } from "@/lib/agentHelpers";
+import { useI18n } from "@/lib/i18n";
+import { formatToolDuration } from "@/lib/agentHelpers";
+import { describeRunningCall, summarizeCompletedCalls } from "@/lib/toolSummary";
 import { markUserLayoutIntent } from "@/lib/layoutIntent";
 import { isToolSummaryError } from "@/lib/processSegments";
 import { useAppStore } from "@/stores/useAppStore";
 import { ToolCard, type ToolCardProps } from "./ToolCard";
 import { Collapse } from "@/components/ui/Collapse";
 
+export { describeRunningCall, summarizeCompletedCalls };
+
 interface ToolCallGroupProps {
   calls: ToolCardProps[];
   awaitingFollowup?: boolean;
-}
-
-type TranslateFn = (key: I18nKey, vars?: Record<string, string | number>) => string;
-
-export function summarizeCompletedCalls(
-  calls: ToolCardProps[],
-  t: TranslateFn,
-  locale: string
-): string {
-  const actions: string[] = [];
-  const pushUnique = (label: string) => {
-    if (!actions.includes(label)) actions.push(label);
-  };
-  for (const c of calls) {
-    switch (c.toolName) {
-      case "bash":
-        pushUnique(t("tool.verb.bash"));
-        break;
-      case "read":
-        pushUnique(t("tool.verb.read"));
-        break;
-      case "edit":
-        pushUnique(t("tool.verb.edit"));
-        break;
-      case "write":
-        pushUnique(t("tool.verb.write"));
-        break;
-      case "grep":
-        pushUnique(t("tool.verb.grep"));
-        break;
-      case "find":
-        pushUnique(t("tool.verb.find"));
-        break;
-      case "ls":
-        pushUnique(t("tool.verb.ls"));
-        break;
-      case "web_search":
-        pushUnique(t("tool.verb.webSearch"));
-        break;
-      case "web_fetch":
-        pushUnique(t("tool.verb.webFetch"));
-        break;
-      case "exit_plan_mode":
-        pushUnique(t("tool.verb.plan"));
-        break;
-      case "ask_user":
-        pushUnique(t("question.title"));
-        break;
-      case "get_goal":
-      case "create_goal":
-      case "update_goal":
-        pushUnique(t("tool.verb.goal"));
-        break;
-      case "timeline_tree":
-        pushUnique(t("tl.tool.verb.tree"));
-        break;
-      case "timeline_task_create":
-        pushUnique(t("tl.tool.verb.taskCreate"));
-        break;
-      case "timeline_task_update":
-        pushUnique(t("tl.tool.verb.taskUpdate"));
-        break;
-      case "timeline_pull":
-        pushUnique(t("tl.tool.verb.pull"));
-        break;
-      case "timeline_read":
-        pushUnique(t("tl.tool.verb.read"));
-        break;
-      case "timeline_reply":
-        pushUnique(t("tl.tool.verb.reply"));
-        break;
-      default:
-        pushUnique(t("tool.verb.other", { name: c.toolName }));
-    }
-  }
-  return actions.join(locale === "zh-CN" ? "，" : ", ");
-}
-
-export function describeRunningCall(c: ToolCardProps, t: TranslateFn): string {
-  if (c.toolName === "ask_user") return t("question.title");
-  const arg =
-    c.toolName === "bash"
-      ? bashCommandTitle(c.argumentsObj) ||
-        (typeof c.argumentsObj?.command === "string"
-          ? c.argumentsObj.command
-          : typeof c.argumentsObj?.job_id === "string"
-            ? `job:${c.argumentsObj.job_id}`
-            : "")
-      : c.toolName === "grep" || c.toolName === "find"
-        ? typeof c.argumentsObj?.pattern === "string"
-          ? c.argumentsObj.pattern
-          : ""
-        : c.toolName === "exit_plan_mode"
-          ? typeof c.argumentsObj?.title === "string"
-            ? c.argumentsObj.title
-            : ""
-          : c.toolName === "create_goal"
-            ? typeof c.argumentsObj?.objective === "string"
-              ? c.argumentsObj.objective
-              : ""
-            : c.toolName === "web_search"
-              ? typeof c.argumentsObj?.query === "string"
-                ? c.argumentsObj.query
-                : ""
-              : c.toolName === "web_fetch"
-                ? typeof c.argumentsObj?.url === "string"
-                  ? c.argumentsObj.url
-                  : ""
-                : typeof c.argumentsObj?.path === "string"
-                  ? c.argumentsObj.path
-                  : "";
-  const verb = (() => {
-    switch (c.toolName) {
-      case "bash":
-        return t("tool.running.bash");
-      case "read":
-        return t("tool.running.read");
-      case "edit":
-        return t("tool.running.edit");
-      case "write":
-        return t("tool.running.write");
-      case "grep":
-        return t("tool.running.grep");
-      case "find":
-        return t("tool.running.find");
-      case "ls":
-        return t("tool.running.ls");
-      case "web_search":
-        return t("tool.running.webSearch");
-      case "web_fetch":
-        return t("tool.running.webFetch");
-      case "exit_plan_mode":
-        return t("tool.running.plan");
-      case "get_goal":
-      case "create_goal":
-      case "update_goal":
-        return t("tool.running.goal");
-      case "timeline_tree":
-        return t("tl.tool.running.tree");
-      case "timeline_task_create":
-        return t("tl.tool.running.taskCreate");
-      case "timeline_task_update":
-        return t("tl.tool.running.taskUpdate");
-      case "timeline_pull":
-        return t("tl.tool.running.pull");
-      case "timeline_read":
-        return t("tl.tool.running.read");
-      case "timeline_reply":
-        return t("tl.tool.running.reply");
-      default:
-        return t("tool.running.other", { name: c.toolName });
-    }
-  })();
-  return arg ? `${verb} · ${arg}` : verb;
 }
 
 export function summarizeCallsDiff(

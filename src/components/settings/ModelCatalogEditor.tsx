@@ -12,6 +12,11 @@ import { useI18n } from "@/lib/i18n";
 import { Checkbox, ToggleSwitch } from "@/components/ui/FormControls";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { ReasoningLevelsEditor } from "./ReasoningLevelsEditor";
+import {
+  defaultReasoningLevelsForModel,
+  inferModelReasoningProfile,
+  sameReasoningLevels,
+} from "@/lib/modelPresets";
 import type { ApiProtocol, ModelDefinition } from "@/types/ipc";
 
 interface ModelCatalogEditorProps {
@@ -78,6 +83,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   // back to a WeakMap so they keep their original behaviour.
   const uidMapRef = useRef<WeakMap<object, string>>(new WeakMap());
   const uidCounterRef = useRef(0);
+  const autoReasoningUidsRef = useRef<Set<string>>(new Set());
   const latestModelsRef = useRef(models);
   latestModelsRef.current = models;
   const mountedRef = useRef(true);
@@ -90,24 +96,20 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   }, []);
 
   const getUid = (obj: object): string => {
+    const pinned = uidMapRef.current.get(obj);
+    if (pinned) return pinned;
     const withKey = obj as { id?: unknown };
     if (typeof withKey.id === "string" && withKey.id) return `id:${withKey.id}`;
-    let existing = uidMapRef.current.get(obj);
-    if (!existing) {
-      uidCounterRef.current += 1;
-      existing = `uid-${uidCounterRef.current}`;
-      uidMapRef.current.set(obj, existing);
-    }
-    return existing;
+    uidCounterRef.current += 1;
+    const created = `uid-${uidCounterRef.current}`;
+    uidMapRef.current.set(obj, created);
+    return created;
   };
 
   const cloneWithUid = <T extends object>(obj: T, patch: Partial<T>): T => {
+    const uid = getUid(obj);
     const next = { ...obj, ...patch };
-    // Content-keyed objects carry their uid with them; only WeakMap ones need re-binding.
-    const withKey = obj as { id?: unknown };
-    if (!(typeof withKey.id === "string" && withKey.id)) {
-      uidMapRef.current.set(next, getUid(obj));
-    }
+    uidMapRef.current.set(next, uid);
     return next;
   };
 
@@ -116,7 +118,32 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   };
 
   const updateModelAt = (idx: number, patch: Partial<ModelDefinition>) => {
-    const next = models.map((m, i) => (i === idx ? cloneWithUid(m, patch) : m));
+    const current = models[idx];
+    if (!current) return;
+    const uid = getUid(current);
+    const hasExplicitReasoningEdit =
+      patch.reasoning !== undefined || patch.reasoningLevels !== undefined;
+
+    if (hasExplicitReasoningEdit) {
+      autoReasoningUidsRef.current.delete(uid);
+    }
+
+    const isAutoEligible =
+      autoReasoningUidsRef.current.has(uid) ||
+      (!current.id.trim() && !current.reasoning && !(current.reasoningLevels?.length));
+
+    let effectivePatch = patch;
+    if (patch.id !== undefined && !hasExplicitReasoningEdit && isAutoEligible) {
+      const inferred = inferModelReasoningProfile(patch.id);
+      effectivePatch = {
+        ...patch,
+        reasoning: inferred.reasoning,
+        reasoningLevels: inferred.reasoningLevels,
+      };
+      autoReasoningUidsRef.current.add(uid);
+    }
+
+    const next = models.map((m, i) => (i === idx ? cloneWithUid(m, effectivePatch) : m));
     onChange(next);
   };
 
@@ -124,6 +151,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
     const target = models[idx];
     if (target) {
       const uid = getUid(target);
+      autoReasoningUidsRef.current.delete(uid);
       setExpandedIds((prev) => {
         if (!(uid in prev)) return prev;
         const copy = { ...prev };
@@ -156,6 +184,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
       reasoningLevels: [],
     };
     const uid = getUid(created);
+    autoReasoningUidsRef.current.add(uid);
     onChange([...models, created]);
     setExpandedIds((prev) => ({ ...prev, [uid]: true }));
   };
@@ -178,13 +207,24 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
       let added = 0;
       for (const fm of fetched) {
         if (!byId.has(fm.id)) {
+          const inferred = inferModelReasoningProfile(fm.id);
+          const fetchedLevels = fm.reasoningLevels ?? [];
+          const reasoning = fetchedLevels.length > 0 ? true : fm.reasoning || inferred.reasoning;
+          const reasoningLevels = !reasoning
+            ? []
+            : fetchedLevels.length > 0
+              ? fetchedLevels
+              : inferred.reasoningLevels.length > 0
+                ? inferred.reasoningLevels
+                : defaultReasoningLevelsForModel(fm.id, protocol);
           merged.push({
             ...fm,
             name: fm.name || fm.id,
             contextWindow: fm.contextWindow || 128_000,
             maxTokens: fm.maxTokens || 16_000,
             input: fm.input || ["text"],
-            reasoningLevels: fm.reasoning ? fm.reasoningLevels || [] : [],
+            reasoning,
+            reasoningLevels,
           });
           added++;
         }
@@ -545,38 +585,62 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                     </div>
 
                     {/* Reasoning Toggle & Level Mappings */}
-                    <div className="space-y-2 pt-1">
-                      <label className="group flex items-center justify-between cursor-pointer">
-                        <div className="inline-flex items-center gap-1.5 text-[11px] text-tx-secondary">
-                          <span>{t("models.reasoningLevels")}</span>
-                          <HelpCircle className="w-3.5 h-3.5 text-tx-muted" />
+                    {(() => {
+                      const inferredProfile = inferModelReasoningProfile(m.id);
+                      const canAutoFillLevels =
+                        inferredProfile.matched &&
+                        (m.reasoning !== inferredProfile.reasoning ||
+                          (inferredProfile.reasoning &&
+                            !sameReasoningLevels(levels, inferredProfile.reasoningLevels)));
+                      return (
+                        <div className="space-y-2 pt-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="inline-flex items-center gap-1.5 text-[11px] text-tx-secondary">
+                                <span>{t("models.reasoningLevels")}</span>
+                                <HelpCircle className="w-3.5 h-3.5 text-tx-muted" />
+                              </span>
+                              {canAutoFillLevels && (
+                                <button
+                                  type="button"
+                                  data-testid="auto-fill-reasoning-levels"
+                                  onClick={() =>
+                                    updateModelAt(idx, {
+                                      reasoning: inferredProfile.reasoning,
+                                      reasoningLevels: inferredProfile.reasoningLevels,
+                                    })
+                                  }
+                                  className="rounded-md px-1.5 py-0.5 text-[11px] text-accent-ink hover:bg-hover transition-colors cursor-pointer"
+                                >
+                                  {t("models.autoDetectLevels")}
+                                </button>
+                              )}
+                            </div>
+
+                            <ToggleSwitch
+                              checked={m.reasoning}
+                              ariaLabel={t("models.reasoningLevels")}
+                              onChange={(nextVal) => {
+                                updateModelAt(idx, {
+                                  reasoning: nextVal,
+                                  reasoningLevels:
+                                    nextVal && levels.length === 0
+                                      ? defaultReasoningLevelsForModel(m.id, protocol)
+                                      : levels,
+                                });
+                              }}
+                            />
+                          </div>
+
+                          {m.reasoning && (
+                            <ReasoningLevelsEditor
+                              levels={levels}
+                              onChange={(reasoningLevels) => updateModelAt(idx, { reasoningLevels })}
+                            />
+                          )}
                         </div>
-
-                        <ToggleSwitch
-                          checked={m.reasoning}
-                          onChange={(nextVal) => {
-                            updateModelAt(idx, {
-                              reasoning: nextVal,
-                              reasoningLevels:
-                                nextVal && levels.length === 0
-                                  ? [
-                                      { level: "low", apiValue: "low" },
-                                      { level: "high", apiValue: "high" },
-                                      { level: "max", apiValue: "max" },
-                                    ]
-                                  : levels,
-                            });
-                          }}
-                        />
-                      </label>
-
-                      {m.reasoning && (
-                        <ReasoningLevelsEditor
-                          levels={levels}
-                          onChange={(reasoningLevels) => updateModelAt(idx, { reasoningLevels })}
-                        />
-                      )}
-                    </div>
+                      );
+                    })()}
                   </div>
                 )}
               </div>

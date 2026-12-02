@@ -249,3 +249,53 @@ test("prose markdown references open file preview and parenthesized md refs rend
   await outerLink.click();
   await expect(workbench.getByText("CHANGELOG.md").first()).toBeVisible();
 });
+
+test("adding a model auto-configures its supported reasoning levels based on model ID", async ({
+  page,
+}) => {
+  await page.goto("/?scenario=session");
+  await page.locator("aside").first().getByRole("button", { name: "设置", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "设置" });
+  await settings.getByRole("button", { name: "模型", exact: true }).click();
+  await settings.getByRole("button", { name: "编辑", exact: true }).first().click();
+  await settings.getByRole("button", { name: "添加模型", exact: true }).click();
+
+  const idInput = settings.getByPlaceholder("模型 ID，如 gpt-4o").last();
+  const reasoningToggle = settings.getByRole("switch", { name: "推理等级" }).last();
+
+  await idInput.fill("glm-5.3-flash");
+  await expect(reasoningToggle).toBeChecked();
+  await expect(settings.getByRole("combobox", { name: "档位 1" })).toHaveValue("low");
+  await expect(settings.getByRole("combobox", { name: "档位 2" })).toHaveValue("medium");
+  await expect(settings.getByRole("combobox", { name: "档位 3" })).toHaveValue("high");
+
+  await idInput.fill("claude-opus-4-6");
+  await expect(reasoningToggle).toBeChecked();
+  await expect(settings.getByRole("combobox", { name: "档位 4" })).toHaveValue("max");
+
+  await idInput.fill("gpt-4o-mini");
+  await expect(reasoningToggle).not.toBeChecked();
+});
+
+test("multi-step MCP tool calls merge live streaming step into one single row and deduplicate summary", async ({
+  page,
+}) => {
+  await page.goto("/?scenario=session");
+  const composer = page.locator("[data-composer-input]");
+  await composer.fill("测试多步MCP合并");
+  await composer.press("Enter");
+
+  // While step 4 is actively running, persisted steps 1-3 + live step 4 stay in a SINGLE row.
+  const activeSummary = page.getByRole("button", {
+    name: /正在执行 ssh · execute_command · ps -eo pid,etime,cmd \| grep docker/,
+  });
+  await expect(activeSummary).toBeVisible();
+  await expect(page.getByText("已执行 mcp__ssh__execute_command")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /已执行 ssh · execute_command/ })).toHaveCount(0);
+
+  await expect(page.getByText("服务进程正常运行中。")).toBeVisible();
+
+  // Expand completed task turn and confirm concise deduplicated MCP summary ("等 3 项").
+  await page.getByRole("button", { name: /^已完成/ }).last().click();
+  await expect(page.getByRole("button", { name: /已执行 ssh · execute_command 等 3 项/ })).toBeVisible();
+});

@@ -490,3 +490,57 @@ export function resolveWorkspaceDropTarget(
   }
   return { wsKey: rects[targetIdx].wsKey, edge };
 }
+
+export interface ParsedMcpToolName {
+  server: string;
+  method: string;
+}
+
+/** Splits `mcp__<server>__<method>` into server and method parts when applicable. */
+export function parseMcpToolName(toolName: string): ParsedMcpToolName | null {
+  const match = /^mcp__([^_]+(?:_[^_]+)*)__(.+)$/.exec(toolName);
+  if (!match) return null;
+  return { server: match[1], method: match[2] };
+}
+
+/** Formats `mcp__server__method` cleanly as `server · method` for display labels. */
+export function formatCompactToolName(toolName: string): string {
+  const parsed = parseMcpToolName(toolName);
+  return parsed ? `${parsed.server} · ${parsed.method}` : toolName;
+}
+
+const COMPACT_ARG_KEYS = [
+  "description",
+  "title",
+  "command",
+  "cmd",
+  "script",
+  "query",
+  "url",
+  "path",
+  "file",
+  "target",
+  "host",
+  "server",
+  "name",
+  "action",
+] as const;
+
+/** Extracts the most informative single-line argument preview from custom/MCP tool inputs. */
+export function pickCompactToolArg(args?: Record<string, unknown> | null): string {
+  if (!args) return "";
+  for (const key of COMPACT_ARG_KEYS) {
+    const val = args[key];
+    if (typeof val === "string") {
+      const firstLine = val.replace(/\s+/g, " ").trim();
+      if (firstLine) return firstLine;
+    }
+  }
+  for (const val of Object.values(args)) {
+    if (typeof val === "string") {
+      const firstLine = val.replace(/\s+/g, " ").trim();
+      if (firstLine) return firstLine;
+    }
+  }
+  return "";
+}

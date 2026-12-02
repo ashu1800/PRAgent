@@ -48,10 +48,12 @@ export function toolCardPropsFor(
     !paired && status === "error"
       ? live?.resultContent ?? [{ type: "text" as const, text: live?.output || interruptedText }]
       : undefined;
+  const liveArgs =
+    live?.arguments && Object.keys(live.arguments).length > 0 ? live.arguments : undefined;
   return {
     toolCallId: part.id,
     toolName: part.name,
-    argumentsObj: part.arguments,
+    argumentsObj: liveArgs ?? part.arguments,
     status,
     startedAt: live?.startedAt,
     durationMs: paired?.details?.durationMs ?? live?.durationMs,

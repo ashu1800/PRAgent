@@ -420,6 +420,116 @@ pub async fn config_fetch_models(
     parse_models_response(api, &json)
 }
 
+fn parse_explicit_reasoning_levels(
+    item: &serde_json::Value,
+) -> Option<Vec<crate::config::models::ReasoningLevelOption>> {
+    use crate::config::models::ReasoningLevelOption;
+    const VALID: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max"];
+    let raw = item
+        .get("reasoning_levels")
+        .or_else(|| item.get("reasoningLevels"))
+        .or_else(|| item.get("supported_reasoning_levels"))
+        .or_else(|| item.get("supported_reasoning_efforts"))
+        .and_then(serde_json::Value::as_array)?;
+    let mut seen = HashSet::new();
+    let mut parsed = Vec::new();
+    for entry in raw {
+        let (lvl_raw, api_raw) = if let Some(s) = entry.as_str() {
+            (s.trim(), s.trim())
+        } else if let Some(obj) = entry.as_object() {
+            let l = obj
+                .get("level")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let a = obj
+                .get("apiValue")
+                .or_else(|| obj.get("api_value"))
+                .and_then(|v| v.as_str())
+                .unwrap_or(l)
+                .trim();
+            (l, a)
+        } else {
+            continue;
+        };
+        let lower = lvl_raw.to_ascii_lowercase();
+        if VALID.contains(&lower.as_str()) && seen.insert(lower.clone()) {
+            parsed.push(ReasoningLevelOption {
+                level: lower.clone(),
+                api_value: if api_raw.is_empty() {
+                    lower
+                } else {
+                    api_raw.to_string()
+                },
+            });
+        }
+    }
+    Some(parsed)
+}
+
+fn resolve_fetched_model_reasoning(
+    id: &str,
+    item: &serde_json::Value,
+) -> (bool, Vec<crate::config::models::ReasoningLevelOption>) {
+    use crate::config::models::{infer_model_reasoning_profile, ReasoningLevelOption};
+    let (inferred_reasoning, inferred_levels) = infer_model_reasoning_profile(id);
+
+    if let Some(explicit_levels) = parse_explicit_reasoning_levels(item) {
+        if !explicit_levels.is_empty() {
+            return (true, explicit_levels);
+        }
+    }
+
+    if let Some(explicit_bool) = item
+        .get("reasoning")
+        .or_else(|| item.get("thinking"))
+        .and_then(serde_json::Value::as_bool)
+    {
+        if !explicit_bool {
+            return (false, Vec::new());
+        }
+        let levels = if inferred_levels.is_empty() {
+            ["low", "medium", "high"]
+                .iter()
+                .map(|&l| ReasoningLevelOption {
+                    level: l.to_string(),
+                    api_value: l.to_string(),
+                })
+                .collect()
+        } else {
+            inferred_levels
+        };
+        return (true, levels);
+    }
+
+    if let Some(params) = item
+        .get("supported_parameters")
+        .and_then(serde_json::Value::as_array)
+    {
+        let has_reasoning_param = params.iter().any(|v| {
+            v.as_str()
+                .is_some_and(|s| s == "reasoning" || s == "include_reasoning")
+        });
+        if has_reasoning_param {
+            let levels = if inferred_levels.is_empty() {
+                ["low", "medium", "high"]
+                    .iter()
+                    .map(|&l| ReasoningLevelOption {
+                        level: l.to_string(),
+                        api_value: l.to_string(),
+                    })
+                    .collect()
+            } else {
+                inferred_levels
+            };
+            return (true, levels);
+        }
+        return (false, Vec::new());
+    }
+
+    (inferred_reasoning, inferred_levels)
+}
+
 fn parse_models_response(
     api: ApiProtocol,
     json: &serde_json::Value,
@@ -455,12 +565,13 @@ fn parse_models_response(
                 .get("outputTokenLimit")
                 .and_then(|v| v.as_u64())
                 .map(|n| n as u32);
+            let (reasoning, reasoning_levels) = resolve_fetched_model_reasoning(id, item);
             out.push(ModelDefinition {
                 id: id.to_string(),
                 name: display,
                 api: None,
-                reasoning: id.contains("thinking") || id.contains("2.5"),
-                reasoning_levels: Vec::new(),
+                reasoning,
+                reasoning_levels,
                 input: Some(vec!["text".to_string(), "image".to_string()]),
                 context_window: cw,
                 max_tokens: mt,
@@ -493,19 +604,13 @@ fn parse_models_response(
                 .or_else(|| item.get("max_output_tokens"))
                 .and_then(|v| v.as_u64())
                 .map(|n| n as u32);
-            let lower = id.to_ascii_lowercase();
-            let reasoning = lower.contains("reasoner")
-                || lower.contains("-r1")
-                || lower.contains("thinking")
-                || lower.starts_with("o1")
-                || lower.starts_with("o3")
-                || lower.starts_with("o4");
+            let (reasoning, reasoning_levels) = resolve_fetched_model_reasoning(id, item);
             out.push(ModelDefinition {
                 id: id.to_string(),
                 name: display,
                 api: None,
                 reasoning,
-                reasoning_levels: Vec::new(),
+                reasoning_levels,
                 input: Some(vec!["text".to_string()]),
                 context_window: cw,
                 max_tokens: mt,
@@ -1178,5 +1283,49 @@ mod probe_tests {
             .unwrap();
         assert_eq!(known.outcome, ModelProbeOutcome::Passed);
         server.await.unwrap();
+    }
+
+    #[test]
+    fn parse_models_response_populates_reasoning_levels_from_metadata_and_id() {
+        let payload = serde_json::json!({
+            "data": [
+                { "id": "glm-5.3-flash" },
+                { "id": "gpt-4o-mini" },
+                { "id": "custom/openrouter-model", "supported_parameters": ["tools", "reasoning"] },
+                { "id": "custom/explicit", "supported_reasoning_levels": ["minimal", "high", "xhigh"] }
+            ]
+        });
+        let models = parse_models_response(ApiProtocol::OpenaiCompletions, &payload).unwrap();
+        let by_id: HashMap<&str, &ModelDefinition> =
+            models.iter().map(|m| (m.id.as_str(), m)).collect();
+
+        let glm = by_id["glm-5.3-flash"];
+        assert!(glm.reasoning);
+        assert_eq!(
+            glm.reasoning_levels
+                .iter()
+                .map(|l| l.level.as_str())
+                .collect::<Vec<_>>(),
+            vec!["low", "medium", "high"]
+        );
+
+        let gpt4o = by_id["gpt-4o-mini"];
+        assert!(!gpt4o.reasoning);
+        assert!(gpt4o.reasoning_levels.is_empty());
+
+        let or_model = by_id["custom/openrouter-model"];
+        assert!(or_model.reasoning);
+        assert_eq!(or_model.reasoning_levels.len(), 3);
+
+        let explicit = by_id["custom/explicit"];
+        assert!(explicit.reasoning);
+        assert_eq!(
+            explicit
+                .reasoning_levels
+                .iter()
+                .map(|l| l.level.as_str())
+                .collect::<Vec<_>>(),
+            vec!["minimal", "high", "xhigh"]
+        );
     }
 }
