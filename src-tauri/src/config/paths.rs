@@ -114,6 +114,10 @@ impl PiPaths {
         self.agent_dir.join("prompts")
     }
 
+    pub fn rules_dir(&self) -> PathBuf {
+        self.agent_dir.join("rules")
+    }
+
     pub fn global_agents_md_path(&self) -> PathBuf {
         self.agent_dir.join("AGENTS.md")
     }

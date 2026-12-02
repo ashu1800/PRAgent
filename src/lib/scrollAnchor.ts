@@ -118,7 +118,8 @@ export interface IdleSpacerTrimResult {
  * Transfers vertical height lost by automatic collapses (e.g. a streaming thinking
  * block finishing) into a temporary bottom spacer so already-rendered prose stays
  * at the same vertical position, then consumes that spacer as new content grows.
- * Caps the spacer so an idle viewport always retains readable conversation content.
+ * Caps the spacer against the usable viewport above any docked footer so blank air
+ * cannot dominate the conversation viewport.
  */
 export function adjustBottomSpacerForAutoCollapse(params: {
   currentSpacerPx: number;
@@ -127,6 +128,8 @@ export function adjustBottomSpacerForAutoCollapse(params: {
   prevScrollHeight: number;
   nextScrollHeight: number;
   clientHeight: number;
+  footerHeightPx?: number;
+  maxSpacerCapPx?: number;
   autoStick: boolean;
   absorbCollapse: boolean;
 }): BottomSpacerAdjustment {
@@ -137,6 +140,8 @@ export function adjustBottomSpacerForAutoCollapse(params: {
     prevScrollHeight,
     nextScrollHeight,
     clientHeight,
+    footerHeightPx = 0,
+    maxSpacerCapPx,
     autoStick,
     absorbCollapse,
   } = params;
@@ -150,7 +155,10 @@ export function adjustBottomSpacerForAutoCollapse(params: {
 
   const deltaContent = nextContentHeight - prevContentHeight;
   const hasOverflow = prevScrollHeight > clientHeight + EPSILON || currentSpacerPx > 0;
-  const maxSpacerPx = Math.max(0, clientHeight - MIN_CONTENT_VISIBLE_ABOVE_SPACER_PX);
+  const usableViewport = Math.max(0, clientHeight - Math.max(0, footerHeightPx));
+  const viewportCap = Math.max(0, usableViewport - MIN_CONTENT_VISIBLE_ABOVE_SPACER_PX);
+  const maxSpacerPx =
+    maxSpacerCapPx !== undefined ? Math.min(maxSpacerCapPx, viewportCap) : viewportCap;
 
   if (deltaContent < -EPSILON && absorbCollapse && hasOverflow) {
     const rawNextSpacer = currentSpacerPx + -deltaContent;

@@ -887,6 +887,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
           prevScrollHeight: prev.scrollHeight,
           nextScrollHeight: next.scrollHeight,
           clientHeight: next.clientHeight,
+          footerHeightPx: footerRef.current ? footerRef.current.getBoundingClientRect().height : 0,
           autoStick: autoStickRef.current,
           absorbCollapse,
         });
@@ -1164,7 +1165,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     autoStickRef.current = true;
     userScrolledUpRef.current = false;
     answerHoldRef.current = null;
-    if (!isRunningInSession && !isCollapseBusy()) {
+    if (!isCollapseBusy()) {
       resetBottomSpacer();
     }
     setAutoStick(true);

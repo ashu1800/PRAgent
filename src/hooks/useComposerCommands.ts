@@ -5,6 +5,7 @@ import { useSessionStore } from "@/stores/useSessionStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
+import { useRulesStore } from "@/stores/useRulesStore";
 import { api } from "@/lib/tauri";
 import {
   computeSessionMetrics,
@@ -142,6 +143,57 @@ export function useComposerCommands({
       if (raw === "/instructions") {
         setText("");
         openSettings("instructions");
+        return;
+      }
+      if (raw === "/rules" || raw.startsWith("/rules ")) {
+        const arg = raw.slice(6).trim();
+        const activeCwd = useWorkspaceStore.getState().cwd || undefined;
+        clearDraftNow();
+        if (!arg) {
+          setActiveWorkbenchTab("rules");
+          return;
+        }
+        if (arg === "on") {
+          await useRulesStore.getState().updateSettings({ enabled: true }, activeCwd);
+          flashNotice(t("rules.cmdEnabled"));
+          return;
+        }
+        if (arg === "off") {
+          await useRulesStore.getState().updateSettings({ enabled: false }, activeCwd);
+          flashNotice(t("rules.cmdDisabled"));
+          return;
+        }
+        if (arg === "clear") {
+          await useRulesStore.getState().updateSettings({ activeRuleId: "" }, activeCwd);
+          flashNotice(t("rules.cmdCleared"));
+          return;
+        }
+        if (arg === "status") {
+          const ov = await useRulesStore.getState().refresh(activeCwd);
+          if (ov) {
+            flashNotice(
+              t("rules.cmdStatus", {
+                status: ov.enabled ? t("rules.statusActive") : t("rules.statusOff"),
+                policy: ov.workspacePolicy,
+                rule: ov.activeRuleId ?? "-",
+              })
+            );
+          }
+          return;
+        }
+        if (arg.startsWith("use ")) {
+          const ruleId = arg.slice(4).trim();
+          const res = await useRulesStore
+            .getState()
+            .updateSettings({ enabled: true, activeRuleId: ruleId }, activeCwd);
+          if (res) {
+            flashNotice(t("rules.cmdActivated", { id: ruleId }));
+          } else {
+            flashNotice(useRulesStore.getState().error || t("rules.idRequired"), true);
+          }
+          return;
+        }
+        setActiveWorkbenchTab("rules");
         return;
       }
       if (raw === "/settings") {

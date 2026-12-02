@@ -31,8 +31,10 @@ import {
   Trash2,
   Download,
   RefreshCw,
+  ShieldCheck,
 } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
+import { useRulesStore } from "@/stores/useRulesStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useUpdateStore } from "@/stores/useUpdateStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
@@ -56,6 +58,8 @@ export const TitleBar: React.FC = () => {
   const activeWorkbenchTab = useAppStore((s) => s.activeWorkbenchTab);
   const workbenchOpen = useAppStore((s) => s.workbenchOpen);
   const setWorkbenchOpen = useAppStore((s) => s.setWorkbenchOpen);
+  const customRulesActive = useRulesStore((s) => s.overview?.enabled ?? false);
+  const refreshRules = useRulesStore((s) => s.refresh);
   const sessionStatusOpen = useAppStore((s) => s.sessionStatusOpen);
   const sessionPanelFits = useAppStore((s) => s.sessionPanelFits);
   const setSessionStatusOpen = useAppStore((s) => s.setSessionStatusOpen);
@@ -81,6 +85,10 @@ export const TitleBar: React.FC = () => {
   );
   const renameSession = useSessionStore((s) => s.renameSession);
   const deleteSession = useSessionStore((s) => s.deleteSession);
+
+  useEffect(() => {
+    void refreshRules(sessionCwd || undefined);
+  }, [refreshRules, sessionCwd]);
   const cwd = useWorkspaceStore((s) => s.projectCwd);
   const updateStatus = useUpdateStore((s) => s.status);
   const availableUpdate = useUpdateStore((s) => s.availableUpdate);
@@ -635,6 +643,7 @@ export const TitleBar: React.FC = () => {
           { id: "plan" as const, label: t("wb.tab.plan"), Icon: Compass },
           { id: "tasks" as const, label: t("wb.tab.tasks"), Icon: ListTodo },
           { id: "context" as const, label: t("wb.tab.context"), Icon: Cpu },
+          { id: "rules" as const, label: t("wb.tab.rules"), Icon: ShieldCheck },
         ].map(({ id, label, Icon }) => {
           const active = workbenchOpen && activeWorkbenchTab === id;
           return (
@@ -648,13 +657,19 @@ export const TitleBar: React.FC = () => {
                     setActiveWorkbenchTab(id);
                   }
                 }}
-                className={`${iconButton} ${
+                className={`relative ${iconButton} ${
                   active ? "bg-hover text-accent" : ""
                 }`}
                 aria-label={label}
                 aria-pressed={active}
               >
                 <Icon className="h-[15px] w-[15px]" />
+                {id === "rules" && customRulesActive && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-success"
+                  />
+                )}
               </button>
             </Tooltip>
           );

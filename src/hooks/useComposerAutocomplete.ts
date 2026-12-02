@@ -63,6 +63,11 @@ export function useComposerAutocomplete({
         { id: "cmd-hotkeys", label: "/hotkeys", description: t("cmd.hotkeysDesc"), insertText: "/hotkeys", kind: "command" },
         { id: "cmd-models", label: "/models", description: t("cmd.modelsDesc"), insertText: "/models", kind: "command" },
         { id: "cmd-instructions", label: "/instructions", description: t("cmd.instructionsDesc"), insertText: "/instructions", kind: "command" },
+        { id: "cmd-rules", label: "/rules", description: t("cmd.rulesDesc"), insertText: "/rules", kind: "command" },
+        { id: "cmd-rules-on", label: "/rules on", description: t("cmd.rulesOnDesc"), insertText: "/rules on", kind: "command" },
+        { id: "cmd-rules-off", label: "/rules off", description: t("cmd.rulesOffDesc"), insertText: "/rules off", kind: "command" },
+        { id: "cmd-rules-use", label: "/rules use", description: t("cmd.rulesUseDesc"), insertText: "/rules use ", kind: "command" },
+        { id: "cmd-rules-status", label: "/rules status", description: t("cmd.rulesStatusDesc"), insertText: "/rules status", kind: "command" },
         { id: "cmd-settings", label: "/settings", description: t("cmd.settingsDesc"), insertText: "/settings", kind: "command" },
         { id: "cmd-resume", label: "/resume", description: t("cmd.resumeDesc"), insertText: "/resume", kind: "command" },
         { id: "cmd-name", label: "/name", description: t("cmd.nameDesc"), insertText: "/name ", kind: "command" },
@@ -90,9 +95,13 @@ export function useComposerAutocomplete({
       const filtered = [...builtins, ...skillItems, ...promptItems]
         .filter((it) => it.label.toLowerCase().includes(q))
         .slice(0, 30);
-      setAcItems(filtered);
+      const exactLeafMatch =
+        filtered.length === 1 &&
+        filtered[0].insertText === text &&
+        !filtered[0].insertText.endsWith(" ");
+      setAcItems(exactLeafMatch ? [] : filtered);
       setAcIndex(0);
-      setAcTrigger(filtered.length > 0 ? "slash" : null);
+      setAcTrigger(!exactLeafMatch && filtered.length > 0 ? "slash" : null);
       return;
     }
 
@@ -137,7 +146,7 @@ export function useComposerAutocomplete({
 
   const applyAutocomplete = (item: AutocompleteItem) => {
     if (acTrigger === "slash") {
-      suppressSlashAcRef.current = !item.insertText.includes(" ");
+      suppressSlashAcRef.current = !item.insertText.endsWith(" ");
       setText(item.insertText);
     } else if (acTrigger === "at") {
       setText(text.replace(/@([^\s@]*)$/, item.insertText));

@@ -2023,6 +2023,21 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
     });
     assert.equal(capped.nextSpacerPx, 480);
 
+    // Subtracts docked footer height and enforces explicit maxSpacerCapPx when provided.
+    const footerAndCapBound = adjustBottomSpacerForAutoCollapse({
+      currentSpacerPx: 0,
+      prevContentHeight: 2000,
+      nextContentHeight: 1200,
+      prevScrollHeight: 2000,
+      nextScrollHeight: 1200,
+      clientHeight: 700,
+      footerHeightPx: 140,
+      maxSpacerCapPx: 300,
+      autoStick: true,
+      absorbCollapse: true,
+    });
+    assert.equal(footerAndCapBound.nextSpacerPx, 300);
+
     // Scrolling up in an idle session reclaims off-screen tail without moving the viewport.
     assert.deepEqual(
       trimBottomSpacerOnIdleScroll({

@@ -8,6 +8,7 @@ import { ChangesDiffTab } from "@/components/workbench/ChangesDiffTab";
 import { PlanPaneTab } from "@/components/workbench/PlanPaneTab";
 import { TasksPaneTab } from "@/components/workbench/TasksPaneTab";
 import { ContextStatsTab } from "@/components/workbench/ContextStatsTab";
+import { RulesPaneTab } from "@/components/workbench/RulesPaneTab";
 
 // xterm + addons (~290 KB) only matter once a terminal is opened; most sessions never do.
 const TerminalTab = lazy(() =>
@@ -22,7 +23,8 @@ const PANE_TABS: ReadonlyArray<{
     | "wb.tab.terminal"
     | "wb.tab.plan"
     | "wb.tab.tasks"
-    | "wb.tab.context";
+    | "wb.tab.context"
+    | "wb.tab.rules";
 }> = [
   { id: "files", labelKey: "wb.tab.files" },
   { id: "changes", labelKey: "wb.tab.changes" },
@@ -30,6 +32,7 @@ const PANE_TABS: ReadonlyArray<{
   { id: "plan", labelKey: "wb.tab.plan" },
   { id: "tasks", labelKey: "wb.tab.tasks" },
   { id: "context", labelKey: "wb.tab.context" },
+  { id: "rules", labelKey: "wb.tab.rules" },
 ];
 
 export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
@@ -220,6 +223,11 @@ export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
         {activeWorkbenchTab === "context" && (
           <div className="h-full">
             <ContextStatsTab />
+          </div>
+        )}
+        {activeWorkbenchTab === "rules" && (
+          <div className="h-full">
+            <RulesPaneTab />
           </div>
         )}
       </div>

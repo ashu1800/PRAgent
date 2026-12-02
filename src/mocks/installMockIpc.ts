@@ -7,7 +7,32 @@ import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import { getPresetModel, isPresetAvailable } from "@/lib/modelPresets";
 import type { NavigationRequest, NavigationResult, PullRequestLookup, RunReport, SessionSearchFilters, TaskArtifactEdit, TaskArtifactLink, TaskArtifacts, TaskEvidence, TaskEvidenceTarget } from "@/types/ipc";
 import { appendTraceEvent, type TraceRow } from "@/lib/runTrace";
-import type { AgentStreamEvent, BashJobSnapshot, DisplayEntry, GitFileDiff, GitWorkspaceDiff, ImageAttachment, McpServerConfig, McpState, McpToolExposure, ModelPreset, ModelPresetChoice, ModelPresets, ModelPresetSlot, ModelRoute, QueuedInput, SessionLoadedState, TerminalEvent, UserQuestion, UserQuestionReply, UserQuestionResult } from "@/types/ipc";
+import type {
+  AgentStreamEvent,
+  BashJobSnapshot,
+  DisplayEntry,
+  GitFileDiff,
+  GitWorkspaceDiff,
+  ImageAttachment,
+  McpServerConfig,
+  McpState,
+  McpToolExposure,
+  ModelPreset,
+  ModelPresetChoice,
+  ModelPresets,
+  ModelPresetSlot,
+  ModelRoute,
+  QueuedInput,
+  RulesOverview,
+  RulesSettingsPatch,
+  RuleSetEntry,
+  SessionLoadedState,
+  TerminalEvent,
+  UserQuestion,
+  UserQuestionReply,
+  UserQuestionResult,
+  WorkspaceRulePolicy,
+} from "@/types/ipc";
 import {
   FILE_TREE,
   GIT_DIFF,
@@ -70,6 +95,65 @@ const mockRuns = new Map<string, {
 }>();
 
 const mockRecovered = new Map<string, QueuedInput[]>();
+
+const mockRulesState: {
+  enabled: boolean;
+  activeRuleId: string | null;
+  workspacePolicy: WorkspaceRulePolicy;
+  capabilityProtocol: boolean;
+  selectedByWs: Record<string, string[]>;
+  ruleSets: RuleSetEntry[];
+} = {
+  enabled: false,
+  activeRuleId: null,
+  workspacePolicy: "fallback",
+  capabilityProtocol: true,
+  selectedByWs: {},
+  ruleSets: [
+    {
+      id: "engineering-strict",
+      name: "严谨工程规范",
+      description: "先阅读再修改、最小变更、改后验证全部测试",
+      content: "# Engineering Standards\n\n- Read target files and callers before editing.\n- Run lint and tests after edits and report exact outcomes.",
+      bytes: 122,
+      updatedAt: new Date().toISOString(),
+    },
+  ],
+};
+
+function buildMockRulesOverview(cwd?: string): RulesOverview {
+  const cleanCwd = typeof cwd === "string" && cwd.trim() ? cwd.trim().replace(/\\/g, "/").replace(/\/+$/, "") : null;
+  const selected = cleanCwd ? (mockRulesState.selectedByWs[cleanCwd] ?? []) : [];
+  const candidates = cleanCwd
+    ? [
+        {
+          path: `${cleanCwd}/AGENTS.md`,
+          relPath: "AGENTS.md",
+          filename: "AGENTS.md",
+          bytes: 42,
+          selected: selected.includes("AGENTS.md"),
+        },
+        {
+          path: `${cleanCwd}/CLAUDE.md`,
+          relPath: "CLAUDE.md",
+          filename: "CLAUDE.md",
+          bytes: 28,
+          selected: selected.includes("CLAUDE.md"),
+        },
+      ]
+    : [];
+  return {
+    rulesDir: "C:/Users/demo/.pragent/rules",
+    enabled: mockRulesState.enabled,
+    activeRuleId: mockRulesState.activeRuleId,
+    workspacePolicy: mockRulesState.workspacePolicy,
+    capabilityProtocol: mockRulesState.capabilityProtocol,
+    workspaceKey: cleanCwd,
+    selectedWorkspaceRelPaths: selected,
+    ruleSets: [...mockRulesState.ruleSets],
+    workspaceCandidates: candidates,
+  };
+}
 
 function emitMockQueue(sessionId: string, run: NonNullable<ReturnType<typeof mockRuns.get>>) {
   run.emit({
@@ -1033,6 +1117,48 @@ export function installMockIpc() {
           return `C:/Users/demo/.${String(p.target ?? "pragent")}/${p.kind === "override" ? "AGENTS.override.md" : "AGENTS.md"}`;
         case "instructions_delete_global_file":
           return null;
+        case "rules_get_state":
+          return buildMockRulesOverview(typeof p.cwd === "string" ? p.cwd : undefined);
+        case "rules_update_settings": {
+          const patch = (p.patch ?? {}) as RulesSettingsPatch;
+          const cwdStr = typeof p.cwd === "string" ? p.cwd.trim().replace(/\\/g, "/").replace(/\/+$/, "") : undefined;
+          if (typeof patch.enabled === "boolean") mockRulesState.enabled = patch.enabled;
+          if (patch.activeRuleId !== undefined) {
+            mockRulesState.activeRuleId = patch.activeRuleId.trim() || null;
+          }
+          if (patch.workspacePolicy) mockRulesState.workspacePolicy = patch.workspacePolicy;
+          if (typeof patch.capabilityProtocol === "boolean") {
+            mockRulesState.capabilityProtocol = patch.capabilityProtocol;
+          }
+          if (Array.isArray(patch.selectedWorkspaceRelPaths) && cwdStr) {
+            mockRulesState.selectedByWs[cwdStr] = [...patch.selectedWorkspaceRelPaths];
+          }
+          return buildMockRulesOverview(cwdStr);
+        }
+        case "rules_save_ruleset": {
+          const id = String(p.id ?? "").trim();
+          const name = String(p.name ?? id).trim() || id;
+          const description = String(p.description ?? "").trim();
+          const content = String(p.content ?? "");
+          const entry: RuleSetEntry = {
+            id,
+            name,
+            description,
+            content,
+            bytes: content.length,
+            updatedAt: new Date().toISOString(),
+          };
+          const idx = mockRulesState.ruleSets.findIndex((r) => r.id === id);
+          if (idx >= 0) mockRulesState.ruleSets[idx] = entry;
+          else mockRulesState.ruleSets.push(entry);
+          return buildMockRulesOverview(typeof p.cwd === "string" ? p.cwd : undefined);
+        }
+        case "rules_delete_ruleset": {
+          const id = String(p.id ?? "").trim();
+          mockRulesState.ruleSets = mockRulesState.ruleSets.filter((r) => r.id !== id);
+          if (mockRulesState.activeRuleId === id) mockRulesState.activeRuleId = null;
+          return buildMockRulesOverview(typeof p.cwd === "string" ? p.cwd : undefined);
+        }
         case "skills_list_all":
           return currentSkillsOverview(p.cwd);
         case "skills_set_enabled": {

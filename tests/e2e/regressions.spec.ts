@@ -105,6 +105,7 @@ test("wheeling inside the streaming thinking block does not drop auto-stick or h
         ready: true as const,
         innerScrollTop: inner.scrollTop,
         innerOverflow: inner.scrollHeight - inner.clientHeight,
+        innerDistanceFromBottom: inner.scrollHeight - inner.scrollTop - inner.clientHeight,
         thinkingBottom: inner.getBoundingClientRect().bottom,
         composerTop: composerBox.getBoundingClientRect().top,
         jumpButton: Boolean(
@@ -126,6 +127,10 @@ test("wheeling inside the streaming thinking block does not drop auto-stick or h
   // Wait until the block exceeds its 260px scroll cap, so a wheel tick really scrolls it.
   await expect.poll(innerOverflow, { timeout: 60_000 }).toBeGreaterThan(60);
   await expect.poll(() => distanceFromBottom(page)).toBeLessThan(4);
+  // Ensure inner thinking viewport actively tracks the latest streamed output near the bottom.
+  await expect
+    .poll(async () => (await readyGeometry()).innerDistanceFromBottom, { timeout: 10_000 })
+    .toBeLessThan(16);
   const before = await readyGeometry();
   expect(before.jumpButton).toBe(false);
   expect(before.innerScrollTop).toBeGreaterThan(0);

@@ -253,6 +253,61 @@ impl WebSearchSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkspaceRulePolicy {
+    #[default]
+    Fallback,
+    Strict,
+    Always,
+}
+
+impl WorkspaceRulePolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fallback => "fallback",
+            Self::Strict => "strict",
+            Self::Always => "always",
+        }
+    }
+}
+
+/// Hot-toggleable runtime rules, workspace instruction selection, and capability routing policy.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CustomRulesSettings {
+    /// Master hot switch (`true` enables custom rules & policies immediately without restart).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Active rule-set ID stored under `~/.pragent/rules/<id>.md`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_rule_id: Option<String>,
+    /// Merge strategy for workspace instructions (`fallback` | `strict` | `always`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_policy: Option<WorkspaceRulePolicy>,
+    /// Inject capability selection protocol (read `<available_skills>` & MCP catalog first).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capability_protocol: Option<bool>,
+    /// Checked workspace rule files per canonical project path (relative paths).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub selected_workspace_files: HashMap<String, Vec<String>>,
+}
+
+impl CustomRulesSettings {
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.unwrap_or(false)
+    }
+
+    pub fn effective_workspace_policy(&self) -> WorkspaceRulePolicy {
+        self.workspace_policy
+            .unwrap_or(WorkspaceRulePolicy::Fallback)
+    }
+
+    pub fn is_capability_protocol_enabled(&self) -> bool {
+        self.is_enabled() && self.capability_protocol.unwrap_or(true)
+    }
+}
+
 pub const DEFAULT_PROJECT_DOC_MAX_BYTES: usize = 32 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -313,6 +368,9 @@ pub struct PiSettings {
     /// Whether to also load Codex global instructions from $CODEX_HOME / ~/.codex (default: true).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enable_codex_global_guidance: Option<bool>,
+    /// Hot-toggleable custom ruleset and capability routing preferences.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_rules: Option<CustomRulesSettings>,
     /// Preserves unknown fields from native Pi (extensions, packages, etc.)
     #[serde(flatten)]
     pub unknown_fields: HashMap<String, serde_json::Value>,

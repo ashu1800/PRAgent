@@ -8,6 +8,7 @@ import {
   Plus,
   Shield,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Target,
   Terminal,
@@ -20,6 +21,7 @@ import { useSessionStore } from "@/stores/useSessionStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
+import { useRulesStore } from "@/stores/useRulesStore";
 import {
   filterScopedModels,
   normalizePermissionPolicy,
@@ -76,6 +78,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const currentPlanMode = useSessionStore((s) => s.current?.planMode);
   const thinkingLevel = useSessionStore((s) => s.current?.thinkingLevel);
   const goalState = useSessionStore((s) => s.current?.goalState);
+  const rulesOverview = useRulesStore((s) => s.overview);
   const contextStats = useSessionStore((s) => s.current?.contextStats);
   const isRunning = useSessionStore((s) => s.isRunning);
   const isCompacting = useSessionStore((s) => s.isCompacting);
@@ -98,6 +101,11 @@ export const Composer: React.FC<ComposerProps> = ({
   const cwd = useWorkspaceStore((s) => s.cwd);
   const projectCwd = useWorkspaceStore((s) => s.projectCwd);
   const { t } = useI18n();
+  const activeCustomRuleName = useMemo(() => {
+    if (!rulesOverview?.enabled) return null;
+    const match = rulesOverview.ruleSets.find((r) => r.id === rulesOverview.activeRuleId);
+    return match?.name ?? t("rules.pillActive");
+  }, [rulesOverview, t]);
 
   const [notice, setNotice] = useState<{ text: string; isError: boolean } | null>(null);
   const [permMenuOpen, setPermMenuOpen] = useState(false);
@@ -633,7 +641,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   : "rounded-[14px]"
               } ${planMode ? "ring-1 ring-warning/40" : ""}`}
             >
-              <div className="flex-1 min-w-0 max-h-[180px] overflow-y-auto py-0.5">
+              <div className="flex-1 min-w-0 py-0.5">
                 {composerEditorNode}
               </div>
               {actionControls}
@@ -774,6 +782,19 @@ export const Composer: React.FC<ComposerProps> = ({
                 <span>
                   {`${t("goal.badge")} ${goalState.roundsUsed}/${goalState.maxGoalRounds}`}
                 </span>
+              </button>
+            </Tooltip>
+          )}
+
+          {activeCustomRuleName && (
+            <Tooltip content={t("rules.pillTip")}>
+              <button
+                type="button"
+                onClick={() => useAppStore.getState().setActiveWorkbenchTab("rules")}
+                className="inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] bg-success-bg px-1.5 py-0.5 text-[11px] font-medium text-success transition-colors hover:opacity-90 cursor-pointer"
+              >
+                <ShieldCheck className="w-3 h-3 shrink-0" strokeWidth={1.6} />
+                <span className="max-w-[110px] truncate">{activeCustomRuleName}</span>
               </button>
             </Tooltip>
           )}

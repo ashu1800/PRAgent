@@ -465,7 +465,55 @@ export interface PiSettings {
   projectDocMaxBytes?: number;
   projectDocFallbackFilenames?: string[];
   enableCodexGlobalGuidance?: boolean;
+  customRules?: CustomRulesSettings;
   [key: string]: unknown;
+}
+
+export type WorkspaceRulePolicy = "fallback" | "strict" | "always";
+
+export interface CustomRulesSettings {
+  enabled?: boolean;
+  activeRuleId?: string | null;
+  workspacePolicy?: WorkspaceRulePolicy;
+  capabilityProtocol?: boolean;
+  selectedWorkspaceFiles?: Record<string, string[]>;
+}
+
+export interface RuleSetEntry {
+  id: string;
+  name: string;
+  description: string;
+  content: string;
+  bytes: number;
+  updatedAt: string;
+}
+
+export interface WorkspaceRuleCandidate {
+  path: string;
+  relPath: string;
+  filename: string;
+  bytes: number;
+  selected: boolean;
+}
+
+export interface RulesOverview {
+  rulesDir: string;
+  enabled: boolean;
+  activeRuleId?: string | null;
+  workspacePolicy: WorkspaceRulePolicy;
+  capabilityProtocol: boolean;
+  workspaceKey?: string | null;
+  selectedWorkspaceRelPaths: string[];
+  ruleSets: RuleSetEntry[];
+  workspaceCandidates: WorkspaceRuleCandidate[];
+}
+
+export interface RulesSettingsPatch {
+  enabled?: boolean;
+  activeRuleId?: string;
+  workspacePolicy?: WorkspaceRulePolicy;
+  capabilityProtocol?: boolean;
+  selectedWorkspaceRelPaths?: string[];
 }
 
 export type AgentsMdScope = "codexGlobal" | "global" | "project";
@@ -683,7 +731,7 @@ export interface UiPreferences {
   sidebarWidth?: number;
   workbenchOpen: boolean;
   workbenchWidth: number;
-  activeWorkbenchTab: "files" | "changes" | "terminal" | "plan" | "tasks" | "context";
+  activeWorkbenchTab: "files" | "changes" | "terminal" | "plan" | "tasks" | "context" | "rules";
   sessionStatusOpen?: boolean;
   preferLocalAnthropicFonts?: boolean;
   fontFamilySans?: string;

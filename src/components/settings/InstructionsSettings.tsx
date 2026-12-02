@@ -278,6 +278,23 @@ export const InstructionsSettings: React.FC = () => {
         </div>
       )}
 
+      <div className="flex items-center justify-between gap-3 rounded-xl border border-bd-subtle bg-surface px-3.5 py-2.5">
+        <div className="min-w-0">
+          <div className="text-[12.5px] font-medium text-tx-primary">{t("rules.title")}</div>
+          <p className="mt-0.5 text-[11.5px] text-tx-muted">{t("rules.settingsHint")}</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            useAppStore.getState().setActiveWorkbenchTab("rules");
+            useAppStore.getState().closeSettings();
+          }}
+          className="shrink-0 rounded-[var(--ui-radius-pill)] bg-accent-subtle px-3 py-1 text-[11.5px] font-medium text-accent hover:bg-accent/20 transition-colors cursor-pointer"
+        >
+          {t("rules.openDrawer")}
+        </button>
+      </div>
+
       {/* Global Editor Section */}
       <section className="space-y-3 rounded-xl border border-bd-subtle bg-surface/60 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">

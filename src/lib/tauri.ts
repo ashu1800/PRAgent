@@ -585,6 +585,35 @@ export const api = {
     return invoke("instructions_delete_global_file", { target, kind });
   },
 
+  // Hot-Toggle Rules & Workspace Instruction Policies
+  rulesGetState(cwd?: string): Promise<import("@/types/ipc").RulesOverview> {
+    return invoke("rules_get_state", { cwd });
+  },
+
+  rulesUpdateSettings(
+    patch: import("@/types/ipc").RulesSettingsPatch,
+    cwd?: string
+  ): Promise<import("@/types/ipc").RulesOverview> {
+    return invoke("rules_update_settings", { patch, cwd });
+  },
+
+  rulesSaveRuleset(
+    id: string,
+    name: string,
+    description: string,
+    content: string,
+    cwd?: string
+  ): Promise<import("@/types/ipc").RulesOverview> {
+    return invoke("rules_save_ruleset", { id, name, description, content, cwd });
+  },
+
+  rulesDeleteRuleset(
+    id: string,
+    cwd?: string
+  ): Promise<import("@/types/ipc").RulesOverview> {
+    return invoke("rules_delete_ruleset", { id, cwd });
+  },
+
   // Skills Management
   skillsListAll(cwd?: string): Promise<SkillsOverview> {
     return invoke("skills_list_all", { cwd });

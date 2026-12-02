@@ -41,4 +41,131 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await usageBtn.click();
     await expect(page.getByRole("dialog", { name: "本轮用量" })).toBeVisible();
   });
+
+  test("keeps a single scrollbar in inline composer and advances smooth caret onto the new line after Shift+Enter", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?scenario=session");
+
+    const editor = page.locator("[data-composer-input]");
+    await editor.click();
+    await editor.type("first line");
+
+    const offsetLine1 = await page.evaluate(() => {
+      const caret = document.querySelector<HTMLElement>(".dsh-smooth-caret");
+      const ed = document.querySelector<HTMLElement>("[data-composer-input]");
+      return caret && ed ? caret.getBoundingClientRect().top - ed.getBoundingClientRect().top : null;
+    });
+    expect(offsetLine1).not.toBeNull();
+
+    await page.keyboard.press("Shift+Enter");
+    await page.waitForTimeout(120);
+
+    const afterFirstBreak = await page.evaluate(() => {
+      const caret = document.querySelector<HTMLElement>(".dsh-smooth-caret");
+      const ed = document.querySelector<HTMLElement>("[data-composer-input]");
+      return caret && ed
+        ? { visible: true, offsetY: caret.getBoundingClientRect().top - ed.getBoundingClientRect().top }
+        : { visible: false, offsetY: null };
+    });
+    if (afterFirstBreak.visible && afterFirstBreak.offsetY !== null) {
+      expect(afterFirstBreak.offsetY).toBeGreaterThanOrEqual(offsetLine1! + 16);
+    }
+
+    await page.keyboard.press("Shift+Enter");
+    await editor.type("third line");
+    await page.waitForTimeout(120);
+
+    const afterThirdLine = await page.evaluate(() => {
+      const caret = document.querySelector<HTMLElement>(".dsh-smooth-caret");
+      const ed = document.querySelector<HTMLElement>("[data-composer-input]");
+      return {
+        text: ed?.innerText ?? "",
+        caretOffsetY:
+          caret && ed ? caret.getBoundingClientRect().top - ed.getBoundingClientRect().top : null,
+      };
+    });
+    expect(afterThirdLine.text).toContain("third line");
+    expect(afterThirdLine.caretOffsetY).not.toBeNull();
+    expect(afterThirdLine.caretOffsetY!).toBeGreaterThanOrEqual(offsetLine1! + 32);
+
+    // Fill enough lines to force vertical overflow and verify only ONE vertical scroller exists in the box.
+    const manyLines = Array.from({ length: 20 }, (_, i) => `line ${i + 1}`).join("\n");
+    await editor.fill(manyLines);
+    const scrollerCount = await page.evaluate(() => {
+      const box = document.querySelector<HTMLElement>('[data-composer-box="true"]');
+      if (!box) return -1;
+      const all = [box, ...Array.from(box.querySelectorAll<HTMLElement>("*"))];
+      return all.filter((el) => {
+        const oy = getComputedStyle(el).overflowY;
+        return (oy === "auto" || oy === "scroll") && el.scrollHeight > el.clientHeight + 2;
+      }).length;
+    });
+    expect(scrollerCount).toBe(1);
+  });
+
+  test("submitting a tall foldable user prompt does not inflate bottom spacer or drop auto-stick", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?scenario=long&speed=slow");
+
+    const editor = page.locator("[data-composer-input]");
+    const tallPrompt = Array.from({ length: 35 }, (_, i) => `局部变量 行_${i + 1} = "${"x".repeat(24)}"`).join("\n");
+    await editor.fill(tallPrompt);
+    await editor.press("Enter");
+
+    await expect(page.locator("[data-user-bubble]").last()).toHaveClass(/dsh-message-fold-collapsed/);
+
+    const layout = await page.evaluate(() => {
+      const spacer = document.querySelector<HTMLElement>('[data-bottom-spacer="true"]');
+      const jumpBtn = document.querySelector('button[aria-label*="底部"], button[aria-label*="bottom" i]');
+      return {
+        spacerHeight: spacer ? Math.round(spacer.getBoundingClientRect().height) : 0,
+        hasJumpButton: Boolean(jumpBtn),
+      };
+    });
+    expect(layout.spacerHeight).toBeLessThanOrEqual(40);
+    expect(layout.hasJumpButton).toBe(false);
+  });
+
+  test("toggles hot rules drawer, activates rule set, and handles /rules slash commands", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?scenario=session");
+
+    // Open Rules & Policy drawer directly from TitleBar.
+    const rulesBtn = page.getByRole("button", { name: /^规则$|^Rules$/ });
+    await expect(rulesBtn).toBeVisible();
+    await rulesBtn.click();
+
+    await expect(page.getByText(/规则与策略（可热开关）|Rules & Policy \(Hot Toggle\)/)).toBeVisible();
+
+    // Activate starter preset rule set (auto-enables master hot toggle).
+    const useBtn = page.getByRole("button", { name: /^启用$|^Use$/ }).first();
+    await expect(useBtn).toBeVisible();
+    await useBtn.click();
+    await expect(page.getByText(/已启用 · 热生效|Active · Live/)).toBeVisible();
+
+    // Composer status bar should display the active rule set badge.
+    await expect(page.getByRole("button", { name: /^严谨工程规范$|^Rules Active$/ })).toBeVisible();
+
+    // Switch workspace merge policy to Strict.
+    await page.getByRole("button", { name: /Strict/i }).click();
+
+    // Toggle off via `/rules off` slash command in Composer.
+    const editor = page.locator("[data-composer-input]");
+    await editor.click();
+    await editor.fill("/rules off");
+    await editor.press("Enter");
+    await expect(page.getByText(/已关闭 · 原生模式|Off · Native/)).toBeVisible();
+    await expect(page.getByRole("button", { name: /^严谨工程规范$|^Rules Active$/ })).toHaveCount(0);
+
+    // Toggle back on via `/rules on`.
+    await editor.fill("/rules on");
+    await editor.press("Enter");
+    await expect(page.getByText(/已启用 · 热生效|Active · Live/)).toBeVisible();
+  });
 });

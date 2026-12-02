@@ -1,5 +1,6 @@
 pub mod agents_md;
 pub mod prompts;
+pub mod rules;
 pub mod skills;
 
 use std::path::Path;

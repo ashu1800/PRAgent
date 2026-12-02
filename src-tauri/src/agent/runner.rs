@@ -1072,6 +1072,7 @@ async fn run_loop(
         Option<Vec<String>>,
         Option<String>,
         Option<String>,
+        String,
     );
     let mut cached_system_key: Option<SystemPromptCacheKey> = None;
     let mut cached_system_prompt = String::new();
@@ -1378,7 +1379,13 @@ async fn run_loop(
             }
         }
 
-        // Keep base system prompt bytes stable across turns unless cwd, shell override, tool selection, or CLI prompt overrides changed
+        let rules_fp = crate::resources::rules::active_rules_cache_fingerprint(
+            &paths,
+            &cwd,
+            project_trust.as_ref(),
+            settings.custom_rules.as_ref(),
+        );
+        // Keep base system prompt bytes stable across turns unless cwd, shell override, tool selection, CLI prompt overrides, or hot rules changed
         let sys_key: SystemPromptCacheKey = (
             cwd.clone(),
             project_trust.clone(),
@@ -1386,6 +1393,7 @@ async fn run_loop(
             effective_tool_selection.clone(),
             options.custom_system_prompt.clone(),
             options.append_system_prompt.clone(),
+            rules_fp,
         );
         if cached_system_key.as_ref() != Some(&sys_key) {
             cached_system_prompt = if workspace_read_only {
@@ -1407,6 +1415,7 @@ async fn run_loop(
                         selected_tools: effective_tool_selection.as_deref(),
                         custom_system_prompt: options.custom_system_prompt.as_deref(),
                         append_system_prompt: options.append_system_prompt.as_deref(),
+                        custom_rules: settings.custom_rules.as_ref(),
                     },
                 )
             };

@@ -9,9 +9,44 @@ export interface SmoothCaretState {
   height: number;
 }
 
+interface BreakAnchor {
+  lineBreak: HTMLBRElement;
+  before: boolean;
+}
+
+function findNearestBreak(range: Range): BreakAnchor | null {
+  const container = range.startContainer;
+  const offset = range.startOffset;
+  if (container instanceof HTMLBRElement) {
+    return { lineBreak: container, before: offset === 0 };
+  }
+  if (container instanceof Text) {
+    const parent = container.parentNode;
+    if (!parent) return null;
+    const index = Array.prototype.indexOf.call(parent.childNodes, container);
+    if (index < 0) return null;
+    if (offset === container.data.length) {
+      const next = parent.childNodes[index + 1];
+      if (next instanceof HTMLBRElement) return { lineBreak: next, before: true };
+    }
+    if (offset === 0) {
+      const prev = parent.childNodes[index - 1];
+      if (prev instanceof HTMLBRElement) return { lineBreak: prev, before: false };
+    }
+    return null;
+  }
+  const next = container.childNodes[offset];
+  if (next instanceof HTMLBRElement) return { lineBreak: next, before: true };
+  const prev = container.childNodes[offset - 1];
+  if (prev instanceof HTMLBRElement) return { lineBreak: prev, before: false };
+  return null;
+}
+
 /**
  * Computes custom smooth-gliding caret coordinates inside a `contentEditable`
- * composer container using DOM `Selection` + `Range.getClientRects()`.
+ * composer container using DOM `Selection` + `Range` geometry.
+ * Falls back cleanly to native caret (`visible: false`) whenever exact line
+ * geometry cannot be resolved, instead of misplacing the caret on line 1.
  */
 export function useSmoothCaret(
   editorRef: React.RefObject<HTMLDivElement | null>,
@@ -29,55 +64,137 @@ export function useSmoothCaret(
 
   const measureCaret = useCallback(
     (isTyping: boolean) => {
+      const hide = () => setCaret((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+
       if (!enabled || isMotionReduced()) {
-        setCaret((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+        hide();
         return;
       }
       const editor = editorRef.current;
       const wrapper = wrapperRef.current;
       if (!editor || !wrapper || document.activeElement !== editor) {
-        setCaret((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+        hide();
         return;
       }
 
       const sel = window.getSelection();
       if (!sel || sel.rangeCount === 0 || !sel.isCollapsed) {
-        setCaret((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+        hide();
         return;
       }
 
       const range = sel.getRangeAt(0);
       if (!editor.contains(range.startContainer)) {
-        setCaret((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+        hide();
         return;
       }
 
       try {
         const wRect = wrapper.getBoundingClientRect();
-        let rects = range.getClientRects();
-        if (rects.length === 0) {
-          // Probe when caret rests on an empty element line.
-          const eRect = editor.getBoundingClientRect();
-          const cs = window.getComputedStyle(editor);
-          const lh = parseFloat(cs.lineHeight || "20") || 20;
-          setCaret({
-            visible: true,
-            typing: isTyping,
-            x: Math.round(eRect.left - wRect.left),
-            y: Math.round(eRect.top - wRect.top + 1),
-            height: Math.round(lh),
-          });
-        } else {
+        const eRect = editor.getBoundingClientRect();
+        const cs = window.getComputedStyle(editor);
+        const padLeft = Number.parseFloat(cs.paddingLeft) || 0;
+        const padTop = Number.parseFloat(cs.paddingTop) || 0;
+        const parsedLh = Number.parseFloat(cs.lineHeight);
+        const lineHeight = Number.isFinite(parsedLh) && parsedLh > 0 ? parsedLh : 24;
+
+        let viewportBox: { left: number; top: number; height: number } | null = null;
+
+        const rects = range.getClientRects();
+        if (rects.length > 0) {
           const r = rects[rects.length - 1];
-          const height = Math.max(14, Math.round(r.height || 18));
-          setCaret({
-            visible: true,
-            typing: isTyping,
-            x: Math.round(r.left - wRect.left),
-            y: Math.round(r.top - wRect.top),
-            height,
-          });
+          if (r.height > 0) {
+            viewportBox = { left: r.left, top: r.top, height: Math.max(14, Math.round(r.height)) };
+          }
         }
+
+        if (!viewportBox) {
+          const bRect = range.getBoundingClientRect();
+          if (bRect.height > 0) {
+            viewportBox = {
+              left: bRect.left,
+              top: bRect.top,
+              height: Math.max(14, Math.round(bRect.height)),
+            };
+          }
+        }
+
+        if (!viewportBox) {
+          const anchor = findNearestBreak(range);
+          if (anchor) {
+            const breakRect = anchor.lineBreak.getBoundingClientRect();
+            const hasValidBreakRect =
+              breakRect.height > 0 || breakRect.top !== 0 || breakRect.left !== 0;
+            if (hasValidBreakRect) {
+              const stepHeight = breakRect.height > 0 ? breakRect.height : lineHeight;
+              if (anchor.before) {
+                viewportBox = {
+                  left: breakRect.left,
+                  top: breakRect.top,
+                  height: Math.max(14, Math.round(stepHeight)),
+                };
+              } else {
+                const block = anchor.lineBreak.parentElement ?? editor;
+                const blockRect = block.getBoundingClientRect();
+                const blockStyle = block === editor ? cs : window.getComputedStyle(block);
+                const blockPadLeft = Number.parseFloat(blockStyle.paddingLeft) || 0;
+                const blockLh = Number.parseFloat(blockStyle.lineHeight);
+                const dy = Number.isFinite(blockLh) && blockLh > 0 ? blockLh : stepHeight;
+                viewportBox = {
+                  left: blockRect.left + blockPadLeft,
+                  top: breakRect.top + dy,
+                  height: Math.max(14, Math.round(dy)),
+                };
+              }
+            }
+          } else if (
+            range.startContainer instanceof Text &&
+            range.startOffset > 0 &&
+            range.startContainer.data[range.startOffset - 1] === "\n"
+          ) {
+            // Trailing newline inside pre-wrap Text node: place at next line start.
+            const nlRange = editor.ownerDocument.createRange();
+            nlRange.setStart(range.startContainer, range.startOffset - 1);
+            nlRange.setEnd(range.startContainer, range.startOffset);
+            const nlRects = nlRange.getClientRects();
+            const nlRect = nlRects.length > 0 ? nlRects[nlRects.length - 1] : nlRange.getBoundingClientRect();
+            if (nlRect.height > 0 || nlRect.top !== 0) {
+              viewportBox = {
+                left: eRect.left + padLeft,
+                top: nlRect.top + lineHeight,
+                height: Math.max(14, Math.round(lineHeight)),
+              };
+            }
+          } else if (editor.childNodes.length === 0) {
+            viewportBox = {
+              left: eRect.left + padLeft,
+              top: eRect.top + padTop,
+              height: Math.round(lineHeight),
+            };
+          }
+        }
+
+        if (!viewportBox) {
+          hide();
+          return;
+        }
+
+        // Hide overlay caret if scrolled outside visible box.
+        if (
+          viewportBox.top + viewportBox.height < eRect.top - 2 ||
+          viewportBox.top > eRect.bottom + 2
+        ) {
+          hide();
+          return;
+        }
+
+        setCaret({
+          visible: true,
+          typing: isTyping,
+          x: Math.max(0, Math.round(viewportBox.left - wRect.left)),
+          y: Math.round(viewportBox.top - wRect.top),
+          height: viewportBox.height,
+        });
 
         if (idleTimerRef.current !== null) {
           window.clearTimeout(idleTimerRef.current);
@@ -88,7 +205,7 @@ export function useSmoothCaret(
           }, 480);
         }
       } catch {
-        setCaret((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+        hide();
       }
     },
     [editorRef, wrapperRef, enabled]
@@ -106,6 +223,7 @@ export function useSmoothCaret(
     editor.addEventListener("keyup", onNav);
     editor.addEventListener("mouseup", onNav);
     editor.addEventListener("focus", onNav);
+    editor.addEventListener("scroll", onNav);
     editor.addEventListener("blur", onBlur);
     document.addEventListener("selectionchange", onNav);
 
@@ -114,6 +232,7 @@ export function useSmoothCaret(
       editor.removeEventListener("keyup", onNav);
       editor.removeEventListener("mouseup", onNav);
       editor.removeEventListener("focus", onNav);
+      editor.removeEventListener("scroll", onNav);
       editor.removeEventListener("blur", onBlur);
       document.removeEventListener("selectionchange", onNav);
       if (idleTimerRef.current !== null) {

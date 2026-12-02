@@ -2,6 +2,7 @@ import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Atom, ChevronUp } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { markUserLayoutIntent } from "@/lib/layoutIntent";
+import { isMotionReduced } from "@/lib/motion";
 import { extractThinkingPreview, formatThinkingDuration } from "@/lib/agentHelpers";
 import { useSmoothStreamText } from "@/lib/useSmoothStreamText";
 import { useAppStore } from "@/stores/useAppStore";
@@ -72,18 +73,47 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
     const reasoningStepped = useAppStore((s) => s.experience.reasoningStepped);
     const wasStreaming = useRef(isStreaming);
     const scrollRef = useRef<HTMLDivElement>(null);
+    const manualScrollModeRef = useRef(false);
+    const programmaticScrollTopRef = useRef<number | null>(null);
+    const programmaticScrollUntilRef = useRef(0);
+    const lastScrollTopRef = useRef(0);
+    const scrollRafRef = useRef<number | null>(null);
 
     const { t, locale } = useI18n();
     const renderedThinking = useSmoothStreamText(thinking, isStreaming);
-    const useSteppedWindow = isStreaming && expanded && reasoningStepped && !manualScrollMode;
+    const useSteppedWindow =
+      isStreaming && expanded && reasoningStepped && !isMotionReduced() && !manualScrollMode;
+
+    const setManualPaused = (paused: boolean) => {
+      manualScrollModeRef.current = paused;
+      setManualScrollMode((prev) => (prev === paused ? prev : paused));
+    };
+
+    const writeScrollTopProgrammatically = (el: HTMLElement, nextTop: number) => {
+      const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      const clamped = Math.max(0, Math.min(nextTop, maxTop));
+      programmaticScrollTopRef.current = clamped;
+      programmaticScrollUntilRef.current = performance.now() + 250;
+      lastScrollTopRef.current = clamped;
+      el.scrollTop = clamped;
+      setScrolledFromTop((prev) => (prev === (clamped > 2) ? prev : clamped > 2));
+    };
 
     useLayoutEffect(() => {
       if (isStreaming && !wasStreaming.current) {
-        setManualScrollMode(false);
+        setManualPaused(false);
+        programmaticScrollTopRef.current = null;
+        lastScrollTopRef.current = 0;
         setScrolledFromTop(false);
         setExpanded(true);
       } else if (!isStreaming && wasStreaming.current) {
-        setManualScrollMode(false);
+        if (scrollRafRef.current !== null) {
+          cancelAnimationFrame(scrollRafRef.current);
+          scrollRafRef.current = null;
+        }
+        setManualPaused(false);
+        programmaticScrollTopRef.current = null;
+        lastScrollTopRef.current = 0;
         setScrolledFromTop(false);
         setExpanded(false);
       }
@@ -97,44 +127,124 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
       return () => window.clearInterval(timer);
     }, [isStreaming]);
 
+    // Auto-follow live reasoning output to the bottom unless the user scrolled up to read.
+    // Instant mode pins directly; stepped mode smoothly glides to maxOffset without ever lagging behind.
     useLayoutEffect(() => {
       const el = scrollRef.current;
       if (!el || !expanded) return;
-      if (isStreaming && !manualScrollMode && !useSteppedWindow) {
-        el.scrollTop = el.scrollHeight;
+
+      if (!isStreaming || manualScrollModeRef.current) {
+        if (scrollRafRef.current !== null) {
+          cancelAnimationFrame(scrollRafRef.current);
+          scrollRafRef.current = null;
+        }
+        setScrolledFromTop((prev) => (prev === (el.scrollTop > 2) ? prev : el.scrollTop > 2));
+        return;
       }
-      setScrolledFromTop(el.scrollTop > 2);
+
+      const maxOffset = Math.max(0, el.scrollHeight - el.clientHeight);
+      if (!useSteppedWindow) {
+        if (scrollRafRef.current !== null) {
+          cancelAnimationFrame(scrollRafRef.current);
+          scrollRafRef.current = null;
+        }
+        writeScrollTopProgrammatically(el, maxOffset);
+        return;
+      }
+
+      if (maxOffset - el.scrollTop <= 1.5) {
+        if (maxOffset > el.scrollTop) {
+          writeScrollTopProgrammatically(el, maxOffset);
+        }
+        return;
+      }
+
+      if (scrollRafRef.current !== null) return;
+
+      let lastTs = performance.now();
+      const stepFrame = (now: number) => {
+        const node = scrollRef.current;
+        if (!node || !expanded || !isStreaming || manualScrollModeRef.current) {
+          scrollRafRef.current = null;
+          return;
+        }
+        const dt = Math.min(64, Math.max(8, now - lastTs));
+        lastTs = now;
+        const target = Math.max(0, node.scrollHeight - node.clientHeight);
+        const gap = target - node.scrollTop;
+        if (gap <= 1.5) {
+          if (gap > 0) {
+            writeScrollTopProgrammatically(node, target);
+          }
+          scrollRafRef.current = null;
+          return;
+        }
+        // Exponential catch-up keeps fast bursts glued near the latest line with smooth gliding motion.
+        const step = Math.max(2, gap * (1 - Math.exp(-dt / 80)));
+        writeScrollTopProgrammatically(node, Math.min(target, node.scrollTop + step));
+        scrollRafRef.current = requestAnimationFrame(stepFrame);
+      };
+
+      scrollRafRef.current = requestAnimationFrame(stepFrame);
     }, [renderedThinking, thinking, isStreaming, expanded, manualScrollMode, useSteppedWindow]);
 
-    // DSH 840ms 2-line stepped glide over native scrollTop (keeps wheel scrolling + DOM cap intact).
     useEffect(() => {
-      if (!useSteppedWindow) return;
-      const tick = () => {
-        const outer = scrollRef.current;
-        if (!outer) return;
-        const maxOffset = Math.max(0, outer.scrollHeight - outer.clientHeight);
-        if (maxOffset <= 4) return;
-        const computedLine = parseFloat(window.getComputedStyle(outer).lineHeight || "21.45");
-        const twoLines = Math.max(36, Math.round((Number.isFinite(computedLine) ? computedLine : 21.45) * 2));
-        const nextTop = Math.min(maxOffset, outer.scrollTop + twoLines);
-        if (nextTop > outer.scrollTop + 1) {
-          outer.scrollTo({ top: nextTop, behavior: "smooth" });
+      return () => {
+        if (scrollRafRef.current !== null) {
+          cancelAnimationFrame(scrollRafRef.current);
+          scrollRafRef.current = null;
         }
       };
-      tick();
-      const timer = window.setInterval(tick, 840);
-      return () => window.clearInterval(timer);
-    }, [useSteppedWindow]);
+    }, []);
+
+    const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+      if (!isStreaming) return;
+      const el = e.currentTarget;
+      const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      if (maxTop <= 4) return;
+      if (e.deltaY < -0.5 && el.scrollTop > 0) {
+        if (scrollRafRef.current !== null) {
+          cancelAnimationFrame(scrollRafRef.current);
+          scrollRafRef.current = null;
+        }
+        programmaticScrollTopRef.current = null;
+        setManualPaused(true);
+      }
+    };
 
     const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
       const el = e.currentTarget;
-      setScrolledFromTop(el.scrollTop > 2);
+      const curTop = el.scrollTop;
+      const prevTop = lastScrollTopRef.current;
+      lastScrollTopRef.current = curTop;
+      setScrolledFromTop((prev) => (prev === (curTop > 2) ? prev : curTop > 2));
       if (!isStreaming) return;
-      const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-      if (distFromBottom > 16) {
-        if (!manualScrollMode) setManualScrollMode(true);
-      } else if (manualScrollMode) {
-        setManualScrollMode(false);
+
+      const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      const distFromBottom = maxTop - curTop;
+      if (distFromBottom <= 16) {
+        if (manualScrollModeRef.current) setManualPaused(false);
+        return;
+      }
+
+      // Programmatic tracking never scrolls upward, so any decrease in scrollTop is a user scroll.
+      if (curTop < prevTop - 1) {
+        if (scrollRafRef.current !== null) {
+          cancelAnimationFrame(scrollRafRef.current);
+          scrollRafRef.current = null;
+        }
+        programmaticScrollTopRef.current = null;
+        if (!manualScrollModeRef.current) setManualPaused(true);
+        return;
+      }
+
+      const withinProgrammaticWindow =
+        programmaticScrollTopRef.current !== null &&
+        performance.now() <= programmaticScrollUntilRef.current &&
+        Math.abs(curTop - programmaticScrollTopRef.current) <= 6;
+
+      if (!withinProgrammaticWindow && !manualScrollModeRef.current) {
+        setManualPaused(true);
       }
     };
 
@@ -165,7 +275,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
       setExpanded((prev) => {
         const next = !prev;
         if (next) {
-          setManualScrollMode(false);
+          setManualPaused(false);
         }
         return next;
       });
@@ -221,6 +331,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
 
             <div
               ref={scrollRef}
+              onWheel={handleWheel}
               onScroll={handleScroll}
               data-scrolled-top={scrolledFromTop ? "true" : "false"}
               data-capped={inProcessColumn ? "true" : undefined}

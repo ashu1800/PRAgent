@@ -41,7 +41,7 @@ export function ComposerInput({ editorRef, value, disabled, placeholder, onChang
   };
 
   return (
-    <div ref={wrapperRef} className="relative w-full min-w-0">
+    <div ref={wrapperRef} className="relative w-full min-w-0 overflow-hidden">
       <div
         ref={editorRef}
         data-composer-input

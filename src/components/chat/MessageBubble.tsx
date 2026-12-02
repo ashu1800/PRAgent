@@ -204,6 +204,9 @@ const FoldableUserBubble: React.FC<{
   }, [messageFoldEnabled, children]);
 
   const folded = messageFoldEnabled && overflowing && !expanded;
+  // Cap overflowing drafts before the first measure pass so tall prompts never flash
+  // full-height on mount and dump hundreds of pixels into ChatView's collapse spacer.
+  const preFoldClamp = messageFoldEnabled && !expanded && !folded;
 
   return (
     <div className="flex w-full flex-col items-end">
@@ -212,7 +215,7 @@ const FoldableUserBubble: React.FC<{
         data-user-bubble
         className={`max-w-[85%] rounded-[var(--ui-radius-composer)] bg-user-bubble text-[14px] leading-[22px] text-tx-primary flex flex-col ${
           isImageOnly ? "p-2 gap-2" : "px-3.5 py-2.5 gap-2.5"
-        } ${folded ? "dsh-message-fold-collapsed" : ""}`}
+        } ${folded ? "dsh-message-fold-collapsed" : preFoldClamp ? "max-h-[360px] overflow-hidden" : ""}`}
       >
         {children}
       </div>
