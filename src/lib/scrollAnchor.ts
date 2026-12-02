@@ -107,10 +107,18 @@ export interface BottomSpacerAdjustment {
   nextEffectiveScrollHeight: number;
 }
 
+export const MIN_CONTENT_VISIBLE_ABOVE_SPACER_PX = 220;
+
+export interface IdleSpacerTrimResult {
+  nextSpacerPx: number;
+  nextScrollTop: number | null;
+}
+
 /**
  * Transfers vertical height lost by automatic collapses (e.g. a streaming thinking
  * block finishing) into a temporary bottom spacer so already-rendered prose stays
  * at the same vertical position, then consumes that spacer as new content grows.
+ * Caps the spacer so an idle viewport always retains readable conversation content.
  */
 export function adjustBottomSpacerForAutoCollapse(params: {
   currentSpacerPx: number;
@@ -142,10 +150,12 @@ export function adjustBottomSpacerForAutoCollapse(params: {
 
   const deltaContent = nextContentHeight - prevContentHeight;
   const hasOverflow = prevScrollHeight > clientHeight + EPSILON || currentSpacerPx > 0;
+  const maxSpacerPx = Math.max(0, clientHeight - MIN_CONTENT_VISIBLE_ABOVE_SPACER_PX);
 
   if (deltaContent < -EPSILON && absorbCollapse && hasOverflow) {
-    const added = -deltaContent;
-    const nextSpacerPx = currentSpacerPx + added;
+    const rawNextSpacer = currentSpacerPx + -deltaContent;
+    const nextSpacerPx = Math.max(currentSpacerPx, Math.min(maxSpacerPx, rawNextSpacer));
+    const added = Math.max(0, nextSpacerPx - currentSpacerPx);
     return {
       nextSpacerPx,
       nextEffectiveScrollHeight: Math.max(clientHeight, nextScrollHeight + added),
@@ -164,5 +174,36 @@ export function adjustBottomSpacerForAutoCollapse(params: {
   return {
     nextSpacerPx: currentSpacerPx,
     nextEffectiveScrollHeight: nextScrollHeight,
+  };
+}
+
+/**
+ * Reclaims leftover bottom spacer once the session is idle and the user scrolls:
+ * - Scrolling up shaves only the off-screen tail below the viewport (zero visual shift).
+ * - Scrolling down stops cleanly at the last real message instead of entering empty space.
+ */
+export function trimBottomSpacerOnIdleScroll(params: {
+  currentSpacerPx: number;
+  contentHeight: number;
+  scrollTop: number;
+  clientHeight: number;
+  movedDown: boolean;
+}): IdleSpacerTrimResult {
+  const { currentSpacerPx, contentHeight, scrollTop, clientHeight, movedDown } = params;
+  if (currentSpacerPx <= 0) {
+    return { nextSpacerPx: 0, nextScrollTop: null };
+  }
+  const realFloor = Math.max(0, contentHeight - clientHeight);
+  if (movedDown && scrollTop >= realFloor - EPSILON) {
+    return {
+      nextSpacerPx: 0,
+      nextScrollTop: scrollTop > realFloor + EPSILON ? realFloor : null,
+    };
+  }
+  const visibleTail = Math.max(0, scrollTop + clientHeight - contentHeight);
+  const nextSpacerPx = Math.min(currentSpacerPx, visibleTail);
+  return {
+    nextSpacerPx: nextSpacerPx <= EPSILON ? 0 : nextSpacerPx,
+    nextScrollTop: null,
   };
 }

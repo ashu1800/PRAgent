@@ -29,6 +29,7 @@ import {
   adjustBottomSpacerForAutoCollapse,
   bottomScrollTop,
   planScrollCorrection,
+  trimBottomSpacerOnIdleScroll,
   type ScrollSnapshot,
 } from "@/lib/scrollAnchor";
 import {
@@ -609,14 +610,19 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     const el = e.currentTarget;
-    // Only a real scroll-up counts; on short (non-scrollable) chats a wheel
-    // tick must not drop auto-stick and flash the "jump to bottom" button.
-    if (e.deltaY >= 0 || el.scrollHeight <= el.clientHeight) return;
+    if (el.scrollHeight <= el.clientHeight) return;
     // A wheel tick that a nested scroller can consume (streaming thinking area, code blocks,
     // tool output) scrolls that element only: overscroll containment keeps the chat still.
     // Releasing auto-stick here would leave the chat parked while new content keeps growing
     // underneath the composer, so only a tick aimed at the conversation itself counts.
     if (wheelTargetsNestedScroller(e.target, el, e.deltaY)) return;
+    if (e.deltaY > 0) {
+      reclaimIdleBottomSpacer(el, true);
+      return;
+    }
+    // Only a real scroll-up counts; on short (non-scrollable) chats a wheel
+    // tick must not drop auto-stick and flash the "jump to bottom" button.
+    if (e.deltaY >= 0) return;
     // The wheel interrupts the smooth "back to bottom" animation.
     smoothToBottomRef.current = false;
     releaseAutoStick();
@@ -737,6 +743,42 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       anchorTop,
     };
   }, [currentSlideOffset]);
+
+  const reclaimIdleBottomSpacer = useCallback(
+    (el: HTMLDivElement, movedDown: boolean): boolean => {
+      if (
+        isRunningInSession ||
+        isCollapseBusy() ||
+        performance.now() < recentAutoRunUntilRef.current ||
+        bottomSpacerPxRef.current <= 0 ||
+        !contentRef.current
+      ) {
+        return false;
+      }
+      const contentHeight = contentRef.current.getBoundingClientRect().height;
+      const trimmed = trimBottomSpacerOnIdleScroll({
+        currentSpacerPx: bottomSpacerPxRef.current,
+        contentHeight,
+        scrollTop: el.scrollTop,
+        clientHeight: el.clientHeight,
+        movedDown,
+      });
+      if (trimmed.nextSpacerPx === bottomSpacerPxRef.current) {
+        return false;
+      }
+      bottomSpacerPxRef.current = trimmed.nextSpacerPx;
+      if (spacerRef.current) {
+        spacerRef.current.style.height = `${trimmed.nextSpacerPx}px`;
+      }
+      if (trimmed.nextScrollTop !== null && Math.abs(el.scrollTop - trimmed.nextScrollTop) >= 1) {
+        el.scrollTop = trimmed.nextScrollTop;
+        writtenScrollTopRef.current = trimmed.nextScrollTop;
+      }
+      scrollSnapshotRef.current = captureScrollSnapshot();
+      return trimmed.nextScrollTop !== null;
+    },
+    [captureScrollSnapshot, isRunningInSession]
+  );
 
   /**
    * Reconciles the scroll position with the layout the DOM just produced.
@@ -946,18 +988,28 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       scrollRafRef.current = null;
       const el = scrollRef.current;
       if (!el) return;
-      const floor = Math.max(0, el.scrollHeight - el.clientHeight);
-      const distance = floor - el.scrollTop;
       const prevTop = lastScrollTopRef.current;
       const prevFloor = lastFloorRef.current;
       const movedUp = el.scrollTop < prevTop - 1;
-      const wasProgrammatic =
+      const movedDown = el.scrollTop > prevTop + 0.5;
+      let wasProgrammatic =
         writtenScrollTopRef.current !== null &&
         Math.abs(el.scrollTop - writtenScrollTopRef.current) < 1.5;
       writtenScrollTopRef.current = null;
+      const suppressed = performance.now() < suppressAutoStickUntilRef.current;
+
+      // In an idle session, manual scrolling reclaims any leftover bottom spacer without
+      // jumping so scrolling down or clicking "scroll to bottom" never enters blank air.
+      if (!wasProgrammatic && !suppressed && !smoothToBottomRef.current) {
+        if (reclaimIdleBottomSpacer(el, movedDown)) {
+          wasProgrammatic = true;
+        }
+      }
+
+      const floor = Math.max(0, el.scrollHeight - el.clientHeight);
+      const distance = floor - el.scrollTop;
       lastScrollTopRef.current = el.scrollTop;
       lastFloorRef.current = floor;
-      const suppressed = performance.now() < suppressAutoStickUntilRef.current;
 
       // Shrink-clamping by the browser when content collapses near the bottom is not
       // a user scroll-up; any other upward scroll (wheel, scrollbar drag, touch, key) is.
@@ -1116,6 +1168,9 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     autoStickRef.current = true;
     userScrolledUpRef.current = false;
     answerHoldRef.current = null;
+    if (!isRunningInSession && !isCollapseBusy()) {
+      resetBottomSpacer();
+    }
     setAutoStick(true);
     const target = el.scrollHeight - el.clientHeight;
     if (Math.abs(target - el.scrollTop) < 4 || isMotionReduced()) {

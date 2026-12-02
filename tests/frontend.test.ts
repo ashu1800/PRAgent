@@ -62,6 +62,7 @@ import {
   adjustBottomSpacerForAutoCollapse,
   bottomScrollTop,
   planScrollCorrection,
+  trimBottomSpacerOnIdleScroll,
 } from "../src/lib/scrollAnchor.ts";
 import {
   SLIDE_MAX_MS,
@@ -2005,6 +2006,43 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
       absorbCollapse: true,
     });
     assert.equal(scrolledUp.nextSpacerPx, 0);
+
+    // Caps huge multi-step / task collapses so readable content stays in the viewport.
+    const capped = adjustBottomSpacerForAutoCollapse({
+      currentSpacerPx: 0,
+      prevContentHeight: 2000,
+      nextContentHeight: 1000,
+      prevScrollHeight: 2000,
+      nextScrollHeight: 1000,
+      clientHeight: 700,
+      autoStick: true,
+      absorbCollapse: true,
+    });
+    assert.equal(capped.nextSpacerPx, 480);
+
+    // Scrolling up in an idle session reclaims off-screen tail without moving the viewport.
+    assert.deepEqual(
+      trimBottomSpacerOnIdleScroll({
+        currentSpacerPx: 300,
+        contentHeight: 2000,
+        scrollTop: 1100,
+        clientHeight: 700,
+        movedDown: false,
+      }),
+      { nextSpacerPx: 0, nextScrollTop: null }
+    );
+
+    // Scrolling down stops at the real bottom of content rather than rolling into blank spacer.
+    assert.deepEqual(
+      trimBottomSpacerOnIdleScroll({
+        currentSpacerPx: 300,
+        contentHeight: 2000,
+        scrollTop: 1450,
+        clientHeight: 700,
+        movedDown: true,
+      }),
+      { nextSpacerPx: 0, nextScrollTop: 1300 }
+    );
   });
 
   it("annotates inline markdown references inside parentheses and converts bare md paths to clickable links", () => {

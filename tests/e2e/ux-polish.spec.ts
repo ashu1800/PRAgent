@@ -175,6 +175,26 @@ test("thinking preview collapse leaves bottom spacer to keep existing prose stea
   expect(afterComplete.top).not.toBeNull();
   expect(Math.abs(afterComplete.top! - proseBefore!.top), JSON.stringify({ proseBefore, afterComplete })).toBeLessThanOrEqual(3);
 
+  // Once idle, scrolling down reclaims the leftover spacer cleanly instead of entering blank air.
+  await page.waitForTimeout(800);
+  const scrollerBox = await page.locator('[data-bottom-spacer="true"]').evaluate((el) => {
+    let cur = el.parentElement;
+    while (cur && getComputedStyle(cur).overflowY !== "auto") cur = cur.parentElement;
+    if (!cur) return null;
+    const r = cur.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  expect(scrollerBox).not.toBeNull();
+  await page.mouse.move(scrollerBox!.x, scrollerBox!.y);
+  await page.mouse.wheel(0, 400);
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        Math.round(document.querySelector<HTMLElement>('[data-bottom-spacer="true"]')?.getBoundingClientRect().height ?? 0)
+      )
+    )
+    .toBe(0);
+
   // Sending a new prompt resets the trailing bottom spacer cleanly.
   await composer.fill("新一轮消息重置留白");
   await send.click();
