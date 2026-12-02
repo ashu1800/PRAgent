@@ -83,6 +83,22 @@ export interface SlideGate {
   grewPx: number;
 }
 
+/**
+ * Computes the net slide distance for a scroll step:
+ * restoring `scrollTop` after a bottom-spacer collapse compensation (`restoredClamp`) or a frame
+ * without positive net `scrollHeight` growth (`grewPx <= 0`) must never trigger a downward slide.
+ */
+export function resolveSlideGrowthPx(params: {
+  movedPx: number;
+  grewPx: number;
+  restoredClamp: boolean;
+}): number {
+  if (params.restoredClamp) return 0;
+  if (!Number.isFinite(params.movedPx) || !Number.isFinite(params.grewPx)) return 0;
+  if (params.movedPx <= 0 || params.grewPx <= 0) return 0;
+  return Math.min(params.movedPx, params.grewPx);
+}
+
 /** Whether a commit's growth should be drawn as a glide. */
 export function shouldSlide(gate: SlideGate): boolean {
   if (!gate.following || gate.holding || gate.userIntent || gate.collapseBusy) return false;

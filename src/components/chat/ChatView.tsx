@@ -33,6 +33,7 @@ import {
 } from "@/lib/scrollAnchor";
 import {
   nextSlideFrom,
+  resolveSlideGrowthPx,
   shouldSlide,
   slideDurationMs,
   slideOffsetAt,
@@ -902,8 +903,13 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         el.scrollTop = target;
       }
       const moved = el.scrollTop - scrollTopBefore;
+      const slidePx = resolveSlideGrowthPx({
+        movedPx: moved,
+        grewPx: grew,
+        restoredClamp: clampedRestoreTarget !== null,
+      });
 
-      if (mode === "bottom" || grew < -0.5 || moved < -0.5) {
+      if (mode === "bottom" || grew < -0.5 || (moved < -0.5 && clampedRestoreTarget === null)) {
         stopSlide();
       } else if (
         sticking &&
@@ -914,10 +920,10 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
           holding: false,
           userIntent: isUserLayoutIntent(),
           collapseBusy: isCollapseBusy(),
-          grewPx: moved,
+          grewPx: slidePx,
         })
       ) {
-        startSlide(moved);
+        startSlide(slidePx);
       }
 
       settle(el.scrollTop, next.anchorTop);

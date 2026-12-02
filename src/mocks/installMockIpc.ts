@@ -163,12 +163,14 @@ async function streamReply(sessionId: string, text: string, ch: ChannelRef, save
     const liveCmd = "ps -eo pid,etime,cmd | grep docker";
     const entry2Id = `${entryId}-step2`;
     emit({ type: "messageStart", entryId: entry2Id, role: "assistant" });
-    emit({ type: "toolCallStart", contentIndex: 0, toolCallId: liveCallId, toolName: "mcp__ssh__execute_command" });
+    emit({ type: "thinkingDelta", contentIndex: 0, delta: "正在核对容器进程与端口占用情况：\n\n1. 先通过 SSH 查看 docker 运行中的容器；\n2. 确认进程启动参数与健康状态，再给出最终汇总。" });
+    await sleep(320);
+    emit({ type: "toolCallStart", contentIndex: 1, toolCallId: liveCallId, toolName: "mcp__ssh__execute_command" });
     emit({ type: "toolCallReady", toolCallId: liveCallId, toolName: "mcp__ssh__execute_command", arguments: { command: liveCmd } });
     emit({ type: "toolExecStart", toolCallId: liveCallId, toolName: "mcp__ssh__execute_command" });
     await sleep(650);
     emit({ type: "toolExecEnd", toolCallId: liveCallId, toolName: "mcp__ssh__execute_command", isError: false, durationMs: 650, result: { content: [{ type: "text", text: "101 02:10 dockerd" }] } });
-    emit({ type: "textDelta", contentIndex: 1, delta: "服务进程正常运行中。" });
+    emit({ type: "textDelta", contentIndex: 2, delta: "服务进程正常运行中。" });
     emit({ type: "messageEnd", entryId: entry2Id, stopReason: "stop", api: "anthropic-messages", provider: MOCK_PROVIDER, modelId: MOCK_MODEL });
 
     const timestamp2 = Date.now();

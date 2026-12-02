@@ -280,9 +280,50 @@ test("adding a model auto-configures its supported reasoning levels based on mod
 test("multi-step MCP tool calls merge live streaming step into one single row and deduplicate summary", async ({
   page,
 }) => {
-  await page.goto("/?scenario=session");
+  await page.goto("/?scenario=long");
   const composer = page.locator("[data-composer-input]");
+  await expect(composer).toBeVisible();
   await composer.fill("测试多步MCP合并");
+
+  // Record visual top of existing prose across every rAF from thinking start through tool-call merge
+  // so no downward slide flash occurs when ThinkingBlock folds into the single process row.
+  const driftPromise = page.evaluate(() =>
+    new Promise<{
+      baseLayoutTop: number | null;
+      maxLayoutDrift: number;
+      maxTransformSpike: number;
+    }>((resolve) => {
+      const prevTurn = Array.from(document.querySelectorAll<HTMLElement>(".prose-dsh p")).at(-1) ?? null;
+      const content = document.querySelector<HTMLElement>('[data-bottom-spacer="true"]')?.previousElementSibling as HTMLElement | null;
+      let sawThinking = false;
+      let baseLayoutTop: number | null = null;
+      let maxLayoutDrift = 0;
+      let maxTransformSpike = 0;
+      const start = performance.now();
+      const tick = () => {
+        const thinkingEl = document.querySelector(".dsh-thinking-scroll");
+        if (thinkingEl) sawThinking = true;
+        if (sawThinking && prevTurn) {
+          const matrix = content ? getComputedStyle(content).transform : "none";
+          const slideY = matrix && matrix !== "none" ? new DOMMatrixReadOnly(matrix).m42 : 0;
+          const layoutTop = prevTurn.getBoundingClientRect().top - slideY;
+          if (baseLayoutTop === null) baseLayoutTop = layoutTop;
+          else maxLayoutDrift = Math.max(maxLayoutDrift, Math.abs(layoutTop - baseLayoutTop));
+          if (!thinkingEl) {
+            // Once ThinkingBlock folds into the tool row, no large downward slide transform should fire.
+            maxTransformSpike = Math.max(maxTransformSpike, slideY);
+          }
+        }
+        if ((sawThinking && document.body.innerText.includes("服务进程正常运行中。")) || performance.now() - start > 15_000) {
+          resolve({ baseLayoutTop, maxLayoutDrift, maxTransformSpike });
+          return;
+        }
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    })
+  );
+
   await composer.press("Enter");
 
   // While step 4 is actively running, persisted steps 1-3 + live step 4 stay in a SINGLE row.
@@ -294,6 +335,10 @@ test("multi-step MCP tool calls merge live streaming step into one single row an
   await expect(page.getByRole("button", { name: /已执行 ssh · execute_command/ })).toHaveCount(0);
 
   await expect(page.getByText("服务进程正常运行中。")).toBeVisible();
+  const drift = await driftPromise;
+  expect(drift.baseLayoutTop).not.toBeNull();
+  expect(drift.maxLayoutDrift, JSON.stringify(drift)).toBeLessThanOrEqual(4);
+  expect(drift.maxTransformSpike, JSON.stringify(drift)).toBeLessThanOrEqual(4);
 
   // Expand completed task turn and confirm concise deduplicated MCP summary ("等 3 项").
   await page.getByRole("button", { name: /^已完成/ }).last().click();

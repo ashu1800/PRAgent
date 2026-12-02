@@ -68,6 +68,7 @@ import {
   SLIDE_MAX_PX,
   SLIDE_MIN_MS,
   nextSlideFrom,
+  resolveSlideGrowthPx,
   shouldSlide,
   slideDurationMs,
   slideOffsetAt,
@@ -2228,5 +2229,24 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
     assert.equal(plan.trailingSegmentKey, "seg-a1-0");
     assert.equal(plan.absorbed.has(LIVE_PROCESS_ENTRY_ID), true);
     assert.equal(plan.byEntry.get("a1")?.get(0)?.refs.length, 2);
+  });
+
+  it("never triggers a downward slide when restoring clamped scrollTop after an auto-collapse spacer swap", () => {
+    assert.equal(
+      resolveSlideGrowthPx({ movedPx: 110, grewPx: 0, restoredClamp: true }),
+      0
+    );
+    assert.equal(
+      resolveSlideGrowthPx({ movedPx: 110, grewPx: 110, restoredClamp: true }),
+      0
+    );
+    assert.equal(
+      resolveSlideGrowthPx({ movedPx: 80, grewPx: 0, restoredClamp: false }),
+      0
+    );
+    assert.equal(
+      resolveSlideGrowthPx({ movedPx: 42, grewPx: 60, restoredClamp: false }),
+      42
+    );
   });
 });
