@@ -282,6 +282,20 @@ export function extractPartialToolArgs(rawJson: string): Record<string, string> 
   return out;
 }
 
+/** Extracts a concise, single-line display title for a `bash` tool call when provided. */
+export function bashCommandTitle(args?: Record<string, unknown> | null): string | undefined {
+  if (!args) return undefined;
+  const raw =
+    typeof args.description === "string"
+      ? args.description
+      : typeof args.title === "string"
+        ? args.title
+        : undefined;
+  if (!raw) return undefined;
+  const normalized = raw.replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
+  return normalized.length > 0 ? normalized : undefined;
+}
+
 /** Strips workspace `cwd` prefix and normalizes slashes for compact UI display. */
 export function toRelativeDisplayPath(rawPath: string, cwd?: string | null): string {
   const clean = rawPath.trim().replace(/\\/g, "/");

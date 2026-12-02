@@ -29,6 +29,7 @@ import { useUpdateStore } from "@/stores/useUpdateStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { api } from "@/lib/tauri";
 import {
+  deriveFallbackSessionTitle,
   normalizeWorkspaceOrderList,
   normalizeWorkspacePathKey,
   reorderWorkspaceOrder,
@@ -393,6 +394,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const sessions = useSessionStore((s) => s.sessions);
   const currentSessionId = useSessionStore((s) => s.current?.sessionId);
   const currentSessionPath = useSessionStore((s) => s.current?.sessionPath);
+  const currentSessionName = useSessionStore((s) => s.current?.name);
+  const activeFallbackTitle = useSessionStore((s) =>
+    !s.current || s.current.name ? "" : deriveFallbackSessionTitle(s.current.linearEntries)
+  );
   const currentProvider = useSessionStore((s) => s.current?.activeProvider);
   const unreadCounts = useSessionStore((s) => s.unreadCounts);
   const runStates = useSessionStore((s) => s.runStates);
@@ -1368,6 +1373,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                                 (currentSessionPath && normWs(s.sessionPath) === normWs(currentSessionPath)))
                           );
                           const unread = unreadCounts[s.sessionId] ?? 0;
+                          const effectiveName = s.name || (isActiveSess ? currentSessionName : "") || "";
+                          const rowLabel =
+                            effectiveName || (isActiveSess ? activeFallbackTitle : "") || s.previewText;
                           return (
                             <SessionRow
                               key={s.sessionPath}
@@ -1375,8 +1383,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                               sessionPath={s.sessionPath}
                               cwd={s.cwd}
                               isolated={Boolean(s.projectCwd)}
-                              name={s.name || ""}
-                              label={s.name || s.previewText}
+                              name={effectiveName}
+                              label={rowLabel}
                               isActive={isActiveSess}
                               isPinned={pinnedSet.has(s.sessionId)}
                               unread={unread}

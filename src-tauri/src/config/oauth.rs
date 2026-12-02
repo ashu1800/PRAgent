@@ -188,6 +188,7 @@ where
     .map_err(|_| AppError::Config("Timed out waiting for OAuth browser callback (180s).".to_string()))??;
 
     let client = reqwest::Client::builder()
+        .user_agent(crate::llm::PRAGENT_USER_AGENT)
         .timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
@@ -306,6 +307,7 @@ pub async fn refresh_oauth_if_expired(auth_path: &Path, provider_id: &str) -> Op
     }
 
     let client = reqwest::Client::builder()
+        .user_agent(crate::llm::PRAGENT_USER_AGENT)
         .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none())
         .build()

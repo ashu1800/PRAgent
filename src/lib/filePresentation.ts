@@ -188,6 +188,12 @@ export function getFileTypeTone(rawPathOrName: string): FileTypeTone {
   return "code";
 }
 
+export function isMarkdownFileRef(raw: string): boolean {
+  const clean = stripFileLocationSuffix(raw);
+  const lower = extractFileName(clean).toLowerCase();
+  return lower.endsWith(".md") || lower.endsWith(".mdx");
+}
+
 export function isProbableInlineFileCode(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 180 || /[\s"'`<>]/.test(trimmed)) {

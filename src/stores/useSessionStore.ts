@@ -777,8 +777,16 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       const draft = nextDrafts[sid];
       const nextUnread = s.unreadCounts[sid] ? { ...s.unreadCounts } : s.unreadCounts;
       if (nextUnread !== s.unreadCounts) delete nextUnread[sid];
+      const nextSessions = loaded.name
+        ? s.sessions.map((item) =>
+            item.sessionId === sid && item.name !== loaded.name
+              ? { ...item, name: loaded.name }
+              : item
+          )
+        : s.sessions;
       return {
         current: mergedLoaded,
+        sessions: nextSessions,
         draftsBySession: nextDrafts,
         unreadCounts: nextUnread,
         composerDraft: draft?.text ?? "",

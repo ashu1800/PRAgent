@@ -1,42 +1,249 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use serde::Serialize;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager};
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, Position, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
 
 use crate::config::paths::PiPaths;
-use crate::config::ui_prefs::load_ui_prefs;
+use crate::config::ui_prefs::{load_ui_prefs, save_ui_prefs, UiPreferences};
+use crate::error::AppResult;
 
 const TRAY_ID: &str = "pragent-tray";
-const MENU_SHOW_ID: &str = "tray-show";
-const MENU_QUIT_ID: &str = "tray-quit";
+pub const TRAY_MENU_LABEL: &str = "tray-menu";
+
+const TRAY_MENU_WIDTH: f64 = 164.0;
+const TRAY_MENU_HEIGHT: f64 = 180.0;
+const TRAY_EDGE_MARGIN_PX: i32 = 8;
+const TRAY_BLUR_TOGGLE_DEBOUNCE_MS: u64 = 200;
+
+static LAST_MENU_BLUR_HIDE_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Shared flag distinguishing a window-close-to-tray from an explicit Quit or update relaunch.
 pub struct TrayExitState(pub Arc<AtomicBool>);
 
-pub fn tray_labels(locale: &str) -> (&'static str, &'static str) {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayMenuLabels {
+    pub show: &'static str,
+    pub new_session: &'static str,
+    pub toggle_theme: &'static str,
+    pub quit: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayUiState {
+    pub locale: String,
+    pub theme: String,
+    pub labels: TrayMenuLabels,
+}
+
+pub fn tray_labels(locale: &str) -> TrayMenuLabels {
     if locale.eq_ignore_ascii_case("en") {
-        ("Show Window", "Quit PRAgent")
+        TrayMenuLabels {
+            show: "Show Window",
+            new_session: "New Session",
+            toggle_theme: "Switch Theme",
+            quit: "Quit App",
+        }
     } else {
-        ("显示主窗口", "退出 PRAgent")
+        TrayMenuLabels {
+            show: "显示窗口",
+            new_session: "新建会话",
+            toggle_theme: "切换主题",
+            quit: "退出应用",
+        }
     }
 }
 
-pub fn build_tray_menu(app: &AppHandle, locale: &str) -> tauri::Result<Menu<tauri::Wry>> {
-    let (show_label, quit_label) = tray_labels(locale);
-    let show_item = MenuItem::with_id(app, MENU_SHOW_ID, show_label, true, None::<&str>)?;
-    let separator = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, MENU_QUIT_ID, quit_label, true, None::<&str>)?;
-    Menu::with_items(app, &[&show_item, &separator, &quit_item])
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn compute_tray_menu_position(
+    anchor: PhysicalPosition<f64>,
+    monitor_rect: (i32, i32, i32, i32),
+    scale_factor: f64,
+) -> PhysicalPosition<i32> {
+    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    let menu_w = (TRAY_MENU_WIDTH * scale).round() as i32;
+    let menu_h = (TRAY_MENU_HEIGHT * scale).round() as i32;
+    let (mx, my, mw, mh) = monitor_rect;
+    let gap = (8.0 * scale).round() as i32;
+    let margin = (TRAY_EDGE_MARGIN_PX as f64 * scale).round() as i32;
+
+    let raw_x = anchor.x.round() as i32 - menu_w / 2;
+    let is_bottom_half = anchor.y > (my as f64) + (mh as f64) * 0.5;
+    let raw_y = if is_bottom_half {
+        anchor.y.round() as i32 - menu_h - gap
+    } else {
+        anchor.y.round() as i32 + gap
+    };
+
+    let min_x = mx + margin;
+    let max_x = (mx + mw - menu_w - margin).max(min_x);
+    let min_y = my + margin;
+    let max_y = (my + mh - menu_h - margin).max(min_y);
+
+    PhysicalPosition::new(raw_x.clamp(min_x, max_x), raw_y.clamp(min_y, max_y))
+}
+
+fn find_monitor_for_point(
+    app: &AppHandle,
+    point: PhysicalPosition<f64>,
+) -> ((i32, i32, i32, i32), f64) {
+    if let Ok(monitors) = app.available_monitors() {
+        for m in monitors {
+            let pos = m.position();
+            let size = m.size();
+            let left = pos.x as f64;
+            let top = pos.y as f64;
+            let right = left + size.width as f64;
+            let bottom = top + size.height as f64;
+            if point.x >= left && point.x < right && point.y >= top && point.y < bottom {
+                return (
+                    (pos.x, pos.y, size.width as i32, size.height as i32),
+                    m.scale_factor(),
+                );
+            }
+        }
+    }
+    if let Ok(Some(m)) = app.primary_monitor() {
+        let pos = m.position();
+        let size = m.size();
+        return (
+            (pos.x, pos.y, size.width as i32, size.height as i32),
+            m.scale_factor(),
+        );
+    }
+    ((0, 0, 1920, 1080), 1.0)
+}
+
+pub fn ensure_tray_menu_window(app: &AppHandle) -> Option<WebviewWindow> {
+    if let Some(win) = app.get_webview_window(TRAY_MENU_LABEL) {
+        return Some(win);
+    }
+    WebviewWindowBuilder::new(
+        app,
+        TRAY_MENU_LABEL,
+        WebviewUrl::App("index.html?view=tray-menu".into()),
+    )
+    .title("PRAgent Tray")
+    .inner_size(TRAY_MENU_WIDTH, TRAY_MENU_HEIGHT)
+    .visible(false)
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .resizable(false)
+    .skip_taskbar(true)
+    .always_on_top(true)
+    .build()
+    .ok()
+}
+
+pub fn hide_tray_menu(app: &AppHandle, from_blur: bool) {
+    if let Some(win) = app.get_webview_window(TRAY_MENU_LABEL) {
+        if win.is_visible().unwrap_or(false) {
+            if from_blur {
+                LAST_MENU_BLUR_HIDE_MS.store(now_millis(), Ordering::SeqCst);
+            }
+            let _ = win.hide();
+        }
+    }
+}
+
+pub fn toggle_tray_menu(app: &AppHandle, anchor: Option<PhysicalPosition<f64>>) {
+    let Some(win) = ensure_tray_menu_window(app) else {
+        return;
+    };
+    if win.is_visible().unwrap_or(false) {
+        let _ = win.hide();
+        return;
+    }
+    let last_blur = LAST_MENU_BLUR_HIDE_MS.load(Ordering::SeqCst);
+    if now_millis().saturating_sub(last_blur) <= TRAY_BLUR_TOGGLE_DEBOUNCE_MS {
+        return;
+    }
+
+    let point = anchor
+        .or_else(|| app.cursor_position().ok())
+        .unwrap_or(PhysicalPosition::new(960.0, 540.0));
+    let (monitor_rect, scale) = find_monitor_for_point(app, point);
+    let target = compute_tray_menu_position(point, monitor_rect, scale);
+    let _ = win.set_position(Position::Physical(target));
+    let state = get_tray_ui_state();
+    let _ = app.emit_to(TRAY_MENU_LABEL, "tray-menu://opened", &state);
+    let _ = win.show();
+    let _ = win.set_focus();
+}
+
+pub fn get_tray_ui_state() -> TrayUiState {
+    let prefs = load_ui_prefs(&PiPaths::resolve().ui_prefs_path()).unwrap_or_default();
+    let labels = tray_labels(&prefs.locale);
+    TrayUiState {
+        locale: prefs.locale,
+        theme: prefs.theme,
+        labels,
+    }
 }
 
 pub fn show_main_window(app: &AppHandle) {
+    hide_tray_menu(app, false);
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
     }
+}
+
+pub fn new_session_from_tray(app: &AppHandle) {
+    show_main_window(app);
+    let _ = app.emit_to("main", "tray://new-session", ());
+}
+
+pub fn toggle_theme_from_tray(
+    app: &AppHandle,
+    resolved_dark: Option<bool>,
+) -> AppResult<UiPreferences> {
+    let paths = PiPaths::resolve();
+    let mut prefs = load_ui_prefs(&paths.ui_prefs_path()).unwrap_or_default();
+    let next_theme = match prefs.theme.as_str() {
+        "dark" => "light",
+        "light" => "dark",
+        _ => {
+            if resolved_dark.unwrap_or(false) {
+                "light"
+            } else {
+                "dark"
+            }
+        }
+    };
+    prefs.theme = next_theme.to_string();
+    save_ui_prefs(&paths.ui_prefs_path(), &prefs)?;
+    notify_ui_prefs_updated(app, &prefs);
+    Ok(prefs)
+}
+
+pub fn notify_ui_prefs_updated(app: &AppHandle, prefs: &UiPreferences) {
+    let _ = app.emit("app://ui-prefs-updated", prefs);
+    let state = TrayUiState {
+        locale: prefs.locale.clone(),
+        theme: prefs.theme.clone(),
+        labels: tray_labels(&prefs.locale),
+    };
+    let _ = app.emit_to(TRAY_MENU_LABEL, "tray-menu://prefs", &state);
 }
 
 pub fn mark_exit_requested(app: &AppHandle) {
@@ -46,48 +253,48 @@ pub fn mark_exit_requested(app: &AppHandle) {
 }
 
 pub fn request_app_quit(app: &AppHandle) {
+    hide_tray_menu(app, false);
     mark_exit_requested(app);
     app.exit(0);
 }
 
 pub fn refresh_tray_locale(app: &AppHandle, locale: &str) {
-    let Some(tray) = app.tray_by_id(TRAY_ID) else {
-        return;
+    let prefs = load_ui_prefs(&PiPaths::resolve().ui_prefs_path()).unwrap_or_default();
+    let state = TrayUiState {
+        locale: locale.to_string(),
+        theme: prefs.theme,
+        labels: tray_labels(locale),
     };
-    if let Ok(menu) = build_tray_menu(app, locale) {
-        let _ = tray.set_menu(Some(menu));
-    }
+    let _ = app.emit_to(TRAY_MENU_LABEL, "tray-menu://prefs", &state);
 }
 
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
-    let locale = load_ui_prefs(&PiPaths::resolve().ui_prefs_path())
-        .map(|p| p.locale)
-        .unwrap_or_else(|_| "zh-CN".to_string());
-    let menu = build_tray_menu(app, &locale)?;
+    let _ = ensure_tray_menu_window(app);
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .menu(&menu)
         .tooltip("PRAgent")
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            MENU_SHOW_ID => show_main_window(app),
-            MENU_QUIT_ID => request_app_quit(app),
-            _ => {}
-        })
-        .on_tray_icon_event(|tray, event| {
-            if matches!(
-                event,
-                TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                } | TrayIconEvent::DoubleClick {
-                    button: MouseButton::Left,
-                    ..
-                }
-            ) {
+        .on_tray_icon_event(|tray, event| match event {
+            TrayIconEvent::Click {
+                button: MouseButton::Right,
+                button_state: MouseButtonState::Up,
+                position,
+                ..
+            } => {
+                toggle_tray_menu(tray.app_handle(), Some(position));
+            }
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            }
+            | TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            } => {
                 show_main_window(tray.app_handle());
             }
+            _ => {}
         });
 
     if let Some(icon) = app.default_window_icon().cloned() {
@@ -103,8 +310,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tray_labels_match_locale() {
-        assert_eq!(tray_labels("zh-CN"), ("显示主窗口", "退出 PRAgent"));
-        assert_eq!(tray_labels("en"), ("Show Window", "Quit PRAgent"));
+    fn tray_labels_match_locale_and_four_cjk_chars() {
+        let zh = tray_labels("zh-CN");
+        assert_eq!(zh.show, "显示窗口");
+        assert_eq!(zh.new_session, "新建会话");
+        assert_eq!(zh.toggle_theme, "切换主题");
+        assert_eq!(zh.quit, "退出应用");
+        for title in [zh.show, zh.new_session, zh.toggle_theme, zh.quit] {
+            assert_eq!(title.chars().count(), 4, "title `{title}` must be 4 chars");
+        }
+
+        let en = tray_labels("en");
+        assert_eq!(en.show, "Show Window");
+        assert_eq!(en.new_session, "New Session");
+        assert_eq!(en.toggle_theme, "Switch Theme");
+        assert_eq!(en.quit, "Quit App");
+    }
+
+    #[test]
+    fn compute_tray_menu_position_stays_above_bottom_taskbar_and_within_screen() {
+        let pos = compute_tray_menu_position(
+            PhysicalPosition::new(1860.0, 1060.0),
+            (0, 0, 1920, 1080),
+            1.0,
+        );
+        assert!(pos.x <= 1920 - TRAY_MENU_WIDTH as i32 - TRAY_EDGE_MARGIN_PX);
+        assert!(pos.y <= 1060 - TRAY_MENU_HEIGHT as i32);
+        assert!(pos.y >= TRAY_EDGE_MARGIN_PX);
+    }
+
+    #[test]
+    fn compute_tray_menu_position_drops_below_top_menubar() {
+        let pos = compute_tray_menu_position(
+            PhysicalPosition::new(1200.0, 18.0),
+            (0, 0, 1920, 1080),
+            2.0,
+        );
+        assert!(pos.y >= 18);
+        assert!(pos.x >= 16);
     }
 }

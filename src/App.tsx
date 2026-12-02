@@ -12,7 +12,7 @@ import { api } from "@/lib/tauri";
 import { initNotificationActionListener } from "@/lib/notifications";
 import { useI18n } from "@/lib/i18n";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
-import type { CliStartupOptions } from "@/types/ipc";
+import type { CliStartupOptions, UiPreferences } from "@/types/ipc";
 
 // Low-frequency surfaces (~190 KB source, 36 lucide icons): load on first open, not at
 // startup. Each is gated by its own open flag below so a closed modal never triggers a load.
@@ -85,9 +85,41 @@ export const App: React.FC = () => {
         unlisten();
       }
     });
+
+    let unlistenTrayNewSession: (() => void) | undefined;
+    let unlistenPrefsSync: (() => void) | undefined;
+    if (
+      typeof window !== "undefined" &&
+      "__TAURI_INTERNALS__" in window &&
+      import.meta.env.VITE_MOCK_IPC !== "1"
+    ) {
+      void import("@tauri-apps/api/event").then(async ({ listen }) => {
+        const u1 = await listen("tray://new-session", () => {
+          if (active) {
+            const cwd = useWorkspaceStore.getState().projectCwd ?? undefined;
+            void useSessionStore.getState().createNewSession(cwd).catch(() => {});
+          }
+        });
+        const u2 = await listen<UiPreferences>("app://ui-prefs-updated", (event) => {
+          if (active && event.payload) {
+            useAppStore.getState().hydrateFromPrefs(event.payload);
+          }
+        });
+        if (!active) {
+          u1();
+          u2();
+        } else {
+          unlistenTrayNewSession = u1;
+          unlistenPrefsSync = u2;
+        }
+      });
+    }
+
     return () => {
       active = false;
       dispose?.();
+      unlistenTrayNewSession?.();
+      unlistenPrefsSync?.();
     };
   }, []);
 

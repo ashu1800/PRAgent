@@ -140,6 +140,76 @@ async function streamReply(sessionId: string, text: string, ch: ChannelRef, save
     probe.activeRuns--;
     return;
   }
+  if (text === "测试文档预览") {
+    const reply = "`go vet` 无告警，全部包测试通过，文档（README + `docs/workflow.md` 7.9 节 + docs/guide.md）已更新，另见 CHANGELOG.md。";
+    const timestamp = Date.now();
+    const isoTime = new Date(timestamp).toISOString();
+    emit({ type: "messageStart", entryId, role: "assistant" });
+    emit({ type: "textDelta", contentIndex: 0, delta: reply });
+    emit({ type: "messageEnd", entryId, stopReason: "stop", api: "anthropic-messages", provider: MOCK_PROVIDER, modelId: MOCK_MODEL });
+    save([
+      { kind: "message", id: `${entryId}-user`, timestamp: isoTime,
+        message: { role: "user", timestamp, content: [{ type: "text", text }] } },
+      { kind: "message", id: entryId, timestamp: isoTime,
+        message: { role: "assistant", content: [{ type: "text", text: reply }], timestamp, stopReason: "stop", api: "anthropic-messages", provider: MOCK_PROVIDER, model: MOCK_MODEL } },
+    ]);
+    mockRuns.delete(sessionId);
+    emit({ type: "runFinished", sessionId, runId, status: "completed" });
+    out.end();
+    probe.activeRuns--;
+    return;
+  }
+  if (text === "测试命令标题") {
+    const cmdArgs = { description: "查找代理工具/池", command: "rg -n proxy src/" };
+    emit({ type: "toolCallStart", contentIndex: 0, toolCallId, toolName: "bash" });
+    emit({ type: "toolCallReady", toolCallId, toolName: "bash", arguments: cmdArgs });
+    emit({ type: "messageEnd", entryId, stopReason: "toolUse", api: "anthropic-messages", provider: MOCK_PROVIDER, modelId: MOCK_MODEL });
+    emit({ type: "toolExecStart", toolCallId, toolName: "bash" });
+    await sleep(350);
+    const outText = "src/proxy.ts:1:proxyPool";
+    const details = { exitCode: 0 };
+    const timestamp = Date.now();
+    const isoTime = new Date(timestamp).toISOString();
+    save([
+      { kind: "message", id: `${entryId}-user`, timestamp: isoTime,
+        message: { role: "user", timestamp, content: [{ type: "text", text }] } },
+      { kind: "message", id: entryId, timestamp: isoTime, message: {
+        role: "assistant", content: [{ type: "toolCall", id: toolCallId, name: "bash", arguments: cmdArgs }],
+        timestamp, stopReason: "toolUse", api: "anthropic-messages", provider: MOCK_PROVIDER, model: MOCK_MODEL,
+      } },
+      { kind: "message", id: `${entryId}-result`, timestamp: isoTime,
+        message: { role: "toolResult", toolCallId, toolName: "bash", content: [{ type: "text", text: outText }], details, isError: false, timestamp } },
+      { kind: "message", id: `${entryId}-final`, timestamp: isoTime, message: {
+        role: "assistant", content: [{ type: "text", text: "已找到代理相关定义。" }],
+        timestamp, stopReason: "stop", api: "anthropic-messages", provider: MOCK_PROVIDER, model: MOCK_MODEL,
+      } },
+    ]);
+    emit({ type: "toolExecEnd", toolCallId, toolName: "bash", isError: false, durationMs: 350, result: { content: [{ type: "text", text: outText }], details } });
+    mockRuns.delete(sessionId);
+    emit({ type: "runFinished", sessionId, runId, status: "completed" });
+    out.end();
+    probe.activeRuns--;
+    return;
+  }
+  if (text === "测试文档预览") {
+    const reply = "`go vet` 无告警，全部包测试通过，文档（README + `docs/workflow.md` 7.9 节 + docs/guide.md）已更新，另见 CHANGELOG.md。";
+    const timestamp = Date.now();
+    const isoTime = new Date(timestamp).toISOString();
+    emit({ type: "messageStart", entryId, role: "assistant" });
+    emit({ type: "textDelta", contentIndex: 0, delta: reply });
+    emit({ type: "messageEnd", entryId, stopReason: "stop", api: "anthropic-messages", provider: MOCK_PROVIDER, modelId: MOCK_MODEL });
+    save([
+      { kind: "message", id: `${entryId}-user`, timestamp: isoTime,
+        message: { role: "user", timestamp, content: [{ type: "text", text }] } },
+      { kind: "message", id: entryId, timestamp: isoTime,
+        message: { role: "assistant", content: [{ type: "text", text: reply }], timestamp, stopReason: "stop", api: "anthropic-messages", provider: MOCK_PROVIDER, model: MOCK_MODEL } },
+    ]);
+    mockRuns.delete(sessionId);
+    emit({ type: "runFinished", sessionId, runId, status: "completed" });
+    out.end();
+    probe.activeRuns--;
+    return;
+  }
   if (text.startsWith("测试问答")) {
     if (text.includes("延迟")) await sleep(300);
     const question: UserQuestion = {
@@ -313,6 +383,8 @@ export function installMockIpc() {
   const mockTaskReminders = new URLSearchParams(window.location.search).has("taskReminders");
   let mockScheduleTasks: import("@/types/ipc").ScheduleTaskView[] = [];
   let mockScheduleActivity: import("@/types/ipc").ScheduleActivityView[] = [];
+  let mockTrayLocale = new URLSearchParams(window.location.search).get("locale") || "zh-CN";
+  let mockTrayTheme: "system" | "light" | "dark" = theme;
   const mockTaskArtifacts = new Map<string, TaskArtifacts>();
   const mockNavigation = new URLSearchParams(window.location.search).get("navigation");
   const mockSources: Record<string, string> = mockNavigation === "go" ? {
@@ -599,8 +671,33 @@ export function installMockIpc() {
           return null;
         }
         case "config_save_auth_key":
-        case "config_save_ui_prefs":
         case "auth_logout":
+          return null;
+        case "config_save_ui_prefs": {
+          const next = p.prefs as import("@/types/ipc").UiPreferences | undefined;
+          if (next) {
+            mockTrayLocale = next.locale || mockTrayLocale;
+            mockTrayTheme = next.theme || mockTrayTheme;
+          }
+          return null;
+        }
+        case "tray_get_state":
+          return {
+            locale: mockTrayLocale,
+            theme: mockTrayTheme,
+            labels: mockTrayLocale.toLowerCase() === "en"
+              ? { show: "Show Window", newSession: "New Session", toggleTheme: "Switch Theme", quit: "Quit App" }
+              : { show: "显示窗口", newSession: "新建会话", toggleTheme: "切换主题", quit: "退出应用" },
+          };
+        case "tray_toggle_theme": {
+          const currentlyDark = mockTrayTheme === "dark" || (mockTrayTheme === "system" && Boolean(p.resolvedDark));
+          mockTrayTheme = currentlyDark ? "light" : "dark";
+          return { ...buildConfig(mockTrayTheme === "dark" ? "dark" : "light").uiPrefs, locale: mockTrayLocale, theme: mockTrayTheme };
+        }
+        case "tray_show_main":
+        case "tray_new_session":
+        case "tray_hide_menu":
+        case "tray_quit_app":
           return null;
         case "config_fetch_models":
           return buildConfig(theme).resolvedProviders[0].models;
@@ -1374,6 +1471,10 @@ export function installMockIpc() {
         case "workspace_read_file_preview":
           if (mockNavigation && Object.prototype.hasOwnProperty.call(mockSources, p.path)) {
             return { relPath: p.path, kind: "text", content: mockSources[p.path], size: mockSources[p.path].length, truncated: false, revision: `source-${p.path}` };
+          }
+          if (/\.(md|mdx)$/i.test(String(p.path ?? ""))) {
+            const md = `# ${p.path}\n\n## 7.9 节\n\n这是工作区内引用的 Markdown 文档预览内容。\n`;
+            return { relPath: p.path, kind: "text", content: md, size: md.length, truncated: false };
           }
           return { relPath: p.path, kind: "text", content: "export function formatDuration(ms: number): string {\n  // …\n}\n", size: 64, truncated: false };
         case "workspace_navigate": {

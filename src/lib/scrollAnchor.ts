@@ -101,3 +101,68 @@ export function planScrollCorrection(
 export function bottomScrollTop(snapshot: Pick<ScrollSnapshot, "scrollHeight" | "clientHeight">): number {
   return maxScrollTop({ ...snapshot, scrollTop: 0, anchorTop: null });
 }
+
+export interface BottomSpacerAdjustment {
+  nextSpacerPx: number;
+  nextEffectiveScrollHeight: number;
+}
+
+/**
+ * Transfers vertical height lost by automatic collapses (e.g. a streaming thinking
+ * block finishing) into a temporary bottom spacer so already-rendered prose stays
+ * at the same vertical position, then consumes that spacer as new content grows.
+ */
+export function adjustBottomSpacerForAutoCollapse(params: {
+  currentSpacerPx: number;
+  prevContentHeight: number;
+  nextContentHeight: number;
+  prevScrollHeight: number;
+  nextScrollHeight: number;
+  clientHeight: number;
+  autoStick: boolean;
+  absorbCollapse: boolean;
+}): BottomSpacerAdjustment {
+  const {
+    currentSpacerPx,
+    prevContentHeight,
+    nextContentHeight,
+    prevScrollHeight,
+    nextScrollHeight,
+    clientHeight,
+    autoStick,
+    absorbCollapse,
+  } = params;
+
+  if (!autoStick) {
+    return {
+      nextSpacerPx: currentSpacerPx,
+      nextEffectiveScrollHeight: nextScrollHeight,
+    };
+  }
+
+  const deltaContent = nextContentHeight - prevContentHeight;
+  const hasOverflow = prevScrollHeight > clientHeight + EPSILON || currentSpacerPx > 0;
+
+  if (deltaContent < -EPSILON && absorbCollapse && hasOverflow) {
+    const added = -deltaContent;
+    const nextSpacerPx = currentSpacerPx + added;
+    return {
+      nextSpacerPx,
+      nextEffectiveScrollHeight: Math.max(clientHeight, nextScrollHeight + added),
+    };
+  }
+
+  if (deltaContent > EPSILON && currentSpacerPx > 0) {
+    const consumed = Math.min(currentSpacerPx, deltaContent);
+    const nextSpacerPx = Math.max(0, currentSpacerPx - consumed);
+    return {
+      nextSpacerPx,
+      nextEffectiveScrollHeight: Math.max(clientHeight, nextScrollHeight - consumed),
+    };
+  }
+
+  return {
+    nextSpacerPx: currentSpacerPx,
+    nextEffectiveScrollHeight: nextScrollHeight,
+  };
+}

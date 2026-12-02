@@ -77,6 +77,7 @@ import type {
   TimelineControlDelivery,
   TimelinePriority,
   TimelineView,
+  TrayUiState,
   UiPreferences,
   UpdateCheckResult,
   UpdateDownloadEvent,
@@ -870,5 +871,30 @@ export const api = {
 
   appRelaunch(): Promise<void> {
     return invoke("app_relaunch");
+  },
+
+  // System Tray Popup
+  trayGetState(): Promise<TrayUiState> {
+    return invoke("tray_get_state");
+  },
+
+  trayShowMain(): Promise<void> {
+    return invoke("tray_show_main");
+  },
+
+  trayNewSession(): Promise<void> {
+    return invoke("tray_new_session");
+  },
+
+  trayToggleTheme(resolvedDark?: boolean): Promise<UiPreferences> {
+    return invoke("tray_toggle_theme", { resolvedDark });
+  },
+
+  trayHideMenu(): Promise<void> {
+    return invoke("tray_hide_menu");
+  },
+
+  trayQuitApp(): Promise<void> {
+    return invoke("tray_quit_app");
   },
 };

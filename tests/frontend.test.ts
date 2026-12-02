@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  bashCommandTitle,
   compactDiffFileLabels,
   computeCacheHitRatePct,
   computeSessionMetrics,
@@ -40,7 +41,11 @@ import { advanceSmoothCursor } from "../src/lib/streamSmoothing.ts";
 import { splitStreamingMarkdownBlocks } from "../src/lib/markdownBlocks.ts";
 import { resolveProviderIconKey } from "../src/lib/providerBrand.ts";
 import { wheelTargetsNestedScroller } from "../src/lib/scroll.ts";
-import { bottomScrollTop, planScrollCorrection } from "../src/lib/scrollAnchor.ts";
+import {
+  adjustBottomSpacerForAutoCollapse,
+  bottomScrollTop,
+  planScrollCorrection,
+} from "../src/lib/scrollAnchor.ts";
 import {
   SLIDE_MAX_MS,
   SLIDE_MAX_PX,
@@ -81,6 +86,7 @@ import {
   extractFileName,
   getFileTypeTone,
   isLocalFileHref,
+  isMarkdownFileRef,
   isProbableInlineFileCode,
   parseFileHrefPath,
   fileLineRange,
@@ -106,6 +112,7 @@ import {
 } from "../src/lib/timeline.ts";
 import type { ResolvedModel, TimelineAnnotation, TimelineTask, TimelineTree } from "../src/types/ipc.ts";
 import { applyGithubAlertsAst, parseAlertMarker, type MdastNode } from "../src/lib/markdownAlerts.ts";
+import { applyMarkdownFileLinksAst } from "../src/lib/markdownFileLinks.ts";
 import { calculateTokenCostUsd, formatUsd, lookupBuiltinModelCost } from "../src/lib/modelPricing.ts";
 import { summarizeSessionPanelMetrics } from "../src/lib/sessionMetrics.ts";
 import {
@@ -1922,5 +1929,112 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
   it("returns null synchronously from peekHighlightedHtml for plain or uncached code", () => {
     assert.equal(peekHighlightedHtml("hello", "plain", "dark"), null);
     assert.equal(peekHighlightedHtml("const uncached = 42;", "typescript", "dark"), null);
+  });
+
+  it("extracts normalized bashCommandTitle from description/title and streaming args", () => {
+    assert.equal(
+      bashCommandTitle({ description: "  查找代理工具/池\n测试  ", command: "rg -n proxy src/" }),
+      "查找代理工具/池 测试"
+    );
+    assert.equal(
+      bashCommandTitle({ title: "运行单元测试", command: "pnpm test" }),
+      "运行单元测试"
+    );
+    assert.equal(bashCommandTitle({ description: "   ", command: "ls -la" }), undefined);
+    assert.deepEqual(
+      extractPartialToolArgs('{"description":"查找代理工具/池","command":"rg'),
+      { description: "查找代理工具/池" }
+    );
+  });
+
+  it("transfers automatic collapse height into bottom spacer and consumes it as new content grows", () => {
+    const collapsed = adjustBottomSpacerForAutoCollapse({
+      currentSpacerPx: 0,
+      prevContentHeight: 1200,
+      nextContentHeight: 960,
+      prevScrollHeight: 1200,
+      nextScrollHeight: 960,
+      clientHeight: 700,
+      autoStick: true,
+      absorbCollapse: true,
+    });
+    assert.equal(collapsed.nextSpacerPx, 240);
+    assert.equal(collapsed.nextEffectiveScrollHeight, 1200);
+
+    // Partial fill consumes spacer without growing effectiveScrollHeight.
+    const partialFill = adjustBottomSpacerForAutoCollapse({
+      currentSpacerPx: 240,
+      prevContentHeight: 960,
+      nextContentHeight: 1060,
+      prevScrollHeight: 1200,
+      nextScrollHeight: 1300,
+      clientHeight: 700,
+      autoStick: true,
+      absorbCollapse: true,
+    });
+    assert.equal(partialFill.nextSpacerPx, 140);
+    assert.equal(partialFill.nextEffectiveScrollHeight, 1200);
+
+    // Manual scroll up (autoStick=false) never mutates spacer.
+    const scrolledUp = adjustBottomSpacerForAutoCollapse({
+      currentSpacerPx: 0,
+      prevContentHeight: 1200,
+      nextContentHeight: 960,
+      prevScrollHeight: 1200,
+      nextScrollHeight: 960,
+      clientHeight: 700,
+      autoStick: false,
+      absorbCollapse: true,
+    });
+    assert.equal(scrolledUp.nextSpacerPx, 0);
+  });
+
+  it("annotates inline markdown references inside parentheses and converts bare md paths to clickable links", () => {
+    assert.equal(isMarkdownFileRef("docs/workflow.md"), true);
+    assert.equal(isMarkdownFileRef("docs/workflow.md#L10-L20"), true);
+    assert.equal(isMarkdownFileRef("README.mdx"), true);
+    assert.equal(isMarkdownFileRef("src/app.ts"), false);
+
+    const ast: MdastNode = {
+      type: "root",
+      children: [
+        {
+          type: "paragraph",
+          children: [
+            { type: "text", value: "文档（README + " },
+            { type: "inlineCode", value: "docs/workflow.md" },
+            { type: "text", value: " 7.9 节 + docs/guide.md）已更新，详见 CHANGELOG.md 与 https://example.com/docs/a.md。" },
+          ],
+        },
+        {
+          type: "code",
+          value: "docs/should-stay-plain.md",
+        },
+      ],
+    };
+
+    applyMarkdownFileLinksAst(ast);
+
+    const paraChildren = ast.children?.[0]?.children ?? [];
+    const inlineCodeNode = paraChildren.find((n) => n.type === "inlineCode");
+    assert.equal(inlineCodeNode?.data?.hProperties?.["data-in-parens"], "true");
+
+    const guideLink = paraChildren.find(
+      (n) => n.type === "link" && (n as MdastNode & { url?: string }).url === "docs/guide.md"
+    );
+    assert.ok(guideLink);
+    assert.equal(guideLink.data?.hProperties?.["data-in-parens"], "true");
+
+    const changelogLink = paraChildren.find(
+      (n) => n.type === "link" && (n as MdastNode & { url?: string }).url === "CHANGELOG.md"
+    );
+    assert.ok(changelogLink);
+    assert.equal(changelogLink.data?.hProperties?.["data-in-parens"], undefined);
+
+    const remoteUrlLink = paraChildren.find(
+      (n) => n.type === "link" && (n as MdastNode & { url?: string }).url?.includes("example.com")
+    );
+    assert.equal(remoteUrlLink, undefined);
+    assert.equal(ast.children?.[1]?.type, "code");
   });
 });

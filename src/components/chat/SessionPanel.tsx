@@ -18,6 +18,7 @@ import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
 import {
+  bashCommandTitle,
   compactDiffFileLabels,
   formatCacheHitRate,
   formatElapsedDuration,
@@ -107,9 +108,10 @@ const SessionPanelBody: React.FC = () => {
         tasks.push({
           id,
           command:
-            typeof tool.arguments.command === "string"
+            bashCommandTitle(tool.arguments) ||
+            (typeof tool.arguments.command === "string"
               ? tool.arguments.command
-              : tool.output || "bash",
+              : tool.output || "bash"),
           startedAt: tool.startedAt,
         });
       }

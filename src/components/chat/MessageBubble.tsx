@@ -168,6 +168,15 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   );
   const activeRunInThisSession =
     runActiveOverride ?? (isRunning && runningSessionId === currentSessionId);
+  const awaitingFollowup = useSessionStore((s) =>
+    Boolean(
+      activeRunInThisSession &&
+        isLatestAssistant &&
+        !s.isCompacting &&
+        s.waitingForModel &&
+        !s.streaming
+    )
+  );
   const forkFrom = useSessionStore((s) => s.forkFrom);
   const switchBranch = useSessionStore((s) => s.switchBranch);
   const setLabel = useSessionStore((s) => s.setLabel);
@@ -596,12 +605,34 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   const renderedParts = (() => {
     const nodes: React.ReactNode[] = [];
     let toolBuf: ToolCardProps[] = [];
+    let tailSegmentIdx = -1;
+    if (awaitingFollowup && !compactProcess && processPlan) {
+      let sawTrailingText = false;
+      for (let i = message.content.length - 1; i >= 0; i -= 1) {
+        const part = message.content[i];
+        if (part.type === "text" && part.text.trim()) {
+          sawTrailingText = true;
+          break;
+        }
+        const planned = processPlan.get(i);
+        if (planned) {
+          if (!sawTrailingText) tailSegmentIdx = i;
+          break;
+        }
+      }
+    }
 
     // Key by the first call id: the old index-based suffix changed whenever a
     // later text part arrived, remounting the group and losing expand state.
-    const flush = (_suffix?: string) => {
+    const flush = (isEnd = false) => {
       if (toolBuf.length === 0) return;
-      nodes.push(<ToolCallGroup key={`grp-${toolBuf[0].toolCallId}`} calls={toolBuf} />);
+      nodes.push(
+        <ToolCallGroup
+          key={`grp-${toolBuf[0].toolCallId}`}
+          calls={toolBuf}
+          awaitingFollowup={awaitingFollowup && isEnd}
+        />
+      );
       toolBuf = [];
     };
 
@@ -609,7 +640,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
       const planned = compactProcess ? undefined : processPlan?.get(idx);
       if (planned !== undefined) {
         // Part belongs to a merged segment: render the row at its first part only.
-        flush(String(idx));
+        flush(false);
         if (planned) {
           nodes.push(
             <ProcessSegmentRow
@@ -618,6 +649,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
               toolResultMap={toolResultMap}
               latestAssistantId={latestAssistantId}
               runActiveOverride={runActiveOverride}
+              awaitingFollowup={awaitingFollowup && idx === tailSegmentIdx}
             />
           );
         }
@@ -642,7 +674,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
           )
         );
       } else {
-        flush(String(idx));
+        flush(false);
         if (part.type === "thinking") {
           if (!hideThinking && !compactProcess) {
             nodes.push(
@@ -658,7 +690,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
         }
       }
     });
-    flush("end");
+    flush(true);
     return nodes;
   })();
 

@@ -67,6 +67,8 @@ interface ProcessSegmentRowProps {
   latestAssistantId?: string;
   /** Run state of the owning session when it is not the main one (subagent inspector). */
   runActiveOverride?: boolean;
+  /** True when this trailing process row is waiting for the model's next turn. */
+  awaitingFollowup?: boolean;
 }
 
 /** One collapsible row for all thinking and tool calls between two pieces of text. */
@@ -75,6 +77,7 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = ({
   toolResultMap,
   latestAssistantId,
   runActiveOverride,
+  awaitingFollowup = false,
 }) => {
   const [open, setOpen] = useState(false);
   const { locale, t } = useI18n();
@@ -140,7 +143,7 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = ({
         aria-expanded={open}
         className="group flex items-center gap-1.5 py-0.5 px-1 -mx-1 rounded-lg text-[13px] leading-[24px] text-tx-tertiary hover:bg-hover hover:text-tx-secondary transition-colors self-start max-w-full cursor-pointer"
       >
-        {runningCall ? (
+        {runningCall || awaitingFollowup ? (
           <Loader2 className="w-3.5 h-3.5 animate-spin text-accent shrink-0" />
         ) : errorCount > 0 ? (
           <AlertCircle className="w-3.5 h-3.5 text-danger shrink-0" />
@@ -149,20 +152,26 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = ({
         ) : null}
         <span
           className={`truncate ${
-            runningCall ? "text-tx-primary" : "text-tx-tertiary group-hover:text-tx-secondary"
+            runningCall || awaitingFollowup
+              ? "text-tx-primary"
+              : "text-tx-tertiary group-hover:text-tx-secondary"
           }`}
         >
           {summary}
         </span>
-        {calls.length > 0 &&
-          (runningCall ? (
-            <span className="inline-flex items-center rounded-full bg-accent-subtle px-1.5 py-0 text-[10px] leading-4 font-medium text-accent shrink-0 tabular-nums">
-              {runningCall.status === "streamingArgs"
-                ? t("tool.status.preparing")
-                : t("tool.status.running")}{" "}
-              · {t("tool.groupProgress", { done: completedCount, total: calls.length })}
-            </span>
-          ) : errorCount > 0 ? (
+        {runningCall ? (
+          <span className="inline-flex items-center rounded-full bg-accent-subtle px-1.5 py-0 text-[10px] leading-4 font-medium text-accent shrink-0 tabular-nums">
+            {runningCall.status === "streamingArgs"
+              ? t("tool.status.preparing")
+              : t("tool.status.running")}{" "}
+            · {t("tool.groupProgress", { done: completedCount, total: calls.length })}
+          </span>
+        ) : awaitingFollowup ? (
+          <span className="inline-flex items-center rounded-full bg-accent-subtle px-1.5 py-0 text-[10px] leading-4 font-medium text-accent shrink-0">
+            {t("session.status.waitingModel")}
+          </span>
+        ) : calls.length > 0 ? (
+          errorCount > 0 ? (
             <span className="text-[11px] text-danger shrink-0">
               {t("tool.failedCount", { count: errorCount })}
             </span>
@@ -170,7 +179,8 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = ({
             <span className="text-[11px] text-tx-muted shrink-0 tabular-nums">
               {formatToolDuration(totalDurationMs)}
             </span>
-          ) : null)}
+          ) : null
+        ) : null}
         <span className="text-tx-muted opacity-50 group-hover:opacity-100 transition-opacity shrink-0">
           {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
         </span>

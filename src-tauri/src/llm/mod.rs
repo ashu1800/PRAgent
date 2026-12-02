@@ -15,6 +15,9 @@ use crate::config::models::{ApiProtocol, ResolvedModel};
 use crate::config::settings::{ThinkingBudgets, ThinkingLevel};
 use crate::error::AppResult;
 
+/// Canonical User-Agent header sent on outbound model and provider requests.
+pub const PRAGENT_USER_AGENT: &str = concat!("PRAgent/", env!("CARGO_PKG_VERSION"));
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum StopReason {

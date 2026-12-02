@@ -945,6 +945,7 @@ pub(super) fn validate_client_pin_transport(
 
 fn client_builder() -> reqwest::ClientBuilder {
     Client::builder()
+        .user_agent(crate::llm::PRAGENT_USER_AGENT)
         .timeout(Duration::from_secs(12))
         .redirect(reqwest::redirect::Policy::none())
 }

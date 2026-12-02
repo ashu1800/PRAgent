@@ -482,10 +482,11 @@ impl AgentTool for BashTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "bash".to_string(),
-            description: "Execute a shell command in a fresh shell with no stdin. Fast commands complete directly; foreground commands exceeding the short auto-background threshold automatically move into a background job that wakes you on completion without polling. Pass `run_in_background: true` for long-lived servers/watchers (daemons that do not block turn completion), or pass `job_id` (`wait_secs` / `kill: true`) to inspect or stop a job.".to_string(),
+            description: "Execute a shell command in a fresh shell with no stdin. Always provide a concise `description` summarizing what the command does (shown as the display title in the UI until expanded). Fast commands complete directly; foreground commands exceeding the short auto-background threshold automatically move into a background job that wakes you on completion without polling. Pass `run_in_background: true` for long-lived servers/watchers (daemons that do not block turn completion), or pass `job_id` (`wait_secs` / `kill: true`) to inspect or stop a job.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
+                    "description": { "type": "string", "description": "Short, human-readable title/summary of what this command does (e.g., \"Check git status\", \"Run unit tests\"). Displayed in the UI instead of the raw command until the details are expanded." },
                     "command": { "type": "string", "description": "Shell command to execute. Omit `job_id` when passing `command`." },
                     "timeout": { "type": "integer", "minimum": 1, "maximum": 86400, "description": "Optional timeout in seconds (defaults to 300). Applies to both foreground commands and background jobs." },
                     "cwd": { "type": "string", "description": "Optional working directory for this command (absolute, or relative to the workspace root). Defaults to the workspace root." },
@@ -1876,5 +1877,13 @@ mod tests {
             Some("中文测试")
         );
         assert_eq!(decode_shell_output("UTF8中文\n".as_bytes()), "UTF8中文\n");
+    }
+
+    #[test]
+    fn bash_definition_exposes_description_before_command() {
+        let def = BashTool.definition();
+        let props = def.parameters["properties"].as_object().unwrap();
+        assert!(props.get("description").is_some());
+        assert!(props.get("command").is_some());
     }
 }

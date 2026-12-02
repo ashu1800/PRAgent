@@ -12,6 +12,7 @@ import {
   Keyboard,
   Search,
   Upload,
+  Loader2,
 } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
@@ -24,7 +25,12 @@ import { appToast } from "@/lib/toast";
 import { isInternalContinuationPrompt } from "@/lib/agentHelpers";
 import { groupEntriesIntoTurns, isUserTurnBoundary, windowTurnGroups } from "@/lib/chatTurns";
 import { wheelTargetsNestedScroller } from "@/lib/scroll";
-import { bottomScrollTop, planScrollCorrection, type ScrollSnapshot } from "@/lib/scrollAnchor";
+import {
+  adjustBottomSpacerForAutoCollapse,
+  bottomScrollTop,
+  planScrollCorrection,
+  type ScrollSnapshot,
+} from "@/lib/scrollAnchor";
 import {
   nextSlideFrom,
   shouldSlide,
@@ -50,7 +56,6 @@ import { UserQuestionCard } from "./UserQuestionCard";
 import { GoalBanner } from "./GoalBanner";
 import { TaskDock } from "@/components/timeline/TaskDock";
 import { Tooltip } from "@/components/ui/Tooltip";
-import { LiveSessionStatusBar } from "./SessionStatusBadge";
 import { BrandLogo } from "@/components/ui/BrandLogo";
 import type { ToolCardProps } from "@/components/tools/ToolCard";
 
@@ -91,20 +96,75 @@ const StreamText = memo<{ text: string; idx: number }>(({ text, idx }) => (
 ));
 StreamText.displayName = "StreamText";
 
+const StreamingWaitElapsed: React.FC<{ startedAt: number }> = memo(({ startedAt }) => {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 250);
+    return () => window.clearInterval(timer);
+  }, [startedAt]);
+  const sec = Math.max(0, (nowMs - startedAt) / 1000);
+  const formatted =
+    sec < 60
+      ? `${sec.toFixed(1)}s`
+      : `${Math.floor(sec / 60)}m${String(Math.floor(sec % 60)).padStart(2, "0")}s`;
+  return <span className="font-mono text-[11px] text-tx-muted tabular-nums">{formatted}</span>;
+});
+StreamingWaitElapsed.displayName = "StreamingWaitElapsed";
+
 const StreamingTurnSection: React.FC<{ hideThinking: boolean }> = memo(
   ({ hideThinking }) => {
+    const { t } = useI18n();
     const parts = useSessionStore(useShallow((s) => s.streaming?.parts ?? EMPTY_STREAM_PARTS));
     const thinkingStartedAt = useSessionStore((s) => s.streaming?.thinkingStartedAt);
     const thinkingDurationMs = useSessionStore((s) => s.streaming?.thinkingDurationMs);
     const liveTools = useSessionStore((s) => s.liveTools);
+    const waitingForModel = useSessionStore((s) => s.waitingForModel);
+    const runStartedAt = useSessionStore((s) => s.runStartedAt);
+    const showInitialWaitRow = useSessionStore((s) => {
+      if (!(s.isRunning && s.runningSessionId === s.current?.sessionId)) return false;
+      if (
+        s.isCompacting ||
+        Boolean(s.retryInfo) ||
+        Boolean(s.liveInlineBash) ||
+        Boolean(s.pendingToolApproval) ||
+        Boolean(s.pendingPlanReview) ||
+        Boolean(s.pendingUserQuestion)
+      ) {
+        return false;
+      }
+      const entries = s.current?.linearEntries;
+      if (entries && entries.length > 0) {
+        for (let i = entries.length - 1; i >= 0; i -= 1) {
+          const e = entries[i];
+          if (!e) continue;
+          if (e.kind === "message" && e.message.role === "toolResult") continue;
+          if (e.kind === "message" && e.message.role === "assistant") {
+            if (e.message.content.some((p) => p.type === "toolCall")) return false;
+            break;
+          }
+          break;
+        }
+      }
+      return true;
+    });
     const activeThinkingIdx = findActiveThinkingIndex(parts);
 
     const out: React.ReactNode[] = [];
     let toolBuf: ToolCardProps[] = [];
 
-    const flushTools = () => {
+    const flushTools = (isTail = false) => {
       if (toolBuf.length === 0) return;
-      out.push(<ToolCallGroup key={`st-grp-${toolBuf[0].toolCallId}`} calls={toolBuf} />);
+      const hasRunning = toolBuf.some(
+        (c) => c.status === "running" || c.status === "streamingArgs"
+      );
+      out.push(
+        <ToolCallGroup
+          key={`st-grp-${toolBuf[0].toolCallId}`}
+          calls={toolBuf}
+          awaitingFollowup={isTail && waitingForModel && !hasRunning}
+        />
+      );
       toolBuf = [];
     };
 
@@ -114,7 +174,7 @@ const StreamingTurnSection: React.FC<{ hideThinking: boolean }> = memo(
         if (hideThinking || !part.thinking?.trim()) {
           return;
         }
-        flushTools();
+        flushTools(false);
         // The live block renders in place, at the position it was produced in the turn, so it
         // scrolls with the conversation instead of being pinned above the composer.
         const isLive = idx === activeThinkingIdx;
@@ -143,11 +203,27 @@ const StreamingTurnSection: React.FC<{ hideThinking: boolean }> = memo(
           details: lt?.details,
         });
       } else if (part.type === "text" && part.text) {
-        flushTools();
+        flushTools(false);
         out.push(<StreamText key={`st-tx-${idx}`} text={part.text} idx={idx} />);
       }
     });
-    flushTools();
+    flushTools(true);
+
+    // Merged waiting operation row: lives directly inside the streaming turn slot so
+    // initial/between-step waiting never mounts/unmounts a separate jumping bar below.
+    if (out.length === 0 && showInitialWaitRow) {
+      out.push(
+        <div
+          key="st-wait"
+          data-streaming-wait-row="true"
+          className="my-0.5 flex min-h-[24px] items-center gap-1.5 py-0.5 text-[13px] leading-[24px] text-tx-primary"
+        >
+          <Loader2 className="w-3.5 h-3.5 animate-spin text-accent shrink-0" />
+          <span>{t("session.status.waitingModel")}</span>
+          {runStartedAt !== null && <StreamingWaitElapsed startedAt={runStartedAt} />}
+        </div>
+      );
+    }
 
     // Sticking to the bottom is handled once, by ChatView's ResizeObserver.
     if (out.length === 0) return null;
@@ -249,6 +325,11 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const spacerRef = useRef<HTMLDivElement>(null);
+  const bottomSpacerPxRef = useRef(0);
+  const lastContentHeightRef = useRef<number | null>(null);
+  const recentAutoRunUntilRef = useRef(0);
+  const prevTurnCountForSpacerRef = useRef<number | null>(null);
   // The sticky footer sits inside the scroller, so its growth (streaming thinking, queue
   // banner, multi-line drafts) also pushes the bottom down and must re-pin like content does.
   const footerRef = useRef<HTMLDivElement>(null);
@@ -312,6 +393,13 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     slide.anim.cancel();
   }, []);
 
+  const resetBottomSpacer = useCallback(() => {
+    bottomSpacerPxRef.current = 0;
+    if (spacerRef.current) {
+      spacerRef.current.style.height = "0px";
+    }
+  }, []);
+
   useEffect(() => {
     autoStickRef.current = true;
     const el = scrollRef.current;
@@ -326,6 +414,10 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     anchoredAnswerKeyRef.current = null;
     lastGrowthAtRef.current = null;
     smoothedGapRef.current = null;
+    lastContentHeightRef.current = null;
+    recentAutoRunUntilRef.current = 0;
+    prevTurnCountForSpacerRef.current = null;
+    resetBottomSpacer();
     stopSlide();
     if (jumpRafRef.current !== null) {
       cancelAnimationFrame(jumpRafRef.current);
@@ -337,16 +429,19 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     setShowAllEntries(false);
     userScrolledUpRef.current = false;
     pendingJumpRef.current = null;
-  }, [sessionId, isHeroPhase, stopSlide]);
+  }, [sessionId, isHeroPhase, stopSlide, resetBottomSpacer]);
 
-  useEffect(() => {
-    if (!isRunningInSession) {
-      stopSlide();
-      lastGrowthAtRef.current = null;
-      smoothedGapRef.current = null;
-      answerHoldRef.current = null;
-      anchoredAnswerKeyRef.current = null;
+  useLayoutEffect(() => {
+    if (isRunningInSession) {
+      recentAutoRunUntilRef.current = performance.now() + 700;
+      return;
     }
+    recentAutoRunUntilRef.current = performance.now() + 700;
+    stopSlide();
+    lastGrowthAtRef.current = null;
+    smoothedGapRef.current = null;
+    answerHoldRef.current = null;
+    anchoredAnswerKeyRef.current = null;
   }, [isRunningInSession, stopSlide]);
 
   useEffect(() => {
@@ -624,15 +719,26 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     (mode: "auto" | "bottom" = "auto") => {
       const el = scrollRef.current;
       if (!el) return;
+      const contentHeight = contentRef.current
+        ? contentRef.current.getBoundingClientRect().height
+        : 0;
+      const syncContentHeight = () => {
+        if (contentRef.current) {
+          lastContentHeightRef.current = contentHeight;
+        }
+      };
+
       if (smoothToBottomRef.current) {
         const pending = captureScrollSnapshot();
         if (pending) scrollSnapshotRef.current = pending;
+        syncContentHeight();
         return;
       }
       // A deliberate jump (smooth scroll / turn anchor) owns the position; do not fight it.
       if (performance.now() < suppressAutoStickUntilRef.current) {
         const pending = captureScrollSnapshot();
         if (pending) scrollSnapshotRef.current = pending;
+        syncContentHeight();
         return;
       }
       const next = captureScrollSnapshot();
@@ -643,6 +749,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         scrollSnapshotRef.current = next;
         lastScrollTopRef.current = el.scrollTop;
         lastFloorRef.current = Math.max(0, next.scrollHeight - next.clientHeight);
+        syncContentHeight();
         return;
       }
 
@@ -669,6 +776,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         writtenScrollTopRef.current = scrollTop;
         lastScrollTopRef.current = scrollTop;
         lastFloorRef.current = Math.max(0, next.scrollHeight - next.clientHeight);
+        syncContentHeight();
         // Derived, not re-measured: a write followed by a read here would force a
         // second layout pass in the same frame.
         scrollSnapshotRef.current = {
@@ -697,22 +805,60 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       if (hold) answerHoldRef.current = null;
 
       const prev = scrollSnapshotRef.current;
+      let clampedRestoreTarget: number | null = null;
+      if (mode === "auto" && prev && lastContentHeightRef.current !== null && contentRef.current) {
+        const prevSpacer = bottomSpacerPxRef.current;
+        const absorbCollapse =
+          isRunningInSession ||
+          isCollapseBusy() ||
+          performance.now() < recentAutoRunUntilRef.current;
+        const spacerAdj = adjustBottomSpacerForAutoCollapse({
+          currentSpacerPx: prevSpacer,
+          prevContentHeight: lastContentHeightRef.current,
+          nextContentHeight: contentHeight,
+          prevScrollHeight: prev.scrollHeight,
+          nextScrollHeight: next.scrollHeight,
+          clientHeight: next.clientHeight,
+          autoStick: autoStickRef.current,
+          absorbCollapse,
+        });
+        if (spacerAdj.nextSpacerPx !== prevSpacer) {
+          bottomSpacerPxRef.current = spacerAdj.nextSpacerPx;
+          if (spacerRef.current) {
+            spacerRef.current.style.height = `${spacerAdj.nextSpacerPx}px`;
+          }
+          next.scrollHeight = spacerAdj.nextEffectiveScrollHeight;
+          // If Chromium clamped `el.scrollTop` downward during commit before `useLayoutEffect`
+          // restored the height via `spacerRef`, restore `prev.scrollTop` before paint.
+          if (spacerAdj.nextSpacerPx > prevSpacer && el.scrollTop < prev.scrollTop - 0.5) {
+            clampedRestoreTarget = Math.min(
+              prev.scrollTop,
+              Math.max(0, next.scrollHeight - next.clientHeight)
+            );
+          }
+        }
+      }
+
       // Same-frame idempotency: skip redundant layout writes and animation restarts when
       // ResizeObserver / MutationObserver / useLayoutEffect observe identical metrics.
       if (
         mode === "auto" &&
         prev &&
+        clampedRestoreTarget === null &&
         !answerHoldRef.current &&
         prev.scrollHeight === next.scrollHeight &&
         prev.clientHeight === next.clientHeight &&
         Math.abs(prev.scrollTop - next.scrollTop) < 0.5 &&
         prev.anchorTop === next.anchorTop
       ) {
+        syncContentHeight();
         return;
       }
-      let target: number | null = null;
+      let target: number | null = clampedRestoreTarget;
       let sticking = false;
-      if (mode === "bottom") {
+      if (target !== null) {
+        sticking = autoStickRef.current;
+      } else if (mode === "bottom") {
         target = bottomScrollTop(next);
         sticking = true;
       } else if (prev) {
@@ -807,8 +953,13 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       // At the bottom, the latest turn is what the user is looking at even
       // though its top may be far below the viewport's top threshold.
       if (!suppressed && distance < 64) {
-        scrollSnapshotRef.current = captureScrollSnapshot();
+        if (!wasProgrammatic && !shrankToClamp) {
+          scrollSnapshotRef.current = captureScrollSnapshot();
+        }
         setActiveTurnId(latestUserTurnId);
+        if (shrankToClamp) {
+          reconcileScroll("auto");
+        }
         return;
       }
 
@@ -827,18 +978,54 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       const anchor = pickReadingAnchor(contentRef.current, containerTop);
       if (anchor) scrollAnchorRef.current = anchor;
       // The reader scrolled: their position is the new baseline for the next layout pass.
-      scrollSnapshotRef.current = captureScrollSnapshot();
+      if (!wasProgrammatic && !shrankToClamp) {
+        scrollSnapshotRef.current = captureScrollSnapshot();
+      }
       if (bestId) setActiveTurnId(bestId);
+      if (!suppressed && shrankToClamp) {
+        reconcileScroll("auto");
+      }
     });
   };
 
-  // Session switch / first paint: land on the newest message. A new user turn while
-  // the reader is up in history must not yank them back to the bottom.
+  // Session switch / first paint / new user turn: land on the newest message. A new
+  // user turn while the reader is up in history must not yank them back to the bottom,
+  // and `reconcileScroll` identity updates or optimistic-ID swaps mid-turn stay in `"auto"`
+  // mode so automatic collapse spacer absorption stays intact.
+  const landedSessionRef = useRef<string | null>(null);
   useLayoutEffect(() => {
-    if (isHeroPhase || !scrollRef.current) return;
-    reconcileScroll(autoStickRef.current ? "bottom" : "auto");
+    if (isHeroPhase || !scrollRef.current) {
+      landedSessionRef.current = null;
+      return;
+    }
+    const curSessionKey = sessionId ?? "__default__";
+    const isInitialSessionLanding = landedSessionRef.current !== curSessionKey;
+    const turnCount = allTurnGroups.length;
+    const prevCount = prevTurnCountForSpacerRef.current;
+    const isNewUserPromptTurn = prevCount !== null && turnCount > prevCount;
+    if (prevCount === null || turnCount !== prevCount) {
+      prevTurnCountForSpacerRef.current = turnCount;
+    }
+    if (isInitialSessionLanding) {
+      landedSessionRef.current = curSessionKey;
+    }
+    if (isNewUserPromptTurn) {
+      resetBottomSpacer();
+    }
+    if (isInitialSessionLanding || isNewUserPromptTurn) {
+      reconcileScroll(autoStickRef.current ? "bottom" : "auto");
+    } else {
+      reconcileScroll("auto");
+    }
     if (latestUserTurnId) setActiveTurnId(latestUserTurnId);
-  }, [isHeroPhase, sessionId, latestUserTurnId, reconcileScroll]);
+  }, [
+    isHeroPhase,
+    sessionId,
+    latestUserTurnId,
+    allTurnGroups.length,
+    reconcileScroll,
+    resetBottomSpacer,
+  ]);
 
   // Correct after every commit: streaming text, collapsing thinking blocks and
   // tool groups all change the layout and must not drag the viewport around.
@@ -859,6 +1046,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     if (!el) return;
     const observer = new ResizeObserver(() => reconcileScroll());
     observer.observe(el);
+    if (content) observer.observe(content);
     if (footerRef.current) observer.observe(footerRef.current);
 
     // `contentRef` is a flex child, so its own box does not grow with its
@@ -1135,7 +1323,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         <div className="flex-1 min-w-0 flex flex-col [overflow-y:clip]">
           <div
             ref={contentRef}
-            className={`mx-auto w-full min-w-0 max-w-[740px] xl:max-w-[780px] xl:pl-10 pt-4 pb-6 flex-1 ${
+            className={`mx-auto w-full min-w-0 max-w-[740px] xl:max-w-[780px] xl:pl-10 pt-4 pb-6 ${
               isRunningInSession && autoStick && !isMotionReduced() ? "will-change-transform" : ""
             }`}
           >
@@ -1180,10 +1368,16 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
           })}
 
           <StreamingTurnSection hideThinking={hideThinking} />
-          <LiveSessionStatusBar />
 
           <ChatStatusBanners />
           </div>
+          <div
+            ref={spacerRef}
+            aria-hidden="true"
+            data-bottom-spacer="true"
+            style={{ height: 0 }}
+            className="shrink-0 pointer-events-none"
+          />
         </div>
 
         {/* Sticky Docked Composer */}
@@ -1351,7 +1545,7 @@ const ScrollToBottomPill: React.FC<{
           onClick={onClick}
           tabIndex={visible ? 0 : -1}
           aria-hidden={!visible}
-          aria-label={t("chat.scrollToBottom")}
+          aria-label={visible ? t("chat.scrollToBottom") : undefined}
           className={`pointer-events-auto flex items-center gap-1.5 rounded-full bg-elevated dsw-shadow-popover transition-colors cursor-pointer ${
             hasAction
               ? "h-8 border border-warning/40 px-2.5 text-[11px] font-medium text-warning hover:bg-hover-solid"

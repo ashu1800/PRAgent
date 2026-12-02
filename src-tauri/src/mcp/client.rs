@@ -753,6 +753,7 @@ impl HttpClient {
             .filter(|value| !value.is_empty())
             .ok_or_else(|| "HTTP server requires a URL".to_string())?;
         let builder = reqwest::Client::builder()
+            .user_agent(crate::llm::PRAGENT_USER_AGENT)
             .timeout(Duration::from_secs(120))
             .redirect(reqwest::redirect::Policy::none());
         let builder = if project.is_some() || (oauth.is_some() && url.starts_with("http://")) {

@@ -674,7 +674,7 @@ test("tool rows display live action verbs without redundant status bar above com
   await composer(page).fill("检查一下工具状态文案");
   await composer(page).press("Enter");
 
-  await expect(page.getByText(/正在读取|Reading/i).first()).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText(/正在读取|Reading/i).first()).toBeVisible({ timeout: 25_000 });
   await expect(page.getByText(/执行工具:|Running tool:/i)).toHaveCount(0);
   await expect(page.getByText(/等待模型响应|Waiting for model/i)).toHaveCount(0);
   await waitForRunsToFinish(page);

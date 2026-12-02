@@ -57,8 +57,13 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             tray::setup_tray(app.handle())?;
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                if window.label() == tray::TRAY_MENU_LABEL {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    return;
+                }
                 if window.label() == "main" {
                     let should_exit = window
                         .app_handle()
@@ -71,6 +76,10 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
                     }
                 }
             }
+            tauri::WindowEvent::Focused(false) if window.label() == tray::TRAY_MENU_LABEL => {
+                tray::hide_tray_menu(window.app_handle(), true);
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             commands::remote_workspace_cmd::remote_workspace_connect_wsl,
@@ -205,6 +214,12 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::updater_cmd::app_check_update,
             commands::updater_cmd::app_download_and_install_update,
             commands::updater_cmd::app_relaunch,
+            commands::tray_cmd::tray_get_state,
+            commands::tray_cmd::tray_show_main,
+            commands::tray_cmd::tray_new_session,
+            commands::tray_cmd::tray_toggle_theme,
+            commands::tray_cmd::tray_hide_menu,
+            commands::tray_cmd::tray_quit_app,
         ])
         .build(tauri::generate_context!())
         .expect("error while building PRAgent")

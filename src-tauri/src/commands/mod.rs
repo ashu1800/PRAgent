@@ -12,5 +12,6 @@ pub mod subagent_cmd;
 pub mod task_evidence_cmd;
 pub mod terminal_cmd;
 pub mod timeline_cmd;
+pub mod tray_cmd;
 pub mod updater_cmd;
 pub mod workspace_cmd;

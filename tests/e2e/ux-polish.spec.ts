@@ -69,3 +69,183 @@ test("hero quick-start action chips work and sidebar resize handle double-click 
   const resetWidth = await sidebar.evaluate((el) => Math.round(el.getBoundingClientRect().width));
   expect(resetWidth).toBe(288);
 });
+
+test("titled bash tool shows title while collapsed and reveals actual command when expanded", async ({
+  page,
+}) => {
+  await page.goto("/?scenario=empty");
+  const composer = page.locator("[data-composer-input]");
+  const send = page.getByRole("button", { name: "发送消息", exact: true });
+  await expect(composer).toBeVisible();
+
+  await composer.fill("测试命令标题");
+  await send.click();
+
+  // While running, the collapsed header displays the title instead of the raw command.
+  const toolRow = page.getByRole("button", { name: /查找代理工具\/池/ }).first();
+  await expect(toolRow).toBeVisible();
+  await expect(page.getByText("rg -n proxy src/")).toHaveCount(0);
+
+  await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns)).toBe(0);
+  await expect(page.getByText("rg -n proxy src/")).toHaveCount(0);
+
+  // Completed turn collapses its process list under "已完成"; expanding it shows the command title first,
+  // still keeping the raw command hidden until clicking the tool row itself.
+  await page.getByRole("button", { name: /已完成/ }).first().click();
+  await expect(toolRow).toBeVisible();
+  await expect(page.getByText("rg -n proxy src/")).toHaveCount(0);
+
+  // Expanding tool details reveals the raw command and its output.
+  await toolRow.click();
+  await expect(page.getByText("rg -n proxy src/")).toBeVisible();
+  await expect(page.getByText("src/proxy.ts:1:proxyPool")).toBeVisible();
+});
+
+test("thinking preview collapse leaves bottom spacer to keep existing prose steady and resets on next prompt", async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  await page.goto("/?scenario=long&speed=slow");
+  const composer = page.locator("[data-composer-input]");
+  const send = page.getByRole("button", { name: "发送消息", exact: true });
+  await expect(composer).toBeVisible();
+
+  await composer.fill("长思考：测试流式收起留白不跳动");
+  await send.click();
+
+  // Wait-for-model operation row appears inline inside the turn until thinking arrives.
+  const waitRow = page.locator('[data-streaming-wait-row="true"]');
+  await expect(waitRow).toBeVisible();
+
+  // Capture prose position right as the expanded thinking block (capped at ~260px) starts collapsing.
+  const proseBefore = await page.evaluate(
+    () =>
+      new Promise<{ top: number; scrollTop: number; scrollHeight: number } | null>((resolve) => {
+        let sawFullCap = false;
+        const deadline = performance.now() + 50_000;
+        const step = () => {
+          const inner = document.querySelector<HTMLElement>(".dsh-thinking-scroll");
+          const block = inner?.closest(".dsh-collapse") as HTMLElement | null;
+          const prevTurn = document.querySelector('[data-turn-id="lu159"] .prose-dsh p');
+          let el = prevTurn as HTMLElement | null;
+          while (el && getComputedStyle(el).overflowY !== "auto") el = el.parentElement;
+          if (inner && block && prevTurn && el) {
+            if (block.dataset.open === "true" && inner.clientHeight >= 258 && inner.scrollHeight > inner.clientHeight + 20) {
+              sawFullCap = true;
+            } else if (sawFullCap && block.dataset.open === "false") {
+              const content = document.querySelector<HTMLElement>('[data-bottom-spacer="true"]')?.previousElementSibling as HTMLElement | null;
+              const matrix = content ? getComputedStyle(content).transform : "none";
+              const slideY = matrix && matrix !== "none" ? new DOMMatrixReadOnly(matrix).m42 : 0;
+              resolve({
+                top: prevTurn.getBoundingClientRect().top - slideY,
+                scrollTop: el.scrollTop,
+                scrollHeight: el.scrollHeight,
+              });
+              return;
+            }
+          }
+          if (performance.now() > deadline) {
+            resolve(null);
+            return;
+          }
+          requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      })
+  );
+  expect(proseBefore).not.toBeNull();
+
+  // Wait for the run to finish and the thinking block to auto-collapse.
+  await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns), { timeout: 60_000 }).toBe(0);
+  await page.waitForTimeout(300);
+
+  const afterComplete = await page.evaluate(() => {
+    const prevTurn = document.querySelector('[data-turn-id="lu159"] .prose-dsh p');
+    let el = prevTurn as HTMLElement | null;
+    while (el && getComputedStyle(el).overflowY !== "auto") el = el.parentElement;
+    const spacer = document.querySelector<HTMLElement>('[data-bottom-spacer="true"]');
+    return {
+      top: prevTurn?.getBoundingClientRect().top ?? null,
+      scrollTop: el?.scrollTop ?? null,
+      scrollHeight: el?.scrollHeight ?? null,
+      spacerHeight: spacer ? Math.round(spacer.getBoundingClientRect().height) : 0,
+    };
+  });
+  expect(afterComplete.spacerHeight, JSON.stringify({ proseBefore, afterComplete })).toBeGreaterThan(40);
+  expect(afterComplete.top).not.toBeNull();
+  expect(Math.abs(afterComplete.top! - proseBefore!.top), JSON.stringify({ proseBefore, afterComplete })).toBeLessThanOrEqual(3);
+
+  // Sending a new prompt resets the trailing bottom spacer cleanly.
+  await composer.fill("新一轮消息重置留白");
+  await send.click();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        Math.round(document.querySelector<HTMLElement>('[data-bottom-spacer="true"]')?.getBoundingClientRect().height ?? 0)
+      )
+    )
+    .toBe(0);
+  await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns), { timeout: 60_000 }).toBe(0);
+});
+
+test("custom themed tray popup renders 4-character zh-CN labels and toggles light/dark theme", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 168, height: 176 });
+  await page.goto("/?view=tray-menu&theme=light");
+
+  const card = page.locator('[data-tray-menu-card="true"]');
+  await expect(card).toBeVisible();
+  await expect(card).toHaveAttribute("data-resolved-theme", "light");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+
+  const items = page.locator('[role="menuitem"]');
+  await expect(items).toHaveCount(4);
+  const labels = await items.allInnerTexts();
+  expect(labels.map((s) => s.trim())).toEqual(["显示窗口", "新建会话", "切换主题", "退出应用"]);
+  for (const label of labels) {
+    expect(Array.from(label.trim()).length).toBe(4);
+  }
+
+  await page.locator('[data-tray-action="toggleTheme"]').click();
+  await expect(card).toHaveAttribute("data-resolved-theme", "dark");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+});
+
+test("prose markdown references open file preview and parenthesized md refs render in jump blue", async ({
+  page,
+}) => {
+  await page.goto("/?scenario=session&theme=light");
+  const composer = page.locator("[data-composer-input]");
+  await composer.fill("测试文档预览");
+  await composer.press("Enter");
+
+  const parenInlineChip = page
+    .locator('[data-md-file="true"][data-in-parens="true"]', { hasText: "docs/workflow.md" })
+    .first();
+  const parenBareLink = page
+    .locator('a[data-md-file="true"][data-in-parens="true"]', { hasText: "docs/guide.md" })
+    .first();
+  const outerLink = page.locator('a[data-md-file="true"]:not([data-in-parens="true"])', {
+    hasText: "CHANGELOG.md",
+  }).first();
+
+  await expect(parenInlineChip).toBeVisible();
+  await expect(parenBareLink).toBeVisible();
+  await expect(outerLink).toBeVisible();
+
+  // Parenthesized markdown references use the accent-ink jump blue color rather than black body text.
+  const chipColor = await parenInlineChip.evaluate((el) => getComputedStyle(el).color);
+  const bodyColor = await page.locator(".prose-dsh p").last().evaluate((el) => getComputedStyle(el).color);
+  expect(chipColor).not.toBe(bodyColor);
+
+  // Clicking an inline `.md` chip in prose opens RightWorkbench FilesTab and renders Markdown preview.
+  await parenInlineChip.click();
+  const workbench = page.locator("aside:visible").last();
+  await expect(workbench.getByText("docs/workflow.md").first()).toBeVisible();
+  await expect(workbench.getByRole("heading", { name: "7.9 节" })).toBeVisible();
+
+  // Clicking another `.md` reference switches preview cleanly.
+  await outerLink.click();
+  await expect(workbench.getByText("CHANGELOG.md").first()).toBeVisible();
+});

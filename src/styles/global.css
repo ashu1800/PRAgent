@@ -63,6 +63,13 @@ body,
   font-size: var(--dsw-font-size-base);
 }
 
+html[data-window="tray-menu"],
+html[data-window="tray-menu"] body,
+html[data-window="tray-menu"] #root {
+  background: transparent !important;
+  overflow: hidden;
+}
+
 /* Conversation Markdown prose, headings, and tables use the editorial serif face
  * (matching dsh-anthropic-fonts); code keeps mono and file chips keep UI sans. */
 .prose-dsh {
@@ -486,13 +493,29 @@ body,
   white-space: nowrap;
 }
 
-a.pragent-file-chip {
-  color: var(--dsw-accent-ink);
-  font-weight: 400;
+a.pragent-file-chip,
+button.pragent-file-chip-clickable {
   cursor: pointer;
 }
 
-a.pragent-file-chip:hover {
+a.pragent-file-chip {
+  color: var(--dsw-accent-ink);
+  font-weight: 400;
+}
+
+button.pragent-file-chip-clickable {
+  color: var(--dsw-text-primary);
+  transition: color var(--ui-dur-fast) ease;
+}
+
+button.pragent-file-chip-clickable[data-md-file="true"][data-in-parens="true"],
+a.pragent-file-chip[data-md-file="true"][data-in-parens="true"] {
+  color: var(--dsw-accent-ink);
+}
+
+a.pragent-file-chip:hover,
+button.pragent-file-chip-clickable:hover {
+  color: var(--dsw-accent);
   text-decoration: underline;
   text-underline-offset: 2px;
 }

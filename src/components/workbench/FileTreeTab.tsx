@@ -47,6 +47,12 @@ export const FileTreeTab: React.FC = () => {
   const navigationOpen = canNavigate && navigationKey === fileKey;
 
   useEffect(() => {
+    if (isMarkdown) {
+      setRenderMarkdown(true);
+    }
+  }, [fileKey, isMarkdown]);
+
+  useEffect(() => {
     let cancelled = false;
     setHighlightHtml(null);
     if (
@@ -114,7 +120,7 @@ export const FileTreeTab: React.FC = () => {
 
       {/* Bottom File Preview */}
       {selectedFile && (
-        <div className="flex flex-1 min-h-0 flex-col bg-code">
+        <div className={`flex flex-1 min-h-0 flex-col ${isMarkdown && renderMarkdown && !range ? "bg-canvas" : "bg-code"}`}>
           <div className="flex items-center justify-between gap-2 border-b border-bd-subtle bg-surface px-3 py-1.5 text-[11px]">
             <span className="font-mono text-tx-primary truncate flex-1">
               {selectedFile.relPath}

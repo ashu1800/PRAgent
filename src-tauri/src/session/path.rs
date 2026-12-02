@@ -164,8 +164,10 @@ fn read_session_summary(path: &Path) -> AppResult<Option<SessionSummary>> {
             return Ok(None);
         }
 
+        let mut scanned_to_eof = true;
         for (line_idx, line) in lines.enumerate() {
             if line_idx >= SUMMARY_SCAN_LINES {
+                scanned_to_eof = false;
                 break;
             }
             let line = line?;
@@ -199,24 +201,24 @@ fn read_session_summary(path: &Path) -> AppResult<Option<SessionSummary>> {
                 }
             }
         }
-        parsed_header
+        (parsed_header, scanned_to_eof)
     };
-    // Renames append `SessionInfo` at the end, which the bounded head scan misses on long
-    // sessions. The first tail line may be a torn fragment; it simply fails to parse.
-    if file_len > SUMMARY_TAIL_BYTES {
+    let (header, scanned_to_eof) = header;
+    // Renames append `SessionInfo` at the end, which the bounded head scan misses whenever a
+    // session exceeds `SUMMARY_SCAN_LINES` — even when total file size is still <= 64 KB.
+    // Skip `SessionInfo { name: None }` queue markers so they never mask the real title.
+    if !scanned_to_eof {
         use std::io::{Read, Seek, SeekFrom};
+        let tail_start = file_len.saturating_sub(SUMMARY_TAIL_BYTES);
         let mut tail = String::new();
-        if file
-            .seek(SeekFrom::End(-(SUMMARY_TAIL_BYTES as i64)))
-            .is_ok()
-            && file.read_to_string(&mut tail).is_ok()
+        if file.seek(SeekFrom::Start(tail_start)).is_ok() && file.read_to_string(&mut tail).is_ok()
         {
             for line in tail.lines().rev() {
                 let Ok(parsed) = serde_json::from_str::<SessionLine>(line) else {
                     continue;
                 };
-                if let SessionPayload::SessionInfo { name: latest } = parsed.payload {
-                    name = latest;
+                if let SessionPayload::SessionInfo { name: Some(latest) } = parsed.payload {
+                    name = Some(latest);
                     break;
                 }
             }
@@ -293,6 +295,48 @@ mod tests {
             summary.updated_at.starts_with("20"),
             "mtime-based updated_at"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn summary_picks_up_rename_after_scan_limit_under_tail_bytes_and_skips_none_markers() {
+        let dir =
+            std::env::temp_dir().join(format!("pragent_summary_small_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.jsonl");
+        let header = SessionHeader {
+            worktree: None,
+            record_type: "session".to_string(),
+            version: 3,
+            id: "sess-small".to_string(),
+            timestamp: "2026-01-01T00:00:00Z".to_string(),
+            cwd: dir.to_string_lossy().to_string(),
+            parent_session: None,
+            origin: None,
+            delegation_depth: None,
+        };
+        let filler = (0..65)
+            .map(|i| {
+                format!(
+                    r#"{{"id":"f{i}","parentId":null,"timestamp":"2026-01-01T00:00:01Z","type":"message","message":{{"role":"user","content":[{{"type":"text","text":"prompt {i}"}}],"timestamp":1}}}}"#,
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let rename = r#"{"id":"n1","parentId":null,"timestamp":"2026-01-01T00:00:09Z","type":"session_info","name":"指南针2611 Go 项目熟悉"}"#;
+        let none_marker = r#"{"id":"n2","parentId":null,"timestamp":"2026-01-01T00:00:10Z","type":"session_info","name":null}"#;
+        std::fs::write(
+            &path,
+            format!(
+                "{}\n{filler}\n{rename}\n{none_marker}\n",
+                serde_json::to_string(&header).unwrap()
+            ),
+        )
+        .unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() <= SUMMARY_TAIL_BYTES);
+
+        let summary = read_session_summary(&path).unwrap().unwrap();
+        assert_eq!(summary.name.as_deref(), Some("指南针2611 Go 项目熟悉"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

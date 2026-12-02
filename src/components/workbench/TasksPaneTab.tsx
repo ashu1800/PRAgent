@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Bot, CheckCircle2, ExternalLink, Loader2, OctagonX } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
-import { formatElapsedDuration } from "@/lib/agentHelpers";
+import { bashCommandTitle, formatElapsedDuration } from "@/lib/agentHelpers";
 import { GoalBanner } from "@/components/chat/GoalBanner";
 import { TimelinePanel } from "@/components/timeline/TimelinePanel";
 import { TeamBoard } from "./TeamBoard";
@@ -27,9 +27,10 @@ export const TasksPaneTab: React.FC<{ visible: boolean }> = ({ visible }) => {
         tasks.push({
           id,
           command:
-            typeof tool.arguments.command === "string"
+            bashCommandTitle(tool.arguments) ||
+            (typeof tool.arguments.command === "string"
               ? tool.arguments.command
-              : tool.output || "bash",
+              : tool.output || "bash"),
           startedAt: tool.startedAt,
         });
       }

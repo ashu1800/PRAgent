@@ -188,7 +188,7 @@ pub async fn config_save_auth_key(provider: String, api_key: Option<String>) -> 
 pub async fn config_save_ui_prefs(app: tauri::AppHandle, prefs: UiPreferences) -> AppResult<()> {
     let paths = PiPaths::resolve();
     save_ui_prefs(&paths.ui_prefs_path(), &prefs)?;
-    crate::tray::refresh_tray_locale(&app, &prefs.locale);
+    crate::tray::notify_ui_prefs_updated(&app, &prefs);
     Ok(())
 }
 
@@ -268,6 +268,7 @@ async fn probe_models_endpoint(
     validate_provider_base_url(base)?;
 
     let client = reqwest::Client::builder()
+        .user_agent(crate::llm::PRAGENT_USER_AGENT)
         .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;

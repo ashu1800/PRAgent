@@ -1429,3 +1429,16 @@ export type UpdateDownloadEvent =
   | { event: "started"; contentLength?: number | null }
   | { event: "progress"; chunkLength: number; downloaded: number; total?: number | null }
   | { event: "finished" };
+
+export interface TrayMenuLabels {
+  show: string;
+  newSession: string;
+  toggleTheme: string;
+  quit: string;
+}
+
+export interface TrayUiState {
+  locale: string;
+  theme: "system" | "light" | "dark" | string;
+  labels: TrayMenuLabels;
+}

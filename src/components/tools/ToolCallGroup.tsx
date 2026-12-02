@@ -6,7 +6,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { useI18n, type I18nKey } from "@/lib/i18n";
-import { formatToolDuration } from "@/lib/agentHelpers";
+import { bashCommandTitle, formatToolDuration } from "@/lib/agentHelpers";
 import { markUserLayoutIntent } from "@/lib/layoutIntent";
 import { isToolSummaryError } from "@/lib/processSegments";
 import { useAppStore } from "@/stores/useAppStore";
@@ -15,6 +15,7 @@ import { Collapse } from "@/components/ui/Collapse";
 
 interface ToolCallGroupProps {
   calls: ToolCardProps[];
+  awaitingFollowup?: boolean;
 }
 
 type TranslateFn = (key: I18nKey, vars?: Record<string, string | number>) => string;
@@ -97,9 +98,12 @@ export function describeRunningCall(c: ToolCardProps, t: TranslateFn): string {
   if (c.toolName === "ask_user") return t("question.title");
   const arg =
     c.toolName === "bash"
-      ? typeof c.argumentsObj?.command === "string"
-        ? c.argumentsObj.command
-        : ""
+      ? bashCommandTitle(c.argumentsObj) ||
+        (typeof c.argumentsObj?.command === "string"
+          ? c.argumentsObj.command
+          : typeof c.argumentsObj?.job_id === "string"
+            ? `job:${c.argumentsObj.job_id}`
+            : "")
       : c.toolName === "grep" || c.toolName === "find"
         ? typeof c.argumentsObj?.pattern === "string"
           ? c.argumentsObj.pattern
@@ -203,21 +207,25 @@ export const CallsDiffStat: React.FC<{
   );
 };
 
-export const ToolCallGroup: React.FC<ToolCallGroupProps> = memo(({ calls }) => {
+export const ToolCallGroup: React.FC<ToolCallGroupProps> = memo(({ calls, awaitingFollowup = false }) => {
   const groupToolCalls = useAppStore((s) => s.groupToolCalls);
 
   if (!groupToolCalls) {
     return (
       <>
-        {calls.map((c) => (
-          <ToolCard key={c.toolCallId} {...c} />
+        {calls.map((c, idx) => (
+          <ToolCard
+            key={c.toolCallId}
+            {...c}
+            awaitingFollowup={awaitingFollowup && idx === calls.length - 1}
+          />
         ))}
       </>
     );
   }
 
   if (calls.length === 1) {
-    return <ToolCard key={calls[0].toolCallId} {...calls[0]} />;
+    return <ToolCard key={calls[0].toolCallId} {...calls[0]} awaitingFollowup={awaitingFollowup} />;
   }
 
   const runningCall = calls.find(
@@ -230,6 +238,7 @@ export const ToolCallGroup: React.FC<ToolCallGroupProps> = memo(({ calls }) => {
       calls={calls}
       runningCall={runningCall}
       errorCount={errorCount}
+      awaitingFollowup={awaitingFollowup && !runningCall}
     />
   );
 });
@@ -239,7 +248,8 @@ const GroupedCallsInner: React.FC<{
   calls: ToolCardProps[];
   runningCall?: ToolCardProps;
   errorCount: number;
-}> = ({ calls, runningCall, errorCount }) => {
+  awaitingFollowup: boolean;
+}> = ({ calls, runningCall, errorCount, awaitingFollowup }) => {
   const [open, setOpen] = useState(false);
   const { locale, t } = useI18n();
 
@@ -263,14 +273,16 @@ const GroupedCallsInner: React.FC<{
         }}
         className="group flex items-center gap-1.5 py-0.5 px-1 -mx-1 rounded-lg text-[13px] leading-[24px] text-tx-tertiary hover:bg-hover hover:text-tx-secondary transition-colors self-start max-w-full cursor-pointer"
       >
-        {runningCall ? (
+        {runningCall || awaitingFollowup ? (
           <Loader2 className="w-3.5 h-3.5 animate-spin text-accent shrink-0" />
         ) : errorCount > 0 ? (
           <AlertCircle className="w-3.5 h-3.5 text-danger shrink-0" />
         ) : null}
         <span
           className={`truncate ${
-            runningCall ? "text-tx-primary" : "text-tx-tertiary group-hover:text-tx-secondary"
+            runningCall || awaitingFollowup
+              ? "text-tx-primary"
+              : "text-tx-tertiary group-hover:text-tx-secondary"
           }`}
         >
           {summary}
@@ -281,6 +293,10 @@ const GroupedCallsInner: React.FC<{
               ? t("tool.status.preparing")
               : t("tool.status.running")}{" "}
             · {t("tool.groupProgress", { done: completedCount, total: calls.length })}
+          </span>
+        ) : awaitingFollowup ? (
+          <span className="inline-flex items-center rounded-full bg-accent-subtle px-1.5 py-0 text-[10px] leading-4 font-medium text-accent shrink-0">
+            {t("session.status.waitingModel")}
           </span>
         ) : errorCount > 0 ? (
           <span className="text-[11px] text-danger shrink-0">

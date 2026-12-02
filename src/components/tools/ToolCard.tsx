@@ -36,7 +36,7 @@ import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
-import { formatToolDuration } from "@/lib/agentHelpers";
+import { bashCommandTitle, formatToolDuration } from "@/lib/agentHelpers";
 import { markUserLayoutIntent } from "@/lib/layoutIntent";
 
 /** Both task-writing tools return the same `details.timeline` receipt payload. */
@@ -53,6 +53,7 @@ export interface ToolCardProps {
   liveOutput?: string;
   resultContent?: ToolResultContentPart[];
   details?: ToolResultDetails;
+  awaitingFollowup?: boolean;
 }
 
 function formatToolElapsed(ms: number): string {
@@ -85,8 +86,12 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   liveOutput,
   resultContent,
   details,
+  awaitingFollowup = false,
 }) => {
-  const [expanded, setExpanded] = useState(status === "running" && toolName === "bash");
+  const initialBashTitle = toolName === "bash" ? bashCommandTitle(argumentsObj) : undefined;
+  const [expanded, setExpanded] = useState(
+    status === "running" && toolName === "bash" && !initialBashTitle
+  );
   const fallbackStartRef = useRef<number>(startedAt ?? Date.now());
   if (startedAt !== undefined && fallbackStartRef.current !== startedAt) {
     fallbackStartRef.current = startedAt;
@@ -107,6 +112,11 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
 
   const pathArg = typeof argumentsObj?.path === "string" ? argumentsObj.path : undefined;
   const cmdArg = typeof argumentsObj?.command === "string" ? argumentsObj.command : undefined;
+  const bashTitle = toolName === "bash" ? bashCommandTitle(argumentsObj) : undefined;
+  const bashJobArg =
+    toolName === "bash" && typeof argumentsObj?.job_id === "string"
+      ? argumentsObj.job_id
+      : undefined;
   const planTitleArg =
     typeof argumentsObj?.title === "string" ? argumentsObj.title : undefined;
   const questionTitle = toolName === "ask_user" && typeof argumentsObj?.question === "string"
@@ -325,7 +335,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
 
   const summaryText = useMemo(() => {
     if (toolName === "ask_user") return questionTitle || "…";
-    if (toolName === "bash") return cmdArg || "...";
+    if (toolName === "bash") return bashTitle || cmdArg || (bashJobArg ? `job:${bashJobArg}` : "...");
     if (toolName === "grep") {
       const pat = typeof argumentsObj?.pattern === "string" ? argumentsObj.pattern : "";
       return pathArg ? `${pat} (${pathArg})` : pat || "...";
@@ -463,7 +473,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
       >
         {/* 16px leading status/tool glyph */}
         <span className="flex h-4 w-4 shrink-0 items-center justify-center mr-1.5">
-          {isRunning ? (
+          {isRunning || awaitingFollowup ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
           ) : isError ? (
             <XCircle className="w-3.5 h-3.5 text-danger" />
@@ -498,9 +508,9 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
             </Tooltip>
           ) : (
             <span
-              className={`truncate font-mono text-[12px] leading-[24px] ${
-                isError ? "text-danger" : ""
-              }`}
+              className={`truncate leading-[24px] ${
+                bashTitle ? "text-[13px]" : "font-mono text-[12px]"
+              } ${isError ? "text-danger" : ""}`}
               title={summaryText}
             >
               {summaryText}
@@ -571,6 +581,10 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                 : t("tool.status.running")}
               {` · `}
               <ElapsedText startedAt={startedAt ?? fallbackStartRef.current} />
+            </span>
+          ) : awaitingFollowup ? (
+            <span className="inline-flex items-center rounded-full bg-accent-subtle px-1.5 py-0 text-[10px] leading-4 font-medium text-accent">
+              {t("session.status.waitingModel")}
             </span>
           ) : null}
 
@@ -688,11 +702,11 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
             <DiffView hunks={details.hunks} />
           ) : (
             <div className="divide-y-[0.5px] divide-bd-strong text-[12px] font-mono">
-              {cmdArg && (
+              {(cmdArg || bashJobArg) && (
                 <div className="grid grid-cols-[max-content_1fr] gap-x-3.5 px-4 py-2.5 max-h-[120px] overflow-y-auto">
                   <span className="text-tx-muted select-none">IN</span>
                   <span className="text-tx-primary whitespace-pre-wrap break-all">
-                    {cmdArg}
+                    {cmdArg ?? `job:${bashJobArg}`}
                   </span>
                 </div>
               )}

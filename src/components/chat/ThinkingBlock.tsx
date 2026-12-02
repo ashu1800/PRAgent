@@ -45,7 +45,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
     const { t, locale } = useI18n();
     const renderedThinking = useSmoothStreamText(thinking, isStreaming);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
       if (isStreaming && !wasStreaming.current) {
         setManualScrollMode(false);
         setScrolledFromTop(false);

@@ -9,12 +9,14 @@ import { highlightCodeHtml, peekHighlightedHtml } from "@/lib/shiki";
 import { safeCopyText } from "@/lib/clipboard";
 import { splitStreamingMarkdownBlocks } from "@/lib/markdownBlocks";
 import { remarkGithubAlerts, type GithubAlertKind } from "@/lib/markdownAlerts";
+import { remarkMarkdownFileLinks } from "@/lib/markdownFileLinks";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import { api } from "@/lib/tauri";
 import {
   fileLineRange,
   getFileTypeTone,
   isLocalFileHref,
+  isMarkdownFileRef,
   isProbableInlineFileCode,
   parseFileHrefPath,
 } from "@/lib/filePresentation";
@@ -59,7 +61,9 @@ function openLocalFileHref(href: string) {
       notify("chat.fileLinkNoWorkspace");
       return;
     }
-    openFilePreview(relPath, fileLineRange(href)).catch(() => notify("chat.fileOpenFailed"));
+    void openFilePreview(relPath, fileLineRange(href)).then((ok) => {
+      if (!ok) notify("chat.fileOpenFailed");
+    });
     useAppStore.getState().setActiveWorkbenchTab("files");
     return;
   }
@@ -167,8 +171,8 @@ const ALERT_STYLES: Record<GithubAlertKind, { border: string; label: string }> =
 
 // Hoisted so element types stay referentially stable: inline objects made
 // react-markdown remount every CodeBlock (and re-run Shiki) on each render.
-const BASE_REMARK_PLUGINS = [remarkGfm, remarkGithubAlerts];
-const MATH_REMARK_PLUGINS = [remarkGfm, remarkGithubAlerts, remarkMath];
+const BASE_REMARK_PLUGINS = [remarkGfm, remarkGithubAlerts, remarkMarkdownFileLinks];
+const MATH_REMARK_PLUGINS = [remarkGfm, remarkGithubAlerts, remarkMarkdownFileLinks, remarkMath];
 const EMPTY_REHYPE_PLUGINS: never[] = [];
 const MATH_REHYPE_PLUGINS = [rehypeKatex];
 
@@ -229,14 +233,19 @@ const MARKDOWN_COMPONENTS: Components = {
           li: ({ children }) => (
             <li className="leading-[calc(var(--dsw-font-size-base)+10px)]">{children}</li>
           ),
-          a: ({ href, children }) => {
+          a: ({ href, children, node: _node, ...props }) => {
             if (isLocalFileHref(href)) {
               const targetPath = parseFileHrefPath(href) || extractPlainText(children);
               const tone = getFileTypeTone(targetPath);
+              const rawInParens = (props as Record<string, unknown>)["data-in-parens"];
+              const inParens = rawInParens === "true" || rawInParens === true;
+              const isMd = isMarkdownFileRef(targetPath);
               return (
                 <a
                   href="#"
                   title={targetPath}
+                  data-md-file={isMd ? "true" : undefined}
+                  data-in-parens={inParens ? "true" : undefined}
                   onClick={(e) => {
                     e.preventDefault();
                     openLocalFileHref(href);
@@ -244,7 +253,9 @@ const MARKDOWN_COMPONENTS: Components = {
                   className={`pragent-file-chip pragent-file-tone-${tone}`}
                 >
                   <FileTypeIcon filename={targetPath} size={13} />
-                  <span>{children}</span>
+                  <InsideLinkContext.Provider value={true}>
+                    <span>{children}</span>
+                  </InsideLinkContext.Provider>
                 </a>
               );
             }
@@ -322,27 +333,10 @@ const MARKDOWN_COMPONENTS: Components = {
             return <pre>{children}</pre>;
           },
           code({ children, node: _node, className, ...props }) {
-            const plain = extractPlainText(children);
-            const hasLangClass = /\blanguage-/.test(String(className ?? ""));
-            if (!hasLangClass && plain && isProbableInlineFileCode(plain)) {
-              const tone = getFileTypeTone(plain);
-              return (
-                <code
-                  className={`pragent-file-chip pragent-file-tone-${tone}${className ? ` ${className}` : ""}`}
-                  {...props}
-                >
-                  <FileTypeIcon filename={plain} size={13} />
-                  <span>{children}</span>
-                </code>
-              );
-            }
             return (
-              <code
-                className={`rounded-[var(--ui-radius-pill)] bg-code px-1.5 py-0.5 font-mono text-[0.88em] text-tx-primary border border-bd-subtle${className ? ` ${className}` : ""}`}
-                {...props}
-              >
+              <InlineCodeChip className={className} {...props}>
                 {children}
-              </code>
+              </InlineCodeChip>
             );
           },
 };
@@ -414,6 +408,60 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ content
 MarkdownRenderer.displayName = "MarkdownRenderer";
 
 const StreamingContext = React.createContext(false);
+const InsideLinkContext = React.createContext(false);
+
+const InlineCodeChip: React.FC<{
+  className?: string;
+  children?: React.ReactNode;
+  [key: string]: unknown;
+}> = ({ className, children, ...props }) => {
+  const insideLink = React.useContext(InsideLinkContext);
+  const plain = extractPlainText(children);
+  const hasLangClass = /\blanguage-/.test(String(className ?? ""));
+  if (!hasLangClass && plain && isProbableInlineFileCode(plain)) {
+    const tone = getFileTypeTone(plain);
+    const isMd = isMarkdownFileRef(plain);
+    const rawInParens = props["data-in-parens"];
+    const inParens = rawInParens === "true" || rawInParens === true;
+    if (!insideLink) {
+      return (
+        <button
+          type="button"
+          title={plain}
+          data-md-file={isMd ? "true" : undefined}
+          data-in-parens={inParens ? "true" : undefined}
+          onClick={(e) => {
+            e.preventDefault();
+            openLocalFileHref(plain);
+          }}
+          className={`pragent-file-chip pragent-file-chip-clickable pragent-file-tone-${tone}${className ? ` ${className}` : ""}`}
+        >
+          <FileTypeIcon filename={plain} size={13} />
+          <span>{children}</span>
+        </button>
+      );
+    }
+    return (
+      <code
+        data-md-file={isMd ? "true" : undefined}
+        data-in-parens={inParens ? "true" : undefined}
+        className={`pragent-file-chip pragent-file-tone-${tone}${className ? ` ${className}` : ""}`}
+        {...props}
+      >
+        <FileTypeIcon filename={plain} size={13} />
+        <span>{children}</span>
+      </code>
+    );
+  }
+  return (
+    <code
+      className={`rounded-[var(--ui-radius-pill)] bg-code px-1.5 py-0.5 font-mono text-[0.88em] text-tx-primary border border-bd-subtle${className ? ` ${className}` : ""}`}
+      {...props}
+    >
+      {children}
+    </code>
+  );
+};
 
 const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => {
   const resolvedTheme = useAppStore((s) => s.resolvedTheme);
