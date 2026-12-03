@@ -10,6 +10,7 @@ import {
 } from "@/lib/processSegments";
 import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
+import { isBackgroundJobNoticeEntry } from "@/lib/agentHelpers";
 import { isUserTurnBoundary, summarizeTurnDiff } from "@/lib/chatTurns";
 import { MessageBubble, type PairedToolResult } from "./MessageBubble";
 import type { TurnUsageSummary } from "./MessageActionsExtras";
@@ -52,10 +53,15 @@ function formatDuration(ms: number): string {
   return `${hours}h ${minutes % 60}m`;
 }
 
-// Subagent notifications (entry.source) are user-role but belong to the
-// process flow in time order, not to the turn header.
+// Subagent notifications (entry.source) and background-job notices are user-role,
+// not user-authored turn headers.
 function isUserEntry(entry: DisplayEntry): boolean {
-  return entry.kind === "message" && entry.message.role === "user" && !entry.source;
+  return (
+    entry.kind === "message" &&
+    entry.message.role === "user" &&
+    !entry.source &&
+    !isBackgroundJobNoticeEntry(entry)
+  );
 }
 
 function isAssistantEntry(entry: DisplayEntry): entry is Extract<DisplayEntry, { kind: "message" }> {
@@ -241,7 +247,10 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
   }, [entries, effectiveEntries, completed, open, processMounted, groupToolCalls, hideThinking]);
   const processEntries = completed
     ? entries.filter(
-        (entry) => !isUserEntry(entry) && (!finalEntry || entry.id !== finalEntry.id)
+        (entry) =>
+          !isUserEntry(entry) &&
+          !isBackgroundJobNoticeEntry(entry) &&
+          (!finalEntry || entry.id !== finalEntry.id)
       )
     : [];
 
@@ -255,7 +264,8 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
 
   const renderEntry = (entry: DisplayEntry, compactProcess = false) =>
     // Fully merged into an earlier row; keep it if it carries the turn's usage footer.
-    !compactProcess && processPlan.absorbed.has(entry.id) && !usageByEntryId[entry.id] ? null : (
+    isBackgroundJobNoticeEntry(entry) ||
+    (!compactProcess && processPlan.absorbed.has(entry.id) && !usageByEntryId[entry.id]) ? null : (
     <div key={entry.id}>
       <MessageBubble
         entry={entry}

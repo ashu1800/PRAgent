@@ -168,4 +168,46 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await editor.press("Enter");
     await expect(page.getByText(/已启用 · 热生效|Active · Live/)).toBeVisible();
   });
+
+  test("unifies GoalBanner and TaskDock in one tray with a centered compact StickyRunningStatus pill", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    await page.goto("/?scenario=session");
+    await expect(page.locator('[data-composer-context-tray="true"]')).toBeHidden();
+
+    await page.goto("/?scenario=session&dock=both&speed=slow");
+    const tray = page.locator('[data-composer-context-tray="true"]');
+    await expect(tray).toBeVisible();
+    await expect(tray.getByText("优化任务树与目标卡片的复合展示布局")).toBeVisible();
+    await expect(tray.getByText("底部托盘改版")).toBeVisible();
+
+    const editor = page.locator("[data-composer-input]");
+    await editor.fill("继续执行");
+    await editor.press("Enter");
+
+    const statusPill = page.locator('[role="status"][aria-live="polite"]').last();
+    await expect(statusPill).toBeVisible();
+    const geometry = await page.evaluate(() => {
+      const trayEl = document.querySelector<HTMLElement>('[data-composer-context-tray="true"]');
+      const pillEl = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="status"][aria-live="polite"]')
+      ).at(-1);
+      if (!trayEl || !pillEl) return null;
+      const trayBox = trayEl.getBoundingClientRect();
+      const pillBox = pillEl.getBoundingClientRect();
+      return {
+        trayWidth: Math.round(trayBox.width),
+        trayHeight: Math.round(trayBox.height),
+        pillWidth: Math.round(pillBox.width),
+        pillBottom: Math.round(pillBox.bottom),
+        trayTop: Math.round(trayBox.top),
+      };
+    });
+    expect(geometry).not.toBeNull();
+    expect(geometry!.pillWidth).toBeLessThan(geometry!.trayWidth * 0.65);
+    expect(geometry!.pillBottom).toBeLessThanOrEqual(geometry!.trayTop);
+    expect(geometry!.trayHeight).toBeLessThanOrEqual(80);
+  });
 });

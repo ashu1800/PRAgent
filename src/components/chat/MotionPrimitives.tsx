@@ -27,7 +27,7 @@ export const RollingSummaryText: React.FC<{
   }, [text]);
 
   if (animState.prev === animState.curr) {
-    return <span className={className}>{text}</span>;
+    return <span className={`whitespace-nowrap ${className}`}>{text}</span>;
   }
 
   // Diff common prefix and common suffix so digits roll cleanly without shifting surrounding words.
@@ -51,8 +51,13 @@ export const RollingSummaryText: React.FC<{
   const newMid = b.slice(prefix, b.length - suffix);
   const tail = b.slice(b.length - suffix);
 
+  // Only roll short numeric/counter tokens vertically; full-phrase swaps overlap awkwardly under `inset-0`.
+  if (oldMid.length > 12 || newMid.length > 12 || oldMid.includes("\n") || newMid.includes("\n")) {
+    return <span className={`whitespace-nowrap ${className}`}>{text}</span>;
+  }
+
   return (
-    <span className={className}>
+    <span className={`whitespace-nowrap ${className}`}>
       {head}
       <span
         key={animState.gen}
@@ -61,12 +66,12 @@ export const RollingSummaryText: React.FC<{
         {oldMid ? (
           <span
             aria-hidden="true"
-            className="dsh-roll-digit-exit pointer-events-none absolute inset-0 inline-block whitespace-pre"
+            className="dsh-roll-digit-exit pointer-events-none absolute inset-0 inline-block whitespace-nowrap"
           >
             {oldMid}
           </span>
         ) : null}
-        <span className="dsh-roll-digit-enter inline-block whitespace-pre">
+        <span className="dsh-roll-digit-enter inline-block whitespace-nowrap">
           {newMid || "\u200b"}
         </span>
       </span>

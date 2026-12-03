@@ -8,7 +8,11 @@ import { Tooltip } from "@/components/ui/Tooltip";
 import { formatProgress, measureAll } from "@/lib/timeline";
 import { SegmentedProgress } from "./SegmentedProgress";
 
-export const TaskDock: React.FC = () => {
+export interface TaskDockProps {
+  docked?: boolean;
+}
+
+export const TaskDock: React.FC<TaskDockProps> = ({ docked = false }) => {
   const view = useSessionStore((s) => s.current?.timelineView);
   const linearEntries = useSessionStore((s) => s.current?.linearEntries);
   const isRunning = useSessionStore((s) => s.isRunning);
@@ -107,7 +111,8 @@ export const TaskDock: React.FC = () => {
 
   return (
     <section
-      className={`mb-2 transition-opacity duration-300 ${fadingOut ? "opacity-0 pointer-events-none" : "opacity-100"}`}
+      data-fading={fadingOut ? "true" : undefined}
+      className={`${docked ? "" : "mb-2 "}transition-opacity duration-300 ${fadingOut ? "opacity-0 pointer-events-none" : "opacity-100"}`}
       aria-label={t("tl.tasks")}
     >
       <div
@@ -121,13 +126,17 @@ export const TaskDock: React.FC = () => {
             handleToggle();
           }
         }}
-        className="group flex items-center gap-2.5 rounded-2xl border-[0.5px] border-bd-strong bg-elevated px-3.5 py-2 text-xs dsw-shadow-card hover:border-bd-focus transition-colors cursor-pointer"
+        className={
+          docked
+            ? "group flex items-center gap-2.5 px-3 py-1.5 text-xs hover:bg-hover/40 transition-colors cursor-pointer"
+            : "group flex items-center gap-2.5 rounded-2xl border-[0.5px] border-bd-strong bg-elevated px-3.5 py-2 text-xs dsw-shadow-card hover:border-bd-focus transition-colors cursor-pointer"
+        }
         data-status={status}
         data-current-tree={showingTree}
       >
         <GitBranch className="h-3.5 w-3.5 shrink-0 text-accent" strokeWidth={1.75} />
         <span
-          className="max-w-[180px] shrink-0 truncate font-medium text-tx-primary"
+          className="max-w-[200px] shrink-0 truncate font-medium text-tx-primary"
           title={activeTree.title}
         >
           {activeTree.title}
@@ -147,10 +156,25 @@ export const TaskDock: React.FC = () => {
           {formatProgress(progress, decimals)}%
         </span>
 
-        <span className="inline-flex shrink-0 items-center gap-1 rounded-[var(--ui-radius-pill)] bg-surface px-2 py-0.5 text-[11px] text-tx-secondary group-hover:bg-hover group-hover:text-tx-primary transition-colors">
-          <span>{t(showingTree ? "tl.closeTaskTree" : "tl.openTaskTree")}</span>
-          <ArrowUpRight className="h-3 w-3" />
-        </span>
+        {docked ? (
+          <Tooltip content={t(showingTree ? "tl.closeTaskTree" : "tl.openTaskTree")} wrapperClassName="inline-flex shrink-0">
+            <span
+              aria-label={t(showingTree ? "tl.closeTaskTree" : "tl.openTaskTree")}
+              className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md transition-colors ${
+                showingTree
+                  ? "bg-accent-subtle text-accent"
+                  : "text-tx-muted group-hover:bg-hover group-hover:text-tx-primary"
+              }`}
+            >
+              <ArrowUpRight className="h-3.5 w-3.5" />
+            </span>
+          </Tooltip>
+        ) : (
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-[var(--ui-radius-pill)] bg-surface px-2 py-0.5 text-[11px] text-tx-secondary group-hover:bg-hover group-hover:text-tx-primary transition-colors">
+            <span>{t(showingTree ? "tl.closeTaskTree" : "tl.openTaskTree")}</span>
+            <ArrowUpRight className="h-3 w-3" />
+          </span>
+        )}
 
         {isBlankDraft && (
           <Tooltip

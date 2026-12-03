@@ -126,20 +126,29 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visibl
   const startedAt = useSessionStore((s) => s.streaming?.startedAt);
 
   const runStartRef = useRef<number>(Date.now());
+  const wasVisibleRef = useRef(false);
   const ttftAvgRef = useRef<number>(4200);
   const firstTokenSeenRef = useRef(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [lockedPhrase, setLockedPhrase] = useState<string>("");
+  const [phraseSettled, setPhraseSettled] = useState(true);
   const lastPhraseChangeAtRef = useRef(0);
+  const prevDisplayPhraseRef = useRef("");
 
-  // Sync run clock reset & track empirical TTFT.
+  // Sync run clock once per visible run so intermediate tool turns don't snap elapsed back to 0.0s.
   useEffect(() => {
     if (!visible) {
+      wasVisibleRef.current = false;
       firstTokenSeenRef.current = false;
       setLockedPhrase("");
+      prevDisplayPhraseRef.current = "";
+      setPhraseSettled(true);
       return;
     }
-    runStartRef.current = startedAt ?? Date.now();
+    if (!wasVisibleRef.current) {
+      wasVisibleRef.current = true;
+      runStartRef.current = startedAt ?? Date.now();
+    }
     setNowMs(Date.now());
     const timer = window.setInterval(() => setNowMs(Date.now()), 200);
     return () => window.clearInterval(timer);
@@ -221,18 +230,32 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visibl
     return () => window.clearTimeout(timer);
   }, [rawActivity, visible, lockedPhrase]);
 
-  if (!visible) return null;
-
   const elapsedMs = Math.max(0, nowMs - runStartRef.current);
   const overtimeThreshold = Math.max(ttftAvgRef.current * 2, 10_000);
   const isOvertime = !hasVisibleOutput && elapsedMs > overtimeThreshold;
   const displayPhrase = lockedPhrase || rawActivity;
 
+  // Pause shimmer sweep briefly while `SwappingText` cross-fades to prevent triple-layer ghosting.
+  useEffect(() => {
+    if (!visible) return;
+    if (!prevDisplayPhraseRef.current) {
+      prevDisplayPhraseRef.current = displayPhrase;
+      return;
+    }
+    if (prevDisplayPhraseRef.current === displayPhrase) return;
+    prevDisplayPhraseRef.current = displayPhrase;
+    setPhraseSettled(false);
+    const timer = window.setTimeout(() => setPhraseSettled(true), 190);
+    return () => window.clearTimeout(timer);
+  }, [displayPhrase, visible]);
+
+  if (!visible) return null;
+
   return (
     <div
       role="status"
       aria-live="polite"
-      className="pointer-events-auto flex items-center justify-between gap-2 rounded-xl border-[0.5px] border-bd-subtle bg-elevated/90 px-3 py-1.5 text-[12.5px] text-tx-secondary backdrop-blur-sm dsw-shadow-card"
+      className="pointer-events-auto inline-flex max-w-full items-center gap-2.5 rounded-full border-[0.5px] border-bd-subtle/80 bg-elevated/92 px-3 py-1 text-[11.5px] text-tx-secondary backdrop-blur-sm"
     >
       <div className="flex min-w-0 items-center gap-2">
         {palettePreset === "deepseek" ? (
@@ -246,7 +269,7 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visibl
           <PolarWaitLoader />
         )}
         <span className="truncate font-medium text-tx-primary">
-          <TextShimmer active shimmerText={displayPhrase}>
+          <TextShimmer active={phraseSettled} shimmerText={displayPhrase}>
             <SwappingText text={displayPhrase} />
           </TextShimmer>
         </span>

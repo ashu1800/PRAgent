@@ -14,6 +14,18 @@ export type ToolSummaryTranslateFn = (
 export interface ToolCallSummaryInput {
   toolName: string;
   argumentsObj?: Record<string, unknown>;
+  status?: string;
+}
+
+const MAX_RUNNING_ARG_CHARS = 84;
+
+function collapseSingleLine(raw: string, maxChars = MAX_RUNNING_ARG_CHARS): string {
+  const flat = raw.replace(/\s+/g, " ").trim();
+  if (!flat) return "";
+  if (flat.length <= maxChars) return flat;
+  const chars = Array.from(flat);
+  if (chars.length <= maxChars) return flat;
+  return `${chars.slice(0, maxChars - 1).join("").trimEnd()}…`;
 }
 
 const OTHER_TOOLS_SENTINEL = "__OTHER_TOOLS__";
@@ -140,14 +152,17 @@ export function describeRunningCall(
   t: ToolSummaryTranslateFn
 ): string {
   if (c.toolName === "ask_user") return t("question.title");
-  const arg =
+  const rawArg =
     c.toolName === "bash"
       ? bashCommandTitle(c.argumentsObj) ||
-        (typeof c.argumentsObj?.command === "string"
-          ? c.argumentsObj.command
-          : typeof c.argumentsObj?.job_id === "string"
-            ? `job:${c.argumentsObj.job_id}`
-            : "")
+        // Wait for `description`/`title` while args are still streaming so multi-line scripts don't flash before switching.
+        (c.status === "streamingArgs"
+          ? ""
+          : typeof c.argumentsObj?.command === "string"
+            ? c.argumentsObj.command
+            : typeof c.argumentsObj?.job_id === "string"
+              ? `job:${c.argumentsObj.job_id}`
+              : "")
       : c.toolName === "grep" || c.toolName === "find"
         ? typeof c.argumentsObj?.pattern === "string"
           ? c.argumentsObj.pattern
@@ -169,6 +184,7 @@ export function describeRunningCall(
                   ? c.argumentsObj.url
                   : ""
                 : pickCompactToolArg(c.argumentsObj);
+  const arg = rawArg ? collapseSingleLine(rawArg) : "";
   const verb = (() => {
     switch (c.toolName) {
       case "bash":

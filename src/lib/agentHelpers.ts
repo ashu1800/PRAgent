@@ -1,4 +1,4 @@
-import type { ContextStats } from "@/types/ipc";
+import type { ContextStats, DisplayEntry } from "@/types/ipc";
 
 export type PermissionPolicy = "full" | "confirm" | "readOnly";
 
@@ -129,6 +129,18 @@ export function isBackgroundJobNotice(text: string): boolean {
     trimmed.startsWith("<background_job_completed ") &&
     trimmed.endsWith("</background_job_completed>")
   );
+}
+
+/** Returns true for internal background-job completion user entries (kept in history for the model, hidden from chat body). */
+export function isBackgroundJobNoticeEntry(entry: DisplayEntry): boolean {
+  if (entry.kind !== "message" || entry.message.role !== "user" || entry.source) {
+    return false;
+  }
+  const text = entry.message.content
+    .filter((p): p is { type: "text"; text: string } => p.type === "text" && typeof p.text === "string")
+    .map((p) => p.text)
+    .join("\n");
+  return isBackgroundJobNotice(text);
 }
 
 export function isInternalContinuationPrompt(text: string): boolean {

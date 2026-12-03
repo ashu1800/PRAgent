@@ -573,6 +573,43 @@ export function installMockIpc() {
       { id: "team-blocked", revision: 1, subject: "等待接口确认", description: "", status: "pending", blockedBy: ["upstream"], writeScopes: [], ready: false, writeScopeWarnings: [] },
     ] };
   }
+  if (new URLSearchParams(window.location.search).get("dock") === "both") {
+    const at = Date.now();
+    session.goalState = {
+      goalId: "goal-dock-1",
+      revision: 1,
+      objective: "优化任务树与目标卡片的复合展示布局",
+      phase: "active",
+      roundsUsed: 1,
+      maxGoalRounds: 20,
+      createdAt: at,
+      updatedAt: at,
+    };
+    session.timelineView = {
+      activeTreeId: "dock-tree",
+      annotations: [],
+      reports: [],
+      error: null,
+      trees: [{
+        id: "dock-tree",
+        title: "底部托盘改版",
+        description: "",
+        createdAt: at,
+        tasks: [
+          {
+            id: "dock-t1", parent: null, title: "合并容器", description: "", status: "done",
+            done: [1, 1], timeShare: 1, remaining: null, mode: "serial", note: "", details: "", priority: null,
+            history: [], createdAt: at, updatedAt: at,
+          },
+          {
+            id: "dock-t2", parent: null, title: "验证效果", description: "", status: "active",
+            done: [0, 1], timeShare: 1, remaining: null, mode: "serial", note: "", details: "", priority: null,
+            history: [], createdAt: at, updatedAt: at,
+          },
+        ],
+      }],
+    };
+  }
   if (new URLSearchParams(window.location.search).get("queue") === "sample") {
     mockRecovered.set(session.sessionId, [
       { id: "saved-steer", mode: "steer", text: "之前保存的插队消息", images: [], createdAt: 1 },
@@ -591,6 +628,40 @@ export function installMockIpc() {
       agentName: null, command: "pnpm build", cwd: session.cwd,
       status: "failed", elapsedMs: 1432, exitCode: 7, output: "build failed\n", outputTruncated: true, error: null,
     } });
+  } else if (new URLSearchParams(window.location.search).get("jobs") === "wake") {
+    const baseEntries = session.linearEntries;
+    const now = Date.now();
+    session.linearEntries = [
+      ...baseEntries,
+      {
+        kind: "message",
+        id: "wake-bg-1",
+        timestamp: new Date(now).toISOString(),
+        message: {
+          role: "user",
+          content: [{ type: "text", text: '<background_job_completed job_id="bash-hidden-1" status="succeeded" exit_code="0">\nCommand: npm run lint\n\nOutput:\nok\n</background_job_completed>' }],
+          timestamp: now,
+        },
+      },
+      {
+        kind: "message",
+        id: "wake-subagent-1",
+        timestamp: new Date(now + 10).toISOString(),
+        source: {
+          kind: "subagentSettled",
+          senderSessionId: "child-worker-1",
+          senderName: "worker",
+          stopReason: "completed",
+          summary: "Subagent finished checks.",
+        },
+        message: {
+          role: "user",
+          content: [{ type: "text", text: "Subagent worker finished checks." }],
+          timestamp: now + 10,
+        },
+      },
+    ];
+    session.totalEntries = session.linearEntries.length;
   }
   const mockJobSummary = ({ output: _output, outputTruncated: _truncated, error: _error, ...summary }: BashJobSnapshot) => summary;
   const addedSessions = new Map<string, SessionLoadedState>();

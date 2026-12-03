@@ -22,6 +22,7 @@ import {
   formatToolDuration,
   formatTtftDuration,
   isBackgroundJobNotice,
+  isBackgroundJobNoticeEntry,
   isGoalContinuePrompt,
   isInternalContinuationPrompt,
   nextPermissionPolicy,
@@ -220,6 +221,29 @@ describe("processSegments", () => {
     msg("a3", "assistant", [think("t3"), text("mid"), think(" "), call("c3")]),
     msg("a4", "assistant", [text("end")]),
   ];
+
+  it("ignores background job completion notices when merging process segments", () => {
+    const bgWake = msg("w1", "user", [
+      text('<background_job_completed job_id="bash-1" status="succeeded" exit_code="0">\nok\n</background_job_completed>'),
+    ]);
+    const withWake = [
+      msg("u1", "user", [text("task")]),
+      msg("a1", "assistant", [think("t1"), call("c1")]),
+      msg("r1", "toolResult", []),
+      bgWake,
+      msg("a2", "assistant", [think("t2"), call("c2")]),
+    ];
+    assert.equal(hasTrailingProcessEntries(withWake, true), true);
+    assert.equal(hasTrailingProcessToolCall(withWake.slice(0, 4)), true);
+    const { byEntry: plan, absorbed } = planProcessSegments(withWake, true);
+    assert.deepEqual([...absorbed], ["a2"]);
+    const seg = plan.get("a1")?.get(0);
+    assert.ok(seg);
+    assert.deepEqual(
+      seg.refs.map((r) => `${r.entryId}:${r.partIdx}`),
+      ["a1:0", "a1:1", "a2:0", "a2:1"]
+    );
+  });
 
   it("merges all thinking and tool calls between two texts across messages", () => {
     const { byEntry: plan, absorbed } = planProcessSegments(entries, true);
@@ -1700,6 +1724,31 @@ describe("Attention Budget & Background Wake Helpers", () => {
     assert.equal(isBackgroundJobNotice(wakeXml), true);
     assert.equal(isInternalContinuationPrompt(wakeXml), true);
     assert.equal(extractUserPromptText([{ type: "text", text: wakeXml }]), "");
+    assert.equal(
+      isBackgroundJobNoticeEntry({
+        kind: "message",
+        id: "bg1",
+        timestamp: new Date().toISOString(),
+        message: { role: "user", content: [{ type: "text", text: wakeXml }], timestamp: 1 },
+      } as any),
+      true
+    );
+    assert.equal(
+      isBackgroundJobNoticeEntry({
+        kind: "message",
+        id: "sub1",
+        timestamp: new Date().toISOString(),
+        source: {
+          kind: "subagentSettled",
+          senderSessionId: "c1",
+          senderName: "worker",
+          stopReason: "completed",
+          summary: "done",
+        },
+        message: { role: "user", content: [{ type: "text", text: "Subagent worker completed" }], timestamp: 1 },
+      } as any),
+      false
+    );
   });
 });
 
@@ -2143,6 +2192,7 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
         "tool.verb.read": "已读取",
         "tool.verb.other": "已执行 {name}",
         "tool.verb.otherMany": "已执行 {first} 等 {count} 项",
+        "tool.running.bash": "正在运行命令",
         "tool.running.other": "正在执行 {name}",
       };
       let out = dict[key] ?? key;
@@ -2207,6 +2257,30 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
       ),
       "正在执行 ssh · execute_command · ps -eo pid,etime,cmd | grep docker"
     );
+    // Streaming multi-line bash commands must stay single-line and hold raw command while `description` streams in.
+    assert.equal(
+      describeRunningCall(
+        {
+          toolCallId: "5",
+          toolName: "bash",
+          argumentsObj: { command: "cd /tmp\nnode - <<'EOF'\nconsole.log(1)\nEOF" },
+          status: "streamingArgs",
+        },
+        tZh as never
+      ),
+      "正在运行命令"
+    );
+    const flatRunningBash = describeRunningCall(
+      {
+        toolCallId: "6",
+        toolName: "bash",
+        argumentsObj: { command: "cd /tmp\nnode - <<'EOF'\nconsole.log(1)\nEOF" },
+        status: "running",
+      },
+      tZh as never
+    );
+    assert.equal(flatRunningBash.includes("\n"), false);
+    assert.equal(flatRunningBash, "正在运行命令 · cd /tmp node - <<'EOF' console.log(1) EOF");
   });
 
   it("folds leading live streaming tool calls into the trailing persisted process segment", () => {

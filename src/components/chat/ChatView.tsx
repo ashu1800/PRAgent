@@ -14,7 +14,7 @@ import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
 import { appendFilesToComposer } from "@/lib/imageAttachments";
 import { appToast } from "@/lib/toast";
-import { isInternalContinuationPrompt } from "@/lib/agentHelpers";
+import { isBackgroundJobNoticeEntry, isInternalContinuationPrompt } from "@/lib/agentHelpers";
 import { groupEntriesIntoTurns, isUserTurnBoundary, windowTurnGroups } from "@/lib/chatTurns";
 import { wheelTargetsNestedScroller } from "@/lib/scroll";
 import {
@@ -483,7 +483,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   }, [linearEntries]);
 
   const { entries, lastAssistantIdx, turnUsageByEntryId } = useMemo(() => {
-    const list = linearEntries || [];
+    const list = (linearEntries || []).filter((e) => !isBackgroundJobNoticeEntry(e));
     let lastIdx = -1;
     const usageMap: Record<string, TurnUsage> = {};
 
@@ -1416,12 +1416,17 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         <div ref={footerRef} className="sticky bottom-0 z-10 mt-auto min-w-0 dsw-composer-seat pt-7 pb-2.5">
           <div className="relative mx-auto w-full min-w-0 max-w-[772px]">
             <ScrollToBottomPill visible={!autoStick} isRunning={isRunningInSession} onClick={scrollToBottom} />
-            <div className="pointer-events-none absolute bottom-full left-0 right-0 z-10 mb-2">
+            <div className="pointer-events-none absolute bottom-full left-0 right-0 z-10 mb-1.5 flex justify-center">
               <StickyRunningStatus visible={isRunningInSession && autoStick} />
             </div>
-            <GoalBanner />
+            <div
+              data-composer-context-tray="true"
+              className="mb-2 overflow-hidden rounded-[14px] border-[0.5px] border-bd-strong bg-elevated/95 divide-y divide-bd-subtle/75 dsw-shadow-card transition-opacity duration-300 empty:hidden [&:has(>*:only-child[data-fading='true'])]:opacity-0"
+            >
+              <GoalBanner docked />
+              <TaskDock docked />
+            </div>
             <QueueBanner />
-            <TaskDock />
             <UserQuestionCard />
             {!worktreeUnavailable && <Composer variant="inline" />}
           </div>

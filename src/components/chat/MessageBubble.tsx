@@ -51,7 +51,7 @@ import { getRevisionChain } from "@/lib/revisionHistory";
 import { ImagePreviewModal, type PreviewImageData } from "@/components/ui/ImagePreviewModal";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { safeCopyText } from "@/lib/clipboard";
-import { stripAttachedFilesXml } from "@/lib/agentHelpers";
+import { isBackgroundJobNotice, stripAttachedFilesXml } from "@/lib/agentHelpers";
 import {
   groupUserMessageContent,
   parseUserTextSegments,
@@ -486,7 +486,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
     Boolean(currentSessionId) &&
     !entry.source &&
     !parseGoalContinuation(plainText) &&
-    !parseBackgroundJobNotice(plainText);
+    !isBackgroundJobNotice(plainText);
   const revisionCount = currentSessionPath ? getRevisionChain(currentSessionPath).length : 0;
 
   // DSH message actions bar (hover-revealed pill buttons + timestamps + revisions + rewind)
@@ -716,21 +716,8 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
         </div>
       );
     }
-    const jobWake = parseBackgroundJobNotice(plainText);
-    if (jobWake) {
-      return (
-        <div className="my-3 flex items-center gap-3">
-          <div className="h-[0.5px] flex-1 bg-bd-subtle" />
-          <span className="inline-flex items-center gap-1.5 rounded-full border-[0.5px] border-bd-subtle bg-surface px-3 py-0.5 text-[11px] text-tx-muted tabular-nums">
-            {t("bash.wakeDivider", {
-              jobId: jobWake.jobId,
-              status: jobWake.status,
-              exitCode: jobWake.exitCode,
-            })}
-          </span>
-          <div className="h-[0.5px] flex-1 bg-bd-subtle" />
-        </div>
-      );
+    if (isBackgroundJobNotice(plainText)) {
+      return null;
     }
 
     const userGroups = groupUserMessageContent(message.content);
@@ -1111,25 +1098,4 @@ function parseGoalContinuation(raw: string): { round: string; max: string } | nu
   const m = /<goal_continue\s+round="([^"]+)"\s+max="([^"]+)"/.exec(raw);
   if (!m) return null;
   return { round: m[1], max: m[2] };
-}
-
-function parseBackgroundJobNotice(
-  raw: string
-): { jobId: string; status: string; exitCode: string } | null {
-  const trimmed = raw.trim();
-  if (
-    !trimmed.startsWith("<background_job_completed ") ||
-    !trimmed.endsWith("</background_job_completed>")
-  ) {
-    return null;
-  }
-  const idMatch = /\bjob_id="([^"]+)"/.exec(trimmed);
-  const statusMatch = /\bstatus="([^"]+)"/.exec(trimmed);
-  const exitMatch = /\bexit_code="([^"]+)"/.exec(trimmed);
-  if (!idMatch) return null;
-  return {
-    jobId: idMatch[1],
-    status: statusMatch?.[1] ?? "done",
-    exitCode: exitMatch?.[1] ?? "-",
-  };
 }

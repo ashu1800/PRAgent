@@ -6,7 +6,11 @@ import { Tooltip } from "@/components/ui/Tooltip";
 import { useI18n } from "@/lib/i18n";
 import { taskReminderKey } from "@/lib/taskReminders";
 
-export const GoalBanner: React.FC = () => {
+export interface GoalBannerProps {
+  docked?: boolean;
+}
+
+export const GoalBanner: React.FC<GoalBannerProps> = ({ docked = false }) => {
   const goal = useSessionStore((s) => s.current?.goalState ?? null);
   const draftGoalObjective = useSessionStore((s) => s.draftGoalObjective);
   const isRunning = useSessionStore((s) => s.isRunning);
@@ -41,7 +45,13 @@ export const GoalBanner: React.FC = () => {
 
   if (!goal && draftGoalObjective) {
     return (
-      <div className="mb-2 flex items-center justify-between gap-2 rounded-2xl border-[0.5px] border-accent/30 bg-accent-subtle/50 px-3.5 py-2 text-xs">
+      <div
+        className={
+          docked
+            ? "flex items-center justify-between gap-2 bg-accent-subtle/40 px-3 py-1.5 text-xs"
+            : "mb-2 flex items-center justify-between gap-2 rounded-2xl border-[0.5px] border-accent/30 bg-accent-subtle/50 px-3.5 py-2 text-xs"
+        }
+      >
         <div className="flex items-center gap-2 min-w-0">
           <Target className="w-3.5 h-3.5 text-accent shrink-0" />
           <span className="font-medium text-accent shrink-0">{t("goal.pendingBadge")}</span>
@@ -129,7 +139,15 @@ export const GoalBanner: React.FC = () => {
   };
 
   return (
-    <div tabIndex={-1} data-task-reminder={taskReminderKey({ kind: "goal", id: goal.goalId })} className="mb-2 rounded-2xl border-[0.5px] border-bd-strong bg-elevated px-3.5 py-2 text-xs dsw-shadow-card">
+    <div
+      tabIndex={-1}
+      data-task-reminder={taskReminderKey({ kind: "goal", id: goal.goalId })}
+      className={
+        docked
+          ? "group/goal px-3 py-1.5 text-xs"
+          : "group/goal mb-2 rounded-2xl border-[0.5px] border-bd-strong bg-elevated px-3.5 py-2 text-xs dsw-shadow-card"
+      }
+    >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0 flex-1">
           {goal.phase === "complete" ? (
@@ -186,13 +204,13 @@ export const GoalBanner: React.FC = () => {
           )}
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 shrink-0">
           {goal.phase === "active" && isRunning ? (
             <Tooltip content={t("goal.pauseBtn")}>
               <button
                 type="button"
                 onClick={() => void safeGoalAction("pause")}
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
               >
                 <Pause className="w-3 h-3" />
                 <span>{t("goal.pauseBtn")}</span>
@@ -204,7 +222,7 @@ export const GoalBanner: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void handleResume()}
-                  className="inline-flex items-center gap-1 rounded-lg bg-accent-subtle px-2 py-1 text-[11px] font-medium text-accent hover:opacity-90 cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-lg bg-accent-subtle px-2 py-0.5 text-[11px] font-medium text-accent hover:opacity-90 cursor-pointer"
                 >
                   <Play className="w-3 h-3" />
                   <span>{t("goal.resumeBtn")}</span>
@@ -213,41 +231,49 @@ export const GoalBanner: React.FC = () => {
             )
           )}
 
-          {goal.phase !== "complete" && (
-            <>
-              <Tooltip content={t("goal.editBtn")}>
-                <button
-                  type="button"
-                  onClick={startEdit}
-                  className="p-1 rounded-lg text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
-                  aria-label={t("goal.editBtn")}
-                >
-                  <Pencil className="w-3 h-3" />
-                </button>
-              </Tooltip>
-              <Tooltip content={t("goal.completeBtn")}>
-                <button
-                  type="button"
-                  onClick={() => void safeGoalAction("complete")}
-                  className="p-1 rounded-lg text-tx-muted hover:bg-hover hover:text-success cursor-pointer"
-                  aria-label={t("goal.completeBtn")}
-                >
-                  <Check className="w-3.5 h-3.5" />
-                </button>
-              </Tooltip>
-            </>
-          )}
+          <div
+            className={`flex items-center gap-0.5 transition-opacity ${
+              docked && isRunning
+                ? "opacity-0 group-hover/goal:opacity-100 group-focus-within/goal:opacity-100"
+                : "opacity-80 group-hover/goal:opacity-100"
+            }`}
+          >
+            {goal.phase !== "complete" && (
+              <>
+                <Tooltip content={t("goal.editBtn")}>
+                  <button
+                    type="button"
+                    onClick={startEdit}
+                    className="p-1 rounded-lg text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
+                    aria-label={t("goal.editBtn")}
+                  >
+                    <Pencil className="w-3 h-3" />
+                  </button>
+                </Tooltip>
+                <Tooltip content={t("goal.completeBtn")}>
+                  <button
+                    type="button"
+                    onClick={() => void safeGoalAction("complete")}
+                    className="p-1 rounded-lg text-tx-muted hover:bg-hover hover:text-success cursor-pointer"
+                    aria-label={t("goal.completeBtn")}
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                  </button>
+                </Tooltip>
+              </>
+            )}
 
-          <Tooltip content={t("goal.clearBtn")}>
-            <button
-              type="button"
-              onClick={() => void safeGoalAction("clear")}
-              className="p-1 rounded-lg text-tx-muted hover:bg-hover hover:text-danger cursor-pointer"
-              aria-label={t("goal.clearBtn")}
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </Tooltip>
+            <Tooltip content={t("goal.clearBtn")}>
+              <button
+                type="button"
+                onClick={() => void safeGoalAction("clear")}
+                className="p-1 rounded-lg text-tx-muted hover:bg-hover hover:text-danger cursor-pointer"
+                aria-label={t("goal.clearBtn")}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </Tooltip>
+          </div>
         </div>
       </div>
 

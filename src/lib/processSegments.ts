@@ -1,3 +1,4 @@
+import { isBackgroundJobNoticeEntry } from "./agentHelpers.ts";
 import type { AssistantContentPart, DisplayEntry, ToolResultDetails } from "@/types/ipc";
 
 /** 仅用于折叠摘要，不改变命令详情或后端的错误状态。 */
@@ -91,7 +92,7 @@ export function planProcessSegments(entries: DisplayEntry[], includeThinking: bo
       continue;
     }
     const message = entry.message;
-    if (message.role === "toolResult") continue; // never rendered
+    if (message.role === "toolResult" || isBackgroundJobNoticeEntry(entry)) continue; // never rendered
     if (message.role !== "assistant") {
       flush();
       continue;
@@ -136,7 +137,7 @@ export function hasTrailingProcessEntries(
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const entry = entries[i];
     if (!entry || entry.kind !== "message") return false;
-    if (entry.message.role === "toolResult") continue;
+    if (entry.message.role === "toolResult" || isBackgroundJobNoticeEntry(entry)) continue;
     if (entry.message.role !== "assistant") return false;
     for (let j = entry.message.content.length - 1; j >= 0; j -= 1) {
       const part = entry.message.content[j];
@@ -153,7 +154,7 @@ export function hasTrailingProcessToolCall(entries: readonly DisplayEntry[]): bo
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const entry = entries[i];
     if (!entry || entry.kind !== "message") return false;
-    if (entry.message.role === "toolResult") continue;
+    if (entry.message.role === "toolResult" || isBackgroundJobNoticeEntry(entry)) continue;
     if (entry.message.role !== "assistant") return false;
     if (entry.message.content.some((p) => p.type === "toolCall")) return true;
     if (entry.message.content.some((p) => p.type === "text" && p.text.trim())) return false;

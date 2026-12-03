@@ -45,3 +45,13 @@ test("shows an expired-job receipt without output or stop controls", async ({ pa
   await expect(receipts.getByRole("button")).toHaveCount(0);
   await expect(receipts.getByLabel("作业输出")).toHaveCount(0);
 });
+
+test("hides background job completion notices from chat body while keeping subagent results visible", async ({ page }) => {
+  await page.goto("/?scenario=session&jobs=wake");
+  await expect(page.getByText(/bash-hidden-1/)).toHaveCount(0);
+  await expect(page.getByText(/后台任务.*完成/)).toHaveCount(0);
+
+  await page.getByRole("button", { name: /已完成/ }).last().click();
+  await expect(page.getByText(/子智能体「worker」已结束/)).toBeVisible();
+  await expect(page.getByText(/bash-hidden-1/)).toHaveCount(0);
+});
