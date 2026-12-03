@@ -41,6 +41,22 @@ async function deliver(sessionId: string, job: BashJobSummary): Promise<void> {
   if (delivering.has(key)) return;
   delivering.add(key);
   try {
+    // A live run must be woken *inside* the run: queueing a follow-up message would surface
+    // an editable "queued prompt" card in the composer with the raw XML notice in it.
+    // Always ask the backend rather than trusting the local run flag, which can be stale
+    // (another window started the run, or this view just reconnected).
+    const ack = await api.jobsWake(sessionId, job.jobId).catch(() => "unavailable" as const);
+    if (ack === "injected") {
+      // Not remembered on purpose: the run could still end before consuming the notice, in
+      // which case the backend releases it and the next poll starts a fresh turn instead.
+      return;
+    }
+    if (ack === "already-delivered") {
+      // A run already put this completion in front of the model — a second turn would make it
+      // answer the same job twice.
+      remember(key);
+      return;
+    }
     let output = "";
     let truncated = false;
     try {
@@ -67,7 +83,11 @@ async function deliver(sessionId: string, job: BashJobSummary): Promise<void> {
       sessionId,
       sessionPath,
       cwd,
-      formatBackgroundJobNotice(job, output, truncated)
+      formatBackgroundJobNotice(job, output, truncated),
+      // Always a fresh turn: the live-run case returned above, and the local run flag cannot
+      // be trusted. Queueing here would put the raw XML back in the composer as an editable
+      // "queued prompt" whenever the flag is stale.
+      { newTurn: true }
     );
     remember(key);
   } catch {

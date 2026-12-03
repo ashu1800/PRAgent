@@ -651,6 +651,7 @@ export function installMockIpc() {
     ]);
   }
   const mockJobs = new Map<string, { root: string; startedAt: number; job: BashJobSnapshot }>();
+
   if (new URLSearchParams(window.location.search).get("jobs") === "sample") {
     mockJobs.set("bash-demo-running", { root: session.sessionId, startedAt: Date.now(), job: {
       jobId: "bash-demo-running", runId: "mock-background-run", sessionId: "mock-build-worker",
@@ -1724,6 +1725,13 @@ export function installMockIpc() {
           return p.sessionId === session.sessionId && new URLSearchParams(window.location.search).get("jobs") === "receipts"
             ? [{ jobId: "bash-previous-result", runId: "previous-run-id", status: "failed", elapsedMs: 1250, exitCode: 9, finishedAt: 1796000000000 }]
             : [];
+        case "jobs_wake": {
+          // Mirrors the backend: a completion is injected into the live run instead of being
+          // queued as a visible prompt. With no live run the caller starts a fresh turn.
+          const record = mockJobs.get(p.jobId);
+          if (!record || record.root !== p.sessionId) return "unavailable";
+          return mockRuns.has(p.sessionId) ? "injected" : "no-run";
+        }
         case "jobs_snapshot":
         case "jobs_stop": {
           const record = mockJobs.get(p.jobId);

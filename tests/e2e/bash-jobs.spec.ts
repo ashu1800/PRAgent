@@ -100,9 +100,31 @@ test("a detached job that finishes calls the model back with a hidden completion
   await expect(answer).toBeVisible({ timeout: 20_000 });
   // The callback is internal context: no user bubble may show the raw notice. (The mock
   // reply echoes the first characters it was given, so only user bubbles are inspected.)
-  await expect(page.locator("[data-user-bubble]")).not.toContainText("background_job_completed");
-  await expect(page.locator("[data-user-bubble]")).not.toContainText("pnpm run build:slow");
+  // No bubble may be showing the raw notice (a `:has-text` selector avoids strict-mode
+  // ambiguity now that the transcript holds more than one user message).
+  await expect(page.locator('[data-user-bubble]:has-text("background_job_completed")')).toHaveCount(0);
+  await expect(page.locator('[data-user-bubble]:has-text("pnpm run build:slow")')).toHaveCount(0);
   // The job is finished, so it must no longer count as running in the panel.
   const panel = page.locator("aside:visible").last();
   await expect(panel.getByRole("button", { name: /后台任务|Background tasks/ })).toContainText("0");
+});
+
+test("a job finishing mid-run wakes the model silently instead of queueing a visible prompt", async ({
+  page,
+}) => {
+  // The job finishes ~1.2s in while the model is still stalled on its own turn, so the
+  // completion must be injected into that run — not surfaced as an editable queued prompt.
+  await page.goto("/?scenario=session&jobs=callback&waitStall=8000");
+  await page.locator("[data-composer-input]").fill("顺便跑个构建");
+  await page.locator("[data-composer-input]").press("Enter");
+
+  // Give the callback time to fire well before the model's first token.
+  await page.waitForTimeout(3_000);
+  await expect(page.getByText(/排队追问|Queued follow-up/)).toHaveCount(0);
+  await expect(page.locator('[data-user-bubble]:has-text("background_job_completed")')).toHaveCount(0);
+  expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls)).toContain("jobs_wake");
+  // The run is untouched: still the same turn, still waiting on the model.
+  await expect(
+    page.getByRole("status").filter({ hasText: /正在处理|Working/ })
+  ).toBeVisible();
 });

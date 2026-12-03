@@ -116,6 +116,10 @@ pub struct ActiveRunHandle {
     pub pending_user_question: Arc<Mutex<Option<PendingUserQuestion>>>,
     pub run_approved_calls: Arc<Mutex<HashSet<(String, serde_json::Value)>>>,
     pub event_sink: Arc<Mutex<Option<EventSink>>>,
+    /// Set once the run loop has passed its final inbox drain, so nothing may be queued for
+    /// it any more. Late job completions then fall back to starting a fresh turn instead of
+    /// vanishing into an inbox no one reads.
+    pub closed: Arc<AtomicBool>,
 }
 
 impl ActiveRunHandle {
@@ -135,6 +139,7 @@ impl ActiveRunHandle {
             pending_user_question: Arc::new(Mutex::new(None)),
             run_approved_calls: Arc::new(Mutex::new(HashSet::new())),
             event_sink: Arc::new(Mutex::new(None)),
+            closed: Arc::new(AtomicBool::new(false)),
         }
     }
 

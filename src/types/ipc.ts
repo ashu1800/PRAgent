@@ -32,6 +32,9 @@ export type ApiProtocol =
 
 export type StopReason = "stop" | "length" | "toolUse" | "aborted" | "error";
 
+/** Outcome of handing a finished background job's notice to a live run. */
+export type JobWakeAck = "injected" | "already-delivered" | "no-run" | "unavailable";
+
 export interface TokenUsage {
   input: number;
   output: number;

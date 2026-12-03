@@ -1,3 +1,4 @@
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use tauri::State;
@@ -5,7 +6,7 @@ use tauri::State;
 use crate::agent::state::AppRuntimeState;
 use crate::config::paths::PiPaths;
 use crate::error::{AppError, AppResult};
-use crate::tools::jobs::{load_receipts, JobReceipt, JobSnapshot, JobSummary};
+use crate::tools::jobs::{load_receipts, JobReceipt, JobSnapshot, JobSummary, WakeClaim};
 
 fn require_session(state: &AppRuntimeState, session_id: &str) -> AppResult<()> {
     if state.sessions.contains_key(session_id) {
@@ -44,6 +45,55 @@ pub fn jobs_snapshot(
 ) -> AppResult<JobSnapshot> {
     require_session(&state, &session_id)?;
     state.jobs.snapshot(&session_id, &job_id)
+}
+
+/// Hands a finished detached job's result to the session's *live* run.
+///
+/// Detached jobs are not part of the run's own wake inbox (they never block the turn), so a
+/// completion that arrives while the conversation is still streaming would otherwise have to
+/// be queued as a user message — which shows up in the composer as an editable "follow-up"
+/// entry. Injecting it into the wake inbox instead makes the model continue at its next turn
+/// boundary with no visible prompt.
+#[tauri::command]
+pub fn jobs_wake(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+    job_id: String,
+) -> AppResult<&'static str> {
+    require_session(&state, &session_id)?;
+    let handle = state
+        .active_runs
+        .get(&session_id)
+        .map(|entry| entry.value().clone())
+        .filter(|handle| !handle.closed.load(Ordering::Acquire));
+    // A run exists only while it can still drain its inbox. Asking before claiming matters:
+    // a claim taken with nobody to receive it would end the delivery chain for good.
+    let Some(handle) = handle else {
+        // A run consumed the notice already; anything else still needs a fresh turn.
+        return Ok(if state.jobs.notice_delivered(&session_id, &job_id) {
+            "already-delivered"
+        } else {
+            "no-run"
+        });
+    };
+    let notice = match state.jobs.claim_completed_notice(&session_id, &job_id) {
+        WakeClaim::Claimed(notice) => notice,
+        // Another window pushed the same completion into this same run; it will be consumed
+        // there, so report it as injected rather than starting a duplicate turn.
+        WakeClaim::InFlight => return Ok("injected"),
+        WakeClaim::Delivered => return Ok("already-delivered"),
+        WakeClaim::Unavailable => return Ok("unavailable"),
+    };
+    handle.job_wake_inbox.push_quiet(notice);
+    handle.job_wake_inbox.notify();
+    if handle.closed.load(Ordering::Acquire) {
+        // The run passed its last drain between the check above and this push, so the notice
+        // would never be read. Take it back so the caller can start a fresh turn instead.
+        handle.job_wake_inbox.remove_job(&job_id);
+        state.jobs.release_notice(&session_id, &job_id);
+        return Ok("no-run");
+    }
+    Ok("injected")
 }
 
 #[tauri::command]

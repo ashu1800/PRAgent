@@ -296,7 +296,8 @@ interface SessionStoreState {
     sessionId: string,
     sessionPath: string,
     cwd: string,
-    text: string
+    text: string,
+    options?: { newTurn?: boolean }
   ) => Promise<void>;
   runInlineBash: (command: string, excludeFromContext: boolean) => Promise<void>;
   abortRun: () => Promise<void>;
@@ -1213,8 +1214,13 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     }
   },
 
-  async deliverBackgroundNotice(sessionId, sessionPath, cwd, text) {
-    const active = Boolean(get().runStates[sessionId]?.isRunning);
+  async deliverBackgroundNotice(sessionId, sessionPath, cwd, text, options) {
+    // `newTurn` forces a normal prompt instead of a queued follow-up. Background-job notices
+    // pass it once the backend has confirmed no live run wants them: the local flag can be
+    // stale, and a follow-up would leave the raw notice sitting in the composer as an
+    // editable "queued prompt".
+    const active =
+      !options?.newTurn && Boolean(get().runStates[sessionId]?.isRunning);
     // A running session gets the notice as a follow-up so the model sees it right after
     // the current turn; an idle session starts a fresh turn from the notice.
     const mode: "normal" | "followUp" = active ? "followUp" : "normal";

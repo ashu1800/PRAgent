@@ -64,6 +64,7 @@ use crate::session::timeline::{TimelineView, DEFAULT_MAX_TASKS};
 use crate::subagent::executor::execute_subagent_tool;
 use crate::subagent::names::ROOT_AGENT_NAME;
 use crate::subagent::RootSessionSpec;
+use crate::tools::jobs::JobRegistry;
 use crate::tools::{
     exit_plan_mode_tool_definition, is_subagent_tool_name, is_team_tool_name,
     is_timeline_tool_name, team_tool_definitions, timeline_tool_definitions,
@@ -505,6 +506,14 @@ pub async fn start_agent_run_with_sink(
     }
 
     let mgr = session_arc.lock().await;
+    // Mark the run closed before it stops being reachable: anything still queued for it now
+    // has no reader, so hand those notices back to the job registry instead of dropping them.
+    handle
+        .closed
+        .store(true, std::sync::atomic::Ordering::Release);
+    for notice in handle.job_wake_inbox.drain() {
+        state.jobs.release_notice(&session_id, &notice.job_id);
+    }
     state
         .active_runs
         .remove_if(&session_id, |_, existing| existing.run_id == run_id);
@@ -2114,8 +2123,15 @@ async fn run_loop(
                     || (!state.subagents.has_active_children(&session_id)
                         && !state.jobs.has_active_wake_jobs(&session_id, &handle.run_id))
                 {
-                    if drain_wake_inboxes(session_arc, &session_id, handle, channel, is_root)
-                        .await?
+                    if drain_wake_inboxes(
+                        session_arc,
+                        &session_id,
+                        &state.jobs,
+                        handle,
+                        channel,
+                        is_root,
+                    )
+                    .await?
                         > 0
                     {
                         woke_with_input = true;
@@ -2138,7 +2154,7 @@ async fn run_loop(
                         return Ok(true);
                     }
                     _ = &mut notified => {
-                        if drain_wake_inboxes(session_arc, &session_id, handle, channel, is_root)
+                        if drain_wake_inboxes(session_arc, &session_id, &state.jobs, handle, channel, is_root)
                             .await?
                             > 0
                         {
@@ -2157,7 +2173,17 @@ async fn run_loop(
             if woke_with_input {
                 continue;
             }
-            if drain_wake_inboxes(session_arc, &session_id, handle, channel, is_root).await? > 0 {
+            if drain_wake_inboxes(
+                session_arc,
+                &session_id,
+                &state.jobs,
+                handle,
+                channel,
+                is_root,
+            )
+            .await?
+                > 0
+            {
                 continue;
             }
 
@@ -2729,6 +2755,7 @@ async fn run_loop(
         if drain_wake_inboxes(
             session_arc,
             &session_id,
+            &state.jobs,
             handle,
             channel,
             options.subagent_meta.is_none(),
@@ -3626,18 +3653,21 @@ fn annotate_repeated_tool_failure(
 async fn drain_wake_inboxes(
     session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
     session_id: &str,
+    jobs: &JobRegistry,
     handle: &ActiveRunHandle,
     channel: &EventSink,
     emit_inbox_event: bool,
 ) -> AppResult<usize> {
     let sub_count =
         drain_subagent_inbox(session_arc, session_id, handle, channel, emit_inbox_event).await?;
-    let job_count = drain_job_wakeups(session_arc, handle, channel).await?;
+    let job_count = drain_job_wakeups(session_arc, session_id, jobs, handle, channel).await?;
     Ok(sub_count + job_count)
 }
 
 async fn drain_job_wakeups(
     session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
+    session_id: &str,
+    jobs: &JobRegistry,
     handle: &ActiveRunHandle,
     channel: &EventSink,
 ) -> AppResult<usize> {
@@ -3690,6 +3720,8 @@ async fn drain_job_wakeups(
             timestamp: chrono::Utc::now().timestamp_millis(),
         };
         append_user_message_and_emit(&mut mgr, channel, msg)?;
+        // The model now owns this completion: re-waking it would duplicate the answer.
+        jobs.mark_notice_delivered(session_id, &notice.job_id);
     }
     Ok(count)
 }

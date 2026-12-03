@@ -110,6 +110,7 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::jobs_cmd::jobs_receipts,
             commands::jobs_cmd::jobs_snapshot,
             commands::jobs_cmd::jobs_stop,
+            commands::jobs_cmd::jobs_wake,
             commands::session_cmd::session_list,
             commands::session_cmd::session_search,
             commands::session_cmd::session_preview_file_rewind,

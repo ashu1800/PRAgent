@@ -232,6 +232,8 @@ impl JobContext {
             wake_owner,
             notify_on_complete: notify_on_complete && !wake_owner,
             wake_suppressed: AtomicBool::new(false),
+            notice_claimed: AtomicBool::new(false),
+            notice_delivered: AtomicBool::new(false),
             wake_inbox: if wake_owner {
                 self.wake_inbox.clone()
             } else {
@@ -368,7 +370,7 @@ pub struct JobSnapshot {
     pub(super) signal: Option<i32>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct JobCompletion {
     pub(super) finished_at: Instant,
     pub(super) status: JobStatus,
@@ -409,6 +411,12 @@ pub(super) struct BackgroundJob {
     notify_on_complete: bool,
     wake_suppressed: AtomicBool,
     wake_inbox: Option<Arc<JobWakeInbox>>,
+    /// Set once a finished job's notice has been handed out, so two open windows (or a retry)
+    /// cannot both wake the same run with the same completion.
+    notice_claimed: AtomicBool,
+    /// Set when the run actually consumed the notice at a turn boundary. A claimed-but-never-
+    /// delivered notice (the run ended first) is released so the caller can start a new turn.
+    notice_delivered: AtomicBool,
 }
 
 impl BackgroundJob {
@@ -474,25 +482,7 @@ impl BackgroundJob {
             .then(|| self.wake_inbox.clone())
             .flatten();
         if let Some(inbox) = &wake_inbox {
-            let (output_tail, output_truncated) = self.output_tail_snapshot();
-            let full_log_path = self
-                .full_log_path
-                .as_ref()
-                .filter(|p| p.is_file())
-                .map(|p| format_display_path(p));
-            inbox.push_quiet(JobWakeNotice {
-                job_id: self.id.clone(),
-                command: self.command.clone(),
-                cwd: self.cwd.clone(),
-                status: completion.status,
-                elapsed_ms,
-                exit_code: completion.exit_code,
-                signal: completion.signal,
-                error: completion.error.clone(),
-                output_tail,
-                output_truncated,
-                full_log_path,
-            });
+            inbox.push_quiet(self.wake_notice(&completion));
         }
         self.completion.send_replace(Some(completion));
         if let Some(inbox) = &wake_inbox {
@@ -502,6 +492,34 @@ impl BackgroundJob {
 
     pub(super) fn is_finished(&self) -> bool {
         self.completion.borrow().is_some()
+    }
+
+    /// Builds the completion notice for a finished job.
+    ///
+    /// Shared by `finish` (which pushes it into the owning run's inbox) and by the re-attach
+    /// command, so a run that is somehow still open sees exactly one notice shape either way.
+    pub(super) fn wake_notice(&self, completion: &JobCompletion) -> JobWakeNotice {
+        let (output_tail, output_truncated) = self.output_tail_snapshot();
+        JobWakeNotice {
+            job_id: self.id.clone(),
+            command: self.command.clone(),
+            cwd: self.cwd.clone(),
+            status: completion.status,
+            elapsed_ms: completion
+                .finished_at
+                .duration_since(self.started_at)
+                .as_millis() as u64,
+            exit_code: completion.exit_code,
+            signal: completion.signal,
+            error: completion.error.clone(),
+            output_tail,
+            output_truncated,
+            full_log_path: self
+                .full_log_path
+                .as_ref()
+                .filter(|p| p.is_file())
+                .map(|p| format_display_path(p)),
+        }
     }
 
     fn summary_with(&self, completion: Option<&JobCompletion>) -> JobSummary {
@@ -560,6 +578,19 @@ impl BackgroundJob {
         let mut completion = self.completion.subscribe();
         let _ = tokio::time::timeout(duration, completion.wait_for(Option::is_some)).await;
     }
+}
+
+/// Outcome of asking for a finished job's completion notice.
+#[derive(Debug)]
+pub enum WakeClaim {
+    /// The notice is handed out for the first and only time.
+    Claimed(JobWakeNotice),
+    /// Another caller holds the notice and its run has not consumed it yet.
+    InFlight,
+    /// A run already consumed the notice; waking again would duplicate the answer.
+    Delivered,
+    /// Unknown, still running, owned by another session, or not a detached job.
+    Unavailable,
 }
 
 #[derive(Debug, Default)]
@@ -624,6 +655,75 @@ impl JobRegistry {
                 && !job.is_finished()
                 && job.owner.session_id == session_id
                 && job.owner.run_id == run_id
+        })
+    }
+
+    /// Hands out a finished detached job's notice exactly once per job.
+    ///
+    /// Used when a detached job finishes while its run is open in another state: instead of
+    /// queueing a visible follow-up prompt, the notice is injected into the live run exactly
+    /// like an auto-promoted job would be, so the model simply continues.
+    ///
+    /// Claiming prevents two windows (or a duplicate IPC call) from waking the same run twice,
+    /// and lets the caller tell "already handled" apart from "there is no run to wake".
+    pub fn claim_completed_notice(&self, root_session_id: &str, id: &str) -> WakeClaim {
+        let registry = self.lock();
+        let Some(job) = registry.jobs.get(id) else {
+            return WakeClaim::Unavailable;
+        };
+        if job.owner.root_session_id != root_session_id || !job.notify_on_complete {
+            return WakeClaim::Unavailable;
+        }
+        let Some(completion) = job.completion.borrow().clone() else {
+            return WakeClaim::Unavailable;
+        };
+        if job.notice_delivered.load(Ordering::Acquire) {
+            return WakeClaim::Delivered;
+        }
+        let notice = job.wake_notice(&completion);
+        if job
+            .notice_claimed
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            // Another caller already pushed it into the same run; that run will consume it.
+            return WakeClaim::InFlight;
+        }
+        WakeClaim::Claimed(notice)
+    }
+
+    /// Records that a run actually appended the notice to its context.
+    pub fn mark_notice_delivered(&self, root_session_id: &str, id: &str) {
+        let registry = self.lock();
+        if let Some(job) = registry.jobs.get(id) {
+            if job.owner.root_session_id == root_session_id {
+                job.notice_delivered.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    /// Returns a claimed notice that never reached a turn boundary.
+    ///
+    /// A run that ends between a claim and its next inbox drain would otherwise swallow the
+    /// completion, because the notice dies with the run's inbox.
+    pub fn release_notice(&self, root_session_id: &str, id: &str) -> bool {
+        let registry = self.lock();
+        let Some(job) = registry.jobs.get(id) else {
+            return false;
+        };
+        if job.owner.root_session_id != root_session_id {
+            return false;
+        }
+        job.notice_claimed.store(false, Ordering::Release);
+        true
+    }
+
+    /// Whether a run already consumed the notice for this job.
+    pub fn notice_delivered(&self, root_session_id: &str, id: &str) -> bool {
+        let registry = self.lock();
+        registry.jobs.get(id).is_some_and(|job| {
+            job.owner.root_session_id == root_session_id
+                && job.notice_delivered.load(Ordering::Acquire)
         })
     }
 
@@ -775,5 +875,102 @@ mod tests {
         assert!(snapshot.output_truncated);
         assert!(snapshot.output.len() <= JOB_OUTPUT_BYTES);
         assert!(snapshot.output.ends_with("\nlast line\n"));
+    }
+
+    #[tokio::test]
+    async fn a_detached_completion_notice_is_claimed_only_once() {
+        let registry = Arc::new(JobRegistry::default());
+        let context = JobContext::new(
+            Arc::clone(&registry),
+            "root".into(),
+            PathBuf::new(),
+            "run".into(),
+            None,
+        );
+        let output = Arc::new(Mutex::new(JobOutput::default()));
+        let (job, ()) = context
+            .launch(
+                "echo hi",
+                Path::new("."),
+                output,
+                CancellationToken::new(),
+                // notify_on_complete: a detached job, not an auto-promoted one.
+                true,
+                || Ok(()),
+            )
+            .unwrap();
+
+        // Still running: there is nothing to hand out yet.
+        assert!(matches!(
+            registry.claim_completed_notice("root", &job.id),
+            WakeClaim::Unavailable
+        ));
+
+        job.finish(JobCompletion {
+            finished_at: Instant::now(),
+            status: JobStatus::Succeeded,
+            exit_code: Some(0),
+            signal: None,
+            error: None,
+        })
+        .await;
+
+        // Exactly one caller wins the notice, so two windows cannot wake the run twice.
+        assert!(matches!(
+            registry.claim_completed_notice("root", &job.id),
+            WakeClaim::Claimed(_)
+        ));
+        assert!(matches!(
+            registry.claim_completed_notice("root", &job.id),
+            WakeClaim::InFlight
+        ));
+
+        // Once the run consumes the notice, no further wake may happen for it.
+        registry.mark_notice_delivered("root", &job.id);
+        assert!(matches!(
+            registry.claim_completed_notice("root", &job.id),
+            WakeClaim::Delivered
+        ));
+        assert!(registry.notice_delivered("root", &job.id));
+        // A different session must never claim another session's completion.
+        assert!(matches!(
+            registry.claim_completed_notice("other", &job.id),
+            WakeClaim::Unavailable
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_opted_in_daemon_has_no_wake_notice_to_claim() {
+        let registry = Arc::new(JobRegistry::default());
+        let context = JobContext::new(
+            Arc::clone(&registry),
+            "root".into(),
+            PathBuf::new(),
+            "run".into(),
+            None,
+        );
+        let output = Arc::new(Mutex::new(JobOutput::default()));
+        let (job, ()) = context
+            .launch(
+                "serve",
+                Path::new("."),
+                output,
+                CancellationToken::new(),
+                false,
+                || Ok(()),
+            )
+            .unwrap();
+        job.finish(JobCompletion {
+            finished_at: Instant::now(),
+            status: JobStatus::Cancelled,
+            exit_code: None,
+            signal: Some(15),
+            error: None,
+        })
+        .await;
+        assert!(matches!(
+            registry.claim_completed_notice("root", &job.id),
+            WakeClaim::Unavailable
+        ));
     }
 }
