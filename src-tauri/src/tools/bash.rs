@@ -482,7 +482,7 @@ impl AgentTool for BashTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "bash".to_string(),
-            description: "Execute a shell command in a fresh shell with no stdin. Always provide a concise `description` summarizing what the command does (shown as the display title in the UI until expanded). Fast commands complete directly; foreground commands exceeding the short auto-background threshold automatically move into a background job that wakes you on completion without polling. Pass `run_in_background: true` for long-lived servers/watchers (daemons that do not block turn completion), or pass `job_id` (`wait_secs` / `kill: true`) to inspect or stop a job.".to_string(),
+            description: "Execute a shell command in a fresh shell with no stdin. Always provide a concise `description` summarizing what the command does (shown as the display title in the UI until expanded). Fast commands complete directly; foreground commands exceeding the short auto-background threshold automatically move into a background job that keeps this turn alive and resumes you on completion. Pass `run_in_background: true` to start a long command detached: the turn can end (or you can keep working) and you are called back with its result when it finishes; pass `notify_on_complete: false` for a pure fire-and-forget daemon that never wakes you. Pass `job_id` (`wait_secs` / `kill: true`) to inspect or stop a job.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -491,7 +491,8 @@ impl AgentTool for BashTool {
                     "timeout": { "type": "integer", "minimum": 1, "maximum": 86400, "description": "Optional timeout in seconds (defaults to 300). Applies to both foreground commands and background jobs." },
                     "cwd": { "type": "string", "description": "Optional working directory for this command (absolute, or relative to the workspace root). Defaults to the workspace root." },
                     "max_line_chars": { "type": "integer", "minimum": 100, "maximum": 20000, "description": "Fold any output line longer than this many characters (default 2000). The middle of the line is replaced with an ellipsis marker." },
-                    "run_in_background": { "type": "boolean", "description": "Start the command detached from the call's lifetime and return its `job_id` immediately without blocking. Use this (not `&`/`nohup`) for servers, watchers, and long builds; poll with `job_id`." },
+                    "run_in_background": { "type": "boolean", "description": "Start the command detached from the call's lifetime and return its `job_id` immediately without blocking. Use this (not `&`/`nohup`) for servers, watchers, and long builds. By default the completion wakes you with a fresh turn so you can react to the result." },
+                    "notify_on_complete": { "type": "boolean", "description": "Only with `run_in_background`: whether to be called back when the job finishes (default true). Set false for servers/watchers that run until you stop them, so a later shutdown does not wake the conversation." },
                     "job_id": { "type": "string", "description": "Optional background job ID to inspect/stop (omit completely unless querying an existing job; do not pass alongside `command`)." },
                     "kill": { "type": "boolean", "description": "With `job_id`: terminate a running background job (and its entire process tree) and return its final status and output tail. Idempotent if the job has already finished." },
                     "wait_secs": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "With `job_id` (and without `kill`): wait up to this many seconds for the job to finish before returning its current status and output tail. 0 (default) returns immediately." }
@@ -569,6 +570,12 @@ impl AgentTool for BashTool {
             .get("run_in_background")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        // Background jobs call the model back on completion unless it explicitly opts out
+        // (typical for servers/watchers that only stop when the session ends).
+        let notify_on_complete = args
+            .get("notify_on_complete")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
         if cancel.is_cancelled() {
             return Err(AppError::Aborted);
         }
@@ -651,6 +658,7 @@ impl AgentTool for BashTool {
                 &cwd,
                 Arc::clone(&output),
                 cancel.child_token(),
+                notify_on_complete,
                 || Ok(cmd.spawn()?),
             )?;
             let tree = TreeKill::for_child(&child);
@@ -690,10 +698,17 @@ impl AgentTool for BashTool {
             let cwd_display = format_display_path(&cwd);
             return Ok(ToolExecutionOutput {
                 content: vec![ToolResultContentPart::Text {
-                    text: format!("Started background job {job_id} in {cwd_display}.\nPoll it with bash(job_id=\"{job_id}\"); add wait_secs=<n> to wait or kill=true to stop it.\nTimeout: {timeout_secs}s."),
+                    text: format!(
+                        "Started background job {job_id} in {cwd_display}.\n{}\nPoll it with bash(job_id=\"{job_id}\"); add wait_secs=<n> to wait or kill=true to stop it.\nTimeout: {timeout_secs}s.",
+                        if notify_on_complete {
+                            "You will be called back with its result when it finishes; keep working or end the turn."
+                        } else {
+                            "It will not wake you; poll it if you need the result."
+                        }
+                    ),
                 }],
                 is_error: false,
-                details: Some(json!({ "jobId": job_id, "background": true, "daemon": true, "cwd": cwd_display, "status": "started" })),
+                details: Some(json!({ "jobId": job_id, "background": true, "daemon": true, "notifyOnComplete": notify_on_complete, "cwd": cwd_display, "status": "started" })),
             });
         }
 

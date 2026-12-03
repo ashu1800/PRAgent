@@ -16,6 +16,7 @@ import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
+import { useBashJobs } from "@/hooks/useBashJobs";
 import { useI18n } from "@/lib/i18n";
 import {
   bashCommandTitle,
@@ -32,6 +33,10 @@ interface BackgroundTask {
   id: string;
   command: string;
   startedAt?: number;
+  /** Set for a background shell job; clicking the row opens its job panel. */
+  jobId?: string;
+  /** Subagent name that owns the job, when it was spawned by a child session. */
+  owner?: string | null;
 }
 
 function formatCompactTokens(n: number): string {
@@ -77,6 +82,11 @@ const SessionPanelBody: React.FC = () => {
   const worktree = useSessionStore((s) => s.current?.worktree);
   const gitDiff = useWorkspaceStore((s) => s.gitDiff);
   const refreshGitDiff = useWorkspaceStore((s) => s.refreshGitDiff);
+  const runActive = useSessionStore(
+    (s) => s.isRunning && s.runningSessionId === sessionId
+  );
+  // Long commands move to the runner's job registry, so `liveTools` stops reporting them.
+  const bashJobs = useBashJobs(sessionId, runActive);
   const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
   const { locale, t } = useI18n();
 
@@ -123,8 +133,21 @@ const SessionPanelBody: React.FC = () => {
         startedAt: liveInlineBash.startedAt,
       });
     }
+    if (bashJobs) {
+      for (const job of bashJobs.jobs) {
+        tasks.push({
+          id: job.jobId,
+          command: job.command,
+          // `elapsedMs` was measured at `fetchedAt`; deriving the start keeps the timer
+          // ticking between 1s polls instead of jumping once per refresh.
+          startedAt: bashJobs.fetchedAt - job.elapsedMs,
+          jobId: job.jobId,
+          owner: job.agentName,
+        });
+      }
+    }
     return tasks;
-  }, [liveTools, liveInlineBash]);
+  }, [liveTools, liveInlineBash, bashJobs]);
 
   const runningSubagents =
     subagentTree?.subagents.filter((s) => s.status === "running").length ?? 0;
@@ -527,12 +550,18 @@ const SessionPanelBody: React.FC = () => {
                       task.startedAt !== undefined
                         ? formatElapsedDuration(Math.max(0, nowMs - task.startedAt), locale)
                         : "";
-                    return (
-                      <div key={task.id} className="flex items-center gap-2 rounded-[var(--ui-radius-pill)] bg-surface/60 px-2 py-1.5">
+                    const ownerLine = task.owner
+                      ? `${t("jobs.ownerChild", { name: task.owner })} · ${task.jobId}`
+                      : task.jobId;
+                    const rowTitle = ownerLine
+                      ? `${task.command} · ${ownerLine}`
+                      : task.command;
+                    const body = (
+                      <>
                         <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
                         <span
                           className="min-w-0 flex-1 truncate font-mono text-[11px] text-tx-secondary"
-                          title={task.command}
+                          title={rowTitle}
                         >
                           {task.command}
                         </span>
@@ -541,6 +570,24 @@ const SessionPanelBody: React.FC = () => {
                             {elapsed}
                           </span>
                         )}
+                      </>
+                    );
+                    const rowClass =
+                      "flex w-full items-center gap-2 rounded-[var(--ui-radius-pill)] bg-surface/60 px-2 py-1.5 text-left";
+                    // A background shell job outlives its tool turn; its stop/output live in
+                    // the workbench's shell jobs panel, so the row is the way there.
+                    return task.jobId ? (
+                      <button
+                        key={task.id}
+                        type="button"
+                        onClick={() => setActiveWorkbenchTab("tasks")}
+                        className={`${rowClass} hover:bg-hover transition-colors cursor-pointer`}
+                      >
+                        {body}
+                      </button>
+                    ) : (
+                      <div key={task.id} className={rowClass}>
+                        {body}
                       </div>
                     );
                   })}

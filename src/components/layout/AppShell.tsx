@@ -14,6 +14,7 @@ import { RightWorkbench } from "./RightWorkbench";
 import { ChatView } from "@/components/chat/ChatView";
 import { SessionPanel } from "@/components/chat/SessionPanel";
 import { MascotWidget } from "@/components/chat/MascotWidget";
+import { useBackgroundJobCallbacks } from "@/hooks/useBackgroundJobCallbacks";
 
 function matchesHotkey(e: KeyboardEvent, combo: string): boolean {
   if (!combo) return false;
@@ -38,6 +39,9 @@ function matchesHotkey(e: KeyboardEvent, combo: string): boolean {
 }
 
 export const AppShell: React.FC = () => {
+  // Detached background jobs call the model back from here, regardless of which
+  // conversation is on screen (the run updates its own session and unread badge).
+  useBackgroundJobCallbacks();
   const mobileDrawerOpen = useAppStore((s) => s.mobileDrawerOpen);
   const setMobileDrawerOpen = useAppStore((s) => s.setMobileDrawerOpen);
   const workbenchOpen = useAppStore((s) => s.workbenchOpen);

@@ -1277,3 +1277,47 @@ test("long workspace folds sessions past the newest five until the user expands 
   await collapse.click();
   await expect(rows).toHaveCount(collapsedCount);
 });
+
+test("send flight lifts an undistorted copy and always hands off to the real bubble", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  await composer(page).fill("把这条消息平滑地飞进对话里");
+  await composer(page).press("Enter");
+
+  // The flying card is the bubble's exact size (no non-uniform scale, so text never distorts).
+  const ghost = page.locator("[data-send-flight-ghost]");
+  await expect(ghost).toHaveCount(1, { timeout: 3_000 });
+  // The optimistic turn is the one the card flies into; a persisted copy (if any) is separate.
+  const bubble = page.locator('[data-turn-id^="pending-"] [data-user-bubble]').last();
+  const ghostBox = await ghost.boundingBox();
+  const bubbleBox = await bubble.boundingBox();
+  expect(ghostBox).not.toBeNull();
+  expect(bubbleBox).not.toBeNull();
+  expect(Math.abs(ghostBox!.width - bubbleBox!.width)).toBeLessThanOrEqual(1);
+  expect(Math.abs(ghostBox!.height - bubbleBox!.height)).toBeLessThanOrEqual(1);
+
+  // It must clean itself up and leave the real bubble fully opaque.
+  await expect(ghost).toHaveCount(0, { timeout: 3_000 });
+  await expect(bubble).toBeVisible();
+  await expect(bubble).toHaveCSS("opacity", "1");
+});
+
+test("stalled model shows the wait hint only after a long silence and clears on first token", async ({
+  page,
+}) => {
+  // `waitStall` holds the model silent for 11.5s: past the 10s floor, before any output.
+  await open(page, "scenario=session&theme=dark&waitStall=11500");
+  const hint = page.getByText(/暂未响应|Slow response/);
+  const status = page.getByRole("status").filter({ hasText: /正在处理|Working/ });
+
+  await composer(page).fill("模型很久没有回应");
+  await composer(page).press("Enter");
+
+  // Early in the wait the badge must stay hidden...
+  await page.waitForTimeout(4_000);
+  await expect(hint).toHaveCount(0);
+  // ...then appear once the silence is genuinely long.
+  await expect(status).toBeVisible();
+  await expect(hint).toBeVisible({ timeout: 10_000 });
+  // The first token clears it again instead of leaving a stale warning behind.
+  await expect(hint).toHaveCount(0, { timeout: 15_000 });
+});

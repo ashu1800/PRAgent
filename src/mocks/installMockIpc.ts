@@ -66,6 +66,12 @@ declare global {
 
 // `?speed=slow` stretches streaming ~10x so tests can scroll mid-run.
 const SPEED = new URLSearchParams(window.location.search).get("speed") === "slow" ? 10 : 1;
+// `?waitStall=<ms>` holds the model silent for that long before the first token, so the
+// "no response yet" hint and its clear-on-first-output behaviour can be exercised.
+const WAIT_STALL_MS = (() => {
+  const raw = Number(new URLSearchParams(window.location.search).get("waitStall"));
+  return Number.isFinite(raw) && raw > 0 ? raw : 0;
+})();
 
 /** Send ordered messages through a Tauri Channel the way the Rust side does. */
 function channelSender(ch: ChannelRef) {
@@ -171,7 +177,22 @@ function queuedEntry(item: QueuedInput): DisplayEntry {
   };
 }
 
-async function streamReply(sessionId: string, text: string, ch: ChannelRef, save: (entries: DisplayEntry[]) => void, initial?: DisplayEntry, fallback?: ModelRoute) {
+async function streamReply(
+  sessionId: string,
+  text: string,
+  ch: ChannelRef,
+  save: (entries: DisplayEntry[]) => void,
+  initial?: DisplayEntry,
+  fallback?: ModelRoute,
+  /**
+   * Whether `initial` should also be announced to the transcript.
+   *
+   * A normal prompt (or a retry) already has its user bubble from the optimistic entry or
+   * from the existing history, so re-announcing it renders the same message twice. Recovered
+   * inputs are the exception: nothing represents them until this event arrives.
+   */
+  announceInitial = true
+) {
   const out = channelSender(ch);
   const runId = `run-${++runSeq}`;
   const startedAt = performance.now();
@@ -202,9 +223,11 @@ async function streamReply(sessionId: string, text: string, ch: ChannelRef, save
 
   await sleep(30);
   emit({ type: "runStarted", sessionId, runId });
-  if (initial) emit({ type: "userMessageAppended", entry: initial });
+  if (initial && announceInitial) emit({ type: "userMessageAppended", entry: initial });
   emit({ type: "turnStarted", turnIndex: 0 });
   emit({ type: "messageStart", entryId, role: "assistant" });
+  // Raw milliseconds (not `sleep`): the stall models provider latency, not UI pacing.
+  if (WAIT_STALL_MS > 0) await new Promise<void>((resolve) => setTimeout(resolve, WAIT_STALL_MS));
   if (text === "测试运行失败") {
     mockRuns.delete(sessionId);
     emit({ type: "runFinished", sessionId, runId, status: "error", error: "测试运行失败详情", errorKind: "provider" });
@@ -639,6 +662,23 @@ export function installMockIpc() {
       agentName: null, command: "pnpm build", cwd: session.cwd,
       status: "failed", elapsedMs: 1432, exitCode: 7, output: "build failed\n", outputTruncated: true, error: null,
     } });
+  } else if (new URLSearchParams(window.location.search).get("jobs") === "callback") {
+    // A detached job the model asked to be called back about: it finishes ~1.2s in, and the
+    // completion must start a fresh turn on its own.
+    const startedAt = Date.now();
+    mockJobs.set("bash-callback-job", { root: session.sessionId, startedAt, job: {
+      jobId: "bash-callback-job", runId: "mock-callback-run", sessionId: session.sessionId,
+      agentName: null, command: "pnpm run build:slow", cwd: session.cwd,
+      status: "running", elapsedMs: 0, exitCode: null,
+      output: "compiling assets\n", outputTruncated: false, error: null,
+      notifyOnComplete: true,
+    } });
+    setTimeout(() => {
+      const record = mockJobs.get("bash-callback-job");
+      if (!record || record.job.status !== "running") return;
+      record.job = { ...record.job, status: "succeeded", exitCode: 0, elapsedMs: Date.now() - record.startedAt,
+        output: `${record.job.output}build finished\n` };
+    }, 1200);
   } else if (new URLSearchParams(window.location.search).get("jobs") === "wake") {
     const baseEntries = session.linearEntries;
     const now = Date.now();
@@ -1737,9 +1777,18 @@ export function installMockIpc() {
               ],
             },
           };
-          void streamReply(p.sessionId, promptText, p.onEvent as ChannelRef, (entries) => {
-            questionEntries.set(p.sessionId, [...(questionEntries.get(p.sessionId) ?? []), ...entries]);
-          }, userEntry, fallbackByProject.get(MOCK_CWD));
+          void streamReply(
+            p.sessionId,
+            promptText,
+            p.onEvent as ChannelRef,
+            (entries) => {
+              questionEntries.set(p.sessionId, [...(questionEntries.get(p.sessionId) ?? []), ...entries]);
+            },
+            userEntry,
+            fallbackByProject.get(MOCK_CWD),
+            // The optimistic bubble already shows this prompt.
+            false
+          );
           return { runId: mockRuns.get(p.sessionId)?.runId, queued: false };
         }
         case "agent_send_recovered": {
@@ -1781,7 +1830,10 @@ export function installMockIpc() {
                 ...fresh,
               ]);
             },
-            existing
+            existing,
+            undefined,
+            // The retried message is already in the transcript.
+            false
           );
           return { runId: mockRuns.get(p.sessionId)?.runId, queued: false };
         }

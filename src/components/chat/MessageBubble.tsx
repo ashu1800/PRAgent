@@ -182,9 +182,10 @@ const FoldableUserBubble: React.FC<{
 
   useLayoutEffect(() => {
     const el = bubbleRef.current;
-    if (el && pendingFlight) {
-      launchSendFlight(el);
-    }
+    if (!el || !pendingFlight) return;
+    // The launch hides the bubble for two frames while the list settles its scroll; the
+    // cleanup restores it if this entry is replaced before the flight lands.
+    return launchSendFlight(el);
   }, [pendingFlight]);
 
   useLayoutEffect(() => {

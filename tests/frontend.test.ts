@@ -67,6 +67,20 @@ import {
   shouldShowSidebarSessionFold,
   splitSidebarSessions,
 } from "../src/lib/sidebarSessions.ts";
+import {
+  computeSendFlightGeometry,
+  SEND_FLIGHT_DURATION_MS,
+} from "../src/lib/sendFlightGeometry.ts";
+import {
+  formatBackgroundJobNotice,
+  isTerminalJobStatus,
+} from "../src/lib/backgroundJobNotice.ts";
+import {
+  blendWaitSample,
+  isSilentModelWait,
+  isWaitOvertime,
+  waitOvertimeThreshold,
+} from "../src/lib/waitSignal.ts";
 import { splitStreamingMarkdownBlocks } from "../src/lib/markdownBlocks.ts";
 import { resolveProviderIconKey } from "../src/lib/providerBrand.ts";
 import { wheelTargetsNestedScroller } from "../src/lib/scroll.ts";
@@ -400,6 +414,134 @@ describe("sidebar session preview", () => {
     assert.equal(shouldShowSidebarSessionFold(folded, true), true);
     const fits = splitSidebarSessions(make(5));
     assert.equal(shouldShowSidebarSessionFold(fits, false), false);
+  });
+});
+
+describe("send flight geometry", () => {
+  const viewport = { width: 1280, height: 800 };
+
+  it("starts the target-sized card on the typed text and lands on the bubble", () => {
+    // 640x120 bubble with 14px/10px padding; input text sits at (300, 640), 600x22.
+    const geometry = computeSendFlightGeometry(
+      { left: 300, top: 640, width: 600, height: 22 },
+      { left: 420, top: 240, width: 640, height: 120 },
+      { left: 14, top: 10 },
+      viewport
+    );
+    // Text origin (300,640) minus padding puts the card's content exactly on the input line.
+    assert.equal(geometry.startLeft, 286);
+    assert.equal(geometry.startTop, 630);
+    assert.equal(geometry.dx, 420 - 286);
+    assert.equal(geometry.dy, 240 - 630);
+  });
+
+  it("never lets a tall folded message start off-screen", () => {
+    const geometry = computeSendFlightGeometry(
+      { left: 300, top: 780, width: 600, height: 22 },
+      { left: 120, top: 30, width: 640, height: 360 },
+      { left: 14, top: 10 },
+      viewport
+    );
+    // 360px tall card cannot start below 800-360-8 = 432.
+    assert.equal(geometry.startTop, 432);
+    assert.ok(geometry.startLeft >= 8);
+    assert.ok(geometry.startLeft + 640 <= viewport.width - 8);
+  });
+
+  it("keeps the flight short enough to feel instant", () => {
+    assert.ok(SEND_FLIGHT_DURATION_MS > 180 && SEND_FLIGHT_DURATION_MS <= 360);
+  });
+});
+
+describe("background job notice", () => {
+  const job = {
+    jobId: "bash-1",
+    sessionId: "s1",
+    runId: "r1",
+    agentName: null,
+    command: "pnpm build",
+    cwd: "/w",
+    status: "succeeded" as const,
+    elapsedMs: 42_000,
+    exitCode: 0,
+    notifyOnComplete: true,
+  };
+
+  it("uses the same wrapper the runner injects so the model sees one shape", () => {
+    const notice = formatBackgroundJobNotice(job, "done\n", false);
+    assert.ok(notice.startsWith('<background_job_completed job_id="bash-1" status="succeeded" exit_code="0">'));
+    assert.ok(notice.endsWith("</background_job_completed>"));
+    assert.ok(notice.includes("Command: pnpm build"));
+    assert.ok(notice.includes("Duration: 42s"));
+    assert.ok(notice.includes("done"));
+  });
+
+  it("marks truncation without inventing an exit code", () => {
+    const notice = formatBackgroundJobNotice(
+      { ...job, status: "timed_out", exitCode: null },
+      "partial",
+      true
+    );
+    assert.ok(notice.includes('status="timed_out"'));
+    assert.ok(!notice.includes("exit_code="));
+    assert.ok(notice.includes("[Only recent output is retained.]"));
+    // `timed_out` is a real terminal state, so no "ended unexpectedly" note is added.
+    assert.ok(!notice.includes("ended with status"));
+    assert.equal(isTerminalJobStatus("timed_out"), true);
+    assert.equal(isTerminalJobStatus("cancelled"), true);
+    assert.equal(isTerminalJobStatus("running"), false);
+  });
+});
+
+describe("wait signal", () => {
+  it("flags only the current silent wait, never the age of the whole run", () => {
+    // A fresh turn after minutes of tool work must not read as unresponsive.
+    assert.equal(isWaitOvertime(1_500, 60_000), false);
+    assert.equal(isWaitOvertime(9_900, 4_200), false);
+    assert.equal(isWaitOvertime(10_100, 4_200), true);
+    // A slow provider raises the bar instead of flagging every normal wait.
+    assert.equal(waitOvertimeThreshold(4_200), 10_000);
+    assert.equal(waitOvertimeThreshold(20_000), 40_000);
+    assert.equal(isWaitOvertime(12_000, 20_000), false);
+  });
+
+  it("stays quiet while a tool, approval, retry, or local command is the blocker", () => {
+    const base = {
+      visible: true,
+      waitingForModel: true,
+      hasRunningTool: false,
+      hasVisibleOutput: false,
+    };
+    assert.equal(isSilentModelWait(base), true);
+    // Executing a tool is activity even though `streaming.parts` is empty then.
+    assert.equal(isSilentModelWait({ ...base, hasRunningTool: true }), false);
+    assert.equal(isSilentModelWait({ ...base, hasVisibleOutput: true }), false);
+    assert.equal(isSilentModelWait({ ...base, visible: false }), false);
+    assert.equal(isSilentModelWait({ ...base, waitingForModel: false }), false);
+    // A run parked on background shell jobs / subagents is working, not stalled.
+    assert.equal(isSilentModelWait({ ...base, waitingOnBackgroundWork: true }), false);
+    for (const blocker of [
+      { compacting: true },
+      { retrying: true },
+      { inlineBash: true },
+      { pendingApproval: true },
+      { pendingPlanReview: true },
+      { pendingQuestion: true },
+    ]) {
+      assert.equal(
+        isSilentModelWait({ ...base, ...blocker }),
+        false,
+        `must not flag ${Object.keys(blocker)[0]} as an unresponsive model`
+      );
+    }
+  });
+
+  it("learns latency without letting outliers or tool hand-offs skew it", () => {
+    assert.equal(blendWaitSample(4_200, 10_000), 5_940);
+    // A three-minute outlier is clamped to the 25s ceiling.
+    assert.equal(blendWaitSample(1_000, 180_000), 8_200);
+    // Sub-second samples are clamped to the floor rather than collapsing the baseline.
+    assert.equal(blendWaitSample(1_000, 100), 940);
   });
 });
 

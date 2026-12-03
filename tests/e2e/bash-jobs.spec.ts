@@ -55,3 +55,54 @@ test("hides background job completion notices from chat body while keeping subag
   await expect(page.getByText(/子智能体「worker」已结束/)).toBeVisible();
   await expect(page.getByText(/bash-hidden-1/)).toHaveCount(0);
 });
+
+test("session panel background card lists running shell jobs instead of reporting none", async ({
+  page,
+}) => {
+  await page.goto("/?scenario=session&jobs=sample");
+  const panel = page.locator("aside:visible").last();
+  const header = panel.getByRole("button", { name: /后台任务|Background tasks/ });
+  await expect(header).toBeVisible();
+  // The mock seeds one running job; the card used to count only in-turn tools and showed 0.
+  await expect(header).toContainText("1");
+
+  await header.click();
+  const row = panel.getByRole("button", { name: /pnpm test --watch/ });
+  await expect(row).toBeVisible();
+  await expect(panel.getByText(/无后台任务|No background tasks/)).toHaveCount(0);
+
+  // The row leads to the job's output/stop controls.
+  await row.click();
+  await expect(page.getByRole("region", { name: "Shell 后台作业" })).toBeVisible();
+});
+
+test("status pill says it is waiting for background jobs instead of calling the model silent", async ({
+  page,
+}) => {
+  // `jobs=sample` seeds a running job; `waitStall` keeps the model quiet long enough that
+  // the old logic would have flagged "no response" while the run was actually parked.
+  await page.goto("/?scenario=session&jobs=sample&waitStall=11500");
+  await page.locator("[data-composer-input]").fill("后台任务还在跑");
+  await page.locator("[data-composer-input]").press("Enter");
+
+  const status = page.getByRole("status").filter({ hasText: /等待|Waiting/ });
+  await expect(status).toBeVisible({ timeout: 10_000 });
+  await expect(status).toContainText(/等待 1 个后台任务|Waiting for 1 background/);
+  await expect(page.getByText(/暂未响应|Slow response/)).toHaveCount(0);
+});
+
+test("a detached job that finishes calls the model back with a hidden completion notice", async ({
+  page,
+}) => {
+  await page.goto("/?scenario=session&jobs=callback");
+  const answer = page.getByText(/浏览器 mock 的流式回复/).last();
+  // Nothing starts a turn until the job's completion is observed.
+  await expect(answer).toBeVisible({ timeout: 20_000 });
+  // The callback is internal context: no user bubble may show the raw notice. (The mock
+  // reply echoes the first characters it was given, so only user bubbles are inspected.)
+  await expect(page.locator("[data-user-bubble]")).not.toContainText("background_job_completed");
+  await expect(page.locator("[data-user-bubble]")).not.toContainText("pnpm run build:slow");
+  // The job is finished, so it must no longer count as running in the panel.
+  const panel = page.locator("aside:visible").last();
+  await expect(panel.getByRole("button", { name: /后台任务|Background tasks/ })).toContainText("0");
+});

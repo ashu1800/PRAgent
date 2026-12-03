@@ -2,10 +2,18 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
+import { useBashJobs } from "@/hooks/useBashJobs";
 import { isMotionReduced } from "@/lib/motion";
 import { bashCommandTitle } from "@/lib/agentHelpers";
 import { extractFileName } from "@/lib/filePresentation";
 import { extractToolFilePath } from "@/lib/fileRowMerge";
+import {
+  blendWaitSample,
+  isSilentModelWait,
+  isWaitOvertime,
+  WAIT_SAMPLE_MIN_MS,
+  WAIT_TTFT_BASELINE_MS,
+} from "@/lib/waitSignal";
 import { SwappingText, TextShimmer } from "./MotionPrimitives";
 
 type WaitLoaderMode = "bounce" | "line" | "orbit" | "cross";
@@ -124,11 +132,30 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visibl
   const parts = useSessionStore((s) => s.streaming?.parts);
   const liveTools = useSessionStore((s) => s.liveTools);
   const startedAt = useSessionStore((s) => s.streaming?.startedAt);
+  const sessionId = useSessionStore((s) => s.current?.sessionId);
+  const waitingForModel = useSessionStore((s) => s.waitingForModel);
+  const isCompacting = useSessionStore((s) => s.isCompacting);
+  const retryInfo = useSessionStore((s) => s.retryInfo);
+  const liveInlineBash = useSessionStore((s) => s.liveInlineBash);
+  const pendingToolApproval = useSessionStore((s) => s.pendingToolApproval);
+  const pendingPlanReview = useSessionStore((s) => s.pendingPlanReview);
+  const pendingUserQuestion = useSessionStore((s) => s.pendingUserQuestion);
+  const runningSubagents = useSessionStore((s) => {
+    const tree = s.current ? s.subagentTrees[s.current.sessionId] : undefined;
+    return tree?.subagents.filter((sub) => sub.status === "running").length ?? 0;
+  });
+  // The run loop deliberately stays open while background jobs finish, so their count is
+  // part of "is the agent actually waiting on anything".
+  const runningJobs = useBashJobs(sessionId, visible);
+  const runningJobCount = runningJobs?.jobs.length ?? 0;
 
   const runStartRef = useRef<number>(Date.now());
   const wasVisibleRef = useRef(false);
-  const ttftAvgRef = useRef<number>(4200);
-  const firstTokenSeenRef = useRef(false);
+  const sessionRef = useRef<string | undefined>(sessionId);
+  const ttftAvgRef = useRef<number>(WAIT_TTFT_BASELINE_MS);
+  /** When the current silent wait began; 0 while the run is visibly active. */
+  const waitStartedAtRef = useRef(0);
+  const prevSilentWaitRef = useRef(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [lockedPhrase, setLockedPhrase] = useState<string>("");
   const [phraseSettled, setPhraseSettled] = useState(true);
@@ -136,23 +163,31 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visibl
   const prevDisplayPhraseRef = useRef("");
 
   // Sync run clock once per visible run so intermediate tool turns don't snap elapsed back to 0.0s.
+  // Switching to another running session must restart the clock instead of continuing the old one.
   useEffect(() => {
+    const switched = sessionRef.current !== sessionId;
+    sessionRef.current = sessionId;
     if (!visible) {
       wasVisibleRef.current = false;
-      firstTokenSeenRef.current = false;
+      waitStartedAtRef.current = 0;
+      prevSilentWaitRef.current = false;
       setLockedPhrase("");
       prevDisplayPhraseRef.current = "";
       setPhraseSettled(true);
       return;
     }
-    if (!wasVisibleRef.current) {
+    if (switched || !wasVisibleRef.current) {
       wasVisibleRef.current = true;
       runStartRef.current = startedAt ?? Date.now();
+      waitStartedAtRef.current = 0;
+      prevSilentWaitRef.current = false;
+      setLockedPhrase("");
+      prevDisplayPhraseRef.current = "";
     }
     setNowMs(Date.now());
     const timer = window.setInterval(() => setNowMs(Date.now()), 200);
     return () => window.clearInterval(timer);
-  }, [visible, startedAt]);
+  }, [visible, startedAt, sessionId]);
 
   const rawActivity = useMemo(() => {
     const runningTool = Object.values(liveTools).find((lt) => lt.status === "running");
@@ -192,8 +227,16 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visibl
     if (lastPart?.type === "thinking") {
       return t("chat.wait.thinking");
     }
+    // The turn is over but the run is intentionally parked until an async job (or a
+    // subagent) reports back; say what we are waiting for instead of "working".
+    if (runningJobCount > 0) {
+      return t("chat.wait.backgroundJobs", { count: runningJobCount });
+    }
+    if (runningSubagents > 0) {
+      return t("chat.wait.subagents", { count: runningSubagents });
+    }
     return t("chat.wait.running");
-  }, [liveTools, parts, locale, t]);
+  }, [liveTools, parts, locale, t, runningJobCount, runningSubagents]);
 
   // Measure first token latency when response text appears.
   const hasVisibleOutput = Boolean(
@@ -205,13 +248,46 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visibl
     )
   );
 
+  // A running tool is a sign of life too: while a tool executes, `streaming` is null, so
+  // output-only detection would wrongly call a busy run "unresponsive".
+  const hasRunningTool = useMemo(
+    () =>
+      Object.values(liveTools).some(
+        (tool) => tool.status === "running" || tool.status === "streamingArgs"
+      ),
+    [liveTools]
+  );
+  const silentWait = isSilentModelWait({
+    visible,
+    waitingForModel,
+    hasRunningTool,
+    hasVisibleOutput,
+    compacting: isCompacting,
+    waitingOnBackgroundWork: runningJobCount > 0 || runningSubagents > 0,
+    retrying: Boolean(retryInfo),
+    inlineBash: Boolean(liveInlineBash),
+    pendingApproval: Boolean(pendingToolApproval),
+    pendingPlanReview: Boolean(pendingPlanReview),
+    pendingQuestion: Boolean(pendingUserQuestion),
+  });
+
+  // Track silence per wait and learn how long this provider normally takes to wake up.
   useEffect(() => {
-    if (visible && hasVisibleOutput && !firstTokenSeenRef.current) {
-      firstTokenSeenRef.current = true;
-      const measured = Math.max(800, Math.min(25_000, Date.now() - runStartRef.current));
-      ttftAvgRef.current = ttftAvgRef.current * 0.7 + measured * 0.3;
+    if (!silentWait) {
+      const waitedMs = waitStartedAtRef.current
+        ? Date.now() - waitStartedAtRef.current
+        : 0;
+      // Ignore sub-second hand-offs between turns so they cannot drag the baseline down.
+      if (prevSilentWaitRef.current && waitedMs >= WAIT_SAMPLE_MIN_MS) {
+        ttftAvgRef.current = blendWaitSample(ttftAvgRef.current, waitedMs);
+      }
+      prevSilentWaitRef.current = false;
+      waitStartedAtRef.current = 0;
+      return;
     }
-  }, [visible, hasVisibleOutput]);
+    if (!waitStartedAtRef.current) waitStartedAtRef.current = Date.now();
+    prevSilentWaitRef.current = true;
+  }, [silentWait]);
 
   // 1000ms cadence lock so rapid tool calls don't cause jarring text flicker.
   useEffect(() => {
@@ -231,8 +307,11 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visibl
   }, [rawActivity, visible, lockedPhrase]);
 
   const elapsedMs = Math.max(0, nowMs - runStartRef.current);
-  const overtimeThreshold = Math.max(ttftAvgRef.current * 2, 10_000);
-  const isOvertime = !hasVisibleOutput && elapsedMs > overtimeThreshold;
+  const silentWaitMs = waitStartedAtRef.current
+    ? Math.max(0, nowMs - waitStartedAtRef.current)
+    : 0;
+  // Only the current silent wait counts: a long run no longer flags every fresh turn.
+  const isOvertime = silentWait && isWaitOvertime(silentWaitMs, ttftAvgRef.current);
   const displayPhrase = lockedPhrase || rawActivity;
 
   // Pause shimmer sweep briefly while `SwappingText` cross-fades to prevent triple-layer ghosting.

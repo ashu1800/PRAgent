@@ -1018,6 +1018,11 @@ export interface BashJobSummary {
   status: BashJobStatus;
   elapsedMs: number;
   exitCode: number | null;
+  /**
+   * Whether the model should be called back when this detached job finishes.
+   * Absent on older backends and false for auto-promoted jobs (they resume in-run).
+   */
+  notifyOnComplete?: boolean;
 }
 
 export interface BashJobSnapshot extends BashJobSummary {

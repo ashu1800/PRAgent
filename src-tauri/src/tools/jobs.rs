@@ -137,12 +137,18 @@ impl JobContext {
         self
     }
 
+    /// Starts a detached job that does not block the current turn.
+    ///
+    /// `notify_on_complete` asks the UI to start a fresh turn with the completion notice
+    /// once the job ends, which is how the model can keep working (or simply stop) and
+    /// still be called back. Set it to `false` for true fire-and-forget daemons.
     pub(super) fn launch<T>(
         &self,
         command: &str,
         cwd: &Path,
         output: Arc<Mutex<JobOutput>>,
         cancel: CancellationToken,
+        notify_on_complete: bool,
         spawn: impl FnOnce() -> AppResult<T>,
     ) -> AppResult<(Arc<BackgroundJob>, T)> {
         self.launch_inner(
@@ -152,6 +158,7 @@ impl JobContext {
             output,
             None,
             false,
+            notify_on_complete,
             cancel,
             spawn,
         )
@@ -174,7 +181,9 @@ impl JobContext {
             started_at,
             output,
             full_log_path,
+            // The owning run waits for this job, so its completion is delivered in-run.
             true,
+            false,
             cancel,
             spawn,
         )
@@ -189,6 +198,7 @@ impl JobContext {
         output: Arc<Mutex<JobOutput>>,
         full_log_path: Option<PathBuf>,
         wake_owner: bool,
+        notify_on_complete: bool,
         cancel: CancellationToken,
         spawn: impl FnOnce() -> AppResult<T>,
     ) -> AppResult<(Arc<BackgroundJob>, T)> {
@@ -220,6 +230,7 @@ impl JobContext {
             output,
             full_log_path,
             wake_owner,
+            notify_on_complete: notify_on_complete && !wake_owner,
             wake_suppressed: AtomicBool::new(false),
             wake_inbox: if wake_owner {
                 self.wake_inbox.clone()
@@ -342,6 +353,8 @@ pub struct JobSummary {
     pub(super) status: JobStatus,
     pub(super) elapsed_ms: u64,
     pub(super) exit_code: Option<i32>,
+    /// Whether the owner should be woken once this job finishes (detached jobs only).
+    pub(super) notify_on_complete: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -392,6 +405,8 @@ pub(super) struct BackgroundJob {
     output: Arc<Mutex<JobOutput>>,
     full_log_path: Option<PathBuf>,
     wake_owner: bool,
+    /// Detached job whose completion should start a fresh turn instead of blocking this one.
+    notify_on_complete: bool,
     wake_suppressed: AtomicBool,
     wake_inbox: Option<Arc<JobWakeInbox>>,
 }
@@ -507,6 +522,7 @@ impl BackgroundJob {
                 },
                 |done| done.status,
             ),
+            notify_on_complete: self.notify_on_complete,
             elapsed_ms: completion
                 .map_or_else(
                     || self.started_at.elapsed(),
@@ -708,6 +724,7 @@ mod tests {
                 Path::new("private-path"),
                 output,
                 CancellationToken::new(),
+                false,
                 || Ok(()),
             )
             .unwrap();
@@ -745,6 +762,7 @@ mod tests {
                 Path::new("."),
                 output.clone(),
                 CancellationToken::new(),
+                false,
                 || Ok(()),
             )
             .unwrap();

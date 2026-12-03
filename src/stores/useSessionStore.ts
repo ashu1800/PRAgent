@@ -288,6 +288,16 @@ interface SessionStoreState {
     expandResources?: boolean,
   ) => Promise<void>;
   retryPrompt: (entryId: string, onToolFileChanged?: () => void) => Promise<void>;
+  /**
+   * Delivers a hidden system notice (e.g. a detached background job finishing) to a session.
+   * Runs now if the session is idle, otherwise queues it as a follow-up for the active run.
+   */
+  deliverBackgroundNotice: (
+    sessionId: string,
+    sessionPath: string,
+    cwd: string,
+    text: string
+  ) => Promise<void>;
   runInlineBash: (command: string, excludeFromContext: boolean) => Promise<void>;
   abortRun: () => Promise<void>;
   sendRecovered: (itemId: string) => Promise<boolean>;
@@ -1200,6 +1210,52 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         set((s) => updateSessionRun(s, originSessionId, (rs) => ({ ...rs, lastError: msg })));
       }
       throw e;
+    }
+  },
+
+  async deliverBackgroundNotice(sessionId, sessionPath, cwd, text) {
+    const active = Boolean(get().runStates[sessionId]?.isRunning);
+    // A running session gets the notice as a follow-up so the model sees it right after
+    // the current turn; an idle session starts a fresh turn from the notice.
+    const mode: "normal" | "followUp" = active ? "followUp" : "normal";
+    if (!active) {
+      set((s) =>
+        updateSessionRun(s, sessionId, (rs) => ({
+          ...rs,
+          isRunning: true,
+          runStartedAt: Date.now(),
+          waitingForModel: true,
+          lastRunStatus: null,
+          lastError: null,
+          retryInfo: null,
+          liveTools: {},
+        }))
+      );
+    }
+    try {
+      await api.agentPrompt(sessionId, text, [], mode, (ev) => {
+        handleStreamEvent(ev, sessionId, sessionPath, cwd, get, set, () => {
+          // The job may have written files; refresh the tree/diff when it belongs to the
+          // workspace currently on screen.
+          const ws = useWorkspaceStore.getState();
+          if (normalizeWorkspacePathKey(cwd) !== normalizeWorkspacePathKey(ws.cwd)) return;
+          ws.refreshTree().catch(() => {});
+          ws.refreshGitDiff().catch(() => {});
+        });
+      });
+    } catch (error) {
+      if (!active) {
+        set((s) =>
+          updateSessionRun(s, sessionId, (rs) => ({
+            ...rs,
+            isRunning: false,
+            waitingForModel: false,
+            runStartedAt: null,
+            lastError: error instanceof Error ? error.message : String(error),
+          }))
+        );
+      }
+      throw error;
     }
   },
 
