@@ -58,7 +58,8 @@ export const TitleBar: React.FC = () => {
   const activeWorkbenchTab = useAppStore((s) => s.activeWorkbenchTab);
   const workbenchOpen = useAppStore((s) => s.workbenchOpen);
   const setWorkbenchOpen = useAppStore((s) => s.setWorkbenchOpen);
-  const customRulesActive = useRulesStore((s) => s.overview?.enabled ?? false);
+  // Per-session: no rules are "globally on" any more.
+  const customRulesActive = useSessionStore((s) => Boolean(s.current?.rules?.enabled));
   const refreshRules = useRulesStore((s) => s.refresh);
   const sessionStatusOpen = useAppStore((s) => s.sessionStatusOpen);
   const sessionPanelFits = useAppStore((s) => s.sessionPanelFits);
@@ -85,10 +86,9 @@ export const TitleBar: React.FC = () => {
   );
   const renameSession = useSessionStore((s) => s.renameSession);
   const deleteSession = useSessionStore((s) => s.deleteSession);
-
   useEffect(() => {
-    void refreshRules(sessionCwd || undefined);
-  }, [refreshRules, sessionCwd]);
+    void refreshRules(sessionCwd || undefined, sessionId);
+  }, [refreshRules, sessionCwd, sessionId]);
   const cwd = useWorkspaceStore((s) => s.projectCwd);
   const updateStatus = useUpdateStore((s) => s.status);
   const availableUpdate = useUpdateStore((s) => s.availableUpdate);

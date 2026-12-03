@@ -1252,3 +1252,28 @@ test("workspaces in the left sidebar can be reordered by pointer dragging", asyn
     )
     .toEqual([beforeOrder[1], beforeOrder[0]]);
 });
+
+test("long workspace folds sessions past the newest five until the user expands them", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark&sessions=many");
+
+  const group = page.locator('div[data-workspace-group]').filter({ hasText: "pragent-sample" }).first();
+  const rows = group.locator("[data-session-row]");
+  const toggle = group.getByRole("button", { name: /显示其余 \d+ 个会话|Show \d+ older sessions/ });
+
+  // The newest five are previewed; the open session is always kept visible on top of that.
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  const collapsedCount = await rows.count();
+  expect(collapsedCount).toBeGreaterThanOrEqual(5);
+  expect(collapsedCount).toBeLessThan(12);
+  await expect(group.locator('[data-session-row*="mock-session"]')).toBeVisible();
+
+  await toggle.click();
+  await expect(rows.first()).toBeVisible();
+  await expect.poll(() => rows.count()).toBeGreaterThan(collapsedCount);
+  const collapse = group.getByRole("button", { name: /收起较早的会话|Collapse older sessions/ });
+  await expect(collapse).toHaveAttribute("aria-expanded", "true");
+
+  await collapse.click();
+  await expect(rows).toHaveCount(collapsedCount);
+});

@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 
 use crate::config::paths::PiPaths;
 use crate::config::project_trust::{contained_path, ProjectTrust};
-use crate::config::settings::CustomRulesSettings;
+use crate::config::settings::{CustomRulesSettings, SessionRulesState};
 use crate::config::write_file_atomic;
 use crate::error::{AppError, AppResult};
 use crate::resources::agents_md::collect_project_directories;
@@ -100,7 +100,7 @@ fn rule_meta_path(paths: &PiPaths, id: &str) -> PathBuf {
     paths.rules_dir().join(format!("{id}.json"))
 }
 
-fn read_rule_entry(paths: &PiPaths, id: &str) -> AppResult<RuleSetEntry> {
+pub fn read_rule_entry(paths: &PiPaths, id: &str) -> AppResult<RuleSetEntry> {
     let valid = validate_rule_id(id)?;
     let md_path = rule_md_path(paths, &valid);
     if !md_path.is_file() {
@@ -205,15 +205,15 @@ pub fn delete_ruleset(paths: &PiPaths, id: &str) -> AppResult<()> {
     Ok(())
 }
 
-/// Reads the currently active custom rule set text if enabled and non-empty.
+/// Reads the currently active custom rule set text for a session if enabled and non-empty.
 pub fn load_active_ruleset_text(
     paths: &PiPaths,
-    custom_rules: &CustomRulesSettings,
+    rules: &SessionRulesState,
 ) -> Option<(String, String)> {
-    if !custom_rules.is_enabled() {
+    if !rules.enabled {
         return None;
     }
-    let id = custom_rules.active_rule_id.as_deref()?.trim();
+    let id = rules.active_rule_id.as_deref()?.trim();
     let valid = validate_rule_id(id).ok()?;
     let entry = read_rule_entry(paths, &valid).ok()?;
     let trimmed = entry.content.trim();
@@ -333,26 +333,27 @@ pub fn active_rules_cache_fingerprint(
     paths: &PiPaths,
     cwd: &Path,
     trust: Option<&ProjectTrust>,
+    session_rules: Option<&SessionRulesState>,
     custom_rules: Option<&CustomRulesSettings>,
 ) -> String {
-    let Some(cfg) = custom_rules.filter(|c| c.is_enabled()) else {
+    let Some(rules) = session_rules.filter(|r| r.enabled) else {
         return "off".to_string();
     };
     let mut hasher = Sha256::new();
     hasher.update(b"on:");
-    hasher.update(cfg.effective_workspace_policy().as_str().as_bytes());
-    hasher.update(if cfg.is_capability_protocol_enabled() {
+    hasher.update(rules.effective_workspace_policy().as_str().as_bytes());
+    hasher.update(if rules.is_capability_protocol_enabled() {
         b":cap=1:"
     } else {
         b":cap=0:"
     });
-    if let Some((name, content)) = load_active_ruleset_text(paths, cfg) {
+    if let Some((name, content)) = load_active_ruleset_text(paths, rules) {
         hasher.update(name.as_bytes());
         hasher.update(b":");
         hasher.update(content.as_bytes());
     }
     let key = normalize_workspace_key(cwd);
-    if let Some(selected) = cfg.selected_workspace_files.get(&key) {
+    if let Some(selected) = custom_rules.and_then(|cfg| cfg.selected_workspace_files.get(&key)) {
         for rel in selected {
             hasher.update(b"|");
             hasher.update(rel.as_bytes());
@@ -372,7 +373,6 @@ pub fn active_rules_cache_fingerprint(
 mod tests {
     use super::*;
     use crate::config::settings::WorkspaceRulePolicy;
-    use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct TestDir(PathBuf);
@@ -427,14 +427,15 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].content, "# Rule\nAlways run tests.");
 
-        let cfg = CustomRulesSettings {
-            enabled: Some(true),
+        let rules = SessionRulesState {
+            enabled: true,
             active_rule_id: Some("strict-audit".into()),
             workspace_policy: Some(WorkspaceRulePolicy::Strict),
             capability_protocol: Some(true),
-            selected_workspace_files: HashMap::new(),
+            ..Default::default()
         };
-        let fp1 = active_rules_cache_fingerprint(&paths, &dir.0, None, Some(&cfg));
+        let cfg = CustomRulesSettings::default();
+        let fp1 = active_rules_cache_fingerprint(&paths, &dir.0, None, Some(&rules), Some(&cfg));
         save_ruleset(
             &paths,
             "strict-audit",
@@ -443,8 +444,19 @@ mod tests {
             "# Rule\nAlways run lint + tests.",
         )
         .unwrap();
-        let fp2 = active_rules_cache_fingerprint(&paths, &dir.0, None, Some(&cfg));
+        let fp2 = active_rules_cache_fingerprint(&paths, &dir.0, None, Some(&rules), Some(&cfg));
         assert_ne!(fp1, fp2);
+        // Disabling rules for the session must fall back to the native prompt fingerprint.
+        assert_eq!(
+            active_rules_cache_fingerprint(
+                &paths,
+                &dir.0,
+                None,
+                Some(&SessionRulesState::default()),
+                Some(&cfg)
+            ),
+            "off"
+        );
 
         delete_ruleset(&paths, "strict-audit").unwrap();
         assert!(list_rulesets(&paths).unwrap().is_empty());

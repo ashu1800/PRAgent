@@ -148,34 +148,50 @@ export function useComposerCommands({
       if (raw === "/rules" || raw.startsWith("/rules ")) {
         const arg = raw.slice(6).trim();
         const activeCwd = useWorkspaceStore.getState().cwd || undefined;
+        const sessionId = useSessionStore.getState().current?.sessionId;
+        const syncSessionRules = () => {
+          const next = useRulesStore.getState().overview?.rules;
+          if (next && sessionId) {
+            useSessionStore.getState().setSessionRules(sessionId, next);
+          }
+        };
         clearDraftNow();
         if (!arg) {
           setActiveWorkbenchTab("rules");
           return;
         }
+        // Rules are per session: never touch another conversation's switch.
+        if (!sessionId) {
+          flashNotice(t("rules.noSessionHint"), true);
+          return;
+        }
         if (arg === "on") {
-          await useRulesStore.getState().updateSettings({ enabled: true }, activeCwd);
+          await useRulesStore.getState().updateSettings({ enabled: true }, activeCwd, sessionId);
+          syncSessionRules();
           flashNotice(t("rules.cmdEnabled"));
           return;
         }
         if (arg === "off") {
-          await useRulesStore.getState().updateSettings({ enabled: false }, activeCwd);
+          await useRulesStore.getState().updateSettings({ enabled: false }, activeCwd, sessionId);
+          syncSessionRules();
           flashNotice(t("rules.cmdDisabled"));
           return;
         }
         if (arg === "clear") {
-          await useRulesStore.getState().updateSettings({ activeRuleId: "" }, activeCwd);
+          await useRulesStore.getState().updateSettings({ activeRuleId: "" }, activeCwd, sessionId);
+          syncSessionRules();
           flashNotice(t("rules.cmdCleared"));
           return;
         }
         if (arg === "status") {
-          const ov = await useRulesStore.getState().refresh(activeCwd);
+          const ov = await useRulesStore.getState().refresh(activeCwd, sessionId);
           if (ov) {
+            const rules = ov.rules;
             flashNotice(
               t("rules.cmdStatus", {
-                status: ov.enabled ? t("rules.statusActive") : t("rules.statusOff"),
-                policy: ov.workspacePolicy,
-                rule: ov.activeRuleId ?? "-",
+                status: rules?.enabled ? t("rules.statusActive") : t("rules.statusOff"),
+                policy: rules?.workspacePolicy ?? "fallback",
+                rule: rules?.activeRuleId ?? "-",
               })
             );
           }
@@ -185,8 +201,9 @@ export function useComposerCommands({
           const ruleId = arg.slice(4).trim();
           const res = await useRulesStore
             .getState()
-            .updateSettings({ enabled: true, activeRuleId: ruleId }, activeCwd);
+            .updateSettings({ enabled: true, activeRuleId: ruleId }, activeCwd, sessionId);
           if (res) {
+            syncSessionRules();
             flashNotice(t("rules.cmdActivated", { id: ruleId }));
           } else {
             flashNotice(useRulesStore.getState().error || t("rules.idRequired"), true);

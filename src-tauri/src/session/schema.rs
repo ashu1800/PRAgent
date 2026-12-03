@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::config::settings::ThinkingLevel;
+use crate::config::settings::{SessionRulesState, ThinkingLevel};
 use crate::llm::{AgentMessage, UserContentPart};
 use crate::session::goal::GoalState;
 use crate::session::team::TeamTaskSnapshot;
@@ -189,6 +189,11 @@ pub enum SessionPayload {
     PlanModeChange {
         #[serde(rename = "planMode")]
         plan_mode: bool,
+    },
+    /// Per-session custom-rules state. Replayed along the active branch, so forks keep
+    /// the rules that were on when the branch was taken.
+    RulesChange {
+        rules: SessionRulesState,
     },
     GoalUpdate {
         goal: Option<GoalState>,

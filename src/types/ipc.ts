@@ -471,12 +471,24 @@ export interface PiSettings {
 
 export type WorkspaceRulePolicy = "fallback" | "strict" | "always";
 
+/** Project-scoped rule configuration: checked workspace instruction files. */
 export interface CustomRulesSettings {
-  enabled?: boolean;
+  selectedWorkspaceFiles?: Record<string, string[]>;
+}
+
+/** Which rules surface a session exposes. */
+export type RuleEditorMode = "normal" | "advanced";
+
+/**
+ * Per-session custom-rules state. Persisted in the session, so turning rules on in one
+ * conversation never changes another one. Everything defaults to off / normal mode.
+ */
+export interface SessionRulesState {
+  enabled: boolean;
+  mode: RuleEditorMode;
   activeRuleId?: string | null;
   workspacePolicy?: WorkspaceRulePolicy;
   capabilityProtocol?: boolean;
-  selectedWorkspaceFiles?: Record<string, string[]>;
 }
 
 export interface RuleSetEntry {
@@ -498,10 +510,9 @@ export interface WorkspaceRuleCandidate {
 
 export interface RulesOverview {
   rulesDir: string;
-  enabled: boolean;
-  activeRuleId?: string | null;
-  workspacePolicy: WorkspaceRulePolicy;
-  capabilityProtocol: boolean;
+  sessionId?: string | null;
+  /** Per-session rules; `null` when no session is open. */
+  rules?: SessionRulesState | null;
   workspaceKey?: string | null;
   selectedWorkspaceRelPaths: string[];
   ruleSets: RuleSetEntry[];
@@ -510,6 +521,7 @@ export interface RulesOverview {
 
 export interface RulesSettingsPatch {
   enabled?: boolean;
+  mode?: RuleEditorMode;
   activeRuleId?: string;
   workspacePolicy?: WorkspaceRulePolicy;
   capabilityProtocol?: boolean;
@@ -1179,6 +1191,8 @@ export interface SessionLoadedState {
   activeModelId: string;
   thinkingLevel: ThinkingLevel;
   planMode: boolean;
+  /** Per-session custom rules; absent means off in normal mode. */
+  rules?: SessionRulesState;
   goalState?: GoalState | null;
   timelineView?: TimelineView;
   teamView?: TeamView;

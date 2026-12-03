@@ -27,11 +27,11 @@ import type {
   RulesSettingsPatch,
   RuleSetEntry,
   SessionLoadedState,
+  SessionRulesState,
   TerminalEvent,
   UserQuestion,
   UserQuestionReply,
   UserQuestionResult,
-  WorkspaceRulePolicy,
 } from "@/types/ipc";
 import {
   FILE_TREE,
@@ -96,18 +96,14 @@ const mockRuns = new Map<string, {
 
 const mockRecovered = new Map<string, QueuedInput[]>();
 
+/**
+ * Rule sets and checked workspace files are shared; rules themselves live on the session
+ * object, mirroring the backend where enabling rules never affects another conversation.
+ */
 const mockRulesState: {
-  enabled: boolean;
-  activeRuleId: string | null;
-  workspacePolicy: WorkspaceRulePolicy;
-  capabilityProtocol: boolean;
   selectedByWs: Record<string, string[]>;
   ruleSets: RuleSetEntry[];
 } = {
-  enabled: false,
-  activeRuleId: null,
-  workspacePolicy: "fallback",
-  capabilityProtocol: true,
   selectedByWs: {},
   ruleSets: [
     {
@@ -121,7 +117,10 @@ const mockRulesState: {
   ],
 };
 
-function buildMockRulesOverview(cwd?: string): RulesOverview {
+function buildMockRulesOverview(
+  cwd?: string,
+  session?: { sessionId: string; rules?: SessionRulesState } | null
+): RulesOverview {
   const cleanCwd = typeof cwd === "string" && cwd.trim() ? cwd.trim().replace(/\\/g, "/").replace(/\/+$/, "") : null;
   const selected = cleanCwd ? (mockRulesState.selectedByWs[cleanCwd] ?? []) : [];
   const candidates = cleanCwd
@@ -144,10 +143,8 @@ function buildMockRulesOverview(cwd?: string): RulesOverview {
     : [];
   return {
     rulesDir: "C:/Users/demo/.pragent/rules",
-    enabled: mockRulesState.enabled,
-    activeRuleId: mockRulesState.activeRuleId,
-    workspacePolicy: mockRulesState.workspacePolicy,
-    capabilityProtocol: mockRulesState.capabilityProtocol,
+    sessionId: session?.sessionId ?? null,
+    rules: session ? session.rules ?? { enabled: false, mode: "normal" } : null,
     workspaceKey: cleanCwd,
     selectedWorkspaceRelPaths: selected,
     ruleSets: [...mockRulesState.ruleSets],
@@ -582,6 +579,11 @@ export function installMockIpc() {
       { id: "team-blocked", revision: 1, subject: "等待接口确认", description: "", status: "pending", blockedBy: ["upstream"], writeScopes: [], ready: false, writeScopeWarnings: [] },
     ] };
   }
+  if (new URLSearchParams(window.location.search).get("thinking") === "stale") {
+    // A session keeps a level its model no longer advertises (e.g. after an app update
+    // narrowed the tiers). The UI must clamp for display instead of showing "off".
+    session.thinkingLevel = "max";
+  }
   if (new URLSearchParams(window.location.search).get("dock") === "both") {
     const at = Date.now();
     session.goalState = {
@@ -674,6 +676,36 @@ export function installMockIpc() {
   }
   const mockJobSummary = ({ output: _output, outputTruncated: _truncated, error: _error, ...summary }: BashJobSnapshot) => summary;
   const addedSessions = new Map<string, SessionLoadedState>();
+  /**
+   * Rules for sessions that are not materialised as loaded objects, keyed by session id.
+   * Mirrors the backend: each conversation owns its switch, switching sessions never
+   * inherits another conversation's enabled rules.
+   */
+  const mockSessionRules = new Map<string, SessionRulesState>();
+  const offRules = (): SessionRulesState => ({ enabled: false, mode: "normal" });
+  /** Resolves the rules owner for a session id (base, forked/added, or a sidebar summary). */
+  const resolveMockRules = (
+    sessionId: unknown
+  ): { sessionId: string; rules: SessionRulesState } | undefined => {
+    const id = typeof sessionId === "string" ? sessionId.trim() : "";
+    if (!id) return undefined;
+    const loaded =
+      id === session.sessionId
+        ? session
+        : Array.from(addedSessions.values()).find((item) => item.sessionId === id);
+    if (loaded) {
+      if (!loaded.rules) loaded.rules = offRules();
+      return { sessionId: id, rules: loaded.rules };
+    }
+    const summary = buildSessionList(scenario).find((item) => item.sessionId === id);
+    if (!summary) return undefined;
+    let rules = mockSessionRules.get(id);
+    if (!rules) {
+      rules = offRules();
+      mockSessionRules.set(id, rules);
+    }
+    return { sessionId: id, rules };
+  };
   const questionEntries = new Map<string, DisplayEntry[]>();
   const withQuestions = (loaded: SessionLoadedState): SessionLoadedState => {
     const entries = questionEntries.get(loaded.sessionId) ?? [];
@@ -1197,23 +1229,39 @@ export function installMockIpc() {
           return `C:/Users/demo/.${String(p.target ?? "pragent")}/${p.kind === "override" ? "AGENTS.override.md" : "AGENTS.md"}`;
         case "instructions_delete_global_file":
           return null;
-        case "rules_get_state":
-          return buildMockRulesOverview(typeof p.cwd === "string" ? p.cwd : undefined);
+        case "rules_get_state": {
+          const cwdStr = typeof p.cwd === "string" ? p.cwd : undefined;
+          return buildMockRulesOverview(cwdStr, resolveMockRules(p.sessionId) ?? null);
+        }
         case "rules_update_settings": {
           const patch = (p.patch ?? {}) as RulesSettingsPatch;
           const cwdStr = typeof p.cwd === "string" ? p.cwd.trim().replace(/\\/g, "/").replace(/\/+$/, "") : undefined;
-          if (typeof patch.enabled === "boolean") mockRulesState.enabled = patch.enabled;
-          if (patch.activeRuleId !== undefined) {
-            mockRulesState.activeRuleId = patch.activeRuleId.trim() || null;
-          }
-          if (patch.workspacePolicy) mockRulesState.workspacePolicy = patch.workspacePolicy;
-          if (typeof patch.capabilityProtocol === "boolean") {
-            mockRulesState.capabilityProtocol = patch.capabilityProtocol;
-          }
           if (Array.isArray(patch.selectedWorkspaceRelPaths) && cwdStr) {
             mockRulesState.selectedByWs[cwdStr] = [...patch.selectedWorkspaceRelPaths];
           }
-          return buildMockRulesOverview(cwdStr);
+          const touchesSession =
+            typeof patch.enabled === "boolean" ||
+            patch.mode !== undefined ||
+            patch.activeRuleId !== undefined ||
+            patch.workspacePolicy !== undefined ||
+            typeof patch.capabilityProtocol === "boolean";
+          const target = resolveMockRules(p.sessionId);
+          if (touchesSession) {
+            if (!target) throw new Error("Open a session before changing its rules");
+            // Mutate in place: the object is owned by the session (or the pending-rules map).
+            const next: SessionRulesState = { ...target.rules };
+            if (typeof patch.enabled === "boolean") next.enabled = patch.enabled;
+            if (patch.mode) next.mode = patch.mode;
+            if (patch.activeRuleId !== undefined) {
+              next.activeRuleId = patch.activeRuleId.trim() || null;
+            }
+            if (patch.workspacePolicy) next.workspacePolicy = patch.workspacePolicy;
+            if (typeof patch.capabilityProtocol === "boolean") {
+              next.capabilityProtocol = patch.capabilityProtocol;
+            }
+            Object.assign(target.rules, next);
+          }
+          return buildMockRulesOverview(cwdStr, target);
         }
         case "rules_save_ruleset": {
           const id = String(p.id ?? "").trim();
@@ -1231,13 +1279,27 @@ export function installMockIpc() {
           const idx = mockRulesState.ruleSets.findIndex((r) => r.id === id);
           if (idx >= 0) mockRulesState.ruleSets[idx] = entry;
           else mockRulesState.ruleSets.push(entry);
-          return buildMockRulesOverview(typeof p.cwd === "string" ? p.cwd : undefined);
+          return buildMockRulesOverview(
+            typeof p.cwd === "string" ? p.cwd : undefined,
+            resolveMockRules(p.sessionId)
+          );
         }
         case "rules_delete_ruleset": {
           const id = String(p.id ?? "").trim();
           mockRulesState.ruleSets = mockRulesState.ruleSets.filter((r) => r.id !== id);
-          if (mockRulesState.activeRuleId === id) mockRulesState.activeRuleId = null;
-          return buildMockRulesOverview(typeof p.cwd === "string" ? p.cwd : undefined);
+          // Each session keeps its own rules; only clear the deleted rule where it was active.
+          for (const each of [session, ...addedSessions.values()]) {
+            if (each.rules?.activeRuleId === id) {
+              each.rules = { ...each.rules, activeRuleId: null };
+            }
+          }
+          for (const each of mockSessionRules.values()) {
+            if (each.activeRuleId === id) each.activeRuleId = null;
+          }
+          return buildMockRulesOverview(
+            typeof p.cwd === "string" ? p.cwd : undefined,
+            resolveMockRules(p.sessionId)
+          );
         }
         case "skills_list_all":
           return currentSkillsOverview(p.cwd);
@@ -1414,13 +1476,29 @@ export function installMockIpc() {
         }
 
         // Sessions
-        case "session_list":
+        case "session_list": {
+          // `?sessions=many` seeds a long workspace so the sidebar's 5-session preview fold
+          // and its "show the rest" affordance can be exercised.
+          const manySessions =
+            new URLSearchParams(window.location.search).get("sessions") === "many"
+              ? Array.from({ length: 9 }, (_, i) => ({
+                  sessionId: `mock-bulk-${i}`,
+                  sessionPath: `${MOCK_CWD}/.pragent/sessions/mock-bulk-${i}.jsonl`,
+                  cwd: MOCK_CWD,
+                  name: `批量会话 ${i + 1}`,
+                  previewText: `批量会话 ${i + 1}`,
+                  updatedAt: new Date(Date.now() - i * 60_000).toISOString(),
+                  entryCount: 4,
+                  hasUserMessage: true,
+                }))
+              : [];
           return [...Array.from(addedSessions.values(), (item) => ({
             sessionId: item.sessionId, sessionPath: item.sessionPath, name: item.name,
             cwd: item.cwd, projectCwd: item.worktree?.projectCwd, previewText: item.name ?? "New session",
             updatedAt: new Date().toISOString(), entryCount: item.totalEntries,
             hasUserMessage: item.linearEntries.some((entry) => entry.kind === "message" && entry.message.role === "user"),
-          })), ...(scenario === "empty" ? [] : buildSessionList(scenario))];
+          })), ...manySessions, ...(scenario === "empty" ? [] : buildSessionList(scenario))];
+        }
         case "session_search": {
           const query = String(p.query ?? "").trim().toLowerCase();
           const filters = p.filters as SessionSearchFilters | undefined;
@@ -1461,6 +1539,8 @@ export function installMockIpc() {
             sessionPath: summary.sessionPath,
             cwd: summary.cwd,
             name: summary.name,
+            // Never inherit the previously open conversation's rules.
+            rules: resolveMockRules(summary.sessionId)!.rules,
             ...(mockTaskReminders ? { timelineView: undefined, teamView: undefined } : {}),
           });
         }
@@ -1492,8 +1572,11 @@ export function installMockIpc() {
           const cwd = String(p.cwd || MOCK_CWD);
           const isolated = p.worktreeRevision && worktreeData(cwd, p.worktreeRevision);
           const sessionId = isolated ? `mock-worktree-${addedSessions.size + 1}` : base.sessionId;
+          const createdRules = offRules();
+          mockSessionRules.set(sessionId, createdRules);
           const created = {
             ...base,
+            rules: createdRules,
             cwd,
             ...(isolated || {}),
             sessionId,

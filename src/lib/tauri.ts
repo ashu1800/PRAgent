@@ -603,15 +603,19 @@ export const api = {
   },
 
   // Hot-Toggle Rules & Workspace Instruction Policies
-  rulesGetState(cwd?: string): Promise<import("@/types/ipc").RulesOverview> {
-    return invoke("rules_get_state", { cwd });
+  rulesGetState(
+    cwd?: string,
+    sessionId?: string
+  ): Promise<import("@/types/ipc").RulesOverview> {
+    return invoke("rules_get_state", { cwd, sessionId });
   },
 
   rulesUpdateSettings(
     patch: import("@/types/ipc").RulesSettingsPatch,
-    cwd?: string
+    cwd?: string,
+    sessionId?: string
   ): Promise<import("@/types/ipc").RulesOverview> {
-    return invoke("rules_update_settings", { patch, cwd });
+    return invoke("rules_update_settings", { patch, cwd, sessionId });
   },
 
   rulesSaveRuleset(
@@ -619,16 +623,18 @@ export const api = {
     name: string,
     description: string,
     content: string,
-    cwd?: string
+    cwd?: string,
+    sessionId?: string
   ): Promise<import("@/types/ipc").RulesOverview> {
-    return invoke("rules_save_ruleset", { id, name, description, content, cwd });
+    return invoke("rules_save_ruleset", { id, name, description, content, cwd, sessionId });
   },
 
   rulesDeleteRuleset(
     id: string,
-    cwd?: string
+    cwd?: string,
+    sessionId?: string
   ): Promise<import("@/types/ipc").RulesOverview> {
-    return invoke("rules_delete_ruleset", { id, cwd });
+    return invoke("rules_delete_ruleset", { id, cwd, sessionId });
   },
 
   // Skills Management

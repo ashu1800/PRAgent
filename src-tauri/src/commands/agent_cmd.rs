@@ -336,6 +336,12 @@ pub async fn agent_set_model(
     } else {
         effective.default_thinking_level.unwrap_or(current_thinking)
     };
+    // A remembered/default tier may not be advertised by the new model; clamp before
+    // persisting so switching models cannot leave the session on an unsupported level.
+    let target_thinking = resolved_opt
+        .as_ref()
+        .map(|model| model.clamp_thinking_level(target_thinking))
+        .unwrap_or(target_thinking);
 
     mgr.append_payload(SessionPayload::ModelChange {
         provider,
@@ -421,18 +427,27 @@ pub async fn agent_set_thinking(
     let models_cfg = load_models_config(&paths.models_path()).unwrap_or_default();
     let resolved_providers = build_resolved_providers(&models_cfg);
 
-    let (active_provider, active_model_id) = {
+    let (active_provider, active_model_id, level) = {
         let mut mgr = session_arc.lock().await;
         let built = mgr.build_context(&global);
+        // Never persist a tier the active model cannot honor (a stale UI or a preset could
+        // otherwise pin the session to an "off"-looking unsupported level).
+        let level = find_resolved_model(
+            &resolved_providers,
+            &built.active_provider,
+            &built.active_model_id,
+        )
+        .map(|model| model.clamp_thinking_level(level))
+        .unwrap_or(level);
         mgr.append_payload(SessionPayload::ThinkingLevelChange {
             thinking_level: level,
         })?;
         if !built.active_provider.is_empty() && !built.active_model_id.is_empty() {
-            (built.active_provider, built.active_model_id)
+            (built.active_provider, built.active_model_id, level)
         } else if let Some(first) = resolved_providers.iter().find_map(|p| p.models.first()) {
-            (first.provider.clone(), first.id.clone())
+            (first.provider.clone(), first.id.clone(), level)
         } else {
-            (String::new(), String::new())
+            (String::new(), String::new(), level)
         }
     };
 

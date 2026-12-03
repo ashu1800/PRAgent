@@ -43,6 +43,7 @@ import {
   type SidebarSessionBadgeKind,
 } from "@/lib/sessionNotifications";
 import { isSupersededSessionPath } from "@/lib/revisionHistory";
+import { shouldShowSidebarSessionFold, splitSidebarSessions } from "@/lib/sidebarSessions";
 import { useI18n, type I18nKey } from "@/lib/i18n";
 import { appAlert, appConfirm, appPrompt } from "@/components/ui/AppDialog";
 import { BrandLogo } from "@/components/ui/BrandLogo";
@@ -267,6 +268,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
       <div
         role="button"
         tabIndex={0}
+        data-session-row={sessionPath}
         aria-current={isActive ? "page" : undefined}
         onClick={() => onOpen(sessionPath)}
         onKeyDown={(e) => {
@@ -449,6 +451,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const [searchArchive, setSearchArchive] = useState<SessionSearchFilters["archive"]>("active");
   const [searchOldBranches, setSearchOldBranches] = useState(false);
   const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<Record<string, boolean>>({});
+  // Per-workspace "show all sessions" override; the preview folds everything past the newest few.
+  const [expandedSessionLists, setExpandedSessionLists] = useState<Record<string, boolean>>({});
   const [allExpanded, setAllExpanded] = useState(true);
   const [menuSessionPath, setMenuSessionPath] = useState<string | null>(null);
   const [menuWorkspaceKey, setMenuWorkspaceKey] = useState<string | null>(null);
@@ -1181,6 +1185,15 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               activeRunSessionIds
             );
             const wsNeedsActionCount = wsStatus.questionCount + wsStatus.attentionCount;
+            // A long workspace only previews its newest few sessions; pinned and currently
+            // open ones always stay visible so this fold can never hide what you are using.
+            const sessionsExpanded = Boolean(expandedSessionLists[group.wsKey]);
+            const sessionSlice = splitSidebarSessions(group.sessions, {
+              pinned: pinnedSet,
+              activeSessionId: currentSessionId,
+              expanded: sessionsExpanded,
+              searching: hasSearch,
+            });
             return (
               <div
                 key={group.wsKey}
@@ -1368,7 +1381,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   >
                     <div className="pragent-sidebar-collapse-inner">
                       <div className="mt-[2px] space-y-[2px]">
-                        {group.sessions.map((s) => {
+                        {sessionSlice.visible.map((s) => {
                           const isActiveSess = Boolean(
                             currentSessionId &&
                               (s.sessionId === currentSessionId ||
@@ -1402,6 +1415,34 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                             />
                           );
                         })}
+                        {!hasSearch && shouldShowSidebarSessionFold(sessionSlice, sessionsExpanded) && (
+                          <button
+                            type="button"
+                            aria-expanded={sessionsExpanded}
+                            onClick={() =>
+                              setExpandedSessionLists((prev) => ({
+                                ...prev,
+                                [group.wsKey]: !prev[group.wsKey],
+                              }))
+                            }
+                            className="flex w-full items-center gap-1 rounded-[var(--ui-radius-pill)] px-2 py-[3px] text-left text-[11px] text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-secondary"
+                          >
+                            <ChevronDown
+                              aria-hidden="true"
+                              className={`w-3 h-3 shrink-0 transition-transform duration-150 ${
+                                sessionsExpanded ? "rotate-180" : ""
+                              }`}
+                              strokeWidth={1.5}
+                            />
+                            <span>
+                              {sessionsExpanded
+                                ? t("sidebar.hideOlderSessions")
+                                : t("sidebar.showOlderSessions", {
+                                    count: sessionSlice.hidden.length,
+                                  })}
+                            </span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>

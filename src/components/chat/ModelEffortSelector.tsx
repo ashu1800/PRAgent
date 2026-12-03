@@ -121,10 +121,15 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
     setDragIdx(null);
   }, []);
 
-  const currentThinkingIdx = Math.max(
-    0,
-    thinkingOptions.findIndex(({ value }) => value === thinkingLevel),
-  );
+  // Fall back to the nearest supported tier, never to option 0 ("off"): an unsupported
+  // level (stale session after a catalog change) must not read as reasoning disabled.
+  const exactThinkingIdx = thinkingOptions.findIndex(({ value }) => value === thinkingLevel);
+  const currentThinkingIdx =
+    exactThinkingIdx >= 0
+      ? exactThinkingIdx
+      : thinkingOptions.length > 1
+        ? thinkingOptions.length - 1
+        : 0;
   const displayIdx = dragIdx ?? currentThinkingIdx;
   const activeThinking = thinkingOptions[displayIdx] ?? thinkingOptions[0];
   const hasEffortSlider = Boolean(selected?.reasoning && thinkingOptions.length > 1);

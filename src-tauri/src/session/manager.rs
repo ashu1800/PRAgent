@@ -10,7 +10,7 @@ use super::input_queue::SessionInputQueue;
 use crate::agent::state::QueuedInput;
 use crate::config::models::{resolve_session_model, ResolvedProvider};
 use crate::config::paths::PiPaths;
-use crate::config::settings::{PiSettings, ThinkingLevel};
+use crate::config::settings::{PiSettings, SessionRulesState, ThinkingLevel};
 use crate::error::{AppError, AppResult};
 use crate::llm::{AgentMessage, AssistantContentPart, UserContentPart};
 use crate::session::goal::GoalState;
@@ -55,6 +55,8 @@ pub struct SessionLoadedState {
     pub active_model_id: String,
     pub thinking_level: ThinkingLevel,
     pub plan_mode: bool,
+    /// Per-session custom rules; defaults to normal mode, disabled.
+    pub rules: SessionRulesState,
     pub goal_state: Option<GoalState>,
     pub timeline_view: TimelineView,
     pub team_view: TeamView,
@@ -76,6 +78,7 @@ pub struct SessionContextBuild {
     pub active_model_id: String,
     pub thinking_level: ThinkingLevel,
     pub plan_mode: bool,
+    pub rules: SessionRulesState,
     pub goal_state: Option<GoalState>,
     pub timeline_state: TimelineState,
     pub team_state: TeamState,
@@ -477,6 +480,7 @@ impl SessionManager {
         let mut active_model_id = settings.default_model.clone().unwrap_or_default();
         let mut thinking_level = settings.default_thinking_level.unwrap_or_default();
         let mut plan_mode = false;
+        let mut rules = SessionRulesState::default();
         let mut goal_state: Option<GoalState> = None;
         let header_created_ms = chrono::DateTime::parse_from_rfc3339(&self.header.timestamp)
             .map(|dt| dt.timestamp_millis())
@@ -516,6 +520,9 @@ impl SessionManager {
                 }
                 SessionPayload::PlanModeChange { plan_mode: pm } => {
                     plan_mode = *pm;
+                }
+                SessionPayload::RulesChange { rules: r } => {
+                    rules = r.clone();
                 }
                 SessionPayload::GoalUpdate { goal } => {
                     goal_state = goal.clone();
@@ -665,6 +672,7 @@ impl SessionManager {
             active_model_id,
             thinking_level,
             plan_mode,
+            rules,
             goal_state,
             timeline_state,
             team_state,
@@ -672,6 +680,28 @@ impl SessionManager {
             estimated_tokens,
             post_compaction_msg_start,
         }
+    }
+
+    /// Current per-session rules along the active branch (defaults to off / normal mode).
+    ///
+    /// Reads the raw entries instead of building the whole context so commands can answer
+    /// quickly without recomputing prompts or token estimates.
+    pub fn rules_state(&self) -> SessionRulesState {
+        let mut rules = SessionRulesState::default();
+        for entry in self.active_path_entries() {
+            if let SessionPayload::RulesChange { rules: next } = &entry.payload {
+                rules = next.clone();
+            }
+        }
+        rules
+    }
+
+    /// Persists a rules change for this session and returns the applied state.
+    pub fn set_rules_state(&mut self, rules: SessionRulesState) -> AppResult<SessionRulesState> {
+        self.append_payload(SessionPayload::RulesChange {
+            rules: rules.clone(),
+        })?;
+        Ok(rules)
     }
 
     pub fn to_loaded_state(
@@ -688,10 +718,17 @@ impl SessionManager {
         settings: &PiSettings,
         providers: &[ResolvedProvider],
     ) -> SessionLoadedState {
-        let built = self.build_context(settings);
-        let context_window =
-            resolve_session_model(providers, &built.active_provider, &built.active_model_id)
-                .map_or(128_000, |model| model.context_window);
+        let mut built = self.build_context(settings);
+        let resolved =
+            resolve_session_model(providers, &built.active_provider, &built.active_model_id);
+        let context_window = resolved
+            .as_ref()
+            .map_or(128_000, |model| model.context_window);
+        // Report a level the model still supports: a stale tier (e.g. after an update narrowed
+        // the catalog) must not surface as the slider's first option, "off".
+        if let Some(model) = resolved.as_ref() {
+            built.thinking_level = model.clamp_thinking_level(built.thinking_level);
+        }
         self.loaded_state_from_context(settings, context_window, built)
     }
 
@@ -758,6 +795,7 @@ impl SessionManager {
             active_model_id: built.active_model_id,
             thinking_level: built.thinking_level,
             plan_mode: built.plan_mode,
+            rules: built.rules,
             goal_state: built.goal_state,
             timeline_view: built.timeline_state.view,
             team_view: built.team_state.to_view(),

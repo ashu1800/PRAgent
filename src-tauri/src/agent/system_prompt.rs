@@ -5,7 +5,7 @@ use chrono::Local;
 use crate::config::{
     paths::PiPaths,
     project_trust::ProjectTrust,
-    settings::{load_settings, CustomRulesSettings, WorkspaceRulePolicy},
+    settings::{load_settings, CustomRulesSettings, SessionRulesState, WorkspaceRulePolicy},
 };
 use crate::resources::agents_md::{discover_agents_md_for_trust, load_global_system_override};
 use crate::resources::rules::{
@@ -75,6 +75,9 @@ pub struct SystemPromptOptions<'a> {
     pub selected_tools: Option<&'a [String]>,
     pub custom_system_prompt: Option<&'a str>,
     pub append_system_prompt: Option<&'a str>,
+    /// Session-scoped rules state: whether custom rules apply to THIS conversation.
+    pub session_rules: Option<&'a SessionRulesState>,
+    /// Workspace-scoped selection of instruction files (belongs to the project, not the session).
     pub custom_rules: Option<&'a CustomRulesSettings>,
 }
 
@@ -149,20 +152,21 @@ pub(crate) fn build_system_prompt_for_trust(
         parts.push(cli_append.to_string());
     }
 
-    let active_rules = opts.custom_rules.filter(|c| c.is_enabled());
-    if let Some(cfg) = active_rules {
+    // Rules are per session: only this conversation's own switch may inject them.
+    let active_rules = opts.session_rules.filter(|rules| rules.enabled);
+    if let Some(rules) = active_rules {
         let global_settings = load_settings(&paths.global_settings_path()).unwrap_or_default();
         let max_bytes = global_settings.effective_project_doc_max_bytes();
         let ws_key = normalize_workspace_key(cwd);
-        let selected_rels = cfg
-            .selected_workspace_files
-            .get(&ws_key)
+        let selected_rels = opts
+            .custom_rules
+            .and_then(|cfg| cfg.selected_workspace_files.get(&ws_key))
             .map(Vec::as_slice)
             .unwrap_or(&[]);
         let (checked_ws_files, ws_truncated) =
             load_selected_workspace_rules(cwd, trust, selected_rels, max_bytes);
-        let active_ruleset = load_active_ruleset_text(paths, cfg);
-        let policy = cfg.effective_workspace_policy();
+        let active_ruleset = load_active_ruleset_text(paths, rules);
+        let policy = rules.effective_workspace_policy();
         let has_user_rules = active_ruleset.is_some() || !checked_ws_files.is_empty();
 
         match policy {
@@ -207,7 +211,7 @@ pub(crate) fn build_system_prompt_for_trust(
         ));
     }
 
-    if active_rules.is_some_and(CustomRulesSettings::is_capability_protocol_enabled) {
+    if active_rules.is_some_and(SessionRulesState::is_capability_protocol_enabled) {
         parts.push(CAPABILITY_PROTOCOL_GUIDANCE.to_string());
     }
 
@@ -446,7 +450,6 @@ pub fn apply_plan_mode_guidance(base_prompt: &str, plan_mode: bool) -> String {
 mod hot_rules_tests {
     use super::*;
     use crate::resources::rules::{normalize_workspace_key, save_ruleset};
-    use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct TestDir(PathBuf);
@@ -504,18 +507,20 @@ mod hot_rules_tests {
         .unwrap();
 
         // Off -> behaves identically to default AGENTS.md discovery without capability protocol.
-        let mut cfg = CustomRulesSettings {
-            enabled: Some(false),
+        let mut cfg = CustomRulesSettings::default();
+        let mut rules = SessionRulesState {
+            enabled: false,
             active_rule_id: Some("focus".into()),
             workspace_policy: Some(WorkspaceRulePolicy::Strict),
             capability_protocol: Some(true),
-            selected_workspace_files: HashMap::new(),
+            ..Default::default()
         };
         let off_prompt = build_system_prompt_for_trust(
             &paths,
             &ws,
             Some(&trust),
             SystemPromptOptions {
+                session_rules: Some(&rules),
                 custom_rules: Some(&cfg),
                 ..Default::default()
             },
@@ -525,7 +530,7 @@ mod hot_rules_tests {
         assert!(!off_prompt.contains("Capability selection by task"));
 
         // Strict + enabled -> suppresses automatic AGENTS.md, uses checked files + active rule + protocol.
-        cfg.enabled = Some(true);
+        rules.enabled = true;
         cfg.selected_workspace_files
             .insert(normalize_workspace_key(&ws), vec!["CLAUDE.local.md".into()]);
         let strict_prompt = build_system_prompt_for_trust(
@@ -533,6 +538,7 @@ mod hot_rules_tests {
             &ws,
             Some(&trust),
             SystemPromptOptions {
+                session_rules: Some(&rules),
                 custom_rules: Some(&cfg),
                 ..Default::default()
             },
@@ -544,13 +550,14 @@ mod hot_rules_tests {
         assert!(strict_prompt.contains("Capability selection by task"));
 
         // Always + protocol off -> keeps automatic AGENTS.md and active rule without capability block.
-        cfg.workspace_policy = Some(WorkspaceRulePolicy::Always);
-        cfg.capability_protocol = Some(false);
+        rules.workspace_policy = Some(WorkspaceRulePolicy::Always);
+        rules.capability_protocol = Some(false);
         let always_prompt = build_system_prompt_for_trust(
             &paths,
             &ws,
             Some(&trust),
             SystemPromptOptions {
+                session_rules: Some(&rules),
                 custom_rules: Some(&cfg),
                 ..Default::default()
             },

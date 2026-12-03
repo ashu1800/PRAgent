@@ -28,7 +28,7 @@ import {
   type PermissionPolicy,
 } from "@/lib/agentHelpers";
 import { useI18n } from "@/lib/i18n";
-import { modelThinkingLevels, resolveThinkingLevel } from "@/lib/modelPresets";
+import { clampThinkingLevel, modelThinkingLevels } from "@/lib/modelPresets";
 import { useComposerAutocomplete } from "@/hooks/useComposerAutocomplete";
 import { useComposerAttachments } from "@/hooks/useComposerAttachments";
 import { useComposerCommands } from "@/hooks/useComposerCommands";
@@ -101,11 +101,19 @@ export const Composer: React.FC<ComposerProps> = ({
   const cwd = useWorkspaceStore((s) => s.cwd);
   const projectCwd = useWorkspaceStore((s) => s.projectCwd);
   const { t } = useI18n();
+  // Rules belong to one session: the pill must not reflect another conversation's switch.
+  const sessionRules = useSessionStore((s) => s.current?.rules);
   const activeCustomRuleName = useMemo(() => {
-    if (!rulesOverview?.enabled) return null;
-    const match = rulesOverview.ruleSets.find((r) => r.id === rulesOverview.activeRuleId);
-    return match?.name ?? t("rules.pillActive");
-  }, [rulesOverview, t]);
+    if (!sessionRules?.enabled) return null;
+    const activeId = sessionRules.activeRuleId;
+    if (!activeId) return t("rules.pillActive");
+    const match = rulesOverview?.ruleSets.find((r) => r.id === activeId);
+    if (match) return match.name;
+    // The rule-set library is global, so a missing id means the set was deleted: the
+    // switch is on but nothing is injected, and a "rules active" pill would be a lie.
+    // Only fall back to the generic label while the library has not loaded yet.
+    return rulesOverview ? null : t("rules.pillActive");
+  }, [sessionRules, rulesOverview, t]);
 
   const [notice, setNotice] = useState<{ text: string; isError: boolean } | null>(null);
   const [permMenuOpen, setPermMenuOpen] = useState(false);
@@ -311,7 +319,8 @@ export const Composer: React.FC<ComposerProps> = ({
   const thinkingLevels = useMemo(() => modelThinkingLevels(displayModelObj), [displayModelObj]);
   const currentThinkingLevel: ThinkingLevel =
     thinkingLevel ?? lastThinkingLevel ?? bundle?.effectiveSettings.defaultThinkingLevel ?? "off";
-  const displayedThinkingLevel = resolveThinkingLevel(currentThinkingLevel, thinkingLevels);
+  // Never render an unsupported (or momentarily unresolved) level as "off": clamp for display only.
+  const displayedThinkingLevel = clampThinkingLevel(currentThinkingLevel, thinkingLevels);
   const visibleThinkingOptions = useMemo(
     () => THINKING_OPTIONS.filter(({ value }) => thinkingLevels.includes(value)),
     [thinkingLevels],

@@ -56,12 +56,17 @@ import {
   inferModelReasoningProfile,
   isPresetAvailable,
   modelThinkingLevels,
+  clampThinkingLevel,
   resolveThinkingLevel,
   sameReasoningLevels,
 } from "../src/lib/modelPresets.ts";
 import { appendTraceEvent } from "../src/lib/runTrace.ts";
 import { teamBlockers, updateTaskAttention, type TaskReminderItem } from "../src/lib/taskReminders.ts";
 import { advanceSmoothCursor } from "../src/lib/streamSmoothing.ts";
+import {
+  shouldShowSidebarSessionFold,
+  splitSidebarSessions,
+} from "../src/lib/sidebarSessions.ts";
 import { splitStreamingMarkdownBlocks } from "../src/lib/markdownBlocks.ts";
 import { resolveProviderIconKey } from "../src/lib/providerBrand.ts";
 import { wheelTargetsNestedScroller } from "../src/lib/scroll.ts";
@@ -197,6 +202,16 @@ it("only offers model presets for exact catalog entries with supported reasoning
   assert.equal(resolveThinkingLevel("xhigh", ["off", "max"]), "max");
   assert.equal(resolveThinkingLevel("max", ["off", "xhigh", "max"]), "max");
   assert.equal(resolveThinkingLevel("xhigh", ["off", "xhigh", "max"]), "xhigh");
+  // A stale session level that the (possibly updated) model no longer supports must clamp to the
+  // nearest supported tier instead of rendering as the slider's first option, "off".
+  assert.equal(clampThinkingLevel("max", ["off", "low", "high", "max"]), "max");
+  assert.equal(clampThinkingLevel("xhigh", ["off", "low", "high", "max"]), "max");
+  assert.equal(clampThinkingLevel("medium", ["off", "low", "high", "max"]), "high");
+  assert.equal(clampThinkingLevel("minimal", ["off", "low", "high", "max"]), "low");
+  assert.equal(clampThinkingLevel("max", ["off", "xhigh"]), "xhigh");
+  assert.equal(clampThinkingLevel("high", ["off"]), "off");
+  assert.equal(clampThinkingLevel("off", ["off", "high"]), "off");
+  assert.equal(clampThinkingLevel("high", []), "high");
   assert.equal(isPresetAvailable([model], preset), true);
   assert.equal(isPresetAvailable([model], { ...preset, thinkingLevel: "xhigh" }), true);
   assert.equal(isPresetAvailable([model], { ...preset, provider: "other" }), false);
@@ -326,6 +341,65 @@ describe("windowTurnGroups", () => {
     const r = windowTurnGroups(groups, 300);
     assert.equal(r.visible, groups);
     assert.equal(r.hiddenEntryCount, 0);
+  });
+});
+
+describe("sidebar session preview", () => {
+  const make = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({ sessionId: `s${i}`, updatedAt: i }));
+
+  it("previews the newest five sessions and folds the rest", () => {
+    const slice = splitSidebarSessions(make(9));
+    assert.deepEqual(slice.visible.map((s) => s.sessionId), ["s0", "s1", "s2", "s3", "s4"]);
+    assert.deepEqual(slice.hidden.map((s) => s.sessionId), ["s5", "s6", "s7", "s8"]);
+    assert.equal(slice.truncated, true);
+  });
+
+  it("shows everything when the workspace fits or the user expands it", () => {
+    const five = splitSidebarSessions(make(5));
+    assert.equal(five.visible.length, 5);
+    assert.deepEqual(five.hidden, []);
+    assert.equal(five.truncated, false);
+
+    const expanded = splitSidebarSessions(make(9), { expanded: true });
+    assert.equal(expanded.visible.length, 9);
+    assert.deepEqual(expanded.hidden, []);
+    assert.equal(expanded.truncated, true);
+
+    // Search results must never be hidden behind the "show more" row.
+    const searching = splitSidebarSessions(make(9), { searching: true });
+    assert.equal(searching.visible.length, 9);
+  });
+
+  it("never folds a pinned or currently open session away", () => {
+    const slice = splitSidebarSessions(make(9), {
+      pinned: new Set(["s8"]),
+      activeSessionId: "s6",
+    });
+    assert.deepEqual(
+      slice.visible.map((s) => s.sessionId),
+      ["s0", "s1", "s2", "s3", "s4", "s6", "s8"],
+      "folded rows keep their original order around the kept ones"
+    );
+    assert.deepEqual(slice.hidden.map((s) => s.sessionId), ["s5", "s7"]);
+  });
+
+  it("hides the fold toggle when the active session fills the preview", () => {
+    // 6 sessions, the oldest is open: every row fits in the preview, so a
+    // "show the other 0 sessions" row would be dead UI.
+    const slice = splitSidebarSessions(make(6), { activeSessionId: "s5" });
+    assert.equal(slice.visible.length, 6);
+    assert.deepEqual(slice.hidden, []);
+    assert.equal(slice.truncated, true);
+    assert.equal(shouldShowSidebarSessionFold(slice, false), false);
+    // Once expanded, the toggle stays so the user can collapse the list again.
+    assert.equal(shouldShowSidebarSessionFold(slice, true), true);
+
+    const folded = splitSidebarSessions(make(9));
+    assert.equal(shouldShowSidebarSessionFold(folded, false), true);
+    assert.equal(shouldShowSidebarSessionFold(folded, true), true);
+    const fits = splitSidebarSessions(make(5));
+    assert.equal(shouldShowSidebarSessionFold(fits, false), false);
   });
 });
 

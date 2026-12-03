@@ -272,13 +272,27 @@ impl WorkspaceRulePolicy {
     }
 }
 
-/// Hot-toggleable runtime rules, workspace instruction selection, and capability routing policy.
+/// Which rules surface a session exposes: a short list of ready-made packs, or the full editor.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum RuleEditorMode {
+    /// Beginner mode: only the built-in rule packs, one click to switch on.
+    #[default]
+    Normal,
+    /// Full mode: custom rule sets, workspace policy, capability protocol, workspace files.
+    Advanced,
+}
+
+/// Custom-rules state for one session, persisted as a `rules_change` entry on its branch.
+///
+/// Rules are deliberately per-session: switching them on in one conversation must not
+/// change every other session's prompt. Every field defaults to "off", so a brand-new
+/// session starts in normal mode with no custom rules.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase", default)]
-pub struct CustomRulesSettings {
-    /// Master hot switch (`true` enables custom rules & policies immediately without restart).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub enabled: Option<bool>,
+pub struct SessionRulesState {
+    pub enabled: bool,
+    pub mode: RuleEditorMode,
     /// Active rule-set ID stored under `~/.pragent/rules/<id>.md`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_rule_id: Option<String>,
@@ -288,24 +302,27 @@ pub struct CustomRulesSettings {
     /// Inject capability selection protocol (read `<available_skills>` & MCP catalog first).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capability_protocol: Option<bool>,
-    /// Checked workspace rule files per canonical project path (relative paths).
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub selected_workspace_files: HashMap<String, Vec<String>>,
 }
 
-impl CustomRulesSettings {
-    pub fn is_enabled(&self) -> bool {
-        self.enabled.unwrap_or(false)
-    }
-
+impl SessionRulesState {
     pub fn effective_workspace_policy(&self) -> WorkspaceRulePolicy {
         self.workspace_policy
             .unwrap_or(WorkspaceRulePolicy::Fallback)
     }
 
     pub fn is_capability_protocol_enabled(&self) -> bool {
-        self.is_enabled() && self.capability_protocol.unwrap_or(true)
+        self.enabled && self.capability_protocol.unwrap_or(true)
     }
+}
+
+/// Project-scoped rule configuration that is NOT per session: the checked workspace
+/// instruction files belong to the workspace, not to a single conversation.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CustomRulesSettings {
+    /// Checked workspace rule files per canonical project path (relative paths).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub selected_workspace_files: HashMap<String, Vec<String>>,
 }
 
 pub const DEFAULT_PROJECT_DOC_MAX_BYTES: usize = 32 * 1024;

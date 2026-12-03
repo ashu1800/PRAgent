@@ -17,9 +17,15 @@ import { appToast } from "@/lib/toast";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { ToggleSwitch } from "@/components/ui/FormControls";
 import { useRulesStore } from "@/stores/useRulesStore";
+import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
-import type { RuleSetEntry, WorkspaceRulePolicy } from "@/types/ipc";
+import type {
+  RuleEditorMode,
+  RuleSetEntry,
+  RulesSettingsPatch,
+  WorkspaceRulePolicy,
+} from "@/types/ipc";
 
 const RULE_STARTERS: ReadonlyArray<{
   id: string;
@@ -75,10 +81,15 @@ const POLICY_OPTIONS: ReadonlyArray<{
   { value: "always", labelKey: "rules.policy.always", descKey: "rules.policy.alwaysDesc" },
 ];
 
+/** Rule-set IDs for the one-click beginner packs (kept distinct from hand-written IDs). */
+const packRuleId = (starterId: string) => `pack-${starterId}`;
+
 export const RulesPaneTab: React.FC = () => {
   const { locale, t } = useI18n();
   const isZh = locale === "zh-CN";
   const cwd = useWorkspaceStore((s) => s.cwd);
+  const sessionId = useSessionStore((s) => s.current?.sessionId);
+  const setSessionRules = useSessionStore((s) => s.setSessionRules);
   const openSettings = useAppStore((s) => s.openSettings);
   const activeCwd = cwd || undefined;
 
@@ -100,8 +111,23 @@ export const RulesPaneTab: React.FC = () => {
   const [draftContent, setDraftContent] = useState("");
 
   useEffect(() => {
-    void refresh(activeCwd);
-  }, [refresh, activeCwd]);
+    void refresh(activeCwd, sessionId);
+  }, [refresh, activeCwd, sessionId]);
+
+  // Switching conversations must not carry an unsaved editor draft into the new session.
+  useEffect(() => {
+    setEditingMode("closed");
+  }, [sessionId]);
+
+  // Per-session rules live in the session; keep the session store in sync so the composer
+  // pill and TitleBar dot react immediately after a change.
+  const applyPatch = async (patch: RulesSettingsPatch) => {
+    const next = await updateSettings(patch, activeCwd, sessionId);
+    if (next?.rules && sessionId) {
+      setSessionRules(sessionId, next.rules);
+    }
+    return next;
+  };
 
   const startCreate = (starter?: (typeof RULE_STARTERS)[number]) => {
     setEditingMode("new");
@@ -132,8 +158,16 @@ export const RulesPaneTab: React.FC = () => {
       appToast.error(t("rules.idRequired"));
       return;
     }
-    const res = await saveRuleSet(cleanId, draftName.trim() || cleanId, draftDesc.trim(), draftContent, activeCwd);
+    const res = await saveRuleSet(
+      cleanId,
+      draftName.trim() || cleanId,
+      draftDesc.trim(),
+      draftContent,
+      activeCwd,
+      sessionId
+    );
     if (res) {
+      if (res.rules && sessionId) setSessionRules(sessionId, res.rules);
       appToast.success(t("rules.savedNotice", { id: cleanId }));
       setEditingMode("closed");
     }
@@ -148,8 +182,9 @@ export const RulesPaneTab: React.FC = () => {
       destructive: true,
     });
     if (!ok) return;
-    const res = await deleteRuleSet(entry.id, activeCwd);
+    const res = await deleteRuleSet(entry.id, activeCwd, sessionId);
     if (res) {
+      if (res.rules && sessionId) setSessionRules(sessionId, res.rules);
       if (editingMode !== "closed" && draftId === entry.id) {
         setEditingMode("closed");
       }
@@ -163,10 +198,30 @@ export const RulesPaneTab: React.FC = () => {
     const next = prev.includes(relPath)
       ? prev.filter((item) => item !== relPath)
       : [...prev, relPath];
-    await updateSettings({ selectedWorkspaceRelPaths: next }, activeCwd);
+    await updateSettings({ selectedWorkspaceRelPaths: next }, activeCwd, sessionId);
   };
 
-  if (loading && !overview) {
+  const usePack = async (starter: (typeof RULE_STARTERS)[number]) => {
+    const id = packRuleId(starter.id);
+    if (!overview?.ruleSets.some((entry) => entry.id === id)) {
+      // Beginners never open the editor: persist the pack the first time it is chosen.
+      const saved = await saveRuleSet(
+        id,
+        isZh ? starter.nameZh : starter.nameEn,
+        isZh ? starter.descZh : starter.descEn,
+        isZh ? starter.contentZh : starter.contentEn,
+        activeCwd,
+        sessionId
+      );
+      if (!saved) return;
+    }
+    await applyPatch({ enabled: true, activeRuleId: id });
+  };
+
+  // Never render another conversation's switch while the new session's state is loading:
+  // only trust the overview when it was read for this exact session.
+  const rulesReady = Boolean(overview) && (overview?.sessionId ?? null) === (sessionId ?? null);
+  if (loading && !rulesReady) {
     return (
       <div className="flex h-full items-center justify-center gap-2 text-xs text-tx-muted">
         <Loader2 className="h-4 w-4 animate-spin" />
@@ -175,10 +230,26 @@ export const RulesPaneTab: React.FC = () => {
     );
   }
 
-  const enabled = overview?.enabled ?? false;
-  const activeRuleId = overview?.activeRuleId ?? null;
-  const capabilityProtocol = overview?.capabilityProtocol ?? true;
-  const workspacePolicy = overview?.workspacePolicy ?? "fallback";
+  const rules = rulesReady ? overview?.rules ?? null : null;
+  const enabled = rules?.enabled ?? false;
+  const mode: RuleEditorMode = rules?.mode ?? "normal";
+  const activeRuleId = rules?.activeRuleId ?? null;
+  const capabilityProtocol = rules?.capabilityProtocol ?? true;
+  const workspacePolicy = rules?.workspacePolicy ?? "fallback";
+  // A session may still point at a hand-written rule set while the panel is in normal mode;
+  // say so instead of silently hiding which rule is actually injected.
+  const activeRuleExists =
+    !activeRuleId || (overview?.ruleSets.some((entry) => entry.id === activeRuleId) ?? false);
+  const customActiveId =
+    enabled &&
+    activeRuleId &&
+    !activeRuleId.startsWith("pack-") &&
+    activeRuleExists
+      ? activeRuleId
+      : null;
+  // A rule set deleted while this session was unloaded leaves a dangling id: say so and
+  // offer to clear it, otherwise the switch claims rules are on while nothing is injected.
+  const missingActiveRuleId = enabled && activeRuleId && !activeRuleExists ? activeRuleId : null;
 
   return (
     <div className="flex h-full flex-col overflow-y-auto px-3.5 py-3 text-[12.5px] text-tx-primary space-y-3.5">
@@ -188,6 +259,9 @@ export const RulesPaneTab: React.FC = () => {
           <div className="flex items-center gap-1.5 font-semibold text-[13px] text-tx-primary">
             <ShieldCheck className="h-4 w-4 shrink-0 text-accent" strokeWidth={1.6} />
             <span>{t("rules.title")}</span>
+            <span className="rounded bg-hover px-1 py-0.5 text-[10px] font-normal text-tx-muted">
+              {t("rules.sessionScoped")}
+            </span>
           </div>
           <p className="mt-0.5 text-[11.5px] leading-relaxed text-tx-tertiary">
             {t("rules.subtitle")}
@@ -195,7 +269,7 @@ export const RulesPaneTab: React.FC = () => {
         </div>
         <button
           type="button"
-          onClick={() => void refresh(activeCwd)}
+          onClick={() => void refresh(activeCwd, sessionId)}
           disabled={loading}
           title={t("rules.refresh")}
           className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border-[0.5px] border-bd-subtle bg-surface text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
@@ -204,13 +278,49 @@ export const RulesPaneTab: React.FC = () => {
         </button>
       </div>
 
+      {!sessionId && (
+        <div className="rounded-xl border-[0.5px] border-accent/30 bg-accent-subtle/40 px-3 py-2.5 text-[11.5px] leading-relaxed text-tx-secondary">
+          <div className="font-medium text-tx-primary">{t("rules.noSessionTitle")}</div>
+          <p className="mt-0.5">{t("rules.noSessionHint")}</p>
+        </div>
+      )}
+
       {error && (
         <div className="rounded-xl border border-danger/35 bg-danger-bg px-3 py-2 text-[11.5px] text-danger">
           {error}
         </div>
       )}
 
-      {/* Master Hot Toggle + Capability Protocol */}
+      {/* Mode switch: per session, default normal */}
+      <div className="rounded-xl border-[0.5px] border-bd-subtle bg-surface p-3 space-y-2">
+        <div className="text-[11px] font-medium text-tx-secondary">{t("rules.modeTitle")}</div>
+        <div className="grid grid-cols-2 gap-1 rounded-lg bg-canvas p-1 border-[0.5px] border-bd-subtle">
+          {(["normal", "advanced"] as const).map((option) => {
+            const active = mode === option;
+            return (
+              <button
+                key={option}
+                type="button"
+                aria-pressed={active}
+                disabled={saving || !sessionId}
+                onClick={() => void applyPatch({ mode: option })}
+                className={`rounded-md px-2 py-1 text-[11.5px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                  active
+                    ? "bg-surface text-tx-primary shadow-sm border-[0.5px] border-bd-strong"
+                    : "text-tx-tertiary hover:text-tx-primary"
+                }`}
+              >
+                {t(option === "normal" ? "rules.mode.normal" : "rules.mode.advanced")}
+              </button>
+            );
+          })}
+        </div>
+        <p className="text-[11px] leading-relaxed text-tx-tertiary">
+          {t(mode === "normal" ? "rules.mode.normalDesc" : "rules.mode.advancedDesc")}
+        </p>
+      </div>
+
+      {/* Master session switch (both modes) */}
       <div className="rounded-xl border-[0.5px] border-bd-strong bg-surface p-3 space-y-2.5">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
@@ -218,9 +328,7 @@ export const RulesPaneTab: React.FC = () => {
               <span className="font-medium text-tx-primary">{t("rules.masterToggle")}</span>
               <span
                 className={`rounded-full px-1.5 py-0.5 text-[10.5px] font-medium ${
-                  enabled
-                    ? "bg-success-bg text-success"
-                    : "bg-hover text-tx-muted"
+                  enabled ? "bg-success-bg text-success" : "bg-hover text-tx-muted"
                 }`}
               >
                 {enabled ? t("rules.statusActive") : t("rules.statusOff")}
@@ -230,292 +338,372 @@ export const RulesPaneTab: React.FC = () => {
           </div>
           <ToggleSwitch
             checked={enabled}
-            disabled={saving}
-            onChange={(checked) => void updateSettings({ enabled: checked }, activeCwd)}
+            disabled={saving || !sessionId}
+            ariaLabel={t("rules.masterToggle")}
+            onChange={(checked) => void applyPatch({ enabled: checked })}
           />
         </div>
 
-        <div className="border-t-[0.5px] border-bd-subtle pt-2.5 flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 text-[12px] font-medium text-tx-primary">
-              <Sparkles className="h-3.5 w-3.5 text-accent shrink-0" />
-              <span>{t("rules.capabilityToggle")}</span>
+        {mode === "advanced" && (
+          <div className="border-t-[0.5px] border-bd-subtle pt-2.5 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-[12px] font-medium text-tx-primary">
+                <Sparkles className="h-3.5 w-3.5 text-accent shrink-0" />
+                <span>{t("rules.capabilityToggle")}</span>
+              </div>
+              <p className="mt-0.5 text-[11px] text-tx-tertiary">
+                {t("rules.capabilityToggleDesc")}
+              </p>
             </div>
-            <p className="mt-0.5 text-[11px] text-tx-tertiary">{t("rules.capabilityToggleDesc")}</p>
+            <ToggleSwitch
+              checked={capabilityProtocol}
+              disabled={saving || !enabled || !sessionId}
+              ariaLabel={t("rules.capabilityToggle")}
+              onChange={(checked) => void applyPatch({ capabilityProtocol: checked })}
+            />
           </div>
-          <ToggleSwitch
-            checked={capabilityProtocol}
-            disabled={saving || !enabled}
-            onChange={(checked) =>
-              void updateSettings({ capabilityProtocol: checked }, activeCwd)
-            }
-          />
-        </div>
+        )}
       </div>
 
-      {/* Rule Sets Library */}
-      <div className="rounded-xl border-[0.5px] border-bd-subtle bg-surface p-3 space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 font-medium text-tx-primary">
-            <FileCode2 className="h-3.5 w-3.5 text-tx-muted" />
-            <span>{t("rules.ruleSetsTitle")}</span>
-            <span className="text-[11px] text-tx-muted tabular-nums">
-              ({overview?.ruleSets.length ?? 0})
-            </span>
-          </div>
+      {missingActiveRuleId && (
+        <div className="flex items-start justify-between gap-2 rounded-xl border-[0.5px] border-warning/35 bg-warning-bg px-3 py-2.5 text-[11.5px] leading-relaxed text-tx-secondary">
+          <span>{t("rules.missingRuleHint", { id: missingActiveRuleId })}</span>
           <button
             type="button"
-            onClick={() => startCreate()}
-            className="inline-flex items-center gap-1 rounded-lg bg-accent-subtle px-2 py-1 text-[11px] font-medium text-accent hover:bg-accent/20 transition-colors cursor-pointer"
+            disabled={saving}
+            onClick={() => void applyPatch({ activeRuleId: "" })}
+            className="shrink-0 rounded-md bg-hover px-2 py-0.5 text-[11px] font-medium text-tx-secondary hover:text-tx-primary disabled:opacity-50 cursor-pointer"
           >
-            <Plus className="h-3 w-3" />
-            <span>{t("rules.newRule")}</span>
+            {t("rules.clearMissingRule")}
           </button>
         </div>
+      )}
 
-        {overview?.ruleSets.length ? (
+      {mode === "normal" ? (
+        /* Normal mode: only the ready-made packs, one click each. */
+        <div className="rounded-xl border-[0.5px] border-bd-subtle bg-surface p-3 space-y-2">
+          <div className="flex items-center gap-1.5 font-medium text-tx-primary">
+            <Sparkles className="h-3.5 w-3.5 text-accent" />
+            <span>{t("rules.packsTitle")}</span>
+          </div>
+          {customActiveId && (
+            <div className="rounded-lg border-[0.5px] border-warning/35 bg-warning-bg px-2.5 py-1.5 text-[11px] leading-relaxed text-tx-secondary">
+              {t("rules.customActiveHint", { id: customActiveId })}
+            </div>
+          )}
           <div className="space-y-1.5">
-            {overview.ruleSets.map((entry) => {
-              const isSelected = activeRuleId === entry.id;
+            {RULE_STARTERS.map((starter) => {
+              const isActive = enabled && activeRuleId === packRuleId(starter.id);
               return (
                 <div
-                  key={entry.id}
-                  className={`rounded-lg border-[0.5px] px-2.5 py-2 transition-colors ${
-                    isSelected && enabled
+                  key={starter.id}
+                  className={`flex items-center justify-between gap-2 rounded-lg border-[0.5px] px-2.5 py-2 ${
+                    isActive
                       ? "border-accent/55 bg-accent-subtle/50"
-                      : isSelected
-                        ? "border-bd-strong bg-hover/40"
-                        : "border-bd-subtle bg-canvas/50"
+                      : "border-bd-subtle bg-canvas/50"
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate font-medium text-[12px] text-tx-primary">
-                          {entry.name}
-                        </span>
-                        <span className="rounded bg-hover px-1 py-0.2 font-mono text-[10px] text-tx-muted">
-                          {entry.id}
-                        </span>
-                      </div>
-                      {entry.description && (
-                        <p className="mt-0.5 truncate text-[11px] text-tx-tertiary">
-                          {entry.description}
-                        </p>
-                      )}
+                  <div className="min-w-0">
+                    <div className="truncate font-medium text-[12px] text-tx-primary">
+                      {isZh ? starter.nameZh : starter.nameEn}
                     </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        disabled={saving}
-                        onClick={() =>
-                          void updateSettings(
-                            isSelected
-                              ? { activeRuleId: "" }
-                              : { enabled: true, activeRuleId: entry.id },
-                            activeCwd
-                          )
-                        }
-                        className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
-                          isSelected
-                            ? "bg-accent text-white hover:opacity-90"
-                            : "bg-hover text-tx-secondary hover:text-tx-primary"
-                        }`}
-                      >
-                        {isSelected && <Check className="h-3 w-3" />}
-                        <span>{isSelected ? t("rules.inUse") : t("rules.use")}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => startEdit(entry)}
-                        className="rounded-md px-1.5 py-0.5 text-[11px] text-tx-tertiary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
-                      >
-                        {t("common.edit")}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteRule(entry)}
-                        title={t("skills.delete")}
-                        className="rounded-md p-1 text-tx-muted hover:bg-danger-bg hover:text-danger transition-colors cursor-pointer"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                      </button>
-                    </div>
+                    <p className="mt-0.5 truncate text-[11px] text-tx-tertiary">
+                      {isZh ? starter.descZh : starter.descEn}
+                    </p>
                   </div>
+                  <button
+                    type="button"
+                    aria-label={`${
+                      isActive ? t("rules.packActive") : t("rules.packUse")
+                    } ${isZh ? starter.nameZh : starter.nameEn}`}
+                    disabled={saving || !sessionId}
+                    onClick={() =>
+                      isActive
+                        ? // Normal mode's only rule source is the pack itself, so turning the
+                          // active pack off turns the session's rules off instead of leaving a
+                          // switch "on" with nothing injected.
+                          void applyPatch({ enabled: false, activeRuleId: "" })
+                        : void usePack(starter)
+                    }
+                    className={`shrink-0 inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                      isActive
+                        ? "bg-accent text-white hover:opacity-90"
+                        : "bg-hover text-tx-secondary hover:text-tx-primary"
+                    }`}
+                  >
+                    {isActive && <Check className="h-3 w-3" />}
+                    <span>{isActive ? t("rules.packActive") : t("rules.packUse")}</span>
+                  </button>
                 </div>
               );
             })}
           </div>
-        ) : (
-          <p className="text-[11.5px] text-tx-muted py-1">{t("rules.emptyList")}</p>
-        )}
-
-        {/* Starter Templates */}
-        <div className="pt-1 border-t-[0.5px] border-bd-subtle">
-          <div className="mb-1.5 text-[11px] text-tx-tertiary">{t("rules.starterLabel")}</div>
-          <div className="flex flex-wrap gap-1.5">
-            {RULE_STARTERS.map((starter) => (
-              <button
-                key={starter.id}
-                type="button"
-                onClick={() => startCreate(starter)}
-                className="rounded-md border-[0.5px] border-bd-subtle bg-canvas px-2 py-0.5 text-[11px] text-tx-secondary hover:border-accent/50 hover:text-tx-primary transition-colors cursor-pointer"
-              >
-                + {isZh ? starter.nameZh : starter.nameEn}
-              </button>
-            ))}
-          </div>
+          <p className="pt-1 text-[11px] leading-relaxed text-tx-tertiary">
+            {t("rules.packsHint")}
+          </p>
         </div>
-
-        {/* Inline Rule Editor */}
-        {editingMode !== "closed" && (
-          <div className="mt-2 rounded-lg border border-bd-strong bg-canvas p-2.5 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-[11.5px] font-medium text-tx-primary">
-                {editingMode === "new" ? t("rules.editorNewTitle") : t("rules.editorEditTitle")}
-              </span>
+      ) : (
+        <>
+          {/* Advanced: rule-set library + editor */}
+          <div className="rounded-xl border-[0.5px] border-bd-subtle bg-surface p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-medium text-tx-primary">
+                <FileCode2 className="h-3.5 w-3.5 text-tx-muted" />
+                <span>{t("rules.ruleSetsTitle")}</span>
+                <span className="text-[11px] text-tx-muted tabular-nums">
+                  ({overview?.ruleSets.length ?? 0})
+                </span>
+              </div>
               <button
                 type="button"
-                onClick={() => setEditingMode("closed")}
-                className="text-tx-muted hover:text-tx-primary cursor-pointer"
+                onClick={() => startCreate()}
+                className="inline-flex items-center gap-1 rounded-lg bg-accent-subtle px-2 py-1 text-[11px] font-medium text-accent hover:bg-accent/20 transition-colors cursor-pointer"
               >
-                <X className="h-3.5 w-3.5" />
+                <Plus className="h-3 w-3" />
+                <span>{t("rules.newRule")}</span>
               </button>
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              <input
-                type="text"
-                value={draftId}
-                disabled={editingMode === "edit"}
-                onChange={(e) => setDraftId(e.target.value)}
-                placeholder={t("rules.idPlaceholder")}
-                className="rounded-md border-[0.5px] border-bd-strong bg-surface px-2 py-1 text-[11.5px] font-mono text-tx-primary disabled:opacity-60 focus:outline-none focus:border-accent"
-              />
-              <input
-                type="text"
-                value={draftName}
-                onChange={(e) => setDraftName(e.target.value)}
-                placeholder={t("rules.namePlaceholder")}
-                className="rounded-md border-[0.5px] border-bd-strong bg-surface px-2 py-1 text-[11.5px] text-tx-primary focus:outline-none focus:border-accent"
-              />
+
+            {overview?.ruleSets.length ? (
+              <div className="space-y-1.5">
+                {overview.ruleSets.map((entry) => {
+                  const isSelected = enabled && activeRuleId === entry.id;
+                  return (
+                    <div
+                      key={entry.id}
+                      className={`rounded-lg border-[0.5px] px-2.5 py-2 transition-colors ${
+                        isSelected
+                          ? "border-accent/55 bg-accent-subtle/50"
+                          : "border-bd-subtle bg-canvas/50"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate font-medium text-[12px] text-tx-primary">
+                              {entry.name}
+                            </span>
+                            <span className="rounded bg-hover px-1 py-0.2 font-mono text-[10px] text-tx-muted">
+                              {entry.id}
+                            </span>
+                          </div>
+                          {entry.description && (
+                            <p className="mt-0.5 truncate text-[11px] text-tx-tertiary">
+                              {entry.description}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={saving || !sessionId}
+                            onClick={() =>
+                              void applyPatch(
+                                isSelected
+                                  ? { activeRuleId: "" }
+                                  : { enabled: true, activeRuleId: entry.id }
+                              )
+                            }
+                            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                              isSelected
+                                ? "bg-accent text-white hover:opacity-90"
+                                : "bg-hover text-tx-secondary hover:text-tx-primary"
+                            }`}
+                          >
+                            {isSelected && <Check className="h-3 w-3" />}
+                            <span>{isSelected ? t("rules.inUse") : t("rules.use")}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => startEdit(entry)}
+                            className="rounded-md px-1.5 py-0.5 text-[11px] text-tx-tertiary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
+                          >
+                            {t("common.edit")}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteRule(entry)}
+                            title={t("skills.delete")}
+                            className="rounded-md p-1 text-tx-muted hover:bg-danger-bg hover:text-danger transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-[11.5px] text-tx-muted py-1">{t("rules.emptyList")}</p>
+            )}
+
+            {/* Starter Templates */}
+            <div className="pt-1 border-t-[0.5px] border-bd-subtle">
+              <div className="mb-1.5 text-[11px] text-tx-tertiary">{t("rules.starterLabel")}</div>
+              <div className="flex flex-wrap gap-1.5">
+                {RULE_STARTERS.map((starter) => (
+                  <button
+                    key={starter.id}
+                    type="button"
+                    onClick={() => startCreate(starter)}
+                    className="rounded-md border-[0.5px] border-bd-subtle bg-canvas px-2 py-0.5 text-[11px] text-tx-secondary hover:border-accent/50 hover:text-tx-primary transition-colors cursor-pointer"
+                  >
+                    + {isZh ? starter.nameZh : starter.nameEn}
+                  </button>
+                ))}
+              </div>
             </div>
-            <input
-              type="text"
-              value={draftDesc}
-              onChange={(e) => setDraftDesc(e.target.value)}
-              placeholder={t("rules.descPlaceholder")}
-              className="w-full rounded-md border-[0.5px] border-bd-strong bg-surface px-2 py-1 text-[11.5px] text-tx-primary focus:outline-none focus:border-accent"
-            />
-            <textarea
-              value={draftContent}
-              onChange={(e) => setDraftContent(e.target.value)}
-              rows={7}
-              placeholder={t("rules.contentPlaceholder")}
-              className="w-full rounded-md border-[0.5px] border-bd-strong bg-surface px-2 py-1.5 text-[11.5px] font-mono text-tx-primary leading-relaxed focus:outline-none focus:border-accent"
-            />
-            <div className="flex justify-end gap-1.5">
-              <button
-                type="button"
-                onClick={() => setEditingMode("closed")}
-                className="rounded-md px-2.5 py-1 text-[11.5px] text-tx-secondary hover:bg-hover cursor-pointer"
-              >
-                {t("common.cancel")}
-              </button>
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void handleSaveDraft()}
-                className="inline-flex items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-[11.5px] font-medium text-white hover:opacity-90 disabled:opacity-50 cursor-pointer"
-              >
-                <Save className="h-3 w-3" />
-                <span>{t("common.save")}</span>
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
 
-      {/* Workspace Merge Policy & Candidate Files */}
-      <div className="rounded-xl border-[0.5px] border-bd-subtle bg-surface p-3 space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 font-medium text-tx-primary">
-            <FolderGit2 className="h-3.5 w-3.5 text-tx-muted" />
-            <span>{t("rules.workspacePolicyTitle")}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => openSettings("instructions")}
-            className="text-[11px] text-accent hover:underline cursor-pointer"
-          >
-            {t("rules.openGlobalInstructions")}
-          </button>
-        </div>
-
-        <div className="grid grid-cols-3 gap-1 rounded-lg bg-canvas p-1 border-[0.5px] border-bd-subtle">
-          {POLICY_OPTIONS.map((opt) => {
-            const active = workspacePolicy === opt.value;
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                disabled={saving}
-                onClick={() =>
-                  void updateSettings({ workspacePolicy: opt.value }, activeCwd)
-                }
-                className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                  active
-                    ? "bg-surface text-tx-primary shadow-sm border-[0.5px] border-bd-strong"
-                    : "text-tx-tertiary hover:text-tx-primary"
-                }`}
-              >
-                {t(opt.labelKey)}
-              </button>
-            );
-          })}
-        </div>
-        <p className="text-[11px] text-tx-tertiary leading-relaxed">
-          {t(
-            POLICY_OPTIONS.find((o) => o.value === workspacePolicy)?.descKey ??
-              "rules.policy.fallbackDesc"
-          )}
-        </p>
-
-        <div className="pt-1 border-t-[0.5px] border-bd-subtle space-y-1.5">
-          <div className="text-[11px] font-medium text-tx-secondary">
-            {t("rules.workspaceFilesTitle")}
-          </div>
-          {!activeCwd ? (
-            <p className="text-[11px] text-tx-muted">{t("rules.noWorkspace")}</p>
-          ) : overview?.workspaceCandidates.length ? (
-            <div className="space-y-1">
-              {overview.workspaceCandidates.map((cand) => (
-                <label
-                  key={cand.path}
-                  className="flex items-center justify-between gap-2 rounded-lg border-[0.5px] border-bd-subtle bg-canvas/60 px-2.5 py-1.5 cursor-pointer hover:bg-hover/40"
-                >
-                  <span className="flex items-center gap-2 min-w-0">
-                    <input
-                      type="checkbox"
-                      checked={cand.selected}
-                      disabled={saving}
-                      onChange={() => void toggleWorkspaceFile(cand.relPath)}
-                      className="rounded border-bd-strong accent-[var(--ui-accent)]"
-                    />
-                    <span className="truncate font-mono text-[11px] text-tx-primary">
-                      {cand.relPath}
-                    </span>
+            {/* Inline Rule Editor */}
+            {editingMode !== "closed" && (
+              <div className="mt-2 rounded-lg border border-bd-strong bg-canvas p-2.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11.5px] font-medium text-tx-primary">
+                    {editingMode === "new" ? t("rules.editorNewTitle") : t("rules.editorEditTitle")}
                   </span>
-                  <span className="shrink-0 text-[10.5px] text-tx-muted tabular-nums">
-                    {cand.bytes} B
-                  </span>
-                </label>
-              ))}
+                  <button
+                    type="button"
+                    onClick={() => setEditingMode("closed")}
+                    className="text-tx-muted hover:text-tx-primary cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={draftId}
+                    disabled={editingMode === "edit"}
+                    onChange={(e) => setDraftId(e.target.value)}
+                    placeholder={t("rules.idPlaceholder")}
+                    className="rounded-md border-[0.5px] border-bd-strong bg-surface px-2 py-1 text-[11.5px] font-mono text-tx-primary disabled:opacity-60 focus:outline-none focus:border-accent"
+                  />
+                  <input
+                    type="text"
+                    value={draftName}
+                    onChange={(e) => setDraftName(e.target.value)}
+                    placeholder={t("rules.namePlaceholder")}
+                    className="rounded-md border-[0.5px] border-bd-strong bg-surface px-2 py-1 text-[11.5px] text-tx-primary focus:outline-none focus:border-accent"
+                  />
+                </div>
+                <input
+                  type="text"
+                  value={draftDesc}
+                  onChange={(e) => setDraftDesc(e.target.value)}
+                  placeholder={t("rules.descPlaceholder")}
+                  className="w-full rounded-md border-[0.5px] border-bd-strong bg-surface px-2 py-1 text-[11.5px] text-tx-primary focus:outline-none focus:border-accent"
+                />
+                <textarea
+                  value={draftContent}
+                  onChange={(e) => setDraftContent(e.target.value)}
+                  rows={7}
+                  placeholder={t("rules.contentPlaceholder")}
+                  className="w-full rounded-md border-[0.5px] border-bd-strong bg-surface px-2 py-1.5 text-[11.5px] font-mono text-tx-primary leading-relaxed focus:outline-none focus:border-accent"
+                />
+                <div className="flex justify-end gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setEditingMode("closed")}
+                    className="rounded-md px-2.5 py-1 text-[11.5px] text-tx-secondary hover:bg-hover cursor-pointer"
+                  >
+                    {t("common.cancel")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleSaveDraft()}
+                    className="inline-flex items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-[11.5px] font-medium text-white hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Save className="h-3 w-3" />
+                    <span>{t("common.save")}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Advanced: workspace merge policy & candidate files */}
+          <div className="rounded-xl border-[0.5px] border-bd-subtle bg-surface p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-medium text-tx-primary">
+                <FolderGit2 className="h-3.5 w-3.5 text-tx-muted" />
+                <span>{t("rules.workspacePolicyTitle")}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => openSettings("instructions")}
+                className="text-[11px] text-accent hover:underline cursor-pointer"
+              >
+                {t("rules.openGlobalInstructions")}
+              </button>
             </div>
-          ) : (
-            <p className="text-[11px] text-tx-muted">{t("rules.noWorkspaceCandidates")}</p>
-          )}
-        </div>
-      </div>
+
+            <div className="grid grid-cols-3 gap-1 rounded-lg bg-canvas p-1 border-[0.5px] border-bd-subtle">
+              {POLICY_OPTIONS.map((opt) => {
+                const active = workspacePolicy === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    disabled={saving || !sessionId}
+                    onClick={() => void applyPatch({ workspacePolicy: opt.value })}
+                    className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                      active
+                        ? "bg-surface text-tx-primary shadow-sm border-[0.5px] border-bd-strong"
+                        : "text-tx-tertiary hover:text-tx-primary"
+                    }`}
+                  >
+                    {t(opt.labelKey)}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[11px] text-tx-tertiary leading-relaxed">
+              {t(
+                POLICY_OPTIONS.find((o) => o.value === workspacePolicy)?.descKey ??
+                  "rules.policy.fallbackDesc"
+              )}
+            </p>
+
+            <div className="pt-1 border-t-[0.5px] border-bd-subtle space-y-1.5">
+              <div className="text-[11px] font-medium text-tx-secondary">
+                {t("rules.workspaceFilesTitle")}
+              </div>
+              {!activeCwd ? (
+                <p className="text-[11px] text-tx-muted">{t("rules.noWorkspace")}</p>
+              ) : overview?.workspaceCandidates.length ? (
+                <div className="space-y-1">
+                  {overview.workspaceCandidates.map((cand) => (
+                    <label
+                      key={cand.path}
+                      className="flex items-center justify-between gap-2 rounded-lg border-[0.5px] border-bd-subtle bg-canvas/60 px-2.5 py-1.5 cursor-pointer hover:bg-hover/40"
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={cand.selected}
+                          disabled={saving}
+                          onChange={() => void toggleWorkspaceFile(cand.relPath)}
+                          className="rounded border-bd-strong accent-[var(--ui-accent)]"
+                        />
+                        <span className="truncate font-mono text-[11px] text-tx-primary">
+                          {cand.relPath}
+                        </span>
+                      </span>
+                      <span className="shrink-0 text-[10.5px] text-tx-muted tabular-nums">
+                        {cand.bytes} B
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[11px] text-tx-muted">{t("rules.noWorkspaceCandidates")}</p>
+              )}
+            </div>
+          </div>
+        </>
+      )}
 
       {overview?.rulesDir && (
         <div className="px-1 text-[10.5px] text-tx-muted break-all">

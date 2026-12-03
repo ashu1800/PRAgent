@@ -174,6 +174,50 @@ impl ResolvedModel {
                     || self.configured_reasoning_level(level).is_some()))
     }
 
+    /// Nearest supported level for a stored session level the model no longer advertises.
+    ///
+    /// Sessions keep the tier they were started with, so a catalog change or an app update
+    /// that narrows a model's tiers can leave the stored level unsupported. Returning it
+    /// unchanged made the UI fall back to the first slider option ("off"), which reads as
+    /// reasoning being disabled. Clamp to the closest advertised tier instead (ties prefer
+    /// the stronger one) so display and requests stay meaningful.
+    pub fn clamp_thinking_level(
+        &self,
+        level: crate::config::settings::ThinkingLevel,
+    ) -> crate::config::settings::ThinkingLevel {
+        use crate::config::settings::ThinkingLevel;
+        if self.supports_thinking_level(level) {
+            return level;
+        }
+        const ORDER: [ThinkingLevel; 7] = [
+            ThinkingLevel::Off,
+            ThinkingLevel::Minimal,
+            ThinkingLevel::Low,
+            ThinkingLevel::Medium,
+            ThinkingLevel::High,
+            ThinkingLevel::Xhigh,
+            ThinkingLevel::Max,
+        ];
+        let wanted = ORDER
+            .iter()
+            .position(|candidate| *candidate == level)
+            .unwrap_or(3);
+        let mut best = ThinkingLevel::Off;
+        let mut best_distance = usize::MAX;
+        for (idx, candidate) in ORDER.iter().enumerate() {
+            if !self.supports_thinking_level(*candidate) {
+                continue;
+            }
+            let distance = idx.abs_diff(wanted);
+            // Ascending walk plus `<=` lets a tie prefer the stronger tier.
+            if distance <= best_distance {
+                best = *candidate;
+                best_distance = distance;
+            }
+        }
+        best
+    }
+
     pub fn resolve_reasoning_effort(
         &self,
         level: crate::config::settings::ThinkingLevel,
@@ -634,6 +678,53 @@ mod tests {
             None,
             &def,
         )
+    }
+
+    #[test]
+    fn clamp_thinking_level_keeps_supported_tiers_and_nearest_otherwise() {
+        let model = reasoning_model(&[("low", "low"), ("high", "high"), ("max", "max")]);
+        // Supported levels stay untouched.
+        for level in [ThinkingLevel::Low, ThinkingLevel::High, ThinkingLevel::Max] {
+            assert_eq!(model.clamp_thinking_level(level), level);
+        }
+        // "off" is always offered, and the aliases stay intact.
+        assert_eq!(
+            model.clamp_thinking_level(ThinkingLevel::Off),
+            ThinkingLevel::Off
+        );
+        // `xhigh` is an alias of `max` and stays that way (the request maps it to the
+        // configured `max` effort); it only clamps when no `max` tier is advertised.
+        assert_eq!(
+            model.clamp_thinking_level(ThinkingLevel::Xhigh),
+            ThinkingLevel::Xhigh
+        );
+        assert_eq!(
+            model.clamp_thinking_level(ThinkingLevel::Medium),
+            ThinkingLevel::High
+        );
+        assert_eq!(
+            model.clamp_thinking_level(ThinkingLevel::Minimal),
+            ThinkingLevel::Low
+        );
+        let no_max = reasoning_model(&[("low", "low"), ("high", "high")]);
+        assert_eq!(
+            no_max.clamp_thinking_level(ThinkingLevel::Xhigh),
+            ThinkingLevel::High
+        );
+        assert_eq!(
+            no_max.clamp_thinking_level(ThinkingLevel::Max),
+            ThinkingLevel::High
+        );
+
+        // A non-reasoning model never advertises effort, so everything collapses to "off".
+        let plain = ResolvedModel {
+            reasoning: false,
+            ..reasoning_model(&[("low", "low")])
+        };
+        assert_eq!(
+            plain.clamp_thinking_level(ThinkingLevel::High),
+            ThinkingLevel::Off
+        );
     }
 
     #[test]

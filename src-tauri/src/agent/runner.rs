@@ -1383,6 +1383,7 @@ async fn run_loop(
             &paths,
             &cwd,
             project_trust.as_ref(),
+            Some(&context_build.rules),
             settings.custom_rules.as_ref(),
         );
         // Keep base system prompt bytes stable across turns unless cwd, shell override, tool selection, CLI prompt overrides, or hot rules changed
@@ -1415,6 +1416,7 @@ async fn run_loop(
                         selected_tools: effective_tool_selection.as_deref(),
                         custom_system_prompt: options.custom_system_prompt.as_deref(),
                         append_system_prompt: options.append_system_prompt.as_deref(),
+                        session_rules: Some(&context_build.rules),
                         custom_rules: settings.custom_rules.as_ref(),
                     },
                 )
@@ -1650,6 +1652,10 @@ async fn run_loop(
                 append_transient_user_reminder(&mut req_messages, reminder);
             }
 
+            // A stored level the active model no longer advertises is clamped to the nearest
+            // supported tier instead of silently sending an effort the provider rejects.
+            let effective_thinking = model.clamp_thinking_level(context_build.thinking_level);
+
             if options.subagent_meta.is_none() && timeline_enabled {
                 stale_timeline_steps = stale_timeline_steps.saturating_add(1);
                 if tl_cfg.is_reports_enabled() && fallback_candidate.is_none() {
@@ -1666,7 +1672,7 @@ async fn run_loop(
                             messages: req_messages.clone(),
                             system_prompt: system_prompt.clone(),
                             tools: request_tools.clone(),
-                            thinking_level: context_build.thinking_level,
+                            thinking_level: effective_thinking,
                             thinking_budgets: settings.thinking_budgets.clone().unwrap_or_default(),
                             tool_count: context_build.timeline_state.tool_count,
                             seq: context_build.timeline_state.tool_count,
@@ -1687,7 +1693,7 @@ async fn run_loop(
                 system_prompt: system_prompt.clone(),
                 messages: req_messages,
                 tools: request_tools,
-                thinking_level: context_build.thinking_level,
+                thinking_level: effective_thinking,
                 thinking_budgets: settings.thinking_budgets.clone().unwrap_or_default(),
                 max_tokens_override: None,
                 extra_headers: HashMap::new(),

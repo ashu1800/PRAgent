@@ -234,13 +234,15 @@ pub async fn session_create(
                 .unwrap_or_default(),
         };
         let resolved = find_resolved_model(&providers, &provider, &model);
-        let thinking = if resolved.as_ref().is_some_and(|model| !model.reasoning) {
-            ThinkingLevel::Off
-        } else {
-            thinking_level
-                .or(settings.default_thinking_level)
-                .unwrap_or_default()
-        };
+        let requested_thinking = thinking_level
+            .or(settings.default_thinking_level)
+            .unwrap_or_default();
+        // The default tier ("medium") is not advertised by every reasoning model, so a brand
+        // new session could start on a level the slider cannot show (it fell back to "off").
+        let thinking = resolved
+            .as_ref()
+            .map(|resolved| resolved.clamp_thinking_level(requested_thinking))
+            .unwrap_or(requested_thinking);
         let context_window = resolved.map_or(128_000, |model| model.context_window);
         (provider, model, thinking, context_window)
     };

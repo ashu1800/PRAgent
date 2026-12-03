@@ -130,32 +130,39 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     expect(layout.hasJumpButton).toBe(false);
   });
 
-  test("toggles hot rules drawer, activates rule set, and handles /rules slash commands", async ({
+  test("enables rules per session in normal mode and isolates them from other sessions", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/?scenario=session");
 
     // Open Rules & Policy drawer directly from TitleBar.
-    const rulesBtn = page.getByRole("button", { name: /^规则$|^Rules$/ });
+    const rulesBtn = page
+      .getByRole("button", { name: /^规则$|^Rules$/ })
+      .first();
     await expect(rulesBtn).toBeVisible();
     await rulesBtn.click();
 
     await expect(page.getByText(/规则与策略（可热开关）|Rules & Policy \(Hot Toggle\)/)).toBeVisible();
+    // Normal mode is the default and shows only ready-made packs.
+    await expect(page.getByRole("button", { name: /^普通模式$|^Normal$/ })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    await expect(page.getByText(/^内置规则包$|^Built-in rule packs$/)).toBeVisible();
 
-    // Activate starter preset rule set (auto-enables master hot toggle).
-    const useBtn = page.getByRole("button", { name: /^启用$|^Use$/ }).first();
-    await expect(useBtn).toBeVisible();
-    await useBtn.click();
+    // One-click pack enables the master switch for this session only.
+    await page
+      .getByRole("button", { name: /^启用 严谨工程规范$|^Enable Strict Engineering$/ })
+      .click();
     await expect(page.getByText(/已启用 · 热生效|Active · Live/)).toBeVisible();
-
-    // Composer status bar should display the active rule set badge.
     await expect(page.getByRole("button", { name: /^严谨工程规范$|^Rules Active$/ })).toBeVisible();
 
-    // Switch workspace merge policy to Strict.
+    // Advanced mode reveals the workspace policy controls.
+    await page.getByRole("button", { name: /^高级模式$|^Advanced$/ }).click();
     await page.getByRole("button", { name: /Strict/i }).click();
 
-    // Toggle off via `/rules off` slash command in Composer.
+    // `/rules off` affects only this session, never a global switch.
     const editor = page.locator("[data-composer-input]");
     await editor.click();
     await editor.fill("/rules off");
@@ -163,10 +170,27 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await expect(page.getByText(/已关闭 · 原生模式|Off · Native/)).toBeVisible();
     await expect(page.getByRole("button", { name: /^严谨工程规范$|^Rules Active$/ })).toHaveCount(0);
 
-    // Toggle back on via `/rules on`.
+    // Re-enable, then switch sessions: the other conversation must start with rules off.
     await editor.fill("/rules on");
     await editor.press("Enter");
     await expect(page.getByText(/已启用 · 热生效|Active · Live/)).toBeVisible();
+
+    await page
+      .locator("aside")
+      .getByText(/重构侧边栏分组|Refactor sidebar grouping/)
+      .first()
+      .click();
+    // The drawer may have been toggled by the session switch; make sure it is open.
+    if ((await rulesBtn.getAttribute("aria-pressed")) !== "true") {
+      await rulesBtn.click();
+    }
+    await expect(page.getByRole("button", { name: /^普通模式$|^Normal$/ })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    // The other conversation never inherited the switch: rules are off for it.
+    await expect(page.getByText(/已关闭 · 原生模式|Off · Native/)).toBeVisible();
+    await expect(page.getByRole("button", { name: /^严谨工程规范$|^Rules Active$/ })).toHaveCount(0);
   });
 
   test("unifies GoalBanner and TaskDock in one tray with a centered compact StickyRunningStatus pill", async ({
@@ -209,5 +233,20 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     expect(geometry!.pillWidth).toBeLessThan(geometry!.trayWidth * 0.65);
     expect(geometry!.pillBottom).toBeLessThanOrEqual(geometry!.trayTop);
     expect(geometry!.trayHeight).toBeLessThanOrEqual(80);
+  });
+
+  test("shows a stale session reasoning level instead of falling back to off", async ({ page }) => {
+    // The mock model does not advertise "max"; a session started at that level (e.g. before
+    // an app update narrowed the tiers) must clamp for display rather than render "Off".
+    await page.goto("/?scenario=session&thinking=stale");
+
+    const trigger = page.getByRole("button", { name: /Mock Sonnet/ }).first();
+    await expect(trigger).toBeVisible();
+    await expect(trigger).not.toContainText(/·\s*Off/);
+    await expect(trigger).toContainText("XHigh");
+
+    await trigger.click();
+    const slider = page.getByRole("slider", { name: /推理|Reasoning/i });
+    await expect(slider).toHaveAttribute("aria-valuetext", "XHigh");
   });
 });
