@@ -124,6 +124,27 @@ export function isUserTurnBoundary(entry: DisplayEntry): boolean {
   return !isInternalContinuationPrompt(text);
 }
 
+/**
+ * Finds the trailing prompt that a failed run can retry in place.
+ *
+ * A retry reuses the persisted user message, so the prompt must still be the last
+ * message on the active branch; otherwise the retry would duplicate the prompt in
+ * the transcript (and in the model context). Subagent notices and internal
+ * continuation prompts are ignored because they are not user-authored turns.
+ */
+export function lastRetryablePromptEntry(
+  entries: readonly DisplayEntry[]
+): DisplayEntry | null {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i];
+    if (entry.kind !== "message") continue;
+    if (entry.message.role !== "user") return null;
+    if (!isUserTurnBoundary(entry)) continue;
+    return entry;
+  }
+  return null;
+}
+
 /** Keep the newest whole turns until at least `maxEntries` entries are shown. */
 export function windowTurnGroups(
   groups: TurnGroup[],

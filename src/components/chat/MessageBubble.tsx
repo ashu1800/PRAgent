@@ -290,7 +290,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   const forkFrom = useSessionStore((s) => s.forkFrom);
   const switchBranch = useSessionStore((s) => s.switchBranch);
   const setLabel = useSessionStore((s) => s.setLabel);
-  const sendPrompt = useSessionStore((s) => s.sendPrompt);
+  const retryPrompt = useSessionStore((s) => s.retryPrompt);
 
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [bashOpen, setBashOpen] = useState(true);
@@ -464,10 +464,9 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
 
   const handleRetry = () => {
     if (message.role !== "user" || isPending) return;
-    const retryImages = message.content
-      .filter((part): part is { type: "image"; data: string; mimeType: string } => part.type === "image")
-      .map((part) => ({ data: part.data, mimeType: part.mimeType }));
-    void sendPrompt(plainText, retryImages, "normal").catch((err) => {
+    // Reuse the persisted prompt: appending it again would duplicate the turn both
+    // in the transcript and in the model context.
+    void retryPrompt(entry.id).catch((err) => {
       console.error("Failed to retry prompt:", err);
     });
   };

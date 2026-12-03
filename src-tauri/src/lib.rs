@@ -90,6 +90,7 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::remote_workspace_cmd::remote_workspace_stop_prompt,
             commands::remote_workspace_cmd::remote_workspace_terminal,
             commands::agent_cmd::agent_prompt,
+            commands::agent_cmd::agent_retry,
             commands::clipboard_cmd::composer_clipboard_paths,
             commands::agent_cmd::agent_run_report,
             commands::agent_cmd::agent_abort,

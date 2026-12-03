@@ -34,7 +34,13 @@ import {
   sortWorkspaceGroups,
   toRelativeDisplayPath,
 } from "../src/lib/agentHelpers.ts";
-import { groupEntriesIntoTurns, mergePendingEntries, summarizeTurnDiff, windowTurnGroups } from "../src/lib/chatTurns.ts";
+import {
+  groupEntriesIntoTurns,
+  lastRetryablePromptEntry,
+  mergePendingEntries,
+  summarizeTurnDiff,
+  windowTurnGroups,
+} from "../src/lib/chatTurns.ts";
 import {
   countMergedStreamProcessPrefix,
   hasTrailingProcessEntries,
@@ -402,6 +408,47 @@ describe("chatTurns", () => {
     ]);
     assert.deepEqual(groups.map((g) => g.id), ["u1", "u2"]);
     assert.deepEqual(groups.map((g) => g.entries.length), [5, 2]);
+  });
+
+  it("offers retry only for the unanswered prompt at the end of the active branch", () => {
+    const user = (id: string, text: string, source?: unknown) =>
+      ({
+        kind: "message",
+        id,
+        timestamp: new Date().toISOString(),
+        message: { role: "user", content: [{ type: "text", text }], timestamp: 1 },
+        ...(source ? { source } : {}),
+      }) as any;
+    const assistant = (id: string) =>
+      ({
+        kind: "message",
+        id,
+        timestamp: new Date().toISOString(),
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "ok" }],
+          api: "openai-completions",
+          provider: "test",
+          model: "test",
+          timestamp: 2,
+        },
+      }) as any;
+
+    assert.equal(lastRetryablePromptEntry([]), null);
+    const prompt = user("u1", "failed run");
+    assert.equal(lastRetryablePromptEntry([prompt])?.id, "u1");
+    // A persisted reply means the turn finished: retrying would duplicate the prompt.
+    assert.equal(lastRetryablePromptEntry([prompt, assistant("a1")]), null);
+    // Subagent notices are not user turns.
+    assert.equal(
+      lastRetryablePromptEntry([
+        prompt,
+        user("sub1", "subagent finished", { kind: "subagentSettled" }),
+      ])?.id,
+      "u1"
+    );
+    // Later prompts supersede earlier ones.
+    assert.equal(lastRetryablePromptEntry([prompt, user("u2", "next")])?.id, "u2");
   });
 
   it("summarizes unique modified files and added/removed line counts per turn", () => {

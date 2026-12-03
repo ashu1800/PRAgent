@@ -917,6 +917,46 @@ impl SessionManager {
         self.fork_prefix(entry_id, true, None, None)
     }
 
+    /// Resolves a user message that can be re-run in place after a failed run.
+    ///
+    /// Retrying must reuse the already persisted prompt instead of appending a copy,
+    /// otherwise the transcript and the model context both gain a duplicate turn.
+    /// The entry has to sit on the active branch with no message entries after it;
+    /// timeline reports and settings snapshots appended by the failed run are fine.
+    pub fn retryable_user_message(&self, entry_id: &str) -> AppResult<SessionLine> {
+        let idx = *self
+            .index_by_id
+            .get(entry_id)
+            .ok_or_else(|| AppError::NotFound(format!("Entry not found: {entry_id}")))?;
+        let entry = &self.entries[idx];
+        if !matches!(
+            entry.payload,
+            SessionPayload::Message {
+                message: AgentMessage::User { .. }
+            }
+        ) {
+            return Err(AppError::InvalidArg(
+                "Only a user message can be retried".to_string(),
+            ));
+        }
+        let active = self.active_path_entries();
+        let pos = active
+            .iter()
+            .position(|e| e.id == entry_id)
+            .ok_or_else(|| {
+                AppError::InvalidArg("The message is not on the active branch".to_string())
+            })?;
+        if active[pos + 1..]
+            .iter()
+            .any(|later| matches!(later.payload, SessionPayload::Message { .. }))
+        {
+            return Err(AppError::InvalidArg(
+                "This message already has a reply; edit or rerun the turn instead".to_string(),
+            ));
+        }
+        Ok(entry.clone())
+    }
+
     pub(crate) fn fork_in_worktree(
         &self,
         entry_id: &str,
@@ -1703,6 +1743,53 @@ mod tests {
             mgr.fork_from(&target.id).unwrap().active_leaf_id,
             Some(target.id)
         );
+    }
+
+    #[test]
+    fn retryable_user_message_requires_an_unanswered_active_prompt() {
+        let mut mgr = in_memory_mgr();
+        let prompt = mgr
+            .append_payload(SessionPayload::Message {
+                message: user("retry me"),
+            })
+            .unwrap();
+        assert_eq!(
+            mgr.retryable_user_message(&prompt.id).unwrap().id,
+            prompt.id,
+            "the unanswered prompt stays retryable in place"
+        );
+
+        let reply = mgr
+            .append_payload(SessionPayload::Message {
+                message: assistant(vec![], None),
+            })
+            .unwrap();
+        assert!(
+            mgr.retryable_user_message(&prompt.id).is_err(),
+            "a prompt that already has a reply must not be retried"
+        );
+        assert!(
+            mgr.retryable_user_message(&reply.id).is_err(),
+            "assistant entries are not retryable prompts"
+        );
+
+        let other_branch = mgr
+            .append_payload_under(
+                None,
+                SessionPayload::Message {
+                    message: user("other branch"),
+                },
+            )
+            .unwrap();
+        assert!(
+            mgr.retryable_user_message(&prompt.id).is_err(),
+            "prompts on an abandoned branch are not retryable"
+        );
+        assert_eq!(
+            mgr.retryable_user_message(&other_branch.id).unwrap().id,
+            other_branch.id
+        );
+        assert!(mgr.retryable_user_message("missing-entry").is_err());
     }
 
     fn usage(input: u64) -> Option<TokenUsage> {

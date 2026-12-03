@@ -130,6 +130,23 @@ export const api = {
     return invoke("agent_abort", { sessionId });
   },
 
+  /**
+   * Re-runs the run that failed right after `entryId`, reusing the persisted user
+   * message instead of appending a duplicate prompt to the transcript.
+   */
+  agentRetry(
+    sessionId: string,
+    entryId: string,
+    onEvent: (ev: AgentStreamEvent) => void
+  ): Promise<{ runId: string; queued: boolean }> {
+    return invokeWithChannel<AgentStreamEvent, { runId: string; queued: boolean }>(
+      "agent_retry",
+      { sessionId, entryId },
+      "onEvent",
+      onEvent
+    );
+  },
+
   agentSendRecovered(sessionId: string, itemId: string, onEvent: (event: AgentStreamEvent) => void): Promise<{ runId: string; queued: boolean }> {
     return invokeWithChannel("agent_send_recovered", { sessionId, itemId }, "onEvent", onEvent);
   },

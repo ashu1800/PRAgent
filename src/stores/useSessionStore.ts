@@ -284,6 +284,7 @@ interface SessionStoreState {
     onToolFileChanged?: () => void,
     expandResources?: boolean,
   ) => Promise<void>;
+  retryPrompt: (entryId: string, onToolFileChanged?: () => void) => Promise<void>;
   runInlineBash: (command: string, excludeFromContext: boolean) => Promise<void>;
   abortRun: () => Promise<void>;
   sendRecovered: (itemId: string) => Promise<boolean>;
@@ -1187,6 +1188,69 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       } else {
         set((s) => updateSessionRun(s, originSessionId, (rs) => ({ ...rs, lastError: msg })));
       }
+      throw e;
+    }
+  },
+
+  /**
+   * Retries the failed run that followed `entryId` by reusing the persisted user
+   * message. Unlike `sendPrompt`, it never appends a second copy of the prompt.
+   */
+  async retryPrompt(entryId, onToolFileChanged) {
+    const cur = get().current;
+    if (!cur) return;
+    if (get().runStates[cur.sessionId]?.isRunning) return;
+
+    const originSessionId = cur.sessionId;
+    const originSessionPath = cur.sessionPath;
+    const originCwd = cur.cwd;
+
+    set((s) =>
+      updateSessionRun(
+        s,
+        originSessionId,
+        (rs) => ({
+          ...rs,
+          isRunning: true,
+          runStartedAt: Date.now(),
+          waitingForModel: true,
+          lastRunStatus: null,
+          lastError: null,
+          retryInfo: null,
+          liveTools: {},
+        })
+      )
+    );
+
+    try {
+      await api.agentRetry(originSessionId, entryId, (ev) => {
+        handleStreamEvent(
+          ev,
+          originSessionId,
+          originSessionPath,
+          originCwd,
+          get,
+          set,
+          onToolFileChanged
+        );
+      });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      set((s) =>
+        updateSessionRun(
+          s,
+          originSessionId,
+          (rs) => ({
+            ...rs,
+            isRunning: false,
+            runStartedAt: null,
+            waitingForModel: false,
+            lastRunStatus: "error",
+            streaming: null,
+            lastError: msg,
+          })
+        )
+      );
       throw e;
     }
   },

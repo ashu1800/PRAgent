@@ -141,6 +141,60 @@ pub async fn agent_prompt(
     }
 }
 
+#[tauri::command]
+pub async fn agent_retry(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+    entry_id: String,
+    on_event: Channel<AgentStreamEvent>,
+) -> AppResult<PromptAck> {
+    let session_arc = loaded_session(&state, &session_id)?;
+    if state.is_branch_switching(&session_id) {
+        return Err(AppError::Session(
+            "A branch switch is in progress for this session".to_string(),
+        ));
+    }
+    let saved = {
+        let mgr = session_arc.lock().await;
+        mgr.header.ensure_workspace_available()?;
+        mgr.retryable_user_message(&entry_id)?
+    };
+
+    // Reuse the persisted user message (InitialUserMessage::Saved) so a retry after
+    // a failed run continues the same turn instead of appending a duplicate prompt.
+    let dashmap::mapref::entry::Entry::Vacant(entry) = state.active_runs.entry(session_id.clone())
+    else {
+        return Err(AppError::Session(
+            "The previous run is still active".to_string(),
+        ));
+    };
+
+    let run_id = uuid::Uuid::new_v4().to_string();
+    let run_id_ret = run_id.clone();
+    let handle = ActiveRunHandle::new(run_id.clone());
+    handle.set_sink(EventSink::Tauri(on_event.clone()));
+    entry.insert(handle.clone());
+
+    let state_arc = Arc::clone(state.inner());
+    tokio::spawn(async move {
+        start_agent_run(
+            state_arc,
+            session_arc,
+            session_id,
+            run_id,
+            InitialUserMessage::Saved(Box::new(saved)),
+            handle,
+            on_event,
+        )
+        .await;
+    });
+
+    Ok(PromptAck {
+        run_id: run_id_ret,
+        queued: false,
+    })
+}
+
 fn loaded_session(
     state: &AppRuntimeState,
     session_id: &str,

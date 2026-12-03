@@ -178,6 +178,15 @@ async function streamReply(sessionId: string, text: string, ch: ChannelRef, save
   const out = channelSender(ch);
   const runId = `run-${++runSeq}`;
   const startedAt = performance.now();
+  // When the run starts from an already persisted user message (retry/recovered),
+  // that message is the only user entry; synthetic per-run twins must not survive.
+  const persist = (entries: DisplayEntry[]) => {
+    if (!initial) {
+      save(entries);
+      return;
+    }
+    save([initial, ...entries.filter((entry) => !(entry.kind === "message" && entry.message.role === "user"))]);
+  };
   let rows: TraceRow[] = [];
   const emit = (ev: AgentStreamEvent) => {
     rows = appendTraceEvent(rows, ev, Math.round(performance.now() - startedAt));
@@ -214,7 +223,7 @@ async function streamReply(sessionId: string, text: string, ch: ChannelRef, save
     emit({ type: "textDelta", contentIndex: 0, delta: reply });
     emit({ type: "messageEnd", entryId, stopReason: "stop", api: "anthropic-messages", provider: fallback.provider, modelId: fallback.modelId });
     const timestamp = Date.now();
-    save([
+    persist([
       { kind: "message", id: `${entryId}-user`, timestamp: new Date(timestamp).toISOString(), message: { role: "user", content: [{ type: "text", text }], timestamp } },
       { kind: "message", id: entryId, timestamp: new Date(timestamp).toISOString(), message: { role: "assistant", content: [{ type: "text", text: reply }], api: "anthropic-messages", provider: fallback.provider, model: fallback.modelId, timestamp } },
     ]);
@@ -259,7 +268,7 @@ async function streamReply(sessionId: string, text: string, ch: ChannelRef, save
 
     const timestamp2 = Date.now();
     const iso2 = new Date(timestamp2).toISOString();
-    save([
+    persist([
       { kind: "message", id: `${entryId}-user`, timestamp: iso1,
         message: { role: "user", timestamp: timestamp1, content: [{ type: "text", text }] } },
       { kind: "message", id: entryId, timestamp: iso1, message: {
@@ -297,7 +306,7 @@ async function streamReply(sessionId: string, text: string, ch: ChannelRef, save
     emit({ type: "messageStart", entryId, role: "assistant" });
     emit({ type: "textDelta", contentIndex: 0, delta: reply });
     emit({ type: "messageEnd", entryId, stopReason: "stop", api: "anthropic-messages", provider: MOCK_PROVIDER, modelId: MOCK_MODEL });
-    save([
+    persist([
       { kind: "message", id: `${entryId}-user`, timestamp: isoTime,
         message: { role: "user", timestamp, content: [{ type: "text", text }] } },
       { kind: "message", id: entryId, timestamp: isoTime,
@@ -320,7 +329,7 @@ async function streamReply(sessionId: string, text: string, ch: ChannelRef, save
     const details = { exitCode: 0 };
     const timestamp = Date.now();
     const isoTime = new Date(timestamp).toISOString();
-    save([
+    persist([
       { kind: "message", id: `${entryId}-user`, timestamp: isoTime,
         message: { role: "user", timestamp, content: [{ type: "text", text }] } },
       { kind: "message", id: entryId, timestamp: isoTime, message: {
@@ -348,7 +357,7 @@ async function streamReply(sessionId: string, text: string, ch: ChannelRef, save
     emit({ type: "messageStart", entryId, role: "assistant" });
     emit({ type: "textDelta", contentIndex: 0, delta: reply });
     emit({ type: "messageEnd", entryId, stopReason: "stop", api: "anthropic-messages", provider: MOCK_PROVIDER, modelId: MOCK_MODEL });
-    save([
+    persist([
       { kind: "message", id: `${entryId}-user`, timestamp: isoTime,
         message: { role: "user", timestamp, content: [{ type: "text", text }] } },
       { kind: "message", id: entryId, timestamp: isoTime,
@@ -390,7 +399,7 @@ async function streamReply(sessionId: string, text: string, ch: ChannelRef, save
       : { status: "answered", optionId: reply.optionId ?? null, optionLabel: question.options.find((option) => option.id === reply.optionId)?.label ?? null, text: reply.text ?? null };
     const details = userQuestion ? { userQuestion } : undefined;
     const content = [{ type: "text" as const, text: aborted ? "Operation aborted" : JSON.stringify(userQuestion) }];
-    save([
+    persist([
       { kind: "message", id: `${entryId}-user`, timestamp: isoTime,
         message: { role: "user", timestamp, content: [{ type: "text", text }] } },
       { kind: "message", id: entryId, timestamp: isoTime, message: {
@@ -463,7 +472,7 @@ async function streamReply(sessionId: string, text: string, ch: ChannelRef, save
   });
   const consumed = run.items.splice(0).map(queuedEntry);
   for (const entry of consumed) emit({ type: "userMessageAppended", entry });
-  save([...(initial ? [initial] : []), ...consumed]);
+  persist(consumed);
   emitMockQueue(sessionId, run);
   mockRuns.delete(sessionId);
   emit({ type: "runFinished", sessionId, runId, status: "completed" });
@@ -1626,34 +1635,28 @@ export function installMockIpc() {
             emitMockQueue(p.sessionId, run);
             return { runId: run.runId, queued: true };
           }
+          // Persist the prompt up front (like the backend does before calling the
+          // model) so a failed run still leaves a retryable user message behind.
+          const userEntry: DisplayEntry = {
+            kind: "message",
+            id: `mock-user-${Date.now()}-${Math.random()}`,
+            timestamp: new Date().toISOString(),
+            message: {
+              role: "user",
+              timestamp: Date.now(),
+              content: [
+                { type: "text", text: promptText },
+                ...promptImages.map((im) => ({
+                  type: "image" as const,
+                  data: im.data,
+                  mimeType: im.mimeType,
+                })),
+              ],
+            },
+          };
           void streamReply(p.sessionId, promptText, p.onEvent as ChannelRef, (entries) => {
-            const hasUserEntry = entries.some(
-              (entry) => entry.kind === "message" && entry.message.role === "user"
-            );
-            const persisted = hasUserEntry
-              ? entries
-              : [
-                  {
-                    kind: "message" as const,
-                    id: `mock-user-${Date.now()}-${Math.random()}`,
-                    timestamp: new Date().toISOString(),
-                    message: {
-                      role: "user" as const,
-                      timestamp: Date.now(),
-                      content: [
-                        { type: "text" as const, text: promptText },
-                        ...promptImages.map((im) => ({
-                          type: "image" as const,
-                          data: im.data,
-                          mimeType: im.mimeType,
-                        })),
-                      ],
-                    },
-                  },
-                  ...entries,
-                ];
-            questionEntries.set(p.sessionId, [...(questionEntries.get(p.sessionId) ?? []), ...persisted]);
-          }, undefined, fallbackByProject.get(MOCK_CWD));
+            questionEntries.set(p.sessionId, [...(questionEntries.get(p.sessionId) ?? []), ...entries]);
+          }, userEntry, fallbackByProject.get(MOCK_CWD));
           return { runId: mockRuns.get(p.sessionId)?.runId, queued: false };
         }
         case "agent_send_recovered": {
@@ -1665,6 +1668,38 @@ export function installMockIpc() {
           void streamReply(p.sessionId, item.text, p.onEvent as ChannelRef, (entries) => {
             questionEntries.set(p.sessionId, [...(questionEntries.get(p.sessionId) ?? []), ...entries]);
           }, queuedEntry(item));
+          return { runId: mockRuns.get(p.sessionId)?.runId, queued: false };
+        }
+        case "agent_retry": {
+          // Mirrors the backend: replay the persisted user message instead of appending a copy.
+          if (mockRuns.has(p.sessionId)) throw new Error("Agent is running");
+          const existing = [
+            ...session.linearEntries,
+            ...(questionEntries.get(p.sessionId) ?? []),
+          ].find((entry) => entry.id === p.entryId);
+          if (!existing || existing.kind !== "message" || existing.message.role !== "user") {
+            throw new Error("Only a user message can be retried");
+          }
+          const retryText = existing.message.content
+            .filter((part): part is { type: "text"; text: string } => part.type === "text")
+            .map((part) => part.text)
+            .join("\n");
+          void streamReply(
+            p.sessionId,
+            retryText,
+            p.onEvent as ChannelRef,
+            (entries) => {
+              // Drop the mock's synthetic user twin: the retried prompt already exists.
+              const fresh = entries.filter(
+                (entry) => !(entry.kind === "message" && entry.message.role === "user")
+              );
+              questionEntries.set(p.sessionId, [
+                ...(questionEntries.get(p.sessionId) ?? []),
+                ...fresh,
+              ]);
+            },
+            existing
+          );
           return { runId: mockRuns.get(p.sessionId)?.runId, queued: false };
         }
         case "agent_update_queued":

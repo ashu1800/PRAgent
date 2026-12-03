@@ -15,7 +15,7 @@ import { useI18n } from "@/lib/i18n";
 import { appendFilesToComposer } from "@/lib/imageAttachments";
 import { appToast } from "@/lib/toast";
 import { isBackgroundJobNoticeEntry, isInternalContinuationPrompt } from "@/lib/agentHelpers";
-import { groupEntriesIntoTurns, isUserTurnBoundary, windowTurnGroups } from "@/lib/chatTurns";
+import { groupEntriesIntoTurns, isUserTurnBoundary, lastRetryablePromptEntry, windowTurnGroups } from "@/lib/chatTurns";
 import { wheelTargetsNestedScroller } from "@/lib/scroll";
 import {
   adjustBottomSpacerForAutoCollapse,
@@ -1450,26 +1450,22 @@ const ChatStatusBanners: React.FC = memo(() => {
   const lastError = useSessionStore((s) => s.lastError);
   const clearError = useSessionStore((s) => s.clearError);
   const isRunning = useSessionStore((s) => s.isRunning);
+  // Retrying reuses the persisted prompt, so it is only offered while the failed
+  // turn still ends with its user message (no reply was persisted).
+  const retryablePromptId = useSessionStore((s) =>
+    s.current ? lastRetryablePromptEntry(s.current.linearEntries)?.id ?? null : null
+  );
 
   const handleRetryLastPrompt = () => {
     const state = useSessionStore.getState();
-    const list = state.current?.linearEntries ?? [];
-    for (let i = list.length - 1; i >= 0; i -= 1) {
-      const entry = list[i];
-      if (!isUserTurnBoundary(entry) || entry.kind !== "message") continue;
-      const text = entry.message.content
-        .filter((p): p is { type: "text"; text: string } => p.type === "text")
-        .map((p) => p.text)
-        .join("\n");
-      const images = entry.message.content
-        .filter((p): p is { type: "image"; data: string; mimeType: string } => p.type === "image")
-        .map((p) => ({ data: p.data, mimeType: p.mimeType }));
-      clearError();
-      void state.sendPrompt(text, images, "normal").catch((err) => {
-        console.error("Failed to retry prompt:", err);
-      });
-      return;
-    }
+    const entryId = state.current
+      ? lastRetryablePromptEntry(state.current.linearEntries)?.id ?? null
+      : null;
+    if (!entryId) return;
+    clearError();
+    void state.retryPrompt(entryId).catch((err) => {
+      console.error("Failed to retry prompt:", err);
+    });
   };
 
   return (
@@ -1533,7 +1529,7 @@ const ChatStatusBanners: React.FC = memo(() => {
             <span className="break-words">{lastError}</span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            {!isRunning && (
+            {!isRunning && retryablePromptId && (
               <button
                 type="button"
                 onClick={handleRetryLastPrompt}
