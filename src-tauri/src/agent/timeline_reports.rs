@@ -574,7 +574,7 @@ pub async fn check_and_emit_due_reports(
                     retry_at.insert(0, next_retry_entry(Utc::now().timestamp_millis(), prev));
                     let mut mgr = session_arc.lock().await;
                     let _ = mgr.append_payload(SessionPayload::TimelineFailure {
-                        id: report_id,
+                        report_id,
                         message: msg,
                     });
                     let updated = mgr.build_context(settings).timeline_state.view;
@@ -675,7 +675,7 @@ pub async fn check_and_emit_due_reports(
                             );
                             let mut mgr = session_arc.lock().await;
                             let _ = mgr.append_payload(SessionPayload::TimelineFailure {
-                                id: report_id,
+                                report_id,
                                 message: msg,
                             });
                             let updated = mgr.build_context(settings).timeline_state.view;

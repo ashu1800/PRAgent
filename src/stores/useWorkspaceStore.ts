@@ -13,6 +13,8 @@ interface WorkspaceStoreState {
   loadingTree: boolean;
   loadingPreview: boolean;
   gitDiff: GitWorkspaceDiff | null;
+  loadingGitDiff: boolean;
+  gitDiffError: string | null;
 
   setCwd: (cwd: string, projectCwd?: string) => Promise<void>;
   refreshTree: () => Promise<void>;
@@ -34,24 +36,44 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
   loadingTree: false,
   loadingPreview: false,
   gitDiff: null,
+  loadingGitDiff: false,
+  gitDiffError: null,
 
   async setCwd(cwd, projectCwd = cwd) {
-    if (cwd === get().cwd && projectCwd === get().projectCwd) return;
-    const seq = ++cwdSeq;
-    set({ cwd, projectCwd, tree: [], selectedFile: null, selectedFileRange: undefined, loadingTree: false, loadingPreview: false, gitDiff: null });
+    const state = get();
+    if (
+      cwd === state.cwd &&
+      projectCwd === state.projectCwd &&
+      (state.loadingTree || state.tree.length > 0 || !cwd)
+    ) {
+      return;
+    }
+    ++cwdSeq;
+    const configCwd = cwd || projectCwd || undefined;
+    set({
+      cwd,
+      projectCwd,
+      tree: [],
+      selectedFile: null,
+      selectedFileRange: undefined,
+      loadingTree: Boolean(cwd),
+      loadingPreview: false,
+      gitDiff: null,
+      loadingGitDiff: Boolean(cwd),
+      gitDiffError: null,
+    });
     await Promise.all([
       get().refreshTree(),
       get().refreshGitDiff(),
       useConfigStore
         .getState()
-        .refreshConfig(cwd || undefined)
+        .refreshConfig(configCwd)
         .catch(() => {}),
       useConfigStore
         .getState()
-        .refreshResources(cwd)
+        .refreshResources(configCwd ?? "")
         .catch(() => {}),
     ]);
-    if (seq !== cwdSeq) return;
   },
 
   async refreshTree() {
@@ -71,8 +93,11 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
 
   async expandDir(relPath) {
     const cwd = get().cwd;
+    const activeCwdSeq = cwdSeq;
     if (!cwd) return [];
-    return api.workspaceListTree(cwd, relPath, 2);
+    const nodes = await api.workspaceListTree(cwd, relPath, 2);
+    if (activeCwdSeq !== cwdSeq || get().cwd !== cwd) return [];
+    return nodes;
   },
 
   async openFilePreview(path, range) {
@@ -94,15 +119,24 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
 
   async refreshGitDiff() {
     const cwd = get().cwd;
-    if (!cwd) return;
+    if (!cwd) {
+      set({ loadingGitDiff: false, gitDiffError: null });
+      return;
+    }
     const seq = ++diffSeq;
     const activeCwdSeq = cwdSeq;
+    set({ loadingGitDiff: true, gitDiffError: null });
     try {
       const gitDiff = await api.workspaceGitStatusAndDiff(cwd);
       if (seq !== diffSeq || activeCwdSeq !== cwdSeq || get().cwd !== cwd) return;
-      set({ gitDiff });
-    } catch {
-      // ignore
+      set({ gitDiff, loadingGitDiff: false, gitDiffError: null });
+    } catch (err) {
+      if (seq === diffSeq && activeCwdSeq === cwdSeq && get().cwd === cwd) {
+        set({
+          loadingGitDiff: false,
+          gitDiffError: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
   },
 }));

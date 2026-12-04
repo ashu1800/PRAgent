@@ -16,6 +16,7 @@ interface WebSearchSettingsProps {
   updateGlobal: (
     patch: Partial<PiSettings> | ((latest: PiSettings) => Partial<PiSettings>)
   ) => Promise<void>;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 const API_KEY_ENGINES: ReadonlyArray<{
@@ -32,6 +33,7 @@ const API_KEY_ENGINES: ReadonlyArray<{
 export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
   saving,
   updateGlobal,
+  onDirtyChange,
 }) => {
   const bundle = useConfigStore((s) => s.bundle);
   const saveAuthKey = useConfigStore((s) => s.saveAuthKey);
@@ -56,9 +58,34 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
 
   useEffect(() => {
     setSearxngDraft(ws.searxngUrl ?? "");
+  }, [ws.searxngUrl]);
+
+  useEffect(() => {
     setProxyDraft(ws.proxyUrl ?? "");
+  }, [ws.proxyUrl]);
+
+  useEffect(() => {
     setTimeoutDraft(String(ws.timeoutSecs ?? 15));
-  }, [ws.searxngUrl, ws.proxyUrl, ws.timeoutSecs]);
+  }, [ws.timeoutSecs]);
+
+  useEffect(() => {
+    const dirty =
+      searxngDraft.trim() !== (ws.searxngUrl ?? "").trim() ||
+      proxyDraft.trim() !== (ws.proxyUrl ?? "").trim() ||
+      timeoutDraft.trim() !== String(ws.timeoutSecs ?? 15) ||
+      Boolean(apiKeyDraft.trim());
+    onDirtyChange?.(dirty);
+    return () => onDirtyChange?.(false);
+  }, [
+    searxngDraft,
+    proxyDraft,
+    timeoutDraft,
+    apiKeyDraft,
+    ws.searxngUrl,
+    ws.proxyUrl,
+    ws.timeoutSecs,
+    onDirtyChange,
+  ]);
 
   useEffect(() => {
     if (
@@ -92,10 +119,17 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
     const trimmed = apiKeyDraft.trim();
     if (!trimmed || savingKey) return;
     setSavingKey(true);
+    setTestReport(null);
     try {
       await saveAuthKey(`websearch:${selectedKeyEngine}`, trimmed);
       setApiKeyDraft("");
-      setTestReport(null);
+    } catch (err) {
+      setTestReport({
+        ok: false,
+        latencyMs: 0,
+        resultCount: 0,
+        error: String(err),
+      });
     } finally {
       setSavingKey(false);
     }
@@ -104,9 +138,16 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
   const handleClearKey = async (eng: string) => {
     if (savingKey) return;
     setSavingKey(true);
+    setTestReport(null);
     try {
       await saveAuthKey(`websearch:${eng}`, null);
-      setTestReport(null);
+    } catch (err) {
+      setTestReport({
+        ok: false,
+        latencyMs: 0,
+        resultCount: 0,
+        error: String(err),
+      });
     } finally {
       setSavingKey(false);
     }
@@ -121,7 +162,7 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
       const report = await api.configTestWebSearch({
         engine,
         searxngUrl: searxngDraft.trim() || undefined,
-        apiKey: apiKeyDraft.trim() || undefined,
+        apiKey: selectedKeyEngine === engine ? apiKeyDraft.trim() || undefined : undefined,
         fallbackEnabled,
         timeoutSecs:
           Number.isFinite(parsedTimeout) && parsedTimeout >= 3
@@ -226,6 +267,7 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
                     <button
                       key={item.id}
                       type="button"
+                      aria-pressed={active}
                       onClick={() => {
                         setSelectedKeyEngine(item.id);
                         setApiKeyDraft("");
@@ -245,6 +287,7 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
                 })}
                 <button
                   type="button"
+                  aria-pressed={selectedKeyEngine === "searxng"}
                   onClick={() => {
                     setSelectedKeyEngine("searxng");
                     setApiKeyDraft("");

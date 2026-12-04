@@ -120,6 +120,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const [applyingPreset, setApplyingPreset] = useState(false);
 
   const editorRef = useRef<HTMLDivElement>(null);
+  const composerRootRef = useRef<HTMLDivElement>(null);
   const noticeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -173,6 +174,7 @@ export const Composer: React.FC<ComposerProps> = ({
       if (event.isComposing || event.keyCode === 229) return;
       const targetEl = event.target as HTMLElement | null;
       if (targetEl?.closest(".xterm")) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
 
       const mod = event.ctrlKey || event.metaKey;
       if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === "m") {
@@ -188,7 +190,13 @@ export const Composer: React.FC<ComposerProps> = ({
         setPermMenuOpen(false);
         return;
       }
-      if (!event.ctrlKey && !event.metaKey && !event.altKey && /^[1-3]$/.test(event.key)) {
+      const inEditable =
+        targetEl &&
+        (targetEl.tagName === "INPUT" ||
+          targetEl.tagName === "TEXTAREA" ||
+          targetEl.tagName === "SELECT" ||
+          targetEl.isContentEditable);
+      if (!inEditable && !event.ctrlKey && !event.metaKey && !event.altKey && /^[1-3]$/.test(event.key)) {
         const chosen = PERMISSION_OPTIONS[Number(event.key) - 1];
         if (chosen) {
           event.preventDefault();
@@ -196,8 +204,8 @@ export const Composer: React.FC<ComposerProps> = ({
         }
       }
     };
-    window.addEventListener("keydown", onGlobalKeyDown);
-    return () => window.removeEventListener("keydown", onGlobalKeyDown);
+    window.addEventListener("keydown", onGlobalKeyDown, true);
+    return () => window.removeEventListener("keydown", onGlobalKeyDown, true);
   }, [permMenuOpen, bundle?.globalSettings, cwd]);
 
   const {
@@ -232,6 +240,17 @@ export const Composer: React.FC<ComposerProps> = ({
     editorRef,
     t,
   });
+
+  useEffect(() => {
+    if (!acTrigger) return;
+    const onDown = (e: MouseEvent) => {
+      if (composerRootRef.current && !composerRootRef.current.contains(e.target as Node)) {
+        setAcTrigger(null);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [acTrigger, setAcTrigger]);
 
   const {
     queueMode,
@@ -394,8 +413,13 @@ export const Composer: React.FC<ComposerProps> = ({
           : "flex flex-wrap gap-2 px-1 pt-0.5"
       }
     >
-      {images.map((im, idx) => (
-        <div key={idx} className="relative group">
+      {images.map((im, idx) => {
+        const sig = `${im.mimeType}:${im.name ?? ""}:${im.data.length}:${im.data.slice(0, 24)}`;
+        const dupRank = images.slice(0, idx).filter(
+          (prev) => `${prev.mimeType}:${prev.name ?? ""}:${prev.data.length}:${prev.data.slice(0, 24)}` === sig
+        ).length;
+        return (
+        <div key={`${sig}#${dupRank}`} className="relative group">
           <Tooltip content={t("composer.previewImage")}>
             <button
               type="button"
@@ -429,7 +453,8 @@ export const Composer: React.FC<ComposerProps> = ({
             </button>
           </Tooltip>
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 
@@ -473,10 +498,11 @@ export const Composer: React.FC<ComposerProps> = ({
   const actionControls = (
     <div className="flex items-center gap-1.5 shrink-0">
       {isRunning && hasDraft && (
-        <div className="inline-flex items-center rounded-[var(--ui-radius-pill)] border-[0.5px] border-bd-strong bg-surface p-0.5 text-[11px]">
+        <div role="radiogroup" aria-label={t("composer.sendTip")} className="inline-flex items-center rounded-[var(--ui-radius-pill)] border-[0.5px] border-bd-strong bg-surface p-0.5 text-[11px]">
           <Tooltip content={t("composer.steerTip")}>
             <button
               type="button"
+              aria-pressed={queueMode === "steer"}
               onClick={() => setQueueMode("steer")}
               className={`rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
                 queueMode === "steer"
@@ -490,6 +516,7 @@ export const Composer: React.FC<ComposerProps> = ({
           <Tooltip content={t("composer.followUpTip")}>
             <button
               type="button"
+              aria-pressed={queueMode === "followUp"}
               onClick={() => setQueueMode("followUp")}
               className={`rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
                 queueMode === "followUp"
@@ -507,7 +534,9 @@ export const Composer: React.FC<ComposerProps> = ({
         <Tooltip content={t("composer.stop")}>
           <button
             type="button"
-            onClick={abortRun}
+            onClick={() => {
+              void abortRun().catch((err) => flashNotice(String(err), true));
+            }}
             className={`grid place-items-center transition-colors cursor-pointer ${
               isInline
                 ? "h-[26px] w-[26px] rounded-[7px] border border-bd-strong bg-surface text-tx-primary hover:bg-hover"
@@ -542,10 +571,10 @@ export const Composer: React.FC<ComposerProps> = ({
             }}
             className={`grid place-items-center transition-colors ${
               isInline
-                ? hasDraft && cwd
+                ? hasDraft && cwd && !applyingPreset
                   ? "h-[26px] w-[26px] rounded-[7px] bg-accent text-white hover:bg-accent-hover cursor-pointer"
                   : "h-[26px] w-[26px] rounded-[7px] text-tx-muted/65 cursor-default"
-                : hasDraft && cwd
+                : hasDraft && cwd && !applyingPreset
                   ? "h-7 w-7 rounded-[var(--ui-radius-pill)] bg-accent text-white hover:bg-accent-hover cursor-pointer"
                   : "h-7 w-7 rounded-[var(--ui-radius-pill)] text-tx-muted cursor-default"
             }`}
@@ -568,12 +597,19 @@ export const Composer: React.FC<ComposerProps> = ({
     </div>
   );
 
+  const acOpen = Boolean(acTrigger && acItems.length > 0);
+  const acListId = isInline ? "composer-ac-listbox-inline" : "composer-ac-listbox-card";
+  const acOptionId = (id: string) => `${acListId}-${id}`;
+
   const composerEditorNode = (
     <ComposerInput
-      key={sessionId ?? cwd}
+      key={cwd || "__none__"}
       editorRef={editorRef}
       disabled={isWorkspaceTrigger}
       value={text}
+      ariaExpanded={acOpen || undefined}
+      ariaControls={acOpen ? acListId : undefined}
+      ariaActiveDescendant={acOpen && acItems[acIndex] ? acOptionId(acItems[acIndex].id) : undefined}
       onChange={(value) => {
         suppressSlashAcRef.current = false;
         setText(value);
@@ -600,13 +636,21 @@ export const Composer: React.FC<ComposerProps> = ({
   );
 
   return (
-    <div className="relative w-full">
+    <div ref={composerRootRef} className="relative w-full">
       {/* Slash / File Autocomplete Popover */}
-      {acTrigger && acItems.length > 0 && (
-        <div className="absolute bottom-full left-0 right-0 mb-2 max-h-60 overflow-y-auto rounded-2xl bg-elevated dsw-shadow-popover p-1.5 z-30">
+      {acOpen && (
+        <div
+          id={acListId}
+          role="listbox"
+          aria-label={t("composer.autocompleteLabel")}
+          className="absolute bottom-full left-0 right-0 mb-2 max-h-60 overflow-y-auto rounded-2xl bg-elevated dsw-shadow-popover p-1.5 z-30"
+        >
           {acItems.map((it, idx) => (
             <button
               key={it.id}
+              id={acOptionId(it.id)}
+              role="option"
+              aria-selected={idx === acIndex}
               ref={(el) => {
                 acItemRefs.current[idx] = el;
               }}
@@ -661,7 +705,20 @@ export const Composer: React.FC<ComposerProps> = ({
         <div className="flex flex-col">
           <div
             data-composer-box="true"
+            role={isWorkspaceTrigger ? "button" : undefined}
+            tabIndex={isWorkspaceTrigger ? 0 : undefined}
+            aria-label={isWorkspaceTrigger ? t("composer.placeholderPickWs") : undefined}
             onClick={isWorkspaceTrigger ? onPickWorkspace : undefined}
+            onKeyDown={
+              isWorkspaceTrigger
+                ? (event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      onPickWorkspace?.();
+                    }
+                  }
+                : undefined
+            }
             className={`relative flex flex-col gap-2 bg-composer px-3 py-2.5 transition-all ${
               bottomTray ? "rounded-t-[18px] rounded-b-none" : "rounded-[18px]"
             } ${
@@ -812,7 +869,7 @@ export const Composer: React.FC<ComposerProps> = ({
         <div className="flex items-center gap-1 shrink-0">
           {(hasSession || cwd) && (
             <ModelEffortSelector
-              key={JSON.stringify([projectCwd, sessionId])}
+              key={projectCwd || "__none__"}
               models={allModels}
               selected={displayModelObj}
               unlistedModelId={hasSelectedProvider ? activeModelId?.trim() || undefined : undefined}

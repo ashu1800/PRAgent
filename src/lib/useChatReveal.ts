@@ -55,6 +55,8 @@ export function useChatReveal(
           if (len > prev) {
             activeSegments.push({ node: textNode, start: prev, end: len, bornAt: now });
             revealedTextLenRef.current.set(textNode, len);
+          } else if (len < prev) {
+            revealedTextLenRef.current.set(textNode, len);
           }
           n = walker.nextNode();
         }
@@ -73,7 +75,10 @@ export function useChatReveal(
         const maxLen = seg.node.nodeValue?.length ?? 0;
         const start = Math.min(seg.start, maxLen);
         const end = Math.min(seg.end, maxLen);
-        if (end <= start) continue;
+        if (end <= start) {
+          activeSegments.splice(i, 1);
+          continue;
+        }
 
         const progress = Math.max(0, Math.min(0.999, (now - seg.bornAt) / REVEAL_DURATION_MS));
         const bucketIdx = Math.min(STEP_COUNT - 1, Math.floor(progress * STEP_COUNT));
@@ -113,6 +118,9 @@ export function useChatReveal(
     });
 
     collectNewText();
+    if (activeSegments.length > 0 && !rafId) {
+      rafId = window.requestAnimationFrame(frame);
+    }
     observer.observe(root, { childList: true, characterData: true, subtree: true });
 
     return () => {

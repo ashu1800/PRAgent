@@ -106,6 +106,15 @@ function SessionQueue() {
               value={edit.text}
               readOnly={pending}
               onChange={(e) => setEdit({ ...edit, text: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setEdit(null);
+                  setError(null);
+                }
+              }}
               className="w-full rounded-md border border-bd-subtle bg-canvas px-2 py-1.5 text-xs text-tx-primary focus-visible:border-bd-focus focus-visible:outline-none"
             />
             <div className="flex justify-end gap-2 text-xs">

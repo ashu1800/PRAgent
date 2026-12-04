@@ -42,7 +42,7 @@ export function ModelPresetMenu({ projectCwd, models, selected, thinkingLevel, d
                 aria-label={`${t(`modelPresets.${slot}`)} · ${route} · ${t(`settings.thinkingLevel.${level}`)}${available ? "" : ` · ${t("modelPresets.unavailable")}`}`}
                 title={route}
                 onClick={() => onSelect({ slot, expected: preset })}
-                className="flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-tx-primary hover:bg-hover disabled:cursor-default disabled:opacity-60">
+                className="flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-tx-primary enabled:hover:bg-hover disabled:cursor-default disabled:opacity-60">
                 <span className="shrink-0 font-medium">{t(`modelPresets.${slot}`)}</span>
                 <span className="min-w-0 flex-1 truncate text-tx-secondary">{model?.name ?? route}</span>
                 <span className="shrink-0 text-tx-muted">

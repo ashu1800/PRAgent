@@ -122,9 +122,11 @@ export const RulesPaneTab: React.FC = () => {
   // Per-session rules live in the session; keep the session store in sync so the composer
   // pill and TitleBar dot react immediately after a change.
   const applyPatch = async (patch: RulesSettingsPatch) => {
-    const next = await updateSettings(patch, activeCwd, sessionId);
-    if (next?.rules && sessionId) {
-      setSessionRules(sessionId, next.rules);
+    const targetSessionId = sessionId;
+    const targetCwd = activeCwd;
+    const next = await updateSettings(patch, targetCwd, targetSessionId);
+    if (next?.rules && targetSessionId && next.sessionId === targetSessionId) {
+      setSessionRules(targetSessionId, next.rules);
     }
     return next;
   };
@@ -153,6 +155,8 @@ export const RulesPaneTab: React.FC = () => {
   };
 
   const handleSaveDraft = async () => {
+    const targetSessionId = sessionId;
+    const targetCwd = activeCwd;
     const cleanId = draftId.trim();
     if (!cleanId) {
       appToast.error(t("rules.idRequired"));
@@ -163,17 +167,21 @@ export const RulesPaneTab: React.FC = () => {
       draftName.trim() || cleanId,
       draftDesc.trim(),
       draftContent,
-      activeCwd,
-      sessionId
+      targetCwd,
+      targetSessionId
     );
     if (res) {
-      if (res.rules && sessionId) setSessionRules(sessionId, res.rules);
+      if (res.rules && targetSessionId && res.sessionId === targetSessionId) {
+        setSessionRules(targetSessionId, res.rules);
+      }
       appToast.success(t("rules.savedNotice", { id: cleanId }));
       setEditingMode("closed");
     }
   };
 
   const handleDeleteRule = async (entry: RuleSetEntry) => {
+    const targetSessionId = sessionId;
+    const targetCwd = activeCwd;
     const ok = await appConfirm({
       title: t("rules.deleteTitle"),
       message: t("rules.deleteConfirm", { name: entry.name }),
@@ -182,9 +190,11 @@ export const RulesPaneTab: React.FC = () => {
       destructive: true,
     });
     if (!ok) return;
-    const res = await deleteRuleSet(entry.id, activeCwd, sessionId);
+    const res = await deleteRuleSet(entry.id, targetCwd, targetSessionId);
     if (res) {
-      if (res.rules && sessionId) setSessionRules(sessionId, res.rules);
+      if (res.rules && targetSessionId && res.sessionId === targetSessionId) {
+        setSessionRules(targetSessionId, res.rules);
+      }
       if (editingMode !== "closed" && draftId === entry.id) {
         setEditingMode("closed");
       }
@@ -194,14 +204,18 @@ export const RulesPaneTab: React.FC = () => {
 
   const toggleWorkspaceFile = async (relPath: string) => {
     if (!overview) return;
+    const targetSessionId = sessionId;
+    const targetCwd = activeCwd;
     const prev = overview.selectedWorkspaceRelPaths;
     const next = prev.includes(relPath)
       ? prev.filter((item) => item !== relPath)
       : [...prev, relPath];
-    await updateSettings({ selectedWorkspaceRelPaths: next }, activeCwd, sessionId);
+    await updateSettings({ selectedWorkspaceRelPaths: next }, targetCwd, targetSessionId);
   };
 
   const usePack = async (starter: (typeof RULE_STARTERS)[number]) => {
+    const targetSessionId = sessionId;
+    const targetCwd = activeCwd;
     const id = packRuleId(starter.id);
     if (!overview?.ruleSets.some((entry) => entry.id === id)) {
       // Beginners never open the editor: persist the pack the first time it is chosen.
@@ -210,12 +224,15 @@ export const RulesPaneTab: React.FC = () => {
         isZh ? starter.nameZh : starter.nameEn,
         isZh ? starter.descZh : starter.descEn,
         isZh ? starter.contentZh : starter.contentEn,
-        activeCwd,
-        sessionId
+        targetCwd,
+        targetSessionId
       );
       if (!saved) return;
     }
-    await applyPatch({ enabled: true, activeRuleId: id });
+    const patched = await updateSettings({ enabled: true, activeRuleId: id }, targetCwd, targetSessionId);
+    if (patched?.rules && targetSessionId && patched.sessionId === targetSessionId) {
+      setSessionRules(targetSessionId, patched.rules);
+    }
   };
 
   // Never render another conversation's switch while the new session's state is loading:
@@ -302,7 +319,7 @@ export const RulesPaneTab: React.FC = () => {
                 key={option}
                 type="button"
                 aria-pressed={active}
-                disabled={saving || !sessionId}
+                disabled={saving || !sessionId || !rulesReady}
                 onClick={() => void applyPatch({ mode: option })}
                 className={`rounded-md px-2 py-1 text-[11.5px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
                   active
@@ -338,7 +355,7 @@ export const RulesPaneTab: React.FC = () => {
           </div>
           <ToggleSwitch
             checked={enabled}
-            disabled={saving || !sessionId}
+            disabled={saving || !sessionId || !rulesReady}
             ariaLabel={t("rules.masterToggle")}
             onChange={(checked) => void applyPatch({ enabled: checked })}
           />
@@ -357,7 +374,7 @@ export const RulesPaneTab: React.FC = () => {
             </div>
             <ToggleSwitch
               checked={capabilityProtocol}
-              disabled={saving || !enabled || !sessionId}
+              disabled={saving || !enabled || !sessionId || !rulesReady}
               ariaLabel={t("rules.capabilityToggle")}
               onChange={(checked) => void applyPatch({ capabilityProtocol: checked })}
             />
@@ -416,7 +433,7 @@ export const RulesPaneTab: React.FC = () => {
                     aria-label={`${
                       isActive ? t("rules.packActive") : t("rules.packUse")
                     } ${isZh ? starter.nameZh : starter.nameEn}`}
-                    disabled={saving || !sessionId}
+                    disabled={saving || !sessionId || !rulesReady}
                     onClick={() =>
                       isActive
                         ? // Normal mode's only rule source is the pack itself, so turning the
@@ -456,8 +473,9 @@ export const RulesPaneTab: React.FC = () => {
               </div>
               <button
                 type="button"
+                disabled={saving || !rulesReady}
                 onClick={() => startCreate()}
-                className="inline-flex items-center gap-1 rounded-lg bg-accent-subtle px-2 py-1 text-[11px] font-medium text-accent hover:bg-accent/20 transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 rounded-lg bg-accent-subtle px-2 py-1 text-[11px] font-medium text-accent hover:bg-accent/20 disabled:opacity-50 transition-colors cursor-pointer"
               >
                 <Plus className="h-3 w-3" />
                 <span>{t("rules.newRule")}</span>
@@ -496,7 +514,7 @@ export const RulesPaneTab: React.FC = () => {
                         <div className="flex items-center gap-1 shrink-0">
                           <button
                             type="button"
-                            disabled={saving || !sessionId}
+                            disabled={saving || !sessionId || !rulesReady}
                             onClick={() =>
                               void applyPatch(
                                 isSelected
@@ -515,16 +533,19 @@ export const RulesPaneTab: React.FC = () => {
                           </button>
                           <button
                             type="button"
+                            disabled={saving || !rulesReady}
                             onClick={() => startEdit(entry)}
-                            className="rounded-md px-1.5 py-0.5 text-[11px] text-tx-tertiary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
+                            className="rounded-md px-1.5 py-0.5 text-[11px] text-tx-tertiary hover:bg-hover hover:text-tx-primary disabled:opacity-50 transition-colors cursor-pointer"
                           >
                             {t("common.edit")}
                           </button>
                           <button
                             type="button"
+                            disabled={saving || !rulesReady}
                             onClick={() => void handleDeleteRule(entry)}
                             title={t("skills.delete")}
-                            className="rounded-md p-1 text-tx-muted hover:bg-danger-bg hover:text-danger transition-colors cursor-pointer"
+                            aria-label={t("skills.delete")}
+                            className="rounded-md p-1 text-tx-muted hover:bg-danger-bg hover:text-danger disabled:opacity-50 transition-colors cursor-pointer"
                           >
                             <Trash2 className="h-3 w-3" />
                           </button>
@@ -564,6 +585,7 @@ export const RulesPaneTab: React.FC = () => {
                   </span>
                   <button
                     type="button"
+                    aria-label={t("chat.dismiss")}
                     onClick={() => setEditingMode("closed")}
                     className="text-tx-muted hover:text-tx-primary cursor-pointer"
                   >
@@ -573,33 +595,40 @@ export const RulesPaneTab: React.FC = () => {
                 <div className="grid grid-cols-2 gap-2">
                   <input
                     type="text"
+                    aria-label={t("rules.idPlaceholder")}
                     value={draftId}
-                    disabled={editingMode === "edit"}
+                    disabled={saving || editingMode === "edit"}
                     onChange={(e) => setDraftId(e.target.value)}
                     placeholder={t("rules.idPlaceholder")}
-                    className="rounded-md border-[0.5px] border-bd-strong bg-surface px-2 py-1 text-[11.5px] font-mono text-tx-primary disabled:opacity-60 focus:outline-none focus:border-accent"
+                    className="rounded-md border-[0.5px] border-bd-strong bg-surface px-2 py-1 text-[11.5px] font-mono text-tx-primary disabled:opacity-60 focus-visible:outline-none focus-visible:border-accent"
                   />
                   <input
                     type="text"
+                    aria-label={t("rules.namePlaceholder")}
+                    disabled={saving}
                     value={draftName}
                     onChange={(e) => setDraftName(e.target.value)}
                     placeholder={t("rules.namePlaceholder")}
-                    className="rounded-md border-[0.5px] border-bd-strong bg-surface px-2 py-1 text-[11.5px] text-tx-primary focus:outline-none focus:border-accent"
+                    className="rounded-md border-[0.5px] border-bd-strong bg-surface px-2 py-1 text-[11.5px] text-tx-primary disabled:opacity-60 focus-visible:outline-none focus-visible:border-accent"
                   />
                 </div>
                 <input
                   type="text"
+                  aria-label={t("rules.descPlaceholder")}
+                  disabled={saving}
                   value={draftDesc}
                   onChange={(e) => setDraftDesc(e.target.value)}
                   placeholder={t("rules.descPlaceholder")}
-                  className="w-full rounded-md border-[0.5px] border-bd-strong bg-surface px-2 py-1 text-[11.5px] text-tx-primary focus:outline-none focus:border-accent"
+                  className="w-full rounded-md border-[0.5px] border-bd-strong bg-surface px-2 py-1 text-[11.5px] text-tx-primary disabled:opacity-60 focus-visible:outline-none focus-visible:border-accent"
                 />
                 <textarea
+                  aria-label={t("rules.contentPlaceholder")}
+                  disabled={saving}
                   value={draftContent}
                   onChange={(e) => setDraftContent(e.target.value)}
                   rows={7}
                   placeholder={t("rules.contentPlaceholder")}
-                  className="w-full rounded-md border-[0.5px] border-bd-strong bg-surface px-2 py-1.5 text-[11.5px] font-mono text-tx-primary leading-relaxed focus:outline-none focus:border-accent"
+                  className="w-full rounded-md border-[0.5px] border-bd-strong bg-surface px-2 py-1.5 text-[11.5px] font-mono text-tx-primary leading-relaxed disabled:opacity-60 focus-visible:outline-none focus-visible:border-accent"
                 />
                 <div className="flex justify-end gap-1.5">
                   <button
@@ -683,7 +712,7 @@ export const RulesPaneTab: React.FC = () => {
                         <input
                           type="checkbox"
                           checked={cand.selected}
-                          disabled={saving}
+                          disabled={saving || !rulesReady}
                           onChange={() => void toggleWorkspaceFile(cand.relPath)}
                           className="rounded border-bd-strong accent-[var(--ui-accent)]"
                         />

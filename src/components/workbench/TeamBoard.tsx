@@ -4,6 +4,7 @@ import { useI18n } from "@/lib/i18n";
 import { taskReminderKey } from "@/lib/taskReminders";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { appToast } from "@/lib/toast";
 import type { TeamTaskView } from "@/types/ipc";
 import { TaskEvidenceSection } from "./TaskEvidenceSection";
 
@@ -52,6 +53,8 @@ export const TeamBoard: React.FC = () => {
     setToggling(true);
     try {
       await setTeamEnabled(!enabled);
+    } catch (err) {
+      appToast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setToggling(false);
     }
@@ -74,6 +77,7 @@ export const TeamBoard: React.FC = () => {
           <button
             type="button"
             disabled={toggling}
+            aria-pressed={enabled}
             onClick={() => void handleToggle()}
             className={`shrink-0 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors cursor-pointer ${
               enabled
@@ -92,7 +96,9 @@ export const TeamBoard: React.FC = () => {
         <div className="space-y-1.5">
           {tasks.map((task) => {
             const ownerLabel = task.ownerName || task.ownerId || "";
-            const subRef = ownerLabel ? childByNameOrId.get(ownerLabel) : undefined;
+            const subRef =
+              (task.ownerId ? childByNameOrId.get(task.ownerId) : undefined) ??
+              (task.ownerName ? childByNameOrId.get(task.ownerName) : undefined);
             const statusLabel =
               task.status === "completed"
                 ? t("team.board.status.completed")
@@ -179,7 +185,7 @@ export const TeamBoard: React.FC = () => {
                     {task.writeScopes.map((scope) => (
                       <span
                         key={scope}
-                        className="rounded bg-code px-1 py-0 font-mono text-[10px] text-tx-secondary"
+                        className="break-all rounded bg-code px-1 py-0 font-mono text-[10px] text-tx-secondary"
                       >
                         {scope}
                       </span>

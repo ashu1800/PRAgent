@@ -1,13 +1,24 @@
 import { useEffect, useRef, useState } from "react";
 import { advanceSmoothCursor } from "./streamSmoothing";
 
+function snapSurrogateBoundary(str: string, len: number): number {
+  const clamped = Math.max(0, Math.min(str.length, len));
+  if (clamped > 0 && clamped < str.length) {
+    const code = str.charCodeAt(clamped - 1);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      return clamped + 1;
+    }
+  }
+  return clamped;
+}
+
 /**
  * Smoothly paces incoming streaming text at display refresh cadence while `active` is true.
  * Immediately returns the full `target` string once streaming finishes.
  */
 export function useSmoothStreamText(target: string, active: boolean): string {
   const [displayedLen, setDisplayedLen] = useState<number>(() =>
-    active ? Math.min(target.length, 4) : target.length
+    active ? snapSurrogateBoundary(target, 4) : target.length
   );
 
   const targetRef = useRef(target);
@@ -30,8 +41,7 @@ export function useSmoothStreamText(target: string, active: boolean): string {
     target.length < prevTargetRef.current.length ||
     (prevTargetRef.current.length > 0 &&
       target.length > 0 &&
-      target[0] !== prevTargetRef.current[0] &&
-      !target.startsWith(prevTargetRef.current.slice(0, Math.min(8, prevTargetRef.current.length))))
+      !target.startsWith(prevTargetRef.current))
   ) {
     const resetLen = active ? 0 : target.length;
     displayedLenRef.current = resetLen;

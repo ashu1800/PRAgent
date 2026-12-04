@@ -78,8 +78,8 @@ export const TaskReceiptCard: React.FC<TaskReceiptCardProps> = ({
       </header>
 
       <div className="flex items-center justify-between gap-2 text-[11px] text-tx-muted">
-        <span className="truncate">{receipt.branch ?? ""}</span>
-        <span title={new Date(receipt.at).toLocaleString(locale)}>
+        <span className="min-w-0 truncate">{receipt.branch ?? ""}</span>
+        <span className="shrink-0 whitespace-nowrap" title={new Date(receipt.at).toLocaleString(locale)}>
           {new Date(receipt.at).toLocaleTimeString(locale, {
             hour: "2-digit",
             minute: "2-digit",

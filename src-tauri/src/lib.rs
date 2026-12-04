@@ -553,7 +553,10 @@ mod tests {
         let crate::llm::ToolResultContentPart::Text { text } = &out.content[0] else {
             panic!("expected text");
         };
-        assert_eq!(text.trim_end(), "1| 保存注册数量失败");
+        assert_eq!(
+            text.trim_end(),
+            "1| 保存注册数量失败\n\n[Decoded as gb18030.]"
+        );
         assert_eq!(out.details.as_ref().unwrap()["encoding"], "gb18030");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2449,6 +2452,117 @@ mod tests {
             panic!("expected text");
         };
         assert_eq!(gc_txt.trim(), "code.rs: 3");
+
+        // 4. Write protects GBK/UTF-16LE from silent transcoding; Read exact line count, encoding notice & long-line fold; Grep binary & limit validation
+        let gbk_bytes: [u8; 6] = [0xD6, 0xD0, 0xCE, 0xC4, 0x0D, 0x0A]; // "中文\r\n" in GB18030
+        std::fs::write(ws.join("gbk.txt"), gbk_bytes).unwrap();
+        let write_gbk = crate::tools::write::WriteTool
+            .execute(
+                serde_json::json!({ "path": "gbk.txt", "content": "new utf8" }),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(write_gbk.is_error, "write must refuse silent GBK overwrite");
+        assert_eq!(std::fs::read(ws.join("gbk.txt")).unwrap(), gbk_bytes);
+
+        let read_gbk = ReadTool
+            .execute(
+                serde_json::json!({ "path": "gbk.txt" }),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let crate::llm::ToolResultContentPart::Text { text: gbk_txt } = &read_gbk.content[0] else {
+            panic!("expected read text");
+        };
+        assert!(gbk_txt.contains("1| 中文"), "{gbk_txt}");
+        assert!(gbk_txt.contains("[Decoded as gb18030.]"), "{gbk_txt}");
+        assert_eq!(read_gbk.details.as_ref().unwrap()["totalLines"], 1);
+
+        let oob_gbk = ReadTool
+            .execute(
+                serde_json::json!({ "path": "gbk.txt", "offset": 2 }),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(oob_gbk.is_error);
+
+        let long_line = "x".repeat(3500);
+        std::fs::write(ws.join("long.txt"), format!("{long_line}\n")).unwrap();
+        let read_long = ReadTool
+            .execute(
+                serde_json::json!({ "path": "long.txt" }),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let crate::llm::ToolResultContentPart::Text { text: long_txt } = &read_long.content[0]
+        else {
+            panic!("expected read text");
+        };
+        assert!(long_txt.contains("chars folded"), "{long_txt}");
+
+        let ctrl_bin: Vec<u8> = (0..128)
+            .map(|i| if i % 4 == 0 { 0x01 } else { b'a' })
+            .collect();
+        std::fs::write(ws.join("rand_ctrl.bin"), ctrl_bin).unwrap();
+        let grep_bin = GrepTool
+            .execute(
+                serde_json::json!({ "pattern": "a", "path": "rand_ctrl.bin" }),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let crate::llm::ToolResultContentPart::Text { text: gb_txt } = &grep_bin.content[0] else {
+            panic!("expected grep text");
+        };
+        assert_eq!(gb_txt, "No matches found.");
+
+        let grep_zero = GrepTool
+            .execute(
+                serde_json::json!({ "pattern": "a", "limit": 0 }),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(grep_zero.is_error);
+
+        // 5. Subagent depth limit omits delegation tools while preserving messaging + active model route
+        let child_defs =
+            crate::tools::tool_definitions_for_run_with_delegation(None, false, true, true, false);
+        assert!(!child_defs.iter().any(|d| d.name == "subagent"));
+        assert!(!child_defs.iter().any(|d| d.name == "subagent_fork"));
+        assert!(!child_defs.iter().any(|d| d.name == "list_subagent_models"));
+        assert!(child_defs.iter().any(|d| d.name == "send_message"));
+        assert!(child_defs.iter().any(|d| d.name == "list_agents"));
+
+        let child_prompt = crate::agent::system_prompt::apply_subagent_turn_guidance(
+            "base",
+            &crate::agent::system_prompt::SubagentTurnGuidance {
+                delegation_enabled: true,
+                delegation_tools: &[],
+                concurrency_limit: 4,
+                is_child: true,
+                self_name: "worker",
+                parent_name: Some("lead"),
+                can_send: true,
+                can_list: true,
+                current_depth: 1,
+                max_depth: 1,
+                active_model_route: Some("zhipu/glm-5.3-flash"),
+            },
+        );
+        assert!(child_prompt.contains("Active model: zhipu/glm-5.3-flash."));
+        assert!(child_prompt.contains("<subagent_depth_limit>"));
+        assert!(!child_prompt.contains("# Subagent Delegation"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

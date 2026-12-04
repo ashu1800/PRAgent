@@ -44,6 +44,18 @@ import { markUserLayoutIntent } from "@/lib/layoutIntent";
 export const isTimelineTaskTool = (name: string): boolean =>
   name === "timeline_task_create" || name === "timeline_task_update";
 
+function previewToolArgsJson(args: Record<string, unknown>, limit = 200): string {
+  const sample: Record<string, unknown> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(args)) {
+    sample[k] = typeof v === "string" && v.length > limit ? `${v.slice(0, limit)}…` : v;
+    count += 1;
+    if (count >= 6) break;
+  }
+  const json = JSON.stringify(sample);
+  return json.length > limit ? `${json.slice(0, limit)}…` : json;
+}
+
 export interface ToolCardProps {
   toolCallId: string;
   toolName: string;
@@ -449,9 +461,8 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     if (Object.keys(argumentsObj).length === 0) return "...";
     const picked = pickCompactToolArg(argumentsObj);
     if (picked) return picked.length > 200 ? `${picked.slice(0, 200)}…` : picked;
-    // `write` carries whole file bodies in `content`; a multi-MB title attribute is unusable.
-    const json = JSON.stringify(argumentsObj);
-    return json.length > 200 ? `${json.slice(0, 200)}…` : json;
+    // `write` carries whole file bodies in `content`; avoid multi-MB serialization for a compact badge.
+    return previewToolArgsJson(argumentsObj, 200);
   }, [toolName, argumentsObj, details, questionTitle, t]);
 
   const MAX_RENDERED_OUTPUT_CHARS = 50_000;
@@ -468,34 +479,20 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     ? rawResultText.slice(0, MAX_RENDERED_OUTPUT_CHARS)
     : rawResultText;
 
-  const handleOpenInWorkbench = (e: React.MouseEvent) => {
+  const handleOpenInWorkbench = async (e: React.MouseEvent) => {
     e.stopPropagation();
     if (!pathArg) return;
-    openFilePreview(pathArg);
-    setActiveWorkbenchTab("files");
+    const opened = await openFilePreview(pathArg);
+    if (opened) {
+      setActiveWorkbenchTab("files");
+    }
   };
 
   return (
     <div className="flex min-w-0 flex-col">
       {/* DSH ToolRow: 24px single-line borderless disclosure row */}
       <div
-        role="button"
-        tabIndex={0}
-        aria-expanded={expanded}
-        onClick={() => {
-          markUserLayoutIntent();
-          setExpanded((v) => !v);
-        }}
-        onKeyDown={(e) => {
-          // Ignore keys bubbling from the nested file-link button: preventDefault here
-          // would cancel that button's native activation.
-          if (e.target !== e.currentTarget) return;
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            setExpanded((v) => !v);
-          }
-        }}
-        className={`group/row flex items-center cursor-pointer select-none transition-colors ${
+        className={`group/row relative flex items-center select-none transition-colors ${
           processColumn
             ? "min-h-[36px] py-1.5 px-0 mx-0 rounded-none"
             : "min-h-[24px] py-0.5 px-1 -mx-1 rounded-lg hover:bg-hover"
@@ -503,9 +500,19 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
           expanded ? "text-tx-primary" : "text-tx-tertiary hover:text-tx-secondary"
         }`}
       >
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-label={titleLabel}
+          onClick={() => {
+            markUserLayoutIntent();
+            setExpanded((v) => !v);
+          }}
+          className="absolute inset-0 rounded-lg cursor-pointer"
+        />
         {/* 16px leading status/tool glyph (hidden on settled rows in processColumn mode) */}
         {(!processColumn || isRunning || effectiveAwaitingFollowup || isError) && (
-          <span className="flex h-4 w-4 shrink-0 items-center justify-center mr-1.5">
+          <span className="pointer-events-none relative flex h-4 w-4 shrink-0 items-center justify-center mr-1.5">
             {isRunning || effectiveAwaitingFollowup ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
             ) : isError ? (
@@ -518,7 +525,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
 
         {/* Title (13px, SwappingText + TextShimmer on active state) */}
         <span
-          className={`text-[13px] leading-[24px] shrink-0 ${
+          className={`pointer-events-none relative text-[13px] leading-[24px] shrink-0 ${
             isRunning ? "text-tx-primary font-medium" : ""
           }`}
         >
@@ -543,7 +550,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
               <button
                 type="button"
                 onClick={handleOpenInWorkbench}
-                className="truncate text-left text-[13px] leading-[24px] underline decoration-dotted underline-offset-[3px] decoration-current hover:text-tx-primary cursor-pointer max-w-full"
+                className="relative z-10 truncate text-left text-[13px] leading-[24px] underline decoration-dotted underline-offset-[3px] decoration-current hover:text-tx-primary cursor-pointer max-w-full"
               >
                 {summaryText}
               </button>
@@ -600,7 +607,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                   childId
                 );
               }}
-              className="inline-flex items-center gap-1 rounded-full border border-bd-subtle bg-surface px-1.5 py-0 text-[10px] leading-4 font-medium text-tx-secondary hover:border-accent/40 hover:text-accent transition-colors cursor-pointer"
+              className="relative z-10 inline-flex items-center gap-1 rounded-full border border-bd-subtle bg-surface px-1.5 py-0 text-[10px] leading-4 font-medium text-tx-secondary hover:border-accent/40 hover:text-accent transition-colors cursor-pointer"
             >
               <ExternalLink className="w-2.5 h-2.5" />
               <span>{t("tool.subagent.inspect")}</span>
@@ -710,27 +717,36 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                 <div className="px-4 py-3 text-tx-muted">{t("tool.noOutput")}</div>
               ) : (
                 <div className="divide-y-[0.5px] divide-bd-subtle max-h-[260px] overflow-y-auto">
-                  {details.webSearch.results.map((item, idx) => (
-                    <div key={`${item.url}-${idx}`} className="px-4 py-2.5 space-y-0.5 hover:bg-hover/60">
-                      <button
-                        type="button"
-                        onClick={() => void openUrl(item.url).catch(() => {})}
-                        className="inline-flex max-w-full items-center gap-1.5 text-left text-[12.5px] font-medium text-accent hover:underline cursor-pointer"
-                      >
-                        <span className="truncate">{item.title}</span>
-                        <ExternalLink className="h-3 w-3 shrink-0" />
-                      </button>
-                      <div className="truncate font-mono text-[10.5px] text-tx-muted">
-                        {item.url}
-                        {item.publishedAt ? ` · ${item.publishedAt}` : ""}
+                  {details.webSearch.results.map((item, idx) => {
+                    const safeUrl = /^https?:\/\//i.test(item.url) ? item.url : null;
+                    return (
+                      <div key={`${item.url}-${idx}`} className="px-4 py-2.5 space-y-0.5 hover:bg-hover/60">
+                        {safeUrl ? (
+                          <button
+                            type="button"
+                            onClick={() => void openUrl(safeUrl).catch(() => {})}
+                            className="inline-flex max-w-full items-center gap-1.5 text-left text-[12.5px] font-medium text-accent hover:underline cursor-pointer"
+                          >
+                            <span className="truncate">{item.title}</span>
+                            <ExternalLink className="h-3 w-3 shrink-0" />
+                          </button>
+                        ) : (
+                          <div className="truncate text-[12.5px] font-medium text-tx-primary">
+                            {item.title}
+                          </div>
+                        )}
+                        <div className="truncate font-mono text-[10.5px] text-tx-muted">
+                          {item.url}
+                          {item.publishedAt ? ` · ${item.publishedAt}` : ""}
+                        </div>
+                        {item.snippet && (
+                          <p className="text-[11.5px] leading-relaxed text-tx-secondary line-clamp-2">
+                            {item.snippet}
+                          </p>
+                        )}
                       </div>
-                      {item.snippet && (
-                        <p className="text-[11.5px] leading-relaxed text-tx-secondary line-clamp-2">
-                          {item.snippet}
-                        </p>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -766,7 +782,9 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                       <DiffView hunks={fc.details.hunks} />
                     ) : fcOutput ? (
                       <pre className="px-4 py-2.5 max-h-[180px] overflow-y-auto font-mono text-[11.5px] text-tx-secondary whitespace-pre-wrap break-words">
-                        {fcOutput}
+                        {fcOutput.length > MAX_RENDERED_OUTPUT_CHARS
+                          ? `${fcOutput.slice(0, MAX_RENDERED_OUTPUT_CHARS)}\n…`
+                          : fcOutput}
                       </pre>
                     ) : null}
                   </div>

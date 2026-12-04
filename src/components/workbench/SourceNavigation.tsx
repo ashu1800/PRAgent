@@ -17,25 +17,34 @@ export function SourceNavigation({ cwd, path, revision, content, initialLine, on
 }) {
   const { t } = useI18n();
   const source = useRef<HTMLTextAreaElement>(null);
-  const [position, setPosition] = useState({ line: initialLine ?? 1, column: 1 });
+  const lineCount = Math.max(1, content.split("\n").length);
+  const clampedInitialLine = Math.max(1, Math.min(lineCount, initialLine ?? 1));
+  const [position, setPosition] = useState({ line: clampedInitialLine, column: 1 });
   const [result, setResult] = useState<NavigationResult>();
   const [pending, setPending] = useState<NavigationMode>();
   const [queryPosition, setQueryPosition] = useState(position);
   const server = path.endsWith(".rs") ? "rust-analyzer" : path.endsWith(".go") ? "gopls" : "pyright-langserver";
 
   useEffect(() => {
+    setResult(undefined);
+    setPending(undefined);
+    setPosition({ line: clampedInitialLine, column: 1 });
+    setQueryPosition({ line: clampedInitialLine, column: 1 });
+  }, [cwd, path, revision, clampedInitialLine]);
+
+  useEffect(() => {
     const input = source.current;
     if (!input) return;
     let offset = 0;
-    for (let line = 1; line < (initialLine ?? 1); line += 1) {
+    for (let line = 1; line < clampedInitialLine; line += 1) {
       const next = input.value.indexOf("\n", offset);
       if (next < 0) break;
       offset = next + 1;
     }
     input.setSelectionRange(offset, offset);
-    input.scrollTop = Math.max(0, (initialLine ?? 1) - 3) * 20;
+    input.scrollTop = Math.max(0, clampedInitialLine - 3) * 20;
     input.focus({ preventScroll: true });
-  }, [initialLine]);
+  }, [clampedInitialLine]);
 
   const readPosition = () => {
     const input = source.current;
@@ -86,8 +95,8 @@ export function SourceNavigation({ cwd, path, revision, content, initialLine, on
           {result.omitted && <p className="text-tx-muted">{t("navigation.omitted")}</p>}
           {result.locations.length > 0 && (
             <ul className="max-h-48 space-y-1 overflow-y-auto">
-              {result.locations.map((item) => (
-                <li key={JSON.stringify(item)}>
+              {result.locations.map((item, idx) => (
+                <li key={`${item.path}:${item.line}:${item.column}:${idx}`}>
                   <button type="button" onClick={() => onOpen(item)} className={`${buttonClass} w-full justify-between break-all text-left font-mono`}>
                     <span>{item.path}</span><span className="shrink-0 text-tx-secondary">{item.line}:{item.column}</span>
                   </button>

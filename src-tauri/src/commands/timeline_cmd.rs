@@ -323,7 +323,7 @@ pub async fn timeline_control_task(
         let notified = is_running && try_enqueue_steering(&state, &mut mgr, &session_id, &prompt);
         if is_running {
             mgr.append_payload(SessionPayload::TimelineAnnotationDelivery {
-                id: ann_id.clone(),
+                annotation_id: ann_id.clone(),
                 delivery: if notified {
                     ControlDelivery::Accepted
                 } else {
@@ -366,7 +366,10 @@ pub async fn timeline_mark_delivery(
         .ok_or_else(|| AppError::NotFound(format!("Session not loaded: {session_id}")))?;
     let mut mgr = session_arc.lock().await;
     let settings = load_effective_settings(std::path::Path::new(&mgr.header.cwd));
-    mgr.append_payload(SessionPayload::TimelineAnnotationDelivery { id, delivery })?;
+    mgr.append_payload(SessionPayload::TimelineAnnotationDelivery {
+        annotation_id: id,
+        delivery,
+    })?;
     let view = mgr.build_context(&settings).timeline_state.view;
     if let Some(active) = state.active_runs.get(&session_id) {
         active.emit_event(AgentStreamEvent::TimelineUpdated {

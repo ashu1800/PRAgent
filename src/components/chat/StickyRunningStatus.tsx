@@ -58,38 +58,18 @@ function formatWaitClock(ms: number): string {
  * 4-mode dot loader (`bounce` -> `line` -> `orbit` -> `cross`) with `680ms` polar swirl handover.
  */
 const PolarWaitLoader: React.FC = () => {
-  const [modeIdx, setModeIdx] = useState(0);
-  const [phase, setPhase] = useState(0);
+  const dotRefs = useRef<(HTMLSpanElement | null)[]>([]);
   const reduced = isMotionReduced();
 
   useEffect(() => {
-    if (reduced) return;
-    const modeTimer = window.setInterval(() => {
-      setModeIdx((i) => (i + 1) % LOADER_MODES.length);
-    }, 3200);
-    let raf = 0;
-    const start = performance.now();
-    const tick = (now: number) => {
-      setPhase((now - start) / 1000);
-      raf = window.requestAnimationFrame(tick);
-    };
-    raf = window.requestAnimationFrame(tick);
-    return () => {
-      window.clearInterval(modeTimer);
-      window.cancelAnimationFrame(raf);
-    };
-  }, [reduced]);
-
-  const mode = LOADER_MODES[modeIdx];
-  const coords = WAIT_DOT_POSITIONS[mode];
-
-  return (
-    <span className="relative inline-flex h-5 w-6 shrink-0 items-center justify-center" aria-hidden="true">
-      {coords.map(([bx, by], idx) => {
-        let dx = bx;
-        let dy = by;
+    const applyDots = (mode: WaitLoaderMode, phase: number, animate: boolean) => {
+      const coords = WAIT_DOT_POSITIONS[mode];
+      for (let idx = 0; idx < coords.length; idx++) {
+        const el = dotRefs.current[idx];
+        if (!el) continue;
+        let [dx, dy] = coords[idx];
         let scale = 1;
-        if (!reduced) {
+        if (animate) {
           const offset = idx * 0.65;
           if (mode === "bounce") {
             dy += Math.sin(phase * 4.8 + offset) * 3.2;
@@ -105,19 +85,48 @@ const PolarWaitLoader: React.FC = () => {
             dy *= pulse;
           }
         }
-        return (
-          <span
-            key={idx}
-            className="absolute h-1 w-1 rounded-full bg-accent"
-            style={{
-              transform: `translate(${dx.toFixed(2)}px, ${dy.toFixed(2)}px) scale(${scale.toFixed(2)})`,
-              transition: reduced
-                ? "none"
-                : "transform 680ms cubic-bezier(0.22, 1, 0.36, 1)",
-            }}
-          />
-        );
-      })}
+        el.style.transform = `translate(${dx.toFixed(2)}px, ${dy.toFixed(2)}px) scale(${scale.toFixed(2)})`;
+      }
+    };
+
+    if (reduced) {
+      applyDots(LOADER_MODES[0], 0, false);
+      return;
+    }
+
+    let modeIdx = 0;
+    const modeTimer = window.setInterval(() => {
+      modeIdx = (modeIdx + 1) % LOADER_MODES.length;
+    }, 3200);
+    let raf = 0;
+    const start = performance.now();
+    const tick = (now: number) => {
+      applyDots(LOADER_MODES[modeIdx], (now - start) / 1000, true);
+      raf = window.requestAnimationFrame(tick);
+    };
+    raf = window.requestAnimationFrame(tick);
+    return () => {
+      window.clearInterval(modeTimer);
+      window.cancelAnimationFrame(raf);
+    };
+  }, [reduced]);
+
+  return (
+    <span className="relative inline-flex h-5 w-6 shrink-0 items-center justify-center" aria-hidden="true">
+      {[0, 1, 2, 3].map((idx) => (
+        <span
+          key={idx}
+          ref={(el) => {
+            dotRefs.current[idx] = el;
+          }}
+          className="absolute h-1 w-1 rounded-full bg-accent"
+          style={{
+            transition: reduced
+              ? "none"
+              : "transform 680ms cubic-bezier(0.22, 1, 0.36, 1)",
+          }}
+        />
+      ))}
     </span>
   );
 };
@@ -160,6 +169,7 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visibl
   const [lockedPhrase, setLockedPhrase] = useState<string>("");
   const [phraseSettled, setPhraseSettled] = useState(true);
   const lastPhraseChangeAtRef = useRef(0);
+  const hasLockedPhraseRef = useRef(false);
   const prevDisplayPhraseRef = useRef("");
 
   // Sync run clock once per visible run so intermediate tool turns don't snap elapsed back to 0.0s.
@@ -172,6 +182,7 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visibl
       waitStartedAtRef.current = 0;
       prevSilentWaitRef.current = false;
       setLockedPhrase("");
+      hasLockedPhraseRef.current = false;
       prevDisplayPhraseRef.current = "";
       setPhraseSettled(true);
       return;
@@ -182,6 +193,7 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visibl
       waitStartedAtRef.current = 0;
       prevSilentWaitRef.current = false;
       setLockedPhrase("");
+      hasLockedPhraseRef.current = false;
       prevDisplayPhraseRef.current = "";
     }
     setNowMs(Date.now());
@@ -196,28 +208,22 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visibl
       if (name === "read" || name === "edit" || name === "write") {
         const p = extractToolFilePath(runningTool.arguments);
         const file = p ? extractFileName(p) : "...";
-        if (locale === "zh-CN") {
-          return name === "read"
-            ? `正在读取 ${file}`
+        return t(
+          name === "read"
+            ? "chat.status.reading"
             : name === "edit"
-              ? `正在编辑 ${file}`
-              : `正在写入 ${file}`;
-        }
-        return name === "read"
-          ? `Reading ${file}`
-          : name === "edit"
-            ? `Editing ${file}`
-            : `Writing ${file}`;
+              ? "chat.status.editing"
+              : "chat.status.writing",
+          { target: file }
+        );
       }
       if (name === "bash") {
         const desc = bashCommandTitle(runningTool.arguments);
-        return locale === "zh-CN"
-          ? `正在执行 ${desc || "命令"}`
-          : `Running ${desc || "command"}`;
+        return t("chat.status.runningCmd", {
+          target: desc || t("chat.status.commandFallback"),
+        });
       }
-      return locale === "zh-CN"
-        ? `正在运行 ${runningTool.toolName}`
-        : `Running ${runningTool.toolName}`;
+      return t("chat.status.runningTool", { target: runningTool.toolName });
     }
 
     const lastPart = parts?.[parts.length - 1];
@@ -294,17 +300,19 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visibl
     if (!visible) return;
     const now = Date.now();
     const remaining = 1000 - (now - lastPhraseChangeAtRef.current);
-    if (!lockedPhrase || remaining <= 0) {
+    if (!hasLockedPhraseRef.current || remaining <= 0) {
       lastPhraseChangeAtRef.current = now;
+      hasLockedPhraseRef.current = true;
       setLockedPhrase(rawActivity);
       return;
     }
     const timer = window.setTimeout(() => {
       lastPhraseChangeAtRef.current = Date.now();
+      hasLockedPhraseRef.current = true;
       setLockedPhrase(rawActivity);
     }, remaining);
     return () => window.clearTimeout(timer);
-  }, [rawActivity, visible, lockedPhrase]);
+  }, [rawActivity, visible]);
 
   const elapsedMs = Math.max(0, nowMs - runStartRef.current);
   const silentWaitMs = waitStartedAtRef.current

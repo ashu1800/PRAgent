@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/tauri";
+import {
+  formatComposerFileReference,
+  getComposerOffsets,
+  getComposerRange,
+  replaceComposerEditor,
+} from "@/lib/composerEditor";
 import type { ResourcesBundle } from "@/types/ipc";
 import type { I18nKey } from "@/lib/i18n";
 
@@ -34,10 +40,60 @@ export function useComposerAutocomplete({
   const [acItems, setAcItems] = useState<AutocompleteItem[]>([]);
   const [acIndex, setAcIndex] = useState(0);
   const [acTrigger, setAcTrigger] = useState<"slash" | "at" | null>(null);
+  const [selectionTick, setSelectionTick] = useState(0);
   const suppressSlashAcRef = useRef(false);
   const acItemRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor || !text.includes("@")) return;
+    const doc = editor.ownerDocument;
+    const onSelectionChange = () => {
+      if (doc.activeElement === editor) {
+        setSelectionTick((tick) => tick + 1);
+      }
+    };
+    doc.addEventListener("selectionchange", onSelectionChange);
+    return () => doc.removeEventListener("selectionchange", onSelectionChange);
+  }, [editorRef, text]);
+
+  useEffect(() => {
+    const editor = editorRef.current;
+    const range = editor ? getComposerRange(editor) : null;
+    const cursorEnd =
+      editor && range && range.collapsed
+        ? getComposerOffsets(editor, range, text.length).end
+        : text.length;
+    const prefix = text.slice(0, cursorEnd);
+    const atMatch = /(?:^|\s)@([^"\s@]*)$/.exec(prefix);
+    if (atMatch && cwd) {
+      const query = atMatch[1];
+      let cancelled = false;
+      api
+        .workspaceSearchFiles(cwd, query, 12)
+        .then((files) => {
+          if (cancelled) return;
+          const items: AutocompleteItem[] = files.map((f) => ({
+            id: `file-${f}`,
+            label: `@${f}`,
+            insertText: `${formatComposerFileReference(f)} `,
+            kind: "file",
+          }));
+          setAcItems(items);
+          setAcIndex(0);
+          setAcTrigger(items.length > 0 ? "at" : null);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setAcItems([]);
+            setAcTrigger(null);
+          }
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+
     if (text.startsWith("/") && !text.includes("\n")) {
       if (suppressSlashAcRef.current) {
         setAcTrigger(null);
@@ -105,38 +161,9 @@ export function useComposerAutocomplete({
       return;
     }
 
-    const atMatch = /(?:^|\s)@([^"\s@]*)$/.exec(text);
-    if (atMatch && cwd) {
-      const query = atMatch[1];
-      let cancelled = false;
-      api
-        .workspaceSearchFiles(cwd, query, 12)
-        .then((files) => {
-          if (cancelled) return;
-          const items: AutocompleteItem[] = files.map((f) => ({
-            id: `file-${f}`,
-            label: `@${f}`,
-            insertText: `@${f} `,
-            kind: "file",
-          }));
-          setAcItems(items);
-          setAcIndex(0);
-          setAcTrigger(items.length > 0 ? "at" : null);
-        })
-        .catch(() => {
-          if (!cancelled) {
-            setAcItems([]);
-            setAcTrigger(null);
-          }
-        });
-      return () => {
-        cancelled = true;
-      };
-    }
-
     setAcTrigger(null);
     setAcItems([]);
-  }, [text, resources, cwd, t]);
+  }, [text, selectionTick, resources, cwd, editorRef, t]);
 
   useEffect(() => {
     if (acTrigger && acItemRefs.current[acIndex]) {
@@ -145,14 +172,30 @@ export function useComposerAutocomplete({
   }, [acTrigger, acIndex]);
 
   const applyAutocomplete = (item: AutocompleteItem) => {
+    const editor = editorRef.current;
     if (acTrigger === "slash") {
       suppressSlashAcRef.current = !item.insertText.endsWith(" ");
       setText(item.insertText);
+      editor?.focus();
     } else if (acTrigger === "at") {
-      setText(text.replace(/@([^\s@]*)$/, item.insertText));
+      const range = editor ? getComposerRange(editor) : null;
+      const cursorEnd =
+        editor && range && range.collapsed
+          ? getComposerOffsets(editor, range, text.length).end
+          : text.length;
+      const prefix = text.slice(0, cursorEnd);
+      const suffix = text.slice(cursorEnd);
+      const nextPrefix = prefix.replace(/@([^"\s@]*)$/, item.insertText);
+      const nextValue = `${nextPrefix}${suffix}`;
+      editor?.focus();
+      if (editor) {
+        replaceComposerEditor(editor, nextValue, nextPrefix.length);
+      }
+      setText(nextValue);
+    } else {
+      editor?.focus();
     }
     setAcTrigger(null);
-    editorRef.current?.focus();
   };
 
   return {

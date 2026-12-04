@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Check, ChevronDown, MessageSquarePlus, Pause, Play } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { computeAnchoredMenuStyle, type AnchoredMenuStyle } from "@/lib/floatingMenu";
 import {
   CONTROL_WAIT_MS,
   latestControl,
@@ -58,8 +60,10 @@ export const TaskActionsBar: React.FC<TaskActionsBarProps> = ({
 }) => {
   const { t } = useI18n();
   const sendingRef = useRef(false);
+  const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuStyle, setMenuStyle] = useState<AnchoredMenuStyle | null>(null);
   const [errorKey, setErrorKey] = useState<
     "tl.taskRequestFailed" | "tl.prioritySaveFailed" | null
   >(null);
@@ -71,6 +75,19 @@ export const TaskActionsBar: React.FC<TaskActionsBarProps> = ({
   useEffect(() => {
     setErrorKey(null);
   }, [status, updatedAt]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [menuOpen]);
 
   const wholePlan = task === undefined;
   const parentPriority =
@@ -169,9 +186,24 @@ export const TaskActionsBar: React.FC<TaskActionsBarProps> = ({
             <div className="relative">
               <Tooltip content={t("tl.priorityHint")} disabled={menuOpen} wrapperClassName="inline-flex">
                 <button
+                  ref={menuTriggerRef}
                   type="button"
                   disabled={busy || status === "retired"}
-                  onClick={() => setMenuOpen((v) => !v)}
+                  aria-haspopup="menu"
+                  aria-expanded={menuOpen}
+                  onClick={() => {
+                    if (!menuOpen && menuTriggerRef.current) {
+                      setMenuStyle(
+                        computeAnchoredMenuStyle(menuTriggerRef.current.getBoundingClientRect(), {
+                          menuWidth: 160,
+                          estimatedHeight: 170,
+                          align: "left",
+                          preferAbove: true,
+                        })
+                      );
+                    }
+                    setMenuOpen((v) => !v);
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-bd-subtle bg-surface px-2 py-1 text-[11px] text-tx-primary hover:bg-hover disabled:opacity-45 cursor-pointer"
                 >
                   <span className="text-tx-muted">{t("tl.priority")}:</span>
@@ -186,10 +218,19 @@ export const TaskActionsBar: React.FC<TaskActionsBarProps> = ({
                 </button>
               </Tooltip>
 
-              {menuOpen && (
+              {menuOpen && menuStyle && typeof document !== "undefined" && createPortal(
                 <>
-                  <div className="fixed inset-0 z-30" onClick={() => setMenuOpen(false)} />
-                  <div className="absolute bottom-full left-0 z-40 mb-1 w-40 rounded-xl border border-bd-strong bg-elevated p-1 text-[11px] dsw-shadow-popover">
+                  <div className="fixed inset-0 z-40" onClick={() => setMenuOpen(false)} />
+                  <div
+                    role="menu"
+                    style={{
+                      top: menuStyle.top,
+                      bottom: menuStyle.bottom,
+                      left: menuStyle.left,
+                      maxHeight: menuStyle.maxHeight,
+                    }}
+                    className="fixed z-50 w-40 overflow-y-auto rounded-xl border border-bd-strong bg-elevated p-1 text-[11px] dsw-shadow-popover"
+                  >
                     {PRIORITIES.map((p) => {
                       const labelKey = `tl.priority${p}` as
                         | "tl.priorityP0"
@@ -200,6 +241,8 @@ export const TaskActionsBar: React.FC<TaskActionsBarProps> = ({
                         <button
                           key={p}
                           type="button"
+                          role="menuitemradio"
+                          aria-checked={task?.priority === p}
                           onClick={() => {
                             setMenuOpen(false);
                             if (p !== task?.priority) {
@@ -219,6 +262,8 @@ export const TaskActionsBar: React.FC<TaskActionsBarProps> = ({
                     })}
                     <button
                       type="button"
+                      role="menuitemradio"
+                      aria-checked={task?.priority === null}
                       onClick={() => {
                         setMenuOpen(false);
                         if (task?.priority !== null) {
@@ -236,7 +281,8 @@ export const TaskActionsBar: React.FC<TaskActionsBarProps> = ({
                       </span>
                     </button>
                   </div>
-                </>
+                </>,
+                document.body
               )}
             </div>
           )}

@@ -42,6 +42,9 @@ function TaskEvidenceContent({ sessionId, target }: { sessionId: string; target:
 
   useEffect(() => {
     let stale = false;
+    setEvidence(undefined);
+    setError(false);
+    setSelected(undefined);
     void api.taskGetEvidence(sessionId, kind === "timeline" && treeId !== undefined
       ? { kind, treeId, taskId }
       : { kind: "team", taskId }).then(
@@ -69,10 +72,13 @@ function TaskEvidenceContent({ sessionId, target }: { sessionId: string; target:
               <div className="border-t border-bd-subtle">
                 {kind === "diffs" && <p className="px-2 py-1 font-mono text-[11px] text-tx-muted">{edit.tool}{edit.truncated ? ` · ${t("taskEvidence.partial")}` : ""}</p>}
                 {kind !== "diffs" && edit.truncated && <p className="px-2 py-1 text-tx-muted">{t("taskEvidence.partial")}</p>}
-                {edit.tool === "removed" && <p className="px-2 py-1 text-tx-muted">{t("taskEvidence.observedRemoved")}</p>}
-                {kind !== "diffs" && edit.hunks.length === 0 && edit.tool !== "removed"
-                  ? <p className="px-2 py-1 text-tx-muted">{t("taskEvidence.netNoText")}</p>
-                  : <DiffView hunks={edit.hunks} maxHeightClass="max-h-52" />}
+                {edit.tool === "removed" ? (
+                  <p className="px-2 py-1 text-tx-muted">{t("taskEvidence.observedRemoved")}</p>
+                ) : kind !== "diffs" && edit.hunks.length === 0 ? (
+                  <p className="px-2 py-1 text-tx-muted">{t("taskEvidence.netNoText")}</p>
+                ) : (
+                  <DiffView hunks={edit.hunks} maxHeightClass="max-h-52" />
+                )}
               </div>
             )}
           </div>

@@ -32,6 +32,8 @@ export function TaskArtifacts({ sessionId, target }: { sessionId: string; target
   useEffect(() => {
     active.current = true;
     let cancelled = false;
+    setSnapshot(undefined);
+    setError(undefined);
     void api.taskListArtifacts(sessionId, targetKind === "timeline" && treeId !== undefined
       ? { kind: targetKind, treeId, taskId } : { kind: "team", taskId }).then(
       (next) => { if (!cancelled) setSnapshot(next); },
@@ -78,16 +80,20 @@ export function TaskArtifacts({ sessionId, target }: { sessionId: string; target
       const link = await api.taskArtifactDestination(sessionId, target, snapshot.revision, artifactId);
       if (!isCurrent()) return;
       if (link.kind === "link") {
+        if (!/^https?:\/\//i.test(link.url)) {
+          setError(t("taskArtifacts.openError"));
+          return;
+        }
         await openUrl(link.url);
       } else if (isWorkspace() && await useWorkspaceStore.getState().openFilePreview(link.path)) {
         if (isCurrent() && isWorkspace()) useAppStore.getState().setActiveWorkbenchTab("files");
-      } else {
+      } else if (isCurrent()) {
         setError(t("taskArtifacts.openError"));
       }
     } catch (failure) {
-      setError(String(failure));
+      if (isCurrent()) setError(String(failure));
     } finally {
-      setBusy(false);
+      if (active.current) setBusy(false);
     }
   };
 
@@ -170,6 +176,7 @@ export function TaskArtifacts({ sessionId, target }: { sessionId: string; target
         <div className="flex flex-wrap items-center gap-1">
           <p role="alert" className="min-w-0 break-words text-danger">{error ?? t("taskArtifacts.loadError")}</p>
           <button type="button" disabled={busy} onClick={() => {
+            resetForm();
             setSnapshot(undefined);
             setError(undefined);
             setAttempt((count) => count + 1);

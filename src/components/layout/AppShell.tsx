@@ -3,6 +3,7 @@ import { DEFAULT_HOTKEYS, type HotkeyAction, useAppStore } from "@/stores/useApp
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
+import { appToast } from "@/lib/toast";
 import {
   canFitSessionPanel,
   DEFAULT_SESSION_PANEL_WIDTH,
@@ -76,16 +77,19 @@ export const AppShell: React.FC = () => {
       const cfgBundle = useConfigStore.getState().bundle;
       const cwd = useWorkspaceStore.getState().projectCwd;
       const targetEl = e.target as HTMLElement | null;
-      const inTerminal = Boolean(
-        appState.workbenchOpen &&
-          appState.activeWorkbenchTab === "terminal" &&
-          targetEl?.closest(".xterm")
+      const inTerminal = Boolean(targetEl?.closest(".xterm"));
+      const hasModal = Boolean(
+        appState.settingsOpen ||
+          appState.treeModalOpen ||
+          appState.commandPaletteOpen ||
+          appState.shortcutsOpen ||
+          document.querySelector('[aria-modal="true"]')
       );
       const inEditable = Boolean(
         targetEl?.closest("input, textarea, select, [contenteditable='true']")
       );
       // Terminal toggle (Ctrl+`) still closes the terminal even while xterm has focus.
-      if (matchesHotkey(e, resolved.toggleTerminalPane)) {
+      if (!hasModal && matchesHotkey(e, resolved.toggleTerminalPane)) {
         e.preventDefault();
         if (appState.workbenchOpen && appState.activeWorkbenchTab === "terminal") {
           setWorkbenchOpen(false);
@@ -134,16 +138,20 @@ export const AppShell: React.FC = () => {
       }
 
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+        if (hasModal && !appState.commandPaletteOpen) return;
         e.preventDefault();
         appState.toggleCommandPalette();
         return;
       }
 
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key === "/") {
+        if (hasModal && !appState.shortcutsOpen) return;
         e.preventDefault();
         appState.toggleShortcuts();
         return;
       }
+
+      if (hasModal) return;
 
       const cycleModel = async (delta: 1 | -1) => {
         if (!cfgBundle) return;
@@ -193,7 +201,9 @@ export const AppShell: React.FC = () => {
         const targetPath = appState.navigateSessionHistory(e.key === "ArrowLeft" ? -1 : 1);
         if (targetPath) {
           e.preventDefault();
-          void sessState.openSession(targetPath).catch(console.error);
+          void sessState.openSession(targetPath).catch((err) => {
+            appToast.error(err instanceof Error ? err.message : String(err));
+          });
         }
         return;
       }
@@ -285,7 +295,10 @@ export const AppShell: React.FC = () => {
     if (!el) return;
 
     const measure = (width: number) => {
-      if (width <= 0) return;
+      if (width <= 0) {
+        setSessionPanelFits(false);
+        return;
+      }
       const panelWidth = readCssPixelVar(
         document.documentElement,
         "--ui-details-w",

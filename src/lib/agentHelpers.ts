@@ -178,9 +178,13 @@ export function deriveFallbackSessionTitle(
     if (entry.message.role !== "user") continue;
     const prompt = extractUserPromptText(entry.message.content).replace(/\s+/g, " ").trim();
     if (!prompt) continue;
-    return prompt.length > FALLBACK_SESSION_TITLE_MAX_CHARS
-      ? `${prompt.slice(0, FALLBACK_SESSION_TITLE_MAX_CHARS)}…`
-      : prompt;
+    if (prompt.length <= FALLBACK_SESSION_TITLE_MAX_CHARS) return prompt;
+    let end = FALLBACK_SESSION_TITLE_MAX_CHARS;
+    const lastCode = prompt.charCodeAt(end - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      end = Math.max(1, end - 1);
+    }
+    return `${prompt.slice(0, end)}…`;
   }
   return "";
 }

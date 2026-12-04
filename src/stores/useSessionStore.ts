@@ -3,6 +3,8 @@ import { api } from "@/lib/tauri";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
+import { useBashJobsStore } from "@/stores/useBashJobsStore";
+import { disposeBashJobPoller } from "@/hooks/useBashJobs";
 import { extractPartialToolArgs, normalizeWorkspacePathKey, stripAttachedFilesXml } from "@/lib/agentHelpers";
 import { mergePendingEntries } from "@/lib/chatTurns";
 import { applyContextUsage } from "@/lib/contextStats";
@@ -286,6 +288,7 @@ interface SessionStoreState {
     mode: "normal" | "steer" | "followUp",
     onToolFileChanged?: () => void,
     expandResources?: boolean,
+    targetSession?: { sessionId: string; sessionPath: string; cwd: string },
   ) => Promise<void>;
   retryPrompt: (entryId: string, onToolFileChanged?: () => void) => Promise<void>;
   /**
@@ -358,6 +361,10 @@ function activateSessionWorkspace(session: SessionLoadedState) {
 }
 let sessionListSeq = 0;
 let modelConfigSeq = 0;
+let optimisticEntrySeq = 0;
+let globalRunFinishSeq = 0;
+const runFinishSeqBySession = new Map<string, number>();
+const deletedSessionIds = new Set<string>();
 
 function updateSessionRun(
   s: SessionStoreState,
@@ -452,6 +459,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     const cur = get().current;
     if (!cur) throw new Error("No active session");
     const sid = cur.sessionId;
+    const targetSession = { sessionId: sid, sessionPath: cur.sessionPath, cwd: cur.cwd };
     const res = await api.timelineControlTask(sid, action, treeId, taskId);
     set((s) =>
       s.current?.sessionId === sid
@@ -460,7 +468,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     );
     if (res.promptToSend) {
       try {
-        await get().sendPrompt(res.promptToSend, [], "normal");
+        await get().sendPrompt(res.promptToSend, [], "normal", undefined, undefined, targetSession);
         if (res.annotationId) {
           const updated = await api.timelineMarkDelivery(sid, res.annotationId, "accepted");
           set((s) =>
@@ -501,6 +509,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     const cur = get().current;
     if (!cur) throw new Error("No active session");
     const sid = cur.sessionId;
+    const targetSession = { sessionId: sid, sessionPath: cur.sessionPath, cwd: cur.cwd };
     const res = await api.timelineAnnotate(sid, id, target, text);
     set((s) =>
       s.current?.sessionId === sid
@@ -510,7 +519,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     let notified = res.notified;
     if (res.promptToSend) {
       try {
-        await get().sendPrompt(res.promptToSend, [], "normal");
+        await get().sendPrompt(res.promptToSend, [], "normal", undefined, undefined, targetSession);
         notified = true;
       } catch {
         notified = false;
@@ -523,6 +532,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     const cur = get().current;
     if (!cur) throw new Error("No active session");
     const sid = cur.sessionId;
+    const targetSession = { sessionId: sid, sessionPath: cur.sessionPath, cwd: cur.cwd };
     const res = await api.timelineImportTree(sid, callId, content, copy, shouldContinue);
     set((s) =>
       s.current?.sessionId === sid
@@ -532,7 +542,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     let notified = res.notified;
     if (res.promptToSend) {
       try {
-        await get().sendPrompt(res.promptToSend, [], "normal");
+        await get().sendPrompt(res.promptToSend, [], "normal", undefined, undefined, targetSession);
         notified = true;
       } catch {
         notified = false;
@@ -545,6 +555,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     const cur = get().current;
     if (!cur) throw new Error("No active session");
     const sid = cur.sessionId;
+    const targetSession = { sessionId: sid, sessionPath: cur.sessionPath, cwd: cur.cwd };
     const res = await api.timelineImportFromPath(sid, path, copy, shouldContinue);
     set((s) =>
       s.current?.sessionId === sid
@@ -554,7 +565,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     let notified = res.notified;
     if (res.promptToSend) {
       try {
-        await get().sendPrompt(res.promptToSend, [], "normal");
+        await get().sendPrompt(res.promptToSend, [], "normal", undefined, undefined, targetSession);
         notified = true;
       } catch {
         notified = false;
@@ -567,24 +578,27 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     const cur = get().current;
     if (!cur) throw new Error("No active session");
     const sid = cur.sessionId;
+    const targetSession = { sessionId: sid, sessionPath: cur.sessionPath, cwd: cur.cwd };
     const res = await api.timelineRemoveTree(sid, treeId);
-    set((s) => ({
-      ...(s.current?.sessionId === sid
-        ? { current: { ...s.current, timelineView: res.view } }
-        : {}),
-      timelineUi: {
-        ...s.timelineUi,
-        treeId: s.timelineUi.treeId === treeId ? null : s.timelineUi.treeId,
-        detail:
-          s.timelineUi.detail?.kind === "task" && s.timelineUi.detail.tree === treeId
-            ? null
-            : s.timelineUi.detail,
-      },
-    }));
+    set((s) =>
+      s.current?.sessionId === sid
+        ? {
+            current: { ...s.current, timelineView: res.view },
+            timelineUi: {
+              ...s.timelineUi,
+              treeId: s.timelineUi.treeId === treeId ? null : s.timelineUi.treeId,
+              detail:
+                s.timelineUi.detail?.kind === "task" && s.timelineUi.detail.tree === treeId
+                  ? null
+                  : s.timelineUi.detail,
+            },
+          }
+        : s
+    );
     let notified = res.notified;
     if (res.promptToSend) {
       try {
-        await get().sendPrompt(res.promptToSend, [], "normal");
+        await get().sendPrompt(res.promptToSend, [], "normal", undefined, undefined, targetSession);
         notified = true;
       } catch {
         notified = false;
@@ -606,12 +620,21 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     try {
       const snap = await api.subagentListTree(sessionId);
       // A newer refresh or `subagentUpdated` event landed meanwhile: this snapshot is stale.
-      if (subagentTreeEpoch.get(sessionId) !== epoch) return snap;
+      if (deletedSessionIds.has(sessionId) || subagentTreeEpoch.get(sessionId) !== epoch) {
+        return snap;
+      }
+      const rootEpoch = subagentTreeEpoch.get(snap.rootSessionId) ?? 0;
+      const canWriteRoot =
+        snap.rootSessionId === sessionId ||
+        (!deletedSessionIds.has(snap.rootSessionId) && rootEpoch <= epoch);
+      if (canWriteRoot && snap.rootSessionId !== sessionId) {
+        subagentTreeEpoch.set(snap.rootSessionId, epoch);
+      }
       set((s) => ({
         subagentTrees: {
           ...s.subagentTrees,
           [sessionId]: snap,
-          [snap.rootSessionId]: snap,
+          ...(canWriteRoot ? { [snap.rootSessionId]: snap } : {}),
         },
       }));
       return snap;
@@ -757,11 +780,29 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
   async openSession(sessionPath) {
     const reqSeq = ++openSessionSeq;
-    const loaded = await api.sessionLoad(sessionPath);
+    const startFinishSeq = globalRunFinishSeq;
+    let loaded: SessionLoadedState;
+    try {
+      loaded = await api.sessionLoad(sessionPath);
+      if (
+        reqSeq === openSessionSeq &&
+        (runFinishSeqBySession.get(loaded.sessionId) ?? 0) > startFinishSeq
+      ) {
+        // The background run completed while `sessionLoad` was in flight: re-read from disk so
+        // the final turn is never lost between `runFinished` and `openSession`.
+        loaded = await api.sessionLoad(sessionPath);
+      }
+    } catch (err) {
+      if (reqSeq === openSessionSeq) {
+        useAppStore.getState().clearPendingHistoryPath();
+      }
+      throw err;
+    }
     if (reqSeq !== openSessionSeq) {
       return null;
     }
     const sid = loaded.sessionId;
+    deletedSessionIds.delete(sid);
     useAppStore
       .getState()
       .setLastModelChoice(loaded.activeProvider, loaded.activeModelId, loaded.thinkingLevel);
@@ -823,20 +864,26 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       before.sessions.find((s) => s.sessionPath === sessionPath)?.sessionId ??
       (before.current?.sessionPath === sessionPath ? before.current.sessionId : undefined);
     await api.sessionDelete(sessionPath);
+    useAppStore.getState().pruneSessionHistory(sessionPath);
     // Read current only after the await: the user may have opened another
     // session meanwhile, and that view must not be cleared.
     const cur = get().current;
     const isCurrent = cur?.sessionPath === sessionPath;
     if (sid) {
+      deletedSessionIds.add(sid);
       pendingDeltaBuckets.delete(sid);
       subagentTreeEpoch.delete(sid);
+      runFinishSeqBySession.delete(sid);
+      disposeBashJobPoller(sid);
+      useBashJobsStore.getState().removeSession(sid);
     }
     const hero = get().draftsBySession[HERO_DRAFT_KEY];
     // Thinking durations are keyed by entry id with no session dimension; drop the ones that
     // belong to the session being deleted so the map does not grow for the app's lifetime.
-    const removedEntryIds = isCurrent
-      ? (cur?.linearEntries ?? []).map((e) => e.id)
-      : [];
+    const removedEntryIds = [
+      ...(isCurrent ? (cur?.linearEntries ?? []).map((e) => e.id) : []),
+      ...(sid ? (before.runStates[sid]?.pendingEntries ?? []).map((e) => e.id) : []),
+    ];
     set((s) => {
       // Clean per-session state whether or not it was the open session.
       const nextRuns = { ...s.runStates };
@@ -860,7 +907,11 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         delete nextAttention[sid];
         delete nextActive[sid];
         delete nextDrafts[sid];
-        delete nextTrees[sid];
+        for (const [treeKey, treeSnap] of Object.entries(nextTrees)) {
+          if (treeKey === sid || treeSnap.rootSessionId === sid) {
+            delete nextTrees[treeKey];
+          }
+        }
       }
       return {
         runStates: nextRuns,
@@ -878,6 +929,11 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
               composerDraft: hero?.text ?? "",
               composerImages: hero?.images ?? [],
               sessionModifiedFiles: [],
+              timelineUi: { ...DEFAULT_TIMELINE_UI },
+              subagentInspectorTarget:
+                sid && s.subagentInspectorTarget?.rootSessionId === sid
+                  ? null
+                  : s.subagentInspectorTarget,
               ...projectRunState(null, undefined),
             }
           : {}),
@@ -906,10 +962,10 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     if (!cur) return;
     const seq = ++modelConfigSeq;
     const thinkingLevel = await api.agentSetModel(cur.sessionId, provider, modelId);
+    if (seq !== modelConfigSeq || get().current?.sessionId !== cur.sessionId) return;
     useAppStore.getState().setLastModelChoice(provider, modelId, thinkingLevel);
-    set((s) => {
-      if (seq !== modelConfigSeq) return {};
-      return s.current && s.current.sessionId === cur.sessionId
+    set((s) =>
+      s.current && s.current.sessionId === cur.sessionId
         ? {
             current: {
               ...s.current,
@@ -918,8 +974,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
               thinkingLevel,
             },
           }
-        : {};
-    });
+        : {}
+    );
   },
 
   async setThinkingLevel(level) {
@@ -927,23 +983,23 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     if (!cur) return;
     const seq = ++modelConfigSeq;
     await api.agentSetThinking(cur.sessionId, level);
+    if (seq !== modelConfigSeq || get().current?.sessionId !== cur.sessionId) return;
     useAppStore.getState().setLastModelChoice(cur.activeProvider, cur.activeModelId, level);
-    set((s) => {
-      if (seq !== modelConfigSeq) return {};
-      return s.current && s.current.sessionId === cur.sessionId
+    set((s) =>
+      s.current && s.current.sessionId === cur.sessionId
         ? { current: { ...s.current, thinkingLevel: level } }
-        : {};
-    });
+        : {}
+    );
   },
 
   async applyModelPreset(choice) {
     const cur = get().current;
     if (!cur) return;
     const viewSeq = openSessionSeq;
-    const modelSeq = modelConfigSeq;
+    const modelSeq = ++modelConfigSeq;
     const { provider, modelId, thinkingLevel, contextWindow, activeLeafId, totalEntries } = await api.agentApplyModelPreset(cur.sessionId, choice);
-    if (openSessionSeq !== viewSeq || modelConfigSeq !== modelSeq) return;
-    modelConfigSeq += 1;
+    if (openSessionSeq !== viewSeq || modelConfigSeq !== modelSeq || get().current?.sessionId !== cur.sessionId) return;
+    useAppStore.getState().setLastModelChoice(provider, modelId, thinkingLevel);
     set((s) => {
       const current = s.current;
       if (current?.sessionId !== cur.sessionId) return {};
@@ -1107,8 +1163,9 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   async setLabel(targetId, label) {
     const cur = get().current;
     if (!cur) return;
-    await api.sessionSetLabel(cur.sessionId, targetId, label);
     const reqSeq = openSessionSeq;
+    await api.sessionSetLabel(cur.sessionId, targetId, label);
+    if (reqSeq !== openSessionSeq || get().current?.sessionId !== cur.sessionId) return;
     const reloaded = await api.sessionLoad(cur.sessionPath);
     // A concurrent switchBranch/fork bumped the sequence and installed a newer view; keep that.
     if (reqSeq !== openSessionSeq) return;
@@ -1117,13 +1174,14 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     );
   },
 
-  async sendPrompt(text, images, mode, onToolFileChanged, expandResources) {
-    const cur = get().current;
-    if (!cur) return;
+  async sendPrompt(text, images, mode, onToolFileChanged, expandResources, targetSession) {
+    const resolved = targetSession ?? get().current;
+    if (!resolved) return;
 
-    const originSessionId = cur.sessionId;
-    const originSessionPath = cur.sessionPath;
-    const originCwd = cur.cwd;
+    const originSessionId = resolved.sessionId;
+    const originSessionPath = resolved.sessionPath;
+    const originCwd = resolved.cwd;
+    deletedSessionIds.delete(originSessionId);
     const isOriginActive = Boolean(get().runStates[originSessionId]?.isRunning);
     const effectiveMode = isOriginActive ? (mode === "normal" ? "steer" : mode) : "normal";
 
@@ -1131,7 +1189,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       effectiveMode === "normal"
         ? {
             kind: "message",
-            id: `pending-${Date.now()}`,
+            id: `pending-${Date.now()}-${++optimisticEntrySeq}`,
             timestamp: new Date().toISOString(),
             message: {
               role: "user",
@@ -1153,17 +1211,23 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         updateSessionRun(
           s,
           originSessionId,
-          (rs) => ({
-            ...rs,
-            isRunning: true,
-            runStartedAt: Date.now(),
-            waitingForModel: true,
-            lastRunStatus: null,
-            lastError: null,
-            retryInfo: null,
-            liveTools: {},
-            pendingEntries: [...rs.pendingEntries, optimisticEntry],
-          }),
+          (rs) =>
+            rs.isRunning
+              ? {
+                  ...rs,
+                  pendingEntries: [...rs.pendingEntries, optimisticEntry],
+                }
+              : {
+                  ...rs,
+                  isRunning: true,
+                  runStartedAt: Date.now(),
+                  waitingForModel: true,
+                  lastRunStatus: null,
+                  lastError: null,
+                  retryInfo: null,
+                  liveTools: {},
+                  pendingEntries: [...rs.pendingEntries, optimisticEntry],
+                },
           (c) => ({
             ...c,
             linearEntries: [...c.linearEntries, optimisticEntry],
@@ -1173,7 +1237,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     }
 
     try {
-      await api.agentPrompt(originSessionId, text, images, effectiveMode, (ev) => {
+      const promptRes = await api.agentPrompt(originSessionId, text, images, effectiveMode, (ev) => {
         handleStreamEvent(
           ev,
           originSessionId,
@@ -1184,7 +1248,28 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           onToolFileChanged
         );
       }, expandResources);
+      if (effectiveMode === "normal" && promptRes?.queued && optimisticEntry) {
+        set((s) =>
+          updateSessionRun(
+            s,
+            originSessionId,
+            (rs) => ({
+              ...rs,
+              waitingForModel: false,
+              pendingEntries: rs.pendingEntries.filter((x) => x.id !== optimisticEntry.id),
+            }),
+            (c) => ({
+              ...c,
+              linearEntries: c.linearEntries.filter((x) => x.id !== optimisticEntry.id),
+            })
+          )
+        );
+      }
     } catch (e) {
+      pendingDeltaBuckets.delete(originSessionId);
+      if (deletedSessionIds.has(originSessionId)) {
+        throw e;
+      }
       const msg = e instanceof Error ? e.message : String(e);
       if (effectiveMode === "normal") {
         set((s) =>
@@ -1194,10 +1279,15 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
             (rs) => ({
               ...rs,
               isRunning: false,
+              isCompacting: false,
               runStartedAt: null,
               waitingForModel: false,
               lastRunStatus: "error",
               streaming: null,
+              liveTools: {},
+              pendingPlanReview: null,
+              pendingToolApproval: null,
+              pendingUserQuestion: null,
               lastError: msg,
               pendingEntries: rs.pendingEntries.filter((x) => x.id !== optimisticEntry?.id),
             }),
@@ -1215,6 +1305,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   },
 
   async deliverBackgroundNotice(sessionId, sessionPath, cwd, text, options) {
+    if (deletedSessionIds.has(sessionId)) return;
     // `newTurn` forces a normal prompt instead of a queued follow-up. Background-job notices
     // pass it once the backend has confirmed no live run wants them: the local flag can be
     // stale, and a follow-up would leave the raw notice sitting in the composer as an
@@ -1224,22 +1315,24 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     // A running session gets the notice as a follow-up so the model sees it right after
     // the current turn; an idle session starts a fresh turn from the notice.
     const mode: "normal" | "followUp" = active ? "followUp" : "normal";
-    if (!active) {
+    const turnToken = active
+      ? null
+      : Math.max(Date.now(), (get().runStates[sessionId]?.runStartedAt ?? 0) + 1);
+    if (!active && turnToken !== null) {
       set((s) =>
         updateSessionRun(s, sessionId, (rs) => ({
           ...rs,
           isRunning: true,
-          runStartedAt: Date.now(),
+          runStartedAt: turnToken,
           waitingForModel: true,
           lastRunStatus: null,
           lastError: null,
           retryInfo: null,
-          liveTools: {},
         }))
       );
     }
     try {
-      await api.agentPrompt(sessionId, text, [], mode, (ev) => {
+      const promptRes = await api.agentPrompt(sessionId, text, [], mode, (ev) => {
         handleStreamEvent(ev, sessionId, sessionPath, cwd, get, set, () => {
           // The job may have written files; refresh the tree/diff when it belongs to the
           // workspace currently on screen.
@@ -1249,17 +1342,32 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           ws.refreshGitDiff().catch(() => {});
         });
       });
+      if (!active && promptRes?.queued && !deletedSessionIds.has(sessionId)) {
+        const curRs = get().runStates[sessionId];
+        if (curRs?.runStartedAt === turnToken) {
+          set((s) =>
+            updateSessionRun(s, sessionId, (rs) => ({
+              ...rs,
+              waitingForModel: false,
+            }))
+          );
+        }
+      }
     } catch (error) {
-      if (!active) {
-        set((s) =>
-          updateSessionRun(s, sessionId, (rs) => ({
-            ...rs,
-            isRunning: false,
-            waitingForModel: false,
-            runStartedAt: null,
-            lastError: error instanceof Error ? error.message : String(error),
-          }))
-        );
+      if (!active && !deletedSessionIds.has(sessionId)) {
+        const curRs = get().runStates[sessionId];
+        if (curRs?.runStartedAt === turnToken) {
+          set((s) =>
+            updateSessionRun(s, sessionId, (rs) => ({
+              ...rs,
+              isRunning: false,
+              waitingForModel: false,
+              runStartedAt: null,
+              lastRunStatus: "error",
+              lastError: error instanceof Error ? error.message : String(error),
+            }))
+          );
+        }
       }
       throw error;
     }
@@ -1308,6 +1416,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         );
       });
     } catch (e) {
+      pendingDeltaBuckets.delete(originSessionId);
+      if (deletedSessionIds.has(originSessionId)) throw e;
       const msg = e instanceof Error ? e.message : String(e);
       set((s) =>
         updateSessionRun(
@@ -1316,10 +1426,15 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           (rs) => ({
             ...rs,
             isRunning: false,
+            isCompacting: false,
             runStartedAt: null,
             waitingForModel: false,
             lastRunStatus: "error",
             streaming: null,
+            liveTools: {},
+            pendingPlanReview: null,
+            pendingToolApproval: null,
+            pendingUserQuestion: null,
             lastError: msg,
           })
         )
@@ -1378,6 +1493,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         ws.refreshGitDiff().catch(() => {});
       }
     } catch (e) {
+      pendingDeltaBuckets.delete(originSessionId);
+      if (deletedSessionIds.has(originSessionId)) throw e;
       const msg = e instanceof Error ? e.message : String(e);
       set((s) =>
         updateSessionRun(s, originSessionId, (rs) => ({
@@ -1399,8 +1516,9 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
   async sendRecovered(itemId) {
     const cur = get().current;
-    if (!cur || cur.worktreeUnavailable || get().isRunning || !cur.recoveredInputs?.some((item) => item.id === itemId)) return false;
-    set((s) => updateSessionRun(s, cur.sessionId, (rs) => ({
+    if (!cur || cur.worktreeUnavailable || get().runStates[cur.sessionId]?.isRunning || !cur.recoveredInputs?.some((item) => item.id === itemId)) return false;
+    const originSessionId = cur.sessionId;
+    set((s) => updateSessionRun(s, originSessionId, (rs) => ({
       ...rs,
       isRunning: true,
       runStartedAt: Date.now(),
@@ -1409,20 +1527,31 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       lastRunStatus: null,
     })));
     try {
-      await api.agentSendRecovered(cur.sessionId, itemId, (event) => {
-        handleStreamEvent(event, cur.sessionId, cur.sessionPath, cur.cwd, get, set);
+      await api.agentSendRecovered(originSessionId, itemId, (event) => {
+        handleStreamEvent(event, originSessionId, cur.sessionPath, cur.cwd, get, set);
       });
-      set((s) => updateSessionRun(s, cur.sessionId, (rs) => rs, (current) => ({
+      set((s) => updateSessionRun(s, originSessionId, (rs) => rs, (current) => ({
         ...current,
         recoveredInputs: current.recoveredInputs?.filter((item) => item.id !== itemId),
       })));
       return true;
     } catch (error) {
-      set((s) => updateSessionRun(s, cur.sessionId, (rs) => ({
+      pendingDeltaBuckets.delete(originSessionId);
+      if (deletedSessionIds.has(originSessionId)) throw error;
+      const msg = error instanceof Error ? error.message : String(error);
+      set((s) => updateSessionRun(s, originSessionId, (rs) => ({
         ...rs,
         isRunning: false,
+        isCompacting: false,
         waitingForModel: false,
         runStartedAt: null,
+        lastRunStatus: "error",
+        streaming: null,
+        liveTools: {},
+        pendingPlanReview: null,
+        pendingToolApproval: null,
+        pendingUserQuestion: null,
+        lastError: msg,
       })));
       throw error;
     }
@@ -1481,8 +1610,10 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
   async compactNow(customInstructions) {
     const cur = get().current;
-    if (!cur || get().runStates[cur.sessionId]?.isRunning) return;
+    const curRs = cur ? get().runStates[cur.sessionId] : undefined;
+    if (!cur || curRs?.isRunning || curRs?.isCompacting) return;
     const originSessionId = cur.sessionId;
+    const originSessionPath = cur.sessionPath;
     set((s) =>
       updateSessionRun(s, originSessionId, (rs) => ({
         ...rs,
@@ -1492,18 +1623,34 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     );
     try {
       await api.sessionCompact(originSessionId, customInstructions, (ev) => {
-        if (ev.type === "compactionEnd") {
+        if (ev.type === "compactionEnd" && !deletedSessionIds.has(originSessionId)) {
           set((s) =>
             updateSessionRun(s, originSessionId, (rs) => ({ ...rs, isCompacting: false }))
           );
         }
       });
-      const reloaded = await api.sessionLoad(cur.sessionPath);
+      if (deletedSessionIds.has(originSessionId)) {
+        return;
+      }
+      if (get().current?.sessionId !== originSessionId) {
+        set((s) => updateSessionRun(s, originSessionId, (rs) => ({ ...rs, isCompacting: false })));
+        return;
+      }
+      const reloadSeq = openSessionSeq;
+      const reloaded = await api.sessionLoad(originSessionPath);
+      if (deletedSessionIds.has(originSessionId)) return;
+      const stillActive = reloadSeq === openSessionSeq && get().current?.sessionId === originSessionId;
       set((s) => ({
-        ...(s.current?.sessionId === originSessionId ? { current: reloaded } : {}),
+        ...(stillActive
+          ? {
+              current: reloaded,
+              sessionModifiedFiles: extractModifiedFiles(reloaded.linearEntries),
+            }
+          : {}),
         ...updateSessionRun(s, originSessionId, (rs) => ({ ...rs, isCompacting: false })),
       }));
     } catch (e) {
+      if (deletedSessionIds.has(originSessionId)) throw e;
       const msg = e instanceof Error ? e.message : String(e);
       set((s) =>
         updateSessionRun(s, originSessionId, (rs) => ({
@@ -1805,6 +1952,7 @@ function handleStreamEvent(
   set: StoreSetter,
   onToolFileChanged?: () => void
 ) {
+  if (deletedSessionIds.has(originSessionId)) return;
   const traceState = get().runStates[originSessionId];
   if (traceState) {
     const elapsed = Math.max(0, Date.now() - (traceState.runStartedAt ?? Date.now()));
@@ -2398,6 +2546,7 @@ function handleStreamEvent(
       break;
 
     case "runFinished": {
+      runFinishSeqBySession.set(originSessionId, ++globalRunFinishSeq);
       const errMsg = ev.status === "error" ? ev.error || "Agent run failed" : null;
       const isBg = get().current?.sessionId !== originSessionId;
       set((s) => {
@@ -2437,7 +2586,7 @@ function handleStreamEvent(
         api
           .sessionLoad(originSessionPath)
           .then((loaded) => {
-            if (reqSeq !== openSessionSeq) return;
+            if (deletedSessionIds.has(originSessionId) || reqSeq !== openSessionSeq) return;
             const cur = get().current;
             if (cur?.sessionId === originSessionId && !get().runStates[originSessionId]?.isRunning) {
               const patched =
@@ -2497,9 +2646,10 @@ function handleStreamEvent(
 
 // Per-session write version for `subagentTrees`; lets an in-flight refresh detect that a
 // newer snapshot (later refresh or push event) was written while it was waiting.
+let subagentTreeClock = 0;
 const subagentTreeEpoch = new Map<string, number>();
 function bumpSubagentTreeEpoch(sessionId: string): number {
-  const next = (subagentTreeEpoch.get(sessionId) ?? 0) + 1;
+  const next = ++subagentTreeClock;
   subagentTreeEpoch.set(sessionId, next);
   return next;
 }

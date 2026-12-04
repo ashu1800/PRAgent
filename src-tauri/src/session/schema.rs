@@ -90,6 +90,87 @@ pub struct SessionLine {
 }
 
 impl SessionLine {
+    /// Parses one JSONL line, recovering entries written by older builds whose payload
+    /// field `id` collided with the entry `id` (see [`Self::recover_duplicate_payload_id`]).
+    pub fn from_jsonl(line: &str) -> serde_json::Result<Self> {
+        match serde_json::from_str(line) {
+            Ok(entry) => Ok(entry),
+            Err(err) => Self::recover_duplicate_payload_id(line).ok_or(err),
+        }
+    }
+
+    /// Reads a line that contains the entry `id` twice.
+    ///
+    /// [`SessionPayload`] is flattened into the entry object, so a payload field named `id`
+    /// is serialized as a second `"id"` key in the same object. JSON allows that, but serde
+    /// rejects it as `duplicate field \`id\`` on the next load. `timeline_failure`,
+    /// `timeline_annotation_delivery` and `timeline_annotation_reply` used to be written
+    /// that way, and those lines are already on disk.
+    ///
+    /// Re-reading the object while keeping duplicate keys lets the entry keep the first
+    /// `id` and the payload keep the second under its renamed field.
+    fn recover_duplicate_payload_id(line: &str) -> Option<Self> {
+        struct FlatObject(Vec<(String, serde_json::Value)>);
+
+        impl<'de> Deserialize<'de> for FlatObject {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct Collector;
+
+                impl<'de> serde::de::Visitor<'de> for Collector {
+                    type Value = FlatObject;
+
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("a JSON object")
+                    }
+
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        mut map: A,
+                    ) -> Result<Self::Value, A::Error> {
+                        let mut items = Vec::new();
+                        while let Some((key, value)) =
+                            map.next_entry::<String, serde_json::Value>()?
+                        {
+                            items.push((key, value));
+                        }
+                        Ok(FlatObject(items))
+                    }
+                }
+
+                deserializer.deserialize_map(Collector)
+            }
+        }
+
+        let FlatObject(items) = serde_json::from_str::<FlatObject>(line).ok()?;
+        let kind = items
+            .iter()
+            .find(|(key, _)| key == "type")
+            .and_then(|(_, value)| value.as_str())?;
+        let payload_id_field = match kind {
+            "timeline_failure" => "reportId",
+            "timeline_annotation_delivery" | "timeline_annotation_reply" => "annotationId",
+            _ => return None,
+        };
+
+        let mut object = serde_json::Map::with_capacity(items.len());
+        let mut entry_id_seen = false;
+        let mut payload_id_seen = false;
+        for (key, value) in items {
+            if key != "id" {
+                // Keep the first occurrence of every other key, matching how the strict
+                // parser would have treated them.
+                object.entry(key).or_insert(value);
+            } else if !entry_id_seen {
+                entry_id_seen = true;
+                object.insert(key, value);
+            } else if !payload_id_seen {
+                payload_id_seen = true;
+                object.insert(payload_id_field.to_string(), value);
+            }
+        }
+        serde_json::from_value(serde_json::Value::Object(object)).ok()
+    }
+
     pub(super) fn write_jsonl(
         &self,
         mut writer: impl std::io::Write,
@@ -107,6 +188,8 @@ impl SessionLine {
     }
 }
 
+/// Payload fields are flattened into [`SessionLine`], so no top-level name may repeat
+/// `id`, `parentId`, `timestamp` or `type`: duplicate JSON keys are only rejected on reload.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SessionPayload {
@@ -247,11 +330,13 @@ pub enum SessionPayload {
         annotation: TimelineAnnotation,
     },
     TimelineAnnotationDelivery {
-        id: String,
+        #[serde(rename = "annotationId")]
+        annotation_id: String,
         delivery: ControlDelivery,
     },
     TimelineAnnotationReply {
-        id: String,
+        #[serde(rename = "annotationId")]
+        annotation_id: String,
         text: String,
         #[serde(rename = "createdAt")]
         created_at: i64,
@@ -269,7 +354,8 @@ pub enum SessionPayload {
         report: IntervalReport,
     },
     TimelineFailure {
-        id: String,
+        #[serde(rename = "reportId")]
+        report_id: String,
         message: String,
     },
     TeamModeChange {
@@ -368,4 +454,89 @@ pub struct SessionTreeNode {
     pub preview_text: String,
     pub label: Option<String>,
     pub is_on_active_path: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line_with(payload: SessionPayload) -> SessionLine {
+        SessionLine {
+            id: "entry-1".into(),
+            parent_id: Some("entry-0".into()),
+            timestamp: "2026-01-01T00:00:00Z".into(),
+            payload,
+            raw_payload: None,
+        }
+    }
+
+    fn colliding_payloads() -> Vec<SessionPayload> {
+        vec![
+            SessionPayload::TimelineFailure {
+                report_id: "report-1".into(),
+                message: "boom".into(),
+            },
+            SessionPayload::TimelineAnnotationDelivery {
+                annotation_id: "ann-1".into(),
+                delivery: ControlDelivery::Accepted,
+            },
+            SessionPayload::TimelineAnnotationReply {
+                annotation_id: "ann-1".into(),
+                text: "ok".into(),
+                created_at: 1,
+            },
+        ]
+    }
+
+    #[test]
+    fn payload_fields_never_collide_with_the_entry_id() {
+        for payload in colliding_payloads() {
+            let json = serde_json::to_string(&line_with(payload)).unwrap();
+            let parsed: SessionLine = serde_json::from_str(&json).unwrap_or_else(|err| {
+                panic!("a flattened payload broke the entry object: {err}\n{json}")
+            });
+            assert_eq!(parsed.id, "entry-1");
+            assert_eq!(parsed.parent_id.as_deref(), Some("entry-0"));
+        }
+    }
+
+    #[test]
+    fn legacy_duplicate_id_lines_are_recovered() {
+        // Written by older builds: the payload's `id` landed next to the entry `id`.
+        let cases = [
+            (
+                r#"{"id":"entry-1","parentId":"entry-0","timestamp":"t","type":"timeline_failure","id":"report-1","message":"boom"}"#,
+                "reportId",
+                "report-1",
+            ),
+            (
+                r#"{"id":"entry-1","parentId":"entry-0","timestamp":"t","type":"timeline_annotation_delivery","id":"ann-1","delivery":"accepted"}"#,
+                "annotationId",
+                "ann-1",
+            ),
+            (
+                r#"{"id":"entry-1","parentId":"entry-0","timestamp":"t","type":"timeline_annotation_reply","id":"ann-1","text":"ok","createdAt":1}"#,
+                "annotationId",
+                "ann-1",
+            ),
+        ];
+        for (line, field, value) in cases {
+            let parsed = SessionLine::from_jsonl(line)
+                .unwrap_or_else(|err| panic!("{field} line was not recovered: {err}\n{line}"));
+            assert_eq!(parsed.id, "entry-1", "entry id must stay the first id");
+            assert_eq!(parsed.parent_id.as_deref(), Some("entry-0"));
+            let json = serde_json::to_value(&parsed).unwrap();
+            assert_eq!(json[field], value);
+        }
+    }
+
+    #[test]
+    fn unrecoverable_malformed_lines_still_fail() {
+        assert!(SessionLine::from_jsonl(r#"{"id":"entry-1","type":"timeline_failure""#).is_err());
+        // A duplicate id on an entry type that never had the collision is not guessed at.
+        assert!(SessionLine::from_jsonl(
+            r#"{"id":"entry-1","timestamp":"t","type":"session_info","id":"x","name":null}"#
+        )
+        .is_err());
+    }
 }

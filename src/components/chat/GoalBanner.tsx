@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Target, Pause, Play, Check, Pencil, X, AlertCircle, CheckCircle2 } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
@@ -11,6 +11,7 @@ export interface GoalBannerProps {
 }
 
 export const GoalBanner: React.FC<GoalBannerProps> = ({ docked = false }) => {
+  const sessionId = useSessionStore((s) => s.current?.sessionId);
   const goal = useSessionStore((s) => s.current?.goalState ?? null);
   const draftGoalObjective = useSessionStore((s) => s.draftGoalObjective);
   const isRunning = useSessionStore((s) => s.isRunning);
@@ -27,6 +28,16 @@ export const GoalBanner: React.FC<GoalBannerProps> = ({ docked = false }) => {
   // Guards `handleResume` against double clicks. Must be declared before any early return:
   // hook count has to be constant across renders with and without a goal.
   const resumingRef = useRef(false);
+  const activeSessionRef = useRef(sessionId);
+  activeSessionRef.current = sessionId;
+
+  useEffect(() => {
+    cancelEditRef.current = true;
+    setEditing(false);
+    setEditDraft("");
+    setActionError(null);
+    resumingRef.current = false;
+  }, [sessionId, goal?.goalId]);
 
   const safeGoalAction = async (
     action: "set" | "edit" | "pause" | "resume" | "complete" | "clear",
@@ -112,11 +123,19 @@ export const GoalBanner: React.FC<GoalBannerProps> = ({ docked = false }) => {
   const handleResume = async () => {
     // A double click would otherwise send two continue prompts.
     if (resumingRef.current) return;
+    const originSessionId = sessionId;
     resumingRef.current = true;
     setActionError(null);
     try {
       const updated = await safeGoalAction("resume");
-      if (updated && updated.phase === "active" && !isRunning) {
+      const store = useSessionStore.getState();
+      if (
+        activeSessionRef.current === originSessionId &&
+        store.current?.sessionId === originSessionId &&
+        updated &&
+        updated.phase === "active" &&
+        !store.isRunning
+      ) {
         await sendPrompt(
           t("goal.continuePrompt", {
             used: updated.roundsUsed,
@@ -132,9 +151,13 @@ export const GoalBanner: React.FC<GoalBannerProps> = ({ docked = false }) => {
         );
       }
     } catch (err) {
-      setActionError(String(err));
+      if (activeSessionRef.current === originSessionId) {
+        setActionError(String(err));
+      }
     } finally {
-      resumingRef.current = false;
+      if (activeSessionRef.current === originSessionId) {
+        resumingRef.current = false;
+      }
     }
   };
 
@@ -176,6 +199,7 @@ export const GoalBanner: React.FC<GoalBannerProps> = ({ docked = false }) => {
             <input
               type="text"
               autoFocus
+              aria-label={t("goal.editBtn")}
               value={editDraft}
               onChange={(e) => setEditDraft(e.target.value)}
               onBlur={() => void commitEdit()}
@@ -278,7 +302,7 @@ export const GoalBanner: React.FC<GoalBannerProps> = ({ docked = false }) => {
       </div>
 
       {actionError && (
-        <div className="mt-1.5 text-[11px] text-danger pl-5">
+        <div role="alert" className="mt-1.5 text-[11px] text-danger pl-5">
           {actionError}
         </div>
       )}

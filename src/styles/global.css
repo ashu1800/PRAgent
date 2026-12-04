@@ -377,6 +377,10 @@ html[data-window="tray-menu"] #root {
   box-shadow: var(--dsw-shadow-composer);
 }
 
+.dsw-shadow-card {
+  box-shadow: var(--dsw-shadow-composer);
+}
+
 .dsw-shadow-popover {
   box-shadow: var(--dsw-shadow-popover);
 }
@@ -724,14 +728,21 @@ html[data-window="tray-menu"] #root {
   --dsh-claude-duration-tab-underline: 0.01ms;
   --dsh-claude-duration-flight: 0.01ms;
   --dsh-claude-duration-step: 0.01ms;
+  --dsh-claude-period-landed: 0.01ms;
 }
 
 [data-motion="reduced"] .transition,
 [data-motion="reduced"] .transition-colors,
 [data-motion="reduced"] .transition-opacity,
 [data-motion="reduced"] .transition-all,
-[data-motion="reduced"] .transition-transform {
+[data-motion="reduced"] .transition-transform,
+[data-motion="reduced"] .transition-shadow,
+[data-motion="reduced"] .dsh-smooth-caret {
   transition-duration: 0.001ms !important;
+}
+
+[data-motion="reduced"] .dsh-hero-enter {
+  animation: none !important;
 }
 
 [data-motion="reduced"] .animate-spin,
@@ -903,6 +914,7 @@ html[data-window="tray-menu"] #root {
   display: inline-flex;
   align-items: center;
   gap: 0.28em;
+  max-width: 100%;
   vertical-align: -0.15em;
   padding: 0 1px;
   border: 0;
@@ -917,6 +929,12 @@ html[data-window="tray-menu"] #root {
   text-decoration-thickness: 1.5px;
   text-underline-offset: 2px;
   white-space: nowrap;
+}
+
+.pragent-file-chip > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 a.pragent-file-chip,
@@ -1026,6 +1044,12 @@ a.pragent-file-chip code.pragent-file-chip > svg {
 
 .dsh-smooth-caret[data-typing="false"] {
   animation: dsh-caret-blink 1000ms ease-in-out infinite;
+}
+
+[data-motion="reduced"] .dsh-smooth-caret[data-typing="false"],
+[data-motion="reduced"] .dsh-smooth-caret {
+  animation: none !important;
+  transition: none !important;
 }
 
 /* CSS Custom Highlight 8-step streaming reveal (`useChatReveal`) */

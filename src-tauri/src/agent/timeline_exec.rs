@@ -654,7 +654,7 @@ pub async fn handle_timeline_tool(
                 }
             } else {
                 mgr.append_payload(SessionPayload::TimelineAnnotationReply {
-                    id: id.clone(),
+                    annotation_id: id.clone(),
                     text,
                     created_at: Utc::now().timestamp_millis(),
                 })?;

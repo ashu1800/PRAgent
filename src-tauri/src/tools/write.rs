@@ -89,21 +89,61 @@ impl AgentTool for WriteTool {
         }
 
         const MAX_DIFF_PREV_BYTES: u64 = 2 * 1024 * 1024;
+        const ENCODING_SNIFF_BYTES: usize = 64 * 1024;
+        let mut oversized_existing = false;
         let old_snapshot = if resolved.exists() {
-            match tokio::fs::metadata(&resolved).await {
-                Ok(m) if m.len() <= MAX_DIFF_PREV_BYTES => {
-                    tokio::fs::read_to_string(&resolved).await.ok()
+            let meta = tokio::fs::metadata(&resolved).await?;
+            if meta.len() > MAX_DIFF_PREV_BYTES {
+                oversized_existing = true;
+                use tokio::io::AsyncReadExt;
+                let mut f = tokio::fs::File::open(&resolved).await?;
+                let mut sample = vec![0u8; ENCODING_SNIFF_BYTES];
+                let n = f.read(&mut sample).await?;
+                sample.truncate(n);
+                // Keep a UTF-8 sample clean at the end boundary so a partial code point at 64KB
+                // does not look like legacy encoding.
+                while !sample.is_empty()
+                    && std::str::from_utf8(&sample).is_err()
+                    && sample.len() > n.saturating_sub(4)
+                {
+                    if sample
+                        .last()
+                        .is_some_and(|b| (*b & 0xC0) == 0x80 || (*b & 0x80) == 0)
+                    {
+                        sample.pop();
+                    } else {
+                        sample.pop();
+                        break;
+                    }
                 }
-                _ => None,
+                if let Some(err_hint) = detect_non_utf8_overwrite_hint(&sample, &resolved) {
+                    return Ok(ToolExecutionOutput {
+                        content: vec![ToolResultContentPart::Text { text: err_hint }],
+                        is_error: true,
+                        details: None,
+                    });
+                }
+                None
+            } else {
+                let raw_bytes = tokio::fs::read(&resolved).await?;
+                if let Some(err_hint) = detect_non_utf8_overwrite_hint(&raw_bytes, &resolved) {
+                    return Ok(ToolExecutionOutput {
+                        content: vec![ToolResultContentPart::Text { text: err_hint }],
+                        is_error: true,
+                        details: None,
+                    });
+                }
+                String::from_utf8(raw_bytes).ok()
             }
         } else {
             None
         };
 
         let old_content = old_snapshot.as_deref().unwrap_or_default();
-        let existed_non_empty = !old_content.is_empty();
+        let existed_non_empty = oversized_existing || !old_content.is_empty();
         let disk_content = preserve_bom_and_eol(old_content, content);
-        let unchanged = old_snapshot.as_deref() == Some(disk_content.as_str());
+        let unchanged =
+            !oversized_existing && old_snapshot.as_deref() == Some(disk_content.as_str());
         let pending = ctx.file_rewind.as_ref().and_then(|_| {
             FileRewindRecorder::capture(&ctx.cwd, &resolved, old_snapshot.as_deref(), &disk_content)
         });
@@ -124,10 +164,18 @@ impl AgentTool for WriteTool {
             .strip_prefix('\u{FEFF}')
             .unwrap_or(content)
             .replace("\r\n", "\n");
-        let (diff, hunks, added, removed, first_changed) =
-            build_structured_diff(&diff_old, &diff_new);
+        let (diff, hunks, added, removed, first_changed) = if oversized_existing {
+            (String::new(), Vec::new(), 0, 0, None)
+        } else {
+            build_structured_diff(&diff_old, &diff_new)
+        };
 
-        let message = if existed_non_empty {
+        let message = if oversized_existing {
+            format!(
+                "Successfully wrote {} bytes to {raw_path} (overwrote >2MB file; diff omitted; prefer `edit` for targeted edits).",
+                disk_content.len()
+            )
+        } else if existed_non_empty {
             format!(
                 "Successfully wrote {} bytes to {raw_path} (+{added} -{removed}, overwrote existing file; prefer `edit` for targeted edits).",
                 disk_content.len()
@@ -150,11 +198,31 @@ impl AgentTool for WriteTool {
                 "removedLines": removed,
                 "firstChangedLine": first_changed,
                 "overwroteExisting": existed_non_empty,
+                "diffOmitted": oversized_existing,
                 "fileUnchanged": unchanged,
                 "fileRewindId": checkpoint.as_ref().map(|(id, _)| id),
                 "recordedPath": checkpoint.as_ref().map(|(_, path)| path),
             })),
         })
+    }
+}
+
+fn detect_non_utf8_overwrite_hint(raw_bytes: &[u8], resolved: &std::path::Path) -> Option<String> {
+    if raw_bytes.is_empty() || std::str::from_utf8(raw_bytes).is_ok() {
+        return None;
+    }
+    let display = format_display_path(resolved);
+    match crate::text_encoding::decode_text(raw_bytes) {
+        Some(decoded) if !decoded.is_utf8() => {
+            let encoding = decoded.encoding.to_uppercase();
+            Some(format!(
+                "Refusing to overwrite non-UTF-8 file (detected {encoding}): {display}. The write tool only writes UTF-8; convert it first, e.g. `iconv -f {encoding} -t UTF-8 \"{display}\" > \"{display}.tmp\" && mv \"{display}.tmp\" \"{display}\"`."
+            ))
+        }
+        None => Some(format!(
+            "Refusing to overwrite binary / non-UTF-8 file: {display}. Use `bash` to inspect or modify raw bytes safely."
+        )),
+        _ => None,
     }
 }
 

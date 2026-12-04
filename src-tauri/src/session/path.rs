@@ -175,7 +175,7 @@ fn read_session_summary(path: &Path) -> AppResult<Option<SessionSummary>> {
                 continue;
             }
             entry_count += 1;
-            if let Ok(parsed) = serde_json::from_str::<SessionLine>(&line) {
+            if let Ok(parsed) = SessionLine::from_jsonl(&line) {
                 match parsed.payload {
                     SessionPayload::SessionInfo { name: Some(val) } => {
                         name = Some(val);
@@ -214,7 +214,7 @@ fn read_session_summary(path: &Path) -> AppResult<Option<SessionSummary>> {
         if file.seek(SeekFrom::Start(tail_start)).is_ok() && file.read_to_string(&mut tail).is_ok()
         {
             for line in tail.lines().rev() {
-                let Ok(parsed) = serde_json::from_str::<SessionLine>(line) else {
+                let Ok(parsed) = SessionLine::from_jsonl(line) else {
                     continue;
                 };
                 if let SessionPayload::SessionInfo { name: Some(latest) } = parsed.payload {

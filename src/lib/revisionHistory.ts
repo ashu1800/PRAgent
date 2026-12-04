@@ -21,27 +21,49 @@ interface RevisionState {
 }
 
 const STORAGE_KEY = "pragent-revision-lineage-v1";
+const MAX_REVISION_RECORDS = 300;
+let cachedState: RevisionState | null = null;
+
+function rebuildSupersededPaths(records: RevisionRecord[], existing: string[]): string[] {
+  const fromRecords = new Set<string>();
+  for (const r of records) {
+    if (r.parentSessionPath && r.parentSessionPath !== r.sessionPath) {
+      fromRecords.add(r.parentSessionPath);
+    }
+  }
+  // Keep record-backed parents first so retained records never lose their superseded marker.
+  const extras = existing.filter((p) => !fromRecords.has(p));
+  const remaining = Math.max(0, MAX_REVISION_RECORDS - fromRecords.size);
+  return [...fromRecords, ...extras.slice(-remaining)];
+}
 
 function loadState(): RevisionState {
+  if (cachedState) return cachedState;
   if (typeof localStorage === "undefined") {
     return { records: [], supersededPaths: [] };
   }
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { records: [], supersededPaths: [] };
+    if (!raw) {
+      cachedState = { records: [], supersededPaths: [] };
+      return cachedState;
+    }
     const parsed = JSON.parse(raw) as Partial<RevisionState>;
-    return {
-      records: Array.isArray(parsed.records) ? parsed.records.slice(-300) : [],
-      supersededPaths: Array.isArray(parsed.supersededPaths)
-        ? parsed.supersededPaths.slice(-300)
-        : [],
+    const records = Array.isArray(parsed.records) ? parsed.records.slice(-MAX_REVISION_RECORDS) : [];
+    const rawSuperseded = Array.isArray(parsed.supersededPaths) ? parsed.supersededPaths : [];
+    cachedState = {
+      records,
+      supersededPaths: rebuildSupersededPaths(records, rawSuperseded),
     };
+    return cachedState;
   } catch {
-    return { records: [], supersededPaths: [] };
+    cachedState = { records: [], supersededPaths: [] };
+    return cachedState;
   }
 }
 
 function saveState(state: RevisionState): void {
+  cachedState = state;
   if (typeof localStorage === "undefined") return;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
@@ -52,15 +74,19 @@ function saveState(state: RevisionState): void {
 
 export function recordRevision(record: RevisionRecord): void {
   const state = loadState();
-  const nextRecords = state.records.filter((r) => r.sessionPath !== record.sessionPath);
-  nextRecords.push(record);
-  const supersededSet = new Set(state.supersededPaths);
-  if (record.parentSessionPath && record.parentSessionPath !== record.sessionPath) {
-    supersededSet.add(record.parentSessionPath);
-  }
+  const nextRecords = state.records
+    .filter((r) => r.sessionPath !== record.sessionPath)
+    .concat(record)
+    .slice(-MAX_REVISION_RECORDS);
+  const nextSuperseded = rebuildSupersededPaths(
+    nextRecords,
+    record.parentSessionPath && record.parentSessionPath !== record.sessionPath
+      ? [...state.supersededPaths, record.parentSessionPath]
+      : state.supersededPaths
+  );
   saveState({
-    records: nextRecords.slice(-300),
-    supersededPaths: [...supersededSet].slice(-300),
+    records: nextRecords,
+    supersededPaths: nextSuperseded,
   });
 }
 

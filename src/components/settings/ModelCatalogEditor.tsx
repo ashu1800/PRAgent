@@ -41,13 +41,18 @@ export function parseTokenCountK(raw: string, fallback: number): number {
   const clean = raw.trim().toUpperCase().replace(/,/g, "");
   if (!clean) return fallback;
   if (clean.endsWith("M")) {
-    const num = Number.parseFloat(clean.slice(0, -1));
+    const body = clean.slice(0, -1);
+    if (!/^\d+(?:\.\d+)?$/.test(body)) return fallback;
+    const num = Number.parseFloat(body);
     return Number.isFinite(num) && num > 0 ? Math.round(num * 1_000_000) : fallback;
   }
   if (clean.endsWith("K")) {
-    const num = Number.parseFloat(clean.slice(0, -1));
+    const body = clean.slice(0, -1);
+    if (!/^\d+(?:\.\d+)?$/.test(body)) return fallback;
+    const num = Number.parseFloat(body);
     return Number.isFinite(num) && num > 0 ? Math.round(num * 1_000) : fallback;
   }
+  if (!/^\d+$/.test(clean)) return fallback;
   const num = Number.parseInt(clean, 10);
   return Number.isFinite(num) && num > 0 ? num : fallback;
 }
@@ -94,6 +99,10 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    setFetchInfo(null);
+  }, [providerId, baseUrl, protocol]);
 
   const getUid = (obj: object): string => {
     const pinned = uidMapRef.current.get(obj);
@@ -309,140 +318,149 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
             <span />
           </div>
 
-          {models.map((m, idx) => {
-            const uid = getUid(m);
-            const isExpanded = Boolean(expandedIds[uid]);
-            const inputTypes = m.input || ["text"];
-            const hasText = inputTypes.includes("text");
-            const hasImage = inputTypes.includes("image");
-            const levels = m.reasoningLevels || [];
+          {(() => {
+            const seenUids = new Set<string>();
+            return models.map((m, idx) => {
+              const baseUid = getUid(m);
+              const uid = seenUids.has(baseUid) ? `${baseUid}::dup-${idx}` : baseUid;
+              seenUids.add(uid);
+              const isExpanded = Boolean(expandedIds[uid]);
+              const inputTypes = m.input || ["text"];
+              const hasText = inputTypes.includes("text");
+              const hasImage = inputTypes.includes("image");
+              const levels = m.reasoningLevels || [];
 
-            const ctxKey = `${uid}-ctx`;
-            const maxKey = `${uid}-max`;
-            const keepKey = `${uid}-keep`;
-            const keepDescriptionId = `${fieldId}-${idx}-compaction`;
-            const keepInvalid = !validModelCompactionBudget(m.compactionKeepRecentTokens);
+              const ctxKey = `${uid}-ctx`;
+              const maxKey = `${uid}-max`;
+              const keepKey = `${uid}-keep`;
+              const keepDescriptionId = `${fieldId}-${idx}-compaction`;
+              const keepInvalid = !validModelCompactionBudget(m.compactionKeepRecentTokens);
 
-            return (
-              <div
-                key={uid}
-                draggable={dragArmedIdx === idx}
-                onDragStart={(e) => {
-                  if (dragArmedIdx !== idx) {
-                    e.preventDefault();
-                    return;
-                  }
-                  setDragIdx(idx);
-                }}
-                onDragEnd={() => {
-                  setDragIdx(null);
-                  setDragArmedIdx(null);
-                }}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={() => handleDrop(idx)}
-                className={`rounded-xl border-[0.5px] border-bd-strong bg-surface/50 px-3 py-2.5 transition-colors ${
-                  dragIdx === idx ? "opacity-60" : ""
-                }`}
-              >
-                {/* Row Header: ≡ | Model ID input | Display Name input | > | Trash */}
-                <div className="grid grid-cols-[14px_1fr_1fr_24px_24px] items-center gap-2">
-                  <span
-                    onMouseDown={() => setDragArmedIdx(idx)}
-                    onMouseUp={() => setDragArmedIdx(null)}
-                    className="text-tx-muted hover:text-tx-secondary cursor-grab flex justify-center"
-                    title="Drag to reorder"
-                  >
-                    <GripVertical className="w-3.5 h-3.5" />
-                  </span>
+              return (
+                <div
+                  key={uid}
+                  draggable={dragArmedIdx === idx}
+                  onDragStart={(e) => {
+                    if (dragArmedIdx !== idx) {
+                      e.preventDefault();
+                      return;
+                    }
+                    setDragIdx(idx);
+                  }}
+                  onDragEnd={() => {
+                    setDragIdx(null);
+                    setDragArmedIdx(null);
+                  }}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={() => handleDrop(idx)}
+                  className={`rounded-xl border-[0.5px] border-bd-strong bg-surface/50 px-3 py-2.5 transition-colors ${
+                    dragIdx === idx ? "opacity-60" : ""
+                  }`}
+                >
+                  {/* Row Header: ≡ | Model ID input | Display Name input | > | Trash */}
+                  <div className="grid grid-cols-[14px_1fr_1fr_24px_24px] items-center gap-2">
+                    <span
+                      onMouseDown={() => setDragArmedIdx(idx)}
+                      onMouseUp={() => setDragArmedIdx(null)}
+                      className="text-tx-muted hover:text-tx-secondary cursor-grab flex justify-center"
+                      title={t("models.dragReorder")}
+                      aria-label={t("models.dragReorder")}
+                    >
+                      <GripVertical className="w-3.5 h-3.5" />
+                    </span>
 
-                  <input
-                    type="text"
-                    value={m.id}
-                    onChange={(e) => updateModelAt(idx, { id: e.target.value })}
-                    placeholder={t("models.modelIdInputPlaceholder")}
-                    title={t("models.colModelId")}
-                    className="w-full min-w-0 rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 font-mono text-[12px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus"
-                  />
+                    <input
+                      type="text"
+                      aria-label={t("models.colModelId")}
+                      value={m.id}
+                      onChange={(e) => updateModelAt(idx, { id: e.target.value })}
+                      placeholder={t("models.modelIdInputPlaceholder")}
+                      title={t("models.colModelId")}
+                      className="w-full min-w-0 rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 font-mono text-[12px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus"
+                    />
 
-                  <input
-                    type="text"
-                    value={m.name ?? ""}
-                    onChange={(e) => updateModelAt(idx, { name: e.target.value })}
-                    placeholder={t("models.displayNameInputPlaceholder")}
-                    title={t("models.colDisplayName")}
-                    className="w-full min-w-0 rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 text-[12px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus"
-                  />
+                    <input
+                      type="text"
+                      aria-label={t("models.colDisplayName")}
+                      value={m.name ?? ""}
+                      onChange={(e) => updateModelAt(idx, { name: e.target.value })}
+                      placeholder={t("models.displayNameInputPlaceholder")}
+                      title={t("models.colDisplayName")}
+                      className="w-full min-w-0 rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 text-[12px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus"
+                    />
 
-                  <button
-                    type="button"
-                    onClick={() => toggleExpand(uid)}
-                    aria-label={m.name || m.id || t("models.catalogTitle")}
-                    aria-expanded={isExpanded}
-                    className="flex h-6 w-6 items-center justify-center rounded-md text-tx-tertiary hover:bg-hover hover:text-tx-primary cursor-pointer"
-                  >
-                    {isExpanded ? (
-                      <ChevronDown className="w-3.5 h-3.5" />
-                    ) : (
-                      <ChevronRight className="w-3.5 h-3.5" />
-                    )}
-                  </button>
-
-                  <Tooltip content={t("models.removeModel")}>
                     <button
                       type="button"
-                      onClick={() => removeModelAt(idx)}
-                      className="flex h-6 w-6 items-center justify-center rounded-md text-tx-tertiary hover:bg-danger-bg hover:text-danger cursor-pointer"
-                      aria-label={t("models.removeModel")}
+                      onClick={() => toggleExpand(uid)}
+                      aria-label={m.name || m.id || t("models.catalogTitle")}
+                      aria-expanded={isExpanded}
+                      className="flex h-6 w-6 items-center justify-center rounded-md text-tx-tertiary hover:bg-hover hover:text-tx-primary cursor-pointer"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      {isExpanded ? (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      )}
                     </button>
-                  </Tooltip>
-                </div>
 
-                {/* Expanded Model Config Body */}
-                {isExpanded && (
-                  <div className="mt-3 pl-5 pr-1 space-y-3">
-                    {/* Context Window & Max Output Tokens */}
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-[11px] text-tx-secondary mb-1">
-                          {t("models.contextWindowLabel")}
-                        </label>
-                        <input
-                          type="text"
-                          value={
-                            tokenDrafts[ctxKey] ?? formatTokenCountK(m.contextWindow ?? 128_000)
-                          }
-                          onChange={(e) => {
-                            const raw = e.target.value;
-                            setTokenDrafts((prev) => ({ ...prev, [ctxKey]: raw }));
-                            const parsed = parseTokenCountK(raw, -1);
-                            if (parsed > 0) {
-                              updateModelAt(idx, { contextWindow: parsed });
+                    <Tooltip content={t("models.removeModel")}>
+                      <button
+                        type="button"
+                        onClick={() => removeModelAt(idx)}
+                        className="flex h-6 w-6 items-center justify-center rounded-md text-tx-tertiary hover:bg-danger-bg hover:text-danger cursor-pointer"
+                        aria-label={t("models.removeModel")}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </Tooltip>
+                  </div>
+
+                  {/* Expanded Model Config Body */}
+                  {isExpanded && (
+                    <div className="mt-3 pl-5 pr-1 space-y-3">
+                      {/* Context Window & Max Output Tokens */}
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label htmlFor={`${fieldId}-${ctxKey}`} className="block text-[11px] text-tx-secondary mb-1">
+                            {t("models.contextWindowLabel")}
+                          </label>
+                          <input
+                            id={`${fieldId}-${ctxKey}`}
+                            type="text"
+                            value={
+                              tokenDrafts[ctxKey] ?? formatTokenCountK(m.contextWindow ?? 128_000)
                             }
-                          }}
-                          onBlur={(e) => {
-                            const parsed = parseTokenCountK(
-                              e.target.value,
-                              m.contextWindow ?? 128_000
-                            );
-                            setTokenDrafts((prev) => {
-                              const next = { ...prev };
-                              delete next[ctxKey];
-                              return next;
-                            });
-                            updateModelAt(idx, { contextWindow: parsed });
-                          }}
-                          className="w-full rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 font-mono text-[12px] text-tx-primary focus:outline-none focus:border-bd-focus"
-                        />
-                      </div>
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              setTokenDrafts((prev) => ({ ...prev, [ctxKey]: raw }));
+                              const parsed = parseTokenCountK(raw, -1);
+                              if (parsed > 0) {
+                                updateModelAt(idx, { contextWindow: parsed });
+                              }
+                            }}
+                            onBlur={(e) => {
+                              const parsed = parseTokenCountK(
+                                e.target.value,
+                                m.contextWindow ?? 128_000
+                              );
+                              setTokenDrafts((prev) => {
+                                const next = { ...prev };
+                                delete next[ctxKey];
+                                return next;
+                              });
+                              updateModelAt(idx, { contextWindow: parsed });
+                            }}
+                            className="w-full rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 font-mono text-[12px] text-tx-primary focus:outline-none focus:border-bd-focus"
+                          />
+                        </div>
 
-                      <div>
-                        <label className="block text-[11px] text-tx-secondary mb-1">
-                          {t("models.maxOutputLabel")}
-                        </label>
-                        <input
-                          type="text"
+                        <div>
+                          <label htmlFor={`${fieldId}-${maxKey}`} className="block text-[11px] text-tx-secondary mb-1">
+                            {t("models.maxOutputLabel")}
+                          </label>
+                          <input
+                            id={`${fieldId}-${maxKey}`}
+                            type="text"
                           value={
                             tokenDrafts[maxKey] ?? formatTokenCountK(m.maxTokens ?? 16_000)
                           }
@@ -562,12 +580,14 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                               placeholder="0"
                               onChange={(e) => {
                                 const raw = e.target.value;
+                                const parsed = raw === "" ? 0 : Number(raw);
+                                if (raw !== "" && (!Number.isFinite(parsed) || parsed < 0)) return;
                                 const nextCost = {
                                   input: m.cost?.input ?? 0,
                                   output: m.cost?.output ?? 0,
                                   cacheRead: m.cost?.cacheRead ?? 0,
                                   cacheWrite: m.cost?.cacheWrite ?? 0,
-                                  [field]: raw === "" ? 0 : Number(raw),
+                                  [field]: parsed,
                                 };
                                 const allZero =
                                   raw === "" &&
@@ -598,7 +618,11 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                             <div className="flex items-center gap-2 min-w-0">
                               <span className="inline-flex items-center gap-1.5 text-[11px] text-tx-secondary">
                                 <span>{t("models.reasoningLevels")}</span>
-                                <HelpCircle className="w-3.5 h-3.5 text-tx-muted" />
+                                <Tooltip content={t("models.reasoningLevelsTooltip")}>
+                                  <span className="inline-flex items-center text-tx-muted">
+                                    <HelpCircle className="w-3.5 h-3.5" />
+                                  </span>
+                                </Tooltip>
                               </span>
                               {canAutoFillLevels && (
                                 <button
@@ -644,8 +668,9 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                   </div>
                 )}
               </div>
-            );
-          })}
+              );
+            });
+          })()}
         </div>
       )}
 

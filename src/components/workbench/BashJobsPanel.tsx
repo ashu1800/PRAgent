@@ -132,7 +132,7 @@ function BashJobRow({ job, sessionId, expanded, onToggle }: {
     <div className="min-w-0 rounded-lg border border-bd-subtle bg-surface/60">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 py-1.5">
         <button type="button" aria-expanded={expanded} aria-controls={expanded ? outputId : undefined} onClick={onToggle}
-          className="flex min-h-9 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md p-1 text-left hover:bg-hover focus-visible:outline-2 focus-visible:outline-bd-focus">
+          className="flex min-h-9 min-w-[160px] flex-1 cursor-pointer items-center gap-1.5 rounded-md p-1 text-left hover:bg-hover focus-visible:outline-2 focus-visible:outline-bd-focus">
           <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 ${expanded ? "rotate-90" : ""}`} />
           <span className="min-w-0">
             <code className="block truncate text-tx-primary" title={job.command}>{job.command}</code>
@@ -179,14 +179,16 @@ function JobOutput({ id, sessionId, job }: { id: string; sessionId: string; job:
       </dl>
       {error && <p role="alert" className="break-words text-danger">{error}</p>}
       {value?.error && <p role="alert" className="break-words text-danger">{value.error}</p>}
-      <pre ref={outputRef} tabIndex={0} aria-label={t("jobs.output")}
-        onScroll={(event) => {
-          const output = event.currentTarget;
-          followTail.current = output.scrollHeight - output.scrollTop - output.clientHeight < 12;
-        }}
-        className="max-h-56 overflow-auto overscroll-contain whitespace-pre-wrap break-all rounded-md bg-code p-2 text-tx-primary focus-visible:outline-2 focus-visible:outline-bd-focus">
-        {value?.output || t(value ? "jobs.noOutput" : "jobs.loading")}
-      </pre>
+      {(value || !error) && (
+        <pre ref={outputRef} tabIndex={0} aria-label={t("jobs.output")}
+          onScroll={(event) => {
+            const output = event.currentTarget;
+            followTail.current = output.scrollHeight - output.scrollTop - output.clientHeight < 12;
+          }}
+          className="max-h-56 overflow-auto overscroll-contain whitespace-pre-wrap break-all rounded-md bg-code p-2 text-tx-primary focus-visible:outline-2 focus-visible:outline-bd-focus">
+          {value?.output || t(value ? "jobs.noOutput" : "jobs.loading")}
+        </pre>
+      )}
       {value?.outputTruncated && <p className="text-tx-secondary">{t("jobs.outputTruncated")}</p>}
     </div>
   );

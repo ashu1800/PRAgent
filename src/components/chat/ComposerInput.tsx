@@ -13,12 +13,26 @@ interface ComposerInputProps {
   value: string;
   disabled: boolean;
   placeholder: string;
+  ariaExpanded?: boolean;
+  ariaControls?: string;
+  ariaActiveDescendant?: string;
   onChange: (value: string) => void;
   onKeyDown: KeyboardEventHandler<HTMLDivElement>;
   onPaste: ClipboardEventHandler<HTMLDivElement>;
 }
 
-export function ComposerInput({ editorRef, value, disabled, placeholder, onChange, onKeyDown, onPaste }: ComposerInputProps) {
+export function ComposerInput({
+  editorRef,
+  value,
+  disabled,
+  placeholder,
+  ariaExpanded,
+  ariaControls,
+  ariaActiveDescendant,
+  onChange,
+  onKeyDown,
+  onPaste,
+}: ComposerInputProps) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const smoothCaretEnabled = useAppStore((s) => s.experience.smoothCaretEnabled);
   const caret = useSmoothCaret(editorRef, wrapperRef, smoothCaretEnabled && !disabled);
@@ -51,6 +65,9 @@ export function ComposerInput({ editorRef, value, disabled, placeholder, onChang
         role="textbox"
         aria-label={placeholder}
         aria-multiline="true"
+        aria-expanded={ariaExpanded}
+        aria-controls={ariaControls}
+        aria-activedescendant={ariaActiveDescendant}
         aria-disabled={disabled || undefined}
         contentEditable={!disabled}
         onInput={(event) => onChange(readComposerEditor(event.currentTarget))}

@@ -272,13 +272,15 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
 
     const toggleExpanded = () => {
       markUserLayoutIntent();
-      setExpanded((prev) => {
-        const next = !prev;
-        if (next) {
-          setManualPaused(false);
-        }
-        return next;
-      });
+      const next = !expanded;
+      if (next) {
+        lastScrollTopRef.current = 0;
+        programmaticScrollTopRef.current = null;
+        programmaticScrollUntilRef.current = 0;
+        manualScrollModeRef.current = false;
+        setManualScrollMode(false);
+      }
+      setExpanded(next);
     };
 
     return (

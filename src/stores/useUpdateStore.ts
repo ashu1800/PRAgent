@@ -41,10 +41,13 @@ interface UpdateStoreState {
 }
 
 const DEFAULT_RELEASES_URL = "https://github.com/ashu1800/PRAgent/releases";
+let updateCheckInFlight = false;
+let updateCheckSeq = 0;
+let relaunchTimer: number | null = null;
 
 export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
   status: "idle",
-  currentVersion: "0.3.2",
+  currentVersion: "0.4.27",
   releaseUrl: DEFAULT_RELEASES_URL,
   availableUpdate: null,
   downloadedBytes: 0,
@@ -57,7 +60,7 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
 
   async checkForUpdates(silent = false) {
     const curStatus = get().status;
-    if (curStatus === "checking" || curStatus === "downloading" || curStatus === "installed") {
+    if (updateCheckInFlight || curStatus === "checking" || curStatus === "downloading" || curStatus === "installed") {
       return null;
     }
     // Background polling is throttled; an explicit user check always goes through.
@@ -65,11 +68,18 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
     if (silent && lastCheckedAt !== null && Date.now() - lastCheckedAt < 60_000) {
       return null;
     }
+    updateCheckInFlight = true;
+    const seq = ++updateCheckSeq;
     if (!silent) {
       set({ status: "checking", error: null });
     }
     try {
       const res = await api.appCheckUpdate();
+      if (seq !== updateCheckSeq) return null;
+      const latestStatus = get().status;
+      if (latestStatus === "downloading" || latestStatus === "installed") {
+        return res;
+      }
       if (res.available && res.version) {
         const dismissed = get().dismissedVersion;
         set({
@@ -98,6 +108,7 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
       }
       return res;
     } catch (err) {
+      if (seq !== updateCheckSeq) return null;
       const msg = err instanceof Error ? err.message : String(err);
       if (silent) {
         // Keep silent background checks non-intrusive on offline/unreleased environments.
@@ -105,12 +116,16 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
         set({ lastCheckedAt: Date.now() });
         return null;
       }
-      set({
-        status: "error",
-        error: msg,
-        lastCheckedAt: Date.now(),
-      });
+      if (get().status !== "downloading" && get().status !== "installed") {
+        set({
+          status: "error",
+          error: msg,
+          lastCheckedAt: Date.now(),
+        });
+      }
       return null;
+    } finally {
+      if (seq === updateCheckSeq) updateCheckInFlight = false;
     }
   },
 
@@ -167,7 +182,11 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
     }
     const ok = await state.installUpdate();
     if (ok) {
-      window.setTimeout(() => {
+      if (relaunchTimer !== null) {
+        window.clearTimeout(relaunchTimer);
+      }
+      relaunchTimer = window.setTimeout(() => {
+        relaunchTimer = null;
         // The user may have closed the progress modal during the grace period; do not relaunch
         // underneath them, the modal's "Relaunch" button still calls startUpdateFlow again.
         if (get().modalOpen) void get().relaunchApp();
@@ -176,7 +195,12 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
   },
 
   async relaunchApp() {
-    await api.appRelaunch();
+    try {
+      await api.appRelaunch();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ status: "error", error: msg });
+    }
   },
 
   openUpdateModal() {
@@ -184,6 +208,10 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
   },
 
   closeUpdateModal() {
+    if (relaunchTimer !== null) {
+      window.clearTimeout(relaunchTimer);
+      relaunchTimer = null;
+    }
     set({ modalOpen: false });
   },
 

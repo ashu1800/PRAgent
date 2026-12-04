@@ -352,6 +352,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const scrollAnchorRef = useRef<HTMLElement | null>(null);
   // Set while the smooth "back to bottom" animation owns the scroll position.
   const smoothToBottomRef = useRef(false);
+  const smoothToBottomTimerRef = useRef<number | null>(null);
   const suppressAutoStickUntilRef = useRef(0);
   // Streaming glide: the content is pushed back down by each pinned growth and
   // drawn back to rest on the compositor via WAAPI, so the text walks instead of jumping.
@@ -425,6 +426,11 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     prevTurnCountForSpacerRef.current = null;
     resetBottomSpacer();
     stopSlide();
+    smoothToBottomRef.current = false;
+    if (smoothToBottomTimerRef.current !== null) {
+      clearTimeout(smoothToBottomTimerRef.current);
+      smoothToBottomTimerRef.current = null;
+    }
     if (jumpRafRef.current !== null) {
       cancelAnimationFrame(jumpRafRef.current);
       jumpRafRef.current = null;
@@ -751,9 +757,11 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         return false;
       }
       const contentHeight = contentRef.current.getBoundingClientRect().height;
+      const footerHeightPx = footerRef.current ? footerRef.current.getBoundingClientRect().height : 0;
       const trimmed = trimBottomSpacerOnIdleScroll({
         currentSpacerPx: bottomSpacerPxRef.current,
         contentHeight,
+        footerHeightPx,
         scrollTop: el.scrollTop,
         clientHeight: el.clientHeight,
         movedDown,
@@ -1017,8 +1025,12 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         stopSlide();
       }
 
-      if (smoothToBottomRef.current && (distance < 4 || el.scrollTop <= 0)) {
+      if (smoothToBottomRef.current && distance < 4) {
         smoothToBottomRef.current = false;
+        if (smoothToBottomTimerRef.current !== null) {
+          clearTimeout(smoothToBottomTimerRef.current);
+          smoothToBottomTimerRef.current = null;
+        }
       }
       // After a deliberate scroll-up, re-stick only when the reader genuinely
       // scrolled back to the bottom (not when a collapse brought the floor up to them).
@@ -1176,8 +1188,12 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       return;
     }
     smoothToBottomRef.current = true;
+    if (smoothToBottomTimerRef.current !== null) {
+      clearTimeout(smoothToBottomTimerRef.current);
+    }
     el.scrollTo({ top: target, behavior: "smooth" });
-    window.setTimeout(() => {
+    smoothToBottomTimerRef.current = window.setTimeout(() => {
+      smoothToBottomTimerRef.current = null;
       if (!smoothToBottomRef.current) return;
       smoothToBottomRef.current = false;
       if (autoStickRef.current) reconcileScroll("bottom");
@@ -1260,7 +1276,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       setWsMenuOpen(false);
       await createNewSession(target);
     } catch (err) {
-      console.error("Failed to open workspace folder:", err);
+      appToast.error(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -1329,6 +1345,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       {dragOverlay}
       {sessionId && (
         <TurnNavigator
+          key={sessionId}
           entries={entries}
           activeTurnId={activeTurnId}
           onSelectTurn={handleJumpTurn}
@@ -1393,6 +1410,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
           })}
 
           <StreamingTurnSection
+            key={sessionId ?? "__empty__"}
             hideThinking={hideThinking}
             skipPartsCount={mergedLiveProcessParts.length}
             suppressTrailingWait={Boolean(
@@ -1413,7 +1431,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         </div>
 
         {/* Sticky Docked Composer */}
-        <div ref={footerRef} className="sticky bottom-0 z-10 mt-auto min-w-0 dsw-composer-seat pt-7 pb-2.5">
+        <div ref={footerRef} className="sticky bottom-0 z-30 mt-auto min-w-0 dsw-composer-seat pt-7 pb-2.5">
           <div className="relative mx-auto w-full min-w-0 max-w-[772px]">
             <ScrollToBottomPill visible={!autoStick} isRunning={isRunningInSession} onClick={scrollToBottom} />
             <div className="pointer-events-none absolute bottom-full left-0 right-0 z-10 mb-1.5 flex justify-center">
@@ -1582,13 +1600,13 @@ const ScrollToBottomPill: React.FC<{
           tabIndex={visible ? 0 : -1}
           aria-hidden={!visible}
           aria-label={visible ? t("chat.scrollToBottom") : undefined}
-          className={`pointer-events-auto flex items-center gap-1.5 rounded-full bg-elevated dsw-shadow-popover transition-colors cursor-pointer ${
+          className={`flex items-center gap-1.5 rounded-full bg-elevated dsw-shadow-popover transition-colors cursor-pointer ${
             hasAction
               ? "h-8 border border-warning/40 px-2.5 text-[11px] font-medium text-warning hover:bg-hover-solid"
               : isRunning
                 ? "h-8 border border-bd-subtle px-2.5 text-[11px] font-medium text-tx-secondary hover:bg-hover-solid hover:text-tx-primary"
                 : "h-8 w-8 justify-center text-tx-primary hover:bg-hover-solid"
-          } ${visible ? "" : "pointer-events-none"}`}
+          } ${visible ? "pointer-events-auto" : "pointer-events-none"}`}
         >
           {hasAction && <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-warning animate-pulse" />}
           {!hasAction && isRunning && (

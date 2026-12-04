@@ -1456,19 +1456,10 @@ async fn kill_process_tree(pid: Option<u32>, child: &mut tokio::process::Child) 
     let _ = child.kill().await;
 }
 
-/// Folds a single line that exceeds `max_chars` by keeping the head and tail and
-/// replacing the middle with a marker that states how many chars were dropped.
-/// Operates on `char` boundaries so multi-byte text is never split.
+/// Folds a single line that exceeds `max_chars` (shared helper in `tools::fold_long_line`).
+#[cfg(test)]
 fn fold_long_line(line: &str, max_chars: usize) -> String {
-    let count = line.chars().count();
-    if count <= max_chars {
-        return line.to_string();
-    }
-    let keep_head = max_chars / 2;
-    let keep_tail = max_chars - keep_head;
-    let head: String = line.chars().take(keep_head).collect();
-    let tail: String = line.chars().skip(count - keep_tail).collect();
-    format!("{head} …[{} chars folded]… {tail}", count - max_chars)
+    crate::tools::fold_long_line(line, max_chars)
 }
 
 fn is_sensitive_env_key(key: &str) -> bool {
@@ -1663,7 +1654,7 @@ fn truncate_output_preview(full_text: &str, max_line_chars: usize) -> (String, u
     if total_lines <= MAX_TOOL_LINES {
         let folded: Vec<String> = lines
             .iter()
-            .map(|l| fold_long_line(l, max_line_chars))
+            .map(|l| crate::tools::fold_long_line(l, max_line_chars))
             .collect();
         let joined = folded.join("\n");
         if joined.len() <= MAX_TOOL_BYTES {
@@ -1677,7 +1668,7 @@ fn truncate_output_preview(full_text: &str, max_line_chars: usize) -> (String, u
     let mut head_lines: Vec<String> = Vec::new();
     let mut head_bytes = 0usize;
     for raw in lines.iter().take(head_line_cap) {
-        let line = fold_long_line(raw, max_line_chars);
+        let line = crate::tools::fold_long_line(raw, max_line_chars);
         let add = line.len() + usize::from(!head_lines.is_empty());
         if head_bytes + add > head_byte_cap && !head_lines.is_empty() {
             break;
@@ -1697,7 +1688,7 @@ fn truncate_output_preview(full_text: &str, max_line_chars: usize) -> (String, u
         .rev()
         .take(tail_line_cap.min(remaining_after_head))
     {
-        let line = fold_long_line(raw, max_line_chars);
+        let line = crate::tools::fold_long_line(raw, max_line_chars);
         let add = line.len() + usize::from(!tail_rev.is_empty());
         if tail_bytes + add > tail_byte_cap && !tail_rev.is_empty() {
             break;

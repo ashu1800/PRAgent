@@ -35,6 +35,7 @@ export default function RemoteWorkspaceDialog({ mode, onClose }: { mode: "wsl" |
   const [error, setError] = useState("");
   const closed = useRef(false);
   const activeId = useRef<string | undefined>(undefined);
+  const overlayPressRef = useRef(false);
 
   useEffect(() => {
     closed.current = false;
@@ -45,7 +46,7 @@ export default function RemoteWorkspaceDialog({ mode, onClose }: { mode: "wsl" |
     };
   }, []);
 
-  async function perform(action: () => Promise<void>) {
+  async function perform(action: () => Promise<void>, onFailure?: () => void) {
     setBusy(true);
     setError("");
     try {
@@ -53,38 +54,48 @@ export default function RemoteWorkspaceDialog({ mode, onClose }: { mode: "wsl" |
     } catch (cause) {
       if (!closed.current) {
         setError(String(cause));
-        setPreview(undefined);
-        setGit(undefined);
-        setFiles([]);
-        setTerminalOpen(false);
-        setAgentOpen(false);
-        setAgentBusy(false);
+        onFailure?.();
       }
     } finally {
       if (!closed.current) setBusy(false);
     }
   }
 
+  function resetConnectedUi() {
+    setTerminalOpen(false);
+    setAgentOpen(false);
+    setAgentBusy(false);
+    setDirectory(undefined);
+    setPreview(undefined);
+    setFiles([]);
+    setGit(undefined);
+  }
+
   async function connect(event: FormEvent) {
     event.preventDefault();
     await perform(async () => {
+      const prevId = activeId.current;
+      if (prevId) {
+        activeId.current = undefined;
+        setConnection(undefined);
+        resetConnectedUi();
+        await api.remoteWorkspaceDisconnect(prevId).catch(() => {});
+      }
       const { distribution, host, user, port, hostKey, cwd, executable } = target;
+      const parsedPort = Number(port.trim());
+      if (mode === "ssh" && (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535)) {
+        throw new Error(t("remote.ssh.port"));
+      }
       const next = mode === "wsl"
-        ? await api.remoteWorkspaceConnectWsl({ distribution, cwd, executable } satisfies WslWorkspaceTarget)
-        : await api.remoteWorkspaceConnectSsh({ host: host.trim(), user: user.trim(), port: Number(port), hostKey: hostKey.trim(), cwd, executable } satisfies SshWorkspaceTarget);
+        ? await api.remoteWorkspaceConnectWsl({ distribution: distribution.trim(), cwd: cwd.trim(), executable: executable.trim() } satisfies WslWorkspaceTarget)
+        : await api.remoteWorkspaceConnectSsh({ host: host.trim(), user: user.trim(), port: parsedPort, hostKey: hostKey.trim(), cwd: cwd.trim(), executable: executable.trim() } satisfies SshWorkspaceTarget);
       if (closed.current) {
         await api.remoteWorkspaceDisconnect(next.connectionId);
         return;
       }
       activeId.current = next.connectionId;
       setConnection(next);
-      setTerminalOpen(false);
-      setAgentOpen(false);
-      setAgentBusy(false);
-      setDirectory(undefined);
-      setPreview(undefined);
-      setFiles([]);
-      setGit(undefined);
+      resetConnectedUi();
       const tree = await api.remoteWorkspaceTree(next.connectionId);
       if (closed.current) return;
       setFiles(tree);
@@ -94,6 +105,10 @@ export default function RemoteWorkspaceDialog({ mode, onClose }: { mode: "wsl" |
       } catch (cause) {
         if (!closed.current) setError(String(cause));
       }
+    }, () => {
+      activeId.current = undefined;
+      setConnection(undefined);
+      resetConnectedUi();
     });
   }
 
@@ -130,20 +145,37 @@ export default function RemoteWorkspaceDialog({ mode, onClose }: { mode: "wsl" |
 
   function agentDisconnected(id: string, cause: string) {
     if (closed.current || activeId.current !== id) return;
+    activeId.current = undefined;
+    setConnection(undefined);
     setError(cause);
-    setAgentOpen(false);
-    setAgentBusy(false);
-    setTerminalOpen(false);
-    setPreview(undefined);
-    setGit(undefined);
-    setFiles([]);
+    resetConnectedUi();
+    void api.remoteWorkspaceDisconnect(id).catch(() => {});
   }
 
   return createPortal(
-    <div className="fixed inset-0 z-[105] grid place-items-center bg-black/35 p-4" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-[105] grid place-items-center bg-black/35 p-4"
+      onMouseDown={(event) => {
+        overlayPressRef.current = event.target === event.currentTarget;
+      }}
+      onClick={(event) => {
+        const startedOnBackdrop = overlayPressRef.current;
+        overlayPressRef.current = false;
+        if (event.target === event.currentTarget && startedOnBackdrop) {
+          onClose();
+        }
+      }}
+    >
       <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby={title} aria-busy={busy}
         onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (event.key === "Escape") {
+            if (event.target instanceof HTMLElement && event.target.closest(".xterm")) return;
+            event.stopPropagation();
+            onClose();
+          }
+        }}
         className="w-full max-w-3xl max-h-[85vh] overflow-auto rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-elevated text-tx-primary dsw-shadow-popover">
         <header className="flex items-start justify-between gap-4 border-b border-bd-subtle p-4">
           <div>
@@ -160,6 +192,7 @@ export default function RemoteWorkspaceDialog({ mode, onClose }: { mode: "wsl" |
                   <span>{t(fieldLabel[field])}</span>
                   <input className={inputClass} value={target[field]} required autoComplete="off" spellCheck={false}
                     type={field === "port" ? "number" : "text"}
+                    step={field === "port" ? 1 : undefined}
                     min={field === "port" ? 1 : undefined} max={field === "port" ? 65_535 : undefined}
                     maxLength={field === "distribution" ? 128 : 4096}
                     onChange={(event) => setTarget((old) => ({ ...old, [field]: event.target.value }))} />

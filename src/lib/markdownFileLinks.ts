@@ -20,7 +20,7 @@ const DOMAIN_TLDS = new Set([
 ]);
 
 const BARE_MD_PATH_RE =
-  /(?:[A-Za-z]:[\\/])?(?:\.\.?[\\/])?(?:[A-Za-z0-9_.\-\u4e00-\u9fa5]+[\\/])*[A-Za-z0-9_.\-\u4e00-\u9fa5]+\.mdx?(?:(?:#L?\d+(?:-L?\d+)?)|(?::\d+(?::\d+)?(?:-\d+(?::\d+)?)?))?/g;
+  /(?:[A-Za-z]:[\\/]|\\\\[^\\/\s]+[\\/]|\/)?(?:\.\.?[\\/])?(?:[A-Za-z0-9_.\-\u4e00-\u9fa5]+[\\/])*[A-Za-z0-9_.\-\u4e00-\u9fa5]+\.mdx?(?:(?:#L?\d+(?:-L?\d+)?)|(?::\d+(?::\d+)?(?:-\d+(?::\d+)?)?))?(?![A-Za-z0-9_/\\]|(?:\.[A-Za-z0-9_]))/g;
 
 const VALID_BEFORE_CHAR_RE = /^[\s(（[【「『《<+/,，:：;；、=|]$/;
 
@@ -53,7 +53,12 @@ function isCandidateMdToken(text: string, start: number, token: string): boolean
   if (start > 0) {
     const prev = text[start - 1];
     if (!VALID_BEFORE_CHAR_RE.test(prev)) return false;
-    if (start >= 3 && text.slice(start - 3, start) === "://") return false;
+    if (token.startsWith("/") && prev === "/") return false;
+    const beforeSlice = text.slice(
+      Math.max(0, start - 96),
+      start + (token.startsWith("/") ? 1 : 0)
+    );
+    if (/[A-Za-z][A-Za-z0-9+.-]*:\/\/\S*$/.test(beforeSlice)) return false;
   }
   return true;
 }

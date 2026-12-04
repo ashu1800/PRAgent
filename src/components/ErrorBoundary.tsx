@@ -84,8 +84,9 @@ export class ErrorBoundary extends React.Component<
       );
     }
 
+    const locale = useAppStore.getState().locale;
     return (
-      <div className="flex h-screen w-screen items-center justify-center bg-base p-6 text-tx-primary">
+      <div className="flex h-screen w-screen items-center justify-center bg-canvas p-6 text-tx-primary">
         <div className="w-full max-w-lg rounded-2xl border border-bd-subtle bg-elevated p-6 shadow-xl space-y-4">
           <div className="flex items-start gap-3">
             <div className="rounded-xl bg-danger-bg p-2 text-danger shrink-0">
@@ -93,10 +94,10 @@ export class ErrorBoundary extends React.Component<
             </div>
             <div className="min-w-0">
               <h1 className="text-base font-semibold text-tx-primary">
-                界面发生意外错误 / Unexpected UI Error
+                {translate(locale, "errorBoundary.title")}
               </h1>
               <p className="mt-1 text-xs text-tx-muted break-words">
-                {this.state.error.message || "An unexpected rendering error occurred."}
+                {this.state.error.message || translate(locale, "errorBoundary.fallbackMessage")}
               </p>
             </div>
           </div>
@@ -114,7 +115,9 @@ export class ErrorBoundary extends React.Component<
               className="inline-flex items-center gap-1.5 rounded-lg border border-bd-subtle bg-surface px-3 py-1.5 text-xs text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
             >
               <Copy className="w-3.5 h-3.5" />
-              <span>{this.state.copied ? "已复制 / Copied" : "复制详情 / Copy Details"}</span>
+              <span>
+                {translate(locale, this.state.copied ? "errorBoundary.copied" : "errorBoundary.copyDetails")}
+              </span>
             </button>
             <button
               type="button"
@@ -122,7 +125,7 @@ export class ErrorBoundary extends React.Component<
               className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>重新加载 / Reload</span>
+              <span>{translate(locale, "errorBoundary.reload")}</span>
             </button>
           </div>
         </div>

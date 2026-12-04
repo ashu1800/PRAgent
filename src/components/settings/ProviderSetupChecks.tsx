@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
 import type { ApiProtocol, ModelProbeReport, ProviderTestReport } from "@/types/ipc";
@@ -46,15 +46,31 @@ export function ProviderCatalogCheck({ providerId, baseUrl, protocol, apiKey }: 
   const { t } = useI18n();
   const [pending, setPending] = useState(false);
   const [report, setReport] = useState<ProviderTestReport | "failed" | null>(null);
+  const reqSeq = useRef(0);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  useEffect(() => {
+    reqSeq.current += 1;
+    setPending(false);
+    setReport(null);
+  }, [providerId, baseUrl, protocol, apiKey]);
+
   const check = async () => {
+    const seq = ++reqSeq.current;
     setPending(true);
     setReport(null);
     try {
-      setReport(await api.configTestProvider(providerId, baseUrl.trim(), protocol, apiKey.trim() || undefined));
+      const res = await api.configTestProvider(providerId, baseUrl.trim(), protocol, apiKey.trim() || undefined);
+      if (mounted.current && seq === reqSeq.current) setReport(res);
     } catch {
-      setReport("failed");
+      if (mounted.current && seq === reqSeq.current) setReport("failed");
     } finally {
-      setPending(false);
+      if (mounted.current && seq === reqSeq.current) setPending(false);
     }
   };
   return (
@@ -87,19 +103,40 @@ export function ModelGenerationCheck({ models, probe, enabled, saved = false }: 
   const [selection, setSelection] = useState("");
   const [pending, setPending] = useState(false);
   const [result, setResult] = useState<{ modelId: string; report: ModelProbeReport } | null>(null);
+  const reqSeq = useRef(0);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
   const modelId = models.some((model) => model.id === selection) ? selection : models[0]?.id;
   const report = result?.modelId === modelId ? result?.report : null;
 
+  useEffect(() => {
+    reqSeq.current += 1;
+    setPending(false);
+    setResult(null);
+  }, [models, enabled, saved]);
+
   const testModel = async () => {
     if (!modelId || pending || !enabled) return;
+    const seq = ++reqSeq.current;
+    const probingId = modelId;
     setPending(true);
     setResult(null);
     try {
-      setResult({ modelId, report: await probe(modelId) });
+      const next = await probe(probingId);
+      if (mounted.current && seq === reqSeq.current) {
+        setResult({ modelId: probingId, report: next });
+      }
     } catch {
-      setResult({ modelId, report: { outcome: "requestFailed", latencyMs: 0 } });
+      if (mounted.current && seq === reqSeq.current) {
+        setResult({ modelId: probingId, report: { outcome: "requestFailed", latencyMs: 0 } });
+      }
     } finally {
-      setPending(false);
+      if (mounted.current && seq === reqSeq.current) setPending(false);
     }
   };
 
@@ -112,7 +149,7 @@ export function ModelGenerationCheck({ models, probe, enabled, saved = false }: 
           <select aria-label={t(saved ? "models.probeModelSelect" : "models.probeDraftSelect")} disabled={pending || !enabled}
             value={modelId ?? ""} onChange={(event) => { setSelection(event.target.value); setResult(null); }}
             className="min-w-0 flex-1 rounded-lg border border-bd-strong bg-canvas px-2 py-1.5 text-tx-primary focus-visible:ring-2 focus-visible:ring-accent">
-            {models.map((model) => <option key={model.id} value={model.id}>{model.name && model.name !== model.id ? `${model.name} (${model.id})` : model.id}</option>)}
+            {models.map((model, idx) => <option key={`${idx}-${model.id}`} value={model.id}>{model.name && model.name !== model.id ? `${model.name} (${model.id})` : model.id}</option>)}
           </select>
           <button type="button" disabled={!enabled || pending || !modelId} onClick={() => void testModel()} className={BUTTON}>
             {t(pending ? "models.testingBtn" : "models.probeModel")}

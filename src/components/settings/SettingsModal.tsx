@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
   BarChart3,
@@ -244,6 +244,7 @@ export const SettingsModal: React.FC = () => {
   const [capturingAction, setCapturingAction] = useState<HotkeyAction | null>(null);
   const setSettingsCloseGuard = useAppStore((s) => s.setSettingsCloseGuard);
   const dialogRef = useFocusTrap<HTMLDivElement>(open);
+  const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   // Let the store's closeSettings/openSettings ask before discarding unsaved panel edits.
   useEffect(() => {
@@ -300,6 +301,11 @@ export const SettingsModal: React.FC = () => {
   const [shellPathDraft, setShellPathDraft] = useState(globalSettings.shellPath || "");
   const [availableShells, setAvailableShells] = useState<ShellOption[]>([]);
   const [customShellMode, setCustomShellMode] = useState(false);
+  const customShellSelectedRef = useRef(false);
+  const overlayPressRef = useRef(false);
+  const setSettingsDirty = useAppStore((s) => s.setSettingsDirty);
+  const [webSearchDirty, setWebSearchDirty] = useState(false);
+  const [scheduleDirty, setScheduleDirty] = useState(false);
 
   const shellPresetIds = useMemo(
     () => new Set(availableShells.map((s) => s.id.toLowerCase())),
@@ -308,20 +314,27 @@ export const SettingsModal: React.FC = () => {
 
   useEffect(() => {
     setReserveTokensDraft(String(globalSettings.compaction?.reserveTokens ?? 16384));
+  }, [open, globalSettings.compaction?.reserveTokens]);
+
+  useEffect(() => {
     setKeepRecentDraft(String(globalSettings.compaction?.keepRecentTokens ?? 20000));
+  }, [open, globalSettings.compaction?.keepRecentTokens]);
+
+  useEffect(() => {
     setMaxGoalRoundsDraft(String(globalSettings.defaultMaxGoalRounds ?? 256));
+  }, [open, globalSettings.defaultMaxGoalRounds]);
+
+  useEffect(() => {
     setSubagentMaxDepthDraft(String(globalSettings.subagent?.maxDepth ?? 1));
+  }, [open, globalSettings.subagent?.maxDepth]);
+
+  useEffect(() => {
     setSubagentMaxActiveDraft(String(globalSettings.subagent?.maxActiveSubagents ?? 8));
+  }, [open, globalSettings.subagent?.maxActiveSubagents]);
+
+  useEffect(() => {
     setShellPathDraft(globalSettings.shellPath || "");
-  }, [
-    open,
-    globalSettings.compaction?.reserveTokens,
-    globalSettings.compaction?.keepRecentTokens,
-    globalSettings.defaultMaxGoalRounds,
-    globalSettings.subagent?.maxDepth,
-    globalSettings.subagent?.maxActiveSubagents,
-    globalSettings.shellPath,
-  ]);
+  }, [open, globalSettings.shellPath]);
 
   useEffect(() => {
     if (!open) return;
@@ -340,10 +353,14 @@ export const SettingsModal: React.FC = () => {
   useEffect(() => {
     const val = (globalSettings.shellPath || "").trim();
     if (!val || val.toLowerCase() === "auto") {
-      setCustomShellMode(false);
+      if (!customShellSelectedRef.current) {
+        setCustomShellMode(false);
+      }
     } else if (shellPresetIds.has(val.toLowerCase())) {
+      customShellSelectedRef.current = false;
       setCustomShellMode(false);
     } else if (availableShells.length > 0) {
+      customShellSelectedRef.current = false;
       setCustomShellMode(true);
     }
   }, [globalSettings.shellPath, availableShells, shellPresetIds]);
@@ -353,8 +370,43 @@ export const SettingsModal: React.FC = () => {
       setCapturingAction(null);
       setSaveError(null);
       setNavSearch("");
+      customShellSelectedRef.current = false;
+      setCustomShellMode(false);
+      setWebSearchDirty(false);
+      setScheduleDirty(false);
     }
   }, [open]);
+
+  useEffect(() => {
+    if (!open || section !== "agent") return;
+    const agentDraftsDirty =
+      reserveTokensDraft.trim() !== String(globalSettings.compaction?.reserveTokens ?? 16384) ||
+      keepRecentDraft.trim() !== String(globalSettings.compaction?.keepRecentTokens ?? 20000) ||
+      maxGoalRoundsDraft.trim() !== String(globalSettings.defaultMaxGoalRounds ?? 256) ||
+      subagentMaxDepthDraft.trim() !== String(globalSettings.subagent?.maxDepth ?? 1) ||
+      subagentMaxActiveDraft.trim() !== String(globalSettings.subagent?.maxActiveSubagents ?? 8) ||
+      shellPathDraft.trim() !== (globalSettings.shellPath || "").trim();
+    setSettingsDirty(agentDraftsDirty || webSearchDirty || scheduleDirty);
+    return () => setSettingsDirty(false);
+  }, [
+    open,
+    section,
+    reserveTokensDraft,
+    keepRecentDraft,
+    maxGoalRoundsDraft,
+    subagentMaxDepthDraft,
+    subagentMaxActiveDraft,
+    shellPathDraft,
+    globalSettings.compaction?.reserveTokens,
+    globalSettings.compaction?.keepRecentTokens,
+    globalSettings.defaultMaxGoalRounds,
+    globalSettings.subagent?.maxDepth,
+    globalSettings.subagent?.maxActiveSubagents,
+    globalSettings.shellPath,
+    webSearchDirty,
+    scheduleDirty,
+    setSettingsDirty,
+  ]);
 
   const filteredNavGroups = useMemo(() => {
     const q = navSearch.trim().toLowerCase();
@@ -371,20 +423,24 @@ export const SettingsModal: React.FC = () => {
 
   if (!open) return null;
 
-  const updateGlobal = async (
+  const updateGlobal = (
     patch: Partial<PiSettings> | ((latest: typeof globalSettings) => Partial<PiSettings>)
   ) => {
-    setSaving(true);
-    setSaveError(null);
-    try {
-      const latest = useConfigStore.getState().bundle?.globalSettings || {};
-      const resolved = typeof patch === "function" ? patch(latest) : patch;
-      await saveSettings({ ...latest, ...resolved }, "global", cwd || undefined);
-    } catch (err) {
-      setSaveError(String(err));
-    } finally {
-      setSaving(false);
-    }
+    const run = writeQueueRef.current.then(async () => {
+      setSaving(true);
+      setSaveError(null);
+      try {
+        const latest = useConfigStore.getState().bundle?.globalSettings || {};
+        const resolved = typeof patch === "function" ? patch(latest) : patch;
+        await saveSettings({ ...latest, ...resolved }, "global", cwd || undefined);
+      } catch (err) {
+        setSaveError(String(err));
+      } finally {
+        setSaving(false);
+      }
+    });
+    writeQueueRef.current = run.catch(() => {});
+    return run;
   };
 
   const segmentedWrap =
@@ -393,7 +449,16 @@ export const SettingsModal: React.FC = () => {
   return (
     <div
       className="pragent-animate-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px] p-4"
-      onClick={closeSettings}
+      onMouseDown={(e) => {
+        overlayPressRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        const startedOnBackdrop = overlayPressRef.current;
+        overlayPressRef.current = false;
+        if (e.target === e.currentTarget && startedOnBackdrop) {
+          closeSettings();
+        }
+      }}
     >
       <div
         ref={dialogRef}
@@ -401,17 +466,19 @@ export const SettingsModal: React.FC = () => {
         aria-modal="true"
         aria-label={t("settings.title")}
         onClick={(e) => e.stopPropagation()}
-        className="pragent-animate-modal flex h-[84vh] w-full max-w-[940px] overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-canvas dsw-shadow-popover"
+        className="pragent-animate-modal flex h-[84vh] w-full max-w-[940px] flex-col sm:flex-row overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-canvas dsw-shadow-popover"
       >
         {/* Left Navigation Sidebar */}
-        <aside className="flex w-[224px] shrink-0 flex-col border-r border-bd-subtle bg-sidebar p-3 select-none">
+        <aside className="flex max-h-44 sm:max-h-none w-full sm:w-[224px] shrink-0 flex-col border-b sm:border-b-0 sm:border-r border-bd-subtle bg-sidebar p-3 select-none">
           <div className="mb-3 flex h-8 items-center gap-2 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5">
             <Search className="h-3.5 w-3.5 shrink-0 text-tx-muted" strokeWidth={1.5} />
             <input
               type="text"
+              aria-label={t("settings.searchPlaceholder")}
               value={navSearch}
               onChange={(e) => setNavSearch(e.target.value)}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === "Enter" && filteredNavGroups[0]?.items[0]) {
                   openSettings(filteredNavGroups[0].items[0].id);
                 }
@@ -514,6 +581,7 @@ export const SettingsModal: React.FC = () => {
                           <button
                             key={item.id}
                             type="button"
+                            aria-pressed={locale === item.id}
                             onClick={() => setLocale(item.id)}
                             className={`rounded-[5px] px-2.5 py-1 text-[12px] transition-colors cursor-pointer ${
                               locale === item.id
@@ -612,6 +680,7 @@ export const SettingsModal: React.FC = () => {
                     >
                       <input
                         type="text"
+                        aria-label={t("settings.customSansFont")}
                         value={fontFamilySans}
                         onChange={(e) => setFontFamilySans(e.target.value)}
                         placeholder={t("settings.customSansFontPlaceholder")}
@@ -625,6 +694,7 @@ export const SettingsModal: React.FC = () => {
                     >
                       <input
                         type="text"
+                        aria-label={t("settings.customMonoFont")}
                         value={fontFamilyMono}
                         onChange={(e) => setFontFamilyMono(e.target.value)}
                         placeholder={t("settings.customMonoFontPlaceholder")}
@@ -646,6 +716,7 @@ export const SettingsModal: React.FC = () => {
                           <button
                             key={opt.id}
                             type="button"
+                            aria-pressed={motionMode === opt.id}
                             onClick={() => setMotionMode(opt.id)}
                             className={`rounded-[5px] px-2.5 py-1 text-[12px] transition-colors cursor-pointer ${
                               motionMode === opt.id
@@ -880,6 +951,7 @@ export const SettingsModal: React.FC = () => {
                       <input
                         type="number"
                         min={0}
+                        aria-label={t("settings.reserveTokens")}
                         value={reserveTokensDraft}
                         onChange={(e) => setReserveTokensDraft(e.target.value)}
                         onBlur={() => {
@@ -902,6 +974,7 @@ export const SettingsModal: React.FC = () => {
                       <input
                         type="number"
                         min={0}
+                        aria-label={t("settings.keepRecent")}
                         value={keepRecentDraft}
                         onChange={(e) => setKeepRecentDraft(e.target.value)}
                         onBlur={() => {
@@ -925,6 +998,7 @@ export const SettingsModal: React.FC = () => {
                         type="number"
                         min={1}
                         max={2000}
+                        aria-label={t("settings.maxGoalRounds")}
                         value={maxGoalRoundsDraft}
                         onChange={(e) => setMaxGoalRoundsDraft(e.target.value)}
                         onBlur={() => {
@@ -958,6 +1032,7 @@ export const SettingsModal: React.FC = () => {
                           onChange={(e) => {
                             const val = e.target.value;
                             if (val === "__custom__") {
+                              customShellSelectedRef.current = true;
                               setCustomShellMode(true);
                               if (
                                 !shellPathDraft.trim() ||
@@ -967,6 +1042,7 @@ export const SettingsModal: React.FC = () => {
                               }
                               return;
                             }
+                            customShellSelectedRef.current = false;
                             setCustomShellMode(false);
                             const next = val || undefined;
                             setShellPathDraft(next ?? "");
@@ -1009,6 +1085,7 @@ export const SettingsModal: React.FC = () => {
                               void updateGlobal({ shellPath: next });
                             }}
                             onKeyDown={(e) => {
+                              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                               if (e.key === "Enter") {
                                 const next = shellPathDraft.trim() || undefined;
                                 void updateGlobal({ shellPath: next });
@@ -1040,8 +1117,8 @@ export const SettingsModal: React.FC = () => {
                 </section>
 
                 <ProjectTrustSettings key={cwd} cwd={cwd} />
-                <WebSearchSettings saving={saving} updateGlobal={updateGlobal} />
-                <ScheduleSettings key={`sched-${cwd ?? "none"}`} cwd={cwd} />
+                <WebSearchSettings saving={saving} updateGlobal={updateGlobal} onDirtyChange={setWebSearchDirty} />
+                <ScheduleSettings key={`sched-${cwd ?? "none"}`} cwd={cwd} onDirtyChange={setScheduleDirty} />
                 {/* Execution Permission Policy */}
                 <section className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] p-4 space-y-3">
                   <div>
@@ -1282,6 +1359,7 @@ export const SettingsModal: React.FC = () => {
                       type="number"
                       min={0}
                       max={4}
+                      aria-label={t("settings.subagentMaxDepth")}
                       value={subagentMaxDepthDraft}
                       disabled={saving}
                       onChange={(e) => setSubagentMaxDepthDraft(e.target.value)}
@@ -1308,6 +1386,7 @@ export const SettingsModal: React.FC = () => {
                       type="number"
                       min={1}
                       max={32}
+                      aria-label={t("settings.subagentMaxActive")}
                       value={subagentMaxActiveDraft}
                       disabled={saving}
                       onChange={(e) => setSubagentMaxActiveDraft(e.target.value)}
@@ -1367,6 +1446,8 @@ export const SettingsModal: React.FC = () => {
                         </span>
                         <button
                           type="button"
+                          aria-pressed={listening}
+                          aria-label={`${t(`hotkeys.action.${action}` as const)}: ${listening ? t("hotkeys.pressKeys") : currentCombo}`}
                           onClick={() => setCapturingAction(listening ? null : action)}
                           className={`rounded-[var(--ui-radius-pill)] border px-2.5 py-1 font-mono text-[11px] transition-colors cursor-pointer ${
                             listening

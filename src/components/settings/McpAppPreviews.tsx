@@ -1,4 +1,4 @@
-import { createElement, useState, type ReactNode } from "react";
+import { createElement, useEffect, useRef, useState, type ReactNode } from "react";
 import { html, parse, type DefaultTreeAdapterTypes } from "parse5";
 import { useI18n } from "@/lib/i18n";
 import { api } from "@/lib/tauri";
@@ -59,14 +59,28 @@ export function McpAppPreviews({ serverId, tools }: { serverId: string; tools: P
     state: "loading" | "error" | "ready";
     result?: ReturnType<typeof staticPreview>;
   } | null>(null);
+  const reqSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const open = async (tool: PreviewTool) => {
+    const seq = ++reqSeqRef.current;
     setPreview({ tool, state: "loading" });
     try {
       const source = await api.mcpReadAppPreview(serverId, tool.name, tool.uri);
-      setPreview({ tool, state: "ready", result: staticPreview(source) });
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        setPreview({ tool, state: "ready", result: staticPreview(source) });
+      }
     } catch {
-      setPreview({ tool, state: "error" });
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        setPreview({ tool, state: "error" });
+      }
     }
   };
 

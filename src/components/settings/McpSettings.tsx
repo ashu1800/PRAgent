@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
+import { useAppStore } from "@/stores/useAppStore";
 import { Checkbox } from "@/components/ui/FormControls";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { Tooltip } from "@/components/ui/Tooltip";
@@ -169,19 +170,56 @@ export const McpSettings: React.FC = () => {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [draftBaseline, setDraftBaseline] = useState<Draft | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [authorizingId, setAuthorizingId] = useState<string | null>(null);
   const [secretId, setSecretId] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const draftDirty = Boolean(
+    draft && draftBaseline && JSON.stringify(draft) !== JSON.stringify(draftBaseline)
+  );
+  const setSettingsDirty = useAppStore((s) => s.setSettingsDirty);
+  useEffect(() => {
+    setSettingsDirty(draftDirty || secretId !== null);
+  }, [draftDirty, secretId, setSettingsDirty]);
+
+  useEffect(() => {
+    return () => setSettingsDirty(false);
+  }, [setSettingsDirty]);
+
+  const confirmDiscardDraft = async (): Promise<boolean> => {
+    if (!draftDirty) return true;
+    return appConfirm({
+      title: t("settings.discardTitle"),
+      message: t("settings.discardMessage"),
+      destructive: true,
+    });
+  };
 
   const load = async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
-      setState(await api.mcpGetState());
+      const next = await api.mcpGetState();
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
+      setState(next);
       setError(null);
     } catch (err) {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setError(`${t("mcp.loadFailed")}: ${String(err)}`);
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -233,6 +271,7 @@ export const McpSettings: React.FC = () => {
       server.args = textToLines(draft.argsText);
       server.env = unmaskPairs(textToPairs(draft.envText), saved?.env);
       if (draft.cwd.trim()) server.cwd = draft.cwd.trim();
+      else delete server.cwd;
       delete server.url;
       delete server.headers;
       delete server.oauth;
@@ -269,6 +308,7 @@ export const McpSettings: React.FC = () => {
     try {
       setState(await api.mcpSaveServer(id, server));
       setDraft(null);
+      setDraftBaseline(null);
       setEditingId(null);
       setError(null);
     } catch (err) {
@@ -346,21 +386,23 @@ export const McpSettings: React.FC = () => {
     }
   };
 
-  const changeClientSecret = async (server: McpServerStatus, secret: string | null) => {
-    if (!server.oauthClientRevision || busyId !== null) return;
+  const changeClientSecret = async (server: McpServerStatus, secret: string | null): Promise<boolean> => {
+    if (!server.oauthClientRevision || busyId !== null) return false;
     if (secret === null && !await appConfirm({
       title: t("mcp.oauthClearClientSecret"),
       message: t("mcp.oauthClearClientSecretConfirm", { id: server.id }),
       confirmLabel: t("mcp.oauthClearClientSecret"),
       destructive: true,
-    })) return;
+    })) return false;
     setBusyId(server.id);
     setError(null);
     try {
       setState(await api.mcpSetOAuthClientSecret(server.id, server.oauthClientRevision, secret));
       setSecretId(null);
+      return true;
     } catch {
       setError(t("mcp.oauthSecretSaveFailed"));
+      return false;
     } finally {
       setBusyId(null);
     }
@@ -386,9 +428,12 @@ export const McpSettings: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => {
+              onClick={async () => {
+                if (!(await confirmDiscardDraft())) return;
+                const fresh = { ...EMPTY_DRAFT };
                 setEditingId(null);
-                setDraft({ ...EMPTY_DRAFT });
+                setDraftBaseline(fresh);
+                setDraft(fresh);
               }}
               className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-2.5 py-1.5 text-[11px] font-medium text-brand-fg hover:opacity-90"
             >
@@ -424,8 +469,11 @@ export const McpSettings: React.FC = () => {
             </h4>
             <button
               type="button"
-              onClick={() => {
+              aria-label={t("chat.dismiss")}
+              onClick={async () => {
+                if (!(await confirmDiscardDraft())) return;
                 setDraft(null);
+                setDraftBaseline(null);
                 setEditingId(null);
               }}
               className="rounded-lg p-1 text-tx-muted hover:bg-hover hover:text-tx-primary"
@@ -434,7 +482,7 @@ export const McpSettings: React.FC = () => {
             </button>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="block text-[11px] text-tx-secondary">
               <span className="mb-1 block">{t("mcp.id")}</span>
               <input
@@ -480,7 +528,7 @@ export const McpSettings: React.FC = () => {
                   className="w-full resize-y rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 font-mono text-xs focus:border-bd-focus focus:outline-none"
                 />
               </label>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="block text-[11px] text-tx-secondary">
                   <span className="mb-1 block">{t("mcp.env")}</span>
                   <textarea
@@ -689,14 +737,15 @@ export const McpSettings: React.FC = () => {
                     <Tooltip content={t("mcp.edit")}>
                       <button
                         type="button"
-                        onClick={() => {
-                          setEditingId(server.id);
-                          setDraft(
-                            draftFromServer(
-                              server.id,
-                              state?.config.mcpServers[server.id] ?? {}
-                            )
+                        onClick={async () => {
+                          if (!(await confirmDiscardDraft())) return;
+                          const nextDraft = draftFromServer(
+                            server.id,
+                            state?.config.mcpServers[server.id] ?? {}
                           );
+                          setEditingId(server.id);
+                          setDraftBaseline(nextDraft);
+                          setDraft(nextDraft);
                         }}
                         disabled={busyId !== null}
                         aria-label={t("mcp.edit")}
@@ -746,8 +795,11 @@ export const McpSettings: React.FC = () => {
                         event.preventDefault();
                         const form = event.currentTarget;
                         const secret = new FormData(form).get("secret");
-                        form.reset();
-                        if (typeof secret === "string" && secret.trim()) void changeClientSecret(server, secret);
+                        if (typeof secret === "string" && secret.trim()) {
+                          void changeClientSecret(server, secret).then((ok) => {
+                            if (ok) form.reset();
+                          });
+                        }
                       }}>
                         <label className="min-w-0 flex-1 basis-48 space-y-1 text-tx-secondary">
                           <span className="block">{t("mcp.oauthClientSecret")}</span>
@@ -789,14 +841,14 @@ export const McpSettings: React.FC = () => {
                     </ul>
                   </details>
                 )}
-                {state?.config.mcpServers[server.id]?.allowResources && !server.disabled && busyId !== "*" && busyId !== server.id && editingId !== server.id && (
+                {state?.config.mcpServers[server.id]?.allowResources && !server.disabled && editingId !== server.id && (
                   server.supportsResources || (server.status !== "running" && server.oauthStatus !== "required") ? (
                     <McpResourcesPanel serverId={server.id} disabled={busyId !== null || draft !== null} />
                   ) : server.status === "running" ? (
                     <p className="mt-2 border-t border-bd-subtle pt-2 text-[12px] text-tx-muted">{t("mcp.resources.unsupported")}</p>
                   ) : null
                 )}
-                {state.config.mcpServers[server.id]?.allowAppPreviews && server.supportsResources && previewTools.length > 0 && busyId !== "*" && busyId !== server.id && editingId !== server.id && (
+                {state.config.mcpServers[server.id]?.allowAppPreviews && server.supportsResources && previewTools.length > 0 && editingId !== server.id && (
                   <McpAppPreviews key={JSON.stringify(previewTools)} serverId={server.id} tools={previewTools} />
                 )}
               </div>

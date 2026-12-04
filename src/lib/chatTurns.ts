@@ -1,4 +1,5 @@
 import { isInternalContinuationPrompt, normalizeWorkspacePathKey } from "./agentHelpers.ts";
+import { splitAttachedFiles } from "./userMessageLayout.ts";
 import type { DiffHunk, DisplayEntry } from "@/types/ipc";
 
 export interface TurnGroup {
@@ -184,12 +185,21 @@ export function groupEntriesIntoTurns(entries: DisplayEntry[]): TurnGroup[] {
  */
 export function userEntryKey(entry: DisplayEntry): string {
   if (entry.kind !== "message" || entry.message.role !== "user") return "";
-  const text = entry.message.content
+  const rawText = entry.message.content
     .filter((p): p is { type: "text"; text: string } => p.type === "text")
     .map((p) => p.text)
     .join("");
+  const text = splitAttachedFiles(rawText).prompt;
   const images = entry.message.content.filter((p) => p.type === "image").length;
   return `${text}\u0000${images}`;
+}
+
+function getEntryTimestampMs(entry: DisplayEntry): number {
+  if (entry.kind === "message" && typeof entry.message.timestamp === "number" && Number.isFinite(entry.message.timestamp)) {
+    return entry.message.timestamp;
+  }
+  const parsed = Date.parse(entry.timestamp);
+  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 /**
@@ -204,12 +214,39 @@ export function mergePendingEntries(
   if (pendingEntries.length === 0) return loadedEntries;
   const seenToolResults = new Set<string>();
   const seenIds = new Set<string>();
-  const loadedUserKeyCounts = new Map<string, number>();
-  for (const e of loadedEntries) {
+  const pendingUserKeys = new Set<string>();
+  let minPendingUserTs = Number.POSITIVE_INFINITY;
+  for (const pe of pendingEntries) {
+    if (pe.kind === "message" && pe.message.role === "user") {
+      pendingUserKeys.add(userEntryKey(pe));
+      const ts = getEntryTimestampMs(pe);
+      if (ts > 1000 && ts < minPendingUserTs) {
+        minPendingUserTs = ts;
+      }
+    }
+  }
+
+  let tailStart = 0;
+  for (let i = 0; i < loadedEntries.length; i += 1) {
+    const e = loadedEntries[i];
     seenIds.add(e.id);
     if (e.kind === "message" && e.message.role === "toolResult") {
       seenToolResults.add(e.message.toolCallId);
     }
+    if (e.kind === "message" && e.message.role === "user") {
+      const key = userEntryKey(e);
+      const ts = getEntryTimestampMs(e);
+      const isOlderThanPendingWindow =
+        Number.isFinite(minPendingUserTs) && ts > 1000 && ts < minPendingUserTs - 500;
+      if (isOlderThanPendingWindow || !pendingUserKeys.has(key)) {
+        tailStart = i + 1;
+      }
+    }
+  }
+
+  const loadedUserKeyCounts = new Map<string, number>();
+  for (let i = tailStart; i < loadedEntries.length; i += 1) {
+    const e = loadedEntries[i];
     if (e.kind === "message" && e.message.role === "user") {
       const key = userEntryKey(e);
       loadedUserKeyCounts.set(key, (loadedUserKeyCounts.get(key) ?? 0) + 1);

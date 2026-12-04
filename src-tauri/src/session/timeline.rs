@@ -1939,8 +1939,16 @@ impl TimelineState {
                     self.view.annotations.push(reconciled);
                 }
             }
-            SessionPayload::TimelineAnnotationDelivery { id, delivery } => {
-                if let Some(note) = self.view.annotations.iter_mut().find(|a| a.id == *id) {
+            SessionPayload::TimelineAnnotationDelivery {
+                annotation_id,
+                delivery,
+            } => {
+                if let Some(note) = self
+                    .view
+                    .annotations
+                    .iter_mut()
+                    .find(|a| a.id == *annotation_id)
+                {
                     if let Some(ref mut ctrl) = note.control {
                         if ctrl.delivery == ControlDelivery::Sending {
                             ctrl.delivery = *delivery;
@@ -1949,11 +1957,16 @@ impl TimelineState {
                 }
             }
             SessionPayload::TimelineAnnotationReply {
-                id,
+                annotation_id,
                 text,
                 created_at,
             } => {
-                if let Some(idx) = self.view.annotations.iter().position(|a| a.id == *id) {
+                if let Some(idx) = self
+                    .view
+                    .annotations
+                    .iter()
+                    .position(|a| a.id == *annotation_id)
+                {
                     if self.view.annotations[idx].reply.is_none() {
                         let mut updated = self.view.annotations[idx].clone();
                         updated.reply = Some(AnnotationReply {

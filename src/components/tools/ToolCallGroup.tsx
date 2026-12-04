@@ -126,6 +126,7 @@ const GroupedCallsInner: React.FC<{
       {/* DSH Fold Header matching ">_ 执行了命令，已读取图片，修改了文件" */}
       <button
         type="button"
+        aria-expanded={open}
         onClick={() => {
           markUserLayoutIntent();
           setOpen((v) => !v);

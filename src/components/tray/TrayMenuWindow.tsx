@@ -42,6 +42,21 @@ function applyTrayDomTheme(themePref: string): "light" | "dark" {
   return resolved;
 }
 
+function applyTrayDomMotion(): void {
+  if (typeof document === "undefined") return;
+  let pref: string | null = null;
+  try {
+    pref = typeof localStorage !== "undefined" ? localStorage.getItem("pragent-motion") : null;
+  } catch {
+    pref = null;
+  }
+  const osReduced =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  document.documentElement.setAttribute("data-motion", pref === "reduced" || osReduced ? "reduced" : "full");
+}
+
 export const TrayMenuWindow: React.FC = () => {
   const [trayState, setTrayState] = useState<TrayUiState>(() => {
     const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
@@ -50,7 +65,7 @@ export const TrayMenuWindow: React.FC = () => {
     return {
       locale: initialLocale,
       theme: initialTheme,
-      labels: initialLocale.toLowerCase() === "en" ? DEFAULT_EN_LABELS : DEFAULT_ZH_LABELS,
+      labels: initialLocale.toLowerCase().startsWith("en") ? DEFAULT_EN_LABELS : DEFAULT_ZH_LABELS,
     };
   });
   const [resolvedTheme, setResolvedTheme] = useState<"light" | "dark">(() =>
@@ -58,6 +73,8 @@ export const TrayMenuWindow: React.FC = () => {
   );
   const [openKey, setOpenKey] = useState(0);
   const menuRef = useRef<HTMLDivElement>(null);
+  const themeRef = useRef(trayState.theme);
+  themeRef.current = trayState.theme;
 
   const syncFromState = useCallback((next: TrayUiState) => {
     setTrayState(next);
@@ -67,6 +84,7 @@ export const TrayMenuWindow: React.FC = () => {
   useEffect(() => {
     document.documentElement.dataset.window = "tray-menu";
     setResolvedTheme(applyTrayDomTheme(trayState.theme));
+    applyTrayDomMotion();
   }, [trayState.theme]);
 
   useEffect(() => {
@@ -82,10 +100,16 @@ export const TrayMenuWindow: React.FC = () => {
       typeof window !== "undefined" && window.matchMedia
         ? window.matchMedia("(prefers-color-scheme: dark)")
         : null;
+    const motionMq =
+      typeof window !== "undefined" && window.matchMedia
+        ? window.matchMedia("(prefers-reduced-motion: reduce)")
+        : null;
     const onMediaChange = () => {
-      setResolvedTheme(applyTrayDomTheme(trayState.theme));
+      setResolvedTheme(applyTrayDomTheme(themeRef.current));
     };
+    const onMotionChange = () => applyTrayDomMotion();
     mq?.addEventListener?.("change", onMediaChange);
+    motionMq?.addEventListener?.("change", onMotionChange);
 
     let unlistenOpened: (() => void) | undefined;
     let unlistenPrefs: (() => void) | undefined;
@@ -113,10 +137,18 @@ export const TrayMenuWindow: React.FC = () => {
     return () => {
       active = false;
       mq?.removeEventListener?.("change", onMediaChange);
+      motionMq?.removeEventListener?.("change", onMotionChange);
       unlistenOpened?.();
       unlistenPrefs?.();
     };
-  }, [syncFromState, trayState.theme]);
+  }, [syncFromState]);
+
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => {
+      menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [openKey]);
 
   const handleToggleTheme = useCallback(async () => {
     try {
@@ -127,7 +159,7 @@ export const TrayMenuWindow: React.FC = () => {
         syncFromState({
           locale: nextLocale,
           theme: nextTheme,
-          labels: nextLocale.toLowerCase() === "en" ? DEFAULT_EN_LABELS : DEFAULT_ZH_LABELS,
+          labels: nextLocale.toLowerCase().startsWith("en") ? DEFAULT_EN_LABELS : DEFAULT_ZH_LABELS,
         });
       }
     } catch {
@@ -155,7 +187,7 @@ export const TrayMenuWindow: React.FC = () => {
         icon: Monitor,
         danger: false,
         onSelect: () => {
-          void api.trayShowMain();
+          void api.trayShowMain().catch(() => {});
         },
       },
       {
@@ -164,7 +196,7 @@ export const TrayMenuWindow: React.FC = () => {
         icon: SquarePen,
         danger: false,
         onSelect: () => {
-          void api.trayNewSession();
+          void api.trayNewSession().catch(() => {});
         },
       },
       {
@@ -184,7 +216,7 @@ export const TrayMenuWindow: React.FC = () => {
         danger: true,
         dividerBefore: true,
         onSelect: () => {
-          void api.trayQuitApp();
+          void api.trayQuitApp().catch(() => {});
         },
       },
     ],

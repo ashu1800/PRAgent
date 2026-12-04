@@ -166,7 +166,7 @@ export function initNotificationActionListener(
   }
   if (actionListenerPromise) return actionListenerPromise;
 
-  actionListenerPromise = onAction(async (event) => {
+  const registration = onAction(async (event) => {
     try {
       const win = getCurrentWindow();
       await win.unminimize().catch(() => {});
@@ -182,9 +182,18 @@ export function initNotificationActionListener(
     }
   })
     .then((listener) => () => {
+      if (actionListenerPromise === registration) {
+        actionListenerPromise = null;
+      }
       listener.unregister().catch(() => {});
     })
-    .catch(() => () => {});
+    .catch(() => {
+      if (actionListenerPromise === registration) {
+        actionListenerPromise = null;
+      }
+      return () => {};
+    });
 
-  return actionListenerPromise;
+  actionListenerPromise = registration;
+  return registration;
 }

@@ -71,10 +71,11 @@ export function planScrollCorrection(
   const slack = options.bottomSlack ?? 64;
   const limit = maxScrollTop(next);
   const heightChanged = Math.abs(next.scrollHeight - prev.scrollHeight) >= EPSILON;
+  const clientHeightChanged = Math.abs(next.clientHeight - prev.clientHeight) >= EPSILON;
 
   if (options.autoStick) {
     const distanceBefore = prev.scrollHeight - prev.scrollTop - prev.clientHeight;
-    if (heightChanged && distanceBefore <= slack) {
+    if ((heightChanged || clientHeightChanged) && distanceBefore <= slack) {
       return { kind: "stick", top: limit };
     }
   }
@@ -193,22 +194,31 @@ export function adjustBottomSpacerForAutoCollapse(params: {
 export function trimBottomSpacerOnIdleScroll(params: {
   currentSpacerPx: number;
   contentHeight: number;
+  footerHeightPx?: number;
   scrollTop: number;
   clientHeight: number;
   movedDown: boolean;
 }): IdleSpacerTrimResult {
-  const { currentSpacerPx, contentHeight, scrollTop, clientHeight, movedDown } = params;
+  const {
+    currentSpacerPx,
+    contentHeight,
+    footerHeightPx = 0,
+    scrollTop,
+    clientHeight,
+    movedDown,
+  } = params;
   if (currentSpacerPx <= 0) {
     return { nextSpacerPx: 0, nextScrollTop: null };
   }
-  const realFloor = Math.max(0, contentHeight - clientHeight);
+  const effectiveContentHeight = contentHeight + Math.max(0, footerHeightPx);
+  const realFloor = Math.max(0, effectiveContentHeight - clientHeight);
   if (movedDown && scrollTop >= realFloor - EPSILON) {
     return {
       nextSpacerPx: 0,
       nextScrollTop: scrollTop > realFloor + EPSILON ? realFloor : null,
     };
   }
-  const visibleTail = Math.max(0, scrollTop + clientHeight - contentHeight);
+  const visibleTail = Math.max(0, scrollTop + clientHeight - effectiveContentHeight);
   const nextSpacerPx = Math.min(currentSpacerPx, visibleTail);
   return {
     nextSpacerPx: nextSpacerPx <= EPSILON ? 0 : nextSpacerPx,

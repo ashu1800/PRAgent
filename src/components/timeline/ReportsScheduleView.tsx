@@ -359,7 +359,7 @@ export const ReportsScheduleView: React.FC<ReportsScheduleViewProps> = ({
                   historyReport: pinned ? historyReport : undefined,
                 });
               }}
-              className="relative h-[340px] overflow-y-auto focus:outline-none"
+              className="relative h-[340px] overflow-y-auto pt-6 focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent"
             >
               <div className="relative w-full" style={{ height }}>
                 <div className="sticky top-0 z-10 border-b border-accent/30 bg-elevated px-2 py-0.5 text-[10px] font-medium text-accent">
@@ -420,12 +420,15 @@ export const ReportsScheduleView: React.FC<ReportsScheduleViewProps> = ({
                             <button
                               key={report.id}
                               type="button"
+                              aria-label={excerpt || t(report.source === "no-activity" ? "tl.noActivity" : "tl.reports")}
                               style={{ top, height: size }}
                               onClick={() => {
                                 if (needsFocus) focus(report.level, report);
                                 else onOpenReport(report.id);
                               }}
-                              className={`absolute inset-x-1 overflow-hidden rounded-lg border px-1.5 py-1 text-left transition-colors cursor-pointer ${
+                              className={`absolute inset-x-1 overflow-hidden rounded-lg border px-1.5 text-left transition-colors cursor-pointer ${
+                                density === "bar" ? "py-0.5 flex items-center" : "py-1"
+                              } ${
                                 report.source === "no-activity"
                                   ? "border-bd-subtle bg-surface/50 text-tx-muted"
                                   : isFocusedCol
@@ -448,8 +451,12 @@ export const ReportsScheduleView: React.FC<ReportsScheduleViewProps> = ({
                                   <ArrowUpRight className="h-2.5 w-2.5 shrink-0 opacity-70" />
                                 </div>
                               )}
-                              <div className="line-clamp-2 text-[10.5px] leading-snug text-tx-primary">
-                                {excerpt}
+                              <div
+                                className={`${
+                                  density === "bar" ? "truncate text-[10px]" : "line-clamp-2 text-[10.5px] leading-snug"
+                                } text-tx-primary`}
+                              >
+                                {excerpt || (report.source === "no-activity" ? t("tl.noActivity") : "")}
                               </div>
                             </button>
                           );
@@ -474,7 +481,7 @@ export const ReportsScheduleView: React.FC<ReportsScheduleViewProps> = ({
                 zoom,
               });
             }}
-            className="absolute bottom-2.5 right-2.5 z-20 inline-flex items-center gap-1 rounded-full border border-bd-strong bg-elevated px-2.5 py-1 text-[11px] font-medium text-tx-primary dsw-shadow-popover hover:bg-hover cursor-pointer"
+            className="absolute bottom-2.5 right-4 z-20 inline-flex items-center gap-1 rounded-full border border-bd-strong bg-elevated px-2.5 py-1 text-[11px] font-medium text-tx-primary dsw-shadow-popover hover:bg-hover cursor-pointer"
           >
             <ArrowUp className="h-3 w-3 text-accent" />
             <span>{t(newReports ? "tl.returnNowNewReports" : "tl.returnNow")}</span>

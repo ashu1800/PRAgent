@@ -136,6 +136,22 @@ pub fn tool_definitions_for_run(
     include_subagent_tools: bool,
     include_subagent_model_selection: bool,
 ) -> Vec<ToolDefinition> {
+    tool_definitions_for_run_with_delegation(
+        selection,
+        include_goal_tools,
+        include_subagent_tools,
+        include_subagent_model_selection,
+        include_subagent_tools,
+    )
+}
+
+pub fn tool_definitions_for_run_with_delegation(
+    selection: Option<&[String]>,
+    include_goal_tools: bool,
+    include_subagent_tools: bool,
+    include_subagent_model_selection: bool,
+    allow_delegation_spawn: bool,
+) -> Vec<ToolDefinition> {
     let mut defs: Vec<ToolDefinition> = tools_for_selection(selection)
         .into_iter()
         .map(|t| t.definition())
@@ -145,14 +161,38 @@ pub fn tool_definitions_for_run(
         defs.extend(goal_tool_definitions());
     }
     if include_subagent_tools && !no_tools_requested {
-        defs.extend(subagent_tool_definitions(include_subagent_model_selection));
+        defs.extend(subagent_tool_definitions_scoped(
+            include_subagent_model_selection,
+            allow_delegation_spawn,
+        ));
     }
     defs
+}
+
+/// Folds a single line that exceeds `max_chars` by keeping the head and tail and
+/// replacing the middle with a marker that states how many chars were dropped.
+pub(crate) fn fold_long_line(line: &str, max_chars: usize) -> String {
+    let count = line.chars().count();
+    if count <= max_chars {
+        return line.to_string();
+    }
+    let keep_head = max_chars / 2;
+    let keep_tail = max_chars - keep_head;
+    let head: String = line.chars().take(keep_head).collect();
+    let tail: String = line.chars().skip(count - keep_tail).collect();
+    format!("{head} …[{} chars folded]… {tail}", count - max_chars)
 }
 
 /// Subagent delegation and control tools modeled after DeepSeek Harness
 /// `@deepseek-ai/dsh-tool-subagent` and `@deepseek-ai/dsh-tool-subagent-control`.
 pub fn subagent_tool_definitions(model_selection: bool) -> Vec<ToolDefinition> {
+    subagent_tool_definitions_scoped(model_selection, true)
+}
+
+pub fn subagent_tool_definitions_scoped(
+    model_selection: bool,
+    allow_delegation_spawn: bool,
+) -> Vec<ToolDefinition> {
     let mut spawn_props = serde_json::Map::new();
     spawn_props.insert(
         "description".to_string(),
@@ -231,8 +271,9 @@ pub fn subagent_tool_definitions(model_selection: bool) -> Vec<ToolDefinition> {
         );
     }
 
-    let mut defs = vec![
-        ToolDefinition {
+    let mut defs = Vec::new();
+    if allow_delegation_spawn {
+        defs.push(ToolDefinition {
             name: "subagent".to_string(),
             description: "Delegate a self-contained task to a subagent (a separate agent that works in its own context) to offload focused, independent work — research, a scoped implementation, an analysis — so it does not consume this conversation's context. The subagent returns its result, not its intermediate steps. This tool starts an independently managed subagent and immediately returns its name. If you are still online when it finishes, the runtime automatically delivers its completion notice. Use `send_message` to steer it while running or continue its conversation after it finishes.".to_string(),
             parameters: serde_json::json!({
@@ -240,8 +281,8 @@ pub fn subagent_tool_definitions(model_selection: bool) -> Vec<ToolDefinition> {
                 "properties": spawn_props,
                 "required": ["description", "prompt"]
             }),
-        },
-        ToolDefinition {
+        });
+        defs.push(ToolDefinition {
             name: "subagent_fork".to_string(),
             description: "Delegate a task to a subagent that inherits this conversation: a child agent seeded with all completed turns so far (it does not see the current in-flight turn). Use this when the subtask builds on this conversation's context — a follow-up analysis, a review, a continuation — without consuming this conversation's context for the work itself. You receive its result, not its intermediate steps. This tool starts an independently managed subagent and immediately returns its name. Use `send_message` to steer it while running or continue its conversation after it finishes.".to_string(),
             parameters: serde_json::json!({
@@ -249,27 +290,26 @@ pub fn subagent_tool_definitions(model_selection: bool) -> Vec<ToolDefinition> {
                 "properties": fork_props,
                 "required": ["description", "prompt"]
             }),
-        },
-    ];
-
-    if model_selection {
-        defs.push(ToolDefinition {
-            name: "list_subagent_models".to_string(),
-            description: "Inspect the routes available for explicit subagent model selection. No arguments: authorized providers. `provider`: that provider's authorized models. `provider` + `model`: that model and its reasoning efforts.".to_string(),
-            parameters: serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "provider": {
-                        "type": "string",
-                        "description": "Provider id from the no-argument listing."
-                    },
-                    "model": {
-                        "type": "string",
-                        "description": "Exact model id; requires provider."
-                    }
-                }
-            }),
         });
+        if model_selection {
+            defs.push(ToolDefinition {
+                name: "list_subagent_models".to_string(),
+                description: "Inspect the routes available for explicit subagent model selection. No arguments: authorized providers. `provider`: that provider's authorized models. `provider` + `model`: that model and its reasoning efforts.".to_string(),
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "provider": {
+                            "type": "string",
+                            "description": "Provider id from the no-argument listing."
+                        },
+                        "model": {
+                            "type": "string",
+                            "description": "Exact model id; requires provider."
+                        }
+                    }
+                }),
+            });
+        }
     }
 
     defs.extend([

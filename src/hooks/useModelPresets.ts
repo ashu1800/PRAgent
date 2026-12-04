@@ -8,12 +8,16 @@ export function useModelPresets(projectCwd: string) {
 
   useEffect(() => {
     let ignore = false;
-    if (projectCwd) {
-      void api.configGetModelPresets(projectCwd).then(
-        (loaded) => { if (!ignore) setPresets(loaded); },
-        (err) => { if (!ignore) setError(String(err)); },
-      );
+    setError(null);
+    if (!projectCwd) {
+      setPresets(null);
+      return () => { ignore = true; };
     }
+    setPresets(null);
+    void api.configGetModelPresets(projectCwd).then(
+      (loaded) => { if (!ignore) setPresets(loaded); },
+      (err) => { if (!ignore) setError(String(err)); },
+    );
     return () => { ignore = true; };
   }, [projectCwd]);
 

@@ -1,4 +1,5 @@
 import { useSessionStore } from "@/stores/useSessionStore";
+import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { formatComposerFileReference } from "@/lib/composerEditor";
 import type { I18nKey } from "@/lib/i18n";
 
@@ -22,9 +23,13 @@ export function appendFilesToComposer(
   { t, onError, allowFileReferences = false }: AppendFilesOptions
 ): { imageCount: number; refCount: number } {
   const arr = Array.from(files);
-  const sid = useSessionStore.getState().current?.sessionId;
+  const initialState = useSessionStore.getState();
+  const sid = initialState.current?.sessionId;
+  const initialCwd = useWorkspaceStore.getState().cwd;
   const refs: string[] = [];
   let imageCount = 0;
+  let remainingImageSlots = Math.max(0, MAX_IMAGES - initialState.composerImages.length);
+  let notifiedLimit = false;
 
   for (const f of arr) {
     if (f.type.startsWith("image/")) {
@@ -38,16 +43,32 @@ export function appendFilesToComposer(
         );
         continue;
       }
+      if (remainingImageSlots <= 0) {
+        if (!notifiedLimit) {
+          notifiedLimit = true;
+          onError(t("composer.imageLimit", { max: MAX_IMAGES }));
+        }
+        continue;
+      }
+      remainingImageSlots -= 1;
       imageCount += 1;
       const reader = new FileReader();
       reader.onload = () => {
         const state = useSessionStore.getState();
-        if (state.current?.sessionId !== sid) return;
+        if (
+          state.current?.sessionId !== sid ||
+          (!sid && useWorkspaceStore.getState().cwd !== initialCwd)
+        ) {
+          return;
+        }
         const res = String(reader.result || "");
         const comma = res.indexOf(",");
         if (comma >= 0) {
           const prev = state.composerImages;
-          if (prev.length >= MAX_IMAGES) return;
+          if (prev.length >= MAX_IMAGES) {
+            onError(t("composer.imageLimit", { max: MAX_IMAGES }));
+            return;
+          }
           state.setComposerImages([
             ...prev,
             { data: res.slice(comma + 1), mimeType: f.type, name: f.name },

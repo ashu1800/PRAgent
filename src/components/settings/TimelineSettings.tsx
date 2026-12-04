@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Plus, RotateCcw, Trash2 } from "lucide-react";
+import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
@@ -58,34 +59,85 @@ export const TimelineSettings: React.FC = () => {
   const [factorsDraft, setFactorsDraft] = useState<number[]>(
     saved.rollupFactors ?? [...DEFAULT_REPORT_CADENCE.rollupFactors]
   );
+  const [cadenceText, setCadenceText] = useState<Record<number, string>>({});
+  const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const setSettingsDirty = useAppStore((s) => s.setSettingsDirty);
 
   useEffect(() => {
     setReminderDraft(String(saved.reminderIterations ?? 24));
-    setTaskPromptDraft(saved.taskPrompt ?? DEFAULT_TASK_PROMPT);
-    setSummaryPromptDraft(saved.summaryPrompt ?? DEFAULT_SUMMARY_PROMPT);
-    setLevelPromptsDraft(saved.levelPrompts ?? []);
-    setIntervalDraft(saved.intervalMs ?? DEFAULT_REPORT_CADENCE.intervalMs);
-    setFactorsDraft(saved.rollupFactors ?? [...DEFAULT_REPORT_CADENCE.rollupFactors]);
-  }, [bundle]);
+  }, [saved.reminderIterations]);
 
-  const patchTimeline = async (patch: Partial<TimelineSettingsType>) => {
-    setSaving(true);
-    setError(null);
-    try {
-      const fresh = useConfigStore.getState().bundle?.globalSettings ?? {};
-      const next = {
-        ...fresh,
-        timeline: {
-          ...(fresh.timeline ?? {}),
-          ...patch,
-        },
-      };
-      await saveSettings(next, "global", cwd || undefined);
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setSaving(false);
-    }
+  useEffect(() => {
+    setTaskPromptDraft(saved.taskPrompt ?? DEFAULT_TASK_PROMPT);
+  }, [saved.taskPrompt]);
+
+  useEffect(() => {
+    setSummaryPromptDraft(saved.summaryPrompt ?? DEFAULT_SUMMARY_PROMPT);
+  }, [saved.summaryPrompt]);
+
+  const savedLevelPromptsKey = JSON.stringify(saved.levelPrompts ?? []);
+  useEffect(() => {
+    setLevelPromptsDraft(saved.levelPrompts ?? []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [savedLevelPromptsKey]);
+
+  const savedCadenceKey = JSON.stringify([saved.intervalMs ?? null, saved.rollupFactors ?? null]);
+  useEffect(() => {
+    const cur: TimelineSettingsType = bundle?.globalSettings?.timeline ?? {};
+    setIntervalDraft(cur.intervalMs ?? DEFAULT_REPORT_CADENCE.intervalMs);
+    setFactorsDraft(cur.rollupFactors ?? [...DEFAULT_REPORT_CADENCE.rollupFactors]);
+    setCadenceText({});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [savedCadenceKey]);
+
+  useEffect(() => {
+    const savedLevels = saved.levelPrompts ?? [];
+    const levelsDirty =
+      levelPromptsDraft.length !== savedLevels.length ||
+      levelPromptsDraft.some((val, idx) => (val ?? "") !== (savedLevels[idx] ?? ""));
+    const dirty =
+      reminderDraft.trim() !== String(saved.reminderIterations ?? 24) ||
+      taskPromptDraft.trim() !== (saved.taskPrompt ?? DEFAULT_TASK_PROMPT).trim() ||
+      summaryPromptDraft.trim() !== (saved.summaryPrompt ?? DEFAULT_SUMMARY_PROMPT).trim() ||
+      Object.keys(cadenceText).length > 0 ||
+      levelsDirty;
+    setSettingsDirty(dirty);
+    return () => setSettingsDirty(false);
+  }, [
+    reminderDraft,
+    taskPromptDraft,
+    summaryPromptDraft,
+    levelPromptsDraft,
+    cadenceText,
+    saved.reminderIterations,
+    saved.taskPrompt,
+    saved.summaryPrompt,
+    saved.levelPrompts,
+    setSettingsDirty,
+  ]);
+
+  const patchTimeline = (patch: Partial<TimelineSettingsType>) => {
+    const run = writeQueueRef.current.then(async () => {
+      setSaving(true);
+      setError(null);
+      try {
+        const fresh = useConfigStore.getState().bundle?.globalSettings ?? {};
+        const next = {
+          ...fresh,
+          timeline: {
+            ...(fresh.timeline ?? {}),
+            ...patch,
+          },
+        };
+        await saveSettings(next, "global", cwd || undefined);
+      } catch (err) {
+        setError(String(err));
+      } finally {
+        setSaving(false);
+      }
+    });
+    writeQueueRef.current = run.catch(() => {});
+    return run;
   };
 
   const periods = reportPeriods({ intervalMs: intervalDraft, rollupFactors: factorsDraft });
@@ -103,13 +155,13 @@ export const TimelineSettings: React.FC = () => {
   const removeLevel = async (idx: number) => {
     const nextFactors = factorsDraft.filter((_, fi) => fi !== idx - 1);
     const nextLvlPrompts = levelPromptsDraft.filter((_, pi) => pi !== idx);
-    setFactorsDraft(nextFactors);
-    setLevelPromptsDraft(nextLvlPrompts);
     const nextPeriods = reportPeriods({ intervalMs: intervalDraft, rollupFactors: nextFactors });
     if (!validReportPeriods(nextPeriods)) {
       setError(t("tl.invalidSettings"));
       return;
     }
+    setFactorsDraft(nextFactors);
+    setLevelPromptsDraft(nextLvlPrompts);
     // Single write: two concurrent patchTimeline calls would both read the same stale
     // bundle and the second save would revert the first one's rollupFactors.
     await patchTimeline({
@@ -127,7 +179,7 @@ export const TimelineSettings: React.FC = () => {
       </div>
 
       {error && (
-        <div className="rounded-xl bg-danger-bg px-3 py-2 text-[11.5px] text-danger">
+        <div role="alert" className="rounded-xl bg-danger-bg px-3 py-2 text-[11.5px] text-danger">
           {error}
         </div>
       )}
@@ -181,6 +233,7 @@ export const TimelineSettings: React.FC = () => {
                 key={dec}
                 type="button"
                 disabled={saving}
+                aria-pressed={(saved.progressDecimals ?? 2) === dec}
                 onClick={() => void patchTimeline({ progressDecimals: dec })}
                 className={`rounded-[5px] px-2.5 py-1 font-mono text-[11.5px] cursor-pointer ${
                   (saved.progressDecimals ?? 2) === dec
@@ -201,6 +254,7 @@ export const TimelineSettings: React.FC = () => {
           </div>
           <select
             disabled={saving}
+            aria-label={t("tl.language")}
             value={saved.language ?? "ui"}
             onChange={(e) =>
               void patchTimeline({ language: e.target.value as TimelineLanguage })
@@ -229,6 +283,8 @@ export const TimelineSettings: React.FC = () => {
             <input
               type="number"
               min={1}
+              disabled={saving}
+              aria-label={t("tl.reminderIterations")}
               value={reminderDraft}
               onChange={(e) => setReminderDraft(e.target.value)}
               onBlur={() => {
@@ -253,11 +309,12 @@ export const TimelineSettings: React.FC = () => {
             </div>
             <button
               type="button"
+              disabled={saving}
               onClick={() => {
                 setTaskPromptDraft(DEFAULT_TASK_PROMPT);
                 void patchTimeline({ taskPrompt: DEFAULT_TASK_PROMPT });
               }}
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-tx-secondary hover:bg-hover hover:text-tx-primary disabled:opacity-50 cursor-pointer"
             >
               <RotateCcw className="h-3 w-3" />
               <span>{t("tl.resetPrompt")}</span>
@@ -265,6 +322,8 @@ export const TimelineSettings: React.FC = () => {
           </div>
           <textarea
             rows={3}
+            disabled={saving}
+            aria-label={t("tl.taskPrompt")}
             value={taskPromptDraft}
             onChange={(e) => setTaskPromptDraft(e.target.value)}
             onBlur={() => {
@@ -301,12 +360,13 @@ export const TimelineSettings: React.FC = () => {
             {periods.length < 5 && (
               <button
                 type="button"
+                disabled={saving}
                 onClick={() => {
                   const nextFactors = [...factorsDraft, 4];
                   setFactorsDraft(nextFactors);
                   void commitCadence(intervalDraft, nextFactors);
                 }}
-                className="inline-flex items-center gap-1 rounded-lg border border-bd-subtle bg-surface px-2 py-1 text-[11px] font-medium text-tx-primary hover:bg-hover cursor-pointer"
+                className="inline-flex items-center gap-1 rounded-lg border border-bd-subtle bg-surface px-2 py-1 text-[11px] font-medium text-tx-primary hover:bg-hover disabled:opacity-50 cursor-pointer"
               >
                 <Plus className="h-3 w-3" />
                 <span>{t("tl.addLevel")}</span>
@@ -332,12 +392,17 @@ export const TimelineSettings: React.FC = () => {
 
                     <div className="flex items-center gap-1.5">
                       <input
-                        type="number"
-                        min={1}
-                        value={displayVal}
+                        type="text"
+                        inputMode="numeric"
+                        disabled={saving}
+                        aria-label={`${t("tl.level")} ${idx + 1}`}
+                        value={cadenceText[idx] ?? String(displayVal)}
                         onChange={(e) => {
-                          const v = Math.max(1, Number.parseInt(e.target.value, 10) || 1);
-                          const targetMs = v * unitSize;
+                          const raw = e.target.value;
+                          setCadenceText((prev) => ({ ...prev, [idx]: raw }));
+                          const parsed = Number.parseInt(raw, 10);
+                          if (!Number.isFinite(parsed) || parsed < 1) return;
+                          const targetMs = parsed * unitSize;
                           if (idx === 0) {
                             setIntervalDraft(targetMs);
                           } else {
@@ -347,7 +412,22 @@ export const TimelineSettings: React.FC = () => {
                             setFactorsDraft(nextFactors);
                           }
                         }}
-                        onBlur={() => void commitCadence(intervalDraft, factorsDraft)}
+                        onBlur={() => {
+                          const raw = cadenceText[idx];
+                          setCadenceText((prev) => {
+                            const copy = { ...prev };
+                            delete copy[idx];
+                            return copy;
+                          });
+                          if (raw === undefined) return;
+                          const parsed = Number.parseInt(raw, 10);
+                          if (!Number.isFinite(parsed) || parsed < 1) {
+                            setIntervalDraft(saved.intervalMs ?? DEFAULT_REPORT_CADENCE.intervalMs);
+                            setFactorsDraft(saved.rollupFactors ?? [...DEFAULT_REPORT_CADENCE.rollupFactors]);
+                            return;
+                          }
+                          void commitCadence(intervalDraft, factorsDraft);
+                        }}
                         className="w-20 rounded-lg border border-bd-subtle bg-composer px-2 py-1 text-right font-mono text-[11.5px] text-tx-primary focus:border-accent focus:outline-none"
                       />
                       <span className="text-[11px] text-tx-muted">
@@ -357,9 +437,10 @@ export const TimelineSettings: React.FC = () => {
                         <Tooltip content={t("tl.removeLevel")}>
                           <button
                             type="button"
+                            disabled={saving}
                             aria-label={t("tl.removeLevel")}
                             onClick={() => void removeLevel(idx)}
-                            className="rounded p-1 text-tx-muted hover:bg-danger-bg hover:text-danger cursor-pointer"
+                            className="rounded p-1 text-tx-muted hover:bg-danger-bg hover:text-danger disabled:opacity-45 cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -370,15 +451,23 @@ export const TimelineSettings: React.FC = () => {
 
                   <input
                     type="text"
+                    disabled={saving}
+                    aria-label={`${t("tl.level")} ${idx + 1} ${t("tl.levelPromptPlaceholder")}`}
                     value={levelPromptsDraft[idx] ?? ""}
                     placeholder={t("tl.levelPromptPlaceholder")}
                     onChange={(e) => {
-                      const next = [...levelPromptsDraft];
-                      next[idx] = e.target.value;
+                      const next = Array.from({ length: Math.max(levelPromptsDraft.length, idx + 1) }, (_, i) =>
+                        i === idx ? e.target.value : (levelPromptsDraft[i] ?? "")
+                      );
                       setLevelPromptsDraft(next);
                     }}
                     onBlur={() =>
-                      void patchTimeline({ levelPrompts: levelPromptsDraft })
+                      void patchTimeline({
+                        levelPrompts: Array.from(
+                          { length: Math.max(levelPromptsDraft.length, idx + 1) },
+                          (_, i) => levelPromptsDraft[i] ?? ""
+                        ),
+                      })
                     }
                     className="w-full rounded-lg border border-bd-subtle bg-composer px-2.5 py-1 text-[11.5px] text-tx-primary placeholder:text-tx-muted focus:border-accent focus:outline-none"
                   />
@@ -400,11 +489,12 @@ export const TimelineSettings: React.FC = () => {
             </div>
             <button
               type="button"
+              disabled={saving}
               onClick={() => {
                 setSummaryPromptDraft(DEFAULT_SUMMARY_PROMPT);
                 void patchTimeline({ summaryPrompt: DEFAULT_SUMMARY_PROMPT });
               }}
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-tx-secondary hover:bg-hover hover:text-tx-primary disabled:opacity-50 cursor-pointer"
             >
               <RotateCcw className="h-3 w-3" />
               <span>{t("tl.resetPrompt")}</span>
@@ -412,6 +502,8 @@ export const TimelineSettings: React.FC = () => {
           </div>
           <textarea
             rows={3}
+            disabled={saving}
+            aria-label={t("tl.globalPrompt")}
             value={summaryPromptDraft}
             onChange={(e) => setSummaryPromptDraft(e.target.value)}
             onBlur={() => {

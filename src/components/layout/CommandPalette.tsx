@@ -12,13 +12,13 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import { useAppStore } from "@/stores/useAppStore";
+import { DEFAULT_HOTKEYS, useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
 import { useFocusTrap } from "@/lib/useFocusTrap";
-import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
+import { filterScopedModels, normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import { filterAndRankPaletteItems, type PaletteCategory, type PaletteMatchItem } from "@/lib/commandPalette";
 import { appToast } from "@/lib/toast";
 
@@ -50,6 +50,8 @@ export const CommandPalette: React.FC = () => {
   const recentCwds = useAppStore((s) => s.recentCwds);
   const archivedSessionIds = useAppStore((s) => s.archivedSessionIds);
   const workspaceAliases = useAppStore((s) => s.workspaceAliases);
+  const hotkeys = useAppStore((s) => s.hotkeys);
+  const overlayPressRef = useRef(false);
 
   const sessions = useSessionStore((s) => s.sessions);
   const unreadCounts = useSessionStore((s) => s.unreadCounts);
@@ -69,9 +71,12 @@ export const CommandPalette: React.FC = () => {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useFocusTrap<HTMLDivElement>(open);
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const executingRef = useRef(false);
 
   useEffect(() => {
     if (!open) return;
+    executingRef.current = false;
     setQuery("");
     setSelectedIndex(0);
     const id = requestAnimationFrame(() => inputRef.current?.focus());
@@ -127,12 +132,16 @@ export const CommandPalette: React.FC = () => {
       });
     }
 
+    const isMac =
+      typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform ?? "");
+    const fmtHotkey = (combo: string) => combo.replace(/\bMod\b/gi, isMac ? "⌘" : "Ctrl");
+
     if (cwd) {
       entries.push({
         id: "act:new-session",
         category: "action",
         title: t("palette.actionNewSession"),
-        subtitle: "Ctrl+N",
+        subtitle: fmtHotkey(hotkeys.newSession || DEFAULT_HOTKEYS.newSession),
         keywords: "new session",
         priorityBoost: 20,
         icon: <Plus className="h-3.5 w-3.5 text-accent shrink-0" />,
@@ -163,7 +172,7 @@ export const CommandPalette: React.FC = () => {
         id: "act:terminal",
         category: "action",
         title: t("palette.actionToggleTerminal"),
-        subtitle: "Ctrl+`",
+        subtitle: fmtHotkey(hotkeys.toggleTerminalPane || DEFAULT_HOTKEYS.toggleTerminalPane),
         keywords: "terminal workbench",
         priorityBoost: 15,
         icon: <Terminal className="h-3.5 w-3.5 text-tx-tertiary shrink-0" />,
@@ -179,7 +188,7 @@ export const CommandPalette: React.FC = () => {
         id: "act:settings",
         category: "action",
         title: t("palette.actionOpenSettings"),
-        subtitle: "Ctrl+,",
+        subtitle: fmtHotkey(hotkeys.openSettings || DEFAULT_HOTKEYS.openSettings),
         keywords: "settings preferences",
         priorityBoost: 14,
         icon: <Settings className="h-3.5 w-3.5 text-tx-tertiary shrink-0" />,
@@ -201,7 +210,7 @@ export const CommandPalette: React.FC = () => {
         id: "act:shortcuts",
         category: "action",
         title: t("palette.actionShortcuts"),
-        subtitle: "Ctrl+/",
+        subtitle: fmtHotkey("Mod+/"),
         keywords: "shortcuts hotkeys",
         priorityBoost: 10,
         icon: <Keyboard className="h-3.5 w-3.5 text-tx-tertiary shrink-0" />,
@@ -210,25 +219,31 @@ export const CommandPalette: React.FC = () => {
     );
 
     const providers = bundle?.resolvedProviders ?? [];
-    for (const p of providers) {
-      for (const m of p.models) {
-        entries.push({
-          id: `model:${p.id}/${m.id}`,
-          category: "model",
-          title: m.name || m.id,
-          subtitle: `${p.id}/${m.id}`,
-          keywords: `${p.name} ${p.id} ${m.id}`,
-          icon: <Cpu className="h-3.5 w-3.5 text-tx-tertiary shrink-0" />,
-          run: async () => {
-            if (!currentSession && cwd) {
-              await createNewSession(cwd, p.id, m.id);
-            } else if (currentSession) {
-              await setModel(p.id, m.id);
-            }
-            appToast.success(m.name || m.id);
-          },
-        });
-      }
+    const scopedModels = filterScopedModels(
+      providers.flatMap((p) => p.models),
+      bundle?.effectiveSettings.enabledModels
+    );
+    const providerNameMap = new Map(providers.map((p) => [p.id, p.name]));
+    for (const m of scopedModels) {
+      entries.push({
+        id: `model:${m.provider}/${m.id}`,
+        category: "model",
+        title: m.name || m.id,
+        subtitle: `${m.provider}/${m.id}`,
+        keywords: `${providerNameMap.get(m.provider) ?? ""} ${m.provider} ${m.id}`,
+        icon: <Cpu className="h-3.5 w-3.5 text-tx-tertiary shrink-0" />,
+        run: async () => {
+          if (!currentSession && cwd) {
+            await createNewSession(cwd, m.provider, m.id);
+          } else if (currentSession) {
+            await setModel(m.provider, m.id);
+          } else {
+            appToast.error(t("composer.placeholderPickWs"));
+            return;
+          }
+          appToast.success(m.name || m.id);
+        },
+      });
     }
 
     const seenWs = new Set<string>();
@@ -261,6 +276,7 @@ export const CommandPalette: React.FC = () => {
     currentSession,
     cwd,
     bundle?.resolvedProviders,
+    bundle?.effectiveSettings.enabledModels,
     recentCwds,
     workspaceAliases,
     workbenchOpen,
@@ -294,10 +310,17 @@ export const CommandPalette: React.FC = () => {
     setSelectedIndex((prev) => (filtered.length === 0 ? 0 : Math.min(prev, filtered.length - 1)));
   }, [filtered.length]);
 
+  useEffect(() => {
+    if (open && itemRefs.current[selectedIndex]) {
+      itemRefs.current[selectedIndex]?.scrollIntoView({ block: "nearest" });
+    }
+  }, [open, selectedIndex, filtered.length]);
+
   if (!open) return null;
 
   const execute = (item?: CommandPaletteEntry) => {
-    if (!item) return;
+    if (!item || executingRef.current) return;
+    executingRef.current = true;
     setOpen(false);
     void Promise.resolve(item.run()).catch((err) => {
       appToast.error(String(err));
@@ -320,7 +343,16 @@ export const CommandPalette: React.FC = () => {
   return (
     <div
       className="pragent-animate-backdrop fixed inset-0 z-[105] flex items-start justify-center bg-black/35 pt-[14vh] px-4 backdrop-blur-[1px]"
-      onClick={() => setOpen(false)}
+      onMouseDown={(e) => {
+        overlayPressRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        const startedOnBackdrop = overlayPressRef.current;
+        overlayPressRef.current = false;
+        if (e.target === e.currentTarget && startedOnBackdrop) {
+          setOpen(false);
+        }
+      }}
     >
       <div
         ref={dialogRef}
@@ -329,6 +361,7 @@ export const CommandPalette: React.FC = () => {
         aria-label={t("palette.trigger")}
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
           if (e.key === "Escape") {
             e.preventDefault();
             e.stopPropagation();
@@ -339,7 +372,7 @@ export const CommandPalette: React.FC = () => {
           } else if (e.key === "ArrowUp") {
             e.preventDefault();
             if (filtered.length > 0) setSelectedIndex((i) => (i - 1 + filtered.length) % filtered.length);
-          } else if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+          } else if (e.key === "Enter") {
             e.preventDefault();
             execute(filtered[selectedIndex]);
           }
@@ -351,6 +384,10 @@ export const CommandPalette: React.FC = () => {
           <input
             ref={inputRef}
             type="text"
+            role="combobox"
+            aria-expanded={true}
+            aria-controls="command-palette-list"
+            aria-activedescendant={filtered[selectedIndex] ? `palette-item-${filtered[selectedIndex].id}` : undefined}
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -362,7 +399,11 @@ export const CommandPalette: React.FC = () => {
           {query && (
             <button
               type="button"
-              onClick={() => setQuery("")}
+              onClick={() => {
+                setQuery("");
+                setSelectedIndex(0);
+                inputRef.current?.focus();
+              }}
               aria-label={t("settings.clearSearch")}
               className="rounded p-0.5 text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
             >
@@ -374,7 +415,7 @@ export const CommandPalette: React.FC = () => {
           </kbd>
         </div>
 
-        <div className="max-h-[min(56vh,420px)] overflow-y-auto p-1.5">
+        <div id="command-palette-list" role="listbox" className="max-h-[min(56vh,420px)] overflow-y-auto p-1.5">
           {filtered.length === 0 ? (
             <div className="px-3 py-8 text-center text-xs text-tx-muted">
               {t("palette.empty")}
@@ -392,7 +433,13 @@ export const CommandPalette: React.FC = () => {
                     </div>
                   )}
                   <button
+                    ref={(el) => {
+                      itemRefs.current[idx] = el;
+                    }}
+                    id={`palette-item-${item.id}`}
                     type="button"
+                    role="option"
+                    aria-selected={selected}
                     onMouseEnter={() => setSelectedIndex(idx)}
                     onClick={() => execute(item)}
                     className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors cursor-pointer ${

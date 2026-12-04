@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -36,6 +36,32 @@ export const UpdateProgressModal: React.FC = () => {
   const relaunchApp = useUpdateStore((s) => s.relaunchApp);
 
   const dialogRef = useFocusTrap<HTMLDivElement>(modalOpen);
+  const relaunchBtnRef = useRef<HTMLButtonElement>(null);
+  const overlayPressRef = useRef(false);
+
+  useEffect(() => {
+    if (!modalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (status !== "installed") {
+          closeUpdateModal();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [modalOpen, status, closeUpdateModal]);
+
+  useEffect(() => {
+    if (modalOpen && status === "installed") {
+      requestAnimationFrame(() => {
+        relaunchBtnRef.current?.focus();
+      });
+    }
+  }, [modalOpen, status]);
 
   if (!modalOpen) return null;
 
@@ -51,9 +77,16 @@ export const UpdateProgressModal: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-[2px] p-4"
-      onClick={() => {
-        if (!isInstalled) closeUpdateModal();
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/45 backdrop-blur-[2px] p-4"
+      onMouseDown={(e) => {
+        overlayPressRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        const startedOnBackdrop = overlayPressRef.current;
+        overlayPressRef.current = false;
+        if (!isInstalled && e.target === e.currentTarget && startedOnBackdrop) {
+          closeUpdateModal();
+        }
       }}
     >
       <div
@@ -189,6 +222,7 @@ export const UpdateProgressModal: React.FC = () => {
             )}
             {isInstalled ? (
               <button
+                ref={relaunchBtnRef}
                 type="button"
                 onClick={() => void relaunchApp()}
                 className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] bg-brand px-3 py-1.5 text-[11.5px] font-medium text-brand-fg hover:opacity-90 cursor-pointer"

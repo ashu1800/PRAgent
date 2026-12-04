@@ -139,10 +139,10 @@ export const FlipDiffDigits: React.FC<{
   return (
     <span className={`inline-flex items-center gap-1 font-mono text-[11px] tabular-nums shrink-0 ${className}`}>
       {added > 0 && (
-        <FlipNumber prefix="+" value={added} className="text-[var(--ui-diff-add)] font-medium" />
+        <FlipNumber prefix="+" value={added} className="text-[var(--ui-diff-add-text)] font-medium" />
       )}
       {removed > 0 && (
-        <FlipNumber prefix="-" value={removed} className="text-[var(--ui-diff-del)] font-medium" />
+        <FlipNumber prefix="-" value={removed} className="text-[var(--ui-diff-del-text)] font-medium" />
       )}
     </span>
   );
@@ -228,6 +228,7 @@ export const ProcessColumnContainer: React.FC<{
   children: React.ReactNode;
 }> = ({ layout, open, running, itemCount, children }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const innerRef = useRef<HTMLDivElement>(null);
   const autoFollowRef = useRef(true);
   const [scrollEdges, setScrollEdges] = useState<{ up: boolean; down: boolean }>({
     up: false,
@@ -260,6 +261,21 @@ export const ProcessColumnContainer: React.FC<{
     }
   }, [open]);
 
+  useEffect(() => {
+    if (!open || layout !== "column") return;
+    const el = scrollRef.current;
+    const inner = innerRef.current;
+    if (!el || !inner || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      if (running && autoFollowRef.current) {
+        el.scrollTop = el.scrollHeight;
+      }
+      syncEdges();
+    });
+    ro.observe(inner);
+    return () => ro.disconnect();
+  }, [open, layout, running]);
+
   if (layout === "flat") {
     return (
       <div className="mt-1 mb-1 ml-[10px] pl-3 border-l-[0.5px] border-bd-strong flex flex-col gap-0.5">
@@ -282,7 +298,9 @@ export const ProcessColumnContainer: React.FC<{
       data-scroll-down={scrollEdges.down ? "true" : undefined}
       className="dsh-process-column-body mt-1.5 mb-1.5"
     >
-      {children}
+      <div ref={innerRef} className="flex flex-col">
+        {children}
+      </div>
     </div>
   );
 };

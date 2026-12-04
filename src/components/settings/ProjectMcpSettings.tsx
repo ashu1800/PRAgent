@@ -43,7 +43,6 @@ export function ProjectMcpSettings({ cwd }: { cwd: string }) {
       if (useWorkspaceStore.getState().cwd !== cwd) return;
       setStatus(await api.mcpSetProjectApproval(cwd, status.revision, approved));
     } catch (failure) {
-      setStatus(null);
       setError(String(failure));
     } finally {
       setBusy(false);

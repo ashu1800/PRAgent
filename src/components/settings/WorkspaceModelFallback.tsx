@@ -6,15 +6,25 @@ import type { ModelRoute, ResolvedModel } from "@/types/ipc";
 
 const keyOf = (route?: ModelRoute | null) => route ? JSON.stringify([route.provider, route.modelId]) : "";
 
-export function WorkspaceModelFallback({ projectCwd, models }: { projectCwd: string; models: ResolvedModel[] }) {
+export function WorkspaceModelFallback({
+  projectCwd,
+  models,
+  onDirtyChange,
+}: {
+  projectCwd: string;
+  models: ResolvedModel[];
+  onDirtyChange?: (dirty: boolean) => void;
+}) {
   const { t } = useI18n();
   const [saved, setSaved] = useState<ModelRoute | null | undefined>();
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
 
   useEffect(() => {
     let current = true;
+    setError(null);
     void api.configGetModelFallback(projectCwd).then((route) => {
       if (!current) return;
       setSaved(route);
@@ -23,10 +33,16 @@ export function WorkspaceModelFallback({ projectCwd, models }: { projectCwd: str
       if (current) setError(String(cause));
     });
     return () => { current = false; };
-  }, [projectCwd]);
+  }, [projectCwd, reloadTick]);
 
   const selected = models.find((model) => keyOf({ provider: model.provider, modelId: model.id }) === draft);
-  const disabled = saved === undefined || saving || draft === keyOf(saved) || (draft !== "" && !selected);
+  const dirty = saved !== undefined && draft !== keyOf(saved);
+  const disabled = saved === undefined || saving || !dirty || (draft !== "" && !selected);
+
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+    return () => onDirtyChange?.(false);
+  }, [dirty, onDirtyChange]);
 
   return (
     <details className="group rounded-xl border border-bd-subtle bg-surface px-3 py-2.5">
@@ -65,7 +81,20 @@ export function WorkspaceModelFallback({ projectCwd, models }: { projectCwd: str
           </label>
           <button type="submit" disabled={disabled} className="rounded-lg border border-bd-subtle px-3 py-1.5 text-[12px] font-medium text-tx-primary hover:bg-hover disabled:opacity-50">{t("modelFallback.save")}</button>
         </div>
-        {error && <p role="alert" className="text-[12px] text-danger">{error}</p>}
+        {error && (
+          <div role="alert" className="flex items-center justify-between gap-2 text-[12px] text-danger">
+            <span>{error}</span>
+            {saved === undefined && (
+              <button
+                type="button"
+                onClick={() => setReloadTick((n) => n + 1)}
+                className="shrink-0 underline hover:opacity-80 cursor-pointer"
+              >
+                {t("app.retry")}
+              </button>
+            )}
+          </div>
+        )}
       </form>
     </details>
   );

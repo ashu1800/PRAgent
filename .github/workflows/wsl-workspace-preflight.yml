@@ -19,6 +19,7 @@ permissions:
 
 jobs:
   wsl2:
+    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'Release v')
     runs-on: windows-2025
     timeout-minutes: 35
     steps:

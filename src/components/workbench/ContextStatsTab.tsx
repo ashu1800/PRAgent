@@ -64,9 +64,24 @@ export const ContextStatsTab: React.FC = () => {
   const isCompacting = useSessionStore((s) => s.isCompacting);
   const compactNow = useSessionStore((s) => s.compactNow);
   const resources = useConfigStore((s) => s.resources);
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
 
   const [instructions, setInstructions] = useState("");
+
+  useEffect(() => {
+    setInstructions("");
+  }, [sessionId]);
+
+  const handleCompact = async () => {
+    if (isRunning || isCompacting) return;
+    try {
+      await compactNow(instructions.trim() || undefined);
+      setInstructions("");
+    } catch (e) {
+      const { appToast } = await import("@/lib/toast");
+      appToast.error(e instanceof Error ? e.message : String(e));
+    }
+  };
 
   if (!contextStats) {
     return (
@@ -93,7 +108,7 @@ export const ContextStatsTab: React.FC = () => {
         <div className="flex items-center justify-between">
           <span className="font-medium text-tx-primary">{t("ctx.window")}</span>
           <span className="font-mono text-[11px] text-tx-secondary tabular-nums">
-            {cs.estimatedTokens.toLocaleString()} / {cs.contextWindow.toLocaleString()} ({pct}%)
+            {cs.estimatedTokens.toLocaleString(locale)} / {cs.contextWindow.toLocaleString(locale)} ({pct}%)
           </span>
         </div>
         <div className="h-2 w-full rounded-full bg-surface overflow-hidden">
@@ -108,7 +123,7 @@ export const ContextStatsTab: React.FC = () => {
           <span>{t("ctx.compactions", { count: cs.compactionCount })}</span>
           {typeof cs.systemTokens === "number" && (
             <span className="font-mono">
-              {t("ctx.systemEst", { n: cs.systemTokens.toLocaleString() })}
+              {t("ctx.systemEst", { n: cs.systemTokens.toLocaleString(locale) })}
             </span>
           )}
         </div>
@@ -123,20 +138,20 @@ export const ContextStatsTab: React.FC = () => {
             </div>
             <div className="rounded bg-surface px-2 py-1 flex items-center justify-between">
               <span className="text-tx-muted">{t("ctx.cacheRead")}</span>
-              <span className="font-mono text-tx-primary">{cacheRead.toLocaleString()}</span>
+              <span className="font-mono text-tx-primary">{cacheRead.toLocaleString(locale)}</span>
             </div>
             <div className="rounded bg-surface px-2 py-1 flex items-center justify-between">
               <span className="text-tx-muted">{t("ctx.uncachedIn")}</span>
-              <span className="font-mono text-tx-primary">{uncachedIn.toLocaleString()}</span>
+              <span className="font-mono text-tx-primary">{uncachedIn.toLocaleString(locale)}</span>
             </div>
             <div className="rounded bg-surface px-2 py-1 flex items-center justify-between">
               <span className="text-tx-muted">{t("ctx.outputTok")}</span>
-              <span className="font-mono text-tx-primary">{outTok.toLocaleString()}</span>
+              <span className="font-mono text-tx-primary">{outTok.toLocaleString(locale)}</span>
             </div>
             {cacheWrite > 0 && (
               <div className="col-span-2 rounded bg-surface px-2 py-1 flex items-center justify-between">
                 <span className="text-tx-muted">{t("ctx.cacheWrite")}</span>
-                <span className="font-mono text-tx-primary">{cacheWrite.toLocaleString()}</span>
+                <span className="font-mono text-tx-primary">{cacheWrite.toLocaleString(locale)}</span>
               </div>
             )}
           </div>
@@ -145,16 +160,23 @@ export const ContextStatsTab: React.FC = () => {
         <div className="pt-2 space-y-2 border-t border-bd-subtle/70">
           <input
             type="text"
+            aria-label={t("ctx.focusPlaceholder")}
             value={instructions}
             onChange={(e) => setInstructions(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                e.preventDefault();
+                void handleCompact();
+              }
+            }}
             placeholder={t("ctx.focusPlaceholder")}
-            className="w-full rounded-md border border-bd-subtle bg-surface px-2.5 py-1.5 text-xs focus:outline-none focus:border-bd-focus"
+            className="w-full rounded-md border border-bd-subtle bg-surface px-2.5 py-1.5 text-xs focus-visible:outline-none focus-visible:border-bd-focus"
           />
           <button
             type="button"
             disabled={isRunning || isCompacting}
-            onClick={() => compactNow(instructions.trim() || undefined)}
-            className="flex w-full items-center justify-center gap-1.5 rounded-md bg-brand text-brand-fg py-1.5 text-xs font-medium hover:opacity-90 disabled:opacity-40"
+            onClick={() => void handleCompact()}
+            className="flex w-full items-center justify-center gap-1.5 rounded-md bg-brand text-brand-fg py-1.5 text-xs font-medium hover:opacity-90 disabled:opacity-40 cursor-pointer"
           >
             <Scissors className="w-3.5 h-3.5" />
             <span>{isCompacting ? t("ctx.compacting") : t("ctx.compactNow")}</span>

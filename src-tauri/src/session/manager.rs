@@ -269,7 +269,7 @@ impl SessionManager {
             if line.trim().is_empty() {
                 continue;
             }
-            match serde_json::from_str::<SessionLine>(line) {
+            match SessionLine::from_jsonl(line) {
                 Ok(mut entry) => {
                     if matches!(entry.payload, SessionPayload::Unknown) {
                         entry.raw_payload = serde_json::from_str(line).ok();
@@ -1752,6 +1752,26 @@ mod tests {
         )
         .unwrap();
         assert!(!mgr.has_unrecorded_tool_results());
+    }
+
+    #[test]
+    fn legacy_duplicate_id_entry_loads_without_a_warning() {
+        // An older build wrote `timeline_failure` with a payload field named `id`, so the
+        // line carries two `id` keys. Loading it must repair the line instead of reporting
+        // "history or queue may be incomplete".
+        let content = concat!(
+            "{\"type\":\"session\",\"version\":3,\"id\":\"s1\",",
+            "\"timestamp\":\"2026-01-01T00:00:00Z\",\"cwd\":\".\"}
+",
+            "{\"id\":\"entry-1\",\"parentId\":null,\"timestamp\":\"t\",",
+            "\"type\":\"timeline_failure\",\"id\":\"report-1\",\"message\":\"boom\"}
+",
+        );
+        let mgr = SessionManager::from_jsonl(Path::new("test.jsonl"), content).unwrap();
+        assert!(mgr.load_warnings.is_empty(), "{:?}", mgr.load_warnings);
+        assert_eq!(mgr.entries.len(), 1);
+        assert_eq!(mgr.entries[0].id, "entry-1");
+        assert_eq!(mgr.active_leaf_id.as_deref(), Some("entry-1"));
     }
 
     fn in_memory_mgr() -> SessionManager {

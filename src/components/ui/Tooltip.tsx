@@ -94,15 +94,24 @@ export const Tooltip: React.FC<TooltipProps> = ({
   useEffect(() => clearTimer, [clearTimer]);
 
   useEffect(() => {
-    if (!open) return;
+    if (disabled) hide();
+  }, [disabled, hide]);
+
+  useEffect(() => {
+    if (!open && !anchor) return;
     const onScrollOrResize = () => hide();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") hide();
+    };
     window.addEventListener("scroll", onScrollOrResize, true);
     window.addEventListener("resize", onScrollOrResize);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("scroll", onScrollOrResize, true);
       window.removeEventListener("resize", onScrollOrResize);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [hide, open]);
+  }, [anchor, hide, open]);
 
   useLayoutEffect(() => {
     if (!open || !anchor || !tooltipRef.current) return;
@@ -121,6 +130,10 @@ export const Tooltip: React.FC<TooltipProps> = ({
     ) {
       top = anchor.top - tipRect.height - GAP;
     }
+    const clampedTop = Math.max(
+      VIEWPORT_PADDING,
+      Math.min(Math.max(VIEWPORT_PADDING, vh - tipRect.height - VIEWPORT_PADDING), top)
+    );
 
     const centeredLeft = anchor.left + anchor.width / 2 - tipRect.width / 2;
     const clampedLeft = Math.max(
@@ -128,10 +141,14 @@ export const Tooltip: React.FC<TooltipProps> = ({
       Math.min(vw - tipRect.width - VIEWPORT_PADDING, centeredLeft)
     );
 
-    setCoords({ left: clampedLeft, top, ready: true });
+    setCoords({ left: clampedLeft, top: clampedTop, ready: true });
   }, [anchor, content, open, side]);
 
   const childProps = children.props;
+  const activeTooltipId =
+    open && !disabled && content !== null && content !== undefined && content !== ""
+      ? tooltipId
+      : undefined;
   // Both branches gate on the element that actually holds keyboard focus matching :focus-visible.
   const focusShowsTooltip = (target: EventTarget | null) =>
     target instanceof Element && target.matches(":focus-visible");
@@ -149,12 +166,12 @@ export const Tooltip: React.FC<TooltipProps> = ({
       onPointerDown={() => hide()}
     >
       {React.cloneElement(children, {
-        "aria-describedby": childProps["aria-describedby"] || tooltipId,
+        "aria-describedby": childProps["aria-describedby"] || activeTooltipId,
       })}
     </span>
   ) : (
     React.cloneElement(children, {
-      "aria-describedby": childProps["aria-describedby"] || tooltipId,
+      "aria-describedby": childProps["aria-describedby"] || activeTooltipId,
       onMouseEnter: (e) => {
         childProps.onMouseEnter?.(e);
         scheduleShow(e.currentTarget);
@@ -195,7 +212,7 @@ export const Tooltip: React.FC<TooltipProps> = ({
             id={tooltipId}
             role="tooltip"
             style={{ left: coords.left, top: coords.top }}
-            className={`pointer-events-none fixed z-[100] max-w-[260px] rounded-[8px] border-[0.5px] border-bd-strong bg-elevated px-2 py-1 text-[11px] leading-[1.35] font-medium text-tx-primary dsw-shadow-popover transition-opacity duration-100 ${
+            className={`pointer-events-none fixed z-[120] max-w-[260px] rounded-[8px] border-[0.5px] border-bd-strong bg-elevated px-2 py-1 text-[11px] leading-[1.35] font-medium text-tx-primary dsw-shadow-popover transition-opacity duration-100 ${
               coords.ready ? "opacity-100" : "opacity-0"
             }`}
           >

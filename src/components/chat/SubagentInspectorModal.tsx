@@ -123,7 +123,10 @@ export const SubagentInspectorModal: React.FC = () => {
       }
       try {
         const res = await api.subagentGetTranscript(childId, rootSessionId || undefined);
-        if (seq === reqSeq.current) setTranscript(res);
+        if (seq === reqSeq.current) {
+          setTranscript(res);
+          setError(null);
+        }
       } catch (err) {
         if (!silent && seq === reqSeq.current) {
           setError(err instanceof Error ? err.message : String(err));
@@ -136,34 +139,47 @@ export const SubagentInspectorModal: React.FC = () => {
     [childId, rootSessionId]
   );
 
+  const targetKey = target ? `${target.rootSessionId}::${target.childId}` : null;
+  const loadedTargetKeyRef = useRef<string | null>(null);
+  const wasChildRunningRef = useRef(false);
+
   useEffect(() => {
     if (!target) {
       reqSeq.current += 1; // drop responses that land after close
+      loadedTargetKeyRef.current = null;
+      wasChildRunningRef.current = false;
       setTranscript(null);
       setError(null);
       setMessageDraft("");
       return;
     }
+    loadedTargetKeyRef.current = targetKey;
+    wasChildRunningRef.current = isChildRunning;
     setTranscript(null); // never show the previous child's transcript under a new header
     setTaskExpanded(false);
     setShowInherited(false);
     stickRef.current = true;
     void loadTranscript(false);
-  }, [target, loadTranscript]);
+  }, [targetKey, loadTranscript]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!target) return;
     if (!isChildRunning) {
-      void loadTranscript(true);
+      // Skip duplicate initial fetch on mount; only refresh once on a running -> finished edge.
+      if (wasChildRunningRef.current && loadedTargetKeyRef.current === targetKey) {
+        void loadTranscript(true);
+      }
+      wasChildRunningRef.current = false;
       return;
     }
+    wasChildRunningRef.current = true;
     const timer = window.setInterval(() => {
       // Skip ticks while a request is outstanding so slow backends can't pile up
       // requests that each get superseded before they land.
       if (inFlight.current === 0) void loadTranscript(true);
     }, 1400);
     return () => window.clearInterval(timer);
-  }, [target, isChildRunning, loadTranscript]);
+  }, [target, targetKey, isChildRunning, loadTranscript]);
 
   useEffect(() => {
     if (!target || !isChildRunning) return;
@@ -176,14 +192,15 @@ export const SubagentInspectorModal: React.FC = () => {
     if (!target) return;
     const onKeyDown = (e: KeyboardEvent) => {
       // Esc while an IME is composing cancels the candidate, not the dialog.
-      if (e.isComposing || e.keyCode === 229) return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
         closeSubagentInspector();
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [target, closeSubagentInspector]);
 
   const entries: DisplayEntry[] = useMemo(() => transcript?.linearEntries ?? [], [transcript]);
@@ -515,8 +532,13 @@ export const SubagentInspectorModal: React.FC = () => {
                 <div className="flex items-end gap-2 rounded-xl border border-bd-strong bg-canvas px-3 py-2 focus-within:border-accent/60 transition-colors">
                   <textarea
                     rows={1}
+                    aria-label={t("subagent.inspector.sendPlaceholder")}
                     value={messageDraft}
-                    onChange={(e) => setMessageDraft(e.target.value)}
+                    onChange={(e) => {
+                      setMessageDraft(e.target.value);
+                      e.target.style.height = "auto";
+                      e.target.style.height = `${Math.min(e.target.scrollHeight, 128)}px`;
+                    }}
                     onKeyDown={(e) => {
                       if (
                         e.key === "Enter" &&
@@ -530,7 +552,7 @@ export const SubagentInspectorModal: React.FC = () => {
                     }}
                     placeholder={t("subagent.inspector.sendPlaceholder")}
                     disabled={sending}
-                    className="flex-1 resize-none bg-transparent py-1 text-[13px] leading-5 max-h-32 text-tx-primary placeholder:text-tx-muted"
+                    className="flex-1 resize-none bg-transparent py-1 text-[13px] leading-5 max-h-32 overflow-y-auto text-tx-primary placeholder:text-tx-muted focus-visible:outline-none"
                   />
                   <Tooltip content={t("subagent.inspector.sendBtn")} wrapperClassName="inline-flex shrink-0">
                     <button

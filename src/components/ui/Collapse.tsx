@@ -41,6 +41,7 @@ export const Collapse: React.FC<CollapseProps> = ({
   const mountedRef = useRef(mounted);
   const openRef = useRef(open);
   const onExitedRef = useRef(onExited);
+  const exitTimerRef = useRef<number | null>(null);
   openRef.current = open;
   onExitedRef.current = onExited;
 
@@ -84,18 +85,32 @@ export const Collapse: React.FC<CollapseProps> = ({
     setRenderedOpen(false);
     // Wait for the CSS transition to paint its final `0px` frame before unmounting
     // (backstop timer covers cases where `transitionend` is skipped).
+    if (exitTimerRef.current !== null) {
+      window.clearTimeout(exitTimerRef.current);
+    }
     const timer = window.setTimeout(() => {
+      exitTimerRef.current = null;
       if (!openRef.current && mountedRef.current) {
         setMounted(false);
         onExitedRef.current?.();
       }
     }, effectiveDuration + 80);
-    return () => window.clearTimeout(timer);
+    exitTimerRef.current = timer;
+    return () => {
+      if (exitTimerRef.current === timer) {
+        exitTimerRef.current = null;
+      }
+      window.clearTimeout(timer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, effectiveDuration]);
 
   const handleTransitionEnd = (e: React.TransitionEvent<HTMLDivElement>) => {
     if (e.target !== e.currentTarget || e.propertyName !== "grid-template-rows") return;
+    if (exitTimerRef.current !== null) {
+      window.clearTimeout(exitTimerRef.current);
+      exitTimerRef.current = null;
+    }
     if (!openRef.current && mountedRef.current) {
       setMounted(false);
       onExitedRef.current?.();

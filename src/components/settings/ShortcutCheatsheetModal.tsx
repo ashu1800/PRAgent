@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useRef } from "react";
 import { Keyboard, X } from "lucide-react";
 import { DEFAULT_HOTKEYS, type HotkeyAction, useAppStore } from "@/stores/useAppStore";
 import { useI18n } from "@/lib/i18n";
@@ -18,6 +18,7 @@ export const ShortcutCheatsheetModal: React.FC = () => {
   const hotkeys = useAppStore((s) => s.hotkeys);
   const { t } = useI18n();
   const dialogRef = useFocusTrap<HTMLDivElement>(open);
+  const overlayPressRef = useRef(false);
 
   if (!open) return null;
 
@@ -34,7 +35,7 @@ export const ShortcutCheatsheetModal: React.FC = () => {
         { label: t("hotkeys.action.newSession"), combo: comboFor("newSession") },
         { label: t("hotkeys.action.openTree"), combo: comboFor("openTree") },
         { label: t("hotkeys.action.openSettings"), combo: comboFor("openSettings") },
-        { label: t("cheatsheet.title"), combo: "Ctrl+/" },
+        { label: t("cheatsheet.title"), combo: formatComboDisplay("Mod+/") },
       ],
     },
     {
@@ -49,9 +50,9 @@ export const ShortcutCheatsheetModal: React.FC = () => {
     {
       title: t("cheatsheet.group.composer"),
       items: [
-        { label: t("cheatsheet.permMenu"), combo: "Ctrl+Shift+M" },
-        { label: t("cheatsheet.modelMenu"), combo: "Ctrl+Shift+I" },
-        { label: t("cheatsheet.effortMenu"), combo: "Ctrl+Shift+E" },
+        { label: t("cheatsheet.permMenu"), combo: formatComboDisplay("Mod+Shift+M") },
+        { label: t("cheatsheet.modelMenu"), combo: formatComboDisplay("Mod+Shift+I") },
+        { label: t("cheatsheet.effortMenu"), combo: formatComboDisplay("Mod+Shift+E") },
         { label: t("hotkeys.action.togglePlanMode"), combo: comboFor("togglePlanMode") },
         { label: t("hotkeys.action.cycleModelForward"), combo: comboFor("cycleModelForward") },
         { label: t("hotkeys.action.cycleModelBackward"), combo: comboFor("cycleModelBackward") },
@@ -64,7 +65,16 @@ export const ShortcutCheatsheetModal: React.FC = () => {
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-[2px] p-4"
-      onClick={() => setShortcutsOpen(false)}
+      onMouseDown={(e) => {
+        overlayPressRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        const startedOnBackdrop = overlayPressRef.current;
+        overlayPressRef.current = false;
+        if (e.target === e.currentTarget && startedOnBackdrop) {
+          setShortcutsOpen(false);
+        }
+      }}
     >
       <div
         ref={dialogRef}
@@ -112,7 +122,7 @@ export const ShortcutCheatsheetModal: React.FC = () => {
           ))}
         </div>
 
-        <div className="flex items-center justify-between border-t-[0.5px] border-bd-divider px-5 py-3 text-[11.5px]">
+        <div className="flex items-center justify-between gap-3 border-t-[0.5px] border-bd-divider px-5 py-3 text-[11.5px]">
           <span className="text-tx-muted">{t("cheatsheet.hint")}</span>
           <button
             type="button"
@@ -120,7 +130,7 @@ export const ShortcutCheatsheetModal: React.FC = () => {
               setShortcutsOpen(false);
               openSettings("hotkeys");
             }}
-            className="rounded-[var(--ui-radius-pill)] border border-bd-strong bg-canvas px-2.5 py-1 text-tx-primary hover:bg-hover transition-colors cursor-pointer"
+            className="shrink-0 rounded-[var(--ui-radius-pill)] border border-bd-strong bg-canvas px-2.5 py-1 text-tx-primary hover:bg-hover transition-colors cursor-pointer"
           >
             {t("cheatsheet.customize")}
           </button>

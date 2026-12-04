@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Compass, CheckCircle2, RotateCcw } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
@@ -7,32 +7,44 @@ import { MarkdownRenderer } from "./MarkdownRenderer";
 
 export const PlanReviewCard: React.FC = () => {
   const review = useSessionStore((s) => s.pendingPlanReview);
+  const sessionId = useSessionStore((s) => s.current?.sessionId);
   const resolvePlanReview = useSessionStore((s) => s.resolvePlanReview);
   const { t } = useI18n();
 
   const [feedback, setFeedback] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const activeKeyRef = useRef<string>("");
+  const currentKey = `${sessionId ?? ""}::${review?.reviewId ?? ""}`;
+  activeKeyRef.current = currentKey;
 
   useEffect(() => {
     setFeedback("");
+    setSubmitting(false);
     setError(null);
-  }, [review?.reviewId]);
+  }, [review?.reviewId, sessionId]);
 
   if (!review) return null;
 
   const handleDecision = async (approved: boolean) => {
     if (submitting) return;
+    const originKey = currentKey;
     setSubmitting(true);
     setError(null);
     try {
       const note = feedback.trim() || undefined;
       await resolvePlanReview(approved, note);
-      setFeedback("");
+      if (activeKeyRef.current === originKey) {
+        setFeedback("");
+      }
     } catch (err) {
-      setError(String(err));
+      if (activeKeyRef.current === originKey) {
+        setError(String(err));
+      }
     } finally {
-      setSubmitting(false);
+      if (activeKeyRef.current === originKey) {
+        setSubmitting(false);
+      }
     }
   };
 
@@ -60,6 +72,7 @@ export const PlanReviewCard: React.FC = () => {
       <div className="border-t-[0.5px] border-bd-subtle bg-sidebar/40 px-4 py-3 space-y-2.5">
         <input
           type="text"
+          aria-label={t("plan.feedbackPlaceholder")}
           value={feedback}
           disabled={submitting}
           onChange={(e) => setFeedback(e.target.value)}
@@ -80,7 +93,7 @@ export const PlanReviewCard: React.FC = () => {
         />
 
         {error && (
-          <div className="rounded-lg bg-danger-bg px-2.5 py-1.5 text-[11px] text-danger">
+          <div role="alert" className="rounded-lg bg-danger-bg px-2.5 py-1.5 text-[11px] text-danger">
             {error}
           </div>
         )}

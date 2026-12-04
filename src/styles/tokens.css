@@ -174,8 +174,10 @@
 
   --ui-diff-add-bg: rgba(1, 162, 65, 0.11);
   --ui-diff-add-text: rgb(1, 162, 65);
+  --ui-diff-add: var(--ui-diff-add-text);
   --ui-diff-del-bg: rgba(186, 39, 35, 0.11);
   --ui-diff-del-text: rgb(186, 39, 35);
+  --ui-diff-del: var(--ui-diff-del-text);
 
   --dsh-claude-link: #184f95;
   --dsh-claude-link-underline: rgba(24, 79, 149, 0.6);
@@ -271,8 +273,10 @@
 
   --ui-diff-add-bg: rgba(65, 201, 119, 0.14);
   --ui-diff-add-text: rgb(65, 201, 119);
+  --ui-diff-add: var(--ui-diff-add-text);
   --ui-diff-del-bg: rgba(250, 66, 62, 0.16);
   --ui-diff-del-text: rgb(250, 66, 62);
+  --ui-diff-del: var(--ui-diff-del-text);
 
   --dsh-claude-link: #8ab4f8;
   --dsh-claude-link-underline: rgba(138, 180, 248, 0.6);
@@ -350,6 +354,10 @@
   --dsh-claude-shimmer: #131416;
   --ui-scrollbar: rgba(209, 210, 213, 0.9);
   --ui-scrollbar-hover: rgba(134, 135, 138, 0.8);
+  --ui-term-bg: #fbfcff;
+  --ui-term-fg: #131416;
+  --ui-term-cursor: #4d6bfe;
+  --ui-term-selection: rgba(77, 107, 254, 0.22);
 }
 
 [data-theme="dark"][data-palette="deepseek"] {
@@ -393,6 +401,10 @@
   --dsh-claude-shimmer: #f4f9ff;
   --ui-scrollbar: rgba(55, 59, 64, 0.9);
   --ui-scrollbar-hover: rgba(105, 109, 115, 0.9);
+  --ui-term-bg: #13161d;
+  --ui-term-fg: #f4f9ff;
+  --ui-term-cursor: #4d6bfe;
+  --ui-term-selection: rgba(77, 107, 254, 0.3);
 }
 
 /* =========================================================
@@ -439,6 +451,10 @@
   --dsh-claude-shimmer: #100c04;
   --ui-scrollbar: rgba(205, 199, 186, 0.9);
   --ui-scrollbar-hover: rgba(130, 125, 113, 0.8);
+  --ui-term-bg: #f7f1e3;
+  --ui-term-fg: #100c04;
+  --ui-term-cursor: #b5673a;
+  --ui-term-selection: rgba(181, 103, 58, 0.24);
 }
 
 [data-theme="dark"][data-palette="parchment"] {
@@ -482,6 +498,10 @@
   --dsh-claude-shimmer: #fffef9;
   --ui-scrollbar: rgba(64, 63, 59, 0.9);
   --ui-scrollbar-hover: rgba(115, 114, 109, 0.9);
+  --ui-term-bg: #1d1a16;
+  --ui-term-fg: #fffef9;
+  --ui-term-cursor: #b5673a;
+  --ui-term-selection: rgba(181, 103, 58, 0.3);
 }
 
 /* =========================================================
@@ -527,6 +547,10 @@
   --dsh-claude-shimmer: #101310;
   --ui-scrollbar: rgba(205, 209, 205, 0.9);
   --ui-scrollbar-hover: rgba(130, 134, 130, 0.8);
+  --ui-term-bg: #f7fbf7;
+  --ui-term-fg: #101310;
+  --ui-term-cursor: #3f8f6f;
+  --ui-term-selection: rgba(63, 143, 111, 0.24);
 }
 
 [data-theme="dark"][data-palette="forest"] {
@@ -570,6 +594,10 @@
   --dsh-claude-shimmer: #f7fffa;
   --ui-scrollbar: rgba(57, 64, 60, 0.9);
   --ui-scrollbar-hover: rgba(108, 115, 110, 0.9);
+  --ui-term-bg: #151a17;
+  --ui-term-fg: #f7fffa;
+  --ui-term-cursor: #3f8f6f;
+  --ui-term-selection: rgba(63, 143, 111, 0.3);
 }
 
 /* =========================================================
@@ -615,6 +643,10 @@
   --dsh-claude-shimmer: #121116;
   --ui-scrollbar: rgba(208, 206, 213, 0.9);
   --ui-scrollbar-hover: rgba(133, 131, 138, 0.8);
+  --ui-term-bg: #faf8ff;
+  --ui-term-fg: #121116;
+  --ui-term-cursor: #8a6ae6;
+  --ui-term-selection: rgba(138, 106, 230, 0.24);
 }
 
 [data-theme="dark"][data-palette="dusk"] {
@@ -658,6 +690,10 @@
   --dsh-claude-shimmer: #fcf9ff;
   --ui-scrollbar: rgba(61, 59, 64, 0.9);
   --ui-scrollbar-hover: rgba(112, 109, 115, 0.9);
+  --ui-term-bg: #18161f;
+  --ui-term-fg: #fcf9ff;
+  --ui-term-cursor: #8a6ae6;
+  --ui-term-selection: rgba(138, 106, 230, 0.3);
 }
 
 /* =========================================================
@@ -704,6 +740,10 @@
   --dsh-claude-shimmer: #140c0d;
   --ui-scrollbar: rgba(211, 199, 200, 0.9);
   --ui-scrollbar-hover: rgba(136, 125, 126, 0.8);
+  --ui-term-bg: #fdf1f2;
+  --ui-term-fg: #140c0d;
+  --ui-term-cursor: #d4577c;
+  --ui-term-selection: rgba(212, 87, 124, 0.24);
 }
 
 [data-theme="dark"][data-palette="rose"] {
@@ -747,6 +787,10 @@
   --dsh-claude-shimmer: #fff9fc;
   --ui-scrollbar: rgba(64, 59, 61, 0.9);
   --ui-scrollbar-hover: rgba(115, 109, 112, 0.9);
+  --ui-term-bg: #1d1618;
+  --ui-term-fg: #fff9fc;
+  --ui-term-cursor: #d4577c;
+  --ui-term-selection: rgba(212, 87, 124, 0.3);
 }
 
 /* Legacy --dsw-* aliases read by components and global.css. */

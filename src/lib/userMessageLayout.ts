@@ -38,28 +38,34 @@ function unescapeAttr(s: string): string {
 export function splitAttachedFiles(raw: string): { prompt: string; files: ParsedAttachedFile[] } {
   const marker = "\n\n<attached_files>\n";
   const endMarker = "\n</attached_files>";
-  const start = raw.indexOf(marker);
-  const end = raw.lastIndexOf(endMarker);
-  if (start < 0 || end <= start) {
+  const trimmedEnd = raw.trimEnd();
+  const start = trimmedEnd.lastIndexOf(marker);
+  if (start < 0 || !trimmedEnd.endsWith(endMarker)) {
+    return { prompt: raw, files: [] };
+  }
+  const end = trimmedEnd.length - endMarker.length;
+  if (end <= start + marker.length) {
     return { prompt: raw, files: [] };
   }
 
-  const prompt = raw.slice(0, start);
-  const inner = raw.slice(start + marker.length, end);
+  const prompt = trimmedEnd.slice(0, start);
+  const inner = trimmedEnd.slice(start + marker.length, end);
   const files: ParsedAttachedFile[] = [];
 
-  const selfClosingRe = /<file\s+path="([^"]+)"(?:\s+(?:kind|note)="([^"]+)")?[^>]*\/>/g;
-  const blockRe = /<file\s+path="([^"]+)"(?:\s+truncated="true")?>\n([\s\S]*?)\n<\/file>/g;
+  // Parse sequentially with end-boundary lookahead so literal "\n</file>" inside code won't split prematurely.
+  const entryRe =
+    /(?:^|\n)<file\s+([^>\n]+?)(?:\s*\/>|>\n([\s\S]*?)\n<\/file>(?=\n<file\s|$))/g;
 
   let m: RegExpExecArray | null;
-  while ((m = blockRe.exec(inner)) !== null) {
-    files.push({ path: unescapeAttr(m[1]), body: m[2] });
-  }
-  while ((m = selfClosingRe.exec(inner)) !== null) {
+  while ((m = entryRe.exec(inner)) !== null) {
+    const attrs = m[1];
+    const pathMatch = /\bpath="([^"]+)"/.exec(attrs);
+    if (!pathMatch) continue;
+    const noteMatch = /\b(?:kind|note)="([^"]+)"/.exec(attrs);
     files.push({
-      path: unescapeAttr(m[1]),
-      note: m[2] ? unescapeAttr(m[2]) : undefined,
-      body: "",
+      path: unescapeAttr(pathMatch[1]),
+      note: noteMatch?.[1] ? unescapeAttr(noteMatch[1]) : undefined,
+      body: m[2] ?? "",
     });
   }
 

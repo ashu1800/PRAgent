@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Database, Loader2, RefreshCw } from "lucide-react";
 import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
@@ -37,17 +37,27 @@ export const UsageSettings: React.FC = () => {
     turns: number;
   } | null>(null);
   const [hoveredBucketKey, setHoveredBucketKey] = useState<string | null>(null);
+  const reqSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   const loadUsage = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const next = await api.systemGetUsageStats();
-      setReport(next);
+      if (mountedRef.current && seq === reqSeqRef.current) setReport(next);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === reqSeqRef.current) setLoading(false);
     }
   }, []);
 
@@ -94,8 +104,16 @@ export const UsageSettings: React.FC = () => {
 
   if (error && !report) {
     return (
-      <div className="rounded-[var(--ui-radius-card)] border border-danger/35 bg-danger-bg px-4 py-3 text-[12px] text-danger">
-        {error}
+      <div className="flex items-center justify-between gap-3 rounded-[var(--ui-radius-card)] border border-danger/35 bg-danger-bg px-4 py-3 text-[12px] text-danger">
+        <span className="min-w-0 break-words">{error}</span>
+        <button
+          type="button"
+          onClick={() => void loadUsage()}
+          className="inline-flex shrink-0 items-center gap-1 rounded-[var(--ui-radius-pill)] border border-danger/40 bg-elevated px-2.5 py-1 text-[11.5px] font-medium text-danger hover:bg-hover cursor-pointer"
+        >
+          <RefreshCw className="h-3 w-3" />
+          <span>{t("usage.refresh")}</span>
+        </button>
       </div>
     );
   }
@@ -151,6 +169,12 @@ export const UsageSettings: React.FC = () => {
         </button>
       </div>
 
+      {error && (
+        <div role="alert" className="rounded-[var(--ui-radius-card)] border border-danger/35 bg-danger-bg px-3 py-2 text-[12px] text-danger">
+          {error}
+        </div>
+      )}
+
       {/* Card 1: Activity Heatmap */}
       <section className={cardClass} aria-label={t("usage.heatmapTitle")}>
         <div className="mb-2 flex items-center justify-between gap-2 text-[12px]">
@@ -190,6 +214,9 @@ export const UsageSettings: React.FC = () => {
                       content={`${cell.date}: ${formatUsageTokens(cell.tokens, locale)} tokens · ${formatUsd(cell.costUsd)}`}
                     >
                       <div
+                        role={cell.isFuture ? undefined : "button"}
+                        tabIndex={cell.isFuture ? -1 : 0}
+                        aria-label={cell.isFuture ? undefined : `${cell.date}: ${formatUsageTokens(cell.tokens, locale)} tokens, ${formatUsd(cell.costUsd)}`}
                         onMouseEnter={() =>
                           !cell.isFuture &&
                           setHoveredCell({
@@ -200,8 +227,19 @@ export const UsageSettings: React.FC = () => {
                             turns: cell.turns,
                           })
                         }
+                        onFocus={() =>
+                          !cell.isFuture &&
+                          setHoveredCell({
+                            date: cell.date,
+                            tokens: cell.tokens,
+                            costUsd: cell.costUsd,
+                            sessions: cell.sessions,
+                            turns: cell.turns,
+                          })
+                        }
                         onMouseLeave={() => setHoveredCell(null)}
-                        className={`w-full aspect-square rounded-[2px] transition-opacity ${
+                        onBlur={() => setHoveredCell(null)}
+                        className={`w-full aspect-square rounded-[2px] transition-opacity focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-1 focus-visible:outline-accent ${
                           cell.isFuture
                             ? "opacity-25 " + HEATMAP_CELL_COLORS[0]
                             : HEATMAP_CELL_COLORS[cell.level]
@@ -220,7 +258,10 @@ export const UsageSettings: React.FC = () => {
               {heatmap.months.map((m) => (
                 <span
                   key={`${m.weekIndex}-${m.label}`}
-                  style={{ left: `${(m.weekIndex / heatmap.weeks.length) * 100}%` }}
+                  style={{
+                    left: `${(m.weekIndex / heatmap.weeks.length) * 100}%`,
+                    transform: m.weekIndex >= heatmap.weeks.length - 4 ? "translateX(-100%)" : undefined,
+                  }}
                   className="absolute top-0 whitespace-nowrap"
                 >
                   {m.label}
@@ -256,6 +297,7 @@ export const UsageSettings: React.FC = () => {
             <div className={segWrap} role="group" aria-label={t("usage.modeGroup")}>
               <button
                 type="button"
+                aria-pressed={chartMode === "usage"}
                 onClick={() => setChartMode("usage")}
                 className={segBtn(chartMode === "usage")}
               >
@@ -263,6 +305,7 @@ export const UsageSettings: React.FC = () => {
               </button>
               <button
                 type="button"
+                aria-pressed={chartMode === "cost"}
                 onClick={() => setChartMode("cost")}
                 className={segBtn(chartMode === "cost")}
               >
@@ -270,6 +313,7 @@ export const UsageSettings: React.FC = () => {
               </button>
               <button
                 type="button"
+                aria-pressed={chartMode === "share"}
                 onClick={() => setChartMode("share")}
                 className={segBtn(chartMode === "share")}
               >
@@ -280,6 +324,7 @@ export const UsageSettings: React.FC = () => {
             <div className={segWrap} role="group" aria-label={t("usage.granularityGroup")}>
               <button
                 type="button"
+                aria-pressed={granularity === "day"}
                 onClick={() => setGranularity("day")}
                 className={segBtn(granularity === "day")}
               >
@@ -287,6 +332,7 @@ export const UsageSettings: React.FC = () => {
               </button>
               <button
                 type="button"
+                aria-pressed={granularity === "week"}
                 onClick={() => setGranularity("week")}
                 className={segBtn(granularity === "week")}
               >
@@ -294,6 +340,7 @@ export const UsageSettings: React.FC = () => {
               </button>
               <button
                 type="button"
+                aria-pressed={granularity === "month"}
                 onClick={() => setGranularity("month")}
                 className={segBtn(granularity === "month")}
               >
@@ -347,9 +394,12 @@ export const UsageSettings: React.FC = () => {
                   return (
                     <div
                       key={bucket.bucketKey}
+                      tabIndex={bucket.totalTokens > 0 || bucket.totalCostUsd > 0 ? 0 : undefined}
                       onMouseEnter={() => setHoveredBucketKey(bucket.bucketKey)}
+                      onFocus={() => setHoveredBucketKey(bucket.bucketKey)}
                       onMouseLeave={() => setHoveredBucketKey(null)}
-                      className="relative flex h-full flex-1 flex-col items-center justify-end"
+                      onBlur={() => setHoveredBucketKey(null)}
+                      className="relative flex h-full flex-1 flex-col items-center justify-end focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent"
                     >
                       {isHovered && (bucket.totalTokens > 0 || bucket.totalCostUsd > 0) && (
                         <div className="pointer-events-none absolute -top-2 z-20 -translate-y-full whitespace-nowrap rounded-[var(--ui-radius-pill)] border border-bd-strong bg-elevated px-2.5 py-1 text-[10.5px] text-tx-primary dsw-shadow-popover">
@@ -387,7 +437,7 @@ export const UsageSettings: React.FC = () => {
                                   height: `${segRatio}%`,
                                   backgroundColor: seg.color,
                                 }}
-                                className="w-full border-t border-canvas/40 first:border-t-0"
+                                className="w-full border-t border-canvas/40 last:border-t-0"
                               />
                             </Tooltip>
                           );

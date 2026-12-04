@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { api } from "@/lib/tauri";
 import type { McpResourcePage, McpResourceRead } from "@/types/ipc";
@@ -14,34 +14,59 @@ export function McpResourcesPanel({ serverId, disabled }: { serverId: string; di
   const [preview, setPreview] = useState<McpResourceRead | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const reqSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const busy = disabled || pending;
   const canRead = !busy && Boolean(uri.trim()) && !/[{}]/.test(uri);
 
   async function list(templates: boolean, trail: View["trail"] = [undefined]) {
+    const seq = ++reqSeqRef.current;
     setPending(true);
     setError(null);
     setPreview(null);
     try {
       const page = await api.mcpListResources(serverId, templates, trail[trail.length - 1]);
-      setView({ templates, page, trail });
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        setView({ templates, page, trail });
+      }
     } catch (err) {
-      setView(null);
-      setError(`${t("mcp.resources.error")}: ${String(err)}`);
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        setView(null);
+        setError(`${t("mcp.resources.error")}: ${String(err)}`);
+      }
     } finally {
-      setPending(false);
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        setPending(false);
+      }
     }
   }
 
   async function read(selectedUri: string) {
+    const seq = ++reqSeqRef.current;
     setPending(true);
     setError(null);
     setPreview(null);
     try {
-      setPreview(await api.mcpReadResource(serverId, selectedUri));
+      const nextPreview = await api.mcpReadResource(serverId, selectedUri);
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        setPreview(nextPreview);
+      }
     } catch (err) {
-      setError(`${t("mcp.resources.error")}: ${String(err)}`);
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        setError(`${t("mcp.resources.error")}: ${String(err)}`);
+      }
     } finally {
-      setPending(false);
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        setPending(false);
+      }
     }
   }
 

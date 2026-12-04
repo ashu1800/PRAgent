@@ -96,12 +96,15 @@ impl AgentTool for GrepTool {
         } else {
             0
         };
-        let match_limit = args
-            .get("limit")
-            .and_then(|v| v.as_u64())
-            .map(|n| n.clamp(1, MAX_TOOL_LINES as u64) as usize)
-            .unwrap_or(DEFAULT_GREP_LIMIT)
-            .min(MAX_TOOL_LINES);
+        let match_limit = match args.get("limit").and_then(|v| v.as_i64()) {
+            Some(n) if n < 1 => {
+                return Ok(err_output(&format!(
+                    "Invalid parameter 'limit': {n}. `limit` must be >= 1."
+                )));
+            }
+            Some(n) => (n as usize).min(MAX_TOOL_LINES),
+            None => DEFAULT_GREP_LIMIT,
+        };
 
         let regex_str = if literal {
             regex::escape(raw_pattern)
@@ -568,7 +571,7 @@ fn is_likely_binary(path: &Path) -> bool {
     let Ok(n) = f.read(&mut buf) else {
         return true;
     };
-    buf[..n].contains(&0)
+    crate::text_encoding::is_likely_binary_sample(&buf[..n])
 }
 
 fn err_output(msg: &str) -> ToolExecutionOutput {

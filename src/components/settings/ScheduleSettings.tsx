@@ -13,6 +13,7 @@ import type {
 
 interface ScheduleSettingsProps {
   cwd?: string;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 const SCOPE_OPTIONS: ReadonlyArray<{ value: MandateScope; labelKey: "settings.scheduleScopeNoTools" | "settings.scheduleScopeReadOnly" | "settings.scheduleScopeWorkspaceWrite" | "settings.scheduleScopeWorkspaceFull" }> = [
@@ -22,8 +23,8 @@ const SCOPE_OPTIONS: ReadonlyArray<{ value: MandateScope; labelKey: "settings.sc
   { value: "workspaceFull", labelKey: "settings.scheduleScopeWorkspaceFull" },
 ];
 
-export const ScheduleSettings: React.FC<ScheduleSettingsProps> = ({ cwd }) => {
-  const { t } = useI18n();
+export const ScheduleSettings: React.FC<ScheduleSettingsProps> = ({ cwd, onDirtyChange }) => {
+  const { locale, t } = useI18n();
   const bundle = useConfigStore((s) => s.bundle);
   const resolvedProviders = bundle?.resolvedProviders ?? [];
 
@@ -52,10 +53,21 @@ export const ScheduleSettings: React.FC<ScheduleSettingsProps> = ({ cwd }) => {
   const [prompt, setPrompt] = useState("");
 
   useEffect(() => {
-    if (!routeKey && defaultProvider && defaultModel) {
+    const valid = resolvedProviders.some((p) =>
+      p.models.some((m) => `${m.provider}\t${m.id}` === routeKey)
+    );
+    if ((!routeKey || !valid) && defaultProvider && defaultModel) {
       setRouteKey(`${defaultProvider}\t${defaultModel}`);
+    } else if (!valid && routeKey) {
+      setRouteKey("");
     }
-  }, [defaultModel, defaultProvider, routeKey]);
+  }, [defaultModel, defaultProvider, resolvedProviders, routeKey]);
+
+  useEffect(() => {
+    const dirty = showForm && Boolean(name.trim() || prompt.trim() || intervalMinutes.trim() !== "60");
+    onDirtyChange?.(dirty);
+    return () => onDirtyChange?.(false);
+  }, [showForm, name, prompt, intervalMinutes, onDirtyChange]);
 
   const refresh = useCallback(async () => {
     setError(null);
@@ -87,7 +99,12 @@ export const ScheduleSettings: React.FC<ScheduleSettingsProps> = ({ cwd }) => {
     }
     const provider = routeKey.slice(0, sep);
     const model = routeKey.slice(sep + 1);
-    const mins = Math.max(5, Math.min(43200, Math.round(Number(intervalMinutes) || 60)));
+    const parsedMins = Number(intervalMinutes.trim());
+    if (!Number.isFinite(parsedMins) || parsedMins < 5 || parsedMins > 43200) {
+      setError(t("settings.scheduleIntervalInvalid"));
+      return;
+    }
+    const mins = Math.round(parsedMins);
     setBusyId("creating");
     setError(null);
     try {
@@ -161,6 +178,12 @@ export const ScheduleSettings: React.FC<ScheduleSettingsProps> = ({ cwd }) => {
   };
 
   const handleDelete = async (task: ScheduleTaskView) => {
+    const ok = await appConfirm({
+      title: t("settings.scheduleDelete"),
+      message: task.name,
+      destructive: true,
+    });
+    if (!ok) return;
     setBusyId(task.id);
     setError(null);
     try {
@@ -194,9 +217,17 @@ export const ScheduleSettings: React.FC<ScheduleSettingsProps> = ({ cwd }) => {
         </div>
         <button
           type="button"
+          aria-expanded={showForm}
           onClick={() => {
             setError(null);
-            setShowForm((v) => !v);
+            setShowForm((v) => {
+              if (v) {
+                setName("");
+                setPrompt("");
+                setIntervalMinutes("60");
+              }
+              return !v;
+            });
           }}
           className="inline-flex shrink-0 items-center gap-1 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-canvas px-2.5 py-1 text-xs font-medium text-tx-primary hover:bg-hover cursor-pointer"
         >
@@ -307,7 +338,13 @@ export const ScheduleSettings: React.FC<ScheduleSettingsProps> = ({ cwd }) => {
           <div className="flex items-center justify-end gap-2">
             <button
               type="button"
-              onClick={() => setShowForm(false)}
+              onClick={() => {
+                setShowForm(false);
+                setName("");
+                setPrompt("");
+                setIntervalMinutes("60");
+                setError(null);
+              }}
               className="rounded-[var(--ui-radius-pill)] border border-bd-subtle px-3 py-1 text-xs text-tx-secondary hover:bg-hover cursor-pointer"
             >
               {t("common.cancel")}
@@ -330,7 +367,7 @@ export const ScheduleSettings: React.FC<ScheduleSettingsProps> = ({ cwd }) => {
       ) : (
         <div className="space-y-2">
           {tasks.map((task) => {
-            const busy = busyId === task.id;
+            const busy = busyId === task.id || busyId === "creating";
             const isObserve = task.mode === "observe";
             return (
               <div
@@ -434,7 +471,7 @@ export const ScheduleSettings: React.FC<ScheduleSettingsProps> = ({ cwd }) => {
                   </span>
                   {item.scheduledAt && (
                     <span className="shrink-0 text-[10.5px] text-tx-muted tabular-nums">
-                      {new Date(item.scheduledAt).toLocaleString()}
+                      {new Date(item.scheduledAt).toLocaleString(locale)}
                     </span>
                   )}
                 </div>

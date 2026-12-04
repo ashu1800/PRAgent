@@ -6,6 +6,7 @@ import { taskReminderKey } from "@/lib/taskReminders";
 
 export const ToolApprovalCard: React.FC = () => {
   const approval = useSessionStore((s) => s.pendingToolApproval);
+  const sessionId = useSessionStore((s) => s.current?.sessionId);
   const resolveToolApproval = useSessionStore((s) => s.resolveToolApproval);
   const { t } = useI18n();
 
@@ -15,12 +16,19 @@ export const ToolApprovalCard: React.FC = () => {
 
   useEffect(() => {
     setFeedback("");
+    setSubmitting(false);
     setError(null);
-  }, [approval?.approvalId]);
+  }, [approval?.approvalId, sessionId]);
 
   if (!approval) return null;
 
-  const formattedArgs = JSON.stringify(approval.arguments ?? {}, null, 2);
+  let formattedArgs = "";
+  try {
+    const rawJson = JSON.stringify(approval.arguments ?? {}, null, 2);
+    formattedArgs = rawJson.length > 20_000 ? `${rawJson.slice(0, 20_000)}\n…` : rawJson;
+  } catch {
+    formattedArgs = "{}";
+  }
 
   const handleDecision = async (approved: boolean, allowForSession = false) => {
     if (submitting) return;

@@ -305,6 +305,7 @@ pub struct SubagentTurnGuidance<'a> {
     pub can_list: bool,
     pub current_depth: u32,
     pub max_depth: u32,
+    pub active_model_route: Option<&'a str>,
 }
 
 /// Appends per-turn subagent identity, delegation, permission-scope, and depth-limit sections.
@@ -338,12 +339,24 @@ pub fn apply_subagent_turn_guidance(
         );
     }
 
-    let identity = crate::subagent::messages::build_identity_context(
+    let mut identity = crate::subagent::messages::build_identity_context(
         guidance.self_name,
         guidance.parent_name,
         guidance.can_send,
         guidance.can_list,
     );
+    if guidance.is_child {
+        if let Some(route) = guidance
+            .active_model_route
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !identity.is_empty() {
+                identity.push_str("\n\n");
+            }
+            identity.push_str(&format!("Active model: {route}."));
+        }
+    }
     if !identity.is_empty() {
         prompt.push_str("\n\n<subagent_identity>\n");
         prompt.push_str(&identity);

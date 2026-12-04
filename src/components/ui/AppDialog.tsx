@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { create } from "zustand";
 import { useI18n } from "@/lib/i18n";
@@ -112,39 +112,12 @@ export const AppDialogHost: React.FC = () => {
   const inputRef = useRef<HTMLInputElement>(null);
   const confirmBtnRef = useRef<HTMLButtonElement>(null);
   const cancelBtnRef = useRef<HTMLButtonElement>(null);
+  const settledIdRef = useRef<number | null>(null);
+  const overlayPressRef = useRef(false);
 
-  useEffect(() => {
-    if (!active) return;
-    if (active.kind === "prompt") {
-      setDraft(active.defaultValue ?? "");
-      requestAnimationFrame(() => {
-        inputRef.current?.focus();
-        inputRef.current?.select();
-      });
-    } else {
-      requestAnimationFrame(() => {
-        if (active.kind === "confirm" && active.destructive) cancelBtnRef.current?.focus();
-        else confirmBtnRef.current?.focus();
-      });
-    }
-  }, [active]);
-
-  useEffect(() => {
-    if (!active) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        dismiss();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  });
-
-  if (!active) return null;
-
-  const dismiss = () => {
+  const dismiss = useCallback(() => {
+    if (!active || settledIdRef.current === active.id) return;
+    settledIdRef.current = active.id;
     if (active.kind === "confirm") {
       active.resolve(false);
     } else if (active.kind === "prompt") {
@@ -153,10 +126,12 @@ export const AppDialogHost: React.FC = () => {
       active.resolve();
     }
     shift();
-  };
+  }, [active, shift]);
 
-  const accept = () => {
+  const accept = useCallback(() => {
+    if (!active || settledIdRef.current === active.id) return;
     if (active.kind === "prompt" && active.required && !draft.trim()) return;
+    settledIdRef.current = active.id;
     if (active.kind === "confirm") {
       active.resolve(true);
     } else if (active.kind === "prompt") {
@@ -165,18 +140,63 @@ export const AppDialogHost: React.FC = () => {
       active.resolve();
     }
     shift();
-  };
+  }, [active, draft, shift]);
+
+  useEffect(() => {
+    if (!active) return;
+    settledIdRef.current = null;
+    if (active.kind === "prompt") {
+      setDraft(active.defaultValue ?? "");
+      inputRef.current?.focus();
+      requestAnimationFrame(() => {
+        inputRef.current?.focus();
+        inputRef.current?.select();
+      });
+    } else {
+      if (active.kind === "confirm" && active.destructive) {
+        cancelBtnRef.current?.focus();
+      } else {
+        confirmBtnRef.current?.focus();
+      }
+    }
+  }, [active]);
+
+  useEffect(() => {
+    if (!active) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        dismiss();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [active, dismiss]);
+
+  if (!active) return null;
 
   return (
     <div
       className="pragent-animate-backdrop fixed inset-0 z-[110] flex items-center justify-center bg-black/35 backdrop-blur-[1px] p-4"
-      onClick={dismiss}
+      onMouseDown={(e) => {
+        overlayPressRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        const startedOnBackdrop = overlayPressRef.current;
+        overlayPressRef.current = false;
+        if (e.target === e.currentTarget && startedOnBackdrop) {
+          dismiss();
+        }
+      }}
     >
       <div
         ref={dialogRef}
         role={active.kind === "prompt" ? "dialog" : "alertdialog"}
         aria-modal="true"
         aria-labelledby="app-dialog-title"
+        aria-describedby={active.message ? "app-dialog-message" : undefined}
         onClick={(e) => e.stopPropagation()}
         className="pragent-animate-modal w-full max-w-[420px] overflow-hidden rounded-[var(--ui-radius-dialog)] border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover"
       >
@@ -196,13 +216,19 @@ export const AppDialogHost: React.FC = () => {
 
         <div className="px-4 py-4 space-y-3">
           {active.message && (
-            <p className="max-h-[45vh] overflow-auto whitespace-pre-wrap break-words text-[13px] leading-relaxed text-tx-secondary">{active.message}</p>
+            <p
+              id="app-dialog-message"
+              className="max-h-[45vh] overflow-auto whitespace-pre-wrap break-words text-[13px] leading-relaxed text-tx-secondary"
+            >
+              {active.message}
+            </p>
           )}
           {active.kind === "prompt" && (
             <label className="block space-y-1">
               {active.inputLabel && <span className="block text-xs font-medium text-tx-secondary">{active.inputLabel}</span>}
               <input
                 ref={inputRef}
+                data-dialog-autofocus="true"
                 type="text"
                 value={draft}
                 placeholder={active.placeholder}
@@ -226,6 +252,7 @@ export const AppDialogHost: React.FC = () => {
           {active.kind !== "alert" && (
             <button
               ref={cancelBtnRef}
+              data-dialog-autofocus={active.kind === "confirm" && active.destructive ? "true" : undefined}
               type="button"
               onClick={dismiss}
               className="rounded-[var(--ui-radius-pill)] border border-bd-subtle px-3 py-1.5 text-[12px] font-medium text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"

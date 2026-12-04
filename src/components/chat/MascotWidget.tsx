@@ -6,6 +6,7 @@ import { summarizeSessionPanelMetrics } from "@/lib/sessionMetrics";
 import { formatUsd } from "@/lib/modelPricing";
 import { formatContextTokens } from "@/lib/contextStats";
 import { isMotionReduced } from "@/lib/motion";
+import { useI18n } from "@/lib/i18n";
 
 type MascotFrame =
   | "idle"
@@ -154,6 +155,16 @@ function loadSavedOffset(): { x: number; y: number } {
 export const MascotWidget: React.FC<MascotWidgetProps> = ({ isHeroPhase }) => {
   const mascotKind = useAppStore((s) => s.experience.mascotKind);
   const mascotScope = useAppStore((s) => s.experience.mascotScope);
+  const hidden = mascotKind === "off" || (mascotScope === "home" && !isHeroPhase);
+  if (hidden) return null;
+  return <MascotWidgetInner mascotKind={mascotKind} isHeroPhase={isHeroPhase} />;
+};
+
+const MascotWidgetInner: React.FC<{
+  mascotKind: Exclude<ReturnType<typeof useAppStore.getState>["experience"]["mascotKind"], "off">;
+  isHeroPhase: boolean;
+}> = ({ mascotKind, isHeroPhase }) => {
+  const { t } = useI18n();
   const draft = useSessionStore((s) => s.composerDraft);
   const isRunning = useSessionStore((s) => s.isRunning);
   const isCompacting = useSessionStore((s) => s.isCompacting);
@@ -183,6 +194,10 @@ export const MascotWidget: React.FC<MascotWidgetProps> = ({ isHeroPhase }) => {
   const lastActivityRef = useRef<number>(Date.now());
   const pokeCountRef = useRef(0);
   const wasRunningRef = useRef(isRunning);
+  const sleepingRef = useRef(sleeping);
+  sleepingRef.current = sleeping;
+  const offsetRef = useRef(offset);
+  offsetRef.current = offset;
   const dragStateRef = useRef<{
     startX: number;
     startY: number;
@@ -192,14 +207,14 @@ export const MascotWidget: React.FC<MascotWidgetProps> = ({ isHeroPhase }) => {
   } | null>(null);
 
   const metrics = useMemo(
-    () => summarizeSessionPanelMetrics(entries, providers),
-    [entries, providers]
+    () => (hovered ? summarizeSessionPanelMetrics(entries, providers) : null),
+    [hovered, entries, providers]
   );
 
   // Mark activity whenever draft changes or run state transitions
   useEffect(() => {
     lastActivityRef.current = Date.now();
-    if (sleeping) {
+    if (sleepingRef.current) {
       setSleeping(false);
       setReaction("waking");
       if (reactionTimerRef.current) window.clearTimeout(reactionTimerRef.current);
@@ -209,8 +224,14 @@ export const MascotWidget: React.FC<MascotWidgetProps> = ({ isHeroPhase }) => {
       setUserTyping(true);
       if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current);
       typingTimerRef.current = window.setTimeout(() => setUserTyping(false), 800);
+    } else {
+      if (typingTimerRef.current) {
+        window.clearTimeout(typingTimerRef.current);
+        typingTimerRef.current = null;
+      }
+      setUserTyping(false);
     }
-  }, [draft, isRunning, sleeping]);
+  }, [draft, isRunning]);
 
   // Celebrate turn completion softly with `happy` sprite
   useEffect(() => {
@@ -222,9 +243,15 @@ export const MascotWidget: React.FC<MascotWidgetProps> = ({ isHeroPhase }) => {
     wasRunningRef.current = isRunning;
   }, [isRunning, lastError]);
 
+  useEffect(() => {
+    return () => {
+      if (reactionTimerRef.current) window.clearTimeout(reactionTimerRef.current);
+      if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current);
+    };
+  }, []);
+
   // Idle look/spout cycle + 90s sleep timeout
   useEffect(() => {
-    if (mascotKind === "off") return;
     const idleTimer = window.setInterval(() => {
       if (isMotionReduced()) return;
       const idleAge = Date.now() - lastActivityRef.current;
@@ -238,13 +265,10 @@ export const MascotWidget: React.FC<MascotWidgetProps> = ({ isHeroPhase }) => {
     }, 3600);
     return () => {
       window.clearInterval(idleTimer);
-      if (reactionTimerRef.current) window.clearTimeout(reactionTimerRef.current);
-      if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current);
     };
   }, [mascotKind, isRunning]);
 
-  const hidden =
-    mascotKind === "off" || (mascotScope === "home" && !isHeroPhase);
+  const hidden = false;
 
   const hasToolRunning = Object.values(liveTools).some((lt) => lt.status === "running");
 
@@ -305,7 +329,7 @@ export const MascotWidget: React.FC<MascotWidgetProps> = ({ isHeroPhase }) => {
   const col = safeIdx % cols;
   const row = Math.floor(safeIdx / cols);
   const spriteUrl = `/mascot/${mascotKind}/${animKey}.png`;
-  const showBubble = hovered && (metrics.totalTokens > 0 || isHeroPhase);
+  const showBubble = hovered && ((metrics?.totalTokens ?? 0) > 0 || isHeroPhase);
 
   return (
     <div
@@ -321,19 +345,19 @@ export const MascotWidget: React.FC<MascotWidgetProps> = ({ isHeroPhase }) => {
           className="pointer-events-auto mb-1.5 rounded-[10px] border border-bd-strong bg-elevated/95 px-2.5 py-1 text-[11px] text-tx-primary dsw-shadow-popover backdrop-blur-xs"
           style={{ fontFamily: '"Claude Style Pixel", var(--ui-font-mono)' }}
         >
-          {metrics.totalTokens > 0 ? (
+          {metrics && metrics.totalTokens > 0 ? (
             <span className="tabular-nums">
               {formatContextTokens(metrics.totalTokens)} tok · {formatUsd(metrics.totalCostUsd)}
             </span>
           ) : (
-            <span>Ready to code</span>
+            <span>{t("mascot.ready")}</span>
           )}
         </div>
       )}
 
       <button
         type="button"
-        aria-label="Mascot"
+        aria-label={t("mascot.label")}
         title={mascotKind === "whalegirl" ? "WhaleGirl" : "Deepy"}
         onPointerDown={(e) => {
           e.preventDefault();
@@ -356,10 +380,12 @@ export const MascotWidget: React.FC<MascotWidgetProps> = ({ isHeroPhase }) => {
             setDragging(true);
           }
           if (d.moved) {
-            setOffset({
+            const nextOffset = {
               x: Math.max(-420, Math.min(40, d.origX + dx)),
               y: Math.max(-420, Math.min(20, d.origY + dy)),
-            });
+            };
+            offsetRef.current = nextOffset;
+            setOffset(nextOffset);
           }
         }}
         onPointerUp={(e) => {
@@ -371,8 +397,16 @@ export const MascotWidget: React.FC<MascotWidgetProps> = ({ isHeroPhase }) => {
           }
           if (!d) return;
           if (d.moved) {
+            const dx = e.clientX - d.startX;
+            const dy = e.clientY - d.startY;
+            const finalOffset = {
+              x: Math.max(-420, Math.min(40, d.origX + dx)),
+              y: Math.max(-420, Math.min(20, d.origY + dy)),
+            };
+            offsetRef.current = finalOffset;
+            setOffset(finalOffset);
             try {
-              localStorage.setItem(POS_STORAGE_KEY, JSON.stringify(offset));
+              localStorage.setItem(POS_STORAGE_KEY, JSON.stringify(finalOffset));
             } catch {
               // ignore
             }
@@ -391,7 +425,14 @@ export const MascotWidget: React.FC<MascotWidgetProps> = ({ isHeroPhase }) => {
             reactionTimerRef.current = window.setTimeout(() => setReaction(null), 950);
           }
         }}
-        className="pointer-events-auto relative flex items-center justify-center rounded-xl transition-transform hover:scale-105 active:scale-95 cursor-grab active:cursor-grabbing focus:outline-none"
+        onPointerCancel={(e) => {
+          dragStateRef.current = null;
+          setDragging(false);
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+        }}
+        className="pointer-events-auto relative flex items-center justify-center rounded-xl transition-transform hover:scale-105 active:scale-95 cursor-grab active:cursor-grabbing focus-visible:ring-2 focus-visible:ring-accent"
         style={{ width: `${cellW}px`, height: `${cellH}px` }}
       >
         <span

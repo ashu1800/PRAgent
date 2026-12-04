@@ -38,6 +38,17 @@ export const TimelinePanel: React.FC = () => {
     historyReport: undefined,
   });
 
+  useEffect(() => {
+    setDrafts({});
+    setSchedule({
+      zoom: null,
+      level: null,
+      scrollMs: 0,
+      anchor: null,
+      historyReport: undefined,
+    });
+  }, [sessionId]);
+
   // The clock only matters while the panel is actually rendered; skip the idle timer otherwise.
   const timelineActive = Boolean(sessionId) && tlSettings?.enabled !== false;
   useEffect(() => {
@@ -114,6 +125,7 @@ export const TimelinePanel: React.FC = () => {
       {detail ? (
         detail.kind === "task" ? (
           <TaskDetailView
+            key={`${detail.tree}::${detail.task}`}
             view={view}
             treeId={detail.tree}
             taskId={detail.task}
@@ -128,6 +140,7 @@ export const TimelinePanel: React.FC = () => {
           />
         ) : (
           <ReportDetailView
+            key={detail.report}
             view={view}
             reportId={detail.report}
             draft={activeDraft}

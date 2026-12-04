@@ -77,7 +77,7 @@ export const ExperienceSettingsSection: React.FC = () => {
   const setExperiencePrefs = useAppStore((s) => s.setExperiencePrefs);
 
   const segmentedWrap =
-    "inline-flex items-center rounded-[7px] border border-bd-subtle bg-composer p-0.5";
+    "inline-flex flex-wrap items-center rounded-[7px] border border-bd-subtle bg-composer p-0.5";
   const segBtn = (active: boolean) =>
     `rounded-[5px] px-2.5 py-1 text-[12px] transition-colors cursor-pointer ${
       active
@@ -138,25 +138,26 @@ export const ExperienceSettingsSection: React.FC = () => {
       </div>
 
       {/* Home Layout */}
-      <div className="flex items-center justify-between gap-4 border-b border-bd-subtle py-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-bd-subtle py-3.5">
         <div className="min-w-0 flex-1 pr-4">
           <div className="text-[13px] font-medium text-tx-primary">
             {t("settings.experience.homeLayout")}
           </div>
           <div className="mt-0.5 text-[12px] text-tx-muted">
-            {isZh ? "居中经典卡片或左对齐数据工作台" : "Centered classic card or dashboard studio"}
+            {t("exp.homeLayoutDesc")}
           </div>
         </div>
-        <div className={segmentedWrap}>
+        <div className={segmentedWrap} role="group" aria-label={t("settings.experience.homeLayout")}>
           {(
             [
-              { id: "classic", label: isZh ? "经典" : "Classic" },
-              { id: "studio", label: isZh ? "工作台" : "Studio" },
+              { id: "classic", label: t("exp.homeLayout.classic") },
+              { id: "studio", label: t("exp.homeLayout.studio") },
             ] as ReadonlyArray<{ id: HomeLayoutMode; label: string }>
           ).map((opt) => (
             <button
               key={opt.id}
               type="button"
+              aria-pressed={exp.homeLayout === opt.id}
               onClick={() => setExperiencePrefs({ homeLayout: opt.id })}
               className={segBtn(exp.homeLayout === opt.id)}
             >
@@ -167,25 +168,26 @@ export const ExperienceSettingsSection: React.FC = () => {
       </div>
 
       {/* Process Column Layout */}
-      <div className="flex items-center justify-between gap-4 border-b border-bd-subtle py-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-bd-subtle py-3.5">
         <div className="min-w-0 flex-1 pr-4">
           <div className="text-[13px] font-medium text-tx-primary">
             {t("settings.experience.processLayout")}
           </div>
           <div className="mt-0.5 text-[12px] text-tx-muted">
-            {isZh ? "卡片列表折叠或传统左对齐树线展开" : "Framed scrollable column card or flat indented list"}
+            {t("exp.processLayoutDesc")}
           </div>
         </div>
-        <div className={segmentedWrap}>
+        <div className={segmentedWrap} role="group" aria-label={t("settings.experience.processLayout")}>
           {(
             [
-              { id: "column", label: isZh ? "卡片柱" : "Column" },
-              { id: "flat", label: isZh ? "树状平铺" : "Flat" },
+              { id: "column", label: t("exp.processLayout.column") },
+              { id: "flat", label: t("exp.processLayout.flat") },
             ] as ReadonlyArray<{ id: ProcessLayoutMode; label: string }>
           ).map((opt) => (
             <button
               key={opt.id}
               type="button"
+              aria-pressed={exp.processLayout === opt.id}
               onClick={() => setExperiencePrefs({ processLayout: opt.id })}
               className={segBtn(exp.processLayout === opt.id)}
             >
@@ -196,25 +198,26 @@ export const ExperienceSettingsSection: React.FC = () => {
       </div>
 
       {/* Collapse Timing */}
-      <div className="flex items-center justify-between gap-4 border-b border-bd-subtle py-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-bd-subtle py-3.5">
         <div className="min-w-0 flex-1 pr-4">
           <div className="text-[13px] font-medium text-tx-primary">
             {t("settings.experience.collapseTiming")}
           </div>
           <div className="mt-0.5 text-[12px] text-tx-muted">
-            {isZh ? "轮次完成立刻收起，或延迟到下一条输入再收起" : "Collapse immediately on turn finish or keep open until next input"}
+            {t("exp.collapseTimingDesc")}
           </div>
         </div>
-        <div className={segmentedWrap}>
+        <div className={segmentedWrap} role="group" aria-label={t("settings.experience.collapseTiming")}>
           {(
             [
-              { id: "immediate", label: isZh ? "完成即收" : "Immediate" },
-              { id: "next-input", label: isZh ? "下轮再收" : "Next input" },
+              { id: "immediate", label: t("exp.collapseTiming.immediate") },
+              { id: "next-input", label: t("exp.collapseTiming.nextInput") },
             ] as ReadonlyArray<{ id: CollapseTimingMode; label: string }>
           ).map((opt) => (
             <button
               key={opt.id}
               type="button"
+              aria-pressed={exp.collapseTiming === opt.id}
               onClick={() => setExperiencePrefs({ collapseTiming: opt.id })}
               className={segBtn(exp.collapseTiming === opt.id)}
             >
@@ -225,23 +228,24 @@ export const ExperienceSettingsSection: React.FC = () => {
       </div>
 
       {/* TurnNav Position */}
-      <div className="flex items-center justify-between gap-4 border-b border-bd-subtle py-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-bd-subtle py-3.5">
         <div className="min-w-0 flex-1 pr-4">
           <div className="text-[13px] font-medium text-tx-primary">
             {t("settings.experience.turnNavPosition")}
           </div>
         </div>
-        <div className={segmentedWrap}>
+        <div className={segmentedWrap} role="group" aria-label={t("settings.experience.turnNavPosition")}>
           {(
             [
-              { id: "left-top", label: isZh ? "左上" : "Top-L" },
-              { id: "left-center", label: isZh ? "左中" : "Mid-L" },
-              { id: "right-center", label: isZh ? "右中" : "Mid-R" },
+              { id: "left-top", label: t("exp.turnNav.leftTop") },
+              { id: "left-center", label: t("exp.turnNav.leftCenter") },
+              { id: "right-center", label: t("exp.turnNav.rightCenter") },
             ] as ReadonlyArray<{ id: TurnNavPosition; label: string }>
           ).map((opt) => (
             <button
               key={opt.id}
               type="button"
+              aria-pressed={exp.turnNavPosition === opt.id}
               onClick={() => setExperiencePrefs({ turnNavPosition: opt.id })}
               className={segBtn(exp.turnNavPosition === opt.id)}
             >
@@ -252,21 +256,22 @@ export const ExperienceSettingsSection: React.FC = () => {
       </div>
 
       {/* Mascot Picker & Scope */}
-      <div className="flex items-center justify-between gap-4 border-b border-bd-subtle py-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-bd-subtle py-3.5">
         <div className="min-w-0 flex-1 pr-4">
           <div className="text-[13px] font-medium text-tx-primary">
             {t("settings.experience.mascot")}
           </div>
-          <div className="mt-1 flex items-center gap-2">
+          <div className="mt-1 flex flex-wrap items-center gap-2" role="group" aria-label={t("settings.experience.mascot")}>
             {(
               [
-                { id: "all", label: isZh ? "全部页面显示" : "Always show" },
-                { id: "home", label: isZh ? "仅首页显示" : "Home only" },
+                { id: "all", label: t("exp.mascot.all") },
+                { id: "home", label: t("exp.mascot.home") },
               ] as ReadonlyArray<{ id: MascotScope; label: string }>
             ).map((sc) => (
               <button
                 key={sc.id}
                 type="button"
+                aria-pressed={exp.mascotScope === sc.id}
                 disabled={exp.mascotKind === "off"}
                 onClick={() => setExperiencePrefs({ mascotScope: sc.id })}
                 className={`rounded-md px-2 py-0.5 text-[11px] border transition-colors cursor-pointer disabled:opacity-40 ${
@@ -280,17 +285,18 @@ export const ExperienceSettingsSection: React.FC = () => {
             ))}
           </div>
         </div>
-        <div className={segmentedWrap}>
+        <div className={segmentedWrap} role="group" aria-label={t("settings.experience.mascot")}>
           {(
             [
               { id: "deepy", label: "Deepy" },
-              { id: "whalegirl", label: isZh ? "小鲸女" : "WhaleGirl" },
-              { id: "off", label: isZh ? "关闭" : "Off" },
+              { id: "whalegirl", label: t("exp.mascot.whalegirl") },
+              { id: "off", label: t("exp.mascot.off") },
             ] as ReadonlyArray<{ id: MascotKind; label: string }>
           ).map((opt) => (
             <button
               key={opt.id}
               type="button"
+              aria-pressed={exp.mascotKind === opt.id}
               onClick={() => setExperiencePrefs({ mascotKind: opt.id })}
               className={segBtn(exp.mascotKind === opt.id)}
             >
@@ -308,34 +314,13 @@ export const ExperienceSettingsSection: React.FC = () => {
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {(
             [
-              {
-                key: "homeRipple",
-                label: isZh ? "首页字符波纹背景" : "Home Ambient Ripple",
-              },
-              {
-                key: "sendFlightEnabled",
-                label: isZh ? "发送消息飞行特效" : "Composer Send Flight",
-              },
-              {
-                key: "chatRevealEnabled",
-                label: isZh ? "流式输出逐字渐显" : "Streaming Char Reveal",
-              },
-              {
-                key: "reasoningStepped",
-                label: isZh ? "思考块步进滚动视窗" : "Stepped Thinking Window",
-              },
-              {
-                key: "messageFoldEnabled",
-                label: isZh ? "长用户消息自动折叠" : "Fold Tall User Messages",
-              },
-              {
-                key: "smoothCaretEnabled",
-                label: isZh ? "输入平滑光标" : "Smooth Gliding Caret",
-              },
-              {
-                key: "composerMarkdownEnabled",
-                label: isZh ? "输入 Markdown 实时预览" : "Composer Markdown Preview",
-              },
+              { key: "homeRipple", label: t("exp.toggle.homeRipple") },
+              { key: "sendFlightEnabled", label: t("exp.toggle.sendFlightEnabled") },
+              { key: "chatRevealEnabled", label: t("exp.toggle.chatRevealEnabled") },
+              { key: "reasoningStepped", label: t("exp.toggle.reasoningStepped") },
+              { key: "messageFoldEnabled", label: t("exp.toggle.messageFoldEnabled") },
+              { key: "smoothCaretEnabled", label: t("exp.toggle.smoothCaretEnabled") },
+              { key: "composerMarkdownEnabled", label: t("exp.toggle.composerMarkdownEnabled") },
             ] as const
           ).map((item) => (
             <label

@@ -32,6 +32,9 @@ export function TaskReminders() {
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const panelId = useId();
+  const openRef = useRef(open);
+  openRef.current = open;
+  const openReqSeqRef = useRef(0);
   const groups = Object.values(attention)
     .map((group) => ({
       ...group,
@@ -52,12 +55,14 @@ export function TaskReminders() {
 
   async function openTarget(group: TaskAttention, target: TaskReminderTarget) {
     if (busy) return;
+    const reqSeq = ++openReqSeqRef.current;
     setBusy(true);
     setError(false);
     try {
       const session = useSessionStore.getState();
       const current = session.current?.sessionId === group.sessionId
         ? session.current : await session.openSession(group.sessionPath);
+      if (!openRef.current || openReqSeqRef.current !== reqSeq) return;
       const latest = useSessionStore.getState();
       if (current?.sessionId !== group.sessionId || latest.current?.sessionId !== group.sessionId
         || !latest.taskAttention[group.sessionId]?.items.some((item) => taskReminderKey(item.target) === taskReminderKey(target))) {
@@ -70,12 +75,13 @@ export function TaskReminders() {
         }
       }
       await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      if (!openRef.current || openReqSeqRef.current !== reqSeq) return;
       if (useSessionStore.getState().current?.sessionId !== group.sessionId || !focusReminder(target)) throw new Error();
       setOpen(false);
     } catch {
-      setError(true);
+      if (openRef.current && openReqSeqRef.current === reqSeq) setError(true);
     } finally {
-      setBusy(false);
+      if (openReqSeqRef.current === reqSeq) setBusy(false);
     }
   }
 

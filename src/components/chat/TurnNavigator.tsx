@@ -13,12 +13,25 @@ interface TurnNavigatorProps {
 
 const ITEM_PITCH_PX = 24;
 
+let landingTimerId: number | null = null;
+let landingTargetEl: HTMLElement | null = null;
+
 function triggerLandingHighlight(entryId: string) {
+  if (landingTimerId !== null) {
+    window.clearTimeout(landingTimerId);
+    landingTimerId = null;
+  }
+  if (landingTargetEl && landingTargetEl.isConnected) {
+    landingTargetEl.removeAttribute("data-turn-nav-landed");
+  }
   const el = document.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(entryId)}"]`);
   if (!el) return;
+  landingTargetEl = el;
   el.setAttribute("data-turn-nav-landed", "true");
-  window.setTimeout(() => {
+  landingTimerId = window.setTimeout(() => {
+    landingTimerId = null;
     if (el.isConnected) el.removeAttribute("data-turn-nav-landed");
+    if (landingTargetEl === el) landingTargetEl = null;
   }, 1400);
 }
 
@@ -27,6 +40,8 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
     const position = useAppStore((s) => s.experience.turnNavPosition);
     const [directoryOpen, setDirectoryOpen] = useState(false);
     const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+    const [fitsParent, setFitsParent] = useState(true);
+    const wrapperRef = useRef<HTMLDivElement>(null);
     const railRef = useRef<HTMLDivElement>(null);
     const dirRef = useRef<HTMLDivElement>(null);
     const closeTimerRef = useRef<number | null>(null);
@@ -69,6 +84,7 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
         ) {
           return;
         }
+        if (document.querySelector('[aria-modal="true"]')) return;
         e.preventDefault();
         const curIdx = userTurns.findIndex((u) => u.id === activeTurnId);
         const resolvedIdx = curIdx >= 0 ? curIdx : userTurns.length - 1;
@@ -88,6 +104,16 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
         if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
       };
     }, []);
+
+    useEffect(() => {
+      const parent = wrapperRef.current?.parentElement;
+      if (!parent || typeof ResizeObserver === "undefined") return;
+      const update = () => setFitsParent(parent.clientWidth >= 680);
+      update();
+      const ro = new ResizeObserver(update);
+      ro.observe(parent);
+      return () => ro.disconnect();
+    }, [userTurns.length]);
 
     if (userTurns.length < 2) {
       return null;
@@ -126,9 +152,16 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
 
     return (
       <div
+        ref={wrapperRef}
         onMouseEnter={scheduleOpen}
         onMouseLeave={scheduleClose}
-        className={`hidden min-[900px]:flex absolute z-20 items-start ${wrapperPosClass}`}
+        onFocus={scheduleOpen}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            scheduleClose();
+          }
+        }}
+        className={`${fitsParent ? "hidden min-[900px]:flex" : "hidden"} absolute z-20 items-start ${wrapperPosClass}`}
       >
         <div className="relative flex items-center">
           {/* 24px-pitch tick marks with vertical fade edge mask */}
@@ -154,7 +187,8 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
                   className={`group relative flex w-7 shrink-0 items-center cursor-pointer ${
                     isRight ? "justify-end" : "justify-start"
                   }`}
-                  aria-label={t("turn.jumpTo", { index: turn.index })}
+                  aria-label={`${t("turn.jumpTo", { index: turn.index })}: ${turn.preview}`}
+                  title={turn.preview}
                 >
                   <span
                     className={`block h-[2px] rounded-full transition-all duration-150 ${

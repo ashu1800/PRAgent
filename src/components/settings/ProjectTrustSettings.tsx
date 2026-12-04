@@ -15,10 +15,15 @@ export function ProjectTrustSettings({ cwd }: { cwd: string }) {
   const [refresh, setRefresh] = useState(0);
 
   useEffect(() => {
-    if (!cwd) return;
+    setError(null);
+    if (!cwd) {
+      setStatus(null);
+      return;
+    }
+    setStatus(null);
     let cancelled = false;
     api.configGetProjectTrust(cwd).then(
-      (next) => { if (!cancelled) setStatus(next); },
+      (next) => { if (!cancelled) { setStatus(next); setError(null); } },
       (failure) => { if (!cancelled) setError(String(failure)); },
     );
     return () => { cancelled = true; };

@@ -15,6 +15,7 @@ import { useAppStore } from "@/stores/useAppStore";
 import { useI18n } from "@/lib/i18n";
 import { highlightCodeHtml, inferLangFromPath } from "@/lib/shiki";
 import { safeCopyText } from "@/lib/clipboard";
+import { appToast } from "@/lib/toast";
 import type { FileLineRange } from "@/lib/filePresentation";
 import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer";
 import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
@@ -33,7 +34,7 @@ export const FileTreeTab: React.FC = () => {
   const openFilePreview = useWorkspaceStore((s) => s.openFilePreview);
   const resolvedTheme = useAppStore((s) => s.resolvedTheme);
 
-  const [highlightHtml, setHighlightHtml] = useState<string | null>(null);
+  const [highlightState, setHighlightState] = useState<{ key: string; html: string } | null>(null);
   const [renderMarkdown, setRenderMarkdown] = useState(true);
   const [navigationKey, setNavigationKey] = useState<string>();
   const { t } = useI18n();
@@ -45,6 +46,8 @@ export const FileTreeTab: React.FC = () => {
   const canNavigate = selectedFile?.kind === "text" && /\.(rs|go|pyi?)$/.test(selectedFile.relPath) && Boolean(selectedFile.revision);
   const fileKey = JSON.stringify([cwd, selectedFile?.relPath, selectedFile?.revision]);
   const navigationOpen = canNavigate && navigationKey === fileKey;
+  const highlightKey = `${fileKey}:${resolvedTheme}`;
+  const highlightHtml = highlightState?.key === highlightKey ? highlightState.html : null;
 
   useEffect(() => {
     if (isMarkdown) {
@@ -54,7 +57,6 @@ export const FileTreeTab: React.FC = () => {
 
   useEffect(() => {
     let cancelled = false;
-    setHighlightHtml(null);
     if (
       !selectedFile ||
       range ||
@@ -67,15 +69,15 @@ export const FileTreeTab: React.FC = () => {
     const lang = inferLangFromPath(selectedFile.relPath);
     highlightCodeHtml(selectedFile.content, lang, resolvedTheme)
       .then((out) => {
-        if (!cancelled) setHighlightHtml(out);
+        if (!cancelled) setHighlightState(out ? { key: highlightKey, html: out } : null);
       })
       .catch(() => {
-        if (!cancelled) setHighlightHtml(null);
+        if (!cancelled) setHighlightState(null);
       });
     return () => {
       cancelled = true;
     };
-  }, [selectedFile, range, resolvedTheme]);
+  }, [selectedFile, range, resolvedTheme, highlightKey]);
 
   if (!cwd) {
     return (
@@ -241,12 +243,31 @@ const TreeNodeRow: React.FC<{
   );
   const [open, setOpen] = useState(false);
   const [children, setChildren] = useState<FileTreeNode[] | undefined>(node.children);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (node.children !== undefined) {
       setChildren(node.children);
+      return;
     }
-  }, [node.children]);
+    if (!open || !children) return;
+    let cancelled = false;
+    void expandDir(node.relPath)
+      .then((loaded) => {
+        if (!cancelled && mountedRef.current) setChildren(loaded);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [node]);
 
   const handleClick = async () => {
     if (node.isDir) {
@@ -255,10 +276,10 @@ const TreeNodeRow: React.FC<{
       if (next && !children) {
         try {
           const loaded = await expandDir(node.relPath);
-          setChildren(loaded);
+          if (mountedRef.current) setChildren(loaded);
         } catch (err) {
-          console.error("Failed to expand directory:", err);
-          setOpen(false);
+          appToast.error(err instanceof Error ? err.message : String(err));
+          if (mountedRef.current) setOpen(false);
         }
       }
     } else {

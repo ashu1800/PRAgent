@@ -137,7 +137,7 @@ export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
       ref={asideRef}
       style={{ width: workbenchWidth }}
       aria-hidden={!visible}
-      className={`relative h-full shrink-0 flex-col border-l-[0.5px] border-bd-divider bg-canvas max-md:fixed max-md:right-0 max-md:top-[var(--ui-titlebar-h)] max-md:bottom-0 max-md:z-40 max-md:shadow-2xl ${
+      className={`relative h-full shrink-0 flex-col border-l-[0.5px] border-bd-divider bg-canvas max-md:fixed max-md:right-0 max-md:top-[var(--ui-titlebar-h)] max-md:bottom-0 max-md:z-40 max-md:max-w-full max-md:shadow-2xl ${
         visible ? "flex pragent-animate-popover" : "hidden"
       }`}
     >
@@ -159,14 +159,30 @@ export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
 
       {/* Compact Pane Switcher Bar */}
       <div className="flex h-8 shrink-0 items-center justify-between gap-1 border-b-[0.5px] border-bd-subtle px-2">
-        <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto">
-          {PANE_TABS.map(({ id, labelKey }) => {
+        <div role="tablist" className="flex min-w-0 items-center gap-0.5 overflow-x-auto no-scrollbar">
+          {PANE_TABS.map(({ id, labelKey }, idx) => {
             const active = activeWorkbenchTab === id;
             return (
               <button
                 key={id}
+                id={`wb-tab-${id}`}
                 type="button"
+                role="tab"
+                aria-selected={active}
+                aria-controls={`wb-panel-${id}`}
+                tabIndex={active ? 0 : -1}
                 onClick={() => setActiveWorkbenchTab(id)}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+                    e.preventDefault();
+                    const delta = e.key === "ArrowRight" ? 1 : -1;
+                    const next = PANE_TABS[(idx + delta + PANE_TABS.length) % PANE_TABS.length];
+                    if (next) {
+                      setActiveWorkbenchTab(next.id);
+                      document.getElementById(`wb-tab-${next.id}`)?.focus();
+                    }
+                  }
+                }}
                 className={`shrink-0 rounded-[var(--ui-radius-pill)] px-2 py-0.5 text-[11.5px] transition-colors cursor-pointer ${
                   active
                     ? "bg-active text-tx-primary font-medium"
@@ -194,39 +210,39 @@ export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
       <div className="relative flex-1 min-h-0 overflow-hidden">
         {/* ponytail: FileTreeTab 展开状态随 tab 卸载丢失，需保留时提到 useWorkspaceStore */}
         {activeWorkbenchTab === "files" && (
-          <div className="h-full">
+          <div id="wb-panel-files" role="tabpanel" aria-labelledby="wb-tab-files" className="h-full">
             <FileTreeTab />
           </div>
         )}
         {activeWorkbenchTab === "changes" && (
-          <div className="h-full">
+          <div id="wb-panel-changes" role="tabpanel" aria-labelledby="wb-tab-changes" className="h-full">
             <ChangesDiffTab />
           </div>
         )}
         {terminalMounted && (
-          <div className={activeWorkbenchTab === "terminal" ? "h-full" : "hidden"}>
+          <div id="wb-panel-terminal" role="tabpanel" aria-labelledby="wb-tab-terminal" className={activeWorkbenchTab === "terminal" ? "h-full" : "hidden"}>
             <Suspense fallback={null}>
               <TerminalTab visible={visible && activeWorkbenchTab === "terminal"} />
             </Suspense>
           </div>
         )}
         {activeWorkbenchTab === "plan" && (
-          <div className="h-full">
+          <div id="wb-panel-plan" role="tabpanel" aria-labelledby="wb-tab-plan" className="h-full">
             <PlanPaneTab />
           </div>
         )}
         {activeWorkbenchTab === "tasks" && (
-          <div className="h-full">
+          <div id="wb-panel-tasks" role="tabpanel" aria-labelledby="wb-tab-tasks" className="h-full">
             <TasksPaneTab visible={visible} />
           </div>
         )}
         {activeWorkbenchTab === "context" && (
-          <div className="h-full">
+          <div id="wb-panel-context" role="tabpanel" aria-labelledby="wb-tab-context" className="h-full">
             <ContextStatsTab />
           </div>
         )}
         {activeWorkbenchTab === "rules" && (
-          <div className="h-full">
+          <div id="wb-panel-rules" role="tabpanel" aria-labelledby="wb-tab-rules" className="h-full">
             <RulesPaneTab />
           </div>
         )}

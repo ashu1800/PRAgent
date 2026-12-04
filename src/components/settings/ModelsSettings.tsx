@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
+import { useAppStore } from "@/stores/useAppStore";
 import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
 import { appConfirm } from "@/components/ui/AppDialog";
@@ -47,7 +48,8 @@ export const ModelsSettings: React.FC = () => {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [showAddForm, setShowAddForm] = useState(false);
   const [templateId, setTemplateId] = useState("");
-  const [newKeyRevision, setNewKeyRevision] = useState(0);
+  const [dirtyCards, setDirtyCards] = useState<Record<string, boolean>>({});
+  const setSettingsDirty = useAppStore((s) => s.setSettingsDirty);
 
   // Add Custom Provider Form State (Screenshot 3)
   const [newProvId, setNewProvId] = useState("");
@@ -60,17 +62,27 @@ export const ModelsSettings: React.FC = () => {
   const [addError, setAddError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [fallbackDirty, setFallbackDirty] = useState(false);
   const draftModels = [...new Map(newProvModels.flatMap((model) => {
     const id = model.id.trim();
     return id ? [[id, { ...model, id }] as const] : [];
   })).values()];
-  const draftRoute = JSON.stringify([newProvId, newProvUrl, newProvProtocol, newKeyRevision]);
+  const draftRoute = JSON.stringify([newProvId, newProvUrl, newProvProtocol]);
   const draftCompactionInvalid = newProvModels.some((model) => !validModelCompactionBudget(model.compactionKeepRecentTokens));
 
   const updateNewKey = (value: string) => {
     setNewProvKey(value);
-    setNewKeyRevision((revision) => revision + 1);
   };
+
+  useEffect(() => {
+    const anyCardDirty = Object.values(dirtyCards).some(Boolean);
+    const addDirty = showAddForm && Boolean(newProvId.trim() || newProvUrl.trim() || newProvKey.trim() || newProvModels.length > 0);
+    setSettingsDirty(anyCardDirty || addDirty || fallbackDirty);
+  }, [dirtyCards, showAddForm, newProvId, newProvUrl, newProvKey, newProvModels.length, fallbackDirty, setSettingsDirty]);
+
+  useEffect(() => {
+    return () => setSettingsDirty(false);
+  }, [setSettingsDirty]);
 
   const applyTemplate = (id: string) => {
     setTemplateId(id);
@@ -142,11 +154,15 @@ export const ModelsSettings: React.FC = () => {
         models: validModels,
       };
       await saveModels(next, cwd || undefined);
-      if (newProvKey.trim()) {
-        await saveAuthKey(cleanId, newProvKey.trim(), cwd || undefined);
-      }
       setShowAddForm(false);
       setExpandedId(cleanId);
+      if (newProvKey.trim()) {
+        try {
+          await saveAuthKey(cleanId, newProvKey.trim(), cwd || undefined);
+        } catch (keyErr) {
+          setActionError(keyErr instanceof Error ? keyErr.message : String(keyErr));
+        }
+      }
     } catch (err) {
       setAddError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -193,7 +209,7 @@ export const ModelsSettings: React.FC = () => {
       </div>
 
       <WorkspaceModelPresets key={projectCwd} projectCwd={projectCwd} models={providers.flatMap(({ models }) => models)} />
-      {projectCwd && <WorkspaceModelFallback key={projectCwd} projectCwd={projectCwd} models={providers.flatMap(({ models }) => models)} />}
+      {projectCwd && <WorkspaceModelFallback key={projectCwd} projectCwd={projectCwd} models={providers.flatMap(({ models }) => models)} onDirtyChange={setFallbackDirty} />}
 
       {actionError && (
         <div className="flex items-center justify-between gap-2 rounded-lg bg-danger-bg px-3 py-2 text-[11.5px] text-danger">
@@ -246,6 +262,11 @@ export const ModelsSettings: React.FC = () => {
               onSaveKey={async (key) => {
                 await saveAuthKey(p.id, key, cwd || undefined);
               }}
+              onDirtyChange={(isCardDirty) =>
+                setDirtyCards((prev) =>
+                  Boolean(prev[p.id]) === isCardDirty ? prev : { ...prev, [p.id]: isCardDirty }
+                )
+              }
             />
           );
         })}
@@ -360,11 +381,10 @@ export const ModelsSettings: React.FC = () => {
           </div>
 
           <div className="border-t border-bd-subtle pt-3">
-            <ProviderCatalogCheck key={draftRoute} providerId="" baseUrl={newProvUrl} protocol={newProvProtocol} apiKey={newProvKey} />
+            <ProviderCatalogCheck providerId="" baseUrl={newProvUrl} protocol={newProvProtocol} apiKey={newProvKey} />
           </div>
           <div className="pt-1">
             <ModelCatalogEditor
-              key={draftRoute}
               models={newProvModels}
               onChange={setNewProvModels}
               baseUrl={newProvUrl}
@@ -425,6 +445,7 @@ interface ProviderAccordionCardProps {
   onSaveProvider: (patch: Partial<ProviderConfig>) => Promise<void>;
   onSaveKey: (apiKey: string | null) => Promise<void>;
   onRefreshConfig: () => Promise<void>;
+  onDirtyChange: (dirty: boolean) => void;
 }
 
 const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
@@ -440,6 +461,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
   onSaveProvider,
   onSaveKey,
   onRefreshConfig,
+  onDirtyChange,
 }) => {
   const { t } = useI18n();
   const [customOpen, setCustomOpen] = useState(true);
@@ -542,10 +564,18 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
     setCardError(null);
   };
 
-  const draftRoute = JSON.stringify([provider.id, urlDraft, protocolDraft, authRevision, authConfigured, authSource, maskedPreview]);
   const draftCompactionInvalid = catalogDraft.some((model) => !validModelCompactionBudget(model.compactionKeepRecentTokens));
 
+  useEffect(() => {
+    onDirtyChange(dirty || Boolean(keyDraft.trim()));
+  }, [dirty, keyDraft, onDirtyChange]);
+
+  useEffect(() => {
+    return () => onDirtyChange(false);
+  }, [onDirtyChange]);
+
   const handleSaveKeyOnly = async (nextKey: string | null) => {
+    if (saving || oauthBusy) return;
     setSaving(true);
     setCardError(null);
     try {
@@ -561,7 +591,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
   };
 
   const handleSaveAll = async () => {
-    if (draftCompactionInvalid) return;
+    if (saving || oauthBusy || draftCompactionInvalid) return;
     if (!validProviderBaseUrl(urlDraft.trim() || provider.baseUrl)) {
       setCardError(t("models.invalidBaseUrl"));
       return;
@@ -576,7 +606,6 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
           name: m.name?.trim() || m.id.trim(),
         }))
         .filter((m) => m.id.length > 0);
-      setCatalogDraft(cleanedModels);
 
       await onSaveProvider({
         name: nameDraft.trim() || provider.id,
@@ -585,6 +614,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
         retryPolicy: retryDraft,
         models: cleanedModels,
       });
+      setCatalogDraft(cleanedModels);
 
       if (keyDraft.trim()) {
         await onSaveKey(keyDraft.trim());
@@ -624,7 +654,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
           {authConfigured && (
             <span
               className="h-2 w-2 rounded-full bg-success shrink-0"
-              title={authSource || "configured"}
+              title={authSource || t("models.authConfiguredFallback")}
             />
           )}
         </div>
@@ -632,6 +662,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
+            aria-expanded={expanded}
             onClick={onToggleExpand}
             className="rounded-lg border-[0.5px] border-bd-strong bg-elevated px-3 py-1 text-[12px] text-tx-primary hover:bg-hover transition-colors cursor-pointer"
           >
@@ -639,8 +670,9 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
           </button>
           <button
             type="button"
+            disabled={saving || oauthBusy}
             onClick={onDelete}
-            className="px-1.5 py-1 text-[12px] text-danger hover:opacity-80 transition-opacity cursor-pointer"
+            className="px-1.5 py-1 text-[12px] text-danger hover:opacity-80 disabled:opacity-45 disabled:cursor-not-allowed transition-opacity cursor-pointer"
           >
             {t("models.deleteBtn")}
           </button>
@@ -671,15 +703,15 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
             <div className="flex items-center gap-2">
               <input
                 type="password"
+                aria-label={t("models.apiKey")}
                 value={keyDraft}
                 onChange={(e) => {
                   setKeyDraft(e.target.value);
-                  setAuthRevision((revision) => revision + 1);
                   setSavedNotice(false);
                   setCardError(null);
                 }}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && keyDraft.trim()) {
+                  if (e.key === "Enter" && keyDraft.trim() && !saving && !oauthBusy) {
                     e.preventDefault();
                     void handleSaveKeyOnly(keyDraft.trim());
                   }
@@ -747,6 +779,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
           <div className="space-y-2.5">
             <button
               type="button"
+              aria-expanded={oauthOpen}
               onClick={() => setOauthOpen((v) => !v)}
               className="inline-flex items-center gap-1.5 text-[12px] font-medium text-tx-primary hover:opacity-80 cursor-pointer"
             >
@@ -767,6 +800,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
                     </label>
                     <input
                       type="text"
+                      aria-label={t("models.oauthAuthUrl")}
                       value={oauthAuthUrl}
                       onChange={(e) => setOauthAuthUrl(e.target.value)}
                       placeholder="https://auth.example.com/oauth/authorize"
@@ -779,6 +813,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
                     </label>
                     <input
                       type="text"
+                      aria-label={t("models.oauthTokenUrl")}
                       value={oauthTokenUrl}
                       onChange={(e) => setOauthTokenUrl(e.target.value)}
                       placeholder="https://auth.example.com/oauth/token"
@@ -791,6 +826,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
                     </label>
                     <input
                       type="text"
+                      aria-label={t("models.oauthClientId")}
                       value={oauthClientId}
                       onChange={(e) => setOauthClientId(e.target.value)}
                       className="w-full rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 font-mono text-[11.5px] text-tx-primary focus:outline-none focus:border-bd-focus"
@@ -802,6 +838,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
                     </label>
                     <input
                       type="password"
+                      aria-label={t("models.oauthClientSecret")}
                       value={oauthClientSecret}
                       onChange={(e) => setOauthClientSecret(e.target.value)}
                       className="w-full rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 font-mono text-[11.5px] text-tx-primary focus:outline-none focus:border-bd-focus"
@@ -814,6 +851,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
                   </label>
                   <input
                     type="text"
+                    aria-label={t("models.oauthScopes")}
                     value={oauthScopes}
                     onChange={(e) => setOauthScopes(e.target.value)}
                     placeholder="openid profile offline_access"
@@ -878,6 +916,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
           <div className="space-y-3">
             <button
               type="button"
+              aria-expanded={customOpen}
               onClick={() => setCustomOpen((v) => !v)}
               className="inline-flex items-center gap-1.5 text-[12px] font-medium text-tx-primary hover:opacity-80 cursor-pointer"
             >
@@ -897,6 +936,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
                   </label>
                   <input
                     type="text"
+                    aria-label={t("models.displayName")}
                     value={nameDraft}
                     onChange={(e) => {
                       setNameDraft(e.target.value);
@@ -912,6 +952,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
                   </label>
                   <input
                     type="text"
+                    aria-label={t("models.apiUrl")}
                     value={urlDraft}
                     onChange={(e) => {
                       setUrlDraft(e.target.value);
@@ -926,6 +967,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
                     {t("models.apiProtocol")}
                   </label>
                   <select
+                    aria-label={t("models.apiProtocol")}
                     value={protocolDraft}
                     onChange={(e) => {
                       setProtocolDraft(e.target.value as ApiProtocol);
@@ -946,6 +988,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
                     {t("models.retryPolicy")}
                   </label>
                   <select
+                    aria-label={t("models.retryPolicy")}
                     value={retryDraft}
                     onChange={(e) => {
                       setRetryDraft(e.target.value);
@@ -964,10 +1007,10 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
 
           <div className="border-t-[0.5px] border-bd-subtle" />
 
-          <ProviderCatalogCheck key={draftRoute} providerId={provider.id} baseUrl={urlDraft} protocol={protocolDraft} apiKey={keyDraft} />
+          <ProviderCatalogCheck key={`${provider.id}:${authRevision}`} providerId={provider.id} baseUrl={urlDraft} protocol={protocolDraft} apiKey={keyDraft} />
           {/* Model Catalog Matching Screenshot 2 */}
           <ModelCatalogEditor
-            key={draftRoute}
+            key={provider.id}
             models={catalogDraft}
             onChange={(nextModels) => {
               setCatalogDraft(nextModels);
@@ -983,7 +1026,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
           {provider.models.length > 0 && (
             <div className="border-t border-bd-subtle pt-3">
               {dirty || keyDraft.trim() ? <p className="text-[12px] text-tx-muted">{t("models.probeSaveFirst")}</p> : (
-                <ModelGenerationCheck key={draftRoute} saved enabled={!saving && !oauthBusy} models={provider.models} probe={(id) => api.configProbeModel(provider.id, id)} />
+                <ModelGenerationCheck key={`${provider.id}:${authRevision}`} saved enabled={!saving && !oauthBusy} models={provider.models} probe={(id) => api.configProbeModel(provider.id, id)} />
               )}
             </div>
           )}

@@ -13,6 +13,7 @@ export interface TaskDockProps {
 }
 
 export const TaskDock: React.FC<TaskDockProps> = ({ docked = false }) => {
+  const sessionId = useSessionStore((s) => s.current?.sessionId);
   const view = useSessionStore((s) => s.current?.timelineView);
   const linearEntries = useSessionStore((s) => s.current?.linearEntries);
   const isRunning = useSessionStore((s) => s.isRunning);
@@ -39,9 +40,19 @@ export const TaskDock: React.FC<TaskDockProps> = ({ docked = false }) => {
 
   const [removing, setRemoving] = useState(false);
   const [removeFailedTree, setRemoveFailedTree] = useState<string | null>(null);
+  const activeSessionRef = useRef(sessionId);
+  activeSessionRef.current = sessionId;
   const sawIncompleteTreeIdRef = useRef<string | null>(null);
   const [fadingOut, setFadingOut] = useState(false);
   const [hiddenTreeId, setHiddenTreeId] = useState<string | null>(null);
+
+  useEffect(() => {
+    sawIncompleteTreeIdRef.current = null;
+    setRemoving(false);
+    setRemoveFailedTree(null);
+    setFadingOut(false);
+    setHiddenTreeId(null);
+  }, [sessionId]);
 
   const activeTreeId = activeTree?.id ?? null;
   const progress = overall?.progress ?? 0;
@@ -116,65 +127,61 @@ export const TaskDock: React.FC<TaskDockProps> = ({ docked = false }) => {
       aria-label={t("tl.tasks")}
     >
       <div
-        role="button"
-        tabIndex={0}
-        onClick={handleToggle}
-        onKeyDown={(e) => {
-          if (e.target !== e.currentTarget) return;
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            handleToggle();
-          }
-        }}
         className={
           docked
-            ? "group flex items-center gap-2.5 px-3 py-1.5 text-xs hover:bg-hover/40 transition-colors cursor-pointer"
-            : "group flex items-center gap-2.5 rounded-2xl border-[0.5px] border-bd-strong bg-elevated px-3.5 py-2 text-xs dsw-shadow-card hover:border-bd-focus transition-colors cursor-pointer"
+            ? "flex items-center gap-2 px-3 py-1.5 text-xs hover:bg-hover/40 transition-colors"
+            : "flex items-center gap-2 rounded-2xl border-[0.5px] border-bd-strong bg-elevated px-3.5 py-2 text-xs dsw-shadow-card hover:border-bd-focus transition-colors"
         }
         data-status={status}
         data-current-tree={showingTree}
       >
-        <GitBranch className="h-3.5 w-3.5 shrink-0 text-accent" strokeWidth={1.75} />
-        <span
-          className="max-w-[200px] shrink-0 truncate font-medium text-tx-primary"
-          title={activeTree.title}
+        <button
+          type="button"
+          onClick={handleToggle}
+          className="group flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer focus-visible:outline-none"
         >
-          {activeTree.title}
-        </span>
-
-        <div className="min-w-[80px] flex-1">
-          <SegmentedProgress
-            value={progress}
-            status={status}
-            label={t("tl.progress")}
-            decimals={decimals}
-            parts={overall?.parts}
-          />
-        </div>
-
-        <span className="shrink-0 font-mono text-[11px] font-medium text-tx-secondary tabular-nums">
-          {formatProgress(progress, decimals)}%
-        </span>
-
-        {docked ? (
-          <Tooltip content={t(showingTree ? "tl.closeTaskTree" : "tl.openTaskTree")} wrapperClassName="inline-flex shrink-0">
-            <span
-              aria-label={t(showingTree ? "tl.closeTaskTree" : "tl.openTaskTree")}
-              className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md transition-colors ${
-                showingTree
-                  ? "bg-accent-subtle text-accent"
-                  : "text-tx-muted group-hover:bg-hover group-hover:text-tx-primary"
-              }`}
-            >
-              <ArrowUpRight className="h-3.5 w-3.5" />
-            </span>
-          </Tooltip>
-        ) : (
-          <span className="inline-flex shrink-0 items-center gap-1 rounded-[var(--ui-radius-pill)] bg-surface px-2 py-0.5 text-[11px] text-tx-secondary group-hover:bg-hover group-hover:text-tx-primary transition-colors">
-            <span>{t(showingTree ? "tl.closeTaskTree" : "tl.openTaskTree")}</span>
-            <ArrowUpRight className="h-3 w-3" />
+          <GitBranch className="h-3.5 w-3.5 shrink-0 text-accent" strokeWidth={1.75} />
+          <span
+            className="max-w-[200px] min-w-0 truncate font-medium text-tx-primary"
+            title={activeTree.title}
+          >
+            {activeTree.title}
           </span>
-        )}
+
+          <div className="min-w-[60px] flex-1">
+            <SegmentedProgress
+              value={progress}
+              status={status}
+              label={t("tl.progress")}
+              decimals={decimals}
+              parts={overall?.parts}
+            />
+          </div>
+
+          <span className="shrink-0 font-mono text-[11px] font-medium text-tx-secondary tabular-nums">
+            {formatProgress(progress, decimals)}%
+          </span>
+
+          {docked ? (
+            <Tooltip content={t(showingTree ? "tl.closeTaskTree" : "tl.openTaskTree")} wrapperClassName="inline-flex shrink-0">
+              <span
+                aria-label={t(showingTree ? "tl.closeTaskTree" : "tl.openTaskTree")}
+                className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md transition-colors ${
+                  showingTree
+                    ? "bg-accent-subtle text-accent"
+                    : "text-tx-muted group-hover:bg-hover group-hover:text-tx-primary"
+                }`}
+              >
+                <ArrowUpRight className="h-3.5 w-3.5" />
+              </span>
+            </Tooltip>
+          ) : (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-[var(--ui-radius-pill)] bg-surface px-2 py-0.5 text-[11px] text-tx-secondary group-hover:bg-hover group-hover:text-tx-primary transition-colors">
+              <span>{t(showingTree ? "tl.closeTaskTree" : "tl.openTaskTree")}</span>
+              <ArrowUpRight className="h-3 w-3" />
+            </span>
+          )}
+        </button>
 
         {isBlankDraft && (
           <Tooltip
@@ -189,13 +196,22 @@ export const TaskDock: React.FC<TaskDockProps> = ({ docked = false }) => {
               aria-label={t(
                 removeFailedTree === activeTree.id ? "tl.draftRemoveFailed" : "tl.removeDraftTree"
               )}
-              onClick={(e) => {
-                e.stopPropagation();
+              onClick={() => {
+                const originSessionId = sessionId;
+                const originTreeId = activeTree.id;
                 setRemoving(true);
                 setRemoveFailedTree(null);
-                void removeTimelineTree(activeTree.id)
-                  .catch(() => setRemoveFailedTree(activeTree.id))
-                  .finally(() => setRemoving(false));
+                void removeTimelineTree(originTreeId)
+                  .catch(() => {
+                    if (activeSessionRef.current === originSessionId) {
+                      setRemoveFailedTree(originTreeId);
+                    }
+                  })
+                  .finally(() => {
+                    if (activeSessionRef.current === originSessionId) {
+                      setRemoving(false);
+                    }
+                  });
               }}
               className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-tx-muted hover:bg-hover hover:text-danger disabled:opacity-50 cursor-pointer"
             >

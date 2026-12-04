@@ -80,13 +80,52 @@ export function getComposerOffsets(editor: HTMLElement, range: Range, length: nu
   return { start: Math.min(readNodes(prefix.cloneContents(), false).length, end), end };
 }
 
-export function replaceComposerEditor(editor: HTMLElement, value: string) {
+function resolveCaretPoint(root: Node, targetOffset: number): { node: Node; offset: number } | null {
+  let remaining = Math.max(0, targetOffset);
+  const children = Array.from(root.childNodes);
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    if (child.nodeType === Node.TEXT_NODE) {
+      const len = (child.nodeValue ?? "").length;
+      if (remaining <= len) return { node: child, offset: remaining };
+      remaining -= len;
+      continue;
+    }
+    const el = child.nodeType === Node.ELEMENT_NODE ? (child as HTMLElement) : null;
+    if (!el) continue;
+    const path = el.getAttribute(FILE_ATTRIBUTE);
+    if (path != null) {
+      const len = formatComposerFileReference(path).length;
+      if (remaining === 0) return { node: root, offset: i };
+      if (remaining <= len) return { node: root, offset: i + 1 };
+      remaining -= len;
+      continue;
+    }
+    if (el.tagName === "BR") {
+      if (remaining === 0) return { node: root, offset: i };
+      if (remaining === 1) return { node: root, offset: i + 1 };
+      remaining -= 1;
+    }
+  }
+  return null;
+}
+
+export function replaceComposerEditor(editor: HTMLElement, value: string, caretOffset?: number) {
   const doc = editor.ownerDocument;
   const fragment = draftNodes(doc, value);
   if (value.endsWith("\n")) fragment.append(doc.createElement("br"));
   editor.replaceChildren(fragment);
   if (doc.activeElement === editor) {
-    doc.getSelection()?.collapse(editor, editor.childNodes.length - Number(value.endsWith("\n")));
+    const sel = doc.getSelection();
+    if (!sel) return;
+    if (caretOffset !== undefined) {
+      const point = resolveCaretPoint(editor, caretOffset);
+      if (point) {
+        sel.collapse(point.node, point.offset);
+        return;
+      }
+    }
+    sel.collapse(editor, editor.childNodes.length - Number(value.endsWith("\n")));
   }
 }
 

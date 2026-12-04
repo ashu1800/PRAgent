@@ -26,6 +26,17 @@ export function useComposerAttachments({
   const [previewImage, setPreviewImage] = useState<ImageAttachment | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pasteRevision = useRef(0);
+  const shortcutTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      pasteRevision.current += 1;
+      if (shortcutTimerRef.current !== null) {
+        window.clearTimeout(shortcutTimerRef.current);
+        shortcutTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!previewImage) return;
@@ -84,8 +95,17 @@ export function useComposerAttachments({
         if (stillCurrent()) fallback?.(insert);
       });
     };
-    if (afterShortcut) window.setTimeout(readPaths, 75);
-    else readPaths();
+    if (afterShortcut) {
+      if (shortcutTimerRef.current !== null) {
+        window.clearTimeout(shortcutTimerRef.current);
+      }
+      shortcutTimerRef.current = window.setTimeout(() => {
+        shortcutTimerRef.current = null;
+        readPaths();
+      }, 75);
+    } else {
+      readPaths();
+    }
   };
 
   const handlePaste = (event: React.ClipboardEvent<HTMLDivElement>) => {
@@ -101,8 +121,52 @@ export function useComposerAttachments({
       return;
     }
 
+    const hasImageFiles = files.some((file) => file.type.startsWith("image/"));
+    if (hasImageFiles && !clipboardData.types.includes("text/uri-list")) {
+      const revision = pasteRevision.current;
+      const originSessionId = useSessionStore.getState().current?.sessionId;
+      const originCwd = useWorkspaceStore.getState().cwd;
+      const stillValidContext = () =>
+        pasteRevision.current === revision &&
+        useSessionStore.getState().current?.sessionId === originSessionId &&
+        useWorkspaceStore.getState().cwd === originCwd;
+      void api
+        .composerClipboardPaths()
+        .then(
+          (paths) => {
+            if (!stillValidContext()) return;
+            if (paths.length > 0) {
+              const range = currentTarget.isConnected && document.activeElement === currentTarget && currentTarget.isContentEditable
+                ? getComposerRange(currentTarget)
+                : null;
+              const storeNow = useSessionStore.getState();
+              const original = storeNow.composerDraft;
+              const cursorPos = range
+                ? getComposerOffsets(currentTarget, range, original.length).start
+                : original.length;
+              const before = original.slice(0, cursorPos);
+              const separator = before && !/\s$/u.test(before) ? " " : "";
+              const formatted = `${separator}${paths.map(formatComposerFileReference).join(" ")} `;
+              if (range) {
+                insertComposerText(currentTarget, formatted);
+              } else {
+                storeNow.setComposerDraft(`${original}${formatted}`);
+              }
+              return;
+            }
+            void handleFilesToImages(files);
+          },
+          () => {
+            if (stillValidContext()) {
+              void handleFilesToImages(files);
+            }
+          }
+        );
+      return;
+    }
+
     pastePaths(currentTarget, (insert) => {
-      if (files.some((file) => file.type.startsWith("image/"))) {
+      if (hasImageFiles) {
         void handleFilesToImages(files);
       } else if (plainText) {
         insert(plainText);

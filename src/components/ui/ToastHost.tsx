@@ -76,8 +76,6 @@ export const ToastHost: React.FC = () => {
   const items = useToastStore((s) => s.items);
   const dismiss = useToastStore((s) => s.dismiss);
 
-  if (items.length === 0) return null;
-
   return (
     <div
       aria-live="polite"

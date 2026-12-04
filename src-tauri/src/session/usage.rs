@@ -261,7 +261,7 @@ pub fn collect_usage_stats_from_dir_with_costs(
             if line.trim().is_empty() {
                 continue;
             }
-            let Ok(parsed) = serde_json::from_str::<SessionLine>(line) else {
+            let Ok(parsed) = SessionLine::from_jsonl(line) else {
                 continue;
             };
 

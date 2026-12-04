@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Check,
   ChevronDown,
@@ -12,6 +13,7 @@ import {
 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { computeAnchoredMenuStyle, type AnchoredMenuStyle } from "@/lib/floatingMenu";
 import {
   TIMELINE_MINUTE_MS,
   formatMinutesCompact,
@@ -86,9 +88,24 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
 }) => {
   const { t } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuStyle, setMenuStyle] = useState<AnchoredMenuStyle | null>(null);
+  const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const [transferMode, setTransferMode] = useState<"import" | "remove" | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<TimelineTree | undefined>();
   const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [menuOpen]);
 
   const activeId = selectedTreeId ?? view.activeTreeId;
   const tree = view.trees.find((item) => item.id === activeId);
@@ -196,12 +213,14 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
                   </span>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => onOpenTask(tree.id, item.id)}
-                  className="min-w-0 flex-1 text-left cursor-pointer space-y-1"
-                >
-                  <div className="flex items-center justify-between gap-2">
+                <div className="relative min-w-0 flex-1 space-y-1">
+                  <button
+                    type="button"
+                    aria-label={item.title}
+                    onClick={() => onOpenTask(tree.id, item.id)}
+                    className="absolute inset-0 rounded-lg cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+                  />
+                  <div className="relative z-10 pointer-events-none flex items-center justify-between gap-2">
                     <span className="truncate text-[11.5px] font-medium text-tx-primary">
                       {item.title}
                     </span>
@@ -210,16 +229,18 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
                     </span>
                   </div>
 
-                  <SegmentedProgress
-                    value={progress}
-                    status={status}
-                    label={`${item.title} ${t("tl.progress")}`}
-                    decimals={decimals}
-                    parts={m?.parts}
-                    compact
-                  />
+                  <div className="relative z-10">
+                    <SegmentedProgress
+                      value={progress}
+                      status={status}
+                      label={`${item.title} ${t("tl.progress")}`}
+                      decimals={decimals}
+                      parts={m?.parts}
+                      compact
+                    />
+                  </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                  <div className="relative z-10 pointer-events-none flex flex-wrap items-center gap-1.5 text-[10px]">
                     <span className={`rounded-full px-1.5 py-px ${STATUS_TAG_CLASS[status]}`}>
                       {t(`tl.status.${status}` as const)}
                     </span>
@@ -234,7 +255,7 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
                       </span>
                     )}
                   </div>
-                </button>
+                </div>
               </div>
               {isGroup && expanded && renderRows(item.id, depth + 1)}
             </li>
@@ -301,19 +322,42 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
         <div className="relative shrink-0">
           <Tooltip content={t("tl.treeActions")} disabled={menuOpen}>
             <button
+              ref={menuTriggerRef}
               type="button"
               aria-label={t("tl.treeActions")}
-              onClick={() => setMenuOpen((v) => !v)}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              onClick={() => {
+                if (!menuOpen && menuTriggerRef.current) {
+                  setMenuStyle(
+                    computeAnchoredMenuStyle(menuTriggerRef.current.getBoundingClientRect(), {
+                      menuWidth: 176,
+                      estimatedHeight: 160,
+                      align: "right",
+                    })
+                  );
+                }
+                setMenuOpen((v) => !v);
+              }}
               className="flex h-6 w-6 items-center justify-center rounded-lg text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
             >
               <MoreHorizontal className="h-4 w-4" />
             </button>
           </Tooltip>
 
-          {menuOpen && (
+          {menuOpen && menuStyle && typeof document !== "undefined" && createPortal(
             <>
-              <div className="fixed inset-0 z-30" onClick={() => setMenuOpen(false)} />
-              <div className="absolute right-0 top-full z-40 mt-1 w-44 rounded-xl border border-bd-strong bg-elevated p-1 text-[11.5px] dsw-shadow-popover">
+              <div className="fixed inset-0 z-40" onClick={() => setMenuOpen(false)} />
+              <div
+                role="menu"
+                style={{
+                  top: menuStyle.top,
+                  bottom: menuStyle.bottom,
+                  left: menuStyle.left,
+                  maxHeight: menuStyle.maxHeight,
+                }}
+                className="fixed z-50 w-44 overflow-y-auto rounded-xl border border-bd-strong bg-elevated p-1 text-[11.5px] dsw-shadow-popover"
+              >
                 {tree && parents.size > 0 && (
                   <>
                     <button
@@ -392,7 +436,8 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
                   </>
                 )}
               </div>
-            </>
+            </>,
+            document.body
           )}
         </div>
       </div>

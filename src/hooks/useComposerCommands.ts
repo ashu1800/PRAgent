@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -16,7 +16,7 @@ import { safeCopyText } from "@/lib/clipboard";
 import { appPrompt } from "@/components/ui/AppDialog";
 import { appToast } from "@/lib/toast";
 import type { I18nKey } from "@/lib/i18n";
-import type { ImageAttachment } from "@/types/ipc";
+import type { ImageAttachment, RulesOverview } from "@/types/ipc";
 import { getComposerOffsets, getComposerRange } from "@/lib/composerEditor";
 import { captureSendFlightSource } from "@/lib/sendFlight";
 import type { AutocompleteItem } from "./useComposerAutocomplete";
@@ -60,6 +60,7 @@ export function useComposerCommands({
   t,
 }: UseComposerCommandsOptions) {
   const current = useSessionStore((s) => s.current);
+  const locale = useAppStore((s) => s.locale);
   const sessions = useSessionStore((s) => s.sessions);
   const isRunning = useSessionStore((s) => s.isRunning);
   const sendPrompt = useSessionStore((s) => s.sendPrompt);
@@ -96,6 +97,12 @@ export function useComposerCommands({
   const historyIdxRef = useRef<number>(-1);
   const draftBeforeHistoryRef = useRef<string>("");
 
+  useEffect(() => {
+    sentHistoryRef.current = [];
+    historyIdxRef.current = -1;
+    draftBeforeHistoryRef.current = "";
+  }, [current?.sessionId]);
+
   const promptHistory = useMemo(() => {
     const hist: string[] = [];
     for (const entry of current?.linearEntries || []) {
@@ -124,6 +131,8 @@ export function useComposerCommands({
     if (submittingRef.current) return;
     submittingRef.current = true;
 
+    const originSessionId = current?.sessionId;
+    let expectedSessionId = originSessionId;
     const savedDraft = text;
     const savedImages = [...images];
     let clearedDraft = false;
@@ -149,10 +158,9 @@ export function useComposerCommands({
         const arg = raw.slice(6).trim();
         const activeCwd = useWorkspaceStore.getState().cwd || undefined;
         const sessionId = useSessionStore.getState().current?.sessionId;
-        const syncSessionRules = () => {
-          const next = useRulesStore.getState().overview?.rules;
-          if (next && sessionId) {
-            useSessionStore.getState().setSessionRules(sessionId, next);
+        const syncSessionRules = (ov: RulesOverview | null) => {
+          if (ov?.rules && sessionId && (!ov.sessionId || ov.sessionId === sessionId)) {
+            useSessionStore.getState().setSessionRules(sessionId, ov.rules);
           }
         };
         clearDraftNow();
@@ -166,35 +174,49 @@ export function useComposerCommands({
           return;
         }
         if (arg === "on") {
-          await useRulesStore.getState().updateSettings({ enabled: true }, activeCwd, sessionId);
-          syncSessionRules();
+          const res = await useRulesStore.getState().updateSettings({ enabled: true }, activeCwd, sessionId);
+          if (!res) {
+            flashNotice(useRulesStore.getState().error || t("rules.cmdFailed"), true);
+            return;
+          }
+          syncSessionRules(res);
           flashNotice(t("rules.cmdEnabled"));
           return;
         }
         if (arg === "off") {
-          await useRulesStore.getState().updateSettings({ enabled: false }, activeCwd, sessionId);
-          syncSessionRules();
+          const res = await useRulesStore.getState().updateSettings({ enabled: false }, activeCwd, sessionId);
+          if (!res) {
+            flashNotice(useRulesStore.getState().error || t("rules.cmdFailed"), true);
+            return;
+          }
+          syncSessionRules(res);
           flashNotice(t("rules.cmdDisabled"));
           return;
         }
         if (arg === "clear") {
-          await useRulesStore.getState().updateSettings({ activeRuleId: "" }, activeCwd, sessionId);
-          syncSessionRules();
+          const res = await useRulesStore.getState().updateSettings({ activeRuleId: "" }, activeCwd, sessionId);
+          if (!res) {
+            flashNotice(useRulesStore.getState().error || t("rules.cmdFailed"), true);
+            return;
+          }
+          syncSessionRules(res);
           flashNotice(t("rules.cmdCleared"));
           return;
         }
         if (arg === "status") {
           const ov = await useRulesStore.getState().refresh(activeCwd, sessionId);
-          if (ov) {
-            const rules = ov.rules;
-            flashNotice(
-              t("rules.cmdStatus", {
-                status: rules?.enabled ? t("rules.statusActive") : t("rules.statusOff"),
-                policy: rules?.workspacePolicy ?? "fallback",
-                rule: rules?.activeRuleId ?? "-",
-              })
-            );
+          if (!ov) {
+            flashNotice(useRulesStore.getState().error || t("rules.statusFailed"), true);
+            return;
           }
+          const rules = ov.rules;
+          flashNotice(
+            t("rules.cmdStatus", {
+              status: rules?.enabled ? t("rules.statusActive") : t("rules.statusOff"),
+              policy: rules?.workspacePolicy ?? "fallback",
+              rule: rules?.activeRuleId ?? "-",
+            })
+          );
           return;
         }
         if (arg.startsWith("use ")) {
@@ -203,7 +225,7 @@ export function useComposerCommands({
             .getState()
             .updateSettings({ enabled: true, activeRuleId: ruleId }, activeCwd, sessionId);
           if (res) {
-            syncSessionRules();
+            syncSessionRules(res);
             flashNotice(t("rules.cmdActivated", { id: ruleId }));
           } else {
             flashNotice(useRulesStore.getState().error || t("rules.idRequired"), true);
@@ -221,7 +243,8 @@ export function useComposerCommands({
       if (raw === "/reload") {
         clearDraftNow();
         await refreshConfig(useWorkspaceStore.getState().cwd || undefined);
-        if (cwd) await refreshResources(cwd);
+        const activeCwd = useWorkspaceStore.getState().cwd;
+        if (activeCwd) await refreshResources(activeCwd);
         await loadSessionList();
         flashNotice(t("composer.reloadedNotice"));
         appToast.success(t("composer.reloadedNotice"));
@@ -272,7 +295,7 @@ export function useComposerCommands({
             name: current.name || current.sessionId.slice(0, 8),
             model: current.activeModelId || t("composer.noModel"),
             msgs: current.linearEntries.filter((e) => e.kind === "message").length,
-            tokens: totalTokens.toLocaleString(),
+            tokens: totalTokens.toLocaleString(locale),
             cache: formatCacheHitRate(cacheHitRatePct),
             perm: permissionLabel,
           })
@@ -313,9 +336,12 @@ export function useComposerCommands({
             title: t("header.renamePrompt"),
             defaultValue: current.name || "",
           });
+          if (useSessionStore.getState().current?.sessionId !== originSessionId) return;
           if (next && next.trim()) {
             await renameSession(next.trim());
-            flashNotice(t("composer.renamedNotice", { name: next.trim() }));
+            if (useSessionStore.getState().current?.sessionId === originSessionId) {
+              flashNotice(t("composer.renamedNotice", { name: next.trim() }));
+            }
           }
         }
         return;
@@ -380,7 +406,8 @@ export function useComposerCommands({
         clearDraftNow();
         if (current?.goalState) {
           const updated = await runGoalAction("resume");
-          if (updated && !isRunning) {
+          const fresh = useSessionStore.getState();
+          if (updated && fresh.current?.sessionId === originSessionId && !fresh.isRunning) {
             await sendPrompt(
               t("goal.continuePrompt", {
                 used: updated.roundsUsed,
@@ -400,12 +427,30 @@ export function useComposerCommands({
         }
         return;
       }
-      if (raw.startsWith("/goal edit ")) {
-        const nextObj = raw.slice("/goal edit ".length).trim();
+      if (raw === "/goal edit" || raw.startsWith("/goal edit ")) {
+        const nextObj = raw.slice("/goal edit".length).trim();
         if (nextObj) {
           clearDraftNow();
           await runGoalAction("edit", nextObj);
           flashNotice(t("goal.updatedNotice"));
+        } else if (current?.goalState) {
+          const edited = await appPrompt({
+            title: t("goal.editBtn"),
+            defaultValue: current.goalState.objective,
+          });
+          if (useSessionStore.getState().current?.sessionId !== originSessionId) return;
+          if (edited && edited.trim()) {
+            clearDraftNow();
+            await runGoalAction("edit", edited.trim());
+            if (useSessionStore.getState().current?.sessionId === originSessionId) {
+              flashNotice(t("goal.updatedNotice"));
+            }
+          } else {
+            setText("");
+          }
+        } else {
+          setText("");
+          flashNotice(t("goal.noneNotice"));
         }
         return;
       }
@@ -437,11 +482,12 @@ export function useComposerCommands({
           return;
         }
         if (!current) {
-          await createNewSession(cwd);
+          const created = await createNewSession(cwd);
+          if (!created || useSessionStore.getState().current?.sessionId !== created.sessionId) return;
+          expectedSessionId = created.sessionId;
+        } else if (useSessionStore.getState().current?.sessionId !== originSessionId) {
+          return;
         }
-        // createNewSession yields null when a concurrent session switch superseded it; bail
-        // before clearing the draft so the user's command is not replaced by a stray error.
-        if (!useSessionStore.getState().current) return;
         clearDraftNow();
         const res = await importTimelineFromPath(
           relPath,
@@ -476,7 +522,7 @@ export function useComposerCommands({
         }
         if (lastReply) {
           const ok = await safeCopyText(lastReply);
-          flashNotice(ok ? t("composer.copiedLastReply") : "Copy failed", !ok);
+          flashNotice(ok ? t("composer.copiedLastReply") : t("trace.copyFailed"), !ok);
         } else {
           flashNotice(t("composer.noAssistantReply"));
         }
@@ -485,6 +531,7 @@ export function useComposerCommands({
 
       const activeSession = current || (await createNewSession(cwd));
       if (!activeSession) return;
+      expectedSessionId = activeSession.sessionId;
 
       if (raw.startsWith("/goal ") && raw !== "/goal edit") {
         const obj = raw.slice("/goal ".length).trim();
@@ -583,11 +630,12 @@ export function useComposerCommands({
         refreshGitDiff();
       }, raw.startsWith("/") && outgoing === raw);
     } catch (err) {
-      if (clearedDraft) {
-        if (!useSessionStore.getState().composerDraft && savedDraft) {
+      const storeNow = useSessionStore.getState();
+      if (clearedDraft && storeNow.current?.sessionId === expectedSessionId) {
+        if (!storeNow.composerDraft && savedDraft) {
           setText(savedDraft);
         }
-        if (useSessionStore.getState().composerImages.length === 0 && savedImages.length > 0) {
+        if (storeNow.composerImages.length === 0 && savedImages.length > 0) {
           setImages(savedImages);
         }
       }
@@ -610,7 +658,10 @@ export function useComposerCommands({
         setAcIndex((i) => (i - 1 + acItems.length) % acItems.length);
         return;
       }
-      if ((e.key === "Tab" && !e.shiftKey) || (e.key === "Enter" && !e.shiftKey)) {
+      if (
+        (e.key === "Tab" && !e.shiftKey) ||
+        (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey)
+      ) {
         e.preventDefault();
         applyAutocomplete(acItems[acIndex]);
         return;

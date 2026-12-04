@@ -82,7 +82,7 @@ interface ProcessSegmentRowProps {
 }
 
 /** One collapsible row for all thinking and tool calls between two pieces of text. */
-export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = ({
+export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
   segment,
   toolResultMap,
   latestAssistantId,
@@ -109,28 +109,31 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = ({
   const thinkingDurationsByEntryId = useSessionStore((s) => s.thinkingDurationsByEntryId);
   const activeRun = runActiveOverride ?? mainRunActive;
 
-  const calls: ToolCardProps[] = [];
-  let thinkingChars = 0;
-  const items = segment.refs.map((ref) => {
-    if (ref.part.type === "thinking") {
-      thinkingChars += ref.part.thinking.length;
-      return {
-        key: `${ref.entryId}-${ref.partIdx}`,
-        thinking: ref.part.thinking,
-        durationMs: thinkingDurationsByEntryId[ref.entryId]?.[ref.partIdx],
-      };
-    }
-    const call = toolCardPropsFor(
-      ref.part,
-      toolResultMap[ref.part.id],
-      liveTools[ref.part.id],
-      activeRun,
-      activeRun && ref.entryId === latestAssistantId,
-      t("tool.interrupted")
-    );
-    calls.push(call);
-    return { key: ref.part.id, call };
-  });
+  const { calls, thinkingChars, items } = useMemo(() => {
+    const nextCalls: ToolCardProps[] = [];
+    let nextThinkingChars = 0;
+    const nextItems = segment.refs.map((ref) => {
+      if (ref.part.type === "thinking") {
+        nextThinkingChars += ref.part.thinking.length;
+        return {
+          key: `${ref.entryId}-${ref.partIdx}`,
+          thinking: ref.part.thinking,
+          durationMs: thinkingDurationsByEntryId[ref.entryId]?.[ref.partIdx],
+        };
+      }
+      const call = toolCardPropsFor(
+        ref.part,
+        toolResultMap[ref.part.id],
+        liveTools[ref.part.id],
+        activeRun,
+        activeRun && ref.entryId === latestAssistantId,
+        t("tool.interrupted")
+      );
+      nextCalls.push(call);
+      return { key: ref.part.id, call };
+    });
+    return { calls: nextCalls, thinkingChars: nextThinkingChars, items: nextItems };
+  }, [segment.refs, toolResultMap, liveTools, activeRun, latestAssistantId, thinkingDurationsByEntryId, t]);
 
   const mergedCallEntries = useMemo(() => mergeFileToolCalls(calls), [calls]);
   const mergedCallMap = useMemo(() => {
@@ -293,4 +296,4 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = ({
       </Collapse>
     </div>
   );
-};
+});

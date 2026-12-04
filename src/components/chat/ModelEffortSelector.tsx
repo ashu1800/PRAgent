@@ -169,17 +169,23 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        event.preventDefault();
         event.stopPropagation();
         close();
       }
     };
     document.addEventListener("mousedown", onMouseDown);
-    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", onKeyDown, true);
     return () => {
       document.removeEventListener("mousedown", onMouseDown);
-      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("keydown", onKeyDown, true);
     };
   }, [open, close]);
+
+  const openRef = useRef(open);
+  openRef.current = open;
+  const effortModeRef = useRef(effortMode);
+  effortModeRef.current = effortMode;
 
   useEffect(() => {
     const onGlobalKeyDown = (event: KeyboardEvent) => {
@@ -192,22 +198,18 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
 
       if (mod && event.shiftKey && !event.altKey && keyLower === "i") {
         event.preventDefault();
-        setOpen((prev) => {
-          const next = !prev;
-          setEffortMode(false);
-          return next;
-        });
+        const nextOpen = !openRef.current;
+        setEffortMode(false);
+        setOpen(nextOpen);
         return;
       }
 
       if (mod && event.shiftKey && !event.altKey && keyLower === "e") {
         if (!selected?.reasoning || thinkingOptions.length <= 1) return;
         event.preventDefault();
-        setOpen((prev) => {
-          const next = !(prev && effortMode);
-          setEffortMode(next);
-          return next;
-        });
+        const nextEffort = !(openRef.current && effortModeRef.current);
+        setEffortMode(nextEffort);
+        setOpen(nextEffort);
         return;
       }
 
@@ -613,7 +615,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                             if (suppressClickRef.current) return;
                             commitThinkingIndex(idx, false);
                           }}
-                          className="h-full w-full bg-transparent cursor-pointer focus:outline-none"
+                          className="h-full w-full bg-transparent cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent rounded-full"
                         />
                       </Tooltip>
                     );

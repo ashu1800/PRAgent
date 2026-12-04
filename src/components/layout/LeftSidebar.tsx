@@ -1,4 +1,6 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { computeAnchoredMenuStyle, type AnchoredMenuStyle } from "@/lib/floatingMenu";
 import {
   Plus,
   FolderPlus,
@@ -46,6 +48,7 @@ import { isSupersededSessionPath } from "@/lib/revisionHistory";
 import { shouldShowSidebarSessionFold, splitSidebarSessions } from "@/lib/sidebarSessions";
 import { useI18n, type I18nKey } from "@/lib/i18n";
 import { appAlert, appConfirm, appPrompt } from "@/components/ui/AppDialog";
+import { appToast } from "@/lib/toast";
 import { BrandLogo } from "@/components/ui/BrandLogo";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { useWorktreeAction } from "@/components/layout/useWorktreeAction";
@@ -264,21 +267,12 @@ const SessionRow: React.FC<SessionRowProps> = memo(
     onArchive,
   }) => {
     const { t } = useI18n();
+    const menuTriggerRef = useRef<HTMLButtonElement>(null);
+    const [menuStyle, setMenuStyle] = useState<AnchoredMenuStyle | null>(null);
     return (
       <div
-        role="button"
-        tabIndex={0}
         data-session-row={sessionPath}
-        aria-current={isActive ? "page" : undefined}
-        onClick={() => onOpen(sessionPath)}
-        onKeyDown={(e) => {
-          if (e.target !== e.currentTarget) return;
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            onOpen(sessionPath);
-          }
-        }}
-        className={`group relative flex h-[28px] items-center gap-1.5 rounded-[var(--ui-radius-pill)] pl-3.5 pr-2 text-[13px] cursor-pointer transition-colors ${
+        className={`group relative flex h-[28px] items-center gap-1 rounded-[var(--ui-radius-pill)] pl-3.5 pr-2 text-[13px] transition-colors ${
           isActive
             ? "bg-active text-tx-primary font-medium ring-1 ring-inset ring-bd-strong"
             : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
@@ -288,48 +282,77 @@ const SessionRow: React.FC<SessionRowProps> = memo(
         {isActive && (
           <span
             aria-hidden="true"
-            className="absolute left-1 top-1/2 h-3.5 w-[3px] -translate-y-1/2 rounded-full bg-accent"
+            className="pointer-events-none absolute left-1 top-1/2 h-3.5 w-[3px] -translate-y-1/2 rounded-full bg-accent"
           />
         )}
-        {isPinned && <Pin className="w-3 h-3 shrink-0 text-accent" strokeWidth={1.5} />}
-        {isolated && <GitBranch className="size-3 shrink-0 text-accent" role="img" aria-label={t("worktree.label")}><title>{cwd}</title></GitBranch>}
-        <SidebarSessionStatus sessionId={sessionId} />
-        <span className={`truncate min-w-0 flex-1 ${unread > 0 && !isActive ? "font-medium text-tx-primary" : ""}`}>{label}</span>
-        <SessionRowRightBadge
-          sessionId={sessionId}
-          unread={unread}
-          relTime={relTime}
-          isActive={isActive}
-        />
-        <Tooltip content={t("sidebar.moreActions")}>
+        <button
+          type="button"
+          aria-current={isActive ? "page" : undefined}
+          onClick={() => onOpen(sessionPath)}
+          className="flex h-full min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent"
+        >
+          {isPinned && <Pin className="w-3 h-3 shrink-0 text-accent" strokeWidth={1.5} />}
+          {isolated && <GitBranch className="size-3 shrink-0 text-accent" role="img" aria-label={t("worktree.label")}><title>{cwd}</title></GitBranch>}
+          <SidebarSessionStatus sessionId={sessionId} />
+          <span className={`truncate min-w-0 flex-1 ${unread > 0 && !isActive ? "font-medium text-tx-primary" : ""}`}>{label}</span>
+          <SessionRowRightBadge
+            sessionId={sessionId}
+            unread={unread}
+            relTime={relTime}
+            isActive={isActive}
+          />
+        </button>
+        <Tooltip content={t("sidebar.moreActions")} disabled={menuOpen}>
           <button
+            ref={menuTriggerRef}
             type="button"
             onClick={(e) => {
               e.stopPropagation();
+              if (!menuOpen && menuTriggerRef.current) {
+                setMenuStyle(
+                  computeAnchoredMenuStyle(menuTriggerRef.current.getBoundingClientRect(), {
+                    menuWidth: 176,
+                    estimatedHeight: 168,
+                    align: "right",
+                  })
+                );
+              }
               onToggleMenu(sessionPath);
             }}
-            className="hidden group-hover:inline-flex p-0.5 rounded hover:bg-hover-solid text-tx-tertiary hover:text-tx-primary shrink-0"
+            className={`${
+              menuOpen ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
+            } inline-flex p-0.5 rounded hover:bg-hover-solid text-tx-tertiary hover:text-tx-primary shrink-0 transition-opacity cursor-pointer`}
             aria-label={t("sidebar.moreActions")}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
           >
             <MoreHorizontal className="w-3.5 h-3.5" strokeWidth={1.5} />
           </button>
         </Tooltip>
 
-        {menuOpen && (
+        {menuOpen && menuStyle && typeof document !== "undefined" && createPortal(
           <>
             <div
-              className="fixed inset-0 z-20"
+              className="fixed inset-0 z-40"
               onClick={(e) => {
                 e.stopPropagation();
                 onCloseMenu();
               }}
             />
             <div
-              className="absolute right-0 top-full z-30 mt-1 w-44 rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover p-1.5 text-[12px]"
+              role="menu"
+              style={{
+                top: menuStyle.top,
+                bottom: menuStyle.bottom,
+                left: menuStyle.left,
+                maxHeight: menuStyle.maxHeight,
+              }}
+              className="fixed z-50 w-44 overflow-y-auto rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover p-1.5 text-[12px]"
               onClick={(e) => e.stopPropagation()}
             >
               <button
                 type="button"
+                role="menuitem"
                 onClick={() => onTogglePin(sessionId, !isPinned)}
                 className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors"
               >
@@ -338,6 +361,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
               </button>
               <button
                 type="button"
+                role="menuitem"
                 onClick={() => onRename(sessionId, sessionPath, name)}
                 className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors"
               >
@@ -346,6 +370,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
               </button>
               <button
                 type="button"
+                role="menuitem"
                 onClick={() => onOpenInApp(cwd)}
                 className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors"
               >
@@ -355,6 +380,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
               <div className="my-1 h-[0.5px] bg-bd-subtle" />
               <button
                 type="button"
+                role="menuitem"
                 onClick={() => onArchive(sessionId)}
                 className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors"
               >
@@ -362,7 +388,8 @@ const SessionRow: React.FC<SessionRowProps> = memo(
                 <span>{t("sidebar.archiveSession")}</span>
               </button>
             </div>
-          </>
+          </>,
+          document.body
         )}
       </div>
     );
@@ -456,6 +483,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const [allExpanded, setAllExpanded] = useState(true);
   const [menuSessionPath, setMenuSessionPath] = useState<string | null>(null);
   const [menuWorkspaceKey, setMenuWorkspaceKey] = useState<string | null>(null);
+  const [menuWorkspaceStyle, setMenuWorkspaceStyle] = useState<AnchoredMenuStyle | null>(null);
   const [dragWsKey, setDragWsKey] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<WorkspaceDropTarget | null>(null);
   const [, setRelativeTimeTick] = useState(0);
@@ -486,6 +514,20 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    if (!menuSessionPath && !menuWorkspaceKey) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setMenuSessionPath(null);
+        setMenuWorkspaceKey(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [menuSessionPath, menuWorkspaceKey]);
+
   const onResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
@@ -503,7 +545,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     document.body.style.userSelect = "none";
 
     const applyDomWidth = (width: number) => {
-      const clamped = Math.max(220, Math.min(460, Math.round(width)));
+      const clamped = Math.max(216, Math.min(420, Math.round(width)));
       latestWidth = clamped;
       document.documentElement.style.setProperty("--ui-sidebar-w", `${clamped}px`);
     };
@@ -511,7 +553,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     const onMove = (pe: PointerEvent) => {
       if (!draggingRef.current) return;
       const target = startWidth + (pe.clientX - startX);
-      latestWidth = Math.max(220, Math.min(460, Math.round(target)));
+      latestWidth = Math.max(216, Math.min(420, Math.round(target)));
       if (rafId === null) {
         rafId = requestAnimationFrame(() => {
           rafId = null;
@@ -545,6 +587,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
     const onCancel = () => {
       cleanup();
+      document.documentElement.style.setProperty("--ui-sidebar-w", `${startWidth}px`);
       setSidebarWidth(startWidth);
     };
 
@@ -639,13 +682,14 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       if (hiddenKeys.has(wsKey)) continue;
       // Keep created worktrees discoverable even before their first prompt.
       if (!s.hasUserMessage && !s.projectCwd && s.sessionId !== currentSessionId) continue;
-      const ws = project || t("sidebar.defaultWorkspace");
+      const ws = project || "__default__";
       const group = ensureWs(ws);
+      const displayWsLabel = ws === "__default__" ? t("sidebar.defaultWorkspace") : ws;
       if (
         !q ||
         (s.name || "").toLowerCase().includes(q) ||
         s.previewText.toLowerCase().includes(q) ||
-        ws.toLowerCase().includes(q)
+        displayWsLabel.toLowerCase().includes(q)
       ) {
         group.items.push(s);
       }
@@ -668,8 +712,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     let entries = Array.from(map.entries()).map(([key, { displayPath, items }]) => {
       const label =
         workspaceAliases[key] ||
-        displayPath.split(/[\\/]/).filter(Boolean).pop() ||
-        displayPath;
+        (key === "__default__"
+          ? t("sidebar.defaultWorkspace")
+          : displayPath.split(/[\\/]/).filter(Boolean).pop() || displayPath);
       return { wsPath: displayPath, wsKey: key, label, sessions: items };
     });
 
@@ -713,7 +758,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const startWorkspaceDrag = useCallback(
     (e: React.PointerEvent<HTMLDivElement>, sourceWsKey: string) => {
       if (e.button !== 0 || searchQuery.trim() || workspaceGroups.length < 2) return;
-      if (e.target instanceof Element && e.target.closest("button")) return;
+      if (e.target instanceof Element && e.target.closest("[data-ws-action], [role='menu']")) return;
 
       wsDragCleanupRef.current?.();
       const startX = e.clientX;
@@ -815,7 +860,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       await createNewSession(dir);
       onCloseDrawer?.();
     } catch (err) {
-      console.error("Failed to create session:", err);
+      appToast.error(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -826,7 +871,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       await createNewSession(picked);
       onCloseDrawer?.();
     } catch (err) {
-      console.error("Failed to add workspace:", err);
+      appToast.error(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -844,7 +889,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         if (!loaded) return;
         onCloseDrawer?.();
       } catch (err) {
-        console.error("Failed to open session:", err);
+        appToast.error(err instanceof Error ? err.message : String(err));
       }
     },
     [openSession, onCloseDrawer]
@@ -887,10 +932,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
   const handleRevealWorkspace = async (wsPath: string) => {
     setMenuWorkspaceKey(null);
+    if (!wsPath || wsPath === "__default__") return;
     try {
       await api.workspaceOpenDir(wsPath);
     } catch (err) {
-      console.error("Failed to reveal workspace:", err);
+      appToast.error(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -904,7 +950,26 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     if (!ok) return;
     removeWorkspace(group.wsKey);
     if (cwd && normWs(cwd) === group.wsKey) {
-      useSessionStore.setState({ current: null, composerDraft: "", composerImages: [] });
+      useSessionStore.setState({
+        current: null,
+        composerDraft: "",
+        composerImages: [],
+        sessionModifiedFiles: [],
+        isRunning: false,
+        runningSessionId: null,
+        waitingForModel: false,
+        streaming: null,
+        liveTools: {},
+        liveInlineBash: null,
+        lastError: null,
+        lastRunStatus: null,
+        retryInfo: null,
+        pendingPlanReview: null,
+        pendingToolApproval: null,
+        pendingUserQuestion: null,
+        steeringQueue: [],
+        followUpQueue: [],
+      });
       await setCwd("");
     }
   };
@@ -932,7 +997,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         }
         await loadSessionList();
       } catch (err) {
-        console.error("Failed to rename session:", err);
+        appToast.error(err instanceof Error ? err.message : String(err));
       }
     },
     [t, currentSessionId, renameSession, loadSessionList]
@@ -950,7 +1015,26 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       }
       archiveSession(sessionId);
       if (currentSessionId === sessionId) {
-        useSessionStore.setState({ current: null, composerDraft: "", composerImages: [] });
+        useSessionStore.setState({
+          current: null,
+          composerDraft: "",
+          composerImages: [],
+          sessionModifiedFiles: [],
+          isRunning: false,
+          runningSessionId: null,
+          waitingForModel: false,
+          streaming: null,
+          liveTools: {},
+          liveInlineBash: null,
+          lastError: null,
+          lastRunStatus: null,
+          retryInfo: null,
+          pendingPlanReview: null,
+          pendingToolApproval: null,
+          pendingUserQuestion: null,
+          steeringQueue: [],
+          followUpQueue: [],
+        });
       }
     },
     [t, currentSessionId, archiveSession]
@@ -962,7 +1046,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     try {
       await api.workspaceOpenDir(dir);
     } catch (err) {
-      console.error("Failed to open session directory:", err);
+      appToast.error(err instanceof Error ? err.message : String(err));
     }
   }, []);
 
@@ -1217,31 +1301,30 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 )}
                 {/* Project Group Row */}
                 <div
-                  role="button"
-                  tabIndex={0}
-                  aria-expanded={!isCollapsed}
                   onPointerDown={(e) => startWorkspaceDrag(e, group.wsKey)}
-                  onClick={() => {
-                    if (suppressWsClickRef.current) {
-                      suppressWsClickRef.current = false;
-                      return;
-                    }
-                    toggleWorkspace(group.wsKey, isCollapsed);
-                  }}
-                  onKeyDown={(e) => {
-                    // Nested action/menu buttons must keep their own Enter/Space.
-                    if (e.target !== e.currentTarget) return;
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      toggleWorkspace(group.wsKey, isCollapsed);
-                    }
-                  }}
                   className={`group relative flex h-[26px] items-center justify-between rounded-[var(--ui-radius-pill)] px-2 text-[12px] transition-colors ${
                     hasSearch ? "cursor-pointer" : "cursor-grab active:cursor-grabbing"
                   } ${dropEdge ? "bg-hover" : "hover:bg-hover"}`}
-                  title={hasSearch ? group.wsPath : `${group.wsPath} · ${t("sidebar.dragWorkspace")}`}
+                  title={
+                    group.wsKey === "__default__"
+                      ? group.label
+                      : hasSearch
+                        ? group.wsPath
+                        : `${group.wsPath} · ${t("sidebar.dragWorkspace")}`
+                  }
                 >
-                  <div className="flex items-center gap-1 min-w-0">
+                  <button
+                    type="button"
+                    aria-expanded={!isCollapsed}
+                    onClick={() => {
+                      if (suppressWsClickRef.current) {
+                        suppressWsClickRef.current = false;
+                        return;
+                      }
+                      toggleWorkspace(group.wsKey, isCollapsed);
+                    }}
+                    className="flex h-full flex-1 items-center gap-1 min-w-0 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent"
+                  >
                     <span
                       className={`truncate font-medium ${
                         isActiveWs ? "text-tx-primary" : "text-tx-secondary"
@@ -1284,7 +1367,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     {isCollapsed && wsStatus.runningCount > 0 && (
                       <Loader2 className="w-3 h-3 shrink-0 animate-spin text-accent" />
                     )}
-                  </div>
+                  </button>
 
                   <div className="flex items-center gap-0.5">
                     {!hasSearch && (
@@ -1294,73 +1377,106 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                         strokeWidth={1.5}
                       />
                     )}
-                    <Tooltip content={t("sidebar.workspaceMore")}>
+                    <Tooltip content={t("sidebar.workspaceMore")} disabled={menuWorkspaceKey === group.wsKey}>
                       <button
                         type="button"
+                        data-ws-action="true"
                         onClick={(e) => {
                           e.stopPropagation();
+                          if (menuWorkspaceKey !== group.wsKey) {
+                            setMenuWorkspaceStyle(
+                              computeAnchoredMenuStyle(e.currentTarget.getBoundingClientRect(), {
+                                menuWidth: 176,
+                                estimatedHeight: 168,
+                                align: "right",
+                              })
+                            );
+                          }
                           setMenuWorkspaceKey((open) =>
                             open === group.wsKey ? null : group.wsKey
                           );
                         }}
-                        className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-hover-solid text-tx-tertiary hover:text-tx-primary transition-opacity"
+                        className={`${
+                          menuWorkspaceKey === group.wsKey
+                            ? "opacity-100"
+                            : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
+                        } p-0.5 rounded hover:bg-hover-solid text-tx-tertiary hover:text-tx-primary transition-opacity cursor-pointer`}
                         aria-label={t("sidebar.workspaceMore")}
+                        aria-haspopup="menu"
+                        aria-expanded={menuWorkspaceKey === group.wsKey}
                       >
                         <MoreHorizontal className="w-3.5 h-3.5" strokeWidth={1.5} />
                       </button>
                     </Tooltip>
-                    <Tooltip content={t("sidebar.newInWorkspace")}>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleNewSession(group.wsPath);
-                        }}
-                        className="p-0.5 rounded hover:bg-hover-solid text-tx-tertiary hover:text-tx-primary transition-colors"
-                        aria-label={t("sidebar.newInWorkspace")}
-                      >
-                        <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
-                      </button>
-                    </Tooltip>
+                    {group.wsKey !== "__default__" && (
+                      <Tooltip content={t("sidebar.newInWorkspace")}>
+                        <button
+                          type="button"
+                          data-ws-action="true"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleNewSession(group.wsPath);
+                          }}
+                          className="p-0.5 rounded hover:bg-hover-solid text-tx-tertiary hover:text-tx-primary transition-colors cursor-pointer"
+                          aria-label={t("sidebar.newInWorkspace")}
+                        >
+                          <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
+                        </button>
+                      </Tooltip>
+                    )}
                   </div>
 
-                  {menuWorkspaceKey === group.wsKey && (
+                  {menuWorkspaceKey === group.wsKey && menuWorkspaceStyle && typeof document !== "undefined" && createPortal(
                     <>
                       <div
-                        className="fixed inset-0 z-20"
+                        className="fixed inset-0 z-40"
                         onClick={(e) => {
                           e.stopPropagation();
                           setMenuWorkspaceKey(null);
                         }}
                       />
                       <div
-                        className="absolute right-0 top-full z-30 mt-1 w-44 rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover p-1.5 text-[12px]"
+                        role="menu"
+                        style={{
+                          top: menuWorkspaceStyle.top,
+                          bottom: menuWorkspaceStyle.bottom,
+                          left: menuWorkspaceStyle.left,
+                          maxHeight: menuWorkspaceStyle.maxHeight,
+                        }}
+                        className="fixed z-50 w-44 overflow-y-auto rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover p-1.5 text-[12px]"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <button type="button" disabled={worktree.busy} onClick={() => void handleNewWorktree(group.wsPath)}
-                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary hover:bg-hover hover:text-tx-primary disabled:opacity-50">
-                          <GitBranch aria-hidden="true" className="size-3.5 shrink-0" />
-                          <span>{t("worktree.new")}</span>
-                        </button>
+                        {group.wsKey !== "__default__" && (
+                          <button type="button" role="menuitem" disabled={worktree.busy} onClick={() => void handleNewWorktree(group.wsPath)}
+                            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary hover:bg-hover hover:text-tx-primary disabled:opacity-50">
+                            <GitBranch aria-hidden="true" className="size-3.5 shrink-0" />
+                            <span>{t("worktree.new")}</span>
+                          </button>
+                        )}
                         <button
                           type="button"
+                          role="menuitem"
                           onClick={() => handleRenameWorkspace(group)}
                           className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
                         >
                           <Pencil className="w-3.5 h-3.5" />
                           <span>{t("sidebar.renameWorkspace")}</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleRevealWorkspace(group.wsPath)}
-                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" />
-                          <span>{t("sidebar.revealWorkspace")}</span>
-                        </button>
+                        {group.wsKey !== "__default__" && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => handleRevealWorkspace(group.wsPath)}
+                            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            <span>{t("sidebar.revealWorkspace")}</span>
+                          </button>
+                        )}
                         <div className="my-1 h-[0.5px] bg-bd-subtle" />
                         <button
                           type="button"
+                          role="menuitem"
                           onClick={() => handleRemoveWorkspace(group)}
                           className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-danger transition-colors hover:bg-danger-bg"
                         >
@@ -1368,7 +1484,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                           <span>{t("sidebar.deleteWorkspace")}</span>
                         </button>
                       </div>
-                    </>
+                    </>,
+                    document.body
                   )}
                 </div>
 

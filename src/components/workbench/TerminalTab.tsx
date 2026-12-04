@@ -11,6 +11,7 @@ import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useI18n } from "@/lib/i18n";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { appToast } from "@/lib/toast";
 import { api } from "@/lib/tauri";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 
@@ -23,8 +24,10 @@ interface TerminalTabProps {
 export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
   const cwd = useWorkspaceStore((s) => s.cwd);
   const resolvedTheme = useAppStore((s) => s.resolvedTheme);
+  const palettePreset = useAppStore((s) => s.experience.palettePreset);
   const preferLocalAnthropicFonts = useAppStore((s) => s.preferLocalAnthropicFonts);
   const fontFamilyMono = useAppStore((s) => s.fontFamilyMono);
+  const themeKey = `${resolvedTheme}:${palettePreset}`;
   const fontKey = `${preferLocalAnthropicFonts}:${fontFamilyMono}`;
   const { t } = useI18n();
   const allTabs = useTerminalStore((s) => s.tabs);
@@ -38,9 +41,11 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
   const markExited = useTerminalStore((s) => s.markExited);
 
   const spawningRef = useRef(new Set<string>());
+  const autoSpawnedCwdRef = useRef<string | null>(null);
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
   const editInputRef = useRef<HTMLInputElement>(null);
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   useEffect(() => {
     if (!editingTabId) return;
@@ -109,7 +114,7 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
       for (const chunk of pendingChunks) deliver(terminalId, chunk);
       if (pendingExit !== null) markExited(terminalId, pendingExit);
     } catch (err) {
-      console.error("Failed to spawn terminal:", err);
+      appToast.error(err instanceof Error ? err.message : String(err));
     } finally {
       spawningRef.current.delete(cwdKey);
     }
@@ -126,11 +131,16 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
   }, [cwd, closeTab]);
 
   useEffect(() => {
-    if (visible && cwd && tabs.length === 0) {
+    if (!visible || !cwd) {
+      autoSpawnedCwdRef.current = null;
+      return;
+    }
+    if (tabs.length === 0 && autoSpawnedCwdRef.current !== cwdKey) {
+      autoSpawnedCwdRef.current = cwdKey;
       handleSpawn().catch(() => {});
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- handleSpawn closes over cwd only
-  }, [visible, cwd, tabs.length]);
+  }, [visible, cwd, cwdKey, tabs.length]);
 
   if (!cwd) {
     return (
@@ -145,63 +155,88 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
       {/* Terminal Tab Bar */}
       <div
         role="tablist"
+        aria-label={t("wb.tab.terminal")}
         className="flex items-center gap-1 border-b border-bd-subtle bg-surface px-2 py-1 overflow-x-auto shrink-0"
       >
-        {tabs.map((tab) => {
+        {tabs.map((tab, tabIdx) => {
           const active = tab.id === activeTabId;
           const isEditing = editingTabId === tab.id;
           return (
             <div
               key={tab.id}
-              role="tab"
-              aria-selected={active}
-              onClick={() => setActiveTab(tab.id)}
               onDoubleClick={() => {
                 setEditingTabId(tab.id);
                 setEditValue(tab.title);
               }}
-              className={`group flex items-center gap-1.5 rounded px-2 py-1 text-[11px] cursor-pointer shrink-0 ${
+              className={`group flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] shrink-0 ${
                 active
                   ? "bg-elevated text-tx-primary border border-bd-subtle"
                   : "text-tx-secondary hover:bg-hover"
               }`}
             >
-              <TerminalIcon className="w-3 h-3 text-accent shrink-0" />
               {isEditing ? (
-                <input
-                  ref={editInputRef}
-                  type="text"
-                  value={editValue}
-                  aria-label={t("term.rename")}
-                  onClick={(e) => e.stopPropagation()}
-                  onDoubleClick={(e) => e.stopPropagation()}
-                  onChange={(e) => setEditValue(e.target.value)}
-                  onBlur={commitRename}
+                <div className="flex items-center gap-1.5 px-0.5 py-0.5">
+                  <TerminalIcon className="w-3 h-3 text-accent shrink-0" />
+                  <input
+                    ref={editInputRef}
+                    type="text"
+                    value={editValue}
+                    aria-label={t("term.rename")}
+                    onClick={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                    onChange={(e) => setEditValue(e.target.value)}
+                    onBlur={commitRename}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        commitRename();
+                      } else if (e.key === "Escape") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        cancelRename();
+                      }
+                    }}
+                    className="w-24 rounded border border-bd-focus bg-canvas px-1 py-0 text-[11px] text-tx-primary outline-none"
+                  />
+                </div>
+              ) : (
+                <button
+                  ref={(el) => {
+                    tabRefs.current[tabIdx] = el;
+                  }}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setActiveTab(tab.id)}
                   onKeyDown={(e) => {
-                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                    if (e.key === "Enter") {
+                    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
                       e.preventDefault();
-                      e.stopPropagation();
-                      commitRename();
-                    } else if (e.key === "Escape") {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      cancelRename();
+                      const delta = e.key === "ArrowRight" ? 1 : -1;
+                      const nextIdx = (tabIdx + delta + tabs.length) % tabs.length;
+                      const nextTab = tabs[nextIdx];
+                      if (nextTab) {
+                        setActiveTab(nextTab.id);
+                        tabRefs.current[nextIdx]?.focus();
+                      }
                     }
                   }}
-                  className="w-24 rounded border border-bd-focus bg-canvas px-1 py-0 text-[11px] text-tx-primary outline-none"
-                />
-              ) : (
-                <span className="max-w-[110px] truncate">{tab.title}</span>
+                  className="flex items-center gap-1.5 rounded px-0.5 py-0.5 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-bd-focus"
+                >
+                  <TerminalIcon className="w-3 h-3 text-accent shrink-0" />
+                  <span className="max-w-[110px] truncate">{tab.title}</span>
+                  {tab.exited && <span className="text-[9px] text-tx-muted">({t("term.exited")})</span>}
+                </button>
               )}
-              {tab.exited && <span className="text-[9px] text-tx-muted">({t("term.exited")})</span>}
               <button
                 type="button"
+                aria-label={t("term.close")}
                 onClick={(e) => {
                   e.stopPropagation();
                   closeTab(tab.id);
                 }}
-                className="opacity-60 hover:opacity-100 rounded p-0.5 hover:bg-hover"
+                className="opacity-60 hover:opacity-100 rounded p-0.5 hover:bg-hover cursor-pointer"
               >
                 <X className="w-3 h-3" />
               </button>
@@ -228,7 +263,7 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
             key={tab.id}
             terminalId={tab.id}
             active={visible && tab.id === activeTabId}
-            theme={resolvedTheme}
+            themeKey={themeKey}
             fontKey={fontKey}
           />
         ))}
@@ -240,9 +275,9 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
 const XtermPane: React.FC<{
   terminalId: string;
   active: boolean;
-  theme: "light" | "dark";
+  themeKey: string;
   fontKey: string;
-}> = ({ terminalId, active, theme, fontKey }) => {
+}> = ({ terminalId, active, themeKey, fontKey }) => {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -320,23 +355,27 @@ const XtermPane: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [terminalId]);
 
-  // `theme` is only the trigger: data-theme has already flipped, so the tokens are current.
+  // `themeKey` is only the trigger: data-theme/data-palette have already flipped, so tokens are current.
   useEffect(() => {
     if (termRef.current) {
       termRef.current.options.theme = readXtermTheme();
     }
-  }, [theme]);
+  }, [themeKey]);
 
   useEffect(() => {
+    const el = hostRef.current;
     if (termRef.current) {
       termRef.current.options.fontFamily = readXtermFontFamily();
-      try {
-        fitRef.current?.fit();
-      } catch {
-        // Ignore fit errors when panel is hidden.
+      if (el && el.clientWidth > 0 && el.clientHeight > 0) {
+        try {
+          fitRef.current?.fit();
+          api.terminalResize(terminalId, termRef.current.cols, termRef.current.rows).catch(() => {});
+        } catch {
+          // Ignore fit errors when panel is hidden.
+        }
       }
     }
-  }, [fontKey]);
+  }, [fontKey, terminalId]);
 
   useEffect(() => {
     if (!active) {
@@ -345,6 +384,8 @@ const XtermPane: React.FC<{
     }
     if (!fitRef.current || !termRef.current) return;
     const timer = window.setTimeout(() => {
+      const el = hostRef.current;
+      if (!el || el.clientWidth <= 0 || el.clientHeight <= 0) return;
       try {
         fitRef.current?.fit();
         if (termRef.current) {

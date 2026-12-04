@@ -19,6 +19,7 @@ import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
+import { useAppStore } from "@/stores/useAppStore";
 import { Checkbox, ToggleSwitch } from "@/components/ui/FormControls";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { Tooltip } from "@/components/ui/Tooltip";
@@ -65,6 +66,7 @@ export const SkillsSettings: React.FC = () => {
   // Add / Edit Skill Drawer
   const [formOpen, setFormOpen] = useState(false);
   const [draft, setDraft] = useState<SkillDraft>(EMPTY_DRAFT);
+  const [initialDraft, setInitialDraft] = useState<SkillDraft>(EMPTY_DRAFT);
   const [savingForm, setSavingForm] = useState(false);
 
   // Import Skills Modal / Panel
@@ -83,12 +85,13 @@ export const SkillsSettings: React.FC = () => {
 
   const syncStoresAfterMutation = useCallback(async () => {
     try {
-      await refreshConfig(useWorkspaceStore.getState().cwd || undefined);
-      if (cwd) await refreshResources(cwd);
+      const freshCwd = useWorkspaceStore.getState().cwd;
+      await refreshConfig(freshCwd || undefined);
+      if (freshCwd) await refreshResources(freshCwd);
     } catch {
       // Ignore refresh failures if no active workspace
     }
-  }, [cwd, refreshConfig, refreshResources]);
+  }, [refreshConfig, refreshResources]);
 
   // Responses for a previous workspace can land after a cwd switch; only the latest request wins.
   const loadSeq = useRef(0);
@@ -111,6 +114,37 @@ export const SkillsSettings: React.FC = () => {
   useEffect(() => {
     void loadSkills();
   }, [loadSkills]);
+
+  useEffect(() => {
+    if (!cwd && importScope === "project") {
+      setImportScope("global");
+    }
+  }, [cwd, importScope]);
+
+  const isFormDirty =
+    formOpen &&
+    (draft.name !== initialDraft.name ||
+      draft.description !== initialDraft.description ||
+      draft.body !== initialDraft.body ||
+      draft.scope !== initialDraft.scope);
+
+  const setSettingsDirty = useAppStore((s) => s.setSettingsDirty);
+  useEffect(() => {
+    setSettingsDirty(isFormDirty);
+  }, [isFormDirty, setSettingsDirty]);
+
+  useEffect(() => {
+    return () => setSettingsDirty(false);
+  }, [setSettingsDirty]);
+
+  const confirmDiscardForm = useCallback(async (): Promise<boolean> => {
+    if (!isFormDirty) return true;
+    return appConfirm({
+      title: t("settings.discardTitle"),
+      message: t("settings.discardMessage"),
+      destructive: true,
+    });
+  }, [isFormDirty, t]);
 
   const scanExternalAgents = useCallback(async () => {
     const seq = ++scanSeq.current;
@@ -140,7 +174,9 @@ export const SkillsSettings: React.FC = () => {
     }
   }, [activeCwd]);
 
-  const openImportPanel = () => {
+  const openImportPanel = async () => {
+    if (!(await confirmDiscardForm())) return;
+    editSeq.current += 1;
     setFormOpen(false);
     setImportOpen(true);
     setImportTab("agents");
@@ -149,19 +185,24 @@ export const SkillsSettings: React.FC = () => {
     void scanExternalAgents();
   };
 
-  const openCreateForm = () => {
+  const openCreateForm = async () => {
+    if (!(await confirmDiscardForm())) return;
+    editSeq.current += 1;
+    const nextDraft: SkillDraft = {
+      ...EMPTY_DRAFT,
+      scope: "global",
+    };
     setImportOpen(false);
     setNotice(null);
     setError(null);
-    setDraft({
-      ...EMPTY_DRAFT,
-      scope: "global",
-    });
+    setInitialDraft(nextDraft);
+    setDraft(nextDraft);
     setFormOpen(true);
   };
 
   const editSeq = useRef(0);
   const openEditForm = async (skill: SkillInfo) => {
+    if (!(await confirmDiscardForm())) return;
     const seq = ++editSeq.current;
     setImportOpen(false);
     setNotice(null);
@@ -171,13 +212,15 @@ export const SkillsSettings: React.FC = () => {
       const doc = await api.skillsReadContent(skill.location, activeCwd);
       // A slower earlier read must not overwrite the draft of the skill the user clicked last.
       if (seq !== editSeq.current) return;
-      setDraft({
+      const loadedDraft: SkillDraft = {
         name: doc.name,
         description: doc.description,
         body: doc.body,
         scope: skill.source === "project" ? "project" : "global",
         originalLocation: doc.location,
-      });
+      };
+      setInitialDraft(loadedDraft);
+      setDraft(loadedDraft);
       setFormOpen(true);
     } catch (e) {
       if (seq === editSeq.current) setError(String(e));
@@ -431,6 +474,7 @@ export const SkillsSettings: React.FC = () => {
           </span>
           <button
             type="button"
+            aria-label={t("chat.dismiss")}
             onClick={() => setNotice(null)}
             className="text-success/80 hover:text-success cursor-pointer"
           >
@@ -440,10 +484,11 @@ export const SkillsSettings: React.FC = () => {
       )}
 
       {error && (
-        <div className="flex items-center justify-between gap-2 rounded-lg border border-danger/30 bg-danger-bg px-3 py-2 text-[11.5px] text-danger">
+        <div role="alert" className="flex items-center justify-between gap-2 rounded-lg border border-danger/30 bg-danger-bg px-3 py-2 text-[11.5px] text-danger">
           <span className="break-words">{error}</span>
           <button
             type="button"
+            aria-label={t("chat.dismiss")}
             onClick={() => setError(null)}
             className="shrink-0 text-danger/80 hover:text-danger cursor-pointer"
           >
@@ -458,6 +503,7 @@ export const SkillsSettings: React.FC = () => {
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-tx-muted" />
           <input
             type="text"
+            aria-label={t("skills.searchPlaceholder")}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t("skills.searchPlaceholder")}
@@ -472,6 +518,7 @@ export const SkillsSettings: React.FC = () => {
               <button
                 key={scope}
                 type="button"
+                aria-pressed={active}
                 disabled={disabled}
                 onClick={() => setScopeFilter(scope)}
                 className={`rounded-[4px] px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
@@ -499,7 +546,10 @@ export const SkillsSettings: React.FC = () => {
             </h4>
             <button
               type="button"
-              onClick={() => setFormOpen(false)}
+              onClick={async () => {
+                if (!(await confirmDiscardForm())) return;
+                setFormOpen(false);
+              }}
               aria-label={t("chat.dismiss")}
               className="rounded-md p-1 text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
             >
@@ -574,7 +624,10 @@ export const SkillsSettings: React.FC = () => {
           <div className="flex items-center justify-end gap-2">
             <button
               type="button"
-              onClick={() => setFormOpen(false)}
+              onClick={async () => {
+                if (!(await confirmDiscardForm())) return;
+                setFormOpen(false);
+              }}
               className="rounded-[var(--ui-radius-pill)] border border-bd-subtle px-3 py-1.5 text-[11.5px] text-tx-secondary hover:bg-hover cursor-pointer"
             >
               {t("skills.form.cancel")}
@@ -615,9 +668,11 @@ export const SkillsSettings: React.FC = () => {
 
           {/* Import Tabs + Target Scope */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-bd-subtle pb-2.5">
-            <div className="inline-flex rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-canvas p-0.5">
+            <div role="tablist" className="inline-flex rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-canvas p-0.5">
               <button
                 type="button"
+                role="tab"
+                aria-selected={importTab === "agents"}
                 onClick={() => setImportTab("agents")}
                 className={`rounded-[4px] px-2.5 py-1 text-[11.5px] font-medium transition-colors cursor-pointer ${
                   importTab === "agents"
@@ -629,6 +684,8 @@ export const SkillsSettings: React.FC = () => {
               </button>
               <button
                 type="button"
+                role="tab"
+                aria-selected={importTab === "local"}
                 onClick={() => setImportTab("local")}
                 className={`rounded-[4px] px-2.5 py-1 text-[11.5px] font-medium transition-colors cursor-pointer ${
                   importTab === "local"
@@ -811,6 +868,7 @@ export const SkillsSettings: React.FC = () => {
               <div className="flex flex-wrap items-center gap-2">
                 <input
                   type="text"
+                  aria-label={t("skills.importModal.localPathPlaceholder")}
                   value={localImportPath}
                   onChange={(e) => setLocalImportPath(e.target.value)}
                   placeholder={t("skills.importModal.localPathPlaceholder")}
@@ -942,6 +1000,7 @@ export const SkillsSettings: React.FC = () => {
                       <ToggleSwitch
                         checked={skill.enabled}
                         disabled={isToggling}
+                        ariaLabel={skill.name}
                         onChange={(checked) => void handleToggleEnabled(skill, checked)}
                       />
                     </div>

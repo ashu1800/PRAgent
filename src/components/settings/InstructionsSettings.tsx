@@ -80,6 +80,8 @@ export const InstructionsSettings: React.FC = () => {
   );
 
   const loadSeq = useRef(0);
+  const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const prevSlotPathRef = useRef<string | undefined>(undefined);
   const activeCwd = cwd || undefined;
 
   useEffect(() => {
@@ -115,11 +117,16 @@ export const InstructionsSettings: React.FC = () => {
     );
   }, [overview, selectedTarget, selectedKind]);
 
-  useEffect(() => {
-    setDraftContent(activeSlot?.content ?? "");
-  }, [activeSlot?.path, activeSlot?.content]);
-
   const isDirty = (activeSlot?.content ?? "") !== draftContent;
+  const isDirtyRef = useRef(isDirty);
+  isDirtyRef.current = isDirty;
+
+  useEffect(() => {
+    if (prevSlotPathRef.current !== activeSlot?.path || !isDirtyRef.current) {
+      prevSlotPathRef.current = activeSlot?.path;
+      setDraftContent(activeSlot?.content ?? "");
+    }
+  }, [activeSlot?.path, activeSlot?.content]);
 
   // Surface unsaved edits to the store so closeSettings / tab switches can confirm first.
   const setSettingsDirty = useAppStore((s) => s.setSettingsDirty);
@@ -142,28 +149,39 @@ export const InstructionsSettings: React.FC = () => {
 
   const syncStores = useCallback(async () => {
     try {
-      await refreshConfig(useWorkspaceStore.getState().cwd || undefined);
-      if (cwd) await refreshResources(cwd);
+      const latestCwd = useWorkspaceStore.getState().cwd;
+      await refreshConfig(latestCwd || undefined);
+      if (latestCwd) await refreshResources(latestCwd);
     } catch {
       // ignore if no workspace open
     }
-  }, [cwd, refreshConfig, refreshResources]);
+  }, [refreshConfig, refreshResources]);
 
-  const updateGlobalPref = async (patch: Partial<PiSettings>) => {
-    setSavingPrefs(true);
-    setError(null);
-    try {
-      const latest = useConfigStore.getState().bundle?.globalSettings || {};
-      await saveSettings({ ...latest, ...patch }, "global", activeCwd);
-      await loadOverview();
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setSavingPrefs(false);
-    }
+  const updateGlobalPref = (patch: Partial<PiSettings>) => {
+    const run = writeQueueRef.current.then(async () => {
+      setSavingPrefs(true);
+      setError(null);
+      try {
+        const latest = useConfigStore.getState().bundle?.globalSettings || {};
+        await saveSettings({ ...latest, ...patch }, "global", activeCwd);
+        await loadOverview();
+      } catch (err) {
+        const latest = useConfigStore.getState().bundle?.globalSettings || {};
+        setMaxBytesDraft(String(latest.projectDocMaxBytes ?? 32768));
+        setFallbackDraft(
+          (latest.projectDocFallbackFilenames ?? ["CLAUDE.md"]).join(", ")
+        );
+        setError(String(err));
+      } finally {
+        setSavingPrefs(false);
+      }
+    });
+    writeQueueRef.current = run.catch(() => {});
+    return run;
   };
 
   const handleSaveSlot = async () => {
+    if (!activeSlot || loading || error) return;
     setSavingFile(true);
     setError(null);
     setNotice(null);
@@ -217,12 +235,16 @@ export const InstructionsSettings: React.FC = () => {
   };
 
   const commitMaxBytes = () => {
-    const parsed = Number.parseInt(maxBytesDraft.trim(), 10);
-    const val = Number.isFinite(parsed)
-      ? Math.max(0, Math.min(1048576, parsed))
-      : 32768;
+    const savedBytes = globalSettings.projectDocMaxBytes ?? 32768;
+    const raw = maxBytesDraft.trim();
+    if (!raw || !/^\d+$/.test(raw)) {
+      setMaxBytesDraft(String(savedBytes));
+      return;
+    }
+    const parsed = Number.parseInt(raw, 10);
+    const val = Math.max(0, Math.min(1048576, parsed));
     setMaxBytesDraft(String(val));
-    if (val === (globalSettings.projectDocMaxBytes ?? 32768)) return;
+    if (val === savedBytes) return;
     void updateGlobalPref({ projectDocMaxBytes: val });
   };
 
@@ -257,7 +279,11 @@ export const InstructionsSettings: React.FC = () => {
         </div>
         <button
           type="button"
-          onClick={() => void loadOverview()}
+          onClick={() => void (async () => {
+            if (await confirmDiscardIfDirty()) {
+              await loadOverview();
+            }
+          })()}
           disabled={loading}
           className="inline-flex shrink-0 items-center gap-1.5 rounded-[var(--ui-radius-pill)] border border-bd-subtle px-2.5 py-1.5 text-[11.5px] text-tx-secondary hover:bg-hover hover:text-tx-primary disabled:opacity-50 cursor-pointer"
         >
@@ -285,10 +311,12 @@ export const InstructionsSettings: React.FC = () => {
         </div>
         <button
           type="button"
-          onClick={() => {
-            useAppStore.getState().setActiveWorkbenchTab("rules");
-            useAppStore.getState().closeSettings();
-          }}
+          onClick={() => void (async () => {
+            await useAppStore.getState().closeSettings();
+            if (!useAppStore.getState().settingsOpen) {
+              useAppStore.getState().setActiveWorkbenchTab("rules");
+            }
+          })()}
           className="shrink-0 rounded-[var(--ui-radius-pill)] bg-accent-subtle px-3 py-1 text-[11.5px] font-medium text-accent hover:bg-accent/20 transition-colors cursor-pointer"
         >
           {t("rules.openDrawer")}
@@ -306,11 +334,12 @@ export const InstructionsSettings: React.FC = () => {
               {t("instructions.globalEditorDesc")}
             </div>
           </div>
-          <div className="inline-flex items-center rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer p-0.5">
+          <div role="group" aria-label={t("instructions.globalEditorTitle")} className="inline-flex items-center rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer p-0.5">
             {(["pragent", "codex"] as const).map((target) => (
               <button
                 key={target}
                 type="button"
+                aria-pressed={selectedTarget === target}
                 onClick={() => void (async () => {
                   if (target !== selectedTarget && (await confirmDiscardIfDirty())) {
                     setSelectedTarget(target);
@@ -341,6 +370,7 @@ export const InstructionsSettings: React.FC = () => {
                 <button
                   key={kind}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => void (async () => {
                     if (kind !== selectedKind && (await confirmDiscardIfDirty())) {
                       setSelectedKind(kind);
@@ -392,22 +422,25 @@ export const InstructionsSettings: React.FC = () => {
           </span>
           <button
             type="button"
+            disabled={!activeSlot || loading || Boolean(error) || savingFile}
             onClick={() => insertTemplate("workingAgreements")}
-            className="rounded-md border border-bd-subtle bg-composer px-2 py-1 text-[11px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
+            className="rounded-md border border-bd-subtle bg-composer px-2 py-1 text-[11px] text-tx-secondary hover:bg-hover hover:text-tx-primary disabled:opacity-50 cursor-pointer"
           >
             {t("instructions.template.workingAgreements")}
           </button>
           <button
             type="button"
+            disabled={!activeSlot || loading || Boolean(error) || savingFile}
             onClick={() => insertTemplate("overrideFocus")}
-            className="rounded-md border border-bd-subtle bg-composer px-2 py-1 text-[11px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
+            className="rounded-md border border-bd-subtle bg-composer px-2 py-1 text-[11px] text-tx-secondary hover:bg-hover hover:text-tx-primary disabled:opacity-50 cursor-pointer"
           >
             {t("instructions.template.overrideFocus")}
           </button>
           <button
             type="button"
+            disabled={!activeSlot || loading || Boolean(error) || savingFile}
             onClick={() => insertTemplate("reviewStyle")}
-            className="rounded-md border border-bd-subtle bg-composer px-2 py-1 text-[11px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
+            className="rounded-md border border-bd-subtle bg-composer px-2 py-1 text-[11px] text-tx-secondary hover:bg-hover hover:text-tx-primary disabled:opacity-50 cursor-pointer"
           >
             {t("instructions.template.reviewStyle")}
           </button>
@@ -416,12 +449,14 @@ export const InstructionsSettings: React.FC = () => {
         <textarea
           value={draftContent}
           onChange={(e) => setDraftContent(e.target.value)}
+          disabled={!activeSlot || loading || Boolean(error) || savingFile}
+          aria-label={t("instructions.globalEditorTitle")}
           rows={9}
           spellCheck={false}
           placeholder={t("instructions.editorPlaceholder", {
             file: selectedKind === "override" ? "AGENTS.override.md" : "AGENTS.md",
           })}
-          className="w-full rounded-lg border border-bd-subtle bg-composer p-3 font-mono text-[12px] leading-relaxed text-tx-primary outline-none focus:border-accent resize-y min-h-[160px]"
+          className="w-full rounded-lg border border-bd-subtle bg-composer p-3 font-mono text-[12px] leading-relaxed text-tx-primary outline-none focus:border-accent resize-y min-h-[160px] disabled:opacity-50"
         />
 
         <div className="flex items-center justify-between gap-2 pt-1">
@@ -437,7 +472,7 @@ export const InstructionsSettings: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void handleDeleteSlot()}
-                disabled={savingFile}
+                disabled={!activeSlot || loading || Boolean(error) || savingFile}
                 className="inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] border border-danger/30 px-2.5 py-1.5 text-[11.5px] text-danger hover:bg-danger-bg disabled:opacity-50 cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -447,7 +482,7 @@ export const InstructionsSettings: React.FC = () => {
             <button
               type="button"
               onClick={() => void handleSaveSlot()}
-              disabled={savingFile}
+              disabled={!activeSlot || loading || Boolean(error) || savingFile}
               className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] bg-accent px-3.5 py-1.5 text-[11.5px] font-medium text-white hover:opacity-90 disabled:opacity-50 cursor-pointer"
             >
               {savingFile ? (
@@ -537,6 +572,7 @@ export const InstructionsSettings: React.FC = () => {
                 >
                   <button
                     type="button"
+                    aria-expanded={expanded}
                     onClick={() =>
                       setExpandedChainPath(expanded ? null : item.path)
                     }
@@ -643,6 +679,7 @@ export const InstructionsSettings: React.FC = () => {
               ))}
               <input
                 type="number"
+                aria-label={t("instructions.maxBytesTitle")}
                 min={0}
                 max={1048576}
                 step={1024}
@@ -671,6 +708,7 @@ export const InstructionsSettings: React.FC = () => {
             </div>
             <input
               type="text"
+              aria-label={t("instructions.fallbackTitle")}
               value={fallbackDraft}
               disabled={savingPrefs}
               placeholder="CLAUDE.md, TEAM_GUIDE.md"

@@ -29,7 +29,7 @@ export function WorkspaceModelPresets({ projectCwd, models }: { projectCwd: stri
             <p role="status" className="text-[12px] text-tx-muted">{t("modelPresets.loading")}</p>
           ) : MODEL_PRESET_SLOTS.map((slot) => (
             <PresetForm
-              key={JSON.stringify([slot, presets[slot]])}
+              key={`${projectCwd}::${slot}`}
               slot={slot}
               saved={presets[slot]}
               models={models}

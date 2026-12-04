@@ -2373,6 +2373,30 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
       }),
       { nextSpacerPx: 0, nextScrollTop: 1300 }
     );
+
+    // Sticky footer inside the scroll container shifts the true scroll floor down by footerHeightPx.
+    assert.deepEqual(
+      trimBottomSpacerOnIdleScroll({
+        currentSpacerPx: 300,
+        contentHeight: 2000,
+        footerHeightPx: 140,
+        scrollTop: 1450,
+        clientHeight: 700,
+        movedDown: true,
+      }),
+      { nextSpacerPx: 0, nextScrollTop: 1440 }
+    );
+    assert.deepEqual(
+      trimBottomSpacerOnIdleScroll({
+        currentSpacerPx: 300,
+        contentHeight: 2000,
+        footerHeightPx: 140,
+        scrollTop: 1440,
+        clientHeight: 700,
+        movedDown: false,
+      }),
+      { nextSpacerPx: 0, nextScrollTop: null }
+    );
   });
 
   it("annotates inline markdown references inside parentheses and converts bare md paths to clickable links", () => {

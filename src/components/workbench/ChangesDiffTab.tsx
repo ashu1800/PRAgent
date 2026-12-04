@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { RefreshCw, FileDiff, GitPullRequest } from "lucide-react";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -20,6 +20,8 @@ export function ChangesDiffTab() {
 
 function WorkspaceChanges({ cwd }: { cwd: string }) {
   const gitDiff = useWorkspaceStore((s) => s.gitDiff);
+  const loadingGitDiff = useWorkspaceStore((s) => s.loadingGitDiff);
+  const gitDiffError = useWorkspaceStore((s) => s.gitDiffError);
   const refreshGitDiff = useWorkspaceStore((s) => s.refreshGitDiff);
   const sessionModifiedFiles = useSessionStore((s) => s.sessionModifiedFiles);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
@@ -111,8 +113,8 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
           </button>
           {!showPullRequest && (
             <Tooltip content={t("changes.refresh")}>
-              <button type="button" onClick={refreshGitDiff} aria-label={t("changes.refresh")}
-                className="rounded p-1 hover:bg-hover hover:text-tx-primary">
+              <button type="button" disabled={busy} onClick={refreshGitDiff} aria-label={t("changes.refresh")}
+                className="rounded p-1 hover:bg-hover hover:text-tx-primary disabled:opacity-40">
                 <RefreshCw className="size-3" />
               </button>
             </Tooltip>
@@ -120,17 +122,28 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
         </div>
       </div>
 
-      {showPullRequest ? <PullRequestPanel key={JSON.stringify([cwd, gitDiff?.branch, gitDiff?.headSha])} cwd={cwd} /> : <>
+      {showPullRequest ? <PullRequestPanel key={cwd} cwd={cwd} /> : <>
 
       <div className="flex shrink-0 items-center gap-1 border-b border-bd-subtle px-2 py-1 text-[11px]" role="tablist">
-        {(["staged", "unstaged"] as const).map((key) => (
+        {(["staged", "unstaged"] as const).map((key, idx) => (
           <button
             key={key}
+            id={`changes-tab-${key}`}
             type="button"
             role="tab"
             aria-selected={effectiveGroup === key}
+            tabIndex={effectiveGroup === key ? 0 : -1}
             disabled={busy}
             onClick={() => { setGroup(key); setSelectedFile(null); }}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+                e.preventDefault();
+                const nextKey = idx === 0 ? "unstaged" : "staged";
+                setGroup(nextKey);
+                setSelectedFile(null);
+                document.getElementById(`changes-tab-${nextKey}`)?.focus();
+              }
+            }}
             className={`rounded px-2 py-0.5 ${
               effectiveGroup === key ? "bg-active text-accent font-medium" : "text-tx-secondary hover:bg-hover"
             }`}
@@ -143,7 +156,24 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
       {error && <p role="alert" className="shrink-0 px-3 py-1.5 text-xs text-danger">{t("changes.actionFailed")}: {error}</p>}
       {committed && <p role="status" className="shrink-0 px-3 py-1.5 text-xs text-success">{t("changes.commitSucceeded", { id: committed })}</p>}
 
-      {!hasChanges ? (
+      {gitDiff === null ? (
+        gitDiffError ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-xs">
+            <p role="alert" className="break-words text-danger">{gitDiffError}</p>
+            <button
+              type="button"
+              onClick={() => void refreshGitDiff()}
+              className="rounded border border-bd-strong bg-surface px-2.5 py-1 text-tx-primary hover:bg-hover cursor-pointer"
+            >
+              {t("app.retry")}
+            </button>
+          </div>
+        ) : (
+          <div role="status" className="flex flex-1 items-center justify-center text-xs text-tx-muted">
+            {loadingGitDiff ? t("files.loading") : t("changes.clean")}
+          </div>
+        )
+      ) : !hasChanges ? (
         <div className="flex flex-1 items-center justify-center text-xs text-tx-muted">
           {t("changes.clean")}
         </div>
@@ -181,11 +211,12 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
             <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
               <div className="flex items-center gap-2 px-3 py-1 bg-surface border-b border-bd-subtle font-mono text-[11px] text-tx-primary">
                 <span className="truncate flex-1">{activeDiff.path} ({activeDiff.status})</span>
-                {effectiveGroup === "unstaged" && !busy && (
+                {effectiveGroup === "unstaged" && (
                   <button
                     type="button"
+                    disabled={busy}
                     onClick={() => void runAction(() => api.workspaceGitStage(cwd, activeDiff.path))}
-                    className="shrink-0 rounded border border-bd-strong px-2 py-0.5 font-sans hover:bg-hover"
+                    className="shrink-0 rounded border border-bd-strong px-2 py-0.5 font-sans hover:bg-hover disabled:opacity-50"
                   >
                     {t("changes.stageFile")}
                   </button>
@@ -237,6 +268,7 @@ function GitHunkReview({ cwd, group, file }: { cwd: string; group: DiffGroup; fi
   const canQuote = Boolean(sessionId && normalizeWorkspacePathKey(sessionCwd ?? "") === normalizeWorkspacePathKey(cwd));
   const index = Math.min(selected, file.hunks.length - 1);
   const hunk = file.hunks[index];
+  const hunkList = useMemo(() => (hunk ? [hunk] : []), [hunk]);
   if (!hunk) return <p className="p-3 text-xs text-tx-muted">{t("changes.diffUnavailable")}</p>;
 
   const quote = () => {
@@ -266,7 +298,7 @@ function GitHunkReview({ cwd, group, file }: { cwd: string; group: DiffGroup; fi
         </button>
         {notice && <p role="status" className="basis-full text-tx-muted">{notice}</p>}
       </div>
-      <DiffView key={index} hunks={[hunk]} maxHeightClass="max-h-none" />
+      <DiffView key={index} hunks={hunkList} maxHeightClass="max-h-none" />
     </>
   );
 }

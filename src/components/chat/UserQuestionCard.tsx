@@ -122,11 +122,12 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
         {optionId && (
           <button
             type="button"
+            disabled={submitting}
             onClick={() => {
               setOptionId(undefined);
               answerRef.current?.focus();
             }}
-            className="rounded px-1 py-0.5 text-[11.5px] text-tx-secondary underline underline-offset-2 hover:text-tx-primary cursor-pointer"
+            className="rounded px-1 py-0.5 text-[11.5px] text-tx-secondary underline underline-offset-2 hover:text-tx-primary disabled:opacity-45 cursor-pointer"
           >
             {t("question.textOnly")}
           </button>

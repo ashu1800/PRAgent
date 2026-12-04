@@ -1,12 +1,16 @@
 import React, { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { BarChart2, GitBranch, Loader2, RotateCcw, X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { computeAnchoredMenuStyle, type AnchoredMenuStyle } from "@/lib/floatingMenu";
 import { api } from "@/lib/tauri";
 import { computeCacheHitRatePct } from "@/lib/agentHelpers";
 import { formatContextTokens } from "@/lib/contextStats";
 import { getRevisionChain, recordRevision, type RevisionRecord } from "@/lib/revisionHistory";
+import { useFocusTrap } from "@/lib/useFocusTrap";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
+import { appToast } from "@/lib/toast";
 import type { ImageAttachment } from "@/types/ipc";
 
 export interface TurnUsageSummary {
@@ -33,17 +37,52 @@ export interface RewindRequest {
 export const TurnUsageBadge: React.FC<{ usage: TurnUsageSummary }> = ({ usage }) => {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  const [menuStyle, setMenuStyle] = useState<AnchoredMenuStyle | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        (!rootRef.current || !rootRef.current.contains(target)) &&
+        (!popoverRef.current || !popoverRef.current.contains(target))
+      ) {
         setOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+      }
+    };
+    const onScrollOrResize = () => {
+      if (triggerRef.current) {
+        setMenuStyle(
+          computeAnchoredMenuStyle(triggerRef.current.getBoundingClientRect(), {
+            menuWidth: 252,
+            estimatedHeight: 190,
+            align: "right",
+            preferAbove: true,
+            gap: 6,
+          })
+        );
+      }
+    };
     window.addEventListener("mousedown", onDown);
-    return () => window.removeEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("resize", onScrollOrResize);
+    window.addEventListener("scroll", onScrollOrResize, true);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("resize", onScrollOrResize);
+      window.removeEventListener("scroll", onScrollOrResize, true);
+    };
   }, [open]);
 
   const totalTokens = usage.input + usage.cacheRead + usage.cacheWrite + usage.output;
@@ -53,8 +92,22 @@ export const TurnUsageBadge: React.FC<{ usage: TurnUsageSummary }> = ({ usage })
   return (
     <div ref={rootRef} className="relative inline-flex items-center">
       <button
+        ref={triggerRef}
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          if (!open && triggerRef.current) {
+            setMenuStyle(
+              computeAnchoredMenuStyle(triggerRef.current.getBoundingClientRect(), {
+                menuWidth: 252,
+                estimatedHeight: 190,
+                align: "right",
+                preferAbove: true,
+                gap: 6,
+              })
+            );
+          }
+          setOpen((v) => !v);
+        }}
         aria-expanded={open}
         className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-mono text-tx-muted hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer tabular-nums"
       >
@@ -63,44 +116,55 @@ export const TurnUsageBadge: React.FC<{ usage: TurnUsageSummary }> = ({ usage })
         {cachePct > 0 && <span className="text-success">· {cachePct}%</span>}
       </button>
 
-      {open && (
-        <div
-          role="dialog"
-          aria-label={t("chat.usage.title")}
-          className="pragent-animate-popover absolute bottom-full right-0 z-40 mb-1.5 w-[252px] rounded-2xl border-[0.5px] border-bd-strong bg-elevated p-3 text-[11.5px] dsw-shadow-popover"
-        >
-          <div className="mb-2 flex items-center justify-between text-[12px] font-medium text-tx-primary">
-            <span>{t("chat.usage.title")}</span>
-            <span className="font-mono text-success tabular-nums">
-              {t("chat.usage.cacheHit")} {cachePct}%
-            </span>
-          </div>
-          <div className="space-y-1 text-tx-secondary">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-tx-muted">{t("chat.usage.route")}</span>
-              <span className="truncate font-mono text-tx-primary max-w-[140px]" title={usage.model}>
-                {usage.model}
+      {open &&
+        menuStyle &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            role="dialog"
+            aria-label={t("chat.usage.title")}
+            style={{
+              top: menuStyle.top,
+              bottom: menuStyle.bottom,
+              left: menuStyle.left,
+              maxHeight: menuStyle.maxHeight,
+            }}
+            className="pragent-animate-popover fixed z-50 w-[252px] overflow-y-auto rounded-2xl border-[0.5px] border-bd-strong bg-elevated p-3 text-[11.5px] dsw-shadow-popover"
+          >
+            <div className="mb-2 flex items-center justify-between text-[12px] font-medium text-tx-primary">
+              <span>{t("chat.usage.title")}</span>
+              <span className="font-mono text-success tabular-nums">
+                {t("chat.usage.cacheHit")} {cachePct}%
               </span>
             </div>
-            <div className="flex items-center justify-between gap-2 font-mono tabular-nums">
-              <span className="font-sans text-tx-muted">{t("chat.usage.uncached")}</span>
-              <span>{formatContextTokens(usage.input)}</span>
+            <div className="space-y-1 text-tx-secondary">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-tx-muted">{t("chat.usage.route")}</span>
+                <span className="truncate font-mono text-tx-primary max-w-[140px]" title={usage.model}>
+                  {usage.model}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 font-mono tabular-nums">
+                <span className="font-sans text-tx-muted">{t("chat.usage.uncached")}</span>
+                <span>{formatContextTokens(usage.input)}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2 font-mono tabular-nums">
+                <span className="font-sans text-tx-muted">{t("chat.usage.cacheRead")}</span>
+                <span>{formatContextTokens(usage.cacheRead)}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2 font-mono tabular-nums">
+                <span className="font-sans text-tx-muted">{t("chat.usage.cacheWrite")}</span>
+                <span>{formatContextTokens(usage.cacheWrite)}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2 font-mono tabular-nums">
+                <span className="font-sans text-tx-muted">{t("chat.usage.output")}</span>
+                <span>{formatContextTokens(usage.output)}</span>
+              </div>
             </div>
-            <div className="flex items-center justify-between gap-2 font-mono tabular-nums">
-              <span className="font-sans text-tx-muted">{t("chat.usage.cacheRead")}</span>
-              <span>{formatContextTokens(usage.cacheRead)}</span>
-            </div>
-            <div className="flex items-center justify-between gap-2 font-mono tabular-nums">
-              <span className="font-sans text-tx-muted">{t("chat.usage.cacheWrite")}</span>
-              <span>{formatContextTokens(usage.cacheWrite)}</span>
-            </div>
-            <div className="flex items-center justify-between gap-2 font-mono tabular-nums">
-              <span className="font-sans text-tx-muted">{t("chat.usage.output")}</span>
-              <span>{formatContextTokens(usage.output)}</span>
-            </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 };
@@ -121,8 +185,23 @@ export const RewindConfirmModal: React.FC<{
     token: string;
     files: Array<{ action: "restore" | "delete"; path: string }>;
   } | null>(null);
+  const dialogRef = useFocusTrap<HTMLDivElement>(Boolean(request));
 
   useEffect(() => {
+    if (!request) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!submitting) onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [request, submitting, onClose]);
+
+  useEffect(() => {
+    setSubmitting(false);
     if (!request) {
       setPreview(null);
       setError(null);
@@ -189,13 +268,26 @@ export const RewindConfirmModal: React.FC<{
         });
       }
 
-      if ((request.mode === "edit" || request.mode === "rerun") && request.draftText?.trim()) {
-        await useSessionStore
-          .getState()
-          .sendPrompt(request.draftText, request.draftImages ?? [], "normal");
-      }
+      const hasImages = (request.draftImages?.length ?? 0) > 0;
+      const shouldSend =
+        (request.mode === "edit" || request.mode === "rerun") &&
+        Boolean(request.draftText?.trim() || hasImages);
 
+      setSubmitting(false);
       onClose();
+
+      if (shouldSend) {
+        const ws = useWorkspaceStore.getState();
+        void useSessionStore
+          .getState()
+          .sendPrompt(request.draftText ?? "", request.draftImages ?? [], "normal", () => {
+            void ws.refreshTree();
+            void ws.refreshGitDiff();
+          })
+          .catch((err) => {
+            appToast.error(err instanceof Error ? err.message : String(err));
+          });
+      }
     } catch (err) {
       setError(String(err));
       setSubmitting(false);
@@ -211,6 +303,7 @@ export const RewindConfirmModal: React.FC<{
       onClick={() => !submitting && onClose()}
     >
       <div
+        ref={dialogRef}
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-[440px] rounded-2xl border border-bd-strong bg-elevated p-5 dsw-shadow-popover pragent-animate-modal"
       >
@@ -299,6 +392,20 @@ export const RevisionHistoryModal: React.FC<{
 }> = ({ open, sessionPath, onClose }) => {
   const { t, locale } = useI18n();
   const [chain, setChain] = useState<RevisionRecord[]>([]);
+  const dialogRef = useFocusTrap<HTMLDivElement>(open);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open, onClose]);
 
   useEffect(() => {
     if (!open || !sessionPath) return;
@@ -316,6 +423,7 @@ export const RevisionHistoryModal: React.FC<{
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-[420px] rounded-2xl border border-bd-strong bg-elevated p-5 dsw-shadow-popover pragent-animate-modal"
       >
@@ -375,7 +483,10 @@ export const RevisionHistoryModal: React.FC<{
                     <button
                       type="button"
                       onClick={() => {
-                        void useSessionStore.getState().openSession(rev.sessionPath);
+                        void useSessionStore
+                          .getState()
+                          .openSession(rev.sessionPath)
+                          .catch((err) => appToast.error(err instanceof Error ? err.message : String(err)));
                         onClose();
                       }}
                       className="rounded-lg border border-bd-strong bg-canvas px-2.5 py-1 text-[11px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer shrink-0"

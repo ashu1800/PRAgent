@@ -3,6 +3,7 @@ import { AlertTriangle, RotateCcw, X } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { AppDialogHost } from "@/components/ui/AppDialog";
 import { ToastHost } from "@/components/ui/ToastHost";
+import { appToast } from "@/lib/toast";
 import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -76,7 +77,12 @@ export const App: React.FC = () => {
     let dispose: (() => void) | undefined;
     void initNotificationActionListener((sessionPath) => {
       if (active) {
-        void useSessionStore.getState().openSession(sessionPath).catch(() => {});
+        void useSessionStore
+          .getState()
+          .openSession(sessionPath)
+          .catch((err) => {
+            appToast.error(err instanceof Error ? err.message : String(err));
+          });
       }
     }).then((unlisten) => {
       if (active) {
@@ -96,8 +102,14 @@ export const App: React.FC = () => {
       void import("@tauri-apps/api/event").then(async ({ listen }) => {
         const u1 = await listen("tray://new-session", () => {
           if (active) {
-            const cwd = useWorkspaceStore.getState().projectCwd ?? undefined;
-            void useSessionStore.getState().createNewSession(cwd).catch(() => {});
+            const cwd = useWorkspaceStore.getState().projectCwd || undefined;
+            if (!cwd) return;
+            void useSessionStore
+              .getState()
+              .createNewSession(cwd)
+              .catch((err) => {
+                appToast.error(err instanceof Error ? err.message : String(err));
+              });
           }
         });
         const u2 = await listen<UiPreferences>("app://ui-prefs-updated", (event) => {
@@ -247,9 +259,14 @@ export const App: React.FC = () => {
           const targetKey = normalizeWorkspacePathKey(targetCwd);
           const list = sessions.filter((s) => normalizeWorkspacePathKey(s.projectCwd ?? s.cwd) === targetKey);
           if (list.length > 0 && !cancelled) {
-            await openSession(list[0].sessionPath).catch(() => {});
+            const loaded = await openSession(list[0].sessionPath).catch((err) => {
+              if (!cancelled) {
+                appToast.error(err instanceof Error ? err.message : String(err));
+              }
+              return null;
+            });
             if (cancelled) return;
-            loadedAny = true;
+            if (loaded) loadedAny = true;
           } else if (startupOpts?.continueLatest && !cancelled) {
             await createNewSession(targetCwd);
             if (cancelled) return;

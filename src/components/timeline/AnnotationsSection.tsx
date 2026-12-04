@@ -142,6 +142,16 @@ export const AnnotationEditor: React.FC<{
   const { t } = useI18n();
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const sendingRef = useRef(false);
+  const targetKey =
+    target.kind === "report"
+      ? `report:${target.report}`
+      : target.kind === "tree"
+        ? `tree:${target.tree}`
+        : `task:${target.tree}:${target.task}`;
+
+  useEffect(() => {
+    sendingRef.current = false;
+  }, [targetKey]);
 
   useEffect(() => {
     if (draft.open) inputRef.current?.focus();
@@ -173,6 +183,7 @@ export const AnnotationEditor: React.FC<{
           <div className="text-[11px] font-medium text-tx-secondary">{t("tl.addAnnotation")}</div>
           <textarea
             ref={inputRef}
+            aria-label={t("tl.addAnnotation")}
             value={draft.text}
             maxLength={4000}
             rows={3}
@@ -181,7 +192,7 @@ export const AnnotationEditor: React.FC<{
             onChange={(e) =>
               onUpdateDraft({ text: e.target.value, id: null, messageKey: null })
             }
-            className="w-full resize-y rounded-lg border border-bd-subtle bg-composer px-2.5 py-1.5 text-[11.5px] text-tx-primary placeholder:text-tx-muted focus:border-accent focus:outline-none"
+            className="w-full resize-y rounded-lg border border-bd-subtle bg-composer px-2.5 py-1.5 text-[11.5px] text-tx-primary placeholder:text-tx-muted focus:border-accent focus-visible:outline-none"
           />
           <div className="flex items-center justify-between gap-2">
             <span className="font-mono text-[10px] text-tx-muted tabular-nums">
@@ -238,6 +249,7 @@ export const DiscussionHistory: React.FC<{
     <div className="mt-3 rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] px-3 py-2">
       <button
         type="button"
+        aria-expanded={localOpen}
         onClick={() => {
           const next = !localOpen;
           setLocalOpen(next);
@@ -276,7 +288,8 @@ export const DiscussionHistory: React.FC<{
                 return `${t("tl.tasks")}: ${tr?.title ?? t("tl.detailUnavailable")}`;
               }
               const tk = tr?.tasks.find((item) => item.id === target.task);
-              return `${tr?.title ?? ""} · ${tk?.title ?? t("tl.detailUnavailable")}`;
+              const taskLabel = tk?.title ?? t("tl.detailUnavailable");
+              return tr?.title ? `${tr.title} · ${taskLabel}` : taskLabel;
             }}
           />
         </div>

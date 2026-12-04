@@ -93,7 +93,7 @@ export const SegmentedProgress: React.FC<SegmentedProgressProps> = ({
   const tooltip =
     hovered === null
       ? breakdown
-      : [describe(hovered.part), ...(hovered.expanded ? titles : [])].join("\n");
+      : [describe(hovered.part), ...(hovered.expanded ? titles : [])].filter(Boolean).join("\n");
 
   const clear = () => {
     setHovered(null);
@@ -101,71 +101,90 @@ export const SegmentedProgress: React.FC<SegmentedProgressProps> = ({
   };
 
   return (
-    <div
-      className={`group/prog relative flex w-full items-center overflow-hidden rounded-full bg-[var(--ui-track)] ${
-        compact ? "h-1.5" : "h-2"
-      }`}
-      role="progressbar"
-      aria-label={label}
-      aria-valuemin={0}
-      aria-valuemax={100}
-      aria-valuenow={Number(formatProgress(value, decimals))}
-      aria-valuetext={parts === undefined ? `${formatProgress(value, decimals)}%` : breakdown}
-      tabIndex={parts === undefined ? undefined : 0}
-      title={parts ? tooltip : undefined}
-      onMouseLeave={clear}
-      onBlur={clear}
-      onFocus={() => {
-        if (!parts) return;
-        const first = PROGRESS_STATES.find((s) => (parts[s]?.fraction ?? 0) > 0);
-        if (first) setHovered({ part: first, expanded: false });
-      }}
-      onKeyDown={(e) => {
-        if (!segmented) return;
-        if (e.key === "Escape") {
-          e.preventDefault();
-          e.stopPropagation();
-          setHovered(null);
-          setDismissed(true);
-          return;
+    <div className="relative w-full">
+      <div
+        className={`group/prog flex w-full items-center overflow-hidden rounded-full bg-[var(--ui-track)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-1 focus-visible:outline-accent ${
+          compact ? "h-1.5" : "h-2"
+        }`}
+        role="progressbar"
+        aria-label={label}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Number(formatProgress(value, decimals))}
+        aria-valuetext={
+          parts === undefined
+            ? `${formatProgress(value, decimals)}%`
+            : `${formatProgress(value, decimals)}% · ${breakdown.replace(/\n/g, ", ")}`
         }
-        if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-        const visible = PROGRESS_STATES.filter((s) => (parts?.[s]?.fraction ?? 0) > 0);
-        if (visible.length === 0) return;
-        e.preventDefault();
-        const current = hovered ? visible.indexOf(hovered.part) : -1;
-        const dir = e.key === "ArrowRight" ? 1 : -1;
-        const idx =
-          current < 0
-            ? dir === 1
-              ? 0
-              : visible.length - 1
-            : (current + dir + visible.length) % visible.length;
-        setHovered({ part: visible[idx], expanded: false });
-      }}
-    >
-      {parts === undefined ? (
-        <span
-          className={`h-full rounded-full transition-all duration-300 ${STATUS_SINGLE_COLOR[status]}`}
-          style={{ width: `${Math.max(0, Math.min(1, value)) * 100}%` }}
-        />
-      ) : (
-        PROGRESS_STATES.map((state) => {
-          const frac = parts[state].fraction;
-          if (frac <= 0) return null;
-          return (
-            <span
-              key={state}
-              data-part={state}
-              aria-hidden="true"
-              onMouseEnter={() => setHovered({ part: state, expanded: false })}
-              className={`h-full transition-all duration-300 ${PART_COLORS[state]} ${
-                state === "active" && status === "active" ? "animate-pulse" : ""
-              }`}
-              style={{ width: `${frac * 100}%` }}
-            />
-          );
-        })
+        tabIndex={parts === undefined ? undefined : 0}
+        onMouseLeave={clear}
+        onBlur={clear}
+        onFocus={() => {
+          if (!parts) return;
+          setDismissed(false);
+          const first = PROGRESS_STATES.find((s) => (parts[s]?.fraction ?? 0) > 0);
+          if (first) setHovered({ part: first, expanded: false });
+        }}
+        onKeyDown={(e) => {
+          if (!segmented) return;
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            setHovered(null);
+            setDismissed(true);
+            return;
+          }
+          if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+          const visible = PROGRESS_STATES.filter((s) => (parts?.[s]?.fraction ?? 0) > 0);
+          if (visible.length === 0) return;
+          e.preventDefault();
+          setDismissed(false);
+          const current = hovered ? visible.indexOf(hovered.part) : -1;
+          const dir = e.key === "ArrowRight" ? 1 : -1;
+          const idx =
+            current < 0
+              ? dir === 1
+                ? 0
+                : visible.length - 1
+              : (current + dir + visible.length) % visible.length;
+          setHovered({ part: visible[idx], expanded: false });
+        }}
+      >
+        {parts === undefined ? (
+          <span
+            className={`h-full rounded-full transition-all duration-300 ${STATUS_SINGLE_COLOR[status]}`}
+            style={{ width: `${Math.max(0, Math.min(1, value)) * 100}%` }}
+          />
+        ) : (
+          PROGRESS_STATES.map((state) => {
+            const frac = parts[state].fraction;
+            if (frac <= 0) return null;
+            const isActivePart = hovered?.part === state;
+            return (
+              <span
+                key={state}
+                data-part={state}
+                aria-hidden="true"
+                onMouseEnter={() => {
+                  setDismissed(false);
+                  setHovered({ part: state, expanded: false });
+                }}
+                className={`h-full transition-all duration-300 ${PART_COLORS[state]} ${
+                  state === "active" && status === "active" ? "animate-pulse" : ""
+                } ${hovered && !isActivePart ? "opacity-65" : ""}`}
+                style={{ width: `${frac * 100}%` }}
+              />
+            );
+          })
+        )}
+      </div>
+      {segmented && hovered && !dismissed && tooltip && (
+        <div
+          role="tooltip"
+          className="pointer-events-none absolute left-0 bottom-full z-30 mb-1.5 max-w-xs whitespace-pre-line rounded-lg border border-bd-strong bg-elevated px-2.5 py-1.5 text-[11px] text-tx-primary dsw-shadow-popover"
+        >
+          {tooltip}
+        </div>
       )}
     </div>
   );

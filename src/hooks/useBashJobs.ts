@@ -20,6 +20,7 @@ interface Poller {
   fast: Set<symbol>;
   /** Whether the last snapshot still had a live job; keeps the fast cadence until it ends. */
   liveJobs: boolean;
+  consecutiveErrors: number;
   disposed: boolean;
 }
 
@@ -48,7 +49,14 @@ function schedulePoll(sessionId: string, poller: Poller): void {
 function forget(sessionId: string, poller: Poller): void {
   poller.disposed = true;
   window.clearTimeout(poller.timer);
-  pollers.delete(sessionId);
+  if (pollers.get(sessionId) === poller) {
+    pollers.delete(sessionId);
+  }
+}
+
+export function disposeBashJobPoller(sessionId: string): void {
+  const poller = pollers.get(sessionId);
+  if (poller) forget(sessionId, poller);
 }
 
 async function poll(sessionId: string, poller: Poller): Promise<void> {
@@ -57,13 +65,18 @@ async function poll(sessionId: string, poller: Poller): Promise<void> {
   try {
     const jobs = await api.jobsList(sessionId);
     if (poller.disposed) return;
+    poller.consecutiveErrors = 0;
     poller.liveJobs = jobs.some(
       (job) => job.status === "running" || job.status === "stopping"
     );
     const snapshot: BashJobsSnapshot = { jobs, fetchedAt: Date.now() };
     useBashJobsStore.getState().setSnapshot(sessionId, snapshot);
   } catch {
-    // The session may not be loaded yet (or any more); keep the last snapshot and retry.
+    poller.consecutiveErrors += 1;
+    // Allow transient IPC hiccups while watching a detached background job before giving up.
+    if (poller.refs === 0 && poller.consecutiveErrors >= 3) {
+      poller.liveJobs = false;
+    }
   } finally {
     poller.inFlight = false;
     if (poller.disposed) return;
@@ -88,6 +101,7 @@ function acquire(sessionId: string): Poller {
     inFlight: false,
     fast: new Set(),
     liveJobs: false,
+    consecutiveErrors: 0,
     disposed: false,
   };
   pollers.set(sessionId, poller);

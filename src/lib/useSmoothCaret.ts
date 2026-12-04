@@ -61,6 +61,7 @@ export function useSmoothCaret(
     height: 18,
   });
   const idleTimerRef = useRef<number | null>(null);
+  const typingUntilRef = useRef<number>(0);
 
   const measureCaret = useCallback(
     (isTyping: boolean) => {
@@ -188,19 +189,26 @@ export function useSmoothCaret(
           return;
         }
 
+        const now = performance.now();
+        if (isTyping) {
+          typingUntilRef.current = now + 480;
+        }
+        const effectiveTyping = isTyping || now < typingUntilRef.current;
+
         setCaret({
           visible: true,
-          typing: isTyping,
+          typing: effectiveTyping,
           x: Math.max(0, Math.round(viewportBox.left - wRect.left)),
           y: Math.round(viewportBox.top - wRect.top),
           height: viewportBox.height,
         });
 
-        if (idleTimerRef.current !== null) {
-          window.clearTimeout(idleTimerRef.current);
-        }
         if (isTyping) {
+          if (idleTimerRef.current !== null) {
+            window.clearTimeout(idleTimerRef.current);
+          }
           idleTimerRef.current = window.setTimeout(() => {
+            typingUntilRef.current = 0;
             setCaret((prev) => ({ ...prev, typing: false }));
           }, 480);
         }
@@ -217,11 +225,18 @@ export function useSmoothCaret(
 
     const onInput = () => measureCaret(true);
     const onNav = () => measureCaret(false);
-    const onBlur = () => setCaret((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+    const onPointerDown = () => {
+      typingUntilRef.current = 0;
+      measureCaret(false);
+    };
+    const onBlur = () => {
+      typingUntilRef.current = 0;
+      setCaret((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+    };
 
     editor.addEventListener("input", onInput);
     editor.addEventListener("keyup", onNav);
-    editor.addEventListener("mouseup", onNav);
+    editor.addEventListener("mouseup", onPointerDown);
     editor.addEventListener("focus", onNav);
     editor.addEventListener("scroll", onNav);
     editor.addEventListener("blur", onBlur);
@@ -230,7 +245,7 @@ export function useSmoothCaret(
     return () => {
       editor.removeEventListener("input", onInput);
       editor.removeEventListener("keyup", onNav);
-      editor.removeEventListener("mouseup", onNav);
+      editor.removeEventListener("mouseup", onPointerDown);
       editor.removeEventListener("focus", onNav);
       editor.removeEventListener("scroll", onNav);
       editor.removeEventListener("blur", onBlur);

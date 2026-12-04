@@ -13,10 +13,24 @@ export const ArchivedSessionsSettings: React.FC = () => {
   const archivedSessionIds = useAppStore((s) => s.archivedSessionIds);
   const unarchiveSession = useAppStore((s) => s.unarchiveSession);
   const removeArchivedSession = useAppStore((s) => s.removeArchivedSession);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   useEffect(() => {
-    loadSessionList().catch(() => {});
+    let active = true;
+    setLoading(true);
+    setError(null);
+    loadSessionList()
+      .catch((err) => {
+        if (active) setError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [loadSessionList]);
 
   const archived = sessions.filter((session) => archivedSessionIds.includes(session.sessionId));
@@ -29,11 +43,12 @@ export const ArchivedSessionsSettings: React.FC = () => {
     });
     if (!ok) return;
     setBusyId(sessionId);
+    setError(null);
     try {
       await deleteSession(sessionPath);
       removeArchivedSession(sessionId);
     } catch (err) {
-      console.error("Failed to delete archived session:", err);
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyId(null);
     }
@@ -48,7 +63,17 @@ export const ArchivedSessionsSettings: React.FC = () => {
         <p className="mt-0.5 text-[11px] text-tx-muted">{t("settings.archived.desc")}</p>
       </div>
 
-      {archived.length === 0 ? (
+      {error && (
+        <div role="alert" className="rounded-xl bg-danger-bg px-3 py-2 text-[11.5px] text-danger">
+          {error}
+        </div>
+      )}
+
+      {loading && archived.length === 0 ? (
+        <div className="rounded-xl border border-bd-subtle px-4 py-8 text-center text-tx-muted">
+          {t("files.loading")}
+        </div>
+      ) : archived.length === 0 ? (
         <div className="rounded-xl border border-dashed border-bd-subtle px-4 py-8 text-center text-tx-muted">
           {t("settings.archived.empty")}
         </div>
@@ -69,8 +94,9 @@ export const ArchivedSessionsSettings: React.FC = () => {
               </div>
               <button
                 type="button"
+                disabled={busyId === session.sessionId}
                 onClick={() => unarchiveSession(session.sessionId)}
-                className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-accent hover:bg-accent-subtle"
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-accent hover:bg-accent-subtle disabled:opacity-40"
               >
                 <ArchiveRestore className="w-3.5 h-3.5" />
                 {t("settings.archived.unarchive")}

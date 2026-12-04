@@ -119,5 +119,10 @@ export function summarizeNotificationText(
   const normalized = (text ?? "").replace(/\s+/g, " ").trim();
   if (!normalized) return "";
   if (normalized.length <= maxChars) return normalized;
-  return `${normalized.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+  let end = Math.max(1, maxChars - 1);
+  const lastCode = normalized.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end = Math.max(1, end - 1);
+  }
+  return `${normalized.slice(0, end).trimEnd()}…`;
 }

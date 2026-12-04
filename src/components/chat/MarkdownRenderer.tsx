@@ -22,6 +22,7 @@ import {
 } from "@/lib/filePresentation";
 import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
 import { appAlert } from "@/components/ui/AppDialog";
+import { appToast } from "@/lib/toast";
 import { useAppStore } from "@/stores/useAppStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { translate, useI18n } from "@/lib/i18n";
@@ -62,9 +63,12 @@ function openLocalFileHref(href: string) {
       return;
     }
     void openFilePreview(relPath, fileLineRange(href)).then((ok) => {
-      if (!ok) notify("chat.fileOpenFailed");
+      if (ok) {
+        useAppStore.getState().setActiveWorkbenchTab("files");
+      } else {
+        notify("chat.fileOpenFailed");
+      }
     });
-    useAppStore.getState().setActiveWorkbenchTab("files");
     return;
   }
 
@@ -265,7 +269,9 @@ const MARKDOWN_COMPONENTS: Components = {
                   href={href}
                   onClick={(e) => {
                     e.preventDefault();
-                    openUrl(href).catch(() => {});
+                    openUrl(href).catch(() => {
+                      appToast.error(translate(useAppStore.getState().locale, "composer.openLinkFailed"));
+                    });
                   }}
                   rel="noreferrer"
                   className="dsh-claude-link cursor-pointer"
@@ -316,8 +322,8 @@ const MARKDOWN_COMPONENTS: Components = {
           pre({ children }) {
             const codeEl = Array.isArray(children) ? children[0] : children;
             if (React.isValidElement<{ className?: string; children?: React.ReactNode }>(codeEl)) {
-              const match = /language-([\w-]+)/.exec(codeEl.props.className || "");
-              const raw = String(codeEl.props.children ?? "").replace(/\n$/, "");
+              const match = /language-([^\s]+)/.exec(codeEl.props.className || "");
+              const raw = extractPlainText(codeEl.props.children).replace(/\n$/, "");
               return <CodeBlock lang={match?.[1] || "text"} code={raw} />;
             }
             return <pre>{children}</pre>;
@@ -355,7 +361,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ content
   // costs ~3ms per 1k chars to re-parse, so trade refresh rate for headroom instead of
   // dropping frames. 45ms unchanged up to 4k chars, then ramps to 120ms by ~20k.
   const throttleMs = streaming
-    ? Math.min(120, 45 + Math.max(0, pacedContent.length - 4000) / 230)
+    ? Math.min(120, Math.round((45 + Math.max(0, pacedContent.length - 4000) / 230) / 15) * 15)
     : 0;
   const renderedContent = useThrottledText(pacedContent, throttleMs);
   const { settled, tail } = useMemo(
@@ -386,7 +392,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ content
   return (
     <StreamingContext.Provider value={streaming}>
       <div
-        data-streaming={streaming ? "" : undefined}
+        data-streaming={streaming ? "true" : undefined}
         className="prose-dsh text-tx-primary text-[length:var(--dsw-font-size-base)] leading-[calc(var(--dsw-font-size-base)+9px)] break-words [&>ul+ul]:!mt-0"
       >
         {settled.map((chunk, idx) => (
@@ -547,7 +553,7 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
         });
     };
 
-    if (!hasMountedRef.current) {
+    if (!hasMountedRef.current || !highlighted) {
       hasMountedRef.current = true;
       runHighlight();
       return () => {
@@ -562,22 +568,31 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
     };
   }, [code, lang, resolvedTheme, streaming]);
 
+  const mountedRef = useRef(true);
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
       }
     };
   }, []);
 
   const handleCopy = () => {
     void safeCopyText(code).then((ok) => {
-      if (!ok) return;
+      if (!mountedRef.current) return;
+      if (!ok) {
+        appToast.error(translate(useAppStore.getState().locale, "trace.copyFailed"));
+        return;
+      }
       setCopied(true);
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
       copyTimerRef.current = window.setTimeout(() => {
+        if (!mountedRef.current) return;
         setCopied(false);
         copyTimerRef.current = null;
       }, 1600);

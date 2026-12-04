@@ -47,6 +47,7 @@ import { useSessionStore, type LiveToolExec } from "@/stores/useSessionStore";
 import { launchSendFlight } from "@/lib/sendFlight";
 import { useI18n } from "@/lib/i18n";
 import { appPrompt } from "@/components/ui/AppDialog";
+import { appToast } from "@/lib/toast";
 import { getRevisionChain } from "@/lib/revisionHistory";
 import { ImagePreviewModal, type PreviewImageData } from "@/components/ui/ImagePreviewModal";
 import { Tooltip } from "@/components/ui/Tooltip";
@@ -459,7 +460,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
     try {
       await setLabel(entry.id, next.trim() || null);
     } catch (err) {
-      console.error("Failed to update label:", err);
+      appToast.error(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -468,7 +469,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
     // Reuse the persisted prompt: appending it again would duplicate the turn both
     // in the transcript and in the model context.
     void retryPrompt(entry.id).catch((err) => {
-      console.error("Failed to retry prompt:", err);
+      appToast.error(err instanceof Error ? err.message : String(err));
     });
   };
 
@@ -527,7 +528,11 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
                   type="button"
                   aria-label={t("msg.editReplay")}
                   className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
-                  onClick={() => void forkFrom(entry.id, { text: copyText, images: userImagesForDraft })}
+                  onClick={() =>
+                    void forkFrom(entry.id, { text: copyText, images: userImagesForDraft }).catch((err) =>
+                      appToast.error(err instanceof Error ? err.message : String(err))
+                    )
+                  }
                 >
                   <Pencil className="size-3.5" />
                 </button>
@@ -653,7 +658,11 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
             <Tooltip content={t("msg.fork")}>
               <button
                 type="button"
-                onClick={() => forkFrom(entry.id)}
+                onClick={() =>
+                  void forkFrom(entry.id).catch((err) =>
+                    appToast.error(err instanceof Error ? err.message : String(err))
+                  )
+                }
                 className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
                 aria-label={t("msg.fork")}
               >
@@ -664,7 +673,11 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
               <Tooltip content={t("msg.jump")}>
                 <button
                   type="button"
-                  onClick={() => switchBranch(entry.id, false)}
+                  onClick={() =>
+                    void switchBranch(entry.id, false).catch((err) =>
+                      appToast.error(err instanceof Error ? err.message : String(err))
+                    )
+                  }
                   className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
                   aria-label={t("msg.jump")}
                 >
@@ -725,7 +738,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
       userGroups.length === 1 && userGroups[0].kind === "images";
 
     return (
-      <div data-turn-id={entry.id} className="group my-4 flex flex-col items-end">
+      <div className="group my-4 flex flex-col items-end">
         {label && (
           <span className="mb-1 inline-flex items-center gap-1 rounded-full bg-accent-subtle px-2 py-0.5 text-[10px] text-accent">
             <Bookmark className="w-2.5 h-2.5" />
@@ -740,8 +753,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
               value={inlineDraft}
               onChange={(e) => setInlineDraft(e.target.value)}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === "Escape") {
                   e.preventDefault();
+                  e.stopPropagation();
                   setInlineEditing(false);
                 } else if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
@@ -944,7 +959,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
       } else {
         flush(false);
         if (part.type === "thinking") {
-          if (!hideThinking && !compactProcess) {
+          if (!hideThinking) {
             nodes.push(
               <ThinkingBlock
                 key={`th-${idx}`}

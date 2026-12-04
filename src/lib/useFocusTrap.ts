@@ -17,7 +17,9 @@ export function useFocusTrap<T extends HTMLElement>(active: boolean) {
         )
       ).filter((el) => el.getClientRects().length > 0); // offsetParent is null for position:fixed
 
-    const first = focusables()[0];
+    const list = focusables();
+    const first =
+      list.find((el) => el.dataset.dialogAutofocus === "true") ?? list[0];
     first?.focus();
 
     const onKeyDown = (event: KeyboardEvent) => {
@@ -26,10 +28,15 @@ export function useFocusTrap<T extends HTMLElement>(active: boolean) {
       if (items.length === 0) return;
       const firstItem = items[0];
       const lastItem = items[items.length - 1];
-      if (event.shiftKey && document.activeElement === firstItem) {
+      const activeEl = document.activeElement as HTMLElement | null;
+      const inItems = activeEl ? items.includes(activeEl) : false;
+      if (!inItems) {
+        event.preventDefault();
+        (event.shiftKey ? lastItem : firstItem).focus();
+      } else if (event.shiftKey && activeEl === firstItem) {
         event.preventDefault();
         lastItem.focus();
-      } else if (!event.shiftKey && document.activeElement === lastItem) {
+      } else if (!event.shiftKey && activeEl === lastItem) {
         event.preventDefault();
         firstItem.focus();
       }
@@ -38,7 +45,7 @@ export function useFocusTrap<T extends HTMLElement>(active: boolean) {
     container.addEventListener("keydown", onKeyDown);
     return () => {
       container.removeEventListener("keydown", onKeyDown);
-      previous?.focus();
+      if (previous?.isConnected) previous.focus();
     };
   }, [active]);
 

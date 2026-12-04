@@ -40,7 +40,8 @@ interface RulesState {
  * Monotonic request id: switching sessions fires several rules reads at once (TitleBar,
  * the panel, `/rules`), and an older response must never overwrite the newest one.
  */
-let rulesRequestSeq = 0;
+let rulesRefreshSeq = 0;
+let rulesSaveSeq = 0;
 
 export const useRulesStore = create<RulesState>((set) => ({
   overview: null,
@@ -49,53 +50,77 @@ export const useRulesStore = create<RulesState>((set) => ({
   error: null,
 
   async refresh(cwd, sessionId) {
-    const seq = ++rulesRequestSeq;
+    const seq = ++rulesRefreshSeq;
+    const saveBaseline = rulesSaveSeq;
     set({ loading: true, error: null });
     try {
       const overview = await api.rulesGetState(cwd, sessionId);
-      if (seq === rulesRequestSeq) set({ overview, loading: false });
+      if (seq === rulesRefreshSeq) {
+        set((s) => ({
+          loading: false,
+          overview: saveBaseline === rulesSaveSeq ? overview : s.overview,
+        }));
+      }
       return overview;
     } catch (err) {
-      if (seq === rulesRequestSeq) set({ loading: false, error: String(err) });
+      if (seq === rulesRefreshSeq) set({ loading: false, error: String(err) });
       return null;
     }
   },
 
   async updateSettings(patch, cwd, sessionId) {
-    const seq = ++rulesRequestSeq;
+    const seq = ++rulesSaveSeq;
+    const refreshBaseline = rulesRefreshSeq;
     set({ saving: true, error: null });
     try {
       const overview = await api.rulesUpdateSettings(patch, cwd, sessionId);
-      if (seq === rulesRequestSeq) set({ overview, saving: false });
+      if (seq === rulesSaveSeq) {
+        set((s) => ({
+          overview: refreshBaseline === rulesRefreshSeq ? overview : s.overview,
+          saving: false,
+        }));
+      }
       return overview;
     } catch (err) {
-      if (seq === rulesRequestSeq) set({ saving: false, error: String(err) });
+      if (seq === rulesSaveSeq) set({ saving: false, error: String(err) });
       return null;
     }
   },
 
   async saveRuleSet(id, name, description, content, cwd, sessionId) {
-    const seq = ++rulesRequestSeq;
+    const seq = ++rulesSaveSeq;
+    const refreshBaseline = rulesRefreshSeq;
     set({ saving: true, error: null });
     try {
       const overview = await api.rulesSaveRuleset(id, name, description, content, cwd, sessionId);
-      if (seq === rulesRequestSeq) set({ overview, saving: false });
+      if (seq === rulesSaveSeq) {
+        set((s) => ({
+          overview: refreshBaseline === rulesRefreshSeq ? overview : s.overview,
+          saving: false,
+        }));
+      }
       return overview;
     } catch (err) {
-      if (seq === rulesRequestSeq) set({ saving: false, error: String(err) });
+      if (seq === rulesSaveSeq) set({ saving: false, error: String(err) });
       return null;
     }
   },
 
   async deleteRuleSet(id, cwd, sessionId) {
-    const seq = ++rulesRequestSeq;
+    const seq = ++rulesSaveSeq;
+    const refreshBaseline = rulesRefreshSeq;
     set({ saving: true, error: null });
     try {
       const overview = await api.rulesDeleteRuleset(id, cwd, sessionId);
-      if (seq === rulesRequestSeq) set({ overview, saving: false });
+      if (seq === rulesSaveSeq) {
+        set((s) => ({
+          overview: refreshBaseline === rulesRefreshSeq ? overview : s.overview,
+          saving: false,
+        }));
+      }
       return overview;
     } catch (err) {
-      if (seq === rulesRequestSeq) set({ saving: false, error: String(err) });
+      if (seq === rulesSaveSeq) set({ saving: false, error: String(err) });
       return null;
     }
   },

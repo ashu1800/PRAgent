@@ -57,7 +57,8 @@ pub fn normalize_image_for_llm(bytes: &[u8], mime_type: &str) -> NormalizedImage
         decoded
     };
 
-    // Preserve lossless PNG for small-enough alpha/UI screenshots first when original is PNG.
+    // Preserve lossless PNG for alpha/UI screenshots when original is PNG, unless an opaque
+    // resized PNG balloons past JPEG size (e.g. solid-color / smooth gradients).
     if mime_type == "image/png" {
         let mut png_buf = Vec::new();
         if current
@@ -65,20 +66,49 @@ pub fn normalize_image_for_llm(bytes: &[u8], mime_type: &str) -> NormalizedImage
             .is_ok()
             && png_buf.len() <= MAX_IMAGE_BYTES
         {
-            let (fw, fh) = current.dimensions();
-            return NormalizedImage {
-                note: Some(format!(
-                    "normalized {}x{} -> {}x{}, {} -> {} bytes (image/png)",
-                    orig_w,
-                    orig_h,
-                    fw,
-                    fh,
-                    bytes.len(),
-                    png_buf.len()
-                )),
-                data: png_buf,
-                mime_type: "image/png".to_string(),
-            };
+            let mut prefer_png = true;
+            if !current.color().has_alpha() {
+                let rgb = current.to_rgb8();
+                let (fw, fh) = rgb.dimensions();
+                let mut jpg_buf = Vec::new();
+                if JpegEncoder::new_with_quality(&mut jpg_buf, 85)
+                    .write_image(rgb.as_raw(), fw, fh, ExtendedColorType::Rgb8)
+                    .is_ok()
+                    && jpg_buf.len() < png_buf.len()
+                    && jpg_buf.len() <= MAX_IMAGE_BYTES
+                {
+                    return NormalizedImage {
+                        note: Some(format!(
+                            "normalized {}x{} -> {}x{}, {} -> {} bytes (image/jpeg)",
+                            orig_w,
+                            orig_h,
+                            fw,
+                            fh,
+                            bytes.len(),
+                            jpg_buf.len()
+                        )),
+                        data: jpg_buf,
+                        mime_type: "image/jpeg".to_string(),
+                    };
+                }
+                prefer_png = png_buf.len() <= MAX_IMAGE_BYTES;
+            }
+            if prefer_png {
+                let (fw, fh) = current.dimensions();
+                return NormalizedImage {
+                    note: Some(format!(
+                        "normalized {}x{} -> {}x{}, {} -> {} bytes (image/png)",
+                        orig_w,
+                        orig_h,
+                        fw,
+                        fh,
+                        bytes.len(),
+                        png_buf.len()
+                    )),
+                    data: png_buf,
+                    mime_type: "image/png".to_string(),
+                };
+            }
         }
     }
 
@@ -133,6 +163,7 @@ use crate::tools::{
 
 const MAX_READ_TEXT_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_READ_IMAGE_RAW_BYTES: u64 = 25 * 1024 * 1024;
+const MAX_READ_LINE_CHARS: usize = 2000;
 
 pub struct ReadTool;
 
@@ -141,7 +172,7 @@ impl AgentTool for ReadTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "read".to_string(),
-            description: "Read the contents of a file (lines are prefixed with 1-indexed `<line>| <text>`; omit `<line>| ` prefixes when passing `oldText` to `edit`). Output is capped at 2000 lines or 50KB (whichever is hit first); use `offset` and `limit` to paginate large files. Text files that are not UTF-8 (GB18030/GBK, UTF-16 with or without BOM, Windows-1252) are decoded automatically; the detected encoding is reported in `details.encoding`. Supports image files (png, jpg, jpeg, gif, webp).".to_string(),
+            description: "Read the contents of a file (lines are prefixed with 1-indexed `<line>| <text>`; omit `<line>| ` prefixes when passing `oldText` to `edit`). Output is capped at 2000 lines or 50KB (whichever is hit first) and lines longer than 2000 characters are middle-folded; use `offset` and `limit` to paginate large files. Text files that are not UTF-8 (GB18030/GBK, UTF-16 with or without BOM, Windows-1252) are decoded automatically and the detected encoding is noted in the output. Supports image files (png, jpg, jpeg, gif, webp).".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -311,7 +342,10 @@ impl AgentTool for ReadTool {
             });
         }
 
-        let lines: Vec<&str> = text.split('\n').collect();
+        let mut lines: Vec<&str> = text.split('\n').collect();
+        if text.ends_with('\n') {
+            lines.pop();
+        }
         let total_lines = lines.len();
 
         if offset > total_lines {
@@ -324,10 +358,15 @@ impl AgentTool for ReadTool {
         let mut out = String::new();
         let mut end_line = start_idx;
         let mut hit_byte_limit = false;
+        let mut lines_folded = false;
 
         for (i, line) in lines.iter().enumerate().skip(start_idx).take(limit) {
             let line_clean = line.trim_end_matches('\r');
-            let formatted = format!("{}| {line_clean}", i + 1);
+            let folded = crate::tools::fold_long_line(line_clean, MAX_READ_LINE_CHARS);
+            if folded.len() != line_clean.len() || folded != line_clean {
+                lines_folded = true;
+            }
+            let formatted = format!("{}| {folded}", i + 1);
             let addition_len = formatted.len() + if out.is_empty() { 0 } else { 1 };
             if out.len() + addition_len > MAX_TOOL_BYTES {
                 if out.is_empty() {
@@ -345,20 +384,39 @@ impl AgentTool for ReadTool {
         }
 
         let truncated = end_line < total_lines || hit_byte_limit;
+        let mut meta_notes: Vec<String> = Vec::new();
         if hit_byte_limit && end_line < total_lines {
-            out.push_str(&format!(
-                "\n\n[Output truncated at 50KB limit (lines {offset}-{end_line} of {total_lines}). Use offset={} to continue.]",
+            meta_notes.push(format!(
+                "[Output truncated at 50KB limit (lines {offset}-{end_line} of {total_lines}). Use offset={} to continue.]",
                 end_line + 1
             ));
         } else if hit_byte_limit {
-            out.push_str(&format!(
-                "\n\n[Output truncated at 50KB limit on line {end_line} of {total_lines}.]"
+            meta_notes.push(format!(
+                "[Output truncated at 50KB limit on line {end_line} of {total_lines}.]"
             ));
         } else if end_line < total_lines {
-            out.push_str(&format!(
-                "\n\n[Showing lines {offset}-{end_line} of {total_lines}. Use offset={} to continue.]",
+            meta_notes.push(format!(
+                "[Showing lines {offset}-{end_line} of {total_lines}. Use offset={} to continue.]",
                 end_line + 1
             ));
+        }
+        if lines_folded {
+            meta_notes.push(format!(
+                "[Some long lines were folded at {MAX_READ_LINE_CHARS} characters; use `bash` if you need exact untruncated slices.]"
+            ));
+        }
+        if encoding != "utf-8" || lossy {
+            if lossy {
+                meta_notes.push(format!(
+                    "[Decoded as {encoding} (lossy: some invalid byte sequences were replaced).]"
+                ));
+            } else {
+                meta_notes.push(format!("[Decoded as {encoding}.]"));
+            }
+        }
+        if !meta_notes.is_empty() {
+            out.push_str("\n\n");
+            out.push_str(&meta_notes.join("\n"));
         }
 
         Ok(ToolExecutionOutput {
@@ -369,6 +427,7 @@ impl AgentTool for ReadTool {
                 "encoding": encoding,
                 "encodingLossy": lossy,
                 "truncated": truncated,
+                "linesFolded": lines_folded,
                 "totalLines": total_lines,
                 "shownLines": format!("{offset}-{end_line}")
             })),

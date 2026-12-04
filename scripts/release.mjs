@@ -9,7 +9,7 @@
  * and promotes the Draft release to Latest once artifacts are verified.
  */
 
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -244,8 +244,56 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-function findReleaseWorkflowRun(rootDir, tag) {
-  for (let attempt = 0; attempt < 12; attempt += 1) {
+function runAsyncCaptured(cmd, args, cwd) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, {
+      cwd,
+      stdio: ["ignore", "pipe", "pipe"],
+      shell: process.platform === "win32" && cmd === "pnpm",
+    });
+    const chunks = [];
+    child.stdout?.on("data", (d) => chunks.push(d));
+    child.stderr?.on("data", (d) => chunks.push(d));
+    child.on("error", reject);
+    child.on("close", (code) => {
+      const output = Buffer.concat(chunks).toString("utf8").trim();
+      if (code !== 0) {
+        const err = new Error(`Command failed (${code ?? "signal"}): ${cmd} ${args.join(" ")}`);
+        err.output = output;
+        reject(err);
+        return;
+      }
+      resolve(output);
+    });
+  });
+}
+
+async function runParallelChecks(tasks, cwd) {
+  console.log(`\n> parallel: ${tasks.map(([c, a]) => `${c} ${a.join(" ")}`).join(" | ")}`);
+  const results = await Promise.allSettled(tasks.map(([c, a]) => runAsyncCaptured(c, a, cwd)));
+  const failures = [];
+  for (let i = 0; i < results.length; i += 1) {
+    const res = results[i];
+    const label = `${tasks[i][0]} ${tasks[i][1].join(" ")}`;
+    if (res.status === "fulfilled") {
+      if (res.value) {
+        console.log(`\n[${label}]\n${res.value}`);
+      } else {
+        console.log(`[ok] ${label}`);
+      }
+    } else {
+      const out = res.reason?.output;
+      if (out) console.error(`\n[${label} FAILED]\n${out}`);
+      failures.push(res.reason);
+    }
+  }
+  if (failures.length > 0) {
+    throw failures[0];
+  }
+}
+
+function findReleaseWorkflowRun(rootDir, tag, { dispatchedOnMain = false, sinceMs = 0 } = {}) {
+  for (let attempt = 0; attempt < 15; attempt += 1) {
     const raw = runCapture(
       "gh",
       [
@@ -255,15 +303,22 @@ function findReleaseWorkflowRun(rootDir, tag) {
         "--limit",
         "10",
         "--json",
-        "databaseId,headBranch,status,conclusion,url",
+        "databaseId,headBranch,displayTitle,event,createdAt,status,conclusion,url",
       ],
       rootDir
     );
     const runs = JSON.parse(raw);
-    const match = runs.find((r) => r.headBranch === tag);
+    const match = dispatchedOnMain
+      ? runs.find(
+          (r) =>
+            r.event === "workflow_dispatch" &&
+            r.displayTitle === `Release ${tag}` &&
+            Date.parse(r.createdAt) >= sinceMs - 60_000
+        )
+      : runs.find((r) => r.headBranch === tag);
     if (match) return match;
-    if (attempt < 11) {
-      sleepSync(2500);
+    if (attempt < 14) {
+      sleepSync(2000);
     }
   }
   return null;
@@ -386,7 +441,7 @@ function readCurrentVersions(rootDir) {
   };
 }
 
-function main() {
+async function main() {
   const opts = parseReleaseArgs(process.argv.slice(2));
   if (opts.help) {
     printHelp();
@@ -455,10 +510,15 @@ function main() {
     if (opts.skipChecks) {
       runInherit("cargo", ["check", "--manifest-path", "src-tauri/Cargo.toml"], rootDir);
     } else {
-      runInherit("pnpm", ["lint"], rootDir);
-      runInherit("pnpm", ["test"], rootDir);
-      runInherit("pnpm", ["build"], rootDir);
-      runInherit("cargo", ["fmt", "--manifest-path", "src-tauri/Cargo.toml", "--check"], rootDir);
+      await runParallelChecks(
+        [
+          ["pnpm", ["lint"]],
+          ["pnpm", ["test"]],
+          ["cargo", ["fmt", "--manifest-path", "src-tauri/Cargo.toml", "--check"]],
+        ],
+        rootDir
+      );
+      runInherit("pnpm", ["build:vite"], rootDir);
       runInherit(
         "cargo",
         ["clippy", "--manifest-path", "src-tauri/Cargo.toml", "--all-targets", "--", "-D", "warnings"],
@@ -483,6 +543,20 @@ function main() {
 
   if (!opts.noPush) {
     runInherit("git", ["push", "--atomic", "origin", branch, tag], rootDir);
+    let dispatchedOnMain = false;
+    const dispatchStartedMs = Date.now();
+    try {
+      runInherit(
+        "gh",
+        ["workflow", "run", "release.yml", "--ref", branch, "-f", `tag=${tag}`],
+        rootDir
+      );
+      dispatchedOnMain = true;
+    } catch (err) {
+      console.warn(
+        `\nNotice: could not dispatch release.yml on ${branch} (${err instanceof Error ? err.message : String(err)}); falling back to tag push trigger.`
+      );
+    }
     if (opts.noWait) {
       console.log(`\nPush succeeded. CI will build & promote ${tag} once all targets finish.`);
       console.log(`Check status: gh run list --workflow=release.yml --limit 3`);
@@ -490,7 +564,10 @@ function main() {
       return;
     }
 
-    const run = findReleaseWorkflowRun(rootDir, tag);
+    const run = findReleaseWorkflowRun(rootDir, tag, {
+      dispatchedOnMain,
+      sinceMs: dispatchStartedMs,
+    });
     if (!run) {
       console.log(`\nPush succeeded, but could not locate workflow run for ${tag} yet.`);
       console.log(`Check status: gh run list --workflow=release.yml --limit 3`);
@@ -512,10 +589,8 @@ const isDirectRun =
   process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
 
 if (isDirectRun) {
-  try {
-    main();
-  } catch (err) {
+  main().catch((err) => {
     console.error(`\nRelease failed: ${err instanceof Error ? err.message : String(err)}`);
     process.exit(1);
-  }
+  });
 }

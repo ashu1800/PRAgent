@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { X, GitBranch, GitFork, Bookmark, ArrowRight } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -35,19 +35,30 @@ export const SessionTreeModal: React.FC = () => {
   const [filterMode, setFilterMode] = useState<"all" | "user" | "labeled">("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [summarizeAbandoned, setSummarizeAbandoned] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const dialogRef = useFocusTrap<HTMLDivElement>(open);
+  const overlayPressRef = useRef(false);
+  const activeLeafRef = useRef(activeLeafId);
+  activeLeafRef.current = activeLeafId;
+  const activeSessionRef = useRef(sessionId);
+  activeSessionRef.current = sessionId;
+  const openRef = useRef(open);
+  openRef.current = open;
+  const optionRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   useEffect(() => {
     if (!open || !sessionId) return;
     let cancelled = false;
+    setNodes([]);
+    setSelectedId(null);
     setActionError(null);
     api
       .sessionGetTree(sessionId)
       .then((list) => {
         if (cancelled) return;
         setNodes(list);
-        setSelectedId(activeLeafId);
+        setSelectedId(activeLeafRef.current);
       })
       .catch((err) => {
         if (!cancelled) setActionError(String(err));
@@ -97,60 +108,101 @@ export const SessionTreeModal: React.FC = () => {
   const selectedNode = nodes.find((n) => n.id === selectedId) || null;
 
   const handleJump = async () => {
-    if (!selectedNode || isRunning || hasUnsentMessages) return;
+    if (!selectedNode || isRunning || hasUnsentMessages || busy) return;
+    setBusy(true);
     setActionError(null);
     try {
       await switchBranch(selectedNode.id, summarizeAbandoned);
-      setOpen(false);
+      if (openRef.current && activeSessionRef.current === sessionId) setOpen(false);
     } catch (err) {
-      setActionError(String(err));
+      if (openRef.current && activeSessionRef.current === sessionId) setActionError(String(err));
+    } finally {
+      setBusy(false);
     }
   };
 
   const handleFork = async () => {
-    if (!selectedNode || isRunning) return;
+    if (!selectedNode || isRunning || busy) return;
+    setBusy(true);
     setActionError(null);
     try {
       await forkFrom(selectedNode.id);
-      setOpen(false);
+      if (openRef.current) setOpen(false);
     } catch (err) {
-      setActionError(String(err));
+      if (openRef.current) setActionError(String(err));
+    } finally {
+      setBusy(false);
     }
   };
 
   const handleWorktreeFork = async () => {
-    if (!selectedNode || isRunning || worktreeUnavailable) return;
-    const created = await worktree.run(sourceCwd, async (revision) => {
-      if (useSessionStore.getState().current?.sessionId !== sessionId) return false;
-      return forkFrom(selectedNode.id, undefined, revision);
-    }, true);
-    if (created) setOpen(false);
+    if (!selectedNode || isRunning || worktreeUnavailable || busy) return;
+    setBusy(true);
+    try {
+      const created = await worktree.run(sourceCwd, async (revision) => {
+        if (useSessionStore.getState().current?.sessionId !== sessionId) return false;
+        return forkFrom(selectedNode.id, undefined, revision);
+      }, true);
+      if (created && openRef.current) setOpen(false);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleLabel = async () => {
-    if (!selectedNode) return;
+    if (!selectedNode || busy) return;
+    const targetSessionId = sessionId;
+    const targetNodeId = selectedNode.id;
     const next = await appPrompt({
       title: t("msg.labelPrompt"),
       defaultValue: selectedNode.label || "",
     });
-    if (next === null) return;
+    if (
+      next === null ||
+      !openRef.current ||
+      activeSessionRef.current !== targetSessionId ||
+      useSessionStore.getState().current?.sessionId !== targetSessionId
+    ) {
+      return;
+    }
+    setBusy(true);
     setActionError(null);
     try {
-      await setLabel(selectedNode.id, next.trim() || null);
-      const refreshed = await api.sessionGetTree(sessionId);
-      setNodes(refreshed);
+      await setLabel(targetNodeId, next.trim() || null);
+      if (!openRef.current || activeSessionRef.current !== targetSessionId) return;
+      const refreshed = await api.sessionGetTree(targetSessionId);
+      if (openRef.current && activeSessionRef.current === targetSessionId) {
+        setNodes(refreshed);
+      }
     } catch (err) {
-      setActionError(String(err));
+      if (openRef.current && activeSessionRef.current === targetSessionId) {
+        setActionError(String(err));
+      }
+    } finally {
+      setBusy(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-[2px] p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-[2px] p-4"
+      onMouseDown={(e) => {
+        overlayPressRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        const startedOnBackdrop = overlayPressRef.current;
+        overlayPressRef.current = false;
+        if (e.target === e.currentTarget && startedOnBackdrop) {
+          setOpen(false);
+        }
+      }}
+    >
       <div
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="session-tree-dialog-title"
+        onClick={(e) => e.stopPropagation()}
         className="flex h-[80vh] w-full max-w-3xl flex-col rounded-[var(--ui-radius-dialog)] bg-elevated dsw-shadow-popover overflow-hidden"
       >
         {/* Header */}
@@ -163,6 +215,7 @@ export const SessionTreeModal: React.FC = () => {
           <div className="flex items-center gap-2">
             <input
               type="text"
+              aria-label={t("tree.search")}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t("tree.search")}
@@ -173,6 +226,7 @@ export const SessionTreeModal: React.FC = () => {
                 <button
                   key={m}
                   type="button"
+                  aria-pressed={filterMode === m}
                   onClick={() => setFilterMode(m)}
                   className={`rounded-md px-2 py-0.5 ${
                     filterMode === m ? "bg-elevated text-tx-primary shadow-sm" : "text-tx-muted"
@@ -198,19 +252,41 @@ export const SessionTreeModal: React.FC = () => {
         </div>
 
         {/* Tree Node List */}
-        <div className="flex-1 overflow-y-auto p-3 space-y-1">
-          {orderedNodes.map(({ node, depth }) => {
+        <div
+          role="listbox"
+          aria-label={t("tree.title")}
+          className="flex-1 overflow-y-auto p-3 space-y-1"
+        >
+          {orderedNodes.map(({ node, depth }, idx) => {
             const isSelected = node.id === selectedId;
             return (
               <div
                 key={node.id}
-                role="button"
-                tabIndex={0}
+                ref={(el) => {
+                  optionRefs.current[node.id] = el;
+                }}
+                role="option"
+                aria-selected={isSelected}
+                tabIndex={isSelected || (!selectedId && idx === 0) ? 0 : -1}
                 onClick={() => setSelectedId(node.id)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
                     setSelectedId(node.id);
+                  } else if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    const nextNode = orderedNodes[Math.min(orderedNodes.length - 1, idx + 1)]?.node;
+                    if (nextNode) {
+                      setSelectedId(nextNode.id);
+                      optionRefs.current[nextNode.id]?.focus();
+                    }
+                  } else if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    const prevNode = orderedNodes[Math.max(0, idx - 1)]?.node;
+                    if (prevNode) {
+                      setSelectedId(prevNode.id);
+                      optionRefs.current[prevNode.id]?.focus();
+                    }
                   }
                 }}
                 style={{ marginLeft: `${Math.min(depth, 8) * 18}px` }}
@@ -243,7 +319,7 @@ export const SessionTreeModal: React.FC = () => {
 
         {/* Footer Actions */}
         {actionError && (
-          <div className="border-t border-bd-subtle bg-danger-bg px-4 py-2 text-xs text-danger">
+          <div role="alert" className="border-t border-bd-subtle bg-danger-bg px-4 py-2 text-xs text-danger">
             {actionError}
           </div>
         )}

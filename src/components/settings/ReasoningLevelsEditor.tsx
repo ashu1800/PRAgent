@@ -12,6 +12,7 @@ export function ReasoningLevelsEditor({ levels, onChange }: {
 }) {
   const { t } = useI18n();
   const [editing, setEditing] = useState<number | null>(null);
+  const [apiDrafts, setApiDrafts] = useState<Record<number, string>>({});
   const used = new Set(levels.map(({ level }) => level.toLowerCase()));
   const nextLevel = PRESETS.find((level) => !used.has(level));
   const update = (index: number, patch: Partial<ReasoningLevelOption>) =>
@@ -28,7 +29,7 @@ export function ReasoningLevelsEditor({ levels, onChange }: {
         const apiLabel = t("models.reasoningApiCol", { level: item.level });
 
         return (
-          <div key={index} className="space-y-1.5">
+          <div key={item.level} className="space-y-1.5">
             <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2">
               <select
                 aria-label={t("models.reasoningLevelCol") + ` ${index + 1}`}
@@ -37,6 +38,7 @@ export function ReasoningLevelsEditor({ levels, onChange }: {
                 onChange={(e) => {
                   const level = e.target.value;
                   setEditing(null);
+                  setApiDrafts({});
                   update(index, { level, apiValue: value === item.level ? level : item.apiValue });
                 }}
               >
@@ -52,7 +54,14 @@ export function ReasoningLevelsEditor({ levels, onChange }: {
                 title={override ? `${apiLabel}: ${override}` : apiLabel}
                 aria-label={apiLabel}
                 aria-expanded={isEditing}
-                onClick={() => setEditing(isEditing ? null : index)}
+                onClick={() => {
+                  setApiDrafts((prev) => {
+                    const next = { ...prev };
+                    delete next[index];
+                    return next;
+                  });
+                  setEditing(isEditing ? null : index);
+                }}
                 className="flex min-w-0 items-center gap-1 rounded-md px-2 py-1.5 text-[11px] text-tx-secondary hover:bg-hover hover:text-tx-primary aria-expanded:bg-hover cursor-pointer"
               >
                 API
@@ -63,6 +72,7 @@ export function ReasoningLevelsEditor({ levels, onChange }: {
                 aria-label={t("models.removeLevelBtn", { level: item.level })}
                 onClick={() => {
                   setEditing(null);
+                  setApiDrafts({});
                   onChange(levels.filter((_, i) => i !== index));
                 }}
                 className="rounded-md p-1.5 text-tx-muted hover:bg-danger-bg hover:text-danger cursor-pointer"
@@ -76,9 +86,22 @@ export function ReasoningLevelsEditor({ levels, onChange }: {
                 <input
                   type="text"
                   aria-label={apiLabel}
-                  defaultValue={override}
+                  value={apiDrafts[index] ?? (item.apiValue === item.level ? "" : item.apiValue)}
                   placeholder={item.level}
-                  onChange={(e) => update(index, { apiValue: e.target.value.trim() || item.level })}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setApiDrafts((prev) => ({ ...prev, [index]: raw }));
+                    update(index, { apiValue: raw || item.level });
+                  }}
+                  onBlur={(e) => {
+                    const raw = e.target.value;
+                    setApiDrafts((prev) => {
+                      const next = { ...prev };
+                      delete next[index];
+                      return next;
+                    });
+                    update(index, { apiValue: raw.trim() || item.level });
+                  }}
                   className={`${fieldClass} font-mono`}
                 />
                 <span className="block">{t("models.reasoningApiHint")}</span>

@@ -18,14 +18,11 @@ export function exportTimelineTree(
 ): void {
   const text = buildCheckpointExport(tree, annotations, sessionId);
   const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
-  try {
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = `${tree.title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "-").slice(0, 80)}.timeline.json`;
-    anchor.click();
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `${tree.title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "-").slice(0, 80)}.timeline.json`;
+  anchor.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 interface TreeTransferModalProps {
@@ -81,16 +78,19 @@ export const TreeTransferModal: React.FC<TreeTransferModalProps> = ({
     if (!mode) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
       e.stopPropagation();
       if (!busy) onClose();
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [mode, busy, onClose]);
 
   // The component stays mounted between openings; drop stale import state on every close so a
   // reopened dialog does not show the previously picked file with an expired request id.
+  const activeEpochRef = useRef(0);
   useEffect(() => {
+    activeEpochRef.current += 1;
     if (mode) return;
     setFileInfo(null);
     setProceed(false);
@@ -104,21 +104,33 @@ export const TreeTransferModal: React.FC<TreeTransferModalProps> = ({
   const isRemove = mode === "remove" && tree !== undefined;
 
   const handleFile = async (selected: File) => {
+    const epoch = activeEpochRef.current;
     setBusy(true);
     setError(null);
     setFileInfo(null);
     try {
       if (selected.size > CHECKPOINT_BYTES) {
-        throw new Error("Timeline checkpoint exceeds 2 MiB");
+        throw new Error(t("tl.checkpointTooLarge"));
       }
       const content = await selected.text();
+      if (activeEpochRef.current !== epoch) return;
       const preview = parseCheckpointPreview(content);
       setFileInfo({ name: selected.name, content, ...preview });
       requestIdRef.current = newTimelineId("tree");
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("tl.treeTransferFailed"));
+      if (activeEpochRef.current !== epoch) return;
+      const rawMsg = err instanceof Error ? err.message : "";
+      if (rawMsg === "Timeline checkpoint exceeds 2 MiB") {
+        setError(t("tl.checkpointTooLarge"));
+      } else if (rawMsg === "Invalid Timeline checkpoint format") {
+        setError(t("tl.checkpointInvalid"));
+      } else {
+        setError(rawMsg || t("tl.treeTransferFailed"));
+      }
     } finally {
-      setBusy(false);
+      if (activeEpochRef.current === epoch) {
+        setBusy(false);
+      }
     }
   };
 
@@ -206,8 +218,8 @@ export const TreeTransferModal: React.FC<TreeTransferModalProps> = ({
 
             {fileInfo && (
               <div className="rounded-xl border border-bd-subtle bg-surface/60 p-3 space-y-1">
-                <div className="font-semibold text-tx-primary">{fileInfo.title}</div>
-                <div className="text-[11px] text-tx-muted">{fileInfo.name}</div>
+                <div className="break-words font-semibold text-tx-primary">{fileInfo.title}</div>
+                <div className="break-all text-[11px] text-tx-muted">{fileInfo.name}</div>
                 <div className="font-mono text-[11px] text-tx-secondary">
                   {t("tl.taskCount", { count: fileInfo.taskCount })} ·{" "}
                   {formatProgress(fileInfo.progress, decimals)}%

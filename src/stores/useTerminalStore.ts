@@ -39,14 +39,20 @@ export const useTerminalStore = create<TerminalStoreState>((set, get) => ({
   },
 
   appendPendingChunk(id, chunk) {
+    if (!chunk) return;
     set((s) => {
+      if (!s.tabs.some((t) => t.id === id)) return s;
+      const boundedChunk =
+        chunk.length > MAX_PENDING_CHUNK_CHARS
+          ? chunk.slice(-MAX_PENDING_CHUNK_CHARS)
+          : chunk;
       const prev = s.pendingChunks[id];
       if (!prev) {
-        return { pendingChunks: { ...s.pendingChunks, [id]: [chunk] } };
+        return { pendingChunks: { ...s.pendingChunks, [id]: [boundedChunk] } };
       }
       // Cap by characters (same order of magnitude as the session store's live-output cap) so a
       // chatty background build does not silently lose its head; drop oldest chunks first.
-      let next = [...prev, chunk];
+      let next = [...prev, boundedChunk];
       let total = 0;
       for (let i = next.length - 1; i >= 0; i -= 1) {
         total += next[i].length;
@@ -55,6 +61,7 @@ export const useTerminalStore = create<TerminalStoreState>((set, get) => ({
           break;
         }
       }
+      if (next.length === 0) next = [boundedChunk];
       return { pendingChunks: { ...s.pendingChunks, [id]: next } };
     });
   },
@@ -88,7 +95,6 @@ export const useTerminalStore = create<TerminalStoreState>((set, get) => ({
   },
 
   async closeTab(id) {
-    await api.terminalKill(id).catch(() => {});
     set((s) => {
       const remaining = s.tabs.filter((t) => t.id !== id);
       const nextActive =
@@ -97,5 +103,6 @@ export const useTerminalStore = create<TerminalStoreState>((set, get) => ({
       delete nextChunks[id];
       return { tabs: remaining, activeTabId: nextActive, pendingChunks: nextChunks };
     });
+    await api.terminalKill(id).catch(() => {});
   },
 }));

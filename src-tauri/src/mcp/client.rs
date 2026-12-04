@@ -553,7 +553,8 @@ fn is_app_resource_content(item: &Value) -> bool {
 impl Drop for StdioClient {
     fn drop(&mut self) {
         // `kill_on_drop` only kills the direct child; with `cmd /C` wrappers (npx, node
-        // scripts) the real server is a grandchild. Terminate the whole tree.
+        // scripts) the real server is a grandchild. Wait for `taskkill /T` so process exit
+        // (e.g. CLI `--print`) never returns before the descendant tree is terminated.
         if let Some(pid) = self._child.get_mut().id() {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -562,7 +563,7 @@ impl Drop for StdioClient {
                 .creation_flags(CREATE_NO_WINDOW)
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
-                .spawn();
+                .status();
         }
     }
 }
@@ -614,10 +615,13 @@ impl StdioClient {
             .take()
             .ok_or_else(|| "MCP server stdout unavailable".to_string())?;
         if let Some(stderr) = child.stderr.take() {
+            let log_stderr = std::env::var_os("PRAGENT_MCP_DEBUG").is_some();
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
-                    eprintln!("[mcp stderr] {line}");
+                    if log_stderr {
+                        eprintln!("[mcp stderr] {line}");
+                    }
                 }
             });
         }

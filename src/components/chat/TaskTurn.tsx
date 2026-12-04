@@ -127,6 +127,8 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
       setOpen(false);
     } else if (lostLatest && collapseTiming === "next-input") {
       setOpen(false);
+    } else if (!completed && wasCompleted.current) {
+      setOpen(true);
     }
     wasCompleted.current = completed;
     wasLatestTurn.current = isLatestTurn;
@@ -262,26 +264,26 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
       : 0;
   const duration = durationMs > 0 ? formatDuration(durationMs) : "";
 
-  const renderEntry = (entry: DisplayEntry, compactProcess = false) =>
+  const renderEntry = (entry: DisplayEntry, isFinalFooter = false) =>
     // Fully merged into an earlier row; keep it if it carries the turn's usage footer.
     isBackgroundJobNoticeEntry(entry) ||
-    (!compactProcess && processPlan.absorbed.has(entry.id) && !usageByEntryId[entry.id]) ? null : (
+    (!isFinalFooter && processPlan.absorbed.has(entry.id) && !usageByEntryId[entry.id]) ? null : (
     <div key={entry.id}>
       <MessageBubble
         entry={entry}
         toolResultMap={toolResultMap}
         isLatestAssistant={entry.id === effectiveLatestAssistantId}
-        compactProcess={compactProcess}
+        compactProcess={isFinalFooter && !hasToolCall(entry)}
         showRetry={showRetry && isUserEntry(entry)}
-        processPlan={compactProcess ? undefined : processPlan.byEntry.get(entry.id)}
-        trailingProcessSegmentKey={compactProcess ? null : processPlan.trailingSegmentKey}
+        processPlan={isFinalFooter ? undefined : processPlan.byEntry.get(entry.id)}
+        trailingProcessSegmentKey={isFinalFooter ? null : processPlan.trailingSegmentKey}
         latestAssistantId={effectiveLatestAssistantId}
-        turnUsage={compactProcess && completed ? turnFullUsage : undefined}
-        turnUserEntryId={compactProcess && completed ? turnPromptPayload?.entryId : undefined}
-        turnUserText={compactProcess && completed ? turnPromptPayload?.text : undefined}
-        turnUserImages={compactProcess && completed ? turnPromptPayload?.images : undefined}
+        turnUsage={isFinalFooter && completed ? turnFullUsage : undefined}
+        turnUserEntryId={isFinalFooter && completed ? turnPromptPayload?.entryId : undefined}
+        turnUserText={isFinalFooter && completed ? turnPromptPayload?.text : undefined}
+        turnUserImages={isFinalFooter && completed ? turnPromptPayload?.images : undefined}
         suppressAbortedNote={
-          compactProcess &&
+          isFinalFooter &&
           processEntries.length > 0 &&
           isAbortedTurn &&
           !hasText(entry)
@@ -408,6 +410,17 @@ function areTaskTurnPropsEqual(prev: TaskTurnProps, next: TaskTurnProps): boolea
       for (const part of entry.message.content) {
         if (
           part.type === "toolCall" &&
+          !sameToolResult(prev.toolResultMap[part.id], next.toolResultMap[part.id])
+        ) {
+          return false;
+        }
+      }
+    }
+    if (prev.liveProcessParts) {
+      for (const part of prev.liveProcessParts) {
+        if (
+          part?.type === "toolCall" &&
+          part.id &&
           !sameToolResult(prev.toolResultMap[part.id], next.toolResultMap[part.id])
         ) {
           return false;

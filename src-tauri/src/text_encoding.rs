@@ -160,7 +160,7 @@ fn sniff_bomless_utf16(bytes: &[u8]) -> Option<(&'static Encoding, &'static str)
 
 /// Conservative binary check: NUL bytes are a strong signal, and a text file
 /// should keep control characters (other than tab/newline/CR/form-feed) rare.
-fn looks_binary(bytes: &[u8]) -> bool {
+pub fn looks_binary(bytes: &[u8]) -> bool {
     if bytes.contains(&0) {
         return true;
     }
@@ -170,6 +170,18 @@ fn looks_binary(bytes: &[u8]) -> bool {
         .filter(|&&b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r' | 0x0c | 0x1b))
         .count();
     suspicious * 100 > sample.len() * 2
+}
+
+/// Binary file sniff suitable for line-oriented search (`grep`): accepts explicit UTF-16 BOM
+/// or BOM-less UTF-16 text, while rejecting NUL-heavy or control-byte-heavy random binary blobs.
+pub fn is_likely_binary_sample(bytes: &[u8]) -> bool {
+    if bytes.starts_with(UTF16LE_BOM) || bytes.starts_with(UTF16BE_BOM) {
+        return false;
+    }
+    if bytes.contains(&0) && sniff_bomless_utf16(bytes).is_some() {
+        return false;
+    }
+    looks_binary(bytes)
 }
 
 #[cfg(test)]

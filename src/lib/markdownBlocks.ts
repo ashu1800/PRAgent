@@ -9,7 +9,7 @@ const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})([^`]*)$/;
 const MATH_FENCE_RE = /^\s*\$\$\s*$/;
 const REF_DEF_RE = /^ {0,3}\[[^\]]+\]:/m;
 const TABLE_OR_QUOTE_OR_LIST_RE = /^\s*(?:\||>|(?:[-*+]|\d+[.)])\s)/;
-const SETEXT_OR_INDENT_RE = /^(?:\s*(?:=+|-+)\s*$|(?:\t|  )\S)/;
+const SETEXT_OR_INDENT_RE = /^(?:\s*(?:=+|-+)\s*$|(?:\t| {2,})\S)/;
 // Top-level bullet items only (no indent): these can be split at the blank line between two
 // items because the continuation renders as a sibling <ul> (spacing is flattened in CSS).
 // Ordered lists are excluded: a split <ol> would restart numbering in the tail chunk.

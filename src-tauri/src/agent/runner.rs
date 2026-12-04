@@ -68,8 +68,8 @@ use crate::tools::jobs::JobRegistry;
 use crate::tools::{
     exit_plan_mode_tool_definition, is_subagent_tool_name, is_team_tool_name,
     is_timeline_tool_name, team_tool_definitions, timeline_tool_definitions,
-    tool_definitions_for_run, tools_for_selection, truncate_utf8_prefix, ToolContext,
-    ToolExecutionOutput, MAX_TOOL_BYTES,
+    tool_definitions_for_run_with_delegation, tools_for_selection, truncate_utf8_prefix,
+    ToolContext, ToolExecutionOutput, MAX_TOOL_BYTES,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1357,17 +1357,24 @@ async fn run_loop(
         let tl_cfg = settings.timeline.clone().unwrap_or_default();
         let timeline_enabled = options.include_timeline_tools && tl_cfg.is_enabled();
         let app_locale = load_ui_prefs(&paths.ui_prefs_path()).ok().map(|p| p.locale);
+        let current_depth = options
+            .subagent_meta
+            .as_ref()
+            .map_or(0, |m| m.delegation_depth);
+        let max_depth = sub_cfg.effective_max_depth();
         let include_goal_tools = options.include_goal_tools && allow_special_tools;
         let include_subagent_tools = subagent_enabled && allow_special_tools;
+        let can_delegate_subagent = include_subagent_tools && current_depth < max_depth;
         let allow_user_questions = allow_special_tools
             && !options.non_interactive
             && options.subagent_meta.is_none()
             && channel.is_tauri();
-        let mut turn_tools = tool_definitions_for_run(
+        let mut turn_tools = tool_definitions_for_run_with_delegation(
             effective_tool_selection.as_deref(),
             include_goal_tools,
             include_subagent_tools,
             sub_cfg.allows_model_selection(),
+            can_delegate_subagent,
         );
         if allow_user_questions {
             turn_tools.push(user_question::definition());
@@ -1433,20 +1440,16 @@ async fn run_loop(
             cached_system_key = Some(sys_key);
         }
         let system_prompt = &cached_system_prompt;
-        let current_depth = options
-            .subagent_meta
-            .as_ref()
-            .map_or(0, |m| m.delegation_depth);
-        let max_depth = sub_cfg.effective_max_depth();
         let (self_name, parent_name) = match &options.subagent_meta {
             Some(meta) => (meta.self_name.as_str(), Some(meta.parent_name.as_str())),
             None => (ROOT_AGENT_NAME, None),
         };
+        let active_model_route = format!("{}/{}", model.provider, model.id);
         let mut system_prompt = apply_subagent_turn_guidance(
             system_prompt,
             &SubagentTurnGuidance {
                 delegation_enabled: include_subagent_tools,
-                delegation_tools: if include_subagent_tools {
+                delegation_tools: if can_delegate_subagent {
                     &["subagent", "subagent_fork"]
                 } else {
                     &[]
@@ -1459,6 +1462,7 @@ async fn run_loop(
                 can_list: include_subagent_tools,
                 current_depth,
                 max_depth,
+                active_model_route: Some(active_model_route.as_str()),
             },
         );
         if timeline_enabled && allow_special_tools {
@@ -2692,6 +2696,15 @@ async fn run_loop(
                 if !include_subagent_tools {
                     Ok(error_tool_output(format!(
                         "Tool `{tc_name}` is disabled by settings or tool selection"
+                    )))
+                } else if !can_delegate_subagent
+                    && matches!(
+                        tc_name.as_str(),
+                        "subagent" | "subagent_fork" | "list_subagent_models"
+                    )
+                {
+                    Ok(error_tool_output(format!(
+                        "DEPTH_EXCEEDED: `{tc_name}` is unavailable because delegation depth {current_depth} has reached maxDepth {max_depth}"
                     )))
                 } else {
                     Ok(

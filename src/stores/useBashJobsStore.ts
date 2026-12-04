@@ -10,6 +10,7 @@ export interface BashJobsSnapshot {
 interface BashJobsState {
   bySession: Record<string, BashJobsSnapshot>;
   setSnapshot: (sessionId: string, snapshot: BashJobsSnapshot) => void;
+  removeSession: (sessionId: string) => void;
 }
 
 /**
@@ -24,7 +25,20 @@ export const useBashJobsStore = create<BashJobsState>((set) => ({
   bySession: {},
 
   setSnapshot(sessionId, snapshot) {
-    set((s) => ({ bySession: { ...s.bySession, [sessionId]: snapshot } }));
+    set((s) => {
+      const prev = s.bySession[sessionId];
+      if (prev && snapshot.fetchedAt < prev.fetchedAt) return s;
+      return { bySession: { ...s.bySession, [sessionId]: snapshot } };
+    });
+  },
+
+  removeSession(sessionId) {
+    set((s) => {
+      if (!(sessionId in s.bySession)) return s;
+      const next = { ...s.bySession };
+      delete next[sessionId];
+      return { bySession: next };
+    });
   },
 }));
 

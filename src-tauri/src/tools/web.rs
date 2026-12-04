@@ -583,11 +583,71 @@ fn effective_query_with_domains(params: &SearchParams) -> String {
     let mut q = params.query.clone();
     if params.include_domains.len() == 1 {
         q = format!("{q} site:{}", params.include_domains[0]);
+    } else if params.include_domains.len() > 1 {
+        let clause = params
+            .include_domains
+            .iter()
+            .take(5)
+            .map(|d| format!("site:{d}"))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        q = format!("{q} ({clause})");
     }
     for d in &params.exclude_domains {
         q = format!("{q} -site:{d}");
     }
     q
+}
+
+fn has_low_fallback_relevance(query: &str, results: &[SearchResultItem]) -> bool {
+    if results.is_empty() {
+        return false;
+    }
+    const STOP: &[&str] = &[
+        "the", "and", "for", "with", "how", "what", "why", "from", "into",
+    ];
+    let mut terms: Vec<String> = Vec::new();
+    let mut cjk_buf = String::new();
+    let flush_cjk = |buf: &mut String, out: &mut Vec<String>| {
+        let chars: Vec<char> = buf.chars().collect();
+        if chars.len() == 1 {
+            out.push(chars[0].to_string());
+        } else if chars.len() >= 2 {
+            for win in chars.windows(2) {
+                out.push(win.iter().collect());
+            }
+        }
+        buf.clear();
+    };
+    let mut word_buf = String::new();
+    let flush_word = |buf: &mut String, out: &mut Vec<String>| {
+        if buf.len() >= 2 && !STOP.contains(&buf.as_str()) {
+            out.push(buf.clone());
+        }
+        buf.clear();
+    };
+    for ch in query.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            flush_cjk(&mut cjk_buf, &mut terms);
+            word_buf.push(ch.to_ascii_lowercase());
+        } else if ('\u{4E00}'..='\u{9FFF}').contains(&ch) {
+            flush_word(&mut word_buf, &mut terms);
+            cjk_buf.push(ch);
+        } else {
+            flush_word(&mut word_buf, &mut terms);
+            flush_cjk(&mut cjk_buf, &mut terms);
+        }
+    }
+    flush_word(&mut word_buf, &mut terms);
+    flush_cjk(&mut cjk_buf, &mut terms);
+
+    if terms.is_empty() {
+        return false;
+    }
+    !results.iter().any(|item| {
+        let hay = format!("{} {} {}", item.title, item.snippet, item.url).to_lowercase();
+        terms.iter().any(|t| hay.contains(t.as_str()))
+    })
 }
 
 async fn run_single_engine(
@@ -1647,11 +1707,20 @@ pub fn extract_readable_from_html(html: &str) -> (Option<String>, String) {
         strip_chrome(&body)
     });
 
+    static HTML_TAG_NAME_RE: OnceLock<Regex> = OnceLock::new();
+    let html_tag_name_re = HTML_TAG_NAME_RE.get_or_init(|| {
+        Regex::new(r"(?is)</?[a-z][a-z0-9:_-]*(?:\s[^>]*)?>").expect("valid regex")
+    });
+    let safe_region = region.replace(['\u{E000}', '\u{E001}'], "");
+    let mut pre_blocks: Vec<String> = Vec::new();
     let with_pre = PRE_RE
         .get_or_init(|| Regex::new(r"(?is)<pre\b[^>]*>(.*?)</pre>").expect("valid regex"))
-        .replace_all(&region, |caps: &regex::Captures<'_>| {
-            let inner = decode_html_entities(&strip_all_tags(&caps[1]));
-            format!("\n```\n{}\n```\n", inner.trim())
+        .replace_all(&safe_region, |caps: &regex::Captures<'_>| {
+            let stripped = html_tag_name_re.replace_all(&caps[1], "");
+            let inner = decode_html_entities(&stripped);
+            let idx = pre_blocks.len();
+            pre_blocks.push(format!("\n```\n{}\n```\n", inner.trim()));
+            format!("\u{E000}PRAGENT_PRE_{idx}\u{E001}")
         });
 
     let with_headings = HEADING_RE
@@ -1701,7 +1770,11 @@ pub fn extract_readable_from_html(html: &str) -> (Option<String>, String) {
         })
         .replace_all(&with_lists, "\n");
 
-    let raw_plain = decode_html_entities(&strip_all_tags(&with_breaks));
+    let mut raw_plain = decode_html_entities(&strip_all_tags(&with_breaks));
+    for (idx, block) in pre_blocks.into_iter().enumerate() {
+        let token = format!("\u{E000}PRAGENT_PRE_{idx}\u{E001}");
+        raw_plain = raw_plain.replace(&token, &block);
+    }
     let mut lines = Vec::new();
     let mut blank_run = 0usize;
     for line in raw_plain.lines() {
@@ -2021,11 +2094,19 @@ impl AgentTool for WebSearchTool {
                     .fallback_from
                     .map(|f| format!(" (fallback from {})", f.as_str()))
                     .unwrap_or_default();
+                let low_relevance_warning = outcome.fallback_from.is_some()
+                    && has_low_fallback_relevance(&query, &outcome.results);
                 let mut lines = vec![format!(
                     "Search engine: {engine_name}{fallback_note} · {} result(s) for \"{}\"\n",
                     outcome.results.len(),
                     query
                 )];
+                if low_relevance_warning {
+                    lines.push(
+                        "[Warning: fallback results showed low keyword match for this query and may be off-topic.]\n"
+                            .to_string(),
+                    );
+                }
                 if outcome.results.is_empty() {
                     lines.push("No matching results found.".to_string());
                 } else {
@@ -2053,6 +2134,7 @@ impl AgentTool for WebSearchTool {
                         "query": query,
                         "engine": engine_name,
                         "fallbackFrom": outcome.fallback_from.map(|f| f.as_str()),
+                        "lowRelevanceWarning": low_relevance_warning,
                         "results": outcome.results,
                     }
                 });
@@ -2344,5 +2426,55 @@ mod tests {
             "Local SearXNG Result"
         );
         let _ = server.await;
+    }
+
+    #[test]
+    fn domain_query_supports_multiple_include_domains_and_pre_preserves_generics() {
+        let params = SearchParams {
+            query: "axum middleware".to_string(),
+            engine_override: None,
+            max_results: 5,
+            recency: None,
+            include_domains: vec!["docs.rs".to_string(), "github.com".to_string()],
+            exclude_domains: vec!["spam.example".to_string()],
+        };
+        assert_eq!(
+            effective_query_with_domains(&params),
+            "axum middleware (site:docs.rs OR site:github.com) -site:spam.example"
+        );
+
+        let html = r#"<html><body><main><p>Use error downcasting carefully in Rust libraries.</p><p>Example method call below:</p><pre><code class="language-rust">root.downcast_ref::&lt;DataStoreError&gt;()</code></pre><p>Notice how generic types stay intact when converted to readable Markdown.</p></main></body></html>"#;
+        let (_title, md) = extract_readable_from_html(html);
+        assert!(
+            md.contains("root.downcast_ref::<DataStoreError>()"),
+            "unexpected markdown: {md}"
+        );
+    }
+
+    #[test]
+    fn low_relevance_fallback_detects_off_topic_results() {
+        let unrelated = vec![SearchResultItem {
+            title: "Hannibal TV Series Review".to_string(),
+            url: "https://imdb.com/title/tt2243973".to_string(),
+            snippet: "Drama thriller details".to_string(),
+            published_at: None,
+            source_engine: None,
+        }];
+        assert!(has_low_fallback_relevance(
+            "axum middleware example",
+            &unrelated
+        ));
+
+        let related = vec![SearchResultItem {
+            title: "Middleware in axum::middleware".to_string(),
+            url: "https://docs.rs/axum/latest/axum/middleware/".to_string(),
+            snippet: "Write middleware with Tower".to_string(),
+            published_at: None,
+            source_engine: None,
+        }];
+        assert!(!has_low_fallback_relevance(
+            "axum middleware example",
+            &related
+        ));
     }
 }

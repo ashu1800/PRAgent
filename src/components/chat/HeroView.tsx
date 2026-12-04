@@ -75,10 +75,11 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
       const styles = getComputedStyle(document.documentElement);
       const accent = styles.getPropertyValue("--ui-accent").trim() || "#d97757";
       const muted = styles.getPropertyValue("--ui-text-muted").trim() || "#999";
+      const monoFont = styles.getPropertyValue("--ui-font-mono").trim() || "monospace";
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
-      ctx.font = "11px var(--ui-font-mono, monospace)";
+      ctx.font = `11px ${monoFont}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
 
@@ -136,12 +137,21 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
     parent?.addEventListener("pointermove", onPointerMove, { passive: true });
     parent?.addEventListener("pointerleave", onPointerLeave, { passive: true });
     window.addEventListener("resize", resize);
+    const ro =
+      parent && typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(() => {
+            resize();
+            if (!rafId) rafId = window.requestAnimationFrame(draw);
+          })
+        : null;
+    if (parent && ro) ro.observe(parent);
 
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
       parent?.removeEventListener("pointermove", onPointerMove);
       parent?.removeEventListener("pointerleave", onPointerLeave);
       window.removeEventListener("resize", resize);
+      ro?.disconnect();
     };
   }, [enabled]);
 
@@ -273,7 +283,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
     : undefined;
 
   const workspaceMenuDropdown = wsMenuOpen && (
-    <div className="pragent-animate-popover absolute left-0 top-full mt-1.5 w-80 rounded-2xl bg-elevated dsw-shadow-popover p-1.5 z-40 text-xs">
+    <div className="pragent-animate-popover absolute left-0 top-full mt-1.5 max-h-60 w-80 overflow-y-auto rounded-2xl bg-elevated dsw-shadow-popover p-1.5 z-40 text-xs">
       <button
         type="button"
         onClick={() => handleOpenFolder()}
@@ -331,17 +341,11 @@ export const HeroView: React.FC<HeroViewProps> = ({
   if (homeLayout === "studio") {
     const hour = new Date().getHours();
     const greeting =
-      locale === "zh-CN"
-        ? hour < 12
-          ? "早安，准备好开始了吗"
-          : hour < 18
-            ? "下午好，继续推进工作"
-            : "晚上好，随时开始协作"
-        : hour < 12
-          ? "Good morning, ready to build"
-          : hour < 18
-            ? "Good afternoon, let's build"
-            : "Good evening, ready when you are";
+      hour < 12
+        ? t("hero.greetingMorning")
+        : hour < 18
+          ? t("hero.greetingAfternoon")
+          : t("hero.greetingEvening");
 
     return (
       <div
@@ -356,7 +360,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
             {/* Staggered greeting header */}
             <div className="space-y-2">
               <div
-                className="flex items-center gap-2.5 text-[12.5px] text-tx-tertiary"
+                className="dsh-hero-enter flex items-center gap-2.5 text-[12.5px] text-tx-tertiary"
                 style={{ animation: "pragent-fade-in 380ms cubic-bezier(0.22,1,0.36,1)" }}
               >
                 <BrandLogo variant="glyph" size={20} className="text-accent" />
@@ -368,7 +372,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
                 )}
               </div>
               <h1
-                className="text-[28px] leading-[36px] font-medium tracking-tight text-tx-primary"
+                className="dsh-hero-enter text-[28px] leading-[36px] font-medium tracking-tight text-tx-primary"
                 style={{
                   fontFamily: "var(--ui-font-prose)",
                   animation: "pragent-popover-in 440ms cubic-bezier(0.22,1,0.36,1) 60ms both",
@@ -377,7 +381,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
                 {greeting}
               </h1>
               <p
-                className="text-[13.5px] text-tx-secondary"
+                className="dsh-hero-enter text-[13.5px] text-tx-secondary"
                 style={{
                   animation: "pragent-popover-in 440ms cubic-bezier(0.22,1,0.36,1) 130ms both",
                 }}
@@ -390,14 +394,14 @@ export const HeroView: React.FC<HeroViewProps> = ({
 
             {/* 2-column Studio overview cards */}
             <div
-              className="grid grid-cols-1 gap-3.5 md:grid-cols-2"
+              className="dsh-hero-enter grid grid-cols-1 gap-3.5 md:grid-cols-2"
               style={{ animation: "pragent-popover-in 480ms cubic-bezier(0.22,1,0.36,1) 180ms both" }}
             >
               {/* Activity Heatmap Card */}
               <div className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)]/90 p-4 backdrop-blur-xs">
                 <div className="flex items-center justify-between text-[12px] mb-3">
                   <span className="font-medium text-tx-primary">
-                    {locale === "zh-CN" ? "近期编码活跃度" : "Recent Activity"}
+                    {t("hero.recentActivity")}
                   </span>
                   {usageReport && (
                     <span className="font-mono text-[11px] text-tx-tertiary tabular-nums">
@@ -424,7 +428,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
                   </div>
                 ) : (
                   <div className="flex h-[82px] items-center justify-center text-[12px] text-tx-muted">
-                    {locale === "zh-CN" ? "暂无本地用量统计" : "No local usage yet"}
+                    {t("hero.noLocalUsage")}
                   </div>
                 )}
               </div>
@@ -434,12 +438,11 @@ export const HeroView: React.FC<HeroViewProps> = ({
                 <div className="flex items-center justify-between text-[12px] mb-3">
                   <span className="inline-flex items-center gap-1.5 font-medium text-tx-primary">
                     <Sparkles className="h-3.5 w-3.5 text-accent" />
-                    <span>{locale === "zh-CN" ? "模型使用分布" : "Top Models"}</span>
+                    <span>{t("hero.topModels")}</span>
                   </span>
                   {usageReport && (
                     <span className="text-[11px] text-tx-muted tabular-nums">
-                      {usageReport.totalSessions}{" "}
-                      {locale === "zh-CN" ? "个会话" : "sessions"}
+                      {t("hero.sessionCount", { count: usageReport.totalSessions })}
                     </span>
                   )}
                 </div>
@@ -467,7 +470,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
                   </div>
                 ) : (
                   <div className="flex h-[82px] items-center justify-center text-[12px] text-tx-muted">
-                    {locale === "zh-CN" ? "发送消息后自动汇总" : "Stats appear after your first run"}
+                    {t("hero.noModelUsage")}
                   </div>
                 )}
               </div>

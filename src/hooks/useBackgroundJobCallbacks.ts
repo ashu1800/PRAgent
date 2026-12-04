@@ -17,6 +17,8 @@ const attempts = new Map<string, number>();
 const seeded = new Set<string>();
 /** Guards against delivering twice while the snapshot fetch is in flight. */
 const delivering = new Set<string>();
+/** Serializes delivery per session so multiple completing jobs cannot race into duplicate newTurns. */
+const sessionQueues = new Map<string, Promise<void>>();
 
 const MAX_ATTEMPTS = 3;
 const MAX_TRACKED = 500;
@@ -101,6 +103,20 @@ async function deliver(sessionId: string, job: BashJobSummary): Promise<void> {
   }
 }
 
+async function enqueueDeliver(sessionId: string, job: BashJobSummary): Promise<void> {
+  const prev = sessionQueues.get(sessionId) ?? Promise.resolve();
+  const next = prev.then(() => deliver(sessionId, job));
+  const tracked = next.catch(() => {});
+  sessionQueues.set(sessionId, tracked);
+  try {
+    await next;
+  } finally {
+    if (sessionQueues.get(sessionId) === tracked) {
+      sessionQueues.delete(sessionId);
+    }
+  }
+}
+
 /**
  * Calls the model back when a detached background job finishes.
  *
@@ -136,7 +152,7 @@ export function useBackgroundJobCallbacks(): void {
           remember(key);
           continue;
         }
-        void deliver(ownedSessionId, job);
+        void enqueueDeliver(ownedSessionId, job);
       }
     }
   }, [bySession]);

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { describeRingArc, formatContextTokens, getContextBreakdown } from "@/lib/contextStats";
 import type { ContextStats } from "@/types/ipc";
@@ -14,7 +14,23 @@ const METER_STROKE = 5.2;
 
 export const ContextMeter: React.FC<ContextMeterProps> = ({ stats, className = "" }) => {
   const { t } = useI18n();
-  const [open, setOpen] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const open = hovered || focused;
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setHovered(false);
+        setFocused(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open]);
   const ratio = Number.isFinite(stats.usageRatio) ? Math.max(0, Math.min(1, stats.usageRatio)) : 0;
   const pct = Math.min(100, Math.round(ratio * 100));
   const arc = describeRingArc(ratio, METER_CENTER, METER_CENTER, METER_RADIUS);
@@ -60,13 +76,13 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({ stats, className = "
   return (
     <div
       className={`relative inline-flex ${className}`}
-      onMouseEnter={() => setOpen(true)}
-      onMouseLeave={() => setOpen(false)}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
     >
       <button
         type="button"
-        onFocus={() => setOpen(true)}
-        onBlur={() => setOpen(false)}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
         className="inline-flex h-7 w-7 items-center justify-center rounded-md text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-secondary"
         aria-label={t("stats.ctxUsedTitle") + ` ${pct}%`}
         aria-expanded={open}

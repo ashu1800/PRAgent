@@ -19,6 +19,7 @@ permissions:
 
 jobs:
   openssh:
+    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'Release v')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:

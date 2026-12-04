@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ExternalLink, FileDiff, GitPullRequest, RefreshCw } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useI18n } from "@/lib/i18n";
@@ -21,6 +21,13 @@ export function PullRequestPanel({ cwd }: { cwd: string }) {
   const [input, setInput] = useState("");
   const [pending, setPending] = useState(false);
   const [result, setResult] = useState<PullRequestLookup>();
+  const reqSeqRef = useRef(0);
+
+  useEffect(() => {
+    reqSeqRef.current += 1;
+    setResult(undefined);
+    setPending(false);
+  }, [cwd]);
 
   const lookup = async (value = input) => {
     if (pending) return;
@@ -30,14 +37,15 @@ export function PullRequestPanel({ cwd }: { cwd: string }) {
       setResult({ status: "invalidNumber" });
       return;
     }
-    setResult(undefined);
+    const seq = ++reqSeqRef.current;
     setPending(true);
     try {
-      setResult(await api.workspacePullRequest(cwd, number));
+      const next = await api.workspacePullRequest(cwd, number);
+      if (seq === reqSeqRef.current) setResult(next);
     } catch {
-      setResult({ status: "unavailable" });
+      if (seq === reqSeqRef.current) setResult({ status: "unavailable" });
     } finally {
-      setPending(false);
+      if (seq === reqSeqRef.current) setPending(false);
     }
   };
 

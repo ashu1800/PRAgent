@@ -132,7 +132,7 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
             <dt className="inline-flex items-center gap-1 text-tx-muted">
               <span>{t("tl.durationWeight")}</span>
               <Tooltip content={t("tl.weightHint")}>
-                <span className="inline-flex cursor-help">
+                <span tabIndex={0} aria-label={t("tl.weightHint")} className="inline-flex cursor-help rounded focus-visible:outline-2 focus-visible:outline-accent">
                   <HelpCircle className="h-3 w-3" />
                 </span>
               </Tooltip>
@@ -160,7 +160,7 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
         <AnnotationsList annotations={taskAnnotations} />
 
         {sessionId && (
-          <TaskEvidenceSection key={JSON.stringify([sessionId, branchLeaf, tree.id, task.id, task.updatedAt])}
+          <TaskEvidenceSection key={JSON.stringify([sessionId, branchLeaf, tree.id, task.id])}
             sessionId={sessionId} target={{ kind: "timeline", treeId: tree.id, taskId: task.id }} />
         )}
 
@@ -168,6 +168,7 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
         <div className="rounded-xl border border-bd-subtle bg-surface/40 px-2.5 py-2">
           <button
             type="button"
+            aria-expanded={historyOpen}
             onClick={() => setHistoryOpen((v) => !v)}
             className="flex w-full items-center justify-between text-[11.5px] font-medium text-tx-primary cursor-pointer"
           >

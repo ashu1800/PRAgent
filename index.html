@@ -26,6 +26,26 @@
           }
           var locale = localStorage.getItem("pragent-locale") || "zh-CN";
           document.documentElement.lang = locale;
+          var expRaw = localStorage.getItem("pragent-experience-prefs-v1");
+          if (expRaw) {
+            var exp = JSON.parse(expRaw);
+            if (exp && typeof exp === "object") {
+              var palettes = ["claude", "deepseek", "parchment", "forest", "dusk", "rose"];
+              if (palettes.indexOf(exp.palettePreset) !== -1) {
+                document.documentElement.setAttribute("data-palette", exp.palettePreset);
+              }
+              if (exp.processLayout === "column" || exp.processLayout === "flat") {
+                document.documentElement.setAttribute("data-process-layout", exp.processLayout);
+              }
+              if (exp.homeLayout === "classic" || exp.homeLayout === "studio") {
+                document.documentElement.setAttribute("data-home-layout", exp.homeLayout);
+              }
+              var navPositions = ["left-top", "left-center", "right-center"];
+              if (navPositions.indexOf(exp.turnNavPosition) !== -1) {
+                document.documentElement.setAttribute("data-turn-nav-position", exp.turnNavPosition);
+              }
+            }
+          }
         } catch (e) {}
       })();
     </script>

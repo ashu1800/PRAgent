@@ -128,6 +128,8 @@ interface AppStoreState {
   triggerSessionSearch: () => void;
   recordSessionVisit: (sessionPath: string) => void;
   navigateSessionHistory: (delta: -1 | 1) => string | null;
+  clearPendingHistoryPath: () => void;
+  pruneSessionHistory: (sessionPath: string) => void;
   pushRecentCwd: (cwd: string) => void;
   setHotkey: (action: HotkeyAction, combo: string) => void;
   resetHotkeys: () => void;
@@ -171,6 +173,24 @@ export function buildFontStack(
   return parts.join(", ");
 }
 
+function readStorageItem(key: string): string | null {
+  if (typeof localStorage === "undefined") return null;
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStorageItem(key: string, value: string): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Ignore restricted/quota storage errors (e.g., headless environments)
+  }
+}
+
 function applyDomFonts(
   preferLocal: boolean,
   customSans: string,
@@ -202,24 +222,21 @@ function applyDomFonts(
       )
     );
   }
-  if (typeof localStorage !== "undefined") {
-    localStorage.setItem("pragent-prefer-local-fonts", preferLocal ? "1" : "0");
-    localStorage.setItem("pragent-font-sans", customSans);
-    localStorage.setItem("pragent-font-mono", customMono);
-  }
+  writeStorageItem("pragent-prefer-local-fonts", preferLocal ? "1" : "0");
+  writeStorageItem("pragent-font-sans", customSans);
+  writeStorageItem("pragent-font-mono", customMono);
 }
 
 function initialPreferLocalFonts(): boolean {
-  if (typeof localStorage === "undefined") return true;
-  return localStorage.getItem("pragent-prefer-local-fonts") !== "0";
+  return readStorageItem("pragent-prefer-local-fonts") !== "0";
 }
 
 function initialFontSans(): string {
-  return typeof localStorage !== "undefined" ? localStorage.getItem("pragent-font-sans") || "" : "";
+  return readStorageItem("pragent-font-sans") || "";
 }
 
 function initialFontMono(): string {
-  return typeof localStorage !== "undefined" ? localStorage.getItem("pragent-font-mono") || "" : "";
+  return readStorageItem("pragent-font-mono") || "";
 }
 
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
@@ -241,35 +258,42 @@ function applyDomMotion(mode: "system" | "reduced"): "system" | "reduced" {
     const resolved = normalized === "reduced" || systemPrefersReducedMotion() ? "reduced" : "full";
     document.documentElement.setAttribute("data-motion", resolved);
   }
-  if (typeof localStorage !== "undefined") {
-    localStorage.setItem("pragent-motion", normalized);
-  }
+  writeStorageItem("pragent-motion", normalized);
   return normalized;
 }
 
 function initialMotionMode(): "system" | "reduced" {
-  const saved = typeof localStorage !== "undefined" ? localStorage.getItem("pragent-motion") : null;
+  const saved = readStorageItem("pragent-motion");
   return applyDomMotion(saved === "reduced" ? "reduced" : "system");
 }
 
 function resolveThemeValue(pref: "system" | "light" | "dark"): "light" | "dark" {
   if (pref === "system") {
-    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    return typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-color-scheme: dark)").matches
+      ? "dark"
+      : "light";
   }
   return pref;
 }
 
 function applyDomTheme(pref: "system" | "light" | "dark", fontSize: number): "light" | "dark" {
   const resolved = resolveThemeValue(pref);
-  document.documentElement.setAttribute("data-theme", resolved);
-  document.documentElement.style.setProperty("--dsw-font-size-base", `${fontSize}px`);
-  localStorage.setItem("pragent-theme", pref);
-  localStorage.setItem("pragent-font-size", String(fontSize));
+  if (typeof document !== "undefined") {
+    document.documentElement.setAttribute("data-theme", resolved);
+    document.documentElement.style.setProperty("--dsw-font-size-base", `${fontSize}px`);
+  }
+  writeStorageItem("pragent-theme", pref);
+  writeStorageItem("pragent-font-size", String(fontSize));
   return resolved;
 }
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let systemThemeListenerBound = false;
+let motionListenerBound = false;
+let beforeUnloadBound = false;
+let settingsGuardSeq = 0;
 
 function normalizeCwdCompareKey(raw: string): string {
   const trimmed = raw.trim().replace(/[\\/]+$/, "");
@@ -289,29 +313,30 @@ function applyDomSidebarWidth(width: unknown): number {
   if (typeof document !== "undefined") {
     document.documentElement.style.setProperty("--ui-sidebar-w", `${clamped}px`);
   }
-  if (typeof localStorage !== "undefined") {
-    localStorage.setItem("pragent-sidebar-width", String(clamped));
-  }
+  writeStorageItem("pragent-sidebar-width", String(clamped));
   return clamped;
 }
 
 function initialSidebarWidth(): number {
-  const saved = typeof localStorage !== "undefined" ? localStorage.getItem("pragent-sidebar-width") : null;
-  return applyDomSidebarWidth(saved);
+  return applyDomSidebarWidth(readStorageItem("pragent-sidebar-width"));
 }
 
 function initialLocale(): AppLocale {
-  const saved = localStorage.getItem("pragent-locale");
-  return saved === "en" ? "en" : "zh-CN";
+  const saved = readStorageItem("pragent-locale");
+  const locale: AppLocale = saved === "en" ? "en" : "zh-CN";
+  if (typeof document !== "undefined") {
+    document.documentElement.lang = locale;
+  }
+  return locale;
 }
 
 function initialTheme(): "system" | "light" | "dark" {
-  const saved = localStorage.getItem("pragent-theme");
+  const saved = readStorageItem("pragent-theme");
   return saved === "light" || saved === "dark" ? saved : "system";
 }
 
 function initialFontSize(): number {
-  const saved = Number(localStorage.getItem("pragent-font-size"));
+  const saved = Number(readStorageItem("pragent-font-size"));
   return Number.isFinite(saved) && saved >= 12 && saved <= 17 ? saved : 14;
 }
 
@@ -329,7 +354,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   }
 
   // Mirror the theme listener above: re-resolve `data-motion` when the OS flips reduced-motion.
-  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+  if (typeof window !== "undefined" && !motionListenerBound && typeof window.matchMedia === "function") {
+    motionListenerBound = true;
     const motionMq = window.matchMedia(REDUCED_MOTION_QUERY);
     motionMq.addEventListener?.("change", () => applyDomMotion(get().motionMode));
   }
@@ -344,7 +370,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
   // Debounced prefs (font size / sidebar width drags) would otherwise be lost if the window
   // closes within 250ms. The invoke is fire-and-forget; Tauri serialises it before teardown.
-  if (typeof window !== "undefined") {
+  if (typeof window !== "undefined" && !beforeUnloadBound) {
+    beforeUnloadBound = true;
     window.addEventListener("beforeunload", () => {
       if (persistTimer) {
         clearTimeout(persistTimer);
@@ -416,15 +443,21 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   },
 
   hydrateFromPrefs(prefs) {
-    const resolved = applyDomTheme(prefs.theme, prefs.fontSize);
+    const clampedFontSize = Number.isFinite(prefs.fontSize)
+      ? Math.max(12, Math.min(17, prefs.fontSize))
+      : 14;
+    const hasPendingDebounce = persistTimer !== null;
+    const cur = get();
+    const effectiveFontSize = hasPendingDebounce ? cur.fontSize : clampedFontSize;
+    const resolved = applyDomTheme(prefs.theme, effectiveFontSize);
     const sidebarWidth = applyDomSidebarWidth(prefs.sidebarWidth);
     const preferLocalAnthropicFonts = prefs.preferLocalAnthropicFonts ?? true;
-    const fontFamilySans = prefs.fontFamilySans ?? "";
-    const fontFamilyMono = prefs.fontFamilyMono ?? "";
+    const fontFamilySans = hasPendingDebounce ? cur.fontFamilySans : (prefs.fontFamilySans ?? "");
+    const fontFamilyMono = hasPendingDebounce ? cur.fontFamilyMono : (prefs.fontFamilyMono ?? "");
     applyDomFonts(preferLocalAnthropicFonts, fontFamilySans, fontFamilyMono);
     const motionMode = applyDomMotion(prefs.motionMode === "reduced" ? "reduced" : "system");
     const locale: AppLocale = prefs.locale === "en" ? "en" : "zh-CN";
-    localStorage.setItem("pragent-locale", locale);
+    writeStorageItem("pragent-locale", locale);
     document.documentElement.lang = locale;
     const validThinking = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
     const lastThinkingLevel =
@@ -435,7 +468,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       locale,
       theme: prefs.theme,
       resolvedTheme: resolved,
-      fontSize: prefs.fontSize,
+      fontSize: effectiveFontSize,
       preferLocalAnthropicFonts,
       fontFamilySans,
       fontFamilyMono,
@@ -465,7 +498,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   },
 
   setLocale(locale) {
-    localStorage.setItem("pragent-locale", locale);
+    writeStorageItem("pragent-locale", locale);
     document.documentElement.lang = locale;
     set({ locale });
     get().persistPrefs();
@@ -560,20 +593,26 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   },
 
   async openSettings(section = "general") {
+    const seq = ++settingsGuardSeq;
     // Switching tabs while open unmounts the current panel; honour the dirty guard first.
     if (get().settingsOpen && get().settingsDirty) {
       const guard = get().settingsCloseGuard;
       if (guard && !(await guard())) return;
+      if (seq !== settingsGuardSeq) return;
       set({ settingsDirty: false });
     }
+    if (seq !== settingsGuardSeq) return;
     set({ settingsOpen: true, settingsSection: section });
   },
 
   async closeSettings() {
+    const seq = ++settingsGuardSeq;
     if (get().settingsDirty) {
       const guard = get().settingsCloseGuard;
       if (guard && !(await guard())) return;
+      if (seq !== settingsGuardSeq) return;
     }
+    if (seq !== settingsGuardSeq) return;
     set({ settingsOpen: false, settingsDirty: false });
   },
 
@@ -640,6 +679,34 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       pendingHistoryPath: target,
     });
     return target;
+  },
+
+  clearPendingHistoryPath() {
+    if (get().pendingHistoryPath !== null) {
+      set({ pendingHistoryPath: null });
+    }
+  },
+
+  pruneSessionHistory(sessionPath) {
+    if (!sessionPath) return;
+    set((s) => {
+      if (!s.sessionHistory.includes(sessionPath)) {
+        return s.pendingHistoryPath === sessionPath ? { pendingHistoryPath: null } : s;
+      }
+      const next: string[] = [];
+      let nextIdx = -1;
+      for (let i = 0; i < s.sessionHistory.length; i += 1) {
+        if (s.sessionHistory[i] === sessionPath) continue;
+        if (i <= s.sessionHistoryIndex) nextIdx = next.length;
+        next.push(s.sessionHistory[i]);
+      }
+      if (next.length > 0 && nextIdx < 0) nextIdx = 0;
+      return {
+        sessionHistory: next,
+        sessionHistoryIndex: next.length === 0 ? -1 : nextIdx,
+        pendingHistoryPath: s.pendingHistoryPath === sessionPath ? null : s.pendingHistoryPath,
+      };
+    });
   },
 
   pushRecentCwd(cwd) {
@@ -738,9 +805,9 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     const normKey = normalizeCwdCompareKey(wsKey);
     set((s) => ({
       workspaceOrder: s.workspaceOrder.filter((k) => k !== normKey),
-      hiddenWorkspaces: s.hiddenWorkspaces.includes(wsKey)
+      hiddenWorkspaces: s.hiddenWorkspaces.some((w) => normalizeCwdCompareKey(w) === normKey)
         ? s.hiddenWorkspaces
-        : [...s.hiddenWorkspaces, wsKey],
+        : [...s.hiddenWorkspaces, normKey || wsKey],
     }));
     get().persistPrefs();
   },
@@ -781,6 +848,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   },
 
   persistPrefs() {
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
     const s = get();
     api
       .configSaveUiPrefs({

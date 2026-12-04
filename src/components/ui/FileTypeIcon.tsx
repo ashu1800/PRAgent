@@ -5,6 +5,9 @@ import { scopeSvgIds } from "@/lib/svgUtils";
 
 interface ParsedMaterialIcon {
   viewBox: string;
+  fill?: string;
+  fillRule?: "nonzero" | "evenodd" | "inherit";
+  clipRule?: string;
   body: string;
 }
 
@@ -23,7 +26,8 @@ function loadIconTable(): Promise<void> {
         listeners.forEach((l) => l());
       })
       .catch(() => {
-        // Offline/bundled asset failure: keep the generic glyph.
+        // Offline/bundled asset failure: clear cache so subsequent mounts can retry.
+        loadPromise = null;
       });
   }
   return loadPromise;
@@ -54,10 +58,17 @@ function parseSvg(raw: string): ParsedMaterialIcon {
   const openMatch = /<svg\b([^>]*)>/i.exec(raw);
   const attrs = openMatch?.[1] ?? "";
   const viewBox = /viewBox="([^"]+)"/i.exec(attrs)?.[1] ?? "0 0 24 24";
+  const fill = /\bfill="([^"]+)"/i.exec(attrs)?.[1];
+  const rawFillRule = /\bfill-rule="([^"]+)"/i.exec(attrs)?.[1];
+  const fillRule =
+    rawFillRule === "evenodd" || rawFillRule === "nonzero" || rawFillRule === "inherit"
+      ? rawFillRule
+      : undefined;
+  const clipRule = /\bclip-rule="([^"]+)"/i.exec(attrs)?.[1];
   const innerStart = openMatch ? openMatch.index + openMatch[0].length : 0;
   const innerEnd = raw.lastIndexOf("</svg>");
   const body = innerEnd > innerStart ? raw.slice(innerStart, innerEnd) : raw;
-  return { viewBox, body };
+  return { viewBox, fill, fillRule, clipRule, body };
 }
 
 function getParsedMaterialIcon(filename: string): ParsedMaterialIcon {
@@ -93,6 +104,9 @@ export const FileTypeIcon: React.FC<FileTypeIconProps> = ({
       width={size}
       height={size}
       viewBox={parsed.viewBox}
+      fill={parsed.fill}
+      fillRule={parsed.fillRule}
+      clipRule={parsed.clipRule}
       className={`inline-block align-middle shrink-0 ${className}`}
       aria-hidden="true"
       dangerouslySetInnerHTML={{ __html: scopedBody }}

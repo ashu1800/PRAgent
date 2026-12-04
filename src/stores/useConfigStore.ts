@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { api } from "@/lib/tauri";
+import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import type {
   ConfigBundle,
   ModelsConfig,
@@ -23,6 +24,12 @@ let refreshSeq = 0;
 let resourcesSeq = 0;
 const EMPTY_RESOURCES: ResourcesBundle = { skills: [], promptTemplates: [], agentsMdFiles: [] };
 
+function effectiveConfigCwd(cwd?: string): string | undefined {
+  if (cwd !== undefined) return cwd || undefined;
+  const ws = useWorkspaceStore.getState();
+  return (ws.cwd || ws.projectCwd) || undefined;
+}
+
 export const useConfigStore = create<ConfigStoreState>((set, get) => ({
   bundle: null,
   resources: EMPTY_RESOURCES,
@@ -35,8 +42,9 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => ({
       const bundle = await api.configGetState(cwd);
       if (seq === refreshSeq) {
         set({ bundle, loading: false });
+        return bundle;
       }
-      return bundle;
+      return get().bundle ?? bundle;
     } catch (e) {
       if (seq === refreshSeq) {
         set({ loading: false });
@@ -47,28 +55,39 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => ({
 
   async refreshResources(cwd) {
     const seq = ++resourcesSeq;
-    set({ resources: EMPTY_RESOURCES });
-    if (!cwd) return;
+    if (!cwd) {
+      set({ resources: EMPTY_RESOURCES });
+      return;
+    }
     try {
       const resources = await api.resourcesList(cwd);
       if (seq === resourcesSeq) set({ resources });
     } catch {
-      // Ignore if directory invalid
+      if (seq === resourcesSeq) set({ resources: EMPTY_RESOURCES });
     }
   },
 
   async saveSettings(settings, scope, cwd) {
+    const targetCwd = effectiveConfigCwd(cwd);
     await api.configSaveSettings(settings, scope, cwd);
-    await get().refreshConfig(cwd);
+    if (effectiveConfigCwd() === targetCwd) {
+      await get().refreshConfig(targetCwd);
+    }
   },
 
   async saveModels(models, cwd) {
+    const targetCwd = effectiveConfigCwd(cwd);
     await api.configSaveModels(models);
-    await get().refreshConfig(cwd);
+    if (effectiveConfigCwd() === targetCwd) {
+      await get().refreshConfig(targetCwd);
+    }
   },
 
   async saveAuthKey(provider, apiKey, cwd) {
+    const targetCwd = effectiveConfigCwd(cwd);
     await api.configSaveAuthKey(provider, apiKey);
-    await get().refreshConfig(cwd);
+    if (effectiveConfigCwd() === targetCwd) {
+      await get().refreshConfig(targetCwd);
+    }
   },
 }));
