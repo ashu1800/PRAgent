@@ -205,6 +205,35 @@ function projectRunState(sessionId: string | null | undefined, rs?: SessionRunSt
   };
 }
 
+/**
+ * The sidebar hides sessions whose last `sessionList` snapshot has no user message yet
+ * (an untouched new session). Sending the first prompt does not refresh that snapshot, so
+ * once another session becomes current the still-running session would disappear from its
+ * workspace until some later `sessionList` round-trip (e.g. creating another session).
+ * Patching the row in place keeps the sidebar truthful without re-reading every session file.
+ */
+function markSessionStartedInList(
+  s: SessionStoreState,
+  sessionId: string,
+  promptText: string
+): Partial<SessionStoreState> {
+  const index = s.sessions.findIndex((item) => item.sessionId === sessionId);
+  if (index < 0) return {};
+  const prev = s.sessions[index];
+  const firstPrompt = !prev.hasUserMessage;
+  const previewText = firstPrompt
+    ? promptText.replace(/\s+/g, " ").trim().slice(0, 120)
+    : prev.previewText;
+  const next = [...s.sessions];
+  next[index] = {
+    ...prev,
+    hasUserMessage: true,
+    updatedAt: new Date().toISOString(),
+    previewText: previewText || prev.previewText,
+  };
+  return { sessions: next };
+}
+
 export interface TimelineUiState {
   treeId: string | null;
   tab: "tasks" | "reports";
@@ -794,6 +823,17 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   async openSession(sessionPath) {
     const reqSeq = ++openSessionSeq;
     const startFinishSeq = globalRunFinishSeq;
+    const requestedPathKey = normalizeWorkspacePathKey(sessionPath);
+    // Backend paths may come back canonicalized (Windows verbatim prefix), so compare the
+    // unique session file name and, when listed, the session id instead of raw strings.
+    const requestedFileName = requestedPathKey.split(/[\\/]/).pop() ?? "";
+    const expectedSessionId = get().sessions.find(
+      (item) => normalizeWorkspacePathKey(item.sessionPath) === requestedPathKey
+    )?.sessionId;
+    const isSameConversation = (state: SessionLoadedState): boolean => {
+      if (expectedSessionId) return state.sessionId === expectedSessionId;
+      return (normalizeWorkspacePathKey(state.sessionPath ?? "").split(/[\\/]/).pop() ?? "") === requestedFileName;
+    };
     let loaded: SessionLoadedState;
     try {
       loaded = await api.sessionLoad(sessionPath);
@@ -804,6 +844,14 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         // The background run completed while `sessionLoad` was in flight: re-read from disk so
         // the final turn is never lost between `runFinished` and `openSession`.
         loaded = await api.sessionLoad(sessionPath);
+      }
+      // Never let a mismatched payload (stale runtime cache / another workspace's session)
+      // be installed under this row: re-read from disk once, then refuse the switch.
+      if (!isSameConversation(loaded)) {
+        loaded = await api.sessionLoad(sessionPath);
+      }
+      if (!isSameConversation(loaded)) {
+        throw new Error("Session load returned a different conversation");
       }
     } catch (err) {
       if (reqSeq === openSessionSeq) {
@@ -1220,8 +1268,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         : null;
 
     if (effectiveMode === "normal" && optimisticEntry) {
-      set((s) =>
-        updateSessionRun(
+      set((s) => ({
+        ...updateSessionRun(
           s,
           originSessionId,
           (rs) =>
@@ -1245,8 +1293,15 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
             ...c,
             linearEntries: [...c.linearEntries, optimisticEntry],
           })
-        )
-      );
+        ),
+        ...markSessionStartedInList(s, originSessionId, text),
+      }));
+    }
+
+    // A session missing from the cached list (e.g. created in another window) cannot be
+    // patched in place; fall back to a real refresh so it appears under its workspace.
+    if (!get().sessions.some((item) => item.sessionId === originSessionId)) {
+      void get().loadSessionList().catch(() => {});
     }
 
     try {
@@ -2497,7 +2552,9 @@ function handleStreamEvent(
         get().current?.sessionId === originSessionId &&
         typeof window !== "undefined" &&
         window.innerWidth > 768 &&
-        (useConfigStore.getState().bundle?.effectiveSettings.timeline?.autoOpenSidebar ?? true)
+        // Task trees appear on their own during a run; only open the workbench when the
+        // user explicitly opted in. The default must never steal focus from the chat.
+        (useConfigStore.getState().bundle?.effectiveSettings.timeline?.autoOpenSidebar ?? false)
       ) {
         const app = useAppStore.getState();
         app.setActiveWorkbenchTab("tasks");
@@ -2523,7 +2580,10 @@ function handleStreamEvent(
         nextCount > 0 &&
         get().current?.sessionId === originSessionId &&
         typeof window !== "undefined" &&
-        window.innerWidth > 768
+        window.innerWidth > 768 &&
+        // Same opt-in rule as task trees: an Agent Team board appearing mid-run must not
+        // yank the workbench open over the conversation.
+        (useConfigStore.getState().bundle?.effectiveSettings.timeline?.autoOpenSidebar ?? false)
       ) {
         const app = useAppStore.getState();
         app.setActiveWorkbenchTab("tasks");

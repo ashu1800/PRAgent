@@ -210,8 +210,166 @@ const STREAMABLE_ARG_RES = STREAMABLE_TOOL_ARG_KEYS.map(
 );
 
 /**
+ * Long file bodies (`write.content`, `edit.oldText/newText`) are frequently the *last* and
+ * largest JSON fields, so waiting for the closing quote would hide live progress until the
+ * tool call is fully generated. These keys are decoded from an unterminated string instead.
+ */
+const PARTIAL_TOOL_ARG_KEYS = ["content", "oldText", "newText"] as const;
+
+/** Guard against pathological multi-megabyte argument buffers being rescanned every frame. */
+const MAX_PARTIAL_ARG_CHARS = 4 * 1024 * 1024;
+
+function isUnescapedBackslash(text: string, index: number): boolean {
+  let count = 0;
+  for (let k = index - 1; k >= 0 && text[k] === "\\"; k--) count++;
+  return count % 2 === 0;
+}
+
+/**
+ * Drops a trailing incomplete escape (`\` or `\u12`) so a half-received sequence never
+ * renders as literal text for one frame; the next delta re-decodes it completely.
+ */
+function stripTrailingPartialEscape(text: string): string {
+  let hex = 0;
+  let i = text.length;
+  while (i > 0 && hex < 5 && /[0-9a-fA-F]/.test(text[i - 1])) {
+    i--;
+    hex++;
+  }
+  if (
+    hex < 4 &&
+    i >= 2 &&
+    text[i - 1] === "u" &&
+    text[i - 2] === "\\" &&
+    isUnescapedBackslash(text, i - 2)
+  ) {
+    return text.slice(0, i - 2);
+  }
+  if (text.endsWith("\\") && isUnescapedBackslash(text, text.length - 1)) {
+    return text.slice(0, -1);
+  }
+  return text;
+}
+
+const JSON_ESCAPE_RE = /\\(u[0-9a-fA-F]{4}|.)/g;
+
+function decodeJsonEscapes(text: string): string {
+  if (text.indexOf("\\") < 0) return text;
+  return text.replace(JSON_ESCAPE_RE, (_match, esc: string) => {
+    switch (esc[0]) {
+      case "n":
+        return "\n";
+      case "r":
+        return "\r";
+      case "t":
+        return "\t";
+      case "b":
+        return "\b";
+      case "f":
+        return "\f";
+      case "u":
+        return esc.length === 5 ? String.fromCharCode(parseInt(esc.slice(1), 16)) : esc;
+      default:
+        return esc;
+    }
+  });
+}
+
+/**
+ * Decodes a JSON string field that may still be unterminated (mid-stream). Returns
+ * `undefined` when the key has not appeared yet. A trailing partial escape sequence is
+ * decoded on the next delta once the remaining bytes arrive.
+ */
+export function extractPartialStringField(
+  rawJson: string,
+  key: string
+): string | undefined {
+  if (!rawJson || rawJson.length > MAX_PARTIAL_ARG_CHARS) return undefined;
+  const marker = `"${key}"`;
+  let searchFrom = 0;
+  while (searchFrom < rawJson.length) {
+    const keyIdx = rawJson.indexOf(marker, searchFrom);
+    if (keyIdx < 0) return undefined;
+    searchFrom = keyIdx + marker.length;
+    let i = searchFrom;
+    while (i < rawJson.length && /\s/.test(rawJson[i])) i++;
+    if (rawJson[i] !== ":") continue;
+    i++;
+    while (i < rawJson.length && /\s/.test(rawJson[i])) i++;
+    if (rawJson[i] !== '"') continue;
+    i++;
+
+    // Native scan: the value ends at the first quote not escaped by an odd backslash run.
+    let quote = rawJson.indexOf('"', i);
+    while (quote >= 0) {
+      let backslashes = 0;
+      for (let k = quote - 1; k >= i && rawJson[k] === "\\"; k--) backslashes++;
+      if (backslashes % 2 === 0) break;
+      quote = rawJson.indexOf('"', quote + 1);
+    }
+    const raw = quote < 0 ? rawJson.slice(i) : rawJson.slice(i, quote);
+    const trimmed = stripTrailingPartialEscape(raw);
+    try {
+      // Native JSON decoding is several times faster than a JS escape-by-escape pass.
+      return JSON.parse(`"${trimmed}"`);
+    } catch {
+      return decodeJsonEscapes(trimmed);
+    }
+  }
+  return undefined;
+}
+
+interface PartialDecodeCacheEntry {
+  at: number;
+  length: number;
+  /** Last chars of the previously decoded buffer, used to verify append-only growth. */
+  tail: string;
+  value: string | undefined;
+}
+
+/** One entry per file-body key; only the active call is ever being appended to. */
+const partialDecodeCache = new Map<string, PartialDecodeCacheEntry>();
+const PARTIAL_DECODE_INTERVAL_MS = 120;
+const PARTIAL_DECODE_GROWTH_CHARS = 4096;
+const PARTIAL_DECODE_TAIL_CHARS = 64;
+
+/**
+ * Streams can emit tool-args deltas every frame; re-decoding a multi-hundred-KB file body
+ * that often is wasted work because the UI cannot show more than a few updates per second.
+ * Returns the previous decode until either ~120ms passed or the buffer grew noticeably.
+ * The entry is reused only when the new buffer still contains the previous one as a prefix,
+ * so a different tool call reusing the same key can never surface stale content.
+ */
+function extractPartialStringFieldThrottled(
+  rawJson: string,
+  key: string
+): string | undefined {
+  const now = Date.now();
+  const cached = partialDecodeCache.get(key);
+  if (
+    cached &&
+    rawJson.length >= cached.length &&
+    rawJson.length - cached.length < PARTIAL_DECODE_GROWTH_CHARS &&
+    now - cached.at < PARTIAL_DECODE_INTERVAL_MS &&
+    rawJson.startsWith(cached.tail, cached.length - cached.tail.length)
+  ) {
+    return cached.value;
+  }
+  const value = extractPartialStringField(rawJson, key);
+  partialDecodeCache.set(key, {
+    at: now,
+    length: rawJson.length,
+    tail: rawJson.slice(-PARTIAL_DECODE_TAIL_CHARS),
+    value,
+  });
+  return value;
+}
+
+/**
  * Extracts completed string fields from a partial JSON tool-call buffer while arguments
  * are still streaming so the UI can show target file paths or commands immediately.
+ * File-body fields additionally stream as unterminated strings so live line counts can
+ * advance before the tool call finishes generating.
  */
 export function extractPartialToolArgs(rawJson: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -226,6 +384,13 @@ export function extractPartialToolArgs(rawJson: string): Record<string, string> 
       }
     } catch {
       // Ignore malformed/incomplete escape sequences until more bytes arrive.
+    }
+  }
+  for (const key of PARTIAL_TOOL_ARG_KEYS) {
+    if (out[key] !== undefined) continue;
+    const partial = extractPartialStringFieldThrottled(rawJson, key);
+    if (partial !== undefined && partial.length > 0) {
+      out[key] = partial;
     }
   }
   return out;

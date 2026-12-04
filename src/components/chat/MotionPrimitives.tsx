@@ -80,7 +80,8 @@ export const RollingSummaryText: React.FC<{
   );
 };
 
-const FlipNumber: React.FC<{
+/** Per-digit 3D roll; exported for live line counters outside the diff stat. */
+export const FlipNumber: React.FC<{
   prefix: string;
   value: number;
   className?: string;

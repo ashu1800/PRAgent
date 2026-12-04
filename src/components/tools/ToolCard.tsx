@@ -32,6 +32,7 @@ import { DiffView } from "./DiffView";
 import { TaskReceiptCard } from "@/components/timeline/TaskReceiptCard";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { FlipDiffDigits, SwappingText, TextShimmer } from "@/components/chat/MotionPrimitives";
+import { LiveFileProgress } from "./LiveFileProgress";
 import { formatProgress } from "@/lib/timeline";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -564,6 +565,15 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
             >
               {summaryText}
             </span>
+          )}
+
+          {/* Live write/edit progress: streamed line count or +added/-removed lines */}
+          {isRunning && (
+            <LiveFileProgress
+              toolName={toolName}
+              argumentsObj={argumentsObj}
+              className="ml-1 translate-y-[0.5px]"
+            />
           )}
 
           {/* Diff +/- mono stat with 3D flip digits */}

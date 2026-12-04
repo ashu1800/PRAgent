@@ -733,6 +733,22 @@ export function installMockIpc() {
     const entries = questionEntries.get(loaded.sessionId) ?? [];
     return { ...loaded, recoveredInputs: mockRecovered.get(loaded.sessionId)?.slice(), linearEntries: [...loaded.linearEntries, ...entries], totalEntries: loaded.totalEntries + entries.length };
   };
+  /** `?sessions=many` seeds a long workspace; shared by list + load so every row is openable. */
+  const bulkSessionSummaries = () =>
+    new URLSearchParams(window.location.search).get("sessions") === "many"
+      ? Array.from({ length: 9 }, (_, i) => ({
+          sessionId: `mock-bulk-${i}`,
+          sessionPath: `${MOCK_CWD}/.pragent/sessions/mock-bulk-${i}.jsonl`,
+          cwd: MOCK_CWD,
+          name: `批量会话 ${i + 1}`,
+          previewText: `批量会话 ${i + 1}`,
+          // Older than the fixture sessions so the default conversation stays the newest.
+          updatedAt: new Date(Date.now() - (30 + i) * 60_000).toISOString(),
+          entryCount: 4,
+          hasUserMessage: true,
+        }))
+      : [];
+  const allMockSummaries = () => [...buildSessionList(scenario), ...bulkSessionSummaries()];
   const worktreeData = (projectCwd: string, revision: string) => {
     if (revision === "missing-ref") throw new Error("The selected Git revision does not resolve to a commit");
     const branch = `pragent/isolated-${addedSessions.size + 1}`;
@@ -1507,25 +1523,27 @@ export function installMockIpc() {
         case "session_list": {
           // `?sessions=many` seeds a long workspace so the sidebar's 5-session preview fold
           // and its "show the rest" affordance can be exercised.
-          const manySessions =
-            new URLSearchParams(window.location.search).get("sessions") === "many"
-              ? Array.from({ length: 9 }, (_, i) => ({
-                  sessionId: `mock-bulk-${i}`,
-                  sessionPath: `${MOCK_CWD}/.pragent/sessions/mock-bulk-${i}.jsonl`,
-                  cwd: MOCK_CWD,
-                  name: `批量会话 ${i + 1}`,
-                  previewText: `批量会话 ${i + 1}`,
-                  updatedAt: new Date(Date.now() - i * 60_000).toISOString(),
-                  entryCount: 4,
-                  hasUserMessage: true,
-                }))
-              : [];
-          return [...Array.from(addedSessions.values(), (item) => ({
-            sessionId: item.sessionId, sessionPath: item.sessionPath, name: item.name,
-            cwd: item.cwd, projectCwd: item.worktree?.projectCwd, previewText: item.name ?? "New session",
-            updatedAt: new Date().toISOString(), entryCount: item.totalEntries,
-            hasUserMessage: item.linearEntries.some((entry) => entry.kind === "message" && entry.message.role === "user"),
-          })), ...manySessions, ...(scenario === "empty" ? [] : buildSessionList(scenario))];
+          const manySessions = bulkSessionSummaries();
+          return [...Array.from(addedSessions.values(), (item) => {
+            const extraEntries = questionEntries.get(item.sessionId) ?? [];
+            const allEntries = [...item.linearEntries, ...extraEntries];
+            let firstUserText = "";
+            for (const entry of allEntries) {
+              if (entry.kind !== "message" || entry.message.role !== "user") continue;
+              const textPart = entry.message.content.find((part) => part.type === "text");
+              if (textPart && textPart.type === "text" && textPart.text.trim()) {
+                firstUserText = textPart.text.trim().slice(0, 120);
+                break;
+              }
+            }
+            return {
+              sessionId: item.sessionId, sessionPath: item.sessionPath, name: item.name,
+              cwd: item.cwd, projectCwd: item.worktree?.projectCwd,
+              previewText: firstUserText || item.name || "New session",
+              updatedAt: new Date().toISOString(), entryCount: item.totalEntries + extraEntries.length,
+              hasUserMessage: allEntries.some((entry) => entry.kind === "message" && entry.message.role === "user"),
+            };
+          }), ...(scenario === "empty" ? [] : buildSessionList(scenario)), ...manySessions];
         }
         case "session_search": {
           const query = String(p.query ?? "").trim().toLowerCase();
@@ -1559,16 +1577,60 @@ export function installMockIpc() {
             return withQuestions({ ...loaded, worktreeUnavailable: Boolean(loaded.worktree && gitScenario === "missing-worktree") });
           }
           if (!targetPath || targetPath === session.sessionPath) return withQuestions(session);
-          const summary = buildSessionList(scenario).find((item) => item.sessionPath === targetPath);
-          if (!summary) return session;
+          const summary = allMockSummaries().find((item) => item.sessionPath === targetPath);
+          if (!summary) {
+            // Never fall back to the currently open conversation: that would show its
+            // transcript under a different workspace's row.
+            const fallbackId = targetPath.split(/[\\/]/).pop()?.replace(/\.jsonl$/i, "") || "unknown-session";
+            return {
+              ...buildSession("empty"),
+              sessionId: fallbackId,
+              sessionPath: targetPath,
+              name: undefined,
+            };
+          }
+          // Build independent history for every other session. Spreading the currently open
+          // session here used to leak its `linearEntries` into the switched-to conversation.
+          const base = buildSession("empty");
+          const stamp = Date.now();
+          const otherUserId = `${summary.sessionId}-user`;
+          const otherAssistantId = `${summary.sessionId}-assistant`;
+          const otherEntries: DisplayEntry[] = [
+            {
+              kind: "message",
+              id: otherUserId,
+              timestamp: new Date(stamp - 60_000).toISOString(),
+              message: {
+                role: "user",
+                content: [{ type: "text", text: summary.previewText || summary.name || "…" }],
+                timestamp: stamp - 60_000,
+              },
+            },
+            {
+              kind: "message",
+              id: otherAssistantId,
+              timestamp: new Date(stamp - 50_000).toISOString(),
+              message: {
+                role: "assistant",
+                content: [{ type: "text", text: `这是「${summary.name ?? summary.previewText}」的会话内容。` }],
+                api: "anthropic-messages",
+                provider: MOCK_PROVIDER,
+                model: MOCK_MODEL,
+                timestamp: stamp - 50_000,
+              },
+            },
+          ];
           return withQuestions({
-            ...session,
+            ...base,
             sessionId: summary.sessionId,
             sessionPath: summary.sessionPath,
             cwd: summary.cwd,
             name: summary.name,
+            linearEntries: otherEntries,
+            totalEntries: otherEntries.length,
+            activeLeafId: otherAssistantId,
             // Never inherit the previously open conversation's rules.
-            rules: resolveMockRules(summary.sessionId)!.rules,
+            rules: resolveMockRules(summary.sessionId)?.rules ?? offRules(),
             ...(mockTaskReminders ? { timelineView: undefined, teamView: undefined } : {}),
           });
         }
@@ -1599,7 +1661,9 @@ export function installMockIpc() {
           const base = buildSession("empty");
           const cwd = String(p.cwd || MOCK_CWD);
           const isolated = p.worktreeRevision && worktreeData(cwd, p.worktreeRevision);
-          const sessionId = isolated ? `mock-worktree-${addedSessions.size + 1}` : base.sessionId;
+          const sessionId = isolated
+            ? `mock-worktree-${addedSessions.size + 1}`
+            : `mock-new-${addedSessions.size + 1}`;
           const createdRules = offRules();
           mockSessionRules.set(sessionId, createdRules);
           const created = {
@@ -1620,7 +1684,9 @@ export function installMockIpc() {
                 : base.thinkingLevel,
           };
           if (p.modelPreset) applyPreset(created, resolvePreset(cwd, p.modelPreset));
-          if (isolated || p.modelPreset) addedSessions.set(created.sessionPath, created);
+          // Every created session must be listed immediately (even before its first prompt);
+          // the sidebar keeps running sessions visible and `sendPrompt` patches the row too.
+          addedSessions.set(created.sessionPath, created);
           return created;
         }
         case "session_get_tree":

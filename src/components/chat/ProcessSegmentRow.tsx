@@ -15,6 +15,7 @@ import { useSessionStore, type LiveToolExec } from "@/stores/useSessionStore";
 import { isToolSummaryError, type ProcessSegment } from "@/lib/processSegments";
 import { ToolCard, type ToolCardProps } from "@/components/tools/ToolCard";
 import { Collapse } from "@/components/ui/Collapse";
+import { LiveFileProgress } from "@/components/tools/LiveFileProgress";
 import {
   CallsDiffStat,
   describeRunningCall,
@@ -224,6 +225,13 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
             <RollingSummaryText text={summary} />
           </TextShimmer>
         </span>
+        {runningCall && (
+          <LiveFileProgress
+            toolName={runningCall.toolName}
+            argumentsObj={runningCall.argumentsObj}
+            className="ml-1"
+          />
+        )}
         {runningCall ? (
           <span className="inline-flex items-center rounded-full bg-accent-subtle px-1.5 py-0 text-[10px] leading-4 font-medium text-accent shrink-0 tabular-nums">
             {runningCall.status === "streamingArgs"

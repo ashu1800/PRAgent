@@ -663,7 +663,7 @@ test("in-app prompt and confirm dialogs replace native window.prompt/confirm", a
 test("clicking a collapsed non-active workspace expands it on the first click", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
   const sidebar = page.locator("aside.bg-sidebar").first();
-  const otherWsBtn = sidebar.locator('[role="button"]', { hasText: "another-repo" }).first();
+  const otherWsBtn = sidebar.getByRole("button", { name: /another-repo/ }).first();
   await expect(otherWsBtn).toHaveAttribute("aria-expanded", "false");
 
   await otherWsBtn.click();
@@ -1233,8 +1233,8 @@ test("workspaces in the left sidebar can be reordered by pointer dragging", asyn
   const beforeOrder = await groups.evaluateAll((els) =>
     els.map((el) => el.getAttribute("data-workspace-group"))
   );
-  const firstHeader = groups.nth(0).locator('[role="button"]').first();
-  const secondHeader = groups.nth(1).locator('[role="button"]').first();
+  const firstHeader = groups.nth(0).getByRole("button").first();
+  const secondHeader = groups.nth(1).getByRole("button").first();
   const firstBox = await firstHeader.boundingBox();
   const secondBox = await secondHeader.boundingBox();
   expect(firstBox).not.toBeNull();
@@ -1448,4 +1448,65 @@ test("progress rules settings page exposes the prompt, reminder and gate control
       })
     )
     .toBe(4);
+});
+
+test("switching across workspaces shows the target conversation, never the previous one", async ({
+  page,
+}) => {
+  await open(page, "scenario=session&theme=dark");
+  const sidebar = page.locator("aside").first();
+
+  // Start in the primary workspace and confirm its conversation is on screen.
+  await expect(page.getByText("`formatDuration` 处理负数和超过一分钟的时长都不对")).toBeVisible();
+
+  // Expand another workspace and open one of its sessions.
+  const otherWsBtn = sidebar.getByRole("button", { name: /another-repo/ }).first();
+  if ((await otherWsBtn.getAttribute("aria-expanded")) === "false") {
+    await otherWsBtn.click();
+  }
+  await sidebar.getByRole("button", { name: "排查终端乱码" }).click();
+
+  // The previous conversation's transcript must be gone; the target's own content remains.
+  await expect(page.getByText("`formatDuration` 处理负数和超过一分钟的时长都不对")).toHaveCount(0);
+  await expect(page.getByText("这是「排查终端乱码」的会话内容。")).toBeVisible();
+  await expect(sidebar.getByRole("button", { name: "排查终端乱码" })).toHaveAttribute(
+    "aria-current",
+    "page"
+  );
+
+  // Switch back and forth once more to catch any cached-view bleed in either direction.
+  // Leaving a workspace auto-collapses it, so expand it before clicking its session row.
+  const homeWsBtn = sidebar.getByRole("button", { name: /pragent-sample/ }).first();
+  if ((await homeWsBtn.getAttribute("aria-expanded")) === "false") {
+    await homeWsBtn.click();
+  }
+  await sidebar.getByRole("button", { name: /修复 formatDuration/ }).click();
+  await expect(page.getByText("这是「排查终端乱码」的会话内容。")).toHaveCount(0);
+  await expect(page.getByText("`formatDuration` 处理负数和超过一分钟的时长都不对")).toBeVisible();
+});
+
+test("a running session stays visible in its workspace after the first prompt", async ({
+  page,
+}) => {
+  await open(page, "scenario=session&theme=dark&speed=slow");
+  const sidebar = page.locator("aside").first();
+
+  // Create a session under the active workspace from its "+" action.
+  await sidebar.getByRole("button", { name: "在此工作区新建会话" }).first().click();
+  const composer = page.locator("[data-composer-input]");
+  await composer.fill("运行中的新会话必须留在工作区里");
+  await composer.press("Enter");
+  await expect(page.getByText("运行中的新会话必须留在工作区里").first()).toBeVisible();
+
+  // Switch to a session in another workspace while the new one is still running.
+  const otherWsBtn = sidebar.getByRole("button", { name: /another-repo/ }).first();
+  if ((await otherWsBtn.getAttribute("aria-expanded")) === "false") {
+    await otherWsBtn.click();
+  }
+  await sidebar.getByRole("button", { name: "排查终端乱码" }).click();
+
+  // The running session must still be listed under its own workspace, with a spinner.
+  const runningRow = sidebar.getByRole("button", { name: /运行中的新会话必须留在工作区里/ });
+  await expect(runningRow).toBeVisible();
+  await expect(runningRow.locator("svg.animate-spin")).toBeVisible();
 });

@@ -15,6 +15,7 @@ import {
   WAIT_TTFT_BASELINE_MS,
 } from "@/lib/waitSignal";
 import { SwappingText, TextShimmer } from "./MotionPrimitives";
+import { LiveFileProgress } from "@/components/tools/LiveFileProgress";
 
 type WaitLoaderMode = "bounce" | "line" | "orbit" | "cross";
 const LOADER_MODES: readonly WaitLoaderMode[] = ["bounce", "line", "orbit", "cross"];
@@ -136,7 +137,7 @@ interface StickyRunningStatusProps {
 }
 
 export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visible }) => {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const palettePreset = useAppStore((s) => s.experience.palettePreset);
   const parts = useSessionStore((s) => s.streaming?.parts);
   const liveTools = useSessionStore((s) => s.liveTools);
@@ -201,8 +202,19 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visibl
     return () => window.clearInterval(timer);
   }, [visible, startedAt, sessionId]);
 
+  /** Single source of truth for "which live tool is the status line about". */
+  const activeLiveTool = useMemo(() => {
+    const tools = Object.values(liveTools);
+    // Prefer the executing tool; fall back to arguments still streaming in so the status
+    // line ("正在写入 x") appears as soon as the file path is known.
+    return (
+      tools.find((lt) => lt.status === "running") ??
+      tools.find((lt) => lt.status === "streamingArgs")
+    );
+  }, [liveTools]);
+
   const rawActivity = useMemo(() => {
-    const runningTool = Object.values(liveTools).find((lt) => lt.status === "running");
+    const runningTool = activeLiveTool;
     if (runningTool) {
       const name = runningTool.toolName.toLowerCase();
       if (name === "read" || name === "edit" || name === "write") {
@@ -242,7 +254,17 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visibl
       return t("chat.wait.subagents", { count: runningSubagents });
     }
     return t("chat.wait.running");
-  }, [liveTools, parts, locale, t, runningJobCount, runningSubagents]);
+  }, [activeLiveTool, parts, t, runningJobCount, runningSubagents]);
+
+  /** The active write/edit call, used to surface live line counts next to its status phrase. */
+  const liveFileTool = useMemo(
+    () =>
+      activeLiveTool &&
+      (activeLiveTool.toolName === "write" || activeLiveTool.toolName === "edit")
+        ? activeLiveTool
+        : undefined,
+    [activeLiveTool]
+  );
 
   // Measure first token latency when response text appears.
   const hasVisibleOutput = Boolean(
@@ -360,6 +382,13 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visibl
             <SwappingText text={displayPhrase} />
           </TextShimmer>
         </span>
+        {liveFileTool && (
+          <LiveFileProgress
+            toolName={liveFileTool.toolName}
+            argumentsObj={liveFileTool.arguments}
+            className="shrink-0"
+          />
+        )}
         {isOvertime && (
           <span className="inline-flex items-center rounded-full bg-warning-bg px-2 py-0 text-[10.5px] font-medium text-warning shrink-0">
             {t("chat.wait.overtime")}

@@ -13,6 +13,7 @@ import { mergeFileToolCalls } from "@/lib/fileRowMerge";
 import { isToolSummaryError } from "@/lib/processSegments";
 import { useAppStore } from "@/stores/useAppStore";
 import { ToolCard, type ToolCardProps } from "./ToolCard";
+import { LiveFileProgress } from "./LiveFileProgress";
 import { Collapse } from "@/components/ui/Collapse";
 import {
   FlipDiffDigits,
@@ -149,6 +150,13 @@ const GroupedCallsInner: React.FC<{
             <RollingSummaryText text={summary} />
           </TextShimmer>
         </span>
+        {runningCall && (
+          <LiveFileProgress
+            toolName={runningCall.toolName}
+            argumentsObj={runningCall.argumentsObj}
+            className="ml-1"
+          />
+        )}
         {runningCall ? (
           <span className="inline-flex items-center rounded-full bg-accent-subtle px-1.5 py-0 text-[10px] leading-4 font-medium text-accent shrink-0 tabular-nums">
             {runningCall.status === "streamingArgs"

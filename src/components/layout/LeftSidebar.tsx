@@ -3,6 +3,8 @@ import { createPortal } from "react-dom";
 import { computeAnchoredMenuStyle, type AnchoredMenuStyle } from "@/lib/floatingMenu";
 import {
   Plus,
+  Folder,
+  FolderOpen,
   FolderPlus,
   GitBranch,
   SlidersHorizontal,
@@ -681,7 +683,17 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       const wsKey = normWs(project);
       if (hiddenKeys.has(wsKey)) continue;
       // Keep created worktrees discoverable even before their first prompt.
-      if (!s.hasUserMessage && !s.projectCwd && s.sessionId !== currentSessionId) continue;
+      // A running session must never be hidden by a stale "no user message" snapshot:
+      // it is clearly in use, and its row is patch-updated when the prompt is sent.
+      const isRunningSession = Boolean(activeRunSessionIds[s.sessionId]);
+      if (
+        !s.hasUserMessage &&
+        !s.projectCwd &&
+        !isRunningSession &&
+        s.sessionId !== currentSessionId
+      ) {
+        continue;
+      }
       const ws = project || "__default__";
       const group = ensureWs(ws);
       const displayWsLabel = ws === "__default__" ? t("sidebar.defaultWorkspace") : ws;
@@ -739,6 +751,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     workspaceOrder,
     hiddenWorkspaces,
     currentSessionId,
+    activeRunSessionIds,
   ]);
 
   // Seed newly discovered workspaces into persisted `workspaceOrder` so their positions
@@ -1289,7 +1302,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   }
                 }}
                 data-workspace-group={group.wsKey}
-                className={`relative mt-3 first:mt-1 transition-opacity ${
+                className={`relative mt-2.5 border-t border-bd-subtle/60 pt-2.5 first:mt-1 first:border-t-0 first:pt-0 transition-opacity ${
                   isDraggingThis ? "opacity-50" : ""
                 }`}
               >
@@ -1302,9 +1315,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 {/* Project Group Row */}
                 <div
                   onPointerDown={(e) => startWorkspaceDrag(e, group.wsKey)}
-                  className={`group relative flex h-[26px] items-center justify-between rounded-[var(--ui-radius-pill)] px-2 text-[12px] transition-colors ${
+                  className={`group relative flex h-7 items-center justify-between rounded-lg px-1.5 text-[12px] transition-colors ${
                     hasSearch ? "cursor-pointer" : "cursor-grab active:cursor-grabbing"
-                  } ${dropEdge ? "bg-hover" : "hover:bg-hover"}`}
+                  } ${dropEdge ? "bg-hover" : isActiveWs ? "bg-active/45" : "hover:bg-hover"}`}
                   title={
                     group.wsKey === "__default__"
                       ? group.label
@@ -1323,17 +1336,33 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       }
                       toggleWorkspace(group.wsKey, isCollapsed);
                     }}
-                    className="flex h-full flex-1 items-center gap-1 min-w-0 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent"
+                    className="flex h-full flex-1 items-center gap-1.5 min-w-0 text-left rounded-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent"
                   >
                     <span
-                      className={`truncate font-medium ${
-                        isActiveWs ? "text-tx-primary" : "text-tx-secondary"
+                      aria-hidden="true"
+                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md transition-colors ${
+                        isActiveWs
+                          ? "bg-accent-subtle text-accent"
+                          : "bg-surface/70 text-tx-secondary group-hover:bg-surface group-hover:text-tx-primary"
+                      }`}
+                    >
+                      {isActiveWs ? (
+                        <FolderOpen className="w-3.5 h-3.5" strokeWidth={1.6} />
+                      ) : (
+                        <Folder className="w-3.5 h-3.5" strokeWidth={1.6} />
+                      )}
+                    </span>
+                    <span
+                      className={`truncate ${
+                        isActiveWs
+                          ? "font-semibold text-tx-primary"
+                          : "font-medium text-tx-secondary"
                       }`}
                     >
                       {group.label}
                     </span>
                     <ChevronRight
-                      className={`w-3 h-3 shrink-0 text-tx-tertiary transition-transform duration-150 ${
+                      className={`w-3 h-3 shrink-0 text-tx-tertiary opacity-70 transition-transform duration-150 group-hover:opacity-100 ${
                         isCollapsed ? "" : "rotate-90"
                       }`}
                       strokeWidth={1.5}

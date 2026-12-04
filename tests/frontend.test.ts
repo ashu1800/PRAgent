@@ -49,6 +49,11 @@ import {
   planProcessSegments,
 } from "../src/lib/processSegments.ts";
 import { describeRunningCall, summarizeCompletedCalls } from "../src/lib/toolSummary.ts";
+import {
+  countTextLines,
+  diffLineCounts,
+  getLiveFileStats,
+} from "../src/lib/liveFileStats.ts";
 import { applyContextUsage, describeRingArc, getContextBreakdown } from "../src/lib/contextStats.ts";
 import {
   defaultReasoningLevelsForModel,
@@ -1108,6 +1113,7 @@ describe("agentHelpers", () => {
     const partialEdit = '{"path": "internal/service/sms.go", "oldText": "line1\\nline2';
     assert.deepEqual(extractPartialToolArgs(partialEdit), {
       path: "internal/service/sms.go",
+      oldText: "line1\nline2",
     });
 
     const partialBash = '{"command": "cargo test --lib", "timeoutMs": 5';
@@ -1116,6 +1122,18 @@ describe("agentHelpers", () => {
     });
 
     assert.deepEqual(extractPartialToolArgs('{"path": "unterminated'), {});
+
+    // File bodies stream as unterminated strings so line counters can tick up early.
+    const partialWrite =
+      '{"path": "src/a.ts", "content": "export const a = 1;\\nconsole.log(a);\\nexport';
+    assert.deepEqual(extractPartialToolArgs(partialWrite), {
+      path: "src/a.ts",
+      content: "export const a = 1;\nconsole.log(a);\nexport",
+    });
+    // A trailing partial escape must not corrupt the decoded tail.
+    assert.deepEqual(extractPartialToolArgs('{"content": "a\\n\\u00'), {
+      content: "a\n",
+    });
   });
 
   it("strips workspace prefix and disambiguates compact file labels", () => {
@@ -2996,5 +3014,40 @@ describe("progress rules contract", () => {
       assert.ok(zhKeys.includes(`"progressRules.${key}"`), `zh label progressRules.${key} missing`);
       assert.ok(enKeys.includes(`"progressRules.${key}"`), `en label progressRules.${key} missing`);
     }
+  });
+});
+
+describe("liveFileStats", () => {
+  it("counts write lines without treating a trailing newline as an extra line", () => {
+    assert.equal(countTextLines(""), 0);
+    assert.equal(countTextLines("a"), 1);
+    assert.equal(countTextLines("a\n"), 1);
+    assert.equal(countTextLines("a\nb"), 2);
+    assert.equal(countTextLines("a\r\nb\r\n"), 2);
+  });
+
+  it("diffs edit snippets by line with common prefix/suffix trimming", () => {
+    assert.deepEqual(diffLineCounts("keep\na\nb\nkeep", "keep\na\nc\nd\nkeep"), {
+      addedLines: 2,
+      removedLines: 1,
+    });
+    assert.deepEqual(diffLineCounts("", "a\nb"), { addedLines: 2, removedLines: 0 });
+    assert.deepEqual(diffLineCounts("a\nb", ""), { addedLines: 0, removedLines: 2 });
+    assert.deepEqual(diffLineCounts("same", "same"), { addedLines: 0, removedLines: 0 });
+  });
+
+  it("derives live write/edit stats from partially streamed arguments", () => {
+    assert.deepEqual(getLiveFileStats("write", { path: "a.ts", content: "l1\nl2" }), {
+      kind: "write",
+      lines: 2,
+    });
+    assert.deepEqual(
+      getLiveFileStats("edit", { path: "a.ts", oldText: "one", newText: "one\ntwo" }),
+      { kind: "edit", addedLines: 1, removedLines: 0 }
+    );
+    assert.equal(getLiveFileStats("write", { path: "a.ts" }), null);
+    assert.equal(getLiveFileStats("read", { path: "a.ts" }), null);
+    // `newText` still streaming: do not advertise deletions that have not happened yet.
+    assert.equal(getLiveFileStats("edit", { path: "a.ts", oldText: "one" }), null);
   });
 });

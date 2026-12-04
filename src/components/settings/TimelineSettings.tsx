@@ -205,7 +205,7 @@ export const TimelineSettings: React.FC = () => {
           </div>
           <ToggleSwitch
             disabled={saving}
-            checked={saved.autoOpenSidebar ?? true}
+            checked={saved.autoOpenSidebar ?? false}
             onChange={(checked) => void patchTimeline({ autoOpenSidebar: checked })}
           />
         </label>

@@ -1,0 +1,42 @@
+import React, { useMemo } from "react";
+import { useI18n } from "@/lib/i18n";
+import { getLiveFileStats } from "@/lib/liveFileStats";
+import { FlipDiffDigits, FlipNumber } from "@/components/chat/MotionPrimitives";
+
+/**
+ * Live `write` / `edit` progress: `128 行` while a file body streams in, and `+12 -3`
+ * for edits. Numbers roll with the shared flip-digit animation.
+ */
+export const LiveFileProgress: React.FC<{
+  toolName: string;
+  argumentsObj?: Record<string, unknown> | null;
+  active?: boolean;
+  className?: string;
+}> = ({ toolName, argumentsObj, active = true, className = "" }) => {
+  const { t } = useI18n();
+  const stats = useMemo(
+    () => getLiveFileStats(toolName, argumentsObj),
+    [toolName, argumentsObj]
+  );
+
+  if (!active || !stats) return null;
+
+  if (stats.kind === "write") {
+    return (
+      <span
+        className={`inline-flex items-baseline gap-1 font-mono text-[11px] leading-[16px] tabular-nums shrink-0 ${className}`}
+      >
+        <FlipNumber prefix="" value={stats.lines} className="font-medium text-[var(--ui-diff-add-text)]" />
+        <span className="text-tx-muted">{t("tool.liveLinesUnit")}</span>
+      </span>
+    );
+  }
+
+  return (
+    <FlipDiffDigits
+      added={stats.addedLines}
+      removed={stats.removedLines}
+      className={className}
+    />
+  );
+};
