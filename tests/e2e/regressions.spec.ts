@@ -1321,3 +1321,131 @@ test("stalled model shows the wait hint only after a long silence and clears on 
   // The first token clears it again instead of leaving a stale warning behind.
   await expect(hint).toHaveCount(0, { timeout: 15_000 });
 });
+
+test("segmented progress tooltip escapes the composer tray and stays fully visible", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark&dock=both");
+  const bar = page.getByRole("progressbar", { name: "进度", exact: true }).first();
+  await expect(bar).toBeVisible();
+  const barBox = await bar.boundingBox();
+  expect(barBox).not.toBeNull();
+  await bar.hover({ position: { x: barBox!.width / 2, y: barBox!.height / 2 } });
+
+  const tooltip = page.getByRole("tooltip");
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip).toContainText(/已完成|进行中/);
+
+  // The popup must live on <body>, not inside the overflow-hidden composer tray,
+  // so its full box stays on-screen instead of being clipped to a bottom sliver.
+  const geometry = await tooltip.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const tray = document.querySelector('[data-composer-context-tray="true"]');
+    return {
+      attachedToBody: el.parentElement === document.body,
+      top: rect.top,
+      bottom: rect.bottom,
+      height: rect.height,
+      viewportHeight: window.innerHeight,
+      clippedByTray: tray ? tray.contains(el) : false,
+    };
+  });
+  expect(geometry.attachedToBody).toBe(true);
+  expect(geometry.clippedByTray).toBe(false);
+  expect(geometry.height).toBeGreaterThan(24);
+  expect(geometry.top).toBeGreaterThanOrEqual(0);
+  expect(geometry.bottom).toBeLessThanOrEqual(geometry.viewportHeight);
+});
+
+test("frameless titlebar drags from empty space while controls and popovers stay out", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+
+  // Mirrors tauri's window/scripts/drag.js isDragRegion() so this fails if the titlebar
+  // stops being a deep drag region or an inline popup forgets to opt out of dragging.
+  const dragResolution = () =>
+    page.evaluate(() => {
+      const CLICKABLE_TAGS = new Set(["A", "BUTTON", "INPUT", "SELECT", "TEXTAREA", "LABEL", "SUMMARY"]);
+      const INTERACTIVE_ROLES = new Set([
+        "button", "link", "menuitem", "tab", "checkbox", "radio", "switch", "option",
+      ]);
+      const isClickable = (el: HTMLElement) =>
+        CLICKABLE_TAGS.has(el.tagName) ||
+        (el.hasAttribute("contenteditable") && el.getAttribute("contenteditable") !== "false") ||
+        (el.hasAttribute("tabindex") && el.getAttribute("tabindex") !== "-1") ||
+        INTERACTIVE_ROLES.has(el.getAttribute("role") ?? "");
+      const drags = (start: Element) => {
+        const path: Element[] = [];
+        for (let node: Element | null = start; node; node = node.parentElement) path.push(node);
+        for (const node of path) {
+          if (!(node instanceof HTMLElement)) continue;
+          const attr = node.getAttribute("data-tauri-drag-region");
+          if (isClickable(node) && attr === null) return false;
+          if (attr === null) continue;
+          if (attr === "false") return false;
+          if (attr === "deep") return true;
+          return node === path[0];
+        }
+        return false;
+      };
+      const titlebar = document.querySelector('[data-tauri-drag-region="deep"]');
+      if (!titlebar) return null;
+      const blank = Array.from(titlebar.querySelectorAll("div")).find(
+        (el) => el.children.length === 0 && el.className.includes("flex-1")
+      );
+      const titleButton = titlebar.querySelector("button[aria-haspopup='menu']");
+      return {
+        blank: blank ? drags(blank) : null,
+        titleButton: titleButton ? drags(titleButton) : null,
+      };
+    });
+
+  const first = await dragResolution();
+  expect(first?.blank).toBe(true);
+  expect(first?.titleButton).toBe(false);
+
+  // Popovers rendered inside the titlebar must never turn their blank space into a drag handle.
+  const titlebar = page.locator('[data-tauri-drag-region="deep"]');
+  await titlebar.locator("button[aria-haspopup='menu']").first().click();
+  const appMenu = page.getByRole("menu").first();
+  await expect(appMenu).toBeVisible();
+  await expect(appMenu).toHaveAttribute("data-tauri-drag-region", "false");
+
+  const menuResolution = await page.evaluate(() => {
+    const menu = document.querySelector('[role="menu"]');
+    if (!menu) return null;
+    return menu.getAttribute("data-tauri-drag-region");
+  });
+  expect(menuResolution).toBe("false");
+});
+
+test("progress rules settings page exposes the prompt, reminder and gate controls", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  await page.keyboard.press("Control+Comma");
+  const settings = page.getByRole("dialog", { name: /设置|Settings/i });
+  await expect(settings).toBeVisible();
+
+  await settings.getByRole("button", { name: /过程纪律|Progress rules/ }).click();
+  await expect(settings.getByRole("heading", { name: /过程纪律|Progress rules/ })).toBeVisible();
+  await expect(settings.getByLabel(/提醒间隔|Reminder interval/)).toBeVisible();
+  // The enable toggle's hint also contains "提示词段落", so scope to the textbox.
+  await expect(settings.getByRole("textbox", { name: /提示词段落|Prompt section/ })).toHaveValue(
+    /过程纪律|Process discipline/
+  );
+  await expect(settings.getByRole("textbox", { name: /硬闸失败文本|Gate failure text/ })).toHaveValue(
+    /过程纪律|Process discipline/
+  );
+
+  // The interval is persisted through the same global settings patch as the rest.
+  const interval = settings.getByLabel(/提醒间隔|Reminder interval/);
+  await interval.fill("4");
+  await interval.blur();
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const ipc = (window as unknown as {
+          __TAURI_INTERNALS__: { invoke(cmd: string): Promise<import("../../src/types/ipc").PiSettings> };
+        }).__TAURI_INTERNALS__;
+        return (await ipc.invoke("config_get_state") as unknown as { globalSettings: { progressRules?: { everySteps?: number } } })
+          .globalSettings.progressRules?.everySteps;
+      })
+    )
+    .toBe(4);
+});

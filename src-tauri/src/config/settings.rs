@@ -186,6 +186,82 @@ impl TimelineSettings {
     }
 }
 
+/// Consecutive silent tool steps allowed before the agent is reminded (or denied).
+pub const DEFAULT_PROGRESS_EVERY_STEPS: u32 = 15;
+
+/// Default system-prompt section for progress discipline.
+pub const DEFAULT_PROGRESS_TEXT: &str = "## 过程纪律（优先于其他风格偏好）\n\n\
+1. 长程任务必须逐步通报：每完成一个明确步骤或结束一轮探索后，在发起下一次工具调用前，先用 1–3 句正文说明刚做了什么、得到什么结论、下一步做什么。不要把多个步骤攒到最后一次性汇报，也不要用工具调用代替通报；同一次读取内的小步骤可以合并进同一段通报。\n\
+2. 不确定就问，不要猜：需求有歧义、需要用户偏好或业务背景、或关键事实查不到且猜错代价高时，先调用 `ask_user` 提出一个聚焦的问题（附可选项与推荐）。\n\
+3. 连续只调用工具而不输出正文的步骤达到阈值后，运行时会注入提醒；开启硬闸时，后续工具调用会直接失败并返回 Error。看到失败先补 1–3 句正文，再重新发起那次调用。";
+
+/// Default transient reminder injected before a silent step.
+pub const DEFAULT_PROGRESS_REMINDER: &str = "<progress-reminder>过程纪律：你已连续多步只调用工具而没有输出正文。现在先用 1–3 句正文说明刚做了什么、得到什么结论、下一步做什么，然后再继续工具调用。</progress-reminder>";
+
+/// Default tool-failure reason returned by the hard gate.
+pub const DEFAULT_PROGRESS_GATE_MESSAGE: &str = "过程纪律：你已连续多步只调用工具而没有输出正文，本次工具调用未执行。先输出 1–3 句正文（刚做了什么、得到什么结论、下一步做什么），再重新发起本次调用。";
+
+/// Process-discipline settings: a system-prompt section plus a deterministic nudge
+/// and an optional hard gate that make the agent narrate between silent tool steps.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProgressRulesSettings {
+    pub enabled: Option<bool>,
+    pub every_steps: Option<u32>,
+    pub nudge: Option<bool>,
+    pub fail_on_silent: Option<bool>,
+    pub reminder: Option<String>,
+    pub gate_message: Option<String>,
+    pub text: Option<String>,
+}
+
+impl ProgressRulesSettings {
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
+
+    pub fn effective_every_steps(&self) -> u32 {
+        self.every_steps
+            .unwrap_or(DEFAULT_PROGRESS_EVERY_STEPS)
+            .clamp(1, 50)
+    }
+
+    pub fn is_nudge_enabled(&self) -> bool {
+        self.nudge.unwrap_or(true) && !self.effective_reminder().is_empty()
+    }
+
+    pub fn is_gate_enabled(&self) -> bool {
+        self.fail_on_silent.unwrap_or(false) && !self.effective_gate_message().is_empty()
+    }
+
+    pub fn effective_reminder(&self) -> String {
+        self.reminder
+            .clone()
+            .unwrap_or_else(|| DEFAULT_PROGRESS_REMINDER.to_string())
+            .trim()
+            .to_string()
+    }
+
+    pub fn effective_gate_message(&self) -> String {
+        self.gate_message
+            .clone()
+            .unwrap_or_else(|| DEFAULT_PROGRESS_GATE_MESSAGE.to_string())
+            .trim()
+            .to_string()
+    }
+
+    pub fn effective_text(&self) -> String {
+        if !self.is_enabled() {
+            return String::new();
+        }
+        self.text
+            .clone()
+            .unwrap_or_else(|| DEFAULT_PROGRESS_TEXT.to_string())
+            .trim()
+            .to_string()
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum WebSearchEngine {
@@ -364,6 +440,9 @@ pub struct PiSettings {
     pub subagent: Option<SubagentSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeline: Option<TimelineSettings>,
+    /// Process discipline: system-prompt section plus silent-step reminder / hard gate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress_rules: Option<ProgressRulesSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub web_search: Option<WebSearchSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]

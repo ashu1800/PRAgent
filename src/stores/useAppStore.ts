@@ -14,6 +14,7 @@ export type SettingsSection =
   | "general"
   | "agent"
   | "timeline"
+  | "progressRules"
   | "models"
   | "usage"
   | "instructions"

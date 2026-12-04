@@ -181,6 +181,20 @@ const BUILTIN_PRICES: &[BuiltinModelPrice] = &[
         cache_write: 0.0,
     },
     BuiltinModelPrice {
+        id: "gpt-6.2-sol",
+        input: 2.0,
+        output: 10.0,
+        cache_read: 0.1,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
+        id: "gpt-6.2-astra",
+        input: 8.0,
+        output: 40.0,
+        cache_read: 0.4,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
         id: "codex-mini",
         input: 1.5,
         output: 6.0,
@@ -505,6 +519,21 @@ const BUILTIN_PRICES: &[BuiltinModelPrice] = &[
         cache_read: 0.044,
         cache_write: 0.0,
     },
+    // v4.1 Flash keeps the cheap Flash tier; only the version changes.
+    BuiltinModelPrice {
+        id: "deepseek-v4.1-flash",
+        input: 0.3,
+        output: 1.2,
+        cache_read: 0.006,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
+        id: "deepseek-v4.1-fast",
+        input: 0.6,
+        output: 2.4,
+        cache_read: 0.014,
+        cache_write: 0.0,
+    },
     // Zhipu GLM
     BuiltinModelPrice {
         id: "glm-4-plus",
@@ -630,6 +659,13 @@ const BUILTIN_PRICES: &[BuiltinModelPrice] = &[
         input: 0.15,
         output: 0.5,
         cache_read: 0.03,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
+        id: "glm-5.4",
+        input: 1.2,
+        output: 4.2,
+        cache_read: 0.3,
         cache_write: 0.0,
     },
     BuiltinModelPrice {
@@ -1064,6 +1100,46 @@ fn is_prefix_match(candidate: &str, canonical: &str) -> bool {
     matches!(rest.as_bytes().first(), Some(b'-' | b'.' | b'_'))
 }
 
+fn model_cost(rate: &BuiltinModelPrice) -> ModelCost {
+    ModelCost {
+        input: Some(rate.input),
+        output: Some(rate.output),
+        cache_read: Some(rate.cache_read),
+        cache_write: Some(rate.cache_write),
+    }
+}
+
+/// Drops dotted version segments (`deepseek-v4.1-flash` -> `deepseek-v4-flash`) so a
+/// newer minor release can still borrow its family's row before that row exists.
+fn collapse_version_dots(id: &str) -> String {
+    let chars: Vec<char> = id.chars().collect();
+    let mut out = String::with_capacity(id.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '.' && chars.get(i + 1).is_some_and(|c| c.is_ascii_digit()) {
+            // Skip the dot plus the digit run when it ends the id or starts a new segment.
+            let mut j = i + 1;
+            while chars.get(j).is_some_and(|c| c.is_ascii_digit()) {
+                j += 1;
+            }
+            if matches!(chars.get(j), None | Some('-' | '.' | '_')) {
+                i = j;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn longest_prefix_rate(candidate: &str) -> Option<&'static BuiltinModelPrice> {
+    BUILTIN_PRICES
+        .iter()
+        .filter(|p| is_prefix_match(candidate, p.id))
+        .max_by_key(|p| p.id.len())
+}
+
 pub fn lookup_builtin_model_cost(model_id: &str) -> Option<ModelCost> {
     let norm = normalize_model_key(model_id);
     if norm.is_empty() {
@@ -1071,25 +1147,26 @@ pub fn lookup_builtin_model_cost(model_id: &str) -> Option<ModelCost> {
     }
 
     if let Some(hit) = BUILTIN_PRICES.iter().find(|p| p.id == norm) {
-        return Some(ModelCost {
-            input: Some(hit.input),
-            output: Some(hit.output),
-            cache_read: Some(hit.cache_read),
-            cache_write: Some(hit.cache_write),
-        });
+        return Some(model_cost(hit));
     }
 
-    let best = BUILTIN_PRICES
-        .iter()
-        .filter(|p| is_prefix_match(&norm, p.id))
-        .max_by_key(|p| p.id.len())?;
+    // An unpublished version bump such as `deepseek-v4.2-flash` keeps its family tier
+    // instead of inheriting a shorter, pricier id (`deepseek-v4`) or no cost at all.
+    let collapsed = collapse_version_dots(&norm);
+    if collapsed != norm {
+        if let Some(hit) = BUILTIN_PRICES.iter().find(|p| p.id == collapsed) {
+            return Some(model_cost(hit));
+        }
+    }
 
-    Some(ModelCost {
-        input: Some(best.input),
-        output: Some(best.output),
-        cache_read: Some(best.cache_read),
-        cache_write: Some(best.cache_write),
-    })
+    let best = longest_prefix_rate(&norm).or_else(|| {
+        if collapsed != norm {
+            longest_prefix_rate(&collapsed)
+        } else {
+            None
+        }
+    })?;
+    Some(model_cost(best))
 }
 
 pub fn calculate_cost_usd(
@@ -1161,6 +1238,35 @@ mod tests {
         assert_eq!(
             lookup_builtin_model_cost("glm-4.7-flash").unwrap().input,
             Some(0.01)
+        );
+
+        // A dotted version bump is a new model version, not a variant: v4.1 Flash
+        // must keep Flash rates instead of inheriting the pricier `deepseek-v4` tier.
+        let v41_flash = lookup_builtin_model_cost("deepseek-v4.1-flash").unwrap();
+        assert_eq!(v41_flash.input, Some(0.3));
+        assert_eq!(v41_flash.output, Some(1.2));
+        assert_eq!(v41_flash.cache_read, Some(0.006));
+        assert_eq!(
+            lookup_builtin_model_cost("deepseek-v4.1-flash-1017")
+                .unwrap()
+                .input,
+            Some(0.3)
+        );
+        // Unknown dotted versions keep the family tier instead of inheriting a
+        // shorter, pricier id (`deepseek-v4` is the Pro tier).
+        assert_eq!(
+            lookup_builtin_model_cost("deepseek-v4.2-flash")
+                .unwrap()
+                .input,
+            Some(0.3)
+        );
+        assert_eq!(
+            lookup_builtin_model_cost("glm-5.4").unwrap().input,
+            Some(1.2)
+        );
+        assert_eq!(
+            lookup_builtin_model_cost("gpt-6.2-sol").unwrap().input,
+            Some(2.0)
         );
         assert!(!has_positive_model_cost(&ModelCost {
             input: Some(0.0),

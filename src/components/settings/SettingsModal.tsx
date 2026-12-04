@@ -11,6 +11,7 @@ import {
   Key,
   Keyboard,
   Loader2,
+  Megaphone,
   Minus,
   Monitor,
   Moon,
@@ -48,6 +49,7 @@ import { SkillsSettings } from "./SkillsSettings";
 import { UsageSettings } from "./UsageSettings";
 import { ArchivedSessionsSettings } from "./ArchivedSessionsSettings";
 import { TimelineSettings } from "./TimelineSettings";
+import { ProgressRulesSettings } from "./ProgressRulesSettings";
 import { ProjectTrustSettings } from "./ProjectTrustSettings";
 import { ProjectMcpSettings } from "./ProjectMcpSettings";
 import { WebSearchSettings } from "./WebSearchSettings";
@@ -61,6 +63,7 @@ interface NavItem {
     | "settings.nav.general"
     | "settings.nav.agent"
     | "settings.nav.timeline"
+    | "settings.nav.progressRules"
     | "settings.nav.models"
     | "settings.nav.usage"
     | "settings.nav.instructions"
@@ -96,6 +99,12 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
         labelKey: "settings.nav.timeline",
         keywords: "timeline tasks tree progress report schedule 时间线 任务树 进度条 报告",
         icon: GitBranch,
+      },
+      {
+        id: "progressRules",
+        labelKey: "settings.nav.progressRules",
+        keywords: "progress rules narration nudge gate silent steps discipline 过程纪律 提醒 硬闸 沉默 通报",
+        icon: Megaphone,
       },
       {
         id: "models",
@@ -1414,6 +1423,7 @@ export const SettingsModal: React.FC = () => {
 
             {section === "usage" && <UsageSettings />}
             {section === "timeline" && <TimelineSettings />}
+            {section === "progressRules" && <ProgressRulesSettings />}
 
             {section === "hotkeys" && (
               <div className="max-w-[640px] space-y-4 text-xs">

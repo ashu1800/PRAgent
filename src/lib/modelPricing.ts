@@ -38,6 +38,8 @@ const BUILTIN_PRICES: readonly BuiltinModelRate[] = [
   { id: "gpt-5.4-mini", input: 0.75, output: 4.5, cacheRead: 0.075, cacheWrite: 0 },
   { id: "gpt-5.4-nano", input: 0.2, output: 1.25, cacheRead: 0.02, cacheWrite: 0 },
   { id: "gpt-5.4-pro", input: 30.0, output: 180.0, cacheRead: 0, cacheWrite: 0 },
+  { id: "gpt-6.2-sol", input: 2.0, output: 10.0, cacheRead: 0.1, cacheWrite: 0 },
+  { id: "gpt-6.2-astra", input: 8.0, output: 40.0, cacheRead: 0.4, cacheWrite: 0 },
   { id: "codex-mini", input: 1.5, output: 6.0, cacheRead: 0.375, cacheWrite: 0 },
   { id: "o1", input: 15.0, output: 60.0, cacheRead: 7.5, cacheWrite: 0 },
   { id: "o1-pro", input: 150.0, output: 600.0, cacheRead: 0, cacheWrite: 0 },
@@ -90,6 +92,9 @@ const BUILTIN_PRICES: readonly BuiltinModelRate[] = [
   { id: "deepseek-v4", input: 1.32, output: 3.96, cacheRead: 0.044, cacheWrite: 0 },
   { id: "deepseek-v4-flash", input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0 },
   { id: "deepseek-v4-pro", input: 1.32, output: 3.96, cacheRead: 0.044, cacheWrite: 0 },
+  // v4.1 Flash keeps the cheap Flash tier; only the version changes.
+  { id: "deepseek-v4.1-flash", input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0 },
+  { id: "deepseek-v4.1-fast", input: 0.6, output: 2.4, cacheRead: 0.014, cacheWrite: 0 },
 
   // Zhipu GLM
   { id: "glm-4-plus", input: 0.7, output: 0.7, cacheRead: 0, cacheWrite: 0 },
@@ -110,6 +115,7 @@ const BUILTIN_PRICES: readonly BuiltinModelRate[] = [
   { id: "glm-5.2", input: 1.4, output: 4.4, cacheRead: 0.26, cacheWrite: 0 },
   { id: "glm-5.3", input: 1.4, output: 4.4, cacheRead: 0.26, cacheWrite: 0 },
   { id: "glm-5.3-flash", input: 0.15, output: 0.5, cacheRead: 0.03, cacheWrite: 0 },
+  { id: "glm-5.4", input: 1.2, output: 4.2, cacheRead: 0.3, cacheWrite: 0 },
   { id: "glm-5v-turbo", input: 1.2, output: 4.0, cacheRead: 0.24, cacheWrite: 0 },
 
   // Qwen
@@ -234,36 +240,52 @@ function isBoundaryPrefixMatch(candidate: string, canonical: string): boolean {
   return next === "-" || next === "." || next === "_";
 }
 
-export function lookupBuiltinModelCost(modelId: string): ModelCost | null {
-  const norm = normalizeModelKey(modelId);
-  if (!norm) return null;
+function toModelCost(rate: BuiltinModelRate): ModelCost {
+  return {
+    input: rate.input,
+    output: rate.output,
+    cacheRead: rate.cacheRead,
+    cacheWrite: rate.cacheWrite,
+  };
+}
 
-  const exact = BUILTIN_PRICES.find((p) => p.id === norm);
-  if (exact) {
-    return {
-      input: exact.input,
-      output: exact.output,
-      cacheRead: exact.cacheRead,
-      cacheWrite: exact.cacheWrite,
-    };
-  }
+/**
+ * Drops dotted version segments (`deepseek-v4.1-flash` -> `deepseek-v4-flash`) so a
+ * newer minor release can still borrow its family's row before that row exists.
+ */
+function collapseVersionDots(id: string): string {
+  return id.replace(/\.\d+(?=[-._]|$)/g, "");
+}
 
+function longestPrefixRate(candidate: string): BuiltinModelRate | null {
   let best: BuiltinModelRate | null = null;
   for (const entry of BUILTIN_PRICES) {
-    if (isBoundaryPrefixMatch(norm, entry.id)) {
+    if (isBoundaryPrefixMatch(candidate, entry.id)) {
       if (!best || entry.id.length > best.id.length) {
         best = entry;
       }
     }
   }
-  return best
-    ? {
-        input: best.input,
-        output: best.output,
-        cacheRead: best.cacheRead,
-        cacheWrite: best.cacheWrite,
-      }
-    : null;
+  return best;
+}
+
+export function lookupBuiltinModelCost(modelId: string): ModelCost | null {
+  const norm = normalizeModelKey(modelId);
+  if (!norm) return null;
+
+  const exact = BUILTIN_PRICES.find((p) => p.id === norm);
+  if (exact) return toModelCost(exact);
+
+  // An unpublished version bump such as `deepseek-v4.2-flash` keeps its family tier
+  // instead of inheriting a shorter, pricier id (`deepseek-v4`) or no cost at all.
+  const collapsed = collapseVersionDots(norm);
+  if (collapsed !== norm) {
+    const collapsedExact = BUILTIN_PRICES.find((p) => p.id === collapsed);
+    if (collapsedExact) return toModelCost(collapsedExact);
+  }
+
+  const best = longestPrefixRate(norm) ?? (collapsed !== norm ? longestPrefixRate(collapsed) : null);
+  return best ? toModelCost(best) : null;
 }
 
 export function calculateTokenCostUsd(

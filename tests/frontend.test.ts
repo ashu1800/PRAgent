@@ -164,6 +164,12 @@ import { mergeFileToolCalls } from "../src/lib/fileRowMerge.ts";
 import { DEFAULT_EXPERIENCE_PREFS, sanitizeExperiencePrefs } from "../src/lib/experiencePrefs.ts";
 import { getRevisionChain, isSupersededSessionPath, recordRevision } from "../src/lib/revisionHistory.ts";
 import {
+  DEFAULT_PROGRESS_EVERY_STEPS,
+  DEFAULT_PROGRESS_GATE_MESSAGE,
+  DEFAULT_PROGRESS_REMINDER,
+  DEFAULT_PROGRESS_TEXT,
+} from "../src/lib/progressRules.ts";
+import {
   bumpCargoTomlVersion,
   bumpJsonVersion,
   computeNextVersion,
@@ -1580,6 +1586,23 @@ describe("modelPricing", () => {
     assert.equal(lookupBuiltinModelCost("kimi-k2-turbo-preview")?.input, 0.6);
     assert.equal(lookupBuiltinModelCost("qwen3.5-plus")?.input, 0.4);
     assert.equal(lookupBuiltinModelCost("glm-4.7-flash")?.input, 0.01);
+
+    // A dotted version bump is a new model version, not a variant: v4.1 Flash must
+    // keep Flash rates instead of inheriting the much pricier `deepseek-v4` tier.
+    const v41Flash = lookupBuiltinModelCost("magpie/deepseek-v4.1-flash");
+    assert.ok(v41Flash);
+    assert.equal(v41Flash.input, 0.3);
+    assert.equal(v41Flash.output, 1.2);
+    assert.equal(v41Flash.cacheRead, 0.006);
+    assert.deepEqual(
+      lookupBuiltinModelCost("deepseek-v4.1-flash-1017"),
+      v41Flash
+    );
+    // An unknown dotted version keeps the family tier instead of inheriting a
+    // shorter, pricier id (`deepseek-v4` is the Pro tier).
+    assert.deepEqual(lookupBuiltinModelCost("deepseek-v4.2-flash"), v41Flash);
+    assert.equal(lookupBuiltinModelCost("glm-5.4")?.input, 1.2);
+    assert.equal(lookupBuiltinModelCost("gpt-6.2-sol")?.input, 2.0);
   });
 
   it("summarizes SessionPanel metrics with latest-turn cache hit rate and zero-cost fallback", () => {
@@ -2774,5 +2797,74 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
       chain.map((r) => r.sessionPath),
       ["/tmp/s1.jsonl", "/tmp/s2.jsonl", "/tmp/s3.jsonl"]
     );
+  });
+});
+
+describe("progress rules contract", () => {
+  it("keeps frontend defaults aligned with the Rust implementation", () => {
+    const rust = fs.readFileSync(
+      path.join(ROOT, "src-tauri/src/config/settings.rs"),
+      "utf8"
+    );
+
+    const rustSteps = /pub const DEFAULT_PROGRESS_EVERY_STEPS: u32 = (\d+);/.exec(rust);
+    assert.ok(rustSteps, "DEFAULT_PROGRESS_EVERY_STEPS missing in settings.rs");
+    assert.equal(String(DEFAULT_PROGRESS_EVERY_STEPS), rustSteps[1]);
+
+    // Every user-editable default text must exist verbatim on both sides, otherwise
+    // the settings page would show one string while the model receives another.
+    // Rust splits long literals across lines, so decode the literal first.
+    const rustStrConst = (name: string): string => {
+      const marker = `pub const ${name}: &str = "`;
+      const start = rust.indexOf(marker);
+      assert.ok(start >= 0, `${name} missing in settings.rs`);
+      let raw = "";
+      let i = start + marker.length;
+      while (i < rust.length && rust[i] !== '"') {
+        if (rust[i] === "\\") {
+          const next = rust[i + 1];
+          if (next === "\n" || next === "\r") {
+            // `\` + newline: line continuation, drops the newline and indentation.
+            i += next === "\r" && rust[i + 2] === "\n" ? 3 : 2;
+            continue;
+          }
+          if (next === "n") raw += "\n";
+          else if (next === "t") raw += "\t";
+          else raw += next;
+          i += 2;
+          continue;
+        }
+        raw += rust[i];
+        i += 1;
+      }
+      return raw;
+    };
+    const flatten = (value: string) => value.replace(/\s+/g, " ").trim();
+    for (const [name, value] of [
+      ["DEFAULT_PROGRESS_TEXT", DEFAULT_PROGRESS_TEXT],
+      ["DEFAULT_PROGRESS_REMINDER", DEFAULT_PROGRESS_REMINDER],
+      ["DEFAULT_PROGRESS_GATE_MESSAGE", DEFAULT_PROGRESS_GATE_MESSAGE],
+    ] as const) {
+      assert.equal(flatten(rustStrConst(name)), flatten(value), `${name} drifted`);
+    }
+  });
+
+  it("registers the settings section and its copy in both locales", () => {
+    const modal = fs.readFileSync(
+      path.join(ROOT, "src/components/settings/SettingsModal.tsx"),
+      "utf8"
+    );
+    assert.ok(modal.includes('id: "progressRules"'));
+    assert.ok(modal.includes('{section === "progressRules" && <ProgressRulesSettings />}'));
+    const store = fs.readFileSync(path.join(ROOT, "src/stores/useAppStore.ts"), "utf8");
+    assert.ok(store.includes('| "progressRules"'));
+
+    const i18n = fs.readFileSync(path.join(ROOT, "src/lib/i18n.ts"), "utf8");
+    const zhKeys = i18n.split("const en: Record<I18nKey, string>")[0];
+    const enKeys = i18n.split("const en: Record<I18nKey, string>")[1];
+    for (const key of ["title", "desc", "everySteps", "gate", "text", "reminder"]) {
+      assert.ok(zhKeys.includes(`"progressRules.${key}"`), `zh label progressRules.${key} missing`);
+      assert.ok(enKeys.includes(`"progressRules.${key}"`), `en label progressRules.${key} missing`);
+    }
   });
 });

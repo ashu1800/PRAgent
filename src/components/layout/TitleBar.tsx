@@ -306,7 +306,10 @@ export const TitleBar: React.FC = () => {
     "flex h-7 w-7 items-center justify-center rounded-[var(--ui-radius-pill)] text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary disabled:opacity-35 disabled:pointer-events-none";
 
   return (
-    <div className="relative flex h-[var(--ui-titlebar-h)] shrink-0 items-center bg-canvas select-none z-[45]">
+    <div
+      data-tauri-drag-region="deep"
+      className="relative flex h-[var(--ui-titlebar-h)] shrink-0 items-center bg-canvas select-none z-[45]"
+    >
       {remoteWorkspace && <Suspense fallback={null}><RemoteWorkspaceDialog key={remoteWorkspace} mode={remoteWorkspace} onClose={() => setRemoteWorkspace(undefined)} /></Suspense>}
       {/* Left segment matches sidebar width & surface */}
       <div
@@ -332,8 +335,13 @@ export const TitleBar: React.FC = () => {
 
           {menuOpen && (
             <>
-              <div className="fixed inset-0 z-40" onClick={() => setMenuOpen(false)} />
               <div
+                data-tauri-drag-region="false"
+                className="fixed inset-0 z-40"
+                onClick={() => setMenuOpen(false)}
+              />
+              <div
+                data-tauri-drag-region="false"
                 role="menu"
                 className="pragent-animate-popover absolute left-0 top-full z-50 mt-1 w-56 rounded-xl border-[0.5px] border-bd-strong bg-elevated p-1.5 text-xs text-tx-primary dsw-shadow-popover"
               >
@@ -592,8 +600,13 @@ export const TitleBar: React.FC = () => {
 
           {titleMenuOpen && (
             <>
-              <div className="fixed inset-0 z-40" onClick={closeTitleMenu} />
               <div
+                data-tauri-drag-region="false"
+                className="fixed inset-0 z-40"
+                onClick={closeTitleMenu}
+              />
+              <div
+                data-tauri-drag-region="false"
                 role="menu"
                 className="absolute left-0 top-full z-50 mt-1 w-[220px] rounded-xl border-[0.5px] border-bd-strong bg-elevated p-1.5 text-xs text-tx-primary dsw-shadow-popover"
               >
@@ -668,11 +681,9 @@ export const TitleBar: React.FC = () => {
         </div>
       )}
 
-      <div
-        data-tauri-drag-region
-        onDoubleClick={() => appWin.toggleMaximize().catch(() => {})}
-        className="h-full flex-1 cursor-default"
-      />
+      {/* Layout gap that keeps the window controls away from the title. The whole
+          titlebar is a deep drag region, so this spacer needs no drag attribute. */}
+      <div className="h-full flex-1" />
 
       {(updateStatus === "installed" ||
         updateStatus === "downloading" ||

@@ -86,7 +86,7 @@ export function TaskReminders() {
   }
 
   return (
-    <div ref={root} className="relative shrink-0" onKeyDown={(event) => {
+    <div ref={root} data-tauri-drag-region="false" className="relative shrink-0" onKeyDown={(event) => {
       if (event.key !== "Escape" || !open) return;
       event.preventDefault();
       event.stopPropagation();

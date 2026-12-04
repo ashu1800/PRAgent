@@ -9,6 +9,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::diagnostics::{RunErrorKind, RunRecorder};
+use crate::agent::progress_rules::{assistant_step_is_silent, is_gate_exempt, ProgressTracker};
 use crate::agent::state::{
     ActiveRunHandle, AppRuntimeState, PendingPlanReview, PendingSubagentInput, PendingToolApproval,
     PlanReviewDecision, QueuedInput, ToolApprovalDecision,
@@ -1082,6 +1083,7 @@ async fn run_loop(
         Option<String>,
         Option<String>,
         String,
+        String,
     );
     let mut cached_system_key: Option<SystemPromptCacheKey> = None;
     let mut cached_system_prompt = String::new();
@@ -1096,6 +1098,7 @@ async fn run_loop(
     };
     let project_mcp = project_mcp.as_ref();
     let mut turn_index = 0usize;
+    let mut progress_tracker = ProgressTracker::default();
     let mut active_fallback = None;
     let mut pending_switch = None;
     let mut stale_timeline_steps: u32 = 0;
@@ -1228,6 +1231,14 @@ async fn run_loop(
             mut api_key,
             mut model,
         } = resolve_turn_llm_setup(session_arc, options, active_fallback.is_none()).await?;
+        let progress_cfg = settings.progress_rules.clone().unwrap_or_default();
+        // Only the root agent advises the user directly; delegated agents report to
+        // their parent, so the section's `ask_user` guidance would be wrong there.
+        let progress_text = if options.subagent_meta.is_none() {
+            progress_cfg.effective_text()
+        } else {
+            String::new()
+        };
 
         if let Some((route, endpoint, api)) = &active_fallback {
             let resolved = tokio::select! {
@@ -1411,6 +1422,7 @@ async fn run_loop(
             options.custom_system_prompt.clone(),
             options.append_system_prompt.clone(),
             rules_fp,
+            progress_text.clone(),
         );
         if cached_system_key.as_ref() != Some(&sys_key) {
             cached_system_prompt = if workspace_read_only {
@@ -1482,6 +1494,12 @@ async fn run_loop(
         if team_enabled {
             system_prompt.push_str("\n\n");
             system_prompt.push_str(TEAM_POLICY_INSTRUCTIONS);
+        }
+        // Process discipline is a user preference: it is rendered on every request so
+        // conversation compaction can never summarize the rule away.
+        if !progress_text.is_empty() {
+            system_prompt.push_str("\n\n");
+            system_prompt.push_str(&progress_text);
         }
         if let Some(ref mandate) = options.mandate {
             system_prompt.push_str("\n\n");
@@ -1560,6 +1578,10 @@ async fn run_loop(
                 );
             }
         }
+
+        // Progress discipline: one reminder per silent run, injected as transient
+        // user context so it never pollutes the persisted conversation.
+        let progress_reminder = progress_tracker.take_reminder(&progress_cfg);
 
         // 3. Call LLM with retry & overflow recovery loop
         let retry_policy = resolve_provider_retry(
@@ -1663,6 +1685,10 @@ async fn run_loop(
                 timeline_reminder.as_deref(),
             ) {
                 append_transient_user_reminder(&mut req_messages, reminder);
+            }
+
+            if let Some(reminder) = progress_reminder.as_deref() {
+                append_transient_user_reminder(&mut req_messages, reminder.to_string());
             }
 
             // A stored level the active model no longer advertises is clamped to the nearest
@@ -2021,7 +2047,7 @@ async fn run_loop(
             }
         };
 
-        let (tool_calls, usage_opt, stop_reason) = match &assistant_msg {
+        let (tool_calls, usage_opt, stop_reason, step_silent) = match &assistant_msg {
             AgentMessage::Assistant {
                 content,
                 usage,
@@ -2043,9 +2069,10 @@ async fn run_loop(
                     tcs,
                     usage.clone(),
                     stop_reason.clone().unwrap_or(StopReason::Stop),
+                    assistant_step_is_silent(content),
                 )
             }
-            _ => (Vec::new(), None, StopReason::Stop),
+            _ => (Vec::new(), None, StopReason::Stop, false),
         };
 
         let (assistant_api, assistant_provider, assistant_model_id) = match &assistant_msg {
@@ -2081,6 +2108,37 @@ async fn run_loop(
         });
         if stop_reason == StopReason::Error {
             return Err(AppError::Llm("Model ended the turn with an error".into()));
+        }
+
+        // Progress discipline: every step is recorded so a narration that ends the
+        // turn also resets the counter (goal continuation and queued follow-ups
+        // re-enter the loop and must not inherit a stale silent run). Only a batch
+        // of tool calls can then be denied, so the model must narrate before it can
+        // retry. Delegated agents and `ask_user` batches are exempt: a child reports
+        // to its parent, and asking the human is not a progress step.
+        if !handle.cancel.is_cancelled() {
+            progress_tracker.record_step(step_silent, !tool_calls.is_empty());
+        }
+        if !tool_calls.is_empty() && !handle.cancel.is_cancelled() {
+            let gate_applicable = options.subagent_meta.is_none()
+                && tool_calls.iter().all(|(_, name, _)| !is_gate_exempt(name));
+            if gate_applicable && progress_tracker.should_gate(&progress_cfg) {
+                let message = progress_cfg.effective_gate_message();
+                for (tc_id, tc_name, _) in &tool_calls {
+                    persist_and_emit_tool_result(
+                        session_arc,
+                        channel,
+                        tc_id,
+                        tc_name,
+                        0,
+                        error_tool_output(message.clone()),
+                    )
+                    .await?;
+                }
+                progress_tracker.mark_gated();
+                session_arc.lock().await.sync_session_log()?;
+                continue;
+            }
         }
 
         // 4. Execute tool calls if any

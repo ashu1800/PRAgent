@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useI18n } from "@/lib/i18n";
 import {
   PROGRESS_STATES,
@@ -7,6 +8,9 @@ import {
   type ProgressStateKey,
 } from "@/lib/timeline";
 import type { TimelineTaskStatus } from "@/types/ipc";
+
+const VIEWPORT_PADDING = 8;
+const TOOLTIP_GAP = 6;
 
 const PART_LABEL_KEYS: Record<
   ProgressStateKey,
@@ -56,6 +60,13 @@ export const SegmentedProgress: React.FC<SegmentedProgressProps> = ({
     null
   );
   const [dismissed, setDismissed] = useState(false);
+  const [coords, setCoords] = useState<{ left: number; top: number; ready: boolean }>({
+    left: 0,
+    top: 0,
+    ready: false,
+  });
+  const barRef = useRef<HTMLDivElement>(null);
+  const tooltipRef = useRef<HTMLDivElement>(null);
 
   const segmented = parts !== undefined;
 
@@ -94,15 +105,59 @@ export const SegmentedProgress: React.FC<SegmentedProgressProps> = ({
     hovered === null
       ? breakdown
       : [describe(hovered.part), ...(hovered.expanded ? titles : [])].filter(Boolean).join("\n");
+  const tooltipOpen = segmented && hovered !== null && !dismissed && Boolean(tooltip);
 
   const clear = () => {
     setHovered(null);
     setDismissed(false);
   };
 
+  useEffect(() => {
+    if (!tooltipOpen) return;
+    const hide = () => {
+      setHovered(null);
+      setDismissed(false);
+    };
+    // Keep the fixed-position tooltip from drifting away from its anchor while
+    // the page or a scroll container moves underneath it.
+    window.addEventListener("scroll", hide, true);
+    window.addEventListener("resize", hide);
+    return () => {
+      window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("resize", hide);
+    };
+  }, [tooltipOpen]);
+
+  useLayoutEffect(() => {
+    if (!tooltipOpen || !tooltipRef.current || !barRef.current) return;
+    const barRect = barRef.current.getBoundingClientRect();
+    const tipRect = tooltipRef.current.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    let top = barRect.top - tipRect.height - TOOLTIP_GAP;
+    if (
+      top < VIEWPORT_PADDING &&
+      barRect.bottom + TOOLTIP_GAP + tipRect.height <= vh - VIEWPORT_PADDING
+    ) {
+      top = barRect.bottom + TOOLTIP_GAP;
+    }
+    const clampedTop = Math.max(
+      VIEWPORT_PADDING,
+      Math.min(Math.max(VIEWPORT_PADDING, vh - tipRect.height - VIEWPORT_PADDING), top)
+    );
+    const clampedLeft = Math.max(
+      VIEWPORT_PADDING,
+      Math.min(vw - tipRect.width - VIEWPORT_PADDING, barRect.left)
+    );
+
+    setCoords({ left: clampedLeft, top: clampedTop, ready: true });
+  }, [tooltip, tooltipOpen]);
+
   return (
-    <div className="relative w-full">
+    <div className="w-full">
       <div
+        ref={barRef}
         className={`group/prog flex w-full items-center overflow-hidden rounded-full bg-[var(--ui-track)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-1 focus-visible:outline-accent ${
           compact ? "h-1.5" : "h-2"
         }`}
@@ -178,14 +233,20 @@ export const SegmentedProgress: React.FC<SegmentedProgressProps> = ({
           })
         )}
       </div>
-      {segmented && hovered && !dismissed && tooltip && (
-        <div
-          role="tooltip"
-          className="pointer-events-none absolute left-0 bottom-full z-30 mb-1.5 max-w-xs whitespace-pre-line rounded-lg border border-bd-strong bg-elevated px-2.5 py-1.5 text-[11px] text-tx-primary dsw-shadow-popover"
-        >
-          {tooltip}
-        </div>
-      )}
+      {tooltipOpen && typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={tooltipRef}
+            role="tooltip"
+            style={{ left: coords.left, top: coords.top }}
+            className={`pointer-events-none fixed z-[120] max-w-xs whitespace-pre-line rounded-lg border border-bd-strong bg-elevated px-2.5 py-1.5 text-[11px] text-tx-primary dsw-shadow-popover transition-opacity duration-100 ${
+              coords.ready ? "opacity-100" : "opacity-0"
+            }`}
+          >
+            {tooltip}
+          </div>,
+          document.body
+        )}
     </div>
   );
 };
