@@ -110,6 +110,9 @@ export const api = {
   composerClipboardPaths(): Promise<string[]> {
     return invoke<string[]>("composer_clipboard_paths");
   },
+  copyImageToClipboard(payload: { data?: string; url?: string }): Promise<void> {
+    return invoke<void>("copy_image_to_clipboard", payload);
+  },
   // Agent
   agentPrompt(
     sessionId: string,

@@ -96,15 +96,17 @@ export default function RemoteWorkspaceDialog({ mode, onClose }: { mode: "wsl" |
       activeId.current = next.connectionId;
       setConnection(next);
       resetConnectedUi();
-      const tree = await api.remoteWorkspaceTree(next.connectionId);
+      // Independent round trips: fetch both together, but a git failure must not
+// block the file tree.
+      const [treeResult, gitResult] = await Promise.allSettled([
+        api.remoteWorkspaceTree(next.connectionId),
+        api.remoteWorkspaceGitStatus(next.connectionId),
+      ]);
       if (closed.current) return;
-      setFiles(tree);
-      try {
-        const status = await api.remoteWorkspaceGitStatus(next.connectionId);
-        if (!closed.current) setGit(status);
-      } catch (cause) {
-        if (!closed.current) setError(String(cause));
-      }
+      if (treeResult.status === "rejected") throw treeResult.reason;
+      setFiles(treeResult.value);
+      if (gitResult.status === "fulfilled") setGit(gitResult.value);
+      else setError(String(gitResult.reason));
     }, () => {
       activeId.current = undefined;
       setConnection(undefined);

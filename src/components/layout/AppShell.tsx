@@ -4,6 +4,7 @@ import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { appToast } from "@/lib/toast";
+import { filterScopedModels } from "@/lib/agentHelpers";
 import {
   canFitSessionPanel,
   DEFAULT_SESSION_PANEL_WIDTH,
@@ -156,20 +157,10 @@ export const AppShell: React.FC = () => {
       const cycleModel = async (delta: 1 | -1) => {
         if (!cfgBundle) return;
         const allConfigured = cfgBundle.resolvedProviders.flatMap((p) => p.models);
-        const scoped = cfgBundle.effectiveSettings.enabledModels;
-        const candidates =
-          scoped && scoped.length > 0
-            ? allConfigured.filter((m) => {
-                const full = `${m.provider}/${m.id}`.toLowerCase();
-                const mid = m.id.toLowerCase();
-                return scoped.some((raw) => {
-                  const p = raw.trim().toLowerCase();
-                  if (!p) return false;
-                  if (p.endsWith("/*")) return m.provider.toLowerCase() === p.slice(0, -2);
-                  return p.includes("/") ? full === p : mid === p;
-                });
-              })
-            : allConfigured;
+        const candidates = filterScopedModels(
+          allConfigured,
+          cfgBundle.effectiveSettings.enabledModels
+        );
         if (candidates.length === 0) return;
         const curIdx = candidates.findIndex(
           (m) =>

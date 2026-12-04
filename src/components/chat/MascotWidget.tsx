@@ -196,8 +196,6 @@ const MascotWidgetInner: React.FC<{
   const wasRunningRef = useRef(isRunning);
   const sleepingRef = useRef(sleeping);
   sleepingRef.current = sleeping;
-  const offsetRef = useRef(offset);
-  offsetRef.current = offset;
   const dragStateRef = useRef<{
     startX: number;
     startY: number;
@@ -268,8 +266,6 @@ const MascotWidgetInner: React.FC<{
     };
   }, [mascotKind, isRunning]);
 
-  const hidden = false;
-
   const hasToolRunning = Object.values(liveTools).some((lt) => lt.status === "running");
 
   let animKey: MascotFrame = idleVariant;
@@ -299,7 +295,6 @@ const MascotWidgetInner: React.FC<{
 
   // Sprite-sheet frame stepper (50ms uniform for Deepy, per-frame durs for Whalegirl)
   useEffect(() => {
-    if (hidden) return;
     if (isMotionReduced()) {
       setFrameIdx(sheet.still);
       return;
@@ -316,9 +311,7 @@ const MascotWidgetInner: React.FC<{
     const initialDelay = sheet.durs ? (sheet.durs[0] ?? 100) : DEEPY_FRAME_MS;
     timer = window.setTimeout(advance, initialDelay);
     return () => window.clearTimeout(timer);
-  }, [animKey, mascotKind, hidden, sheet]);
-
-  if (hidden) return null;
+  }, [animKey, mascotKind, sheet]);
 
   const scale = mascotKind === "whalegirl" ? 0.85 : 1.15;
   const cols = sheet.columns ?? 8;
@@ -384,7 +377,6 @@ const MascotWidgetInner: React.FC<{
               x: Math.max(-420, Math.min(40, d.origX + dx)),
               y: Math.max(-420, Math.min(20, d.origY + dy)),
             };
-            offsetRef.current = nextOffset;
             setOffset(nextOffset);
           }
         }}
@@ -403,7 +395,6 @@ const MascotWidgetInner: React.FC<{
               x: Math.max(-420, Math.min(40, d.origX + dx)),
               y: Math.max(-420, Math.min(20, d.origY + dy)),
             };
-            offsetRef.current = finalOffset;
             setOffset(finalOffset);
             try {
               localStorage.setItem(POS_STORAGE_KEY, JSON.stringify(finalOffset));

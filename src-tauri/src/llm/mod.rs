@@ -230,6 +230,37 @@ pub enum LlmStreamEvent {
     },
 }
 
+/// Rejects a non-2xx or non-SSE response by sending one `Error` event.
+///
+/// Returns `Some(response)` only when the caller may start streaming. `label`
+/// (e.g. "Anthropic") keeps each provider's user-visible error message intact.
+pub async fn fail_unless_stream(
+    tx: &mpsc::UnboundedSender<LlmStreamEvent>,
+    label: &str,
+    response: reqwest::Response,
+) -> Option<reqwest::Response> {
+    let status = response.status().as_u16();
+    if !response.status().is_success() {
+        let retry_after = parse_retry_after_ms(response.headers());
+        let err_text = sanitize_error_body(&response.text().await.unwrap_or_default());
+        let _ = tx.send(LlmStreamEvent::Error {
+            message: format!("{label} HTTP {status}: {err_text}"),
+            retryable: is_retryable_status(status),
+            retry_after_ms: retry_after,
+        });
+        return None;
+    }
+    if let Err(content_type) = ensure_sse_content_type(&response) {
+        let _ = tx.send(LlmStreamEvent::Error {
+            message: format!("{label} returned non-SSE response (HTTP {status}, {content_type})"),
+            retryable: false,
+            retry_after_ms: None,
+        });
+        return None;
+    }
+    Some(response)
+}
+
 /// Rejects a successful HTTP response that is not an SSE stream (e.g. an HTML proxy page).
 pub fn ensure_sse_content_type(response: &reqwest::Response) -> Result<(), String> {
     let content_type = response

@@ -157,12 +157,13 @@ jobs:
         shell: bash
         run: |
           TAG_REF="refs/tags/$RELEASE_TAG"
-          RAW="$(git for-each-ref "$TAG_REF" --format='%(contents)' | sed '/^[[:space:]]*$/d')"
-          if [ -z "$RAW" ] || [ "$RAW" = "Release $RELEASE_TAG" ]; then
-            RAW="$(git log -1 --format=%B HEAD | sed '/^[[:space:]]*$/d')"
+          RAW="$(git for-each-ref "$TAG_REF" --format='%(contents)')"
+          if [ -z "$(printf '%s' "$RAW" | tr -d '[:space:]')" ] || [ "$(printf '%s' "$RAW" | head -n1)" = "Release $RELEASE_TAG" ]; then
+            RAW="$(git log -1 --format=%B HEAD)"
           fi
-          NOTES="$(printf '%s\n' "$RAW" | sed -E '1s/^Release v?[0-9]+\.[0-9]+\.[0-9]+:[[:space:]]*//')"
-          if [ -z "$NOTES" ]; then
+          # Keep blank lines and list markers: the release body is rendered as Markdown.
+          NOTES="$(printf '%s\n' "$RAW" | sed -E '1s/^Release v?[0-9]+\.[0-9]+\.[0-9]+:[[:space:]]*//' | sed -e 's/[[:space:]]*$//' | cat -s)"
+          if [ -z "$(printf '%s' "$NOTES" | tr -d '[:space:]')" ]; then
             NOTES="PRAgent ${RELEASE_TAG} 更新"
           fi
           DELIMITER="$(node -p 'require("node:crypto").randomUUID()')"

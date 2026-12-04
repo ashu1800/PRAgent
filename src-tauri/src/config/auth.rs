@@ -138,14 +138,6 @@ pub(crate) fn read_local_secret(value: &str) -> Option<String> {
     }
 }
 
-fn protect_secret_for_disk(raw: &str) -> AppResult<String> {
-    // auth.json is shared with native Pi, which expects plaintext API keys. Keep the
-    // "dpapi:v1:" reader below for credentials written by older PRAgent builds; the next
-    // save migrates them back to the Pi-compatible plaintext representation.
-    let _ = DPAPI_PREFIX;
-    Ok(raw.to_string())
-}
-
 fn unprotect_secret_from_disk(stored: &str) -> String {
     if !stored.starts_with(DPAPI_PREFIX) {
         return stored.to_string();
@@ -235,27 +227,10 @@ impl AuthStore {
     }
 
     pub fn save(&self, path: &Path) -> AppResult<()> {
-        let mut disk_entries = self.entries.clone();
-        for cred in disk_entries.values_mut() {
-            match cred {
-                AuthCredential::ApiKey { key } => {
-                    *key = protect_secret_for_disk(key)?;
-                }
-                AuthCredential::Oauth {
-                    access_token,
-                    refresh_token,
-                    ..
-                } => {
-                    if let Some(tok) = access_token {
-                        *tok = protect_secret_for_disk(tok)?;
-                    }
-                    if let Some(rt) = refresh_token {
-                        *rt = protect_secret_for_disk(rt)?;
-                    }
-                }
-            }
-        }
-        let json = serde_json::to_string_pretty(&disk_entries)?;
+        // auth.json is shared with native Pi, which expects plaintext API keys.
+        // The "dpapi:v1:" reader in `load` still migrates credentials written by
+        // older PRAgent builds back to that representation on the next save.
+        let json = serde_json::to_string_pretty(self)?;
         crate::config::write_file_atomic_private(path, json.as_bytes())?;
         Ok(())
     }

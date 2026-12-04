@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::paths::PiPaths;
 use crate::config::project_trust::{contained_path, ProjectTrust};
 use crate::config::settings::{load_settings, DEFAULT_PROJECT_DOC_MAX_BYTES};
+use crate::tools::truncate_utf8_prefix;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -322,17 +323,6 @@ fn pick_first_non_empty_in_dir(
 
 fn normalize_dir_key(dir: &Path) -> PathBuf {
     std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
-}
-
-fn truncate_utf8_prefix(s: &str, max_bytes: usize) -> &str {
-    if s.len() <= max_bytes {
-        return s;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
 }
 
 /// Checks for global SYSTEM.md and APPEND_SYSTEM.md overrides (~/.pragent/).

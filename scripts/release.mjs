@@ -14,6 +14,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { parseReleaseMessage } from "./releaseNotes.mjs";
+
 const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)$/;
 
 /**
@@ -464,9 +466,9 @@ async function main() {
   const manifests = readCurrentVersions(rootDir);
   const nextVersion = computeNextVersion(manifests.currentVersion, opts.target);
   const tag = `v${nextVersion}`;
-  const commitMsg = opts.message
-    ? `Release ${tag}: ${opts.message}`
-    : `Release ${tag}`;
+  const { subject, body: commitBody, notes } = parseReleaseMessage(opts.message);
+  const commitMsg = subject ? `Release ${tag}: ${subject}` : `Release ${tag}`;
+  const tagMessage = notes || `Release ${tag}`;
 
   assertTagAvailable(rootDir, tag, opts.noPush);
 
@@ -474,6 +476,9 @@ async function main() {
   console.log(`Branch:  ${branch}`);
   console.log(`Version: ${manifests.currentVersion} -> ${nextVersion} (tag: ${tag})`);
   console.log(`Commit:  ${commitMsg}`);
+  if (notes) {
+    console.log(`Notes:   ${notes.split("\n").length} line(s) of Markdown`);
+  }
   console.log(`Checks:  ${opts.skipChecks ? "SKIPPED (--skip-checks)" : "full frontend + Rust gate"}`);
   console.log(`Push:    ${opts.noPush ? "LOCAL ONLY (--no-push)" : `origin ${branch} ${tag}`}`);
   console.log(
@@ -538,8 +543,12 @@ async function main() {
   }
 
   runInherit("git", ["add", "-A"], rootDir);
-  runInherit("git", ["commit", "-m", commitMsg], rootDir);
-  runInherit("git", ["tag", "-a", tag, "-m", commitMsg], rootDir);
+  const commitArgs = ["commit", "-m", commitMsg];
+  if (commitBody) commitArgs.push("-m", commitBody);
+  runInherit("git", commitArgs, rootDir);
+  // The annotated tag message is the source of the GitHub Release body, so it
+  // receives the formatted Markdown notes instead of the one-line commit subject.
+  runInherit("git", ["tag", "-a", tag, "-m", tagMessage], rootDir);
 
   if (!opts.noPush) {
     runInherit("git", ["push", "--atomic", "origin", branch, tag], rootDir);

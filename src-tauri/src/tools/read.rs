@@ -447,11 +447,5 @@ pub fn image_mime_for_path(path: &std::path::Path) -> Option<&'static str> {
 }
 
 fn err_output(msg: &str) -> ToolExecutionOutput {
-    ToolExecutionOutput {
-        content: vec![ToolResultContentPart::Text {
-            text: msg.to_string(),
-        }],
-        is_error: true,
-        details: None,
-    }
+    ToolExecutionOutput::error(msg)
 }

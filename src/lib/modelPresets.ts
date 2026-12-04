@@ -2,7 +2,7 @@ import type { ApiProtocol, ModelPreset, ReasoningLevelOption, ResolvedModel, Thi
 
 export const MODEL_PRESET_SLOTS = ["fast", "deep", "review"] as const;
 
-const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 function toLevelOptions(levels: readonly string[]): ReasoningLevelOption[] {
   return levels.map((level) => ({ level, apiValue: level }));

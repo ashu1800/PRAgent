@@ -13,7 +13,7 @@
     "build": "tsc && vite build",
     "build:vite": "vite build",
     "lint": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test tests/frontend.test.ts",
+    "test": "node --experimental-strip-types --test tests/frontend.test.ts tests/release-notes.test.mjs",
     "test:visual": "playwright test",
     "preview": "vite preview",
     "release": "node scripts/release.mjs",

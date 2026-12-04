@@ -10,8 +10,9 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::runner::{AgentStreamEvent, EventSink};
 use crate::agent::user_question::PendingUserQuestion;
 use crate::llm::{AgentMessage, ImageAttachment, UserContentPart};
+use crate::session::goal::{pause_goal_on_abort, GoalState};
 use crate::session::manager::SessionManager;
-use crate::session::schema::MessageSource;
+use crate::session::schema::{MessageSource, SessionPayload};
 use crate::tools::jobs::{JobWakeInbox, JobWakeNotice};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -223,6 +224,29 @@ impl ActiveRunHandle {
         if let Some(ref sink) = *self.event_sink.lock().unwrap_or_else(|e| e.into_inner()) {
             sink.send(event);
         }
+    }
+}
+
+impl AppRuntimeState {
+    /// Pauses the session's goal when the user stops the run.
+    ///
+    /// Stopping the conversation must also stop the autonomous goal loop, so an
+    /// `Active` goal is moved to `Paused` here and persisted. Returns the new
+    /// state so callers can broadcast `GoalUpdated` to the UI.
+    pub async fn pause_active_goal(&self, session_id: &str) -> Option<GoalState> {
+        let session_arc = self
+            .sessions
+            .get(session_id)
+            .map(|entry| Arc::clone(entry.value()))?;
+        let mut mgr = session_arc.lock().await;
+        let next = pause_goal_on_abort(mgr.last_goal_state().as_ref())?;
+        if let Err(error) = mgr.append_payload(SessionPayload::GoalUpdate {
+            goal: Some(next.clone()),
+        }) {
+            eprintln!("failed to persist paused goal for session {session_id}: {error}");
+            return None;
+        }
+        Some(next)
     }
 }
 

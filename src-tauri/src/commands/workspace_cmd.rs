@@ -29,11 +29,15 @@ pub async fn workspace_list_tree(
     rel_path: Option<String>,
     max_depth: Option<usize>,
 ) -> AppResult<Vec<FileTreeNode>> {
-    list_workspace_tree(
-        &PathBuf::from(cwd),
-        rel_path.as_deref(),
-        max_depth.unwrap_or(2),
-    )
+    tokio::task::spawn_blocking(move || {
+        list_workspace_tree(
+            &PathBuf::from(cwd),
+            rel_path.as_deref(),
+            max_depth.unwrap_or(2),
+        )
+    })
+    .await
+    .map_err(|e| AppError::Tool(format!("list tree task failed: {e}")))?
 }
 
 #[tauri::command]
@@ -42,11 +46,15 @@ pub async fn workspace_search_files(
     query: String,
     limit: Option<usize>,
 ) -> AppResult<Vec<String>> {
-    Ok(search_workspace_files(
-        &PathBuf::from(cwd),
-        &query,
-        limit.unwrap_or(50),
-    ))
+    tokio::task::spawn_blocking(move || {
+        Ok(search_workspace_files(
+            &PathBuf::from(cwd),
+            &query,
+            limit.unwrap_or(50),
+        ))
+    })
+    .await
+    .map_err(|e| AppError::Tool(format!("file search task failed: {e}")))?
 }
 
 /// Open a directory in the OS file manager. Directories only, so the frontend
@@ -68,7 +76,9 @@ pub async fn workspace_read_file_preview(
     cwd: String,
     path: String,
 ) -> AppResult<FilePreviewPayload> {
-    read_file_preview(&PathBuf::from(cwd), &path)
+    tokio::task::spawn_blocking(move || read_file_preview(&PathBuf::from(cwd), &path))
+        .await
+        .map_err(|e| AppError::Tool(format!("file preview task failed: {e}")))?
 }
 
 #[tauri::command]

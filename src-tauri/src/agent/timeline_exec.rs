@@ -7,7 +7,6 @@ use serde_json::{json, Value};
 use crate::agent::runner::{AgentStreamEvent, EventSink};
 use crate::config::settings::PiSettings;
 use crate::error::AppResult;
-use crate::llm::ToolResultContentPart;
 use crate::session::manager::SessionManager;
 use crate::session::schema::SessionPayload;
 use crate::session::timeline::{
@@ -18,21 +17,11 @@ use crate::session::timeline::{
 use crate::tools::ToolExecutionOutput;
 
 fn ok_json(val: Value, details: Option<Value>) -> ToolExecutionOutput {
-    ToolExecutionOutput {
-        content: vec![ToolResultContentPart::Text {
-            text: serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string()),
-        }],
-        is_error: false,
-        details,
-    }
+    ToolExecutionOutput::json(&val, details)
 }
 
 fn err_text(msg: impl Into<String>) -> ToolExecutionOutput {
-    ToolExecutionOutput {
-        content: vec![ToolResultContentPart::Text { text: msg.into() }],
-        is_error: true,
-        details: None,
-    }
+    ToolExecutionOutput::error(msg)
 }
 
 pub async fn handle_timeline_tool(
@@ -860,6 +849,7 @@ pub fn build_timeline_turn_reminder(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::llm::ToolResultContentPart;
 
     async fn tree_with_one_task() -> (Arc<tokio::sync::Mutex<SessionManager>>, EventSink) {
         let dir = std::env::temp_dir().join(format!("pragent_tl_{}", uuid::Uuid::new_v4()));

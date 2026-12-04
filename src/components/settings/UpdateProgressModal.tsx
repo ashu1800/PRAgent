@@ -12,6 +12,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { useI18n } from "@/lib/i18n";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { useUpdateStore } from "@/stores/useUpdateStore";
+import { ReleaseNotes } from "@/components/ui/ReleaseNotes";
 
 function formatMb(bytes: number): string {
   if (bytes < 1024 * 1024) {
@@ -192,9 +193,10 @@ export const UpdateProgressModal: React.FC = () => {
               <div className="text-[11px] font-medium text-tx-muted">
                 {t("settings.updates.notesLabel")}
               </div>
-              <pre className="max-h-36 overflow-y-auto rounded-xl border border-bd-subtle bg-surface/70 p-3 font-sans text-[11.5px] leading-relaxed text-tx-secondary whitespace-pre-wrap break-words">
-                {availableUpdate.notes}
-              </pre>
+              <ReleaseNotes
+                notes={availableUpdate.notes}
+                className="max-h-40 overflow-y-auto rounded-xl border border-bd-subtle bg-surface/70 px-3 py-2.5 text-[11.5px] text-tx-secondary"
+              />
             </div>
           )}
         </div>

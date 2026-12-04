@@ -4,12 +4,11 @@ import { X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { toImageDataUrl } from "@/lib/imageData";
+import { copyImageOnContextMenu } from "@/lib/imageClipboard";
+import type { ImageAttachment } from "@/types/ipc";
 
-export interface PreviewImageData {
-  data: string;
-  mimeType: string;
-  name?: string;
-}
+export type PreviewImageData = ImageAttachment;
 
 interface ImagePreviewModalProps {
   image: PreviewImageData | null;
@@ -61,9 +60,11 @@ export function ImagePreviewModal({ image, onClose }: ImagePreviewModalProps) {
         onClick={(event) => event.stopPropagation()}
       >
         <img
-          src={`data:${image.mimeType};base64,${image.data}`}
+          src={toImageDataUrl(image)}
           alt={image.name || t("composer.previewImage")}
-          className="max-h-[85vh] max-w-[90vw] rounded-xl object-contain shadow-2xl"
+          title={t("imageCopy.hint")}
+          onContextMenu={copyImageOnContextMenu}
+          className="max-h-[85vh] max-w-[90vw] cursor-default rounded-xl object-contain shadow-2xl"
         />
         <Tooltip content={t("composer.closePreview")}>
           <button

@@ -115,13 +115,6 @@ async fn execute_inner(
     let handle = ActiveRunHandle::new(run_id.clone());
     let run_cancel = handle.cancel.clone();
     let _cancel_guard = run_cancel.clone().drop_guard();
-    tokio::spawn({
-        let parent_cancel = cancel.clone();
-        async move {
-            parent_cancel.cancelled().await;
-            run_cancel.cancel();
-        }
-    });
 
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<AgentStreamEvent>();
     let runner_handle = tokio::spawn(start_agent_run_with_sink(

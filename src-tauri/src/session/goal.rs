@@ -100,6 +100,34 @@ pub fn agent_create_goal(
 }
 
 /// Validates compare-and-set revision and applies a model-initiated `update_goal` transition.
+/// Shared `edit` transition for the model and human entry points.
+fn apply_goal_edit(next: &mut GoalState, objective: Option<&str>, max_goal_rounds: Option<u32>) {
+    if let Some(obj) = objective.map(str::trim).filter(|s| !s.is_empty()) {
+        next.objective = obj.to_string();
+    }
+    if let Some(max_r) = max_goal_rounds {
+        next.max_goal_rounds = max_r.clamp(1, 2000);
+        // Clear stale round-limit block when cap is raised above rounds_used
+        if next.phase == GoalPhase::Blocked
+            && next.blocked_code.as_deref() == Some("round-limit")
+            && next.max_goal_rounds > next.rounds_used
+        {
+            next.phase = GoalPhase::Active;
+            next.blocked_code = None;
+            next.blocked_reason = None;
+        }
+    }
+}
+
+/// Shared `pause` transition: clone, flip phase, and bump revision/time.
+fn paused_goal(prev: &GoalState, now: i64) -> GoalState {
+    let mut next = prev.clone();
+    next.phase = GoalPhase::Paused;
+    next.revision += 1;
+    next.updated_at = now;
+    next
+}
+
 pub fn agent_update_goal(
     current: Option<&GoalState>,
     args: AgentUpdateGoalArgs,
@@ -124,28 +152,7 @@ pub fn agent_update_goal(
     let now = Utc::now().timestamp_millis();
 
     match args.action.trim() {
-        "edit" => {
-            if let Some(obj) = args
-                .objective
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                next.objective = obj.to_string();
-            }
-            if let Some(max_r) = args.max_goal_rounds {
-                next.max_goal_rounds = max_r.clamp(1, 2000);
-                // Clear stale round-limit block when cap is raised above rounds_used
-                if next.phase == GoalPhase::Blocked
-                    && next.blocked_code.as_deref() == Some("round-limit")
-                    && next.max_goal_rounds > next.rounds_used
-                {
-                    next.phase = GoalPhase::Active;
-                    next.blocked_code = None;
-                    next.blocked_reason = None;
-                }
-            }
-        }
+        "edit" => apply_goal_edit(&mut next, args.objective.as_deref(), args.max_goal_rounds),
         "pause" => {
             next.phase = GoalPhase::Paused;
         }
@@ -203,6 +210,16 @@ pub fn agent_update_goal(
 }
 
 /// Applies a direct human command (`/goal ...` or UI Goal Bar button) without revision errors.
+/// Pauses an `Active` goal when the user stops the run.
+///
+/// Stopping the conversation must also stop the autonomous goal loop: otherwise
+/// the next turn ends with a `<goal_continue>` nudge and rounds keep spawning on
+/// their own. Non-active phases (paused / blocked / complete) are left untouched.
+pub fn pause_goal_on_abort(current: Option<&GoalState>) -> Option<GoalState> {
+    let prev = current.filter(|goal| goal.phase == GoalPhase::Active)?;
+    Some(paused_goal(prev, Utc::now().timestamp_millis()))
+}
+
 pub fn human_goal_action(
     current: Option<&GoalState>,
     action: &str,
@@ -225,31 +242,14 @@ pub fn human_goal_action(
         "edit" => {
             let prev = current.ok_or_else(|| "No active goal to edit.".to_string())?;
             let mut next = prev.clone();
-            if let Some(obj) = objective.map(str::trim).filter(|s| !s.is_empty()) {
-                next.objective = obj.to_string();
-            }
-            if let Some(max_r) = max_goal_rounds {
-                next.max_goal_rounds = max_r.clamp(1, 2000);
-                if next.phase == GoalPhase::Blocked
-                    && next.blocked_code.as_deref() == Some("round-limit")
-                    && next.max_goal_rounds > next.rounds_used
-                {
-                    next.phase = GoalPhase::Active;
-                    next.blocked_code = None;
-                    next.blocked_reason = None;
-                }
-            }
+            apply_goal_edit(&mut next, objective, max_goal_rounds);
             next.revision += 1;
             next.updated_at = now;
             Ok(Some(next))
         }
         "pause" => {
             let prev = current.ok_or_else(|| "No goal to pause.".to_string())?;
-            let mut next = prev.clone();
-            next.phase = GoalPhase::Paused;
-            next.revision += 1;
-            next.updated_at = now;
-            Ok(Some(next))
+            Ok(Some(paused_goal(prev, now)))
         }
         "resume" => {
             let prev = current.ok_or_else(|| "No goal to resume.".to_string())?;
@@ -302,5 +302,30 @@ pub fn advance_continuation_round(goal: &GoalState) -> (GoalState, bool) {
     } else {
         next.rounds_used += 1;
         (next, true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{pause_goal_on_abort, GoalPhase, GoalState};
+
+    #[test]
+    fn pauses_an_active_goal_and_bumps_revision() {
+        let goal = GoalState::new("finish the task".to_string(), 32);
+        let paused = pause_goal_on_abort(Some(&goal)).expect("active goal pauses");
+        assert_eq!(paused.phase, GoalPhase::Paused);
+        assert_eq!(paused.revision, goal.revision + 1);
+        assert_eq!(paused.goal_id, goal.goal_id);
+        assert!(paused.updated_at >= goal.updated_at);
+    }
+
+    #[test]
+    fn leaves_non_active_phases_untouched() {
+        for phase in [GoalPhase::Paused, GoalPhase::Blocked, GoalPhase::Complete] {
+            let mut goal = GoalState::new("obj".to_string(), 8);
+            goal.phase = phase;
+            assert_eq!(pause_goal_on_abort(Some(&goal)), None);
+        }
+        assert_eq!(pause_goal_on_abort(None), None);
     }
 }

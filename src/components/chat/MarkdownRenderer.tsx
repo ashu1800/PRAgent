@@ -7,6 +7,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { Check, Copy } from "lucide-react";
 import { highlightCodeHtml, peekHighlightedHtml } from "@/lib/shiki";
 import { safeCopyText } from "@/lib/clipboard";
+import { copyImageOnContextMenu } from "@/lib/imageClipboard";
 import { splitStreamingMarkdownBlocks } from "@/lib/markdownBlocks";
 import { remarkGithubAlerts, type GithubAlertKind } from "@/lib/markdownAlerts";
 import { remarkMarkdownFileLinks } from "@/lib/markdownFileLinks";
@@ -227,6 +228,16 @@ const MARKDOWN_COMPONENTS: Components = {
           ),
           p: ({ children }) => (
             <p className="leading-[calc(var(--dsw-font-size-base)+10px)]">{children}</p>
+          ),
+          img: ({ src, alt, title }) => (
+            <img
+              src={src}
+              alt={alt ?? ""}
+              title={title ?? alt ?? undefined}
+              loading="lazy"
+              onContextMenu={src ? copyImageOnContextMenu : undefined}
+              className="my-1.5 max-w-full rounded-lg border-[0.5px] border-bd-strong"
+            />
           ),
           ul: ({ children }) => (
             <ul className="list-disc pl-5 space-y-1 marker:text-tx-tertiary">{children}</ul>

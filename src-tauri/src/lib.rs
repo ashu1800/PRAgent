@@ -92,6 +92,7 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::agent_cmd::agent_prompt,
             commands::agent_cmd::agent_retry,
             commands::clipboard_cmd::composer_clipboard_paths,
+            commands::clipboard_cmd::copy_image_to_clipboard,
             commands::agent_cmd::agent_run_report,
             commands::agent_cmd::agent_abort,
             commands::agent_cmd::agent_remove_queued,

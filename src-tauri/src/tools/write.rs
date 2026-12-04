@@ -41,48 +41,28 @@ impl AgentTool for WriteTool {
             .unwrap_or("")
             .trim();
         let Some(content) = args.get("content").and_then(|v| v.as_str()) else {
-            return Ok(ToolExecutionOutput {
-                content: vec![ToolResultContentPart::Text {
-                    text: "Missing required parameter: content".to_string(),
-                }],
-                is_error: true,
-                details: None,
-            });
+            return Ok(ToolExecutionOutput::error(
+                "Missing required parameter: content",
+            ));
         };
         if raw_path.is_empty() {
-            return Ok(ToolExecutionOutput {
-                content: vec![ToolResultContentPart::Text {
-                    text: "Missing required parameter: path".to_string(),
-                }],
-                is_error: true,
-                details: None,
-            });
+            return Ok(ToolExecutionOutput::error(
+                "Missing required parameter: path",
+            ));
         }
 
         let _mutation = FILE_MUTATION_LOCK.lock().await;
         let resolved = match resolve_workspace_write_path(ctx, raw_path) {
             Ok(p) => p,
             Err(e) => {
-                return Ok(ToolExecutionOutput {
-                    content: vec![ToolResultContentPart::Text {
-                        text: format!("Access denied: {e}"),
-                    }],
-                    is_error: true,
-                    details: None,
-                });
+                return Ok(ToolExecutionOutput::error(format!("Access denied: {e}")));
             }
         };
         if resolved.exists() && resolved.is_dir() {
-            return Ok(ToolExecutionOutput {
-                content: vec![ToolResultContentPart::Text {
-                    text: format!(
-                        "Path is a directory, not a file: {}",
-                        format_display_path(&resolved)
-                    ),
-                }],
-                is_error: true,
-                details: None,
-            });
+            return Ok(ToolExecutionOutput::error(format!(
+                "Path is a directory, not a file: {}",
+                format_display_path(&resolved)
+            )));
         }
         if let Some(parent) = resolved.parent() {
             tokio::fs::create_dir_all(parent).await?;
@@ -117,21 +97,13 @@ impl AgentTool for WriteTool {
                     }
                 }
                 if let Some(err_hint) = detect_non_utf8_overwrite_hint(&sample, &resolved) {
-                    return Ok(ToolExecutionOutput {
-                        content: vec![ToolResultContentPart::Text { text: err_hint }],
-                        is_error: true,
-                        details: None,
-                    });
+                    return Ok(ToolExecutionOutput::error(err_hint));
                 }
                 None
             } else {
                 let raw_bytes = tokio::fs::read(&resolved).await?;
                 if let Some(err_hint) = detect_non_utf8_overwrite_hint(&raw_bytes, &resolved) {
-                    return Ok(ToolExecutionOutput {
-                        content: vec![ToolResultContentPart::Text { text: err_hint }],
-                        is_error: true,
-                        details: None,
-                    });
+                    return Ok(ToolExecutionOutput::error(err_hint));
                 }
                 String::from_utf8(raw_bytes).ok()
             }

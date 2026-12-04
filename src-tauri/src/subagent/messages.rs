@@ -142,16 +142,7 @@ pub fn create_settlement_notice(
 
     if let Some(diag) = diagnostic.map(str::trim).filter(|s| !s.is_empty()) {
         // Limit diagnostic text to 4096 UTF-8 bytes to mirror DSH bounds.
-        let bounded = if diag.len() <= 4096 {
-            diag
-        } else {
-            let mut end = 4096;
-            while end > 0 && !diag.is_char_boundary(end) {
-                end -= 1;
-            }
-            &diag[..end]
-        };
-        blocks.push(bounded.to_string());
+        blocks.push(crate::tools::truncate_utf8_prefix(diag, 4096).to_string());
     }
 
     let source = MessageSource::SubagentSettled {

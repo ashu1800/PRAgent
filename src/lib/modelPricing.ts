@@ -269,7 +269,19 @@ function longestPrefixRate(candidate: string): BuiltinModelRate | null {
   return best;
 }
 
+// The built-in table is static, so a resolved id keeps the same rate for the
+// whole session; the cache matters because this runs per assistant entry.
+const MODEL_COST_CACHE = new Map<string, ModelCost | null>();
+
 export function lookupBuiltinModelCost(modelId: string): ModelCost | null {
+  const cached = MODEL_COST_CACHE.get(modelId);
+  if (cached !== undefined) return cached;
+  const resolved = computeBuiltinModelCost(modelId);
+  MODEL_COST_CACHE.set(modelId, resolved);
+  return resolved;
+}
+
+function computeBuiltinModelCost(modelId: string): ModelCost | null {
   const norm = normalizeModelKey(modelId);
   if (!norm) return null;
 

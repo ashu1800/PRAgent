@@ -151,7 +151,7 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
   );
 
   const userEntries = entries.filter(isUserEntry);
-  const turnAssistants = entries.filter(isAssistantEntry);
+  const turnAssistants = useMemo(() => entries.filter(isAssistantEntry), [entries]);
   const lastAssistantEntry = turnAssistants[turnAssistants.length - 1];
   const isAbortedTurn =
     completed &&

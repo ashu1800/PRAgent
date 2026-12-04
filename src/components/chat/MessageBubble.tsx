@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Bookmark,
   ChevronDown,
@@ -52,6 +52,8 @@ import { getRevisionChain } from "@/lib/revisionHistory";
 import { ImagePreviewModal, type PreviewImageData } from "@/components/ui/ImagePreviewModal";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { safeCopyText } from "@/lib/clipboard";
+import { toImageDataUrl } from "@/lib/imageData";
+import { copyImageOnContextMenu } from "@/lib/imageClipboard";
 import { isBackgroundJobNotice, stripAttachedFilesXml } from "@/lib/agentHelpers";
 import {
   groupUserMessageContent,
@@ -276,15 +278,16 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   const activeRunInThisSession =
     runActiveOverride ?? (isRunning && runningSessionId === currentSessionId);
   const canAwaitFollowup = useSessionStore((s) => {
-    if (!activeRunInThisSession || s.isCompacting || !s.waitingForModel) return false;
+    if (!isLatestAssistant || !activeRunInThisSession || s.isCompacting || !s.waitingForModel) {
+      return false;
+    }
     const parts = s.streaming?.parts;
     if (!parts || parts.length === 0) return true;
+    const hasToolCall = parts.some((q) => q?.type === "toolCall");
     return !parts.some((p) => {
       if (!p) return false;
       if (p.type === "text" && p.text) return true;
-      if (p.type === "thinking" && !hideThinking && p.thinking?.trim()) {
-        return !parts.some((q) => q?.type === "toolCall");
-      }
+      if (p.type === "thinking" && !hideThinking && p.thinking?.trim()) return !hasToolCall;
       return false;
     });
   });
@@ -488,7 +491,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
     !entry.source &&
     !parseGoalContinuation(plainText) &&
     !isBackgroundJobNotice(plainText);
-  const revisionCount = currentSessionPath ? getRevisionChain(currentSessionPath).length : 0;
+  const revisionCount = useMemo(
+    () => (isUserMessage && currentSessionPath ? getRevisionChain(currentSessionPath).length : 0),
+    [isUserMessage, currentSessionPath]
+  );
 
   // DSH message actions bar (hover-revealed pill buttons + timestamps + revisions + rewind)
   const isToolProcessMessage =
@@ -1082,11 +1088,12 @@ const UserImageGallery: React.FC<{
           <button
             type="button"
             onClick={() => onPreview({ data: im.data, mimeType: im.mimeType })}
+            onContextMenu={copyImageOnContextMenu}
             aria-label={previewLabel}
             className="group/img relative block w-fit max-w-full overflow-hidden rounded-xl border-[0.5px] border-bd-strong bg-surface/50 cursor-zoom-in transition hover:border-accent/60"
           >
             <img
-              src={`data:${im.mimeType};base64,${im.data}`}
+              src={toImageDataUrl(im)}
               alt="attachment"
               className={
                 single

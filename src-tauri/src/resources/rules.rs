@@ -313,10 +313,7 @@ pub fn load_selected_workspace_rules(
             remaining -= trimmed.len();
             loaded.push((item.path, trimmed.to_string()));
         } else {
-            let mut end = remaining;
-            while end > 0 && !trimmed.is_char_boundary(end) {
-                end -= 1;
-            }
+            let end = crate::tools::truncate_utf8_prefix(trimmed, remaining).len();
             if end > 0 {
                 loaded.push((item.path, trimmed[..end].to_string()));
             }

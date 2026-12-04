@@ -6,7 +6,6 @@ use crate::agent::runner::{AgentStreamEvent, EventSink};
 use crate::agent::state::AppRuntimeState;
 use crate::config::settings::PiSettings;
 use crate::error::{AppError, AppResult};
-use crate::llm::ToolResultContentPart;
 use crate::session::manager::SessionManager;
 use crate::session::schema::SessionPayload;
 use crate::session::task_evidence::TeamCompletion;
@@ -17,21 +16,11 @@ use crate::session::team::{
 use crate::tools::ToolExecutionOutput;
 
 fn ok_json(val: Value, details: Option<Value>) -> ToolExecutionOutput {
-    ToolExecutionOutput {
-        content: vec![ToolResultContentPart::Text {
-            text: serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string()),
-        }],
-        is_error: false,
-        details,
-    }
+    ToolExecutionOutput::json(&val, details)
 }
 
 fn err_text(msg: impl Into<String>) -> ToolExecutionOutput {
-    ToolExecutionOutput {
-        content: vec![ToolResultContentPart::Text { text: msg.into() }],
-        is_error: true,
-        details: None,
-    }
+    ToolExecutionOutput::error(msg)
 }
 
 fn task_view_to_json(task: &TeamTaskView) -> Value {

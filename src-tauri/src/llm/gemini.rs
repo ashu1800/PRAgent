@@ -10,9 +10,9 @@ use tokio_util::sync::CancellationToken;
 use crate::config::settings::ThinkingLevel;
 use crate::error::{AppError, AppResult};
 use crate::llm::{
-    apply_inclusive_prompt_usage, is_retryable_status, parse_retry_after_ms, AgentMessage,
-    AssistantContentPart, LlmProvider, LlmRequest, LlmStreamEvent, StopReason, TokenUsage,
-    ToolResultContentPart, UserContentPart,
+    apply_inclusive_prompt_usage, fail_unless_stream, AgentMessage, AssistantContentPart,
+    LlmProvider, LlmRequest, LlmStreamEvent, StopReason, TokenUsage, ToolResultContentPart,
+    UserContentPart,
 };
 
 pub struct GeminiProvider {
@@ -86,29 +86,9 @@ impl LlmProvider for GeminiProvider {
             res = builder.json(&body).send() => res.map_err(|e| AppError::Http(e.without_url()))?,
         };
 
-        let status = response.status().as_u16();
-        if !response.status().is_success() {
-            let retry_after = parse_retry_after_ms(response.headers());
-            let err_text =
-                crate::llm::sanitize_error_body(&response.text().await.unwrap_or_default());
-            let _ = tx.send(LlmStreamEvent::Error {
-                message: format!("Gemini HTTP {status}: {err_text}"),
-                retryable: is_retryable_status(status),
-                retry_after_ms: retry_after,
-            });
+        let Some(response) = fail_unless_stream(&tx, "Gemini", response).await else {
             return Ok(());
-        }
-
-        if let Err(content_type) = crate::llm::ensure_sse_content_type(&response) {
-            let _ = tx.send(LlmStreamEvent::Error {
-                message: format!(
-                    "Gemini returned non-SSE response (HTTP {status}, {content_type})"
-                ),
-                retryable: false,
-                retry_after_ms: None,
-            });
-            return Ok(());
-        }
+        };
         let _ = tx.send(LlmStreamEvent::Start);
 
         let mut stream = response.bytes_stream().eventsource();

@@ -197,13 +197,6 @@ impl ActivationPool {
         self.slots.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
-    fn contains(&self, id: &str) -> bool {
-        self.slots
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(id)
-    }
-
     fn reserve(self: &Arc<Self>, limit: usize) -> Result<SlotReservation, String> {
         let slot_id = uuid::Uuid::new_v4().to_string();
         let mut guard = self.slots.lock().unwrap_or_else(|e| e.into_inner());
@@ -462,6 +455,7 @@ impl SubagentRuntime {
             committed_names,
             seed_entries,
             persist,
+            settings,
         ) = {
             let mgr = parent_entry.session_arc.lock().await;
             mgr.header
@@ -493,13 +487,9 @@ impl SubagentRuntime {
                 committed,
                 seed,
                 mgr.persist,
+                settings,
             )
         };
-
-        let proj_settings = crate::config::settings::load_project_settings(&paths, &cwd)
-            .ok()
-            .flatten();
-        let settings = merge_settings(&global_settings, proj_settings.as_ref());
         let sub_cfg = settings.subagent.clone().unwrap_or_default();
         if !sub_cfg.is_enabled() {
             return Err("SUBAGENT_DISABLED: subagents are disabled in settings".to_string());
@@ -805,7 +795,7 @@ impl SubagentRuntime {
         }
 
         let chosen_thinking = if let Some(effort_str) = e_opt {
-            parse_thinking_level(effort_str).ok_or_else(|| {
+            crate::cli::parse_thinking_level(effort_str).map_err(|_| {
                 format!(
                     "INVALID_REASONING_EFFORT: unknown reasoning_effort {effort_str:?}; expected one of off, minimal, low, medium, high, xhigh, max"
                 )
@@ -1934,13 +1924,6 @@ impl SubagentRuntime {
         None
     }
 
-    pub fn is_slot_active(&self, root_id: &str, child_id: &str) -> bool {
-        self.root_pools
-            .get(root_id)
-            .is_some_and(|p| p.contains(child_id))
-            || self.live_agents.contains_key(child_id)
-    }
-
     async fn emit_tree_update(&self, root_id: &str) {
         let Some(root_live) = self.live_agents.get(root_id).map(|e| Arc::clone(e.value())) else {
             return;
@@ -2010,17 +1993,4 @@ fn extract_epoch_closing_text(mgr: &SessionManager, start_idx: usize) -> Option<
         }
     }
     None
-}
-
-fn parse_thinking_level(raw: &str) -> Option<ThinkingLevel> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "off" | "none" => Some(ThinkingLevel::Off),
-        "minimal" | "min" => Some(ThinkingLevel::Minimal),
-        "low" => Some(ThinkingLevel::Low),
-        "medium" | "med" => Some(ThinkingLevel::Medium),
-        "high" => Some(ThinkingLevel::High),
-        "xhigh" => Some(ThinkingLevel::Xhigh),
-        "max" => Some(ThinkingLevel::Max),
-        _ => None,
-    }
 }

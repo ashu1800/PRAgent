@@ -318,6 +318,19 @@ impl SessionManager {
         })
     }
 
+    /// Latest goal state from the session log, without building a full context.
+    ///
+    /// Used on abort, where only the goal phase matters and loading settings for
+    /// `build_context` would be wasted work.
+    pub fn last_goal_state(&self) -> Option<GoalState> {
+        for line in self.entries.iter().rev() {
+            if let SessionPayload::GoalUpdate { goal } = &line.payload {
+                return goal.clone();
+            }
+        }
+        None
+    }
+
     pub fn append_payload(&mut self, payload: SessionPayload) -> AppResult<SessionLine> {
         self.append_entry(short_id(), self.active_leaf_id.clone(), payload, false)
     }
@@ -424,17 +437,17 @@ impl SessionManager {
 
     pub fn path_to_entry(&self, target_id: Option<&str>) -> Vec<&SessionLine> {
         let mut path = Vec::new();
-        let mut cur = target_id.map(|s| s.to_string());
-        let mut visited = HashSet::new();
+        let mut cur = target_id;
+        let mut visited: HashSet<&str> = HashSet::new();
 
         while let Some(id) = cur {
-            if !visited.insert(id.clone()) {
+            if !visited.insert(id) {
                 break;
             }
-            if let Some(&idx) = self.index_by_id.get(&id) {
+            if let Some(&idx) = self.index_by_id.get(id) {
                 let entry = &self.entries[idx];
                 path.push(entry);
-                cur = entry.parent_id.clone();
+                cur = entry.parent_id.as_deref();
             } else {
                 break;
             }
@@ -1429,14 +1442,12 @@ fn repair_unpaired_tool_calls(
     seen_calls: &mut HashSet<String>,
 ) -> Vec<AgentMessage> {
     let mut out = Vec::with_capacity(messages.len());
-    let mut i = 0usize;
-    while i < messages.len() {
-        let msg = messages[i].clone();
+    let mut iter = messages.into_iter().peekable();
+    while let Some(msg) = iter.next() {
         // Anthropic rejects a tool_result whose tool_use is missing (400). A ToolResult
         // whose call id was never issued by an earlier ToolCall can never pair: drop it.
         if let AgentMessage::ToolResult { tool_call_id, .. } = &msg {
             if !seen_calls.contains(tool_call_id) {
-                i += 1;
                 continue;
             }
         }
@@ -1456,20 +1467,17 @@ fn repair_unpaired_tool_calls(
             _ => Vec::new(),
         };
         out.push(msg);
-        i += 1;
         if expected_calls.is_empty() {
             continue;
         }
         let mut seen_ids: HashSet<String> = HashSet::new();
-        while i < messages.len() {
-            if let AgentMessage::ToolResult { tool_call_id, .. } = &messages[i] {
+        while matches!(iter.peek(), Some(AgentMessage::ToolResult { .. })) {
+            let next_msg = iter.next().expect("peeked");
+            if let AgentMessage::ToolResult { tool_call_id, .. } = &next_msg {
                 seen_ids.insert(tool_call_id.clone());
                 seen_calls.insert(tool_call_id.clone());
-                out.push(messages[i].clone());
-                i += 1;
-            } else {
-                break;
             }
+            out.push(next_msg);
         }
         for (tc_id, tc_name, ts) in expected_calls {
             if !seen_ids.contains(&tc_id) {
@@ -1776,6 +1784,32 @@ mod tests {
 
     fn in_memory_mgr() -> SessionManager {
         SessionManager::create_in_memory(Path::new("."), "", "", ThinkingLevel::Off, None).unwrap()
+    }
+
+    #[test]
+    fn last_goal_state_follows_the_newest_goal_entry() {
+        let mut mgr = in_memory_mgr();
+        assert_eq!(mgr.last_goal_state(), None);
+
+        let goal = GoalState::new("ship the release".to_string(), 64);
+        mgr.append_payload(SessionPayload::GoalUpdate {
+            goal: Some(goal.clone()),
+        })
+        .unwrap();
+        assert_eq!(mgr.last_goal_state().map(|g| g.goal_id), Some(goal.goal_id));
+
+        let paused = crate::session::goal::pause_goal_on_abort(mgr.last_goal_state().as_ref())
+            .expect("active goal should pause");
+        mgr.append_payload(SessionPayload::GoalUpdate {
+            goal: Some(paused.clone()),
+        })
+        .unwrap();
+        assert_eq!(mgr.last_goal_state().map(|g| g.phase), Some(paused.phase));
+        assert_eq!(paused.phase, crate::session::goal::GoalPhase::Paused);
+
+        mgr.append_payload(SessionPayload::GoalUpdate { goal: None })
+            .unwrap();
+        assert_eq!(mgr.last_goal_state(), None);
     }
 
     #[test]

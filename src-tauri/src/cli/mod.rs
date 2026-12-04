@@ -1920,7 +1920,10 @@ where
                 if let Some(h) = state.active_runs.get(&current_session_id) {
                     h.cancel.cancel();
                 }
-                Ok(Some(json!({ "aborted": true })))
+                // Mirror the GUI: stopping the run also pauses an active goal so the
+                // goal loop cannot immediately spawn another round.
+                let goal = state.pause_active_goal(&current_session_id).await;
+                Ok(Some(json!({ "aborted": true, "goal": goal })))
             }
             RpcCommand::GetProtocol { .. } => Ok(Some(json!({
                 "protocol": "pragent-cli",

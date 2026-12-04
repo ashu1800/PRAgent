@@ -286,22 +286,17 @@ pub fn save_models_config(path: &Path, config: &ModelsConfig) -> AppResult<()> {
 }
 
 pub fn build_resolved_providers(custom: &ModelsConfig) -> Vec<ResolvedProvider> {
-    let merged: Vec<(String, ProviderConfig, bool)> = custom
+    let mut list: Vec<ResolvedProvider> = custom
         .providers
         .iter()
-        .map(|(provider_id, cfg)| (provider_id.clone(), cfg.clone(), false))
-        .collect();
-
-    let mut list: Vec<ResolvedProvider> = merged
-        .into_iter()
-        .map(|(provider_id, cfg, is_builtin)| {
+        .map(|(provider_id, cfg)| {
             let api = cfg.api.unwrap_or(ApiProtocol::OpenaiCompletions);
             let resolved_models = cfg
                 .models
                 .iter()
                 .map(|m| {
                     to_resolved_model(
-                        &provider_id,
+                        provider_id,
                         &cfg.base_url,
                         m.api.unwrap_or(api),
                         &cfg.headers,
@@ -316,10 +311,10 @@ pub fn build_resolved_providers(custom: &ModelsConfig) -> Vec<ResolvedProvider> 
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or(&provider_id)
+                .unwrap_or(provider_id.as_str())
                 .to_string();
             ResolvedProvider {
-                id: provider_id,
+                id: provider_id.clone(),
                 name,
                 base_url: cfg.base_url.trim().to_string(),
                 api,
@@ -327,7 +322,7 @@ pub fn build_resolved_providers(custom: &ModelsConfig) -> Vec<ResolvedProvider> 
                 auth_header: cfg.auth_header,
                 headers: cfg.headers.clone(),
                 compat: cfg.compat.clone(),
-                is_builtin,
+                is_builtin: false,
                 models: resolved_models,
             }
         })

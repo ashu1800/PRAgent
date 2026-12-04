@@ -15,6 +15,8 @@ import { useAppStore } from "@/stores/useAppStore";
 import { useI18n } from "@/lib/i18n";
 import { highlightCodeHtml, inferLangFromPath } from "@/lib/shiki";
 import { safeCopyText } from "@/lib/clipboard";
+import { toImageDataUrl } from "@/lib/imageData";
+import { copyImageOnContextMenu } from "@/lib/imageClipboard";
 import { appToast } from "@/lib/toast";
 import type { FileLineRange } from "@/lib/filePresentation";
 import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer";
@@ -177,8 +179,12 @@ export const FileTreeTab: React.FC = () => {
                 onOpen={({ path, line }) => { setNavigationKey(undefined); void openFilePreview(path, { start: line, end: line }); }} />
             ) : selectedFile.kind === "image" && selectedFile.content ? (
               <img
-                src={`data:${selectedFile.mimeType};base64,${selectedFile.content}`}
+                src={toImageDataUrl({
+                  data: selectedFile.content ?? "",
+                  mimeType: selectedFile.mimeType ?? "image/png",
+                })}
                 alt={selectedFile.relPath}
+                onContextMenu={copyImageOnContextMenu}
                 className="max-w-full rounded border border-bd-subtle"
               />
             ) : selectedFile.kind === "binary" ? (

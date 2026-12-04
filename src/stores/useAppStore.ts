@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { api } from "@/lib/tauri";
-import { normalizeWorkspaceOrderList } from "@/lib/agentHelpers";
+import { normalizeWorkspaceOrderList, normalizeWorkspacePathKey } from "@/lib/agentHelpers";
+import { THINKING_LEVELS } from "@/lib/modelPresets";
 import {
   applyDomExperiencePrefs,
   loadExperiencePrefs,
@@ -296,13 +297,6 @@ let motionListenerBound = false;
 let beforeUnloadBound = false;
 let settingsGuardSeq = 0;
 
-function normalizeCwdCompareKey(raw: string): string {
-  const trimmed = raw.trim().replace(/[\\/]+$/, "");
-  return trimmed.includes("\\") || /^[A-Za-z]:/.test(trimmed)
-    ? trimmed.replace(/\//g, "\\").toLowerCase()
-    : trimmed.replace(/\\/g, "/");
-}
-
 function clampSidebarWidth(raw: unknown): number {
   const n = Number(raw);
   if (!Number.isFinite(n) || n <= 0) return SIDEBAR_WIDTH_DEFAULT;
@@ -460,7 +454,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     const locale: AppLocale = prefs.locale === "en" ? "en" : "zh-CN";
     writeStorageItem("pragent-locale", locale);
     document.documentElement.lang = locale;
-    const validThinking = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+    const validThinking = new Set<ThinkingLevel>(THINKING_LEVELS);
     const lastThinkingLevel =
       prefs.lastThinkingLevel && validThinking.has(prefs.lastThinkingLevel)
         ? prefs.lastThinkingLevel
@@ -711,9 +705,9 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   },
 
   pushRecentCwd(cwd) {
-    const key = normalizeCwdCompareKey(cwd);
+    const key = normalizeWorkspacePathKey(cwd);
     set((s) => {
-      const next = [cwd, ...s.recentCwds.filter((c) => normalizeCwdCompareKey(c) !== key)].slice(0, 8);
+      const next = [cwd, ...s.recentCwds.filter((c) => normalizeWorkspacePathKey(c) !== key)].slice(0, 8);
       const normalizedOrder = normalizeWorkspaceOrderList(s.workspaceOrder);
       const nextOrder =
         key && !normalizedOrder.includes(key)
@@ -724,7 +718,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         recentCwds: next,
         workspaceOrder: nextOrder,
         hiddenWorkspaces: s.hiddenWorkspaces.filter(
-          (ws) => normalizeCwdCompareKey(ws) !== key
+          (ws) => normalizeWorkspacePathKey(ws) !== key
         ),
       };
     });
@@ -803,10 +797,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   },
 
   removeWorkspace(wsKey) {
-    const normKey = normalizeCwdCompareKey(wsKey);
+    const normKey = normalizeWorkspacePathKey(wsKey);
     set((s) => ({
       workspaceOrder: s.workspaceOrder.filter((k) => k !== normKey),
-      hiddenWorkspaces: s.hiddenWorkspaces.some((w) => normalizeCwdCompareKey(w) === normKey)
+      hiddenWorkspaces: s.hiddenWorkspaces.some((w) => normalizeWorkspacePathKey(w) === normKey)
         ? s.hiddenWorkspaces
         : [...s.hiddenWorkspaces, normKey || wsKey],
     }));

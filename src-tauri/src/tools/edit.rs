@@ -397,13 +397,7 @@ fn build_not_found_diagnostic(raw_path: &str, content_lf: &str, old_lf: &str) ->
 }
 
 fn err_output(msg: &str) -> ToolExecutionOutput {
-    ToolExecutionOutput {
-        content: vec![ToolResultContentPart::Text {
-            text: msg.to_string(),
-        }],
-        is_error: true,
-        details: None,
-    }
+    ToolExecutionOutput::error(msg)
 }
 
 #[cfg(test)]

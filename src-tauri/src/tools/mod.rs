@@ -53,6 +53,46 @@ pub struct ToolExecutionOutput {
     pub details: Option<serde_json::Value>,
 }
 
+impl ToolExecutionOutput {
+    /// Single text part for a successful tool call.
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            content: vec![ToolResultContentPart::Text { text: text.into() }],
+            is_error: false,
+            details: None,
+        }
+    }
+
+    /// Single text part with structured details attached.
+    pub fn text_with_details(text: impl Into<String>, details: serde_json::Value) -> Self {
+        Self {
+            content: vec![ToolResultContentPart::Text { text: text.into() }],
+            is_error: false,
+            details: Some(details),
+        }
+    }
+
+    /// Single text part marking the call as failed.
+    pub fn error(text: impl Into<String>) -> Self {
+        Self {
+            content: vec![ToolResultContentPart::Text { text: text.into() }],
+            is_error: true,
+            details: None,
+        }
+    }
+
+    /// JSON body with optional structured details.
+    pub fn json(value: &serde_json::Value, details: Option<serde_json::Value>) -> Self {
+        Self {
+            content: vec![ToolResultContentPart::Text {
+                text: serde_json::to_string(value).unwrap_or_else(|_| "{}".to_string()),
+            }],
+            is_error: false,
+            details,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ToolContext {
     pub cwd: PathBuf,
@@ -127,22 +167,7 @@ pub fn tool_definitions_for_selection(
     selection: Option<&[String]>,
     include_goal_tools: bool,
 ) -> Vec<ToolDefinition> {
-    tool_definitions_for_run(selection, include_goal_tools, false, false)
-}
-
-pub fn tool_definitions_for_run(
-    selection: Option<&[String]>,
-    include_goal_tools: bool,
-    include_subagent_tools: bool,
-    include_subagent_model_selection: bool,
-) -> Vec<ToolDefinition> {
-    tool_definitions_for_run_with_delegation(
-        selection,
-        include_goal_tools,
-        include_subagent_tools,
-        include_subagent_model_selection,
-        include_subagent_tools,
-    )
+    tool_definitions_for_run_with_delegation(selection, include_goal_tools, false, false, false)
 }
 
 pub fn tool_definitions_for_run_with_delegation(
@@ -181,12 +206,6 @@ pub(crate) fn fold_long_line(line: &str, max_chars: usize) -> String {
     let head: String = line.chars().take(keep_head).collect();
     let tail: String = line.chars().skip(count - keep_tail).collect();
     format!("{head} …[{} chars folded]… {tail}", count - max_chars)
-}
-
-/// Subagent delegation and control tools modeled after DeepSeek Harness
-/// `@deepseek-ai/dsh-tool-subagent` and `@deepseek-ai/dsh-tool-subagent-control`.
-pub fn subagent_tool_definitions(model_selection: bool) -> Vec<ToolDefinition> {
-    subagent_tool_definitions_scoped(model_selection, true)
 }
 
 pub fn subagent_tool_definitions_scoped(

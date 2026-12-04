@@ -257,8 +257,20 @@ pub async fn agent_abort(
     state: State<'_, Arc<AppRuntimeState>>,
     session_id: String,
 ) -> AppResult<()> {
-    if let Some(handle) = state.active_runs.get(&session_id) {
-        handle.cancel.cancel();
+    let handle = state
+        .active_runs
+        .get(&session_id)
+        .map(|entry| entry.value().clone());
+    let Some(handle) = handle else {
+        return Ok(());
+    };
+    handle.cancel.cancel();
+
+    // Stopping the conversation also stops the autonomous goal loop: without this
+    // the still-active goal injects a `<goal_continue>` nudge on the next turn and
+    // keeps spawning rounds the user thought they had stopped.
+    if let Some(paused) = state.pause_active_goal(&session_id).await {
+        handle.emit_event(AgentStreamEvent::GoalUpdated { goal: Some(paused) });
     }
     Ok(())
 }

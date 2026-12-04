@@ -10,8 +10,7 @@ import {
   computeCacheHitRatePct,
   computeSessionMetrics,
   deriveFallbackSessionTitle,
-  expandPromptTemplateSinglePass,
-  extractPartialToolArgs,
+    extractPartialToolArgs,
   extractThinkingPreview,
   extractUserPromptText,
   filterScopedModels,
@@ -84,6 +83,13 @@ import {
 import { splitStreamingMarkdownBlocks } from "../src/lib/markdownBlocks.ts";
 import { resolveProviderIconKey } from "../src/lib/providerBrand.ts";
 import { wheelTargetsNestedScroller } from "../src/lib/scroll.ts";
+import { bytesToBase64, parseImageDataUrl } from "../src/lib/imageData.ts";
+import {
+  HERO_DRAFT_KEY,
+  parsePersistedDrafts,
+  serializeDrafts,
+  writePersistedDrafts,
+} from "../src/lib/draftPersistence.ts";
 import {
   adjustBottomSpacerForAutoCollapse,
   bottomScrollTop,
@@ -238,6 +244,140 @@ it("only offers model presets for exact catalog entries with supported reasoning
   assert.equal(isPresetAvailable([model], { ...preset, modelId: "deleted" }), false);
   assert.equal(isPresetAvailable([model], { ...preset, thinkingLevel: "low" }), false);
   assert.equal(isPresetAvailable([{ ...model, reasoning: false }], preset), false);
+});
+
+describe("draft persistence", () => {
+  const image = (data: string) => ({ data, mimeType: "image/png" });
+
+  it("parses a valid snapshot and keeps text with images", () => {
+    const raw = JSON.stringify({
+      version: 1,
+      drafts: {
+        s1: { text: "hello", images: [image("AAA")], updatedAt: 1 },
+        [HERO_DRAFT_KEY]: { text: "hero", images: [], updatedAt: 2 },
+      },
+    });
+    assert.deepEqual(parsePersistedDrafts(raw), {
+      s1: { text: "hello", images: [image("AAA")] },
+      [HERO_DRAFT_KEY]: { text: "hero", images: [] },
+    });
+  });
+
+  it("ignores malformed payloads instead of throwing", () => {
+    assert.deepEqual(parsePersistedDrafts(null), {});
+    assert.deepEqual(parsePersistedDrafts("not json"), {});
+    assert.deepEqual(parsePersistedDrafts('{"version":9}'), {});
+    assert.deepEqual(parsePersistedDrafts("[]"), {});
+  });
+
+  it("drops empty drafts and invalid image entries", () => {
+    const raw = JSON.stringify({
+      version: 1,
+      drafts: {
+        empty: { text: "", images: [], updatedAt: 1 },
+        badImage: { text: "keep", images: [image("A"), { nope: true }], updatedAt: 2 },
+      },
+    });
+    assert.deepEqual(parsePersistedDrafts(raw), {
+      badImage: { text: "keep", images: [image("A")] },
+    });
+  });
+
+  it("keeps only the newest drafts up to the limit", () => {
+    const drafts = Object.fromEntries(
+      ["a", "b", "c"].map((k) => [k, { text: k, images: [] }])
+    );
+    const raw = serializeDrafts(drafts, { a: 1, b: 3, c: 2 }, 99, { maxDrafts: 2 });
+    assert.deepEqual(Object.keys(JSON.parse(raw).drafts).sort(), ["b", "c"]);
+  });
+
+  it("skips drafts whose text exceeds the per-draft cap", () => {
+    const raw = serializeDrafts(
+      { big: { text: "x".repeat(11), images: [] }, small: { text: "ok", images: [] } },
+      {},
+      1,
+      { maxTextChars: 10 }
+    );
+    assert.deepEqual(Object.keys(JSON.parse(raw).drafts), ["small"]);
+  });
+
+  it("sheds images once the shared budget is spent but keeps the text", () => {
+    const raw = serializeDrafts(
+      {
+        a: { text: "first", images: [image("AAAA")] },
+        b: { text: "second", images: [image("BBBB")] },
+      },
+      { a: 2, b: 1 },
+      1,
+      { maxImageChars: 4 }
+    );
+    const drafts = JSON.parse(raw).drafts;
+    assert.equal(drafts.a.text, "first");
+    assert.equal(drafts.a.images.length, 1);
+    assert.equal(drafts.b.text, "second");
+    assert.equal(drafts.b.images.length, 0);
+  });
+
+  it("does not persist an empty hero draft", () => {
+    const raw = serializeDrafts({ [HERO_DRAFT_KEY]: { text: "", images: [] } }, {}, 1);
+    assert.deepEqual(JSON.parse(raw).drafts, {});
+  });
+
+  it("falls back to text-only when the storage quota rejects the full snapshot", () => {
+    const writes: string[] = [];
+    let failedOnce = false;
+    const fakeStorage = {
+      getItem: () => null,
+      removeItem: () => {},
+      setItem: (_key: string, value: string) => {
+        if (!failedOnce && value.includes("base64-ish")) {
+          failedOnce = true;
+          throw new Error("QuotaExceededError");
+        }
+        writes.push(value);
+      },
+    };
+    (globalThis as Record<string, unknown>).window = { localStorage: fakeStorage };
+    try {
+      const drafts = { s1: { text: "keep me", images: [image("base64-ish")] } };
+      const ok = writePersistedDrafts(drafts, { s1: 1 }, 1);
+      assert.equal(ok, true);
+      const stored = JSON.parse(writes[writes.length - 1]).drafts;
+      assert.equal(stored.s1.text, "keep me");
+      assert.deepEqual(stored.s1.images, []);
+    } finally {
+      delete (globalThis as Record<string, unknown>).window;
+    }
+  });
+});
+
+describe("image clipboard data", () => {
+  it("parses base64 data URLs and keeps the mime type", () => {
+    assert.deepEqual(parseImageDataUrl("data:image/jpeg;base64,AAEC"), {
+      data: "AAEC",
+      mimeType: "image/jpeg",
+    });
+  });
+
+  it("falls back to png when the data URL has no mime type", () => {
+    assert.equal(parseImageDataUrl("data:;base64,AAEC")?.mimeType, "image/png");
+  });
+
+  it("strips whitespace inside the payload", () => {
+    assert.equal(parseImageDataUrl("data:image/png;base64,AA EC\n")?.data, "AAEC");
+  });
+
+  it("rejects empty payloads and non-data URLs", () => {
+    assert.equal(parseImageDataUrl("data:image/png;base64,   "), null);
+    assert.equal(parseImageDataUrl("https://example.com/a.png"), null);
+    assert.equal(parseImageDataUrl(""), null);
+  });
+
+  it("encodes bytes in chunks without dropping data", () => {
+    const bytes = new Uint8Array(70000).map((_, index) => index % 256);
+    const encoded = bytesToBase64(bytes);
+    assert.equal(encoded, Buffer.from(bytes).toString("base64"));
+  });
 });
 
 describe("processSegments", () => {
@@ -904,17 +1044,7 @@ describe("agentHelpers", () => {
     );
   });
 
-  it("expands prompt templates in a single pass without double-expanding user args", () => {
-    assert.equal(
-      expandPromptTemplateSinglePass("Hello $1 and $ARGUMENTS!", "$2 $(id)"),
-      "Hello $2 and $2 $(id)!"
-    );
-    assert.equal(
-      expandPromptTemplateSinglePass("Tail: ${@:2}", 'first "two words" third'),
-      "Tail: two words third"
-    );
-  });
-
+  
   it("keeps user workspace order stable and reorders via before/after drag targets", () => {
     const items = [
       { wsKey: "c:\\temp", label: "Temp" },

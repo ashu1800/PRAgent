@@ -4,24 +4,18 @@ use serde_json::{json, Value};
 
 use crate::agent::runner::AgentRunOptions;
 use crate::agent::state::{ActiveRunHandle, AppRuntimeState};
-use crate::llm::ToolResultContentPart;
 use crate::subagent::{SubagentMode, SubagentStartSpec};
 use crate::tools::ToolExecutionOutput;
 
 fn ok_text(text: impl Into<String>, details: Option<Value>) -> ToolExecutionOutput {
-    ToolExecutionOutput {
-        content: vec![ToolResultContentPart::Text { text: text.into() }],
-        is_error: false,
-        details,
+    match details {
+        Some(details) => ToolExecutionOutput::text_with_details(text, details),
+        None => ToolExecutionOutput::text(text),
     }
 }
 
 fn err_text(text: impl Into<String>) -> ToolExecutionOutput {
-    ToolExecutionOutput {
-        content: vec![ToolResultContentPart::Text { text: text.into() }],
-        is_error: true,
-        details: None,
-    }
+    ToolExecutionOutput::error(text)
 }
 
 fn req_nonempty_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {

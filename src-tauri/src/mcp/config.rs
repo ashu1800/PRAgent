@@ -257,16 +257,7 @@ impl McpServerConfig {
     }
 
     pub fn summary(&self) -> (Option<String>, Option<String>) {
-        (
-            self.command.clone(),
-            self.url.clone().or_else(|| {
-                if self.transport_kind() == Some(TransportKind::Http) {
-                    self.url.clone()
-                } else {
-                    None
-                }
-            }),
-        )
+        (self.command.clone(), self.url.clone())
     }
 }
 

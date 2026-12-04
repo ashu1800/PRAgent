@@ -10,6 +10,13 @@ import { mergePendingEntries } from "@/lib/chatTurns";
 import { applyContextUsage } from "@/lib/contextStats";
 import { appendTraceEvent, type TraceRow } from "@/lib/runTrace";
 import { notifySessionAttention } from "@/lib/notifications";
+import {
+  HERO_DRAFT_KEY,
+  flushDraftSave,
+  loadPersistedDrafts,
+  scheduleDraftSave,
+  type DraftSnapshot,
+} from "@/lib/draftPersistence";
 import { goalBlocker, teamBlockers, timelineBlockers, updateTaskAttention, type TaskAttention, type TaskReminderItem, type TaskReminderTarget } from "@/lib/taskReminders";
 import type {
   AgentStreamEvent,
@@ -143,8 +150,6 @@ interface DraftState {
   text: string;
   images: ImageAttachment[];
 }
-
-const HERO_DRAFT_KEY = "__hero__";
 
 function hasUserPrompt(entries: DisplayEntry[] | undefined): boolean {
   return Boolean(
@@ -403,6 +408,14 @@ function updateSessionRun(
   };
 }
 
+/**
+ * Drafts restored from localStorage. Assigned to the store at creation so a prompt
+ * typed before the window closed reappears instead of vanishing.
+ */
+const restored = loadPersistedDrafts();
+const restoredDrafts: Record<string, DraftSnapshot> = restored.drafts;
+const restoredHeroDraft = restoredDrafts[HERO_DRAFT_KEY];
+
 export const useSessionStore = create<SessionStoreState>((set, get) => ({
   sessions: [],
   current: null,
@@ -410,9 +423,9 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   unreadCounts: {},
   taskAttention: {},
   activeRunSessionIds: {},
-  draftsBySession: {},
-  composerDraft: "",
-  composerImages: [],
+  draftsBySession: restoredDrafts,
+  composerDraft: restoredHeroDraft?.text ?? "",
+  composerImages: restoredHeroDraft?.images ?? [],
   isRunning: false,
   runStartedAt: null,
   waitingForModel: false,
@@ -1690,6 +1703,40 @@ useSessionStore.subscribe((state, previous) => {
   ]);
   if (next !== state.taskAttention) useSessionStore.setState({ taskAttention: next });
 });
+
+// --- Draft persistence -------------------------------------------------------
+// `draftsBySession` is the single source of truth for unsent text; mirror it to
+// localStorage so closing the window (or a crash) no longer discards a long prompt.
+// Restored drafts keep their persisted edit time so the maxDrafts cut in the
+// persistence layer orders them the same way after a restart.
+const draftUpdatedAt: Record<string, number> = {};
+for (const key of Object.keys(restoredDrafts)) {
+  draftUpdatedAt[key] = restored.updatedAt[key] ?? Date.now();
+}
+
+useSessionStore.subscribe((state, previous) => {
+  if (state.draftsBySession === previous.draftsBySession) return;
+  const now = Date.now();
+  for (const key of Object.keys(state.draftsBySession)) {
+    const next = state.draftsBySession[key];
+    const prev = previous.draftsBySession[key];
+    if (!prev || prev.text !== next.text || prev.images !== next.images) {
+      draftUpdatedAt[key] = now;
+    }
+  }
+  for (const key of Object.keys(previous.draftsBySession)) {
+    if (!(key in state.draftsBySession)) delete draftUpdatedAt[key];
+  }
+  scheduleDraftSave(state.draftsBySession, draftUpdatedAt);
+});
+
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeunload", flushDraftSave);
+  window.addEventListener("pagehide", flushDraftSave);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushDraftSave();
+  });
+}
 
 type StoreSetter = (
   partial: Partial<SessionStoreState> | ((s: SessionStoreState) => Partial<SessionStoreState>)

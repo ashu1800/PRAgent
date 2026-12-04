@@ -942,14 +942,21 @@ pub async fn system_list_shells() -> AppResult<Vec<ShellOption>> {
 
 #[tauri::command]
 pub async fn system_pick_shell(app: tauri::AppHandle) -> AppResult<Option<String>> {
-    #[cfg(windows)]
-    let picked = app
-        .dialog()
-        .file()
-        .add_filter("Shell Executable", &["exe"])
-        .blocking_pick_file();
-    #[cfg(not(windows))]
-    let picked = app.dialog().file().blocking_pick_file();
+    let picked = tokio::task::spawn_blocking(move || {
+        #[cfg(windows)]
+        {
+            app.dialog()
+                .file()
+                .add_filter("Shell Executable", &["exe"])
+                .blocking_pick_file()
+        }
+        #[cfg(not(windows))]
+        {
+            app.dialog().file().blocking_pick_file()
+        }
+    })
+    .await
+    .map_err(|e| AppError::Tool(format!("shell picker failed: {e}")))?;
     Ok(picked.map(|fp| fp.to_string()))
 }
 

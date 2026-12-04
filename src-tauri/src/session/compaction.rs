@@ -268,7 +268,12 @@ pub async fn execute_compaction_job(
     custom_instructions: Option<&str>,
     cancel: CancellationToken,
 ) -> AppResult<ComputedCompactionSummary> {
-    let history_summary = if !job.history_transcript.trim().is_empty() {
+    // The history and split-turn summaries are independent LLM calls; run them
+    // together so a compaction waits for one generation instead of two.
+    let history_future = async {
+        if job.history_transcript.trim().is_empty() {
+            return Ok::<Option<String>, AppError>(None);
+        }
         let safe_hist = job
             .history_transcript
             .replace("</conversation>", "</_conversation>");
@@ -279,7 +284,7 @@ pub async fn execute_compaction_job(
                 prompt_text.push_str(&format!("\n\nAdditional focus instructions: {extra}"));
             }
         }
-        Some(
+        Ok(Some(
             call_summarizer(
                 provider,
                 model,
@@ -288,21 +293,33 @@ pub async fn execute_compaction_job(
                 cancel.clone(),
             )
             .await?,
-        )
-    } else {
-        None
+        ))
     };
 
-    let prefix_summary = if !job.prefix_transcript.trim().is_empty() {
+    let prefix_future = async {
+        if job.prefix_transcript.trim().is_empty() {
+            return Ok::<Option<String>, AppError>(None);
+        }
         let safe_prefix = job
             .prefix_transcript
             .replace("</turn_prefix>", "</_turn_prefix>");
         let prompt_text =
             format!("{SPLIT_TURN_PREFIX_PROMPT}\n\n<turn_prefix>\n{safe_prefix}\n</turn_prefix>");
-        Some(call_summarizer(provider, model, api_key, prompt_text, cancel).await?)
-    } else {
-        None
+        Ok(Some(
+            call_summarizer(
+                provider,
+                model,
+                api_key.clone(),
+                prompt_text,
+                cancel.clone(),
+            )
+            .await?,
+        ))
     };
+
+    let (history_summary, prefix_summary) = tokio::join!(history_future, prefix_future);
+    let history_summary = history_summary?;
+    let prefix_summary = prefix_summary?;
 
     let summary = match (history_summary, prefix_summary) {
         (Some(h), Some(p)) => format!("{h}\n\n---\n\n{p}"),

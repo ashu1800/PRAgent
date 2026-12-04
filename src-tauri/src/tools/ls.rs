@@ -161,11 +161,5 @@ impl AgentTool for LsTool {
 }
 
 fn err_output(msg: &str) -> ToolExecutionOutput {
-    ToolExecutionOutput {
-        content: vec![ToolResultContentPart::Text {
-            text: msg.to_string(),
-        }],
-        is_error: true,
-        details: None,
-    }
+    ToolExecutionOutput::error(msg)
 }

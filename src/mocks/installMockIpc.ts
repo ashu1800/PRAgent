@@ -370,25 +370,6 @@ async function streamReply(
     probe.activeRuns--;
     return;
   }
-  if (text === "测试文档预览") {
-    const reply = "`go vet` 无告警，全部包测试通过，文档（README + `docs/workflow.md` 7.9 节 + docs/guide.md）已更新，另见 CHANGELOG.md。";
-    const timestamp = Date.now();
-    const isoTime = new Date(timestamp).toISOString();
-    emit({ type: "messageStart", entryId, role: "assistant" });
-    emit({ type: "textDelta", contentIndex: 0, delta: reply });
-    emit({ type: "messageEnd", entryId, stopReason: "stop", api: "anthropic-messages", provider: MOCK_PROVIDER, modelId: MOCK_MODEL });
-    persist([
-      { kind: "message", id: `${entryId}-user`, timestamp: isoTime,
-        message: { role: "user", timestamp, content: [{ type: "text", text }] } },
-      { kind: "message", id: entryId, timestamp: isoTime,
-        message: { role: "assistant", content: [{ type: "text", text: reply }], timestamp, stopReason: "stop", api: "anthropic-messages", provider: MOCK_PROVIDER, model: MOCK_MODEL } },
-    ]);
-    mockRuns.delete(sessionId);
-    emit({ type: "runFinished", sessionId, runId, status: "completed" });
-    out.end();
-    probe.activeRuns--;
-    return;
-  }
   if (text.startsWith("测试问答")) {
     if (text.includes("延迟")) await sleep(300);
     const question: UserQuestion = {
@@ -886,6 +867,12 @@ export function installMockIpc() {
       probe.calls.push(cmd);
       const p = (payload ?? {}) as Record<string, any>;
       switch (cmd) {
+        case "copy_image_to_clipboard": {
+          probe.calls.push(
+            p.url ? `copied-image-url:${String(p.url)}` : `copied-image:${String(p.data ?? "").length}`
+          );
+          return null;
+        }
         case "composer_clipboard_paths": {
           const params = new URLSearchParams(window.location.search);
           if (!params.has("clipboardPaths")) return [];

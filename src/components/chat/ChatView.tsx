@@ -987,6 +987,37 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     ]
   );
 
+  // The spacer exists to keep prose steady while thinking blocks collapse mid-run.
+  // Once the run is over nothing grows into it, so it would just leave the last message
+  // floating above a screen of dead air until the reader happens to scroll. Release it
+  // automatically through the same idle-trim path used by manual scrolling, after
+  // collapses settle and only while the reader is still pinned to the bottom.
+  useEffect(() => {
+    if (isRunningInSession) return;
+    let cancelled = false;
+    let attempts = 0;
+    let timer: number | null = null;
+    const attempt = () => {
+      timer = null;
+      if (cancelled) return;
+      // Collapse animations own the layout for a beat; releasing early would fight them.
+      if (isCollapseBusy() && attempts < 12) {
+        attempts += 1;
+        timer = window.setTimeout(attempt, 160);
+        return;
+      }
+      // Someone reading history must never have the layout move under them.
+      if (!autoStickRef.current || userScrolledUpRef.current) return;
+      const el = scrollRef.current;
+      if (el) reclaimIdleBottomSpacer(el, true);
+    };
+    timer = window.setTimeout(attempt, 760);
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [isRunningInSession, reclaimIdleBottomSpacer]);
+
   const handleScroll = () => {
     if (scrollRafRef.current !== null) return;
     scrollRafRef.current = requestAnimationFrame(() => {

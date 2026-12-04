@@ -245,11 +245,7 @@ fn ok_output(text: String, details: Value) -> ToolExecutionOutput {
 }
 
 fn err_output(msg: impl Into<String>) -> ToolExecutionOutput {
-    ToolExecutionOutput {
-        content: vec![ToolResultContentPart::Text { text: msg.into() }],
-        is_error: true,
-        details: None,
-    }
+    ToolExecutionOutput::error(msg)
 }
 
 // ---------------------------------------------------------------------------

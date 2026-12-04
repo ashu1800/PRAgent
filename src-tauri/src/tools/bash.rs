@@ -1152,13 +1152,7 @@ fn append_outcome_notes(out: &mut String, outcome: &RunOutcome, timeout_secs: u6
 }
 
 fn bash_err(msg: &str) -> ToolExecutionOutput {
-    ToolExecutionOutput {
-        content: vec![ToolResultContentPart::Text {
-            text: msg.to_string(),
-        }],
-        is_error: true,
-        details: None,
-    }
+    ToolExecutionOutput::error(msg)
 }
 
 async fn handle_job_query(

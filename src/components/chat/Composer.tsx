@@ -16,6 +16,8 @@ import {
 } from "lucide-react";
 import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
 import { ImagePreviewModal } from "@/components/ui/ImagePreviewModal";
+import { toImageDataUrl } from "@/lib/imageData";
+import { copyImageOnContextMenu } from "@/lib/imageClipboard";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useConfigStore } from "@/stores/useConfigStore";
@@ -431,8 +433,9 @@ export const Composer: React.FC<ComposerProps> = ({
               className="block cursor-zoom-in"
             >
               <img
-                src={`data:${im.mimeType};base64,${im.data}`}
+                src={toImageDataUrl(im)}
                 alt={im.name || "image"}
+                onContextMenu={copyImageOnContextMenu}
                 className={`rounded-xl object-cover border-[0.5px] border-bd-strong ${
                   isInline ? "h-[96px] w-[96px]" : "h-14 w-14"
                 }`}

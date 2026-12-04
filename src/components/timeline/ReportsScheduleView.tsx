@@ -74,24 +74,27 @@ export const ReportsScheduleView: React.FC<ReportsScheduleViewProps> = ({
 
   const effectiveCadence =
     cadence.intervalMs >= TIMELINE_MINUTE_MS ? cadence : DEFAULT_REPORT_CADENCE;
-  const configured = reportPeriods(effectiveCadence);
-  const totalLevels = view.reports.reduce(
-    (cnt, r) => Math.max(cnt, r.level + 1),
-    configured.length
-  );
-  const spans = Array.from({ length: totalLevels }, (_, index) => {
-    const saved = [...view.reports].reverse().find((r) => r.level === index);
-    return configured[index] ?? (saved ? savedPeriod(saved) : undefined) ?? TIMELINE_MINUTE_MS;
-  });
+  const configured = useMemo(() => reportPeriods(effectiveCadence), [effectiveCadence]);
+  const spans = useMemo(() => {
+    const totalLevels = view.reports.reduce(
+      (cnt, r) => Math.max(cnt, r.level + 1),
+      configured.length
+    );
+    return Array.from({ length: totalLevels }, (_, index) => {
+      const saved = [...view.reports].reverse().find((r) => r.level === index);
+      return configured[index] ?? (saved ? savedPeriod(saved) : undefined) ?? TIMELINE_MINUTE_MS;
+    });
+  }, [configured, view.reports]);
 
   const blocks = useMemo(
     () => [...view.reports].sort((a, b) => b.end - a.end),
     [view.reports]
   );
-  const available = blocks.filter(
-    (r) => r.end > anchor - TIMELINE_HISTORY_MS && r.start < anchor
+  const available = useMemo(
+    () => blocks.filter((r) => r.end > anchor - TIMELINE_HISTORY_MS && r.start < anchor),
+    [blocks, anchor]
   );
-  const latest = blocks.find((r) => r.end <= liveAnchor);
+  const latest = useMemo(() => blocks.find((r) => r.end <= liveAnchor), [blocks, liveAnchor]);
   const lastReceived = view.reports.length > 0 ? view.reports[view.reports.length - 1].id : null;
   const newReports =
     schedule.historyReport !== undefined &&

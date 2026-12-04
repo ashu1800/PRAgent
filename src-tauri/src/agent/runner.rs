@@ -3024,11 +3024,7 @@ fn is_parallel_readonly_tool(name: &str) -> bool {
 }
 
 fn error_tool_output(text: String) -> ToolExecutionOutput {
-    ToolExecutionOutput {
-        content: vec![ToolResultContentPart::Text { text }],
-        is_error: true,
-        details: None,
-    }
+    ToolExecutionOutput::error(text)
 }
 
 async fn run_builtin_tool_from_list(

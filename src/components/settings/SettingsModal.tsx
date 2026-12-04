@@ -39,6 +39,7 @@ import { useI18n } from "@/lib/i18n";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { ToggleSwitch } from "@/components/ui/FormControls";
+import { ReleaseNotes } from "@/components/ui/ReleaseNotes";
 import { BrandLogo } from "@/components/ui/BrandLogo";
 import { api } from "@/lib/tauri";
 import { ensureNotificationPermission } from "@/lib/notifications";
@@ -916,13 +917,14 @@ export const SettingsModal: React.FC = () => {
                       (updateStatus === "available" ||
                         updateStatus === "downloading" ||
                         updateStatus === "installed") && (
-                        <div className="mt-2 rounded-[var(--ui-radius-card)] border border-bd-subtle bg-composer/70 px-3 py-2.5 text-[11.5px]">
+                        <div className="mt-2 rounded-[var(--ui-radius-card)] border border-bd-subtle bg-composer/70 px-3 py-2.5 text-[11.5px] text-tx-secondary">
                           <div className="mb-1 font-medium text-tx-secondary">
                             {t("settings.updates.notesLabel")}
                           </div>
-                          <pre className="whitespace-pre-wrap font-sans leading-relaxed text-tx-muted">
-                            {availableUpdate.notes}
-                          </pre>
+                          <ReleaseNotes
+                            notes={availableUpdate.notes}
+                            className="max-h-56 overflow-y-auto"
+                          />
                         </div>
                       )}
                   </div>

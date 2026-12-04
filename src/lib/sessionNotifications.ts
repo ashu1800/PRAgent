@@ -69,16 +69,21 @@ export function summarizeWorkspaceStatus(
   for (const s of sessions) {
     const rs = runStates[s.sessionId];
     const unread = unreadCounts[s.sessionId] ?? 0;
-    const isRunning = Boolean(activeRunSessionIds[s.sessionId] || rs?.isRunning);
-    const awaitingAnswer = Boolean(rs?.pendingUserQuestion);
-    const needsAttention = Boolean(rs?.pendingToolApproval || rs?.pendingPlanReview);
-    const hasError = Boolean(rs?.lastError || rs?.lastRunStatus === "error");
+    // One priority rule for both the row badge and the workspace counters.
+    const badge = resolveSidebarSessionBadge({
+      awaitingAnswer: Boolean(rs?.pendingUserQuestion),
+      needsAttention: Boolean(rs?.pendingToolApproval || rs?.pendingPlanReview),
+      isRunning: Boolean(activeRunSessionIds[s.sessionId] || rs?.isRunning),
+      hasError: Boolean(rs?.lastError || rs?.lastRunStatus === "error"),
+      unreadCount: unread,
+      lastRunStatus: rs?.lastRunStatus ?? null,
+    });
 
-    if (awaitingAnswer) questionCount += 1;
-    else if (needsAttention) attentionCount += 1;
-    else if (isRunning) runningCount += 1;
-    else if (hasError) errorCount += 1;
-    else if (unread > 0 && rs?.lastRunStatus !== "aborted") completedUnreadCount += 1;
+    if (badge === "question") questionCount += 1;
+    else if (badge === "attention") attentionCount += 1;
+    else if (badge === "running") runningCount += 1;
+    else if (badge === "error") errorCount += 1;
+    else if (badge === "completed") completedUnreadCount += 1;
 
     if (unread > 0) unreadTotal += unread;
   }

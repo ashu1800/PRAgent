@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer";
@@ -238,8 +238,6 @@ export const DiscussionHistory: React.FC<{
   onToggle: (open: boolean) => void;
 }> = ({ view, open, onToggle }) => {
   const { locale, t } = useI18n();
-  const [localOpen, setLocalOpen] = useState(open);
-  useEffect(() => setLocalOpen(open), [open]);
 
   if (view.annotations.length === 0) return null;
 
@@ -249,16 +247,12 @@ export const DiscussionHistory: React.FC<{
     <div className="mt-3 rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] px-3 py-2">
       <button
         type="button"
-        aria-expanded={localOpen}
-        onClick={() => {
-          const next = !localOpen;
-          setLocalOpen(next);
-          onToggle(next);
-        }}
+        aria-expanded={open}
+        onClick={() => onToggle(!open)}
         className="flex w-full items-center justify-between gap-2 text-[11.5px] font-medium text-tx-primary cursor-pointer"
       >
         <span className="flex items-center gap-1.5">
-          {localOpen ? (
+          {open ? (
             <ChevronDown className="h-3.5 w-3.5 text-tx-muted" />
           ) : (
             <ChevronRight className="h-3.5 w-3.5 text-tx-muted" />
@@ -270,7 +264,7 @@ export const DiscussionHistory: React.FC<{
         </span>
       </button>
 
-      {localOpen && (
+      {open && (
         <div className="mt-2.5 pt-2 border-t border-bd-subtle">
           <AnnotationsList
             annotations={sorted}
