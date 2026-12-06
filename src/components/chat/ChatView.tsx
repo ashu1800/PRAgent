@@ -407,7 +407,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     }
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     autoStickRef.current = true;
     const el = scrollRef.current;
     lastScrollTopRef.current = el?.scrollTop ?? 0;
@@ -822,9 +822,13 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       // An explicit expand/fold owns the layout: the clicked row stays, the content
       // opens underneath it. Only automatic collapses are compensated.
       if (mode === "auto" && isUserLayoutIntent()) {
+        const floor = Math.max(0, next.scrollHeight - next.clientHeight);
+        if (autoStickRef.current && floor - el.scrollTop >= 64) {
+          releaseAutoStick();
+        }
         scrollSnapshotRef.current = next;
         lastScrollTopRef.current = el.scrollTop;
-        lastFloorRef.current = Math.max(0, next.scrollHeight - next.clientHeight);
+        lastFloorRef.current = floor;
         syncContentHeight();
         return;
       }
@@ -938,6 +942,21 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       } else if (mode === "bottom") {
         target = bottomScrollTop(next);
         sticking = true;
+      } else if (autoStickRef.current && !userScrolledUpRef.current) {
+        const floor = bottomScrollTop(next);
+        if (!prev) {
+          target = floor;
+          sticking = true;
+        } else {
+          const plan = planScrollCorrection(prev, next, { autoStick: true });
+          if (plan.kind !== "hold") {
+            target = plan.top;
+            sticking = plan.kind === "stick";
+          } else if (floor - el.scrollTop > 1) {
+            target = floor;
+            sticking = true;
+          }
+        }
       } else if (prev) {
         const plan = planScrollCorrection(prev, next, { autoStick: autoStickRef.current });
         if (plan.kind !== "hold") target = plan.top;
@@ -980,6 +999,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       captureScrollSnapshot,
       currentSlideOffset,
       isRunningInSession,
+      releaseAutoStick,
       startSlide,
       stopSlide,
       streamAnswerPart,
@@ -1395,7 +1415,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         <div className="flex-1 min-w-0 flex flex-col [overflow-y:clip]">
           <div
             ref={contentRef}
-            className={`mx-auto w-full min-w-0 max-w-[740px] xl:max-w-[780px] xl:pl-10 pt-4 pb-6 ${
+            className={`mx-auto w-full min-w-0 max-w-[740px] xl:max-w-[780px] xl:pl-10 pt-4 pb-7 ${
               isRunningInSession && autoStick && !isMotionReduced() ? "will-change-transform" : ""
             }`}
           >
@@ -1462,7 +1482,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         </div>
 
         {/* Sticky Docked Composer */}
-        <div ref={footerRef} className="sticky bottom-0 z-30 mt-auto min-w-0 dsw-composer-seat pt-7 pb-2.5">
+        <div ref={footerRef} className="sticky bottom-0 z-30 mt-auto min-w-0 dsw-composer-seat pt-9 pb-2.5">
           <div className="relative mx-auto w-full min-w-0 max-w-[772px]">
             <ScrollToBottomPill visible={!autoStick} isRunning={isRunningInSession} onClick={scrollToBottom} />
             <div className="pointer-events-none absolute bottom-full left-0 right-0 z-10 mb-1.5 flex justify-center">

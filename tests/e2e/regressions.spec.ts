@@ -1510,3 +1510,55 @@ test("a running session stays visible in its workspace after the first prompt", 
   await expect(runningRow).toBeVisible();
   await expect(runningRow.locator("svg.animate-spin")).toBeVisible();
 });
+
+test("streaming thinking block keeps clearance above StickyRunningStatus and composer even after switching from a scrolled-up session", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await open(page, "scenario=long&theme=dark&speed=slow");
+  const sidebar = page.locator("aside").first();
+
+  // Scroll up in the current session so autoStick becomes false before switching away.
+  const turn = page.locator("[data-turn-id]").first();
+  await turn.hover();
+  await page.mouse.wheel(0, -1500);
+  await expect(page.getByRole("button", { name: /^(回到底部|Scroll to bottom)$/i })).toBeVisible();
+
+  // Switch to another session and then back: landing must reset autoStick and pin to bottom.
+  await sidebar.getByRole("button", { name: /重构侧边栏分组/ }).click();
+  await expect(sidebar.getByRole("button", { name: /重构侧边栏分组/ })).toHaveAttribute(
+    "aria-current",
+    "page"
+  );
+  await sidebar.getByRole("button", { name: /长会话压力测试/ }).first().click();
+  await expect.poll(() => distanceFromBottom(page)).toBeLessThan(4);
+
+  // Stream a long thinking block and assert clear vertical spacing above the floating status pill.
+  await composer(page).fill("长思考：测试切换后思考块与输入框间距");
+  await composer(page).press("Enter");
+  await expect.poll(async () => (await probe(page)).activeRuns).toBe(1);
+
+  await expect(page.locator(".dsh-thinking-scroll")).toBeVisible();
+  const statusPill = page.locator('[role="status"][aria-live="polite"]').last();
+  await expect(statusPill).toBeVisible();
+
+  await expect
+    .poll(async () =>
+      page.evaluate(() => {
+        const streamTurn = document.querySelector<HTMLElement>('[data-stream-turn="true"]');
+        const pills = document.querySelectorAll<HTMLElement>('[role="status"][aria-live="polite"]');
+        const pill = pills[pills.length - 1];
+        const composerBox = document.querySelector<HTMLElement>('[data-composer-input]')?.closest(".dsw-shadow-composer");
+        if (!streamTurn || !pill || !composerBox) return -999;
+        const turnRect = streamTurn.getBoundingClientRect();
+        const pillRect = pill.getBoundingClientRect();
+        const compRect = composerBox.getBoundingClientRect();
+        if (turnRect.height < 40) return -999;
+        return Math.min(pillRect.top - turnRect.bottom, compRect.top - turnRect.bottom);
+      })
+    )
+    .toBeGreaterThanOrEqual(24);
+
+  expect(await distanceFromBottom(page)).toBeLessThan(4);
+  await expect.poll(async () => (await probe(page)).activeRuns, { timeout: 60_000 }).toBe(0);
+});
