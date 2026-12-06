@@ -2796,6 +2796,11 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
       countMergedStreamProcessPrefix(persisted, [{ type: "thinking", thinking: "pondering" }], true, 0),
       0
     );
+    // Newly started empty thinking block at the tail also stays unmerged so ThinkingBlock renders immediately.
+    assert.equal(
+      countMergedStreamProcessPrefix(persisted, [{ type: "thinking", thinking: "" }], true, 0),
+      0
+    );
 
     const withLive = [
       ...persisted,

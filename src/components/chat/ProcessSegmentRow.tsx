@@ -193,7 +193,9 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
   const summary = runningCall
     ? describeRunningCall(runningCall, t)
     : calls.length > 0
-      ? summarizeCompletedCalls(calls, t, locale)
+      ? thinkingChars > 0
+        ? `${t("thinking.label")}${locale.startsWith("zh") ? "、" : ", "}${summarizeCompletedCalls(calls, t, locale)}`
+        : summarizeCompletedCalls(calls, t, locale)
       : t("thinking.done", { count: thinkingChars });
 
   return (

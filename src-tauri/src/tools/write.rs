@@ -4,10 +4,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::AppResult;
 use crate::llm::{ToolDefinition, ToolResultContentPart};
-use crate::session::file_rewind::{FileRewindRecorder, FILE_MUTATION_LOCK};
+use crate::session::file_rewind::{lock_file_mutation, FileRewindRecorder};
 use crate::tools::{
-    build_structured_diff, format_display_path, resolve_workspace_write_path, AgentTool,
-    ToolContext, ToolExecutionOutput,
+    build_structured_diff, format_display_path, resolve_tool_path, resolve_workspace_write_path,
+    AgentTool, ToolContext, ToolExecutionOutput,
 };
 
 pub struct WriteTool;
@@ -51,7 +51,8 @@ impl AgentTool for WriteTool {
             ));
         }
 
-        let _mutation = FILE_MUTATION_LOCK.lock().await;
+        let lock_target = resolve_tool_path(&ctx.cwd, raw_path);
+        let _mutation = lock_file_mutation(&lock_target).await;
         let resolved = match resolve_workspace_write_path(ctx, raw_path) {
             Ok(p) => p,
             Err(e) => {

@@ -4,31 +4,152 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::AppResult;
 use crate::llm::{ToolDefinition, ToolResultContentPart};
-use crate::session::file_rewind::{FileRewindRecorder, FILE_MUTATION_LOCK};
+use crate::session::file_rewind::{lock_file_mutation, FileRewindRecorder};
 use crate::tools::{
-    build_structured_diff, format_display_path, resolve_workspace_write_path, AgentTool,
-    ToolContext, ToolExecutionOutput,
+    build_structured_diff, format_display_path, resolve_tool_path, resolve_workspace_write_path,
+    AgentTool, ToolContext, ToolExecutionOutput,
 };
 
 const MAX_EDIT_FILE_BYTES: u64 = 10 * 1024 * 1024; // 10 MB
 
 pub struct EditTool;
 
+struct EditSpec<'a> {
+    old_text: &'a str,
+    new_text: &'a str,
+    replace_all: bool,
+}
+
+fn parse_edit_specs(args: &serde_json::Value) -> Result<Vec<EditSpec<'_>>, String> {
+    if let Some(edits_val) = args.get("edits") {
+        if args.get("oldText").is_some() || args.get("newText").is_some() {
+            return Err(
+                "Pass either top-level `oldText`/`newText` or `edits` array, not both.".to_string(),
+            );
+        }
+        let arr = edits_val
+            .as_array()
+            .ok_or_else(|| "Parameter `edits` must be an array of edit objects.".to_string())?;
+        if arr.is_empty() {
+            return Err("Parameter `edits` must not be empty.".to_string());
+        }
+        let mut specs = Vec::with_capacity(arr.len());
+        for (idx, item) in arr.iter().enumerate() {
+            let step = idx + 1;
+            let old_text = item
+                .get("oldText")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| format!("Edit #{step} is missing required parameter: oldText"))?;
+            let new_text = item
+                .get("newText")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| format!("Edit #{step} is missing required parameter: newText"))?;
+            if old_text.is_empty() {
+                return Err(format!(
+                    "Edit #{step} parameter 'oldText' must not be empty."
+                ));
+            }
+            let replace_all = item
+                .get("replaceAll")
+                .or_else(|| item.get("replace_all"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            specs.push(EditSpec {
+                old_text,
+                new_text,
+                replace_all,
+            });
+        }
+        return Ok(specs);
+    }
+
+    let old_text = args
+        .get("oldText")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Missing required parameter: oldText".to_string())?;
+    let new_text = args
+        .get("newText")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Missing required parameter: newText".to_string())?;
+    if old_text.is_empty() {
+        return Err("Parameter 'oldText' must not be empty.".to_string());
+    }
+    let replace_all = args
+        .get("replaceAll")
+        .or_else(|| args.get("replace_all"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    Ok(vec![EditSpec {
+        old_text,
+        new_text,
+        replace_all,
+    }])
+}
+
+fn locate_matches(
+    raw_path: &str,
+    content_lf: &str,
+    old_lf: &str,
+    replace_all: bool,
+) -> Result<Vec<(usize, usize)>, String> {
+    let exact_matches: Vec<(usize, usize)> = content_lf
+        .match_indices(old_lf)
+        .map(|(start, m)| (start, start + m.len()))
+        .collect();
+
+    if !exact_matches.is_empty() {
+        if exact_matches.len() > 1 && !replace_all {
+            let line_list = format_match_line_numbers(content_lf, &exact_matches);
+            return Err(format!(
+                "Found {} occurrences of the text in {raw_path} (at {line_list}). Provide more surrounding context or set replaceAll=true.",
+                exact_matches.len()
+            ));
+        }
+        return Ok(exact_matches);
+    }
+
+    let fuzzy = find_fuzzy_line_matches(content_lf, old_lf);
+    if fuzzy.is_empty() {
+        return Err(build_not_found_diagnostic(raw_path, content_lf, old_lf));
+    }
+    if fuzzy.len() > 1 && !replace_all {
+        let line_list = format_match_line_numbers(content_lf, &fuzzy);
+        return Err(format!(
+            "Found {} fuzzy occurrences of the text in {raw_path} (at {line_list}). Provide more surrounding context or set replaceAll=true.",
+            fuzzy.len()
+        ));
+    }
+    Ok(fuzzy)
+}
+
 #[async_trait]
 impl AgentTool for EditTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "edit".to_string(),
-            description: "Edit a file by replacing exact text (omit `<line>| ` prefixes from `read`). Fails unless `oldText` matches uniquely or `replaceAll=true`. Preserves BOM and CRLF/LF line endings. Prefer `edit` over `write` for modifying parts of an existing file.".to_string(),
+            description: "Edit a file by replacing exact text (omit `<line>| ` prefixes from `read`). Supports single replacement (`oldText`/`newText`) or multiple atomic replacements in one call (`edits: [{oldText, newText, replaceAll?}]`). Fails unless each `oldText` matches uniquely or `replaceAll=true`. Preserves BOM and CRLF/LF line endings. Prefer `edit` over `write` for modifying parts of an existing file.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Path to the file to edit (relative to workspace root, or absolute)" },
                     "oldText": { "type": "string", "description": "Exact text to find and replace (without line-number prefixes)" },
                     "newText": { "type": "string", "description": "New text to replace the matched text with" },
-                    "replaceAll": { "type": "boolean", "description": "Replace all occurrences of oldText in the file instead of requiring a unique match (default: false)" }
+                    "replaceAll": { "type": "boolean", "description": "Replace all occurrences of oldText in the file instead of requiring a unique match (default: false)" },
+                    "edits": {
+                        "type": "array",
+                        "description": "Optional batch of non-overlapping or sequential edits to apply atomically to this file instead of top-level oldText/newText",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "oldText": { "type": "string", "description": "Exact text to find and replace" },
+                                "newText": { "type": "string", "description": "Replacement text" },
+                                "replaceAll": { "type": "boolean", "description": "Replace all occurrences (default: false)" }
+                            },
+                            "required": ["oldText", "newText"]
+                        }
+                    }
                 },
-                "required": ["path", "oldText", "newText"]
+                "required": ["path"]
             }),
         }
     }
@@ -44,25 +165,16 @@ impl AgentTool for EditTool {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .trim();
-        let Some(old_text) = args.get("oldText").and_then(|v| v.as_str()) else {
-            return Ok(err_output("Missing required parameter: oldText"));
-        };
-        let Some(new_text) = args.get("newText").and_then(|v| v.as_str()) else {
-            return Ok(err_output("Missing required parameter: newText"));
-        };
         if raw_path.is_empty() {
             return Ok(err_output("Missing required parameter: path"));
         }
-        if old_text.is_empty() {
-            return Ok(err_output("Parameter 'oldText' must not be empty."));
-        }
-        let replace_all = args
-            .get("replaceAll")
-            .or_else(|| args.get("replace_all"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let specs = match parse_edit_specs(&args) {
+            Ok(specs) => specs,
+            Err(msg) => return Ok(err_output(&msg)),
+        };
 
-        let _mutation = FILE_MUTATION_LOCK.lock().await;
+        let lock_target = resolve_tool_path(&ctx.cwd, raw_path);
+        let _mutation = lock_file_mutation(&lock_target).await;
         let resolved = match resolve_workspace_write_path(ctx, raw_path) {
             Ok(p) => p,
             Err(e) => return Ok(err_output(&e.to_string())),
@@ -116,52 +228,109 @@ impl AgentTool for EditTool {
 
         let is_crlf = detect_crlf(without_bom);
         let (content_lf, lf_to_raw) = normalize_lf_with_map(without_bom);
-        let old_lf = old_text.replace("\r\n", "\n");
-        let new_lf = new_text.replace("\r\n", "\n");
 
-        // 1. Exact non-overlapping matches in LF-normalized content
-        let exact_matches: Vec<(usize, usize)> = content_lf
-            .match_indices(&old_lf)
-            .map(|(start, m)| (start, start + m.len()))
-            .collect();
-
-        let matches: Vec<(usize, usize)> = if !exact_matches.is_empty() {
-            if exact_matches.len() > 1 && !replace_all {
-                let line_list = format_match_line_numbers(&content_lf, &exact_matches);
-                return Ok(err_output(&format!(
-                    "Found {} occurrences of the text in {raw_path} (at {line_list}). Provide more surrounding context or set replaceAll=true.",
-                    exact_matches.len()
-                )));
+        // 先尝试将所有替换直接映射到原始 content_lf 且校验互不重叠，
+        // 这样可以精确保留混合换行符文件中未改动片段的原始换行风格。
+        let mut disjoint_spans: Vec<(usize, usize, String)> = Vec::new();
+        let mut disjoint_ok = true;
+        let mut total_replacements = 0usize;
+        for (idx, spec) in specs.iter().enumerate() {
+            let old_lf = spec.old_text.replace("\r\n", "\n");
+            let new_lf = spec.new_text.replace("\r\n", "\n");
+            match locate_matches(raw_path, &content_lf, &old_lf, spec.replace_all) {
+                Ok(found) => {
+                    total_replacements += found.len();
+                    for (start, end) in found {
+                        disjoint_spans.push((start, end, new_lf.clone()));
+                    }
+                }
+                Err(msg) => {
+                    if specs.len() == 1 {
+                        return Ok(err_output(&msg));
+                    }
+                    disjoint_ok = false;
+                    break;
+                }
             }
-            exact_matches
-        } else {
-            // 2. Fuzzy line-end-trimmed fallback
-            let fuzzy = find_fuzzy_line_matches(&content_lf, &old_lf);
-            if fuzzy.is_empty() {
-                return Ok(err_output(&build_not_found_diagnostic(
-                    raw_path,
-                    &content_lf,
-                    &old_lf,
-                )));
-            }
-            if fuzzy.len() > 1 && !replace_all {
-                let line_list = format_match_line_numbers(&content_lf, &fuzzy);
-                return Ok(err_output(&format!(
-                    "Found {} fuzzy occurrences of the text in {raw_path} (at {line_list}). Provide more surrounding context or set replaceAll=true.",
-                    fuzzy.len()
-                )));
-            }
-            fuzzy
-        };
-
-        let mut updated_lf = String::with_capacity(content_lf.len() + new_lf.len() * matches.len());
-        let mut cursor_lf = 0usize;
-        for &(m_start, m_end) in &matches {
-            updated_lf.push_str(&content_lf[cursor_lf..m_start]);
-            updated_lf.push_str(&new_lf);
-            cursor_lf = m_end;
+            let _ = idx;
         }
-        updated_lf.push_str(&content_lf[cursor_lf..]);
+
+        if disjoint_ok && specs.len() > 1 {
+            disjoint_spans.sort_by_key(|(start, end, _)| (*start, *end));
+            for pair in disjoint_spans.windows(2) {
+                if pair[0].1 > pair[1].0 {
+                    disjoint_ok = false;
+                    break;
+                }
+            }
+        }
+
+        let (updated_lf, final_text, replacement_count) = if disjoint_ok {
+            let mut updated_lf = String::with_capacity(content_lf.len() + 64);
+            let mut cursor_lf = 0usize;
+            for (m_start, m_end, new_lf) in &disjoint_spans {
+                updated_lf.push_str(&content_lf[cursor_lf..*m_start]);
+                updated_lf.push_str(new_lf);
+                cursor_lf = *m_end;
+            }
+            updated_lf.push_str(&content_lf[cursor_lf..]);
+
+            let mut final_text = String::with_capacity(without_bom.len() + 64);
+            if has_bom {
+                final_text.push('\u{FEFF}');
+            }
+            let mut cursor_raw = 0usize;
+            for (m_start, m_end, new_lf) in &disjoint_spans {
+                let raw_start = lf_to_raw[*m_start];
+                let raw_end = lf_to_raw[*m_end];
+                final_text.push_str(&without_bom[cursor_raw..raw_start]);
+                let use_crlf_for_insert =
+                    insert_uses_crlf(without_bom, raw_start, raw_end, is_crlf);
+                if use_crlf_for_insert {
+                    final_text.push_str(&new_lf.replace('\n', "\r\n"));
+                } else {
+                    final_text.push_str(new_lf);
+                }
+                cursor_raw = raw_end;
+            }
+            final_text.push_str(&without_bom[cursor_raw..]);
+            (updated_lf, final_text, total_replacements)
+        } else {
+            // 若存在前后依赖/重叠编辑，在内存 LF 副本上按顺序逐步应用，全部成功后再一次性写盘。
+            let mut rolling_lf = content_lf.clone();
+            let mut seq_count = 0usize;
+            for (idx, spec) in specs.iter().enumerate() {
+                let old_lf = spec.old_text.replace("\r\n", "\n");
+                let new_lf = spec.new_text.replace("\r\n", "\n");
+                let found = match locate_matches(raw_path, &rolling_lf, &old_lf, spec.replace_all) {
+                    Ok(m) => m,
+                    Err(msg) => {
+                        return Ok(err_output(&format!("Edit #{} failed: {msg}", idx + 1)));
+                    }
+                };
+                seq_count += found.len();
+                let mut next_lf =
+                    String::with_capacity(rolling_lf.len() + new_lf.len() * found.len());
+                let mut cursor = 0usize;
+                for (m_start, m_end) in found {
+                    next_lf.push_str(&rolling_lf[cursor..m_start]);
+                    next_lf.push_str(&new_lf);
+                    cursor = m_end;
+                }
+                next_lf.push_str(&rolling_lf[cursor..]);
+                rolling_lf = next_lf;
+            }
+            let mut final_text = String::with_capacity(rolling_lf.len() + 16);
+            if has_bom {
+                final_text.push('\u{FEFF}');
+            }
+            if is_crlf {
+                final_text.push_str(&rolling_lf.replace('\n', "\r\n"));
+            } else {
+                final_text.push_str(&rolling_lf);
+            }
+            (rolling_lf, final_text, seq_count)
+        };
 
         if updated_lf == content_lf {
             return Ok(err_output(&format!(
@@ -171,27 +340,6 @@ impl AgentTool for EditTool {
 
         let (diff, hunks, added, removed, first_changed) =
             build_structured_diff(&content_lf, &updated_lf);
-
-        // Preserve original byte line endings outside the replaced slice(s) so mixed-ending files aren't clobbered.
-        let mut final_text =
-            String::with_capacity(without_bom.len() + new_lf.len() * matches.len() + 16);
-        if has_bom {
-            final_text.push('\u{FEFF}');
-        }
-        let mut cursor_raw = 0usize;
-        for &(m_start, m_end) in &matches {
-            let raw_start = lf_to_raw[m_start];
-            let raw_end = lf_to_raw[m_end];
-            final_text.push_str(&without_bom[cursor_raw..raw_start]);
-            let use_crlf_for_insert = insert_uses_crlf(without_bom, raw_start, raw_end, is_crlf);
-            if use_crlf_for_insert {
-                final_text.push_str(&new_lf.replace('\n', "\r\n"));
-            } else {
-                final_text.push_str(&new_lf);
-            }
-            cursor_raw = raw_end;
-        }
-        final_text.push_str(&without_bom[cursor_raw..]);
 
         let pending = ctx.file_rewind.as_ref().and_then(|_| {
             FileRewindRecorder::capture(&ctx.cwd, &resolved, Some(&raw_content), &final_text)
@@ -206,10 +354,9 @@ impl AgentTool for EditTool {
         let line_hint = first_changed
             .map(|l| format!(", starting around line {l}"))
             .unwrap_or_default();
-        let summary_msg = if matches.len() > 1 {
+        let summary_msg = if replacement_count > 1 {
             format!(
-                "Successfully replaced {} occurrences in {raw_path} (+{added} -{removed}{line_hint}).",
-                matches.len()
+                "Successfully replaced {replacement_count} occurrences in {raw_path} (+{added} -{removed}{line_hint})."
             )
         } else {
             format!("Successfully replaced text in {raw_path} (+{added} -{removed}{line_hint}).")
@@ -225,7 +372,7 @@ impl AgentTool for EditTool {
                 "addedLines": added,
                 "removedLines": removed,
                 "firstChangedLine": first_changed,
-                "replacements": matches.len(),
+                "replacements": replacement_count,
                 "fileRewindId": checkpoint.as_ref().map(|(id, _)| id),
                 "recordedPath": checkpoint.as_ref().map(|(_, path)| path),
             })),
@@ -472,6 +619,64 @@ mod tests {
             .unwrap();
         assert!(!out.is_error);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "a\r\nnew\ncc\r\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn edit_applies_batch_edits_atomically_and_rolls_back_on_error() {
+        let dir = std::env::temp_dir().join(format!("pragent-edit-batch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("batch.txt");
+        std::fs::write(&file, "line1\r\nline2\r\nline3\r\nline4\r\n").unwrap();
+
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+
+        // Failure in second edit must leave the file untouched.
+        let fail = EditTool
+            .execute(
+                serde_json::json!({
+                    "path": "batch.txt",
+                    "edits": [
+                        { "oldText": "line1", "newText": "LINE1" },
+                        { "oldText": "nonexistent", "newText": "X" }
+                    ]
+                }),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(fail.is_error);
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "line1\r\nline2\r\nline3\r\nline4\r\n"
+        );
+
+        // Disjoint batch succeeds in one write and preserves CRLF.
+        let ok = EditTool
+            .execute(
+                serde_json::json!({
+                    "path": "batch.txt",
+                    "edits": [
+                        { "oldText": "line4", "newText": "LINE4" },
+                        { "oldText": "line1", "newText": "LINE1" }
+                    ]
+                }),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!ok.is_error);
+        assert_eq!(ok.details.as_ref().unwrap()["replacements"], 2);
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "LINE1\r\nline2\r\nline3\r\nLINE4\r\n"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

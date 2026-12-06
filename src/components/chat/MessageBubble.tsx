@@ -277,21 +277,27 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   );
   const activeRunInThisSession =
     runActiveOverride ?? (isRunning && runningSessionId === currentSessionId);
-  const canAwaitFollowup = useSessionStore((s) => {
-    if (!isLatestAssistant || !activeRunInThisSession || s.isCompacting || !s.waitingForModel) {
+  const canAwaitFollowupStream = useSessionStore((s) => {
+    if (!activeRunInThisSession || s.isCompacting || !s.waitingForModel) {
       return false;
     }
     const parts = s.streaming?.parts;
     if (!parts || parts.length === 0) return true;
     const hasToolCall = parts.some((q) => q?.type === "toolCall");
-    return !parts.some((p) => {
+    return !parts.some((p, pIdx) => {
       if (!p) return false;
       if (p.type === "text" && p.text) return true;
-      if (p.type === "thinking" && !hideThinking && p.thinking?.trim()) return !hasToolCall;
+      if (
+        p.type === "thinking" &&
+        !hideThinking &&
+        (p.thinking?.trim() || pIdx === parts.length - 1)
+      ) {
+        return !hasToolCall;
+      }
       return false;
     });
   });
-  const awaitingFollowup = isLatestAssistant && canAwaitFollowup;
+  const awaitingFollowup = isLatestAssistant && canAwaitFollowupStream;
   const forkFrom = useSessionStore((s) => s.forkFrom);
   const switchBranch = useSessionStore((s) => s.switchBranch);
   const setLabel = useSessionStore((s) => s.setLabel);
@@ -931,6 +937,12 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
             trailingProcessSegmentKey !== null
               ? planned.key === trailingProcessSegmentKey
               : idx === tailSegmentIdx;
+          // A multi-entry ProcessSegment mounts on refs[0].entryId while latestAssistantId points
+          // to the absorbed trailing entry; match any ref inside the segment so awaiting spinner stays visible.
+          const segmentHostsLatest =
+            isLatestAssistant ||
+            (latestAssistantId !== undefined &&
+              planned.refs.some((r) => r.entryId === latestAssistantId));
           nodes.push(
             <ProcessSegmentRow
               key={planned.key}
@@ -938,7 +950,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
               toolResultMap={toolResultMap}
               latestAssistantId={latestAssistantId}
               runActiveOverride={runActiveOverride}
-              awaitingFollowup={canAwaitFollowup && isTrailingMergedSegment}
+              awaitingFollowup={canAwaitFollowupStream && segmentHostsLatest && isTrailingMergedSegment}
             />
           );
         }

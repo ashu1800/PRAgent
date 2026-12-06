@@ -77,7 +77,7 @@ function findActiveThinkingIndex(
     const p = parts[i];
     if (!p) continue;
     if (p.type === "thinking") {
-      if (p.thinking?.trim()) return i;
+      if (p.thinking?.trim() || i === parts.length - 1) return i;
       continue;
     }
     if (p.type === "text") {
@@ -177,17 +177,17 @@ const StreamingTurnSection: React.FC<{
     parts.forEach((part, idx) => {
       if (idx < skipPartsCount || !part) return;
       if (part.type === "thinking") {
-        if (hideThinking || !part.thinking?.trim()) {
+        const isLive = idx === activeThinkingIdx;
+        if (hideThinking || (!part.thinking?.trim() && !isLive)) {
           return;
         }
         flushTools(false);
         // The live block renders in place, at the position it was produced in the turn, so it
         // scrolls with the conversation instead of being pinned above the composer.
-        const isLive = idx === activeThinkingIdx;
         out.push(
           <ThinkingBlock
             key={`st-th-${idx}`}
-            thinking={part.thinking}
+            thinking={part.thinking ?? ""}
             startedAt={isLive ? thinkingStartedAt?.[idx] : undefined}
             durationMs={thinkingDurationMs?.[idx]}
             isStreaming={isLive}

@@ -1,7 +1,7 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
@@ -30,7 +30,7 @@ use crate::config::auth::{AuthCredential, AuthStore};
 use crate::config::model_presets::{ModelPresets, ModelRoute};
 use crate::config::models::{
     build_resolved_providers, is_model_enabled, load_models_config, resolve_provider_retry,
-    resolve_session_model, ApiProtocol, ResolvedModel,
+    resolve_session_model, ApiProtocol, ModelsConfig, ResolvedModel, ResolvedProvider,
 };
 use crate::config::oauth::refresh_oauth_if_expired;
 use crate::config::paths::PiPaths;
@@ -502,35 +502,34 @@ pub async fn start_agent_run_with_sink(
         persist_subagent_inbox_items(&session_arc, handle.drain_subagent_inbox()).await;
     }
 
-    if is_root && options.auto_title && !used_fallback && matches!(result, Ok(false)) {
-        maybe_auto_title_session(&session_arc, &session_id, &options, &handle.cancel, &sink).await;
-    }
-
-    let mgr = session_arc.lock().await;
-    // Mark the run closed before it stops being reachable: anything still queued for it now
-    // has no reader, so hand those notices back to the job registry instead of dropping them.
-    handle
-        .closed
-        .store(true, std::sync::atomic::Ordering::Release);
-    for notice in handle.job_wake_inbox.drain() {
-        state.jobs.release_notice(&session_id, &notice.job_id);
-    }
-    state
-        .active_runs
-        .remove_if(&session_id, |_, existing| existing.run_id == run_id);
+    let recovered = {
+        let mgr = session_arc.lock().await;
+        // Mark the run closed before it stops being reachable: anything still queued for it now
+        // has no reader, so hand those notices back to the job registry instead of dropping them.
+        handle
+            .closed
+            .store(true, std::sync::atomic::Ordering::Release);
+        for notice in handle.job_wake_inbox.drain() {
+            state.jobs.release_notice(&session_id, &notice.job_id);
+        }
+        state
+            .active_runs
+            .remove_if(&session_id, |_, existing| existing.run_id == run_id);
+        mgr.recovered_inputs(None)
+    };
     sink.send(AgentStreamEvent::QueueUpdated {
         steering: Vec::new(),
         follow_up: Vec::new(),
-        recovered: mgr.recovered_inputs(None),
+        recovered,
     });
 
-    let (status, error, error_kind) = match result {
+    let (status, error, error_kind) = match &result {
         Ok(false) => ("completed", None, None),
         Ok(true) | Err(AppError::Aborted) => ("aborted", None, None),
         Err(error) => (
             "error",
             Some(error.to_string()),
-            Some(RunErrorKind::from(&error)),
+            Some(RunErrorKind::from(error)),
         ),
     };
     let finished = AgentStreamEvent::RunFinished {
@@ -545,6 +544,140 @@ pub async fn start_agent_run_with_sink(
         .run_reports
         .retain_latest(&session_id, recorder.snapshot());
     transport.send(finished);
+
+    // Run auto-title summarization asynchronously after RunFinished so the UI settles
+    // immediately without waiting up to 12 seconds for the extra title request.
+    if is_root && options.auto_title && !used_fallback && matches!(result, Ok(false)) {
+        let providers = Arc::clone(&state.providers);
+        let title_session = Arc::clone(&session_arc);
+        let title_session_id = session_id;
+        let title_options = options;
+        let title_cancel = handle.cancel.clone();
+        let title_sink = sink;
+        tokio::spawn(async move {
+            maybe_auto_title_session(
+                providers,
+                title_session,
+                title_session_id,
+                title_options,
+                title_cancel,
+                title_sink,
+            )
+            .await;
+        });
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileMetaStamp {
+    exists: bool,
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+impl FileMetaStamp {
+    fn of(path: &Path) -> Self {
+        match std::fs::metadata(path) {
+            Ok(meta) => Self {
+                exists: true,
+                modified: meta.modified().ok(),
+                len: meta.len(),
+            },
+            Err(_) => Self {
+                exists: false,
+                modified: None,
+                len: 0,
+            },
+        }
+    }
+}
+
+#[derive(Default)]
+struct TurnConfigCache {
+    global_settings: Option<(PathBuf, FileMetaStamp, PiSettings)>,
+    project_settings: Option<(
+        PathBuf,
+        Option<ProjectTrust>,
+        FileMetaStamp,
+        Option<PiSettings>,
+    )>,
+    models: Option<(PathBuf, FileMetaStamp, ModelsConfig, Vec<ResolvedProvider>)>,
+    auth: Option<(PathBuf, FileMetaStamp, AuthStore)>,
+    ui_locale: Option<(PathBuf, FileMetaStamp, Option<String>)>,
+}
+
+impl TurnConfigCache {
+    fn load_global_settings(&mut self, path: &Path) -> AppResult<PiSettings> {
+        let stamp = FileMetaStamp::of(path);
+        if let Some((cached_path, cached_stamp, cached_val)) = &self.global_settings {
+            if cached_path == path && *cached_stamp == stamp {
+                return Ok(cached_val.clone());
+            }
+        }
+        let loaded = load_settings(path)?;
+        self.global_settings = Some((path.to_path_buf(), stamp, loaded.clone()));
+        Ok(loaded)
+    }
+
+    fn load_project_settings(
+        &mut self,
+        paths: &PiPaths,
+        cwd: &Path,
+        project_trust: Option<&ProjectTrust>,
+    ) -> AppResult<Option<PiSettings>> {
+        let settings_path = paths.project_settings_path(cwd);
+        let stamp = FileMetaStamp::of(&settings_path);
+        let trust_owned = project_trust.cloned();
+        if let Some((cached_path, cached_trust, cached_stamp, cached_val)) = &self.project_settings
+        {
+            if cached_path == &settings_path
+                && *cached_trust == trust_owned
+                && *cached_stamp == stamp
+            {
+                return Ok(cached_val.clone());
+            }
+        }
+        let loaded = load_project_settings_for_trust(paths, cwd, project_trust)?;
+        self.project_settings = Some((settings_path, trust_owned, stamp, loaded.clone()));
+        Ok(loaded)
+    }
+
+    fn load_models(&mut self, path: &Path) -> AppResult<(ModelsConfig, Vec<ResolvedProvider>)> {
+        let stamp = FileMetaStamp::of(path);
+        if let Some((cached_path, cached_stamp, cfg, providers)) = &self.models {
+            if cached_path == path && *cached_stamp == stamp {
+                return Ok((cfg.clone(), providers.clone()));
+            }
+        }
+        let cfg = load_models_config(path)?;
+        let providers = build_resolved_providers(&cfg);
+        self.models = Some((path.to_path_buf(), stamp, cfg.clone(), providers.clone()));
+        Ok((cfg, providers))
+    }
+
+    fn load_auth(&mut self, path: &Path) -> AppResult<AuthStore> {
+        let stamp = FileMetaStamp::of(path);
+        if let Some((cached_path, cached_stamp, store)) = &self.auth {
+            if cached_path == path && *cached_stamp == stamp {
+                return Ok(store.clone());
+            }
+        }
+        let store = AuthStore::load(path)?;
+        self.auth = Some((path.to_path_buf(), stamp, store.clone()));
+        Ok(store)
+    }
+
+    fn load_locale(&mut self, path: &Path) -> Option<String> {
+        let stamp = FileMetaStamp::of(path);
+        if let Some((cached_path, cached_stamp, locale)) = &self.ui_locale {
+            if cached_path == path && *cached_stamp == stamp {
+                return locale.clone();
+            }
+        }
+        let locale = load_ui_prefs(path).ok().map(|p| p.locale);
+        self.ui_locale = Some((path.to_path_buf(), stamp, locale.clone()));
+        locale
+    }
 }
 
 struct TurnLlmSetup {
@@ -553,7 +686,8 @@ struct TurnLlmSetup {
     project: PathBuf,
     project_trust: Option<ProjectTrust>,
     settings: PiSettings,
-    resolved_providers: Vec<crate::config::models::ResolvedProvider>,
+    resolved_providers: Vec<ResolvedProvider>,
+    auth_store: Option<AuthStore>,
     context_build: crate::session::manager::SessionContextBuild,
     api_key: Option<String>,
     model: ResolvedModel,
@@ -562,6 +696,7 @@ struct TurnLlmSetup {
 async fn resolve_turn_llm_setup(
     session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
     options: &AgentRunOptions,
+    cache: &mut TurnConfigCache,
     load_primary_credentials: bool,
 ) -> AppResult<TurnLlmSetup> {
     let paths = PiPaths::resolve_with_dir(options.agent_dir_override.as_deref());
@@ -573,7 +708,7 @@ async fn resolve_turn_llm_setup(
             PathBuf::from(mgr.header.project_cwd()),
         )
     };
-    let global_settings = load_settings(&paths.global_settings_path())?;
+    let global_settings = cache.load_global_settings(&paths.global_settings_path())?;
     if options.workspace_read_only
         && crate::workspace::format_display_path(&cwd.canonicalize()?)
             != crate::workspace::format_display_path(&cwd)
@@ -583,17 +718,16 @@ async fn resolve_turn_llm_setup(
         ));
     }
     let project_trust = ProjectTrust::inspect(&paths, &cwd).ok();
-    let proj_settings = load_project_settings_for_trust(&paths, &cwd, project_trust.as_ref())?;
+    let proj_settings = cache.load_project_settings(&paths, &cwd, project_trust.as_ref())?;
     let settings = merge_settings(&global_settings, proj_settings.as_ref());
-    let models_cfg = load_models_config(&paths.models_path())?;
-    let resolved_providers = build_resolved_providers(&models_cfg);
-    let auth_store = load_primary_credentials
-        .then(|| AuthStore::load(&paths.auth_path()))
+    let (models_cfg, resolved_providers) = cache.load_models(&paths.models_path())?;
+    let mut auth_store = load_primary_credentials
+        .then(|| cache.load_auth(&paths.auth_path()))
         .transpose()?;
 
     let (context_build, mut api_key, model) = {
         let mgr = session_arc.lock().await;
-        let built = mgr.build_context(&settings);
+        let built = mgr.build_llm_context(&settings);
         let resolved_model = resolve_session_model(
             &resolved_providers,
             &built.active_provider,
@@ -629,6 +763,8 @@ async fn resolve_turn_llm_setup(
         if let Some(fresh_oauth) =
             refresh_oauth_if_expired(&paths.auth_path(), &model.provider).await
         {
+            cache.auth = None;
+            auth_store = cache.load_auth(&paths.auth_path()).ok();
             api_key = Some(fresh_oauth);
         }
     }
@@ -640,6 +776,7 @@ async fn resolve_turn_llm_setup(
         project_trust,
         settings,
         resolved_providers,
+        auth_store,
         context_build,
         api_key,
         model,
@@ -931,11 +1068,12 @@ fn extract_first_turn_excerpt(
 }
 
 async fn maybe_auto_title_session(
-    session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
-    session_id: &str,
-    options: &AgentRunOptions,
-    cancel: &CancellationToken,
-    sink: &EventSink,
+    providers: Arc<ProviderRegistry>,
+    session_arc: Arc<tokio::sync::Mutex<SessionManager>>,
+    session_id: String,
+    options: AgentRunOptions,
+    cancel: CancellationToken,
+    sink: EventSink,
 ) {
     let excerpt = {
         let mgr = session_arc.lock().await;
@@ -947,12 +1085,12 @@ async fn maybe_auto_title_session(
     let Some((user_snippet, assistant_snippet)) = excerpt else {
         return;
     };
-    let Ok(setup) = resolve_turn_llm_setup(session_arc, options, true).await else {
+    let mut cache = TurnConfigCache::default();
+    let Ok(setup) = resolve_turn_llm_setup(&session_arc, &options, &mut cache, true).await else {
         return;
     };
 
-    let registry = ProviderRegistry::new();
-    let provider = registry.get(setup.model.api);
+    let provider = providers.get(setup.model.api);
     let prompt_text = format!(
         "Summarize the conversation below into one short session title (about 4–18 Chinese characters or 3–7 English words, matching the user's language). Keep key technical or module names when helpful.\n\n<user_prompt>\n{user_snippet}\n</user_prompt>\n\n<assistant_reply>\n{assistant_snippet}\n</assistant_reply>"
     );
@@ -1066,7 +1204,7 @@ async fn run_loop(
         }
     }
 
-    let registry = ProviderRegistry::new();
+    let registry = Arc::clone(&state.providers);
     let (session_id, persist_session) = {
         let mgr = session_arc.lock().await;
         (mgr.header.id.clone(), mgr.persist)
@@ -1098,6 +1236,7 @@ async fn run_loop(
     };
     let project_mcp = project_mcp.as_ref();
     let mut turn_index = 0usize;
+    let mut turn_config_cache = TurnConfigCache::default();
     let mut progress_tracker = ProgressTracker::default();
     let mut active_fallback = None;
     let mut pending_switch = None;
@@ -1219,7 +1358,7 @@ async fn run_loop(
         channel.send(AgentStreamEvent::TurnStarted { turn_index });
         turn_index += 1;
 
-        // 1. Load fresh settings, models, auth, and build context
+        // 1. Load settings, models, auth, and build LLM context (reusing unchanged config snapshots)
         let TurnLlmSetup {
             paths,
             cwd,
@@ -1227,10 +1366,17 @@ async fn run_loop(
             project_trust,
             settings,
             resolved_providers,
+            auth_store,
             mut context_build,
             mut api_key,
             mut model,
-        } = resolve_turn_llm_setup(session_arc, options, active_fallback.is_none()).await?;
+        } = resolve_turn_llm_setup(
+            session_arc,
+            options,
+            &mut turn_config_cache,
+            active_fallback.is_none(),
+        )
+        .await?;
         let progress_cfg = settings.progress_rules.clone().unwrap_or_default();
         // Only the root agent advises the user directly; delegated agents report to
         // their parent, so the section's `ask_user` guidance would be wrong there.
@@ -1303,9 +1449,17 @@ async fn run_loop(
                     .collect(),
             )
         };
+        let fallback_auth_store;
+        let auth_for_web_search = match auth_store.as_ref() {
+            Some(store) => Some(store),
+            None => {
+                fallback_auth_store = turn_config_cache.load_auth(&paths.auth_path()).ok();
+                fallback_auth_store.as_ref()
+            }
+        };
         let web_search_runtime = crate::tools::web::WebSearchRuntimeConfig::from_settings_and_auth(
             settings.web_search.as_ref(),
-            AuthStore::load(&paths.auth_path()).ok().as_ref(),
+            auth_for_web_search,
         );
         let tools_impl = Arc::new(tools_for_selection(effective_tool_selection.as_deref()));
         let allow_special_tools = !workspace_read_only
@@ -1367,7 +1521,7 @@ async fn run_loop(
         };
         let tl_cfg = settings.timeline.clone().unwrap_or_default();
         let timeline_enabled = options.include_timeline_tools && tl_cfg.is_enabled();
-        let app_locale = load_ui_prefs(&paths.ui_prefs_path()).ok().map(|p| p.locale);
+        let app_locale = turn_config_cache.load_locale(&paths.ui_prefs_path());
         let current_depth = options
             .subagent_meta
             .as_ref()
@@ -1547,7 +1701,7 @@ async fn run_loop(
                         Ok(computed) => {
                             let mut mgr = session_arc.lock().await;
                             if let Ok(out) = commit_compaction_summary(&mut mgr, computed) {
-                                context_build = mgr.build_context(&settings);
+                                context_build = mgr.build_llm_context(&settings);
                                 completed_ev = Some(AgentStreamEvent::CompactionEnd {
                                     entry_id: out.entry_id,
                                     summary: out.summary,
@@ -1779,7 +1933,8 @@ async fn run_loop(
             }
             let (tx, mut rx) = mpsc::unbounded_channel();
             let prov_clone = Arc::clone(&provider);
-            let cancel_clone = handle.cancel.clone();
+            let stream_cancel = handle.cancel.child_token();
+            let cancel_clone = stream_cancel.clone();
             let stream_task =
                 tokio::spawn(async move { prov_clone.stream(req, tx, cancel_clone).await });
 
@@ -1789,6 +1944,8 @@ async fn run_loop(
             });
 
             let raw_outcome = collect_stream_events(&mut rx, &model, channel, &handle.cancel).await;
+            // Cancel the provider HTTP task if collect_stream_events returned early (e.g. idle timeout).
+            stream_cancel.cancel();
             // A JoinError means the provider task panicked or was aborted mid-stream; the partial
             // assistant message already streamed to the UI must still be persisted below.
             let (task_res, stream_task_failed) = match stream_task.await {
@@ -1861,7 +2018,7 @@ async fn run_loop(
                     retry_after_ms,
                     emitted_output,
                 } => {
-                    if matches!(task_res, Err(AppError::Aborted)) || handle.cancel.is_cancelled() {
+                    if handle.cancel.is_cancelled() {
                         return Ok(true);
                     }
                     StreamCollectOutcome::Error {
@@ -1949,7 +2106,7 @@ async fn run_loop(
                                 Ok(computed) => {
                                     let mut mgr = session_arc.lock().await;
                                     if let Ok(out) = commit_compaction_summary(&mut mgr, computed) {
-                                        context_build = mgr.build_context(&settings);
+                                        context_build = mgr.build_llm_context(&settings);
                                         compacted_ok = true;
                                         completed_ev = Some(AgentStreamEvent::CompactionEnd {
                                             entry_id: out.entry_id,
@@ -2262,7 +2419,7 @@ async fn run_loop(
                 && !context_build.plan_mode
             {
                 let mut mgr = session_arc.lock().await;
-                let fresh_goal = mgr.build_context(&settings).goal_state;
+                let fresh_goal = mgr.active_goal_state();
                 if let Some(goal) = fresh_goal.filter(|g| g.phase == GoalPhase::Active) {
                     let (next_goal, can_continue) = advance_continuation_round(&goal);
                     mgr.append_payload(SessionPayload::GoalUpdate {
@@ -2325,13 +2482,26 @@ async fn run_loop(
                 continue;
             }
 
-            let batch_len = if is_parallel_readonly_tool(&tool_calls[tc_idx].1) {
-                tool_calls[tc_idx..]
-                    .iter()
-                    .take_while(|(_, name, _)| is_parallel_readonly_tool(name))
-                    .count()
+            // If user steering is already queued, run one tool at a time so steering interrupts immediately.
+            let pending_steer = {
+                let mgr = session_arc.lock().await;
+                mgr.has_live_input(&handle.run_id, "steer")
+            };
+            let allow_parallel_write_batch = !pending_steer
+                && !workspace_read_only
+                && !read_only
+                && perm_mode != "confirm"
+                && tool_calls[tc_idx..]
+                    .first()
+                    .is_some_and(|(_, name, _)| is_parallel_file_write_tool(name))
+                && tool_calls[tc_idx..]
+                    .get(1)
+                    .is_some_and(|(_, name, _)| is_parallel_file_write_tool(name))
+                && !plan_mode_active(session_arc).await;
+            let (batch_kind, batch_len) = if pending_steer {
+                (None, 1)
             } else {
-                1
+                compute_parallel_batch(&tool_calls[tc_idx..], &cwd, allow_parallel_write_batch)
             };
 
             if batch_len > 1 {
@@ -2361,7 +2531,16 @@ async fn run_loop(
                         shell_isolation: settings.shell_isolation.unwrap_or_default(),
                         output_tx: Some(out_tx),
                         allow_outside_workspace,
-                        file_rewind: None,
+                        file_rewind: file_rewind_dir
+                            .as_ref()
+                            .filter(|_| is_parallel_file_write_tool(tc_name))
+                            .map(
+                                |directory| crate::session::file_rewind::FileRewindRecorder {
+                                    directory: directory.clone(),
+                                    session_id: session_id.clone(),
+                                    call_id: tc_id.clone(),
+                                },
+                            ),
                         jobs: None,
                         web_search: Some(web_search_runtime.clone()),
                     };
@@ -2387,6 +2566,8 @@ async fn run_loop(
                 }
 
                 let results = futures::future::join_all(tasks).await;
+                let mut completed_batch = Vec::with_capacity(batch_len);
+                let mut abort_offset = None;
                 for (offset, join_res) in results.into_iter().enumerate() {
                     let (tc_id, tc_name, duration_ms, exec_res) = match join_res {
                         Ok(tuple) => tuple,
@@ -2401,27 +2582,39 @@ async fn run_loop(
                         }
                     };
                     if let Err(AppError::Aborted) = &exec_res {
-                        persist_aborted_tool_results(
-                            session_arc,
-                            channel,
-                            &tool_calls[tc_idx + offset..],
-                        )
-                        .await;
-                        return Ok(true);
+                        abort_offset = Some(offset);
+                        break;
                     }
                     let tool_out = match exec_res {
                         Ok(o) => o,
                         Err(e) => error_tool_output(format!("Tool execution failed: {e}")),
                     };
-                    persist_and_emit_tool_result(
-                        session_arc,
-                        channel,
-                        &tc_id,
-                        &tc_name,
+                    completed_batch.push((
+                        tc_id,
+                        tc_name,
+                        &tool_calls[tc_idx + offset].2,
                         duration_ms,
                         tool_out,
+                    ));
+                }
+
+                persist_and_emit_tool_results_batch(
+                    session_arc,
+                    channel,
+                    &mut last_failed_call,
+                    completed_batch,
+                    batch_kind == Some(ParallelBatchKind::FileWrite),
+                )
+                .await?;
+
+                if let Some(offset) = abort_offset {
+                    persist_aborted_tool_results(
+                        session_arc,
+                        channel,
+                        &tool_calls[tc_idx + offset..],
                     )
-                    .await?;
+                    .await;
+                    return Ok(true);
                 }
 
                 tc_idx += batch_len;
@@ -3019,8 +3212,74 @@ fn append_transient_user_reminder(messages: &mut Vec<AgentMessage>, reminder: St
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParallelBatchKind {
+    Readonly,
+    FileWrite,
+}
+
 fn is_parallel_readonly_tool(name: &str) -> bool {
     WORKSPACE_READ_TOOLS.contains(&name) || matches!(name, "web_search" | "web_fetch")
+}
+
+fn is_parallel_file_write_tool(name: &str) -> bool {
+    matches!(name, "edit" | "write")
+}
+
+fn normalized_batch_write_key(cwd: &Path, tc_args: &serde_json::Value) -> Option<PathBuf> {
+    if tc_args.get("__pragent_json_error").is_some() {
+        return None;
+    }
+    let raw_path = tc_args.get("path").and_then(|v| v.as_str())?.trim();
+    if raw_path.is_empty() {
+        return None;
+    }
+    let resolved = crate::tools::resolve_tool_path(cwd, raw_path);
+    #[cfg(windows)]
+    {
+        Some(PathBuf::from(resolved.to_string_lossy().to_lowercase()))
+    }
+    #[cfg(not(windows))]
+    {
+        Some(resolved)
+    }
+}
+
+fn compute_parallel_batch(
+    calls: &[(String, String, serde_json::Value)],
+    cwd: &Path,
+    allow_file_writes: bool,
+) -> (Option<ParallelBatchKind>, usize) {
+    let Some((_, first_name, _)) = calls.first() else {
+        return (None, 0);
+    };
+    if is_parallel_readonly_tool(first_name) {
+        let len = calls
+            .iter()
+            .take_while(|(_, name, _)| is_parallel_readonly_tool(name))
+            .count();
+        return (Some(ParallelBatchKind::Readonly), len);
+    }
+    if allow_file_writes && is_parallel_file_write_tool(first_name) {
+        let mut seen_paths = HashSet::new();
+        let mut len = 0usize;
+        for (_, name, args) in calls {
+            if !is_parallel_file_write_tool(name) {
+                break;
+            }
+            let Some(key) = normalized_batch_write_key(cwd, args) else {
+                break;
+            };
+            if !seen_paths.insert(key) {
+                break;
+            }
+            len += 1;
+        }
+        if len > 1 {
+            return (Some(ParallelBatchKind::FileWrite), len);
+        }
+    }
+    (None, 1)
 }
 
 fn error_tool_output(text: String) -> ToolExecutionOutput {
@@ -3086,6 +3345,62 @@ async fn persist_and_emit_tool_result(
             details: tool_out.details,
         },
     });
+    Ok(())
+}
+
+async fn persist_and_emit_tool_results_batch(
+    session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
+    channel: &EventSink,
+    last_failed_call: &mut Option<(String, serde_json::Value, u32)>,
+    items: Vec<(String, String, &serde_json::Value, u64, ToolExecutionOutput)>,
+    sync_log: bool,
+) -> AppResult<()> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let mut payloads = Vec::with_capacity(items.len());
+    let mut events = Vec::with_capacity(items.len());
+    for (tc_id, tc_name, tc_args, duration_ms, mut tool_out) in items {
+        annotate_repeated_tool_failure(last_failed_call, &tc_name, tc_args, &mut tool_out);
+        let persisted_details = match tool_out.details.clone() {
+            Some(serde_json::Value::Object(mut map)) => {
+                map.insert("durationMs".to_string(), serde_json::json!(duration_ms));
+                Some(serde_json::Value::Object(map))
+            }
+            _ => Some(serde_json::json!({ "durationMs": duration_ms })),
+        };
+        payloads.push(SessionPayload::Message {
+            message: AgentMessage::ToolResult {
+                tool_call_id: tc_id.clone(),
+                tool_name: tc_name.clone(),
+                content: tool_out.content.clone(),
+                is_error: tool_out.is_error,
+                details: persisted_details,
+                timestamp: chrono::Utc::now().timestamp_millis(),
+            },
+        });
+        events.push(AgentStreamEvent::ToolExecEnd {
+            tool_call_id: tc_id,
+            tool_name: tc_name,
+            is_error: tool_out.is_error,
+            duration_ms,
+            result: ToolExecResultPayload {
+                content: tool_out.content,
+                details: tool_out.details,
+            },
+        });
+    }
+
+    {
+        let mut mgr = session_arc.lock().await;
+        mgr.append_payloads_batch(payloads)?;
+        if sync_log {
+            mgr.sync_session_log()?;
+        }
+    }
+    for ev in events {
+        channel.send(ev);
+    }
     Ok(())
 }
 
@@ -3281,7 +3596,7 @@ async fn handle_goal_tool(
         .default_max_goal_rounds
         .unwrap_or(DEFAULT_MAX_GOAL_ROUNDS);
     let mut mgr = session_arc.lock().await;
-    let current = mgr.build_context(settings).goal_state;
+    let current = mgr.active_goal_state();
 
     let res: Result<Option<GoalState>, String> = match tool_name {
         "get_goal" => Ok(current),
@@ -3389,6 +3704,9 @@ async fn collect_stream_events(
     channel: &EventSink,
     cancel: &CancellationToken,
 ) -> StreamCollectOutcome {
+    const STREAM_FIRST_OUTPUT_TIMEOUT: Duration = Duration::from_secs(90);
+    const STREAM_IDLE_EVENT_TIMEOUT: Duration = Duration::from_secs(120);
+
     let stream_started = Instant::now();
     let mut first_token_ms: Option<u64> = None;
     let mut blocks: HashMap<usize, PartialBlock> = HashMap::new();
@@ -3398,6 +3716,11 @@ async fn collect_stream_events(
     let mut emitted_output = false;
 
     loop {
+        let idle_limit = if emitted_output {
+            STREAM_IDLE_EVENT_TIMEOUT
+        } else {
+            STREAM_FIRST_OUTPUT_TIMEOUT
+        };
         let ev = tokio::select! {
             biased;
             _ = cancel.cancelled() => {
@@ -3411,6 +3734,19 @@ async fn collect_stream_events(
                     Some(u),
                     StopReason::Aborted,
                 ));
+            }
+            _ = tokio::time::sleep(idle_limit) => {
+                let secs = idle_limit.as_secs();
+                return StreamCollectOutcome::Error {
+                    message: if emitted_output {
+                        format!("Model stream stalled with no events for {secs}s")
+                    } else {
+                        format!("Model stream timed out waiting for first token ({secs}s)")
+                    },
+                    retryable: true,
+                    retry_after_ms: None,
+                    emitted_output,
+                };
             }
             item = rx.recv() => item,
         };
@@ -4003,5 +4339,52 @@ mod tests {
         }
         assert!(matches!(rest[0], ToolResultContentPart::Image { .. }));
         assert!(matches!(&rest[1], ToolResultContentPart::Text { text } if text == "short"));
+    }
+
+    #[test]
+    fn compute_parallel_batch_splits_same_path_writes_and_keeps_disjoint_writes() {
+        let cwd = std::env::temp_dir();
+        let calls = vec![
+            (
+                "1".to_string(),
+                "edit".to_string(),
+                serde_json::json!({ "path": "src/a.rs", "oldText": "x", "newText": "y" }),
+            ),
+            (
+                "2".to_string(),
+                "write".to_string(),
+                serde_json::json!({ "path": "src/b.rs", "content": "ok" }),
+            ),
+            (
+                "3".to_string(),
+                "edit".to_string(),
+                serde_json::json!({ "path": "src/a.rs", "oldText": "y", "newText": "z" }),
+            ),
+        ];
+        let (kind, len) = compute_parallel_batch(&calls, &cwd, true);
+        assert!(matches!(kind, Some(ParallelBatchKind::FileWrite)));
+        assert_eq!(len, 2, "must stop before second edit on src/a.rs");
+
+        // Disabling parallel writes falls back to sequential execution.
+        let (kind_disabled, len_disabled) = compute_parallel_batch(&calls, &cwd, false);
+        assert!(kind_disabled.is_none());
+        assert_eq!(len_disabled, 1);
+
+        // Consecutive readonly calls always batch regardless of allow_file_writes.
+        let reads = vec![
+            (
+                "r1".to_string(),
+                "read".to_string(),
+                serde_json::json!({ "path": "a.rs" }),
+            ),
+            (
+                "r2".to_string(),
+                "grep".to_string(),
+                serde_json::json!({ "pattern": "foo" }),
+            ),
+        ];
+        let (read_kind, read_len) = compute_parallel_batch(&reads, &cwd, false);
+        assert!(matches!(read_kind, Some(ParallelBatchKind::Readonly)));
+        assert_eq!(read_len, 2);
     }
 }

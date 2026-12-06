@@ -12,7 +12,7 @@ use crate::config::models::{resolve_session_model, ResolvedProvider};
 use crate::config::paths::PiPaths;
 use crate::config::settings::{PiSettings, SessionRulesState, ThinkingLevel};
 use crate::error::{AppError, AppResult};
-use crate::llm::{AgentMessage, AssistantContentPart, UserContentPart};
+use crate::llm::{AgentMessage, AssistantContentPart, ToolResultContentPart, UserContentPart};
 use crate::session::goal::GoalState;
 use crate::session::path::{new_session_file_path, new_session_file_path_in};
 use crate::session::schema::{
@@ -69,6 +69,45 @@ pub struct SessionLoadedState {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_unknown_tool_outcomes: bool,
     pub context_stats: ContextStats,
+}
+
+impl SessionLoadedState {
+    /// Remove data the chat view never renders but that dominates the cold-load payload.
+    ///
+    /// - Tool-result images (image `read` results, screenshots) are base64 blobs of
+    ///   several hundred KB each; a session with a dozen image reads serializes to
+    ///   several megabytes the UI immediately throws away.
+    /// - `details.diff` duplicates `details.hunks`, and only `hunks` is rendered.
+    ///
+    /// The manager keeps the originals for model context and exports; user-attached
+    /// images are untouched because the composer gallery renders them.
+    pub fn slim_for_display(&mut self) {
+        slim_display_entries(&mut self.linear_entries);
+    }
+}
+
+/// Drops image parts from tool results and the redundant `details.diff` field.
+pub(crate) fn slim_display_entries(entries: &mut [DisplayEntry]) {
+    for entry in entries {
+        let DisplayEntry::Message {
+            message: AgentMessage::ToolResult {
+                content, details, ..
+            },
+            ..
+        } = entry
+        else {
+            continue;
+        };
+        if content
+            .iter()
+            .any(|part| matches!(part, ToolResultContentPart::Image { .. }))
+        {
+            content.retain(|part| !matches!(part, ToolResultContentPart::Image { .. }));
+        }
+        if let Some(obj) = details.as_mut().and_then(|d| d.as_object_mut()) {
+            obj.remove("diff");
+        }
+    }
 }
 
 pub struct SessionContextBuild {
@@ -331,8 +370,65 @@ impl SessionManager {
         None
     }
 
+    /// 沿当前活跃分支回溯最新的 GoalState，避免仅查询目标状态时全量重建上下文。
+    pub fn active_goal_state(&self) -> Option<GoalState> {
+        let mut cur = self.active_leaf_id.as_deref();
+        let mut visited = HashSet::new();
+        while let Some(id) = cur {
+            if !visited.insert(id) {
+                break;
+            }
+            let Some(&idx) = self.index_by_id.get(id) else {
+                break;
+            };
+            let entry = &self.entries[idx];
+            if let SessionPayload::GoalUpdate { goal } = &entry.payload {
+                return goal.clone();
+            }
+            cur = entry.parent_id.as_deref();
+        }
+        None
+    }
+
     pub fn append_payload(&mut self, payload: SessionPayload) -> AppResult<SessionLine> {
         self.append_entry(short_id(), self.active_leaf_id.clone(), payload, false)
+    }
+
+    pub fn append_payloads_batch(
+        &mut self,
+        payloads: Vec<SessionPayload>,
+    ) -> AppResult<Vec<SessionLine>> {
+        if payloads.is_empty() {
+            return Ok(Vec::new());
+        }
+        if payloads.len() == 1 {
+            let entry = self.append_payload(payloads.into_iter().next().expect("checked len"))?;
+            return Ok(vec![entry]);
+        }
+
+        let mut pending = Vec::with_capacity(payloads.len());
+        let mut parent_id = self.active_leaf_id.clone();
+        for payload in payloads {
+            let id = short_id();
+            let entry = SessionLine {
+                id: id.clone(),
+                parent_id,
+                timestamp: Utc::now().to_rfc3339(),
+                payload,
+                raw_payload: None,
+            };
+            parent_id = Some(id);
+            pending.push(entry);
+        }
+
+        self.write_entry_lines(&pending, false)?;
+        for entry in &pending {
+            let idx = self.entries.len();
+            self.index_by_id.insert(entry.id.clone(), idx);
+            self.active_leaf_id = Some(entry.id.clone());
+            self.entries.push(entry.clone());
+        }
+        Ok(pending)
     }
 
     pub(crate) fn append_durable_payload(
@@ -387,7 +483,11 @@ impl SessionManager {
     }
 
     fn write_entry_line(&self, entry: &SessionLine, durable: bool) -> AppResult<()> {
-        if !self.persist || self.file_path.as_os_str().is_empty() {
+        self.write_entry_lines(std::slice::from_ref(entry), durable)
+    }
+
+    fn write_entry_lines(&self, entries: &[SessionLine], durable: bool) -> AppResult<()> {
+        if entries.is_empty() || !self.persist || self.file_path.as_os_str().is_empty() {
             return Ok(());
         }
         let mut file = OpenOptions::new()
@@ -396,8 +496,11 @@ impl SessionManager {
             .read(true)
             .append(true)
             .open(&self.file_path)?;
-        let mut line = serde_json::to_string(entry)?;
-        line.push('\n');
+        let mut buf = String::new();
+        for entry in entries {
+            buf.push_str(&serde_json::to_string(entry)?);
+            buf.push('\n');
+        }
         // A crash can leave a torn last line without '\n'. Start on a fresh line so the
         // fragment stays one isolated malformed line instead of swallowing this entry.
         let original_len = file.metadata()?.len();
@@ -407,11 +510,11 @@ impl SessionManager {
             file.seek(SeekFrom::End(-1))?;
             file.read_exact(&mut last)?;
             if last[0] != b'\n' {
-                line.insert(0, '\n');
+                buf.insert(0, '\n');
             }
         }
-        // Single write so a line is never split across multiple syscalls.
-        let result = file.write_all(line.as_bytes()).and_then(|()| {
+        // Single write so batched lines are committed together without repeated file opens.
+        let result = file.write_all(buf.as_bytes()).and_then(|()| {
             if durable {
                 file.sync_data()
             } else {
@@ -486,8 +589,25 @@ impl SessionManager {
     }
 
     pub fn build_context(&self, settings: &PiSettings) -> SessionContextBuild {
+        self.build_context_inner(settings, true)
+    }
+
+    /// 供 Agent 执行主循环使用的轻量上下文构建：跳过 UI 专用 `display_entries` 与标签映射构建。
+    pub fn build_llm_context(&self, settings: &PiSettings) -> SessionContextBuild {
+        self.build_context_inner(settings, false)
+    }
+
+    fn build_context_inner(
+        &self,
+        settings: &PiSettings,
+        include_display_entries: bool,
+    ) -> SessionContextBuild {
         let path = self.active_path_entries();
-        let labels = self.build_labels_map();
+        let labels = if include_display_entries {
+            self.build_labels_map()
+        } else {
+            HashMap::new()
+        };
 
         let mut active_provider = settings.default_provider.clone().unwrap_or_default();
         let mut active_model_id = settings.default_model.clone().unwrap_or_default();
@@ -564,74 +684,76 @@ impl SessionManager {
 
         // Display entries: full linear path for UI visibility
         let mut display_entries = Vec::new();
-        for entry in &path {
-            let label = labels.get(&entry.id).cloned();
-            match &entry.payload {
-                SessionPayload::Message { message }
-                | SessionPayload::SubagentMessage { message, .. } => {
-                    let source = match &entry.payload {
-                        SessionPayload::SubagentMessage { source, .. } => {
-                            Some(Box::new(source.clone()))
-                        }
-                        _ => None,
-                    };
-                    display_entries.push(DisplayEntry::Message {
-                        id: entry.id.clone(),
-                        timestamp: entry.timestamp.clone(),
-                        label,
-                        message: message.clone(),
-                        source,
-                    });
+        if include_display_entries {
+            for entry in &path {
+                let label = labels.get(&entry.id).cloned();
+                match &entry.payload {
+                    SessionPayload::Message { message }
+                    | SessionPayload::SubagentMessage { message, .. } => {
+                        let source = match &entry.payload {
+                            SessionPayload::SubagentMessage { source, .. } => {
+                                Some(Box::new(source.clone()))
+                            }
+                            _ => None,
+                        };
+                        display_entries.push(DisplayEntry::Message {
+                            id: entry.id.clone(),
+                            timestamp: entry.timestamp.clone(),
+                            label,
+                            message: message.clone(),
+                            source,
+                        });
+                    }
+                    SessionPayload::Compaction {
+                        summary,
+                        first_kept_entry_id,
+                        tokens_before,
+                        details,
+                    } => {
+                        let d = details.clone().unwrap_or_default();
+                        display_entries.push(DisplayEntry::Compaction {
+                            id: entry.id.clone(),
+                            timestamp: entry.timestamp.clone(),
+                            summary: summary.clone(),
+                            tokens_before: *tokens_before,
+                            first_kept_entry_id: first_kept_entry_id.clone(),
+                            read_files: d.read_files,
+                            modified_files: d.modified_files,
+                        });
+                    }
+                    SessionPayload::BranchSummary {
+                        from_id, summary, ..
+                    } => {
+                        display_entries.push(DisplayEntry::BranchSummary {
+                            id: entry.id.clone(),
+                            timestamp: entry.timestamp.clone(),
+                            from_id: from_id.clone(),
+                            summary: summary.clone(),
+                        });
+                    }
+                    SessionPayload::BashExecution {
+                        command,
+                        output,
+                        exit_code,
+                        cancelled,
+                        truncated,
+                        full_output_path,
+                        exclude_from_context,
+                    } => {
+                        display_entries.push(DisplayEntry::BashExecution {
+                            id: entry.id.clone(),
+                            timestamp: entry.timestamp.clone(),
+                            command: command.clone(),
+                            output: output.clone(),
+                            exit_code: *exit_code,
+                            cancelled: *cancelled,
+                            truncated: *truncated,
+                            full_output_path: full_output_path.clone(),
+                            exclude_from_context: *exclude_from_context,
+                        });
+                    }
+                    _ => {}
                 }
-                SessionPayload::Compaction {
-                    summary,
-                    first_kept_entry_id,
-                    tokens_before,
-                    details,
-                } => {
-                    let d = details.clone().unwrap_or_default();
-                    display_entries.push(DisplayEntry::Compaction {
-                        id: entry.id.clone(),
-                        timestamp: entry.timestamp.clone(),
-                        summary: summary.clone(),
-                        tokens_before: *tokens_before,
-                        first_kept_entry_id: first_kept_entry_id.clone(),
-                        read_files: d.read_files,
-                        modified_files: d.modified_files,
-                    });
-                }
-                SessionPayload::BranchSummary {
-                    from_id, summary, ..
-                } => {
-                    display_entries.push(DisplayEntry::BranchSummary {
-                        id: entry.id.clone(),
-                        timestamp: entry.timestamp.clone(),
-                        from_id: from_id.clone(),
-                        summary: summary.clone(),
-                    });
-                }
-                SessionPayload::BashExecution {
-                    command,
-                    output,
-                    exit_code,
-                    cancelled,
-                    truncated,
-                    full_output_path,
-                    exclude_from_context,
-                } => {
-                    display_entries.push(DisplayEntry::BashExecution {
-                        id: entry.id.clone(),
-                        timestamp: entry.timestamp.clone(),
-                        command: command.clone(),
-                        output: output.clone(),
-                        exit_code: *exit_code,
-                        cancelled: *cancelled,
-                        truncated: *truncated,
-                        full_output_path: full_output_path.clone(),
-                        exclude_from_context: *exclude_from_context,
-                    });
-                }
-                _ => {}
             }
         }
 
@@ -1701,6 +1823,83 @@ mod tests {
             details: None,
             timestamp: 1,
         }
+    }
+
+    #[test]
+    fn slim_display_entries_keeps_rendered_data() {
+        let user_with_image = DisplayEntry::Message {
+            id: "u".into(),
+            timestamp: "t".into(),
+            label: None,
+            message: AgentMessage::User {
+                content: vec![
+                    UserContentPart::Text {
+                        text: "look".into(),
+                    },
+                    UserContentPart::Image {
+                        data: "AAAA".into(),
+                        mime_type: "image/png".into(),
+                    },
+                ],
+                timestamp: 1,
+            },
+            source: None,
+        };
+        let tool_with_image = DisplayEntry::Message {
+            id: "tr".into(),
+            timestamp: "t".into(),
+            label: None,
+            message: AgentMessage::ToolResult {
+                tool_call_id: "c".into(),
+                tool_name: "read".into(),
+                content: vec![
+                    ToolResultContentPart::Text {
+                        text: "shot".into(),
+                    },
+                    ToolResultContentPart::Image {
+                        data: "BBBB".into(),
+                        mime_type: "image/png".into(),
+                    },
+                ],
+                is_error: false,
+                details: Some(serde_json::json!({
+                    "path": "a.png",
+                    "diff": "unified diff",
+                    "hunks": [{ "oldStart": 1, "lines": [] }],
+                })),
+                timestamp: 1,
+            },
+            source: None,
+        };
+        let mut entries = vec![user_with_image, tool_with_image];
+        slim_display_entries(&mut entries);
+
+        let DisplayEntry::Message {
+            message: AgentMessage::User { content, .. },
+            ..
+        } = &entries[0]
+        else {
+            panic!("user entry changed kind");
+        };
+        assert_eq!(content.len(), 2, "user-attached image must be kept");
+
+        let DisplayEntry::Message {
+            message: AgentMessage::ToolResult {
+                content, details, ..
+            },
+            ..
+        } = &entries[1]
+        else {
+            panic!("tool entry changed kind");
+        };
+        assert_eq!(content.len(), 1);
+        assert!(matches!(
+            &content[0],
+            ToolResultContentPart::Text { text } if text == "shot"
+        ));
+        let details = details.as_ref().expect("details kept");
+        assert!(details.get("diff").is_none(), "redundant diff dropped");
+        assert!(details.get("hunks").is_some(), "hunks kept for DiffView");
     }
 
     #[test]

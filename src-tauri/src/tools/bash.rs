@@ -712,21 +712,11 @@ impl AgentTool for BashTool {
             });
         }
 
-        cleanup_old_bash_logs();
         let log_dir = bash_logs_dir();
-        std::fs::create_dir_all(&log_dir)?;
         let full_log_path = log_dir.join(format!("pi-bash-{}.log", uuid::Uuid::new_v4()));
-        let full_log_file = open_log_file(&full_log_path)?;
 
         let started_at = Instant::now();
-        let mut child = match cmd.spawn() {
-            Ok(child) => child,
-            Err(err) => {
-                drop(full_log_file);
-                let _ = std::fs::remove_file(&full_log_path);
-                return Err(err.into());
-            }
-        };
+        let mut child = cmd.spawn()?;
         let tree_kill = TreeKill::for_child(&child);
 
         // ---- ordered interleaving of stdout/stderr ------------------------
@@ -751,15 +741,30 @@ impl AgentTool for BashTool {
             let tx = ctx.output_tx.clone();
             let budget = stream_budget;
             let total = total_output_bytes.clone();
-            let mut log_file = full_log_file;
+            let log_dir = log_dir.clone();
+            let log_path = full_log_path.clone();
+            let mut log_file: Option<std::fs::File> = None;
             async move {
                 use std::io::Write;
                 while let Some((kind, slice)) = chunk_rx.recv().await {
-                    total.fetch_add(slice.len(), Ordering::Relaxed);
-                    let _ = log_file.write_all(&slice);
+                    let prev_total = total.fetch_add(slice.len(), Ordering::Relaxed);
+                    let new_total = prev_total + slice.len();
                     {
                         let mut guard = buffer.lock().unwrap_or_else(|e| e.into_inner());
                         guard.extend_from_slice(&slice);
+                        // 仅当输出超过 MAX_TOOL_BYTES (50 KB) 时才按需创建磁盘日志文件，
+                        // 避免绝大多数短命令触发创建临时文件与 sync_all 开销。
+                        if log_file.is_none() && new_total > MAX_TOOL_BYTES {
+                            cleanup_old_bash_logs();
+                            if std::fs::create_dir_all(&log_dir).is_ok() {
+                                if let Ok(mut f) = open_log_file(&log_path) {
+                                    let _ = f.write_all(&guard);
+                                    log_file = Some(f);
+                                }
+                            }
+                        } else if let Some(ref mut f) = log_file {
+                            let _ = f.write_all(&slice);
+                        }
                         // Trim only past 2x cap: amortized O(1) per byte instead of a
                         // 10MB memmove per read.
                         if guard.len() > 2 * MAX_IN_MEMORY_BYTES {
@@ -773,7 +778,6 @@ impl AgentTool for BashTool {
                     }
                     emit_stream_chunk(&tx, &budget, kind, &slice);
                 }
-                let _ = log_file.sync_all();
             }
         }));
 
@@ -1723,8 +1727,19 @@ fn tail_truncate_and_spill(
     let (kept, kept_lines, kept_bytes, trimmed) =
         truncate_output_preview(full_text, max_line_chars);
     if !trimmed && total_bytes <= MAX_TOOL_BYTES {
-        let _ = std::fs::remove_file(full_log_path);
+        if full_log_path.exists() {
+            let _ = std::fs::remove_file(full_log_path);
+        }
         return Ok((kept, false, None));
+    }
+
+    if !full_log_path.exists() {
+        use std::io::Write;
+        if let Some(parent) = full_log_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut f = open_log_file(full_log_path)?;
+        f.write_all(full_text.as_bytes())?;
     }
 
     let temp_str = format_display_path(full_log_path);

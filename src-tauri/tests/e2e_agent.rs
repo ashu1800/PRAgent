@@ -5626,15 +5626,25 @@ async fn e2e_auto_session_title_summarization() {
     ));
 
     let mut renamed: Option<String> = None;
+    let mut finished = false;
     while let Some(ev) = recv_ev(&mut rx).await {
         match ev {
             AgentStreamEvent::SessionRenamed { session_id, name } if session_id == sid => {
                 renamed = Some(name);
+                if finished {
+                    break;
+                }
             }
-            AgentStreamEvent::RunFinished { .. } => break,
+            AgentStreamEvent::RunFinished { .. } => {
+                finished = true;
+                if renamed.is_some() {
+                    break;
+                }
+            }
             _ => {}
         }
     }
+    assert!(finished, "expected RunFinished event");
 
     assert_eq!(renamed.as_deref(), Some("后端 Rust 安全审查"));
     let mgr_after = session_arc.lock().await;

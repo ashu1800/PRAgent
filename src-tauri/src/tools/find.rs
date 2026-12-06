@@ -171,65 +171,105 @@ fn run_find_blocking(
     limit: usize,
     cancel: &CancellationToken,
 ) -> Result<(Vec<String>, usize, bool), String> {
+    use ignore::WalkState;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
     const MAX_FIND_ENTRIES: usize = 200_000;
     let canon_cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-    let mut hits: Vec<(String, SystemTime)> = Vec::new();
-    let mut visited = 0usize;
-    for entry in WalkBuilder::new(target)
+    let hits: Mutex<Vec<(String, SystemTime)>> = Mutex::new(Vec::new());
+    let visited = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8));
+
+    struct LocalHits<'a> {
+        items: Vec<(String, SystemTime)>,
+        shared: &'a Mutex<Vec<(String, SystemTime)>>,
+    }
+    impl Drop for LocalHits<'_> {
+        fn drop(&mut self) {
+            if !self.items.is_empty() {
+                self.shared
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .append(&mut self.items);
+            }
+        }
+    }
+
+    WalkBuilder::new(target)
         .hidden(false)
         .require_git(false)
+        .threads(threads)
         .filter_entry(|e| {
             // Only `.git` is force-skipped; build/dependency dirs are governed by .gitignore.
             e.file_name() != ".git"
         })
-        .build()
-        .flatten()
-    {
-        if cancel.is_cancelled() {
-            return Err("Find cancelled.".to_string());
-        }
-        visited += 1;
-        if visited > MAX_FIND_ENTRIES {
-            break;
-        }
-        let path = entry.path();
-        if path == target {
-            continue;
-        }
-        if entry.path_is_symlink() {
-            let Ok(canon) = std::fs::canonicalize(path) else {
-                continue;
+        .build_parallel()
+        .run(|| {
+            let mut local = LocalHits {
+                items: Vec::new(),
+                shared: &hits,
             };
-            if !canon.starts_with(&canon_cwd) {
-                continue;
-            }
-        }
-        let is_dir = path.is_dir();
-        let rel = path
-            .strip_prefix(&canon_cwd)
-            .or_else(|_| path.strip_prefix(cwd))
-            .or_else(|_| path.strip_prefix(target))
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| format_display_path(path))
-            .replace('\\', "/");
-        let name = entry.file_name().to_string_lossy();
-        if globset.is_match(rel.as_str()) || globset.is_match(name.as_ref()) {
-            let display = if is_dir { format!("{rel}/") } else { rel };
-            let mtime = entry
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .unwrap_or(SystemTime::UNIX_EPOCH);
-            hits.push((display, mtime));
-        }
+            let canon_cwd = &canon_cwd;
+            let visited = &visited;
+            Box::new(move |res| {
+                if cancel.is_cancelled() {
+                    return WalkState::Quit;
+                }
+                if visited.fetch_add(1, Ordering::Relaxed) >= MAX_FIND_ENTRIES {
+                    return WalkState::Quit;
+                }
+                let Ok(entry) = res else {
+                    return WalkState::Continue;
+                };
+                let path = entry.path();
+                if path == target {
+                    return WalkState::Continue;
+                }
+                if entry.path_is_symlink() {
+                    let Ok(canon) = std::fs::canonicalize(path) else {
+                        return WalkState::Continue;
+                    };
+                    if !canon.starts_with(canon_cwd) {
+                        return WalkState::Continue;
+                    }
+                }
+                let is_dir = entry
+                    .file_type()
+                    .map(|ft| ft.is_dir())
+                    .unwrap_or_else(|| path.is_dir());
+                let rel = path
+                    .strip_prefix(canon_cwd)
+                    .or_else(|_| path.strip_prefix(cwd))
+                    .or_else(|_| path.strip_prefix(target))
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|_| format_display_path(path))
+                    .replace('\\', "/");
+                let name = entry.file_name().to_string_lossy();
+                if globset.is_match(rel.as_str()) || globset.is_match(name.as_ref()) {
+                    let display = if is_dir { format!("{rel}/") } else { rel };
+                    let mtime = entry
+                        .metadata()
+                        .ok()
+                        .and_then(|m| m.modified().ok())
+                        .unwrap_or(SystemTime::UNIX_EPOCH);
+                    local.items.push((display, mtime));
+                }
+                WalkState::Continue
+            })
+        });
+
+    if cancel.is_cancelled() {
+        return Err("Find cancelled.".to_string());
     }
 
+    let mut all_hits = hits.into_inner().unwrap_or_else(|e| e.into_inner());
     // Sort newest modified first, breaking ties alphabetically
-    hits.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    all_hits.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
-    let total = hits.len();
+    let total = all_hits.len();
     let limit_reached = total > limit;
-    let paths = hits.into_iter().take(limit).map(|(p, _)| p).collect();
+    let paths = all_hits.into_iter().take(limit).map(|(p, _)| p).collect();
     Ok((paths, total, limit_reached))
 }
 

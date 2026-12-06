@@ -19,7 +19,7 @@ use crate::tools::ALL_BUILTIN_TOOL_NAMES;
 fn tool_description_bullet(name: &str) -> Option<&'static str> {
     match name {
         "read" => Some("- `read`: Read file contents (1-indexed `<line>| <text>`, supports line offset/limit and images). Always read files before modifying them."),
-        "edit" => Some("- `edit`: Replace exact text in an existing file (omit `<line>| ` prefixes from `read`; supports `replaceAll`). Prefer `edit` over `write` for targeted changes."),
+        "edit" => Some("- `edit`: Replace exact text in an existing file (omit `<line>| ` prefixes from `read`; supports `replaceAll` and `edits` array for multiple atomic replacements in one call). Prefer `edit` over `write` for targeted changes."),
         "write" => Some("- `write`: Create new files or completely overwrite existing files."),
         "bash" => Some("- `bash`: Execute shell commands in a fresh non-persistent shell with stdin bound to `/dev/null`. Always include a concise `description` summarizing what the command does (shown as its title in the UI). Fast commands finish directly; foreground commands exceeding the short auto-background threshold automatically move into a background job that wakes you on completion without polling. Pass `run_in_background: true` for long-lived servers/watchers (daemons), or `job_id` (`wait_secs` / `kill: true`) to inspect or stop a job."),
         "grep" => Some("- `grep`: Search file contents with regex or literal pattern (respects .gitignore). Prefer `grep` over shelling out to ripgrep/grep."),
@@ -62,6 +62,7 @@ pub fn build_default_base_prompt(selected_tools: Option<&[String]>) -> String {
         {tools_section}\n\n\
         Guidelines:\n\
         - Inspect relevant files with `read`, `grep`, `find`, or `ls` before making assumptions.\n\
+        - Batch independent `read`/`grep`/`find`/`ls` calls, edits on different files, or independent `subagent` delegations in a single response whenever possible; use `edit`'s `edits` array to batch multiple changes to the same file.\n\
         - Prefer dedicated `grep`, `find`, `ls`, `read`, `edit`, and `write` tools over `bash` for file exploration and edits; use `web_search` and `web_fetch` only when external or up-to-date web information is needed.\n\
         - Attention budget: minimize human attention cost—work quietly without narrating routine steps, and if a blocking product or design decision requires user input, call `ask_user` with one focused question rather than burying questions in prose.\n\
         - When a `bash` command moves to background automatically, continue independent work or end your turn without polling—it will wake you on completion.\n\

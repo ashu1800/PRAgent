@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -96,7 +98,7 @@ pub fn list_sessions_in_root(
 
     let mut summaries = Vec::new();
     for p in jsonl_files {
-        if let Ok(Some(summary)) = read_session_summary(&p) {
+        if let Some(summary) = cached_session_summary(&p) {
             if summary.origin.as_deref() == Some("subagent") {
                 continue;
             }
@@ -132,6 +134,50 @@ pub(crate) fn read_session_header(path: &Path) -> AppResult<SessionHeader> {
         ));
     }
     Ok(header)
+}
+
+#[derive(Clone)]
+struct CachedSummary {
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+    summary: Option<SessionSummary>,
+}
+
+/// `session_list` runs after every open/create/fork and on every workspace switch. Scanning a
+/// file means reading its head and tail; the files themselves rarely change, so memoize by
+/// (mtime, size). Appends and renames both bump mtime, so entries self-invalidate.
+static SUMMARY_CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedSummary>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+const SUMMARY_CACHE_MAX: usize = 512;
+
+fn cached_session_summary(path: &Path) -> Option<SessionSummary> {
+    let meta = std::fs::metadata(path).ok();
+    let modified = meta.as_ref().and_then(|m| m.modified().ok());
+    let len = meta.as_ref().map_or(0, |m| m.len());
+    {
+        let cache = SUMMARY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = cache.get(path) {
+            if hit.modified == modified && hit.len == len {
+                return hit.summary.clone();
+            }
+        }
+    }
+
+    let summary = read_session_summary(path).ok().flatten();
+    let mut cache = SUMMARY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= SUMMARY_CACHE_MAX {
+        cache.clear();
+    }
+    cache.insert(
+        path.to_path_buf(),
+        CachedSummary {
+            modified,
+            len,
+            summary: summary.clone(),
+        },
+    );
+    summary
 }
 
 fn read_session_summary(path: &Path) -> AppResult<Option<SessionSummary>> {
@@ -175,6 +221,12 @@ fn read_session_summary(path: &Path) -> AppResult<Option<SessionSummary>> {
                 continue;
             }
             entry_count += 1;
+            // Most lines are tool results (often hundreds of KB of file bodies or base64
+            // images) and assistant turns; parsing them costs far more than the whole list
+            // needs. Only user messages and `SessionInfo` markers contribute to a summary.
+            if !line.contains("\"user\"") && !line.contains("session_info") {
+                continue;
+            }
             if let Ok(parsed) = SessionLine::from_jsonl(&line) {
                 match parsed.payload {
                     SessionPayload::SessionInfo { name: Some(val) } => {
@@ -214,6 +266,10 @@ fn read_session_summary(path: &Path) -> AppResult<Option<SessionSummary>> {
         if file.seek(SeekFrom::Start(tail_start)).is_ok() && file.read_to_string(&mut tail).is_ok()
         {
             for line in tail.lines().rev() {
+                // Renames are the only tail payload that matters; skip parsing tool results.
+                if !line.contains("session_info") {
+                    continue;
+                }
                 let Ok(parsed) = SessionLine::from_jsonl(line) else {
                     continue;
                 };
@@ -252,6 +308,43 @@ fn read_session_summary(path: &Path) -> AppResult<Option<SessionSummary>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summary_skips_heavy_tool_lines_but_keeps_preview_and_user_flag() {
+        let dir =
+            std::env::temp_dir().join(format!("pragent_summary_filter_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.jsonl");
+        let header = SessionHeader {
+            worktree: None,
+            record_type: "session".to_string(),
+            version: 3,
+            id: "sess-filter".to_string(),
+            timestamp: "2026-01-01T00:00:00Z".to_string(),
+            cwd: dir.to_string_lossy().to_string(),
+            parent_session: None,
+            origin: None,
+            delegation_depth: None,
+        };
+        // A tool result with a multi-hundred-KB base64 blob sits between the user prompt and
+        // the end of the head scan. It must not break preview detection, and must not be parsed.
+        let tool_result = format!(
+            r#"{{"id":"tr","parentId":"a","timestamp":"2026-01-01T00:00:02Z","type":"message","message":{{"role":"toolResult","toolCallId":"c1","toolName":"read","content":[{{"type":"image","data":"{}","mimeType":"image/png"}}],"isError":false,"timestamp":1}}}}"#,
+            "A".repeat(400_000)
+        );
+        let user = r#"{"id":"u","parentId":null,"timestamp":"2026-01-01T00:00:01Z","type":"message","message":{"role":"user","content":[{"type":"text","text":"  修复会话加载性能  "}],"timestamp":1}}"#;
+        let body = format!(
+            "{}\n{user}\n{tool_result}\n",
+            serde_json::to_string(&header).unwrap()
+        );
+        std::fs::write(&path, body).unwrap();
+
+        let summary = read_session_summary(&path).unwrap().unwrap();
+        assert_eq!(summary.preview_text, "修复会话加载性能");
+        assert!(summary.has_user_message);
+        assert_eq!(summary.entry_count, 2, "every non-empty line is counted");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn summary_picks_up_rename_appended_after_head_scan() {

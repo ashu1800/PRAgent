@@ -835,7 +835,7 @@ pub fn build_timeline_turn_reminder(
         sections.push(text);
     }
 
-    if stale_steps >= reminder_iterations {
+    if !view.trees.is_empty() && stale_steps >= reminder_iterations {
         sections.push("Checkpoint: update the current goal's task tree silently before or alongside your next step if progress has changed, and use timeline_pull before final completion.".to_string());
     }
 

@@ -17,8 +17,63 @@ const MAX_FILE_BYTES: u64 = 256 * 1024;
 const MAX_RECORD_BYTES: u64 = MAX_FILE_BYTES * 13;
 const MAX_OPERATIONS: usize = 32;
 const MAX_SESSION_RECORDS: usize = 256;
+const PATH_LOCK_SHARDS: usize = 64;
 
-pub(crate) static FILE_MUTATION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// 全局回滚写锁与按路径分段互斥锁：单文件修改仅持有读锁 + 对应路径分片锁，
+/// 不同路径的并发 `edit`/`write` 可真正并行；整轮回滚则持有全局写锁以保证一致性。
+static FILE_REWIND_GLOBAL_LOCK: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+static PATH_MUTATION_LOCKS: std::sync::LazyLock<[tokio::sync::Mutex<()>; PATH_LOCK_SHARDS]> =
+    std::sync::LazyLock::new(|| std::array::from_fn(|_| tokio::sync::Mutex::new(())));
+
+pub(crate) struct FileMutationGuard<'a> {
+    _path_guard: tokio::sync::MutexGuard<'a, ()>,
+    _global_guard: tokio::sync::RwLockReadGuard<'a, ()>,
+}
+
+fn normalized_lock_key(path: &Path) -> String {
+    let mut prefix = path;
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while !prefix.exists() {
+        if let Some(name) = prefix.file_name() {
+            tail.push(name.to_os_string());
+        }
+        match prefix.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => prefix = parent,
+            _ => break,
+        }
+    }
+    let mut resolved = fs::canonicalize(prefix).unwrap_or_else(|_| prefix.to_path_buf());
+    for part in tail.into_iter().rev() {
+        resolved.push(part);
+    }
+    let text = resolved.to_string_lossy();
+    #[cfg(windows)]
+    {
+        text.to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        text.into_owned()
+    }
+}
+
+pub(crate) async fn lock_file_mutation(path: &Path) -> FileMutationGuard<'static> {
+    use std::hash::{Hash, Hasher};
+    let global_guard = FILE_REWIND_GLOBAL_LOCK.read().await;
+    let key = normalized_lock_key(path);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
+    let shard = (hasher.finish() as usize) % PATH_LOCK_SHARDS;
+    let path_guard = PATH_MUTATION_LOCKS[shard].lock().await;
+    FileMutationGuard {
+        _path_guard: path_guard,
+        _global_guard: global_guard,
+    }
+}
+
+pub(crate) async fn lock_global_rewind() -> tokio::sync::RwLockWriteGuard<'static, ()> {
+    FILE_REWIND_GLOBAL_LOCK.write().await
+}
 
 pub(crate) fn record_directory(base: &Path, session_id: &str) -> PathBuf {
     base.join(format!("{:x}", Sha256::digest(session_id.as_bytes())))

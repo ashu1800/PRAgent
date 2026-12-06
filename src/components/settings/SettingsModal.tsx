@@ -1171,7 +1171,7 @@ export const SettingsModal: React.FC = () => {
                     <select
                       aria-label={t("settings.bashAutoBackground")}
                       disabled={saving}
-                      value={String(globalSettings.bashAutoBackgroundSecs ?? 15)}
+                      value={String(globalSettings.bashAutoBackgroundSecs ?? 60)}
                       onChange={(event) => {
                         const next = Number(event.target.value);
                         if (Number.isFinite(next)) void updateGlobal({ bashAutoBackgroundSecs: next });
@@ -1182,6 +1182,8 @@ export const SettingsModal: React.FC = () => {
                       <option value="10">{t("settings.bashAutoBackground10")}</option>
                       <option value="15">{t("settings.bashAutoBackground15")}</option>
                       <option value="30">{t("settings.bashAutoBackground30")}</option>
+                      <option value="60">{t("settings.bashAutoBackground60")}</option>
+                      <option value="120">{t("settings.bashAutoBackground120")}</option>
                       <option value="0">{t("settings.bashAutoBackgroundOff")}</option>
                     </select>
                   </SettingRow>

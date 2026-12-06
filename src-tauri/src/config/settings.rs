@@ -474,7 +474,7 @@ pub struct PiSettings {
 
 impl PiSettings {
     pub fn effective_bash_auto_background_secs(&self) -> u64 {
-        self.bash_auto_background_secs.unwrap_or(15).min(300)
+        self.bash_auto_background_secs.unwrap_or(60).min(600)
     }
 
     pub fn effective_project_doc_max_bytes(&self) -> usize {

@@ -249,6 +249,164 @@ fn compile_glob_filter(raw: &str) -> Result<GlobSet, String> {
         .map_err(|e| format!("Failed to compile glob filter: {e}"))
 }
 
+struct FileSearchHit {
+    rel: String,
+    lines: Vec<(bool, String)>,
+    file_matches: usize,
+    lines_truncated: bool,
+}
+
+fn search_single_file(
+    rel: String,
+    file_path: &Path,
+    regex: &Regex,
+    mode: GrepMode,
+    context_lines: usize,
+    max_matches_per_file: usize,
+    line_buf: &mut Vec<u8>,
+) -> Option<FileSearchHit> {
+    const MAX_GREP_FILE_BYTES: u64 = 10 * 1024 * 1024;
+    if std::fs::metadata(file_path)
+        .map(|m| m.len() > MAX_GREP_FILE_BYTES)
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    if is_likely_binary(file_path) {
+        return None;
+    }
+    let file = File::open(file_path).ok()?;
+    let mut reader = BufReader::new(file);
+
+    if mode != GrepMode::Content || context_lines == 0 {
+        let mut line_no = 0usize;
+        let mut file_matches = 0usize;
+        let mut lines = Vec::new();
+        let mut lines_truncated = false;
+        loop {
+            line_buf.clear();
+            let Ok(n) = reader.read_until(b'\n', line_buf) else {
+                break;
+            };
+            if n == 0 {
+                break;
+            }
+            if line_buf.ends_with(b"\n") {
+                line_buf.pop();
+            }
+            if line_buf.ends_with(b"\r") {
+                line_buf.pop();
+            }
+            line_no += 1;
+            let s = crate::text_encoding::decode_line(line_buf);
+            if !regex.is_match(&s) {
+                continue;
+            }
+            file_matches += 1;
+            match mode {
+                GrepMode::Files => {
+                    return Some(FileSearchHit {
+                        rel: rel.clone(),
+                        lines: vec![(true, rel)],
+                        file_matches: 1,
+                        lines_truncated: false,
+                    });
+                }
+                GrepMode::Count => {}
+                GrepMode::Content => {
+                    let (rendered_line, was_long) = format_line_snippet(&s);
+                    if was_long {
+                        lines_truncated = true;
+                    }
+                    lines.push((true, format!("{rel}:{line_no}: {rendered_line}")));
+                    if file_matches >= max_matches_per_file {
+                        break;
+                    }
+                }
+            }
+        }
+        if file_matches == 0 {
+            return None;
+        }
+        if mode == GrepMode::Count {
+            lines.push((true, format!("{rel}: {file_matches}")));
+        }
+        return Some(FileSearchHit {
+            rel,
+            lines,
+            file_matches,
+            lines_truncated,
+        });
+    }
+
+    let mut all_lines = Vec::new();
+    for line_res in reader.split(b'\n') {
+        let Ok(raw_bytes) = line_res else {
+            break;
+        };
+        let mut s = crate::text_encoding::decode_line(&raw_bytes).into_owned();
+        if s.ends_with('\r') {
+            s.pop();
+        }
+        all_lines.push(s);
+    }
+
+    let mut matching_indices = Vec::new();
+    for (idx, line) in all_lines.iter().enumerate() {
+        if regex.is_match(line) {
+            matching_indices.push(idx);
+            if matching_indices.len() >= max_matches_per_file {
+                break;
+            }
+        }
+    }
+    if matching_indices.is_empty() {
+        return None;
+    }
+
+    let mut emitted = vec![false; all_lines.len()];
+    let mut is_match = vec![false; all_lines.len()];
+    for &m in &matching_indices {
+        is_match[m] = true;
+    }
+
+    let mut lines = Vec::new();
+    let mut lines_truncated = false;
+    let mut prev_emitted_idx: Option<usize> = None;
+    for &m_idx in &matching_indices {
+        let start = m_idx.saturating_sub(context_lines);
+        let end = (m_idx + context_lines).min(all_lines.len().saturating_sub(1));
+        if let Some(prev_idx) = prev_emitted_idx {
+            if start > prev_idx + 1 {
+                lines.push((false, "--".to_string()));
+            }
+        }
+        for i in start..=end {
+            if emitted[i] {
+                continue;
+            }
+            emitted[i] = true;
+            let (rendered_line, was_long) = format_line_snippet(&all_lines[i]);
+            if was_long {
+                lines_truncated = true;
+            }
+            let sep = if is_match[i] { ':' } else { '-' };
+            lines.push((
+                is_match[i],
+                format!("{rel}{sep}{}{sep} {rendered_line}", i + 1),
+            ));
+            prev_emitted_idx = Some(i);
+        }
+    }
+
+    Some(FileSearchHit {
+        rel,
+        lines,
+        file_matches: matching_indices.len(),
+        lines_truncated,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_grep_blocking(
     cwd: &Path,
@@ -260,50 +418,128 @@ fn run_grep_blocking(
     match_limit: usize,
     cancel: &CancellationToken,
 ) -> Result<GrepOutcome, String> {
+    use ignore::WalkState;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
     const MAX_GREP_FILES: usize = 20_000;
-    let mut files = Vec::new();
-    if target.is_file() {
-        files.push(target.to_path_buf());
+    let mut file_hits: Vec<FileSearchHit> = if target.is_file() {
+        let rel = display_rel_path(cwd, target, target);
+        let mut line_buf = Vec::with_capacity(1024);
+        search_single_file(
+            rel,
+            target,
+            regex,
+            mode,
+            context_lines,
+            match_limit,
+            &mut line_buf,
+        )
+        .into_iter()
+        .collect()
     } else {
-        for entry in WalkBuilder::new(target)
+        let collected: Mutex<Vec<FileSearchHit>> = Mutex::new(Vec::new());
+        let scanned_files = AtomicUsize::new(0);
+        let approx_hits = AtomicUsize::new(0);
+        let early_cap = match_limit.saturating_mul(4).max(match_limit);
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8));
+
+        struct LocalHits<'a> {
+            items: Vec<FileSearchHit>,
+            line_buf: Vec<u8>,
+            collected: &'a Mutex<Vec<FileSearchHit>>,
+        }
+        impl Drop for LocalHits<'_> {
+            fn drop(&mut self) {
+                if !self.items.is_empty() {
+                    self.collected
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .append(&mut self.items);
+                }
+            }
+        }
+
+        WalkBuilder::new(target)
             .hidden(false)
             .require_git(false)
+            .threads(threads)
             .filter_entry(|e| {
                 // Only `.git` is force-skipped: `ignore` is unreliable on bare `.git` dirs.
                 // Everything else follows .gitignore via `require_git(false)`.
                 e.file_name() != ".git"
             })
-            .build()
-            .flatten()
-        {
-            if cancel.is_cancelled() {
-                return Err("Search cancelled.".to_string());
-            }
-            if entry.path_is_symlink() {
-                let Ok(canon) = std::fs::canonicalize(entry.path()) else {
-                    continue;
+            .build_parallel()
+            .run(|| {
+                let mut local = LocalHits {
+                    items: Vec::new(),
+                    line_buf: Vec::with_capacity(1024),
+                    collected: &collected,
                 };
-                if !canon.starts_with(cwd) {
-                    continue;
-                }
-            }
-            if !entry.path().is_file() {
-                continue;
-            }
-            if files.len() >= MAX_GREP_FILES {
-                break;
-            }
-            if let Some(filter) = glob_filter {
-                let rel = display_rel_path(cwd, target, entry.path());
-                let name = entry.file_name().to_string_lossy();
-                if !filter.is_match(rel.as_str()) && !filter.is_match(name.as_ref()) {
-                    continue;
-                }
-            }
-            files.push(entry.path().to_path_buf());
+                let scanned_files = &scanned_files;
+                let approx_hits = &approx_hits;
+                Box::new(move |res| {
+                    if cancel.is_cancelled() {
+                        return WalkState::Quit;
+                    }
+                    if approx_hits.load(Ordering::Relaxed) >= early_cap {
+                        return WalkState::Quit;
+                    }
+                    let Ok(entry) = res else {
+                        return WalkState::Continue;
+                    };
+                    if entry.path_is_symlink() {
+                        let Ok(canon) = std::fs::canonicalize(entry.path()) else {
+                            return WalkState::Continue;
+                        };
+                        if !canon.starts_with(cwd) {
+                            return WalkState::Continue;
+                        }
+                    }
+                    if !entry
+                        .file_type()
+                        .map(|ft| ft.is_file())
+                        .unwrap_or_else(|| entry.path().is_file())
+                    {
+                        return WalkState::Continue;
+                    }
+                    if scanned_files.fetch_add(1, Ordering::Relaxed) >= MAX_GREP_FILES {
+                        return WalkState::Quit;
+                    }
+                    let rel = display_rel_path(cwd, target, entry.path());
+                    if let Some(filter) = glob_filter {
+                        let name = entry.file_name().to_string_lossy();
+                        if !filter.is_match(rel.as_str()) && !filter.is_match(name.as_ref()) {
+                            return WalkState::Continue;
+                        }
+                    }
+                    if let Some(hit) = search_single_file(
+                        rel,
+                        entry.path(),
+                        regex,
+                        mode,
+                        context_lines,
+                        match_limit,
+                        &mut local.line_buf,
+                    ) {
+                        let inc = match mode {
+                            GrepMode::Content => hit.file_matches,
+                            GrepMode::Files | GrepMode::Count => 1,
+                        };
+                        approx_hits.fetch_add(inc, Ordering::Relaxed);
+                        local.items.push(hit);
+                    }
+                    WalkState::Continue
+                })
+            });
+
+        if cancel.is_cancelled() {
+            return Err("Search cancelled.".to_string());
         }
-    }
-    files.sort();
+        collected.into_inner().unwrap_or_else(|e| e.into_inner())
+    };
+
+    file_hits.sort_by(|a, b| a.rel.cmp(&b.rel));
 
     let mut out_lines = Vec::new();
     let mut total_bytes = 0usize;
@@ -312,218 +548,80 @@ fn run_grep_blocking(
     let mut match_limit_reached = false;
     let mut byte_truncated = false;
     let mut lines_truncated = false;
-    let mut line_buf = Vec::<u8>::with_capacity(1024);
 
-    const MAX_GREP_FILE_BYTES: u64 = 10 * 1024 * 1024;
-    for file_path in files {
-        if cancel.is_cancelled() {
-            return Err("Search cancelled.".to_string());
+    'outer: for hit in file_hits {
+        if hit.lines_truncated {
+            lines_truncated = true;
         }
-        if std::fs::metadata(&file_path)
-            .map(|m| m.len() > MAX_GREP_FILE_BYTES)
-            .unwrap_or(false)
-        {
-            continue;
-        }
-        if is_likely_binary(&file_path) {
-            continue;
-        }
-        let Ok(file) = File::open(&file_path) else {
-            continue;
-        };
-        let mut reader = BufReader::new(file);
-        let rel = display_rel_path(cwd, target, &file_path);
-
-        // Fast streaming path: no whole-file Vec<String> allocation when context == 0 or mode != Content.
-        if mode != GrepMode::Content || context_lines == 0 {
-            let mut line_no = 0usize;
-            let mut file_matches = 0usize;
-            let mut stop_now = false;
-            loop {
-                line_buf.clear();
-                let Ok(n) = reader.read_until(b'\n', &mut line_buf) else {
-                    break;
-                };
-                if n == 0 {
-                    break;
-                }
-                if line_buf.ends_with(b"\n") {
-                    line_buf.pop();
-                }
-                if line_buf.ends_with(b"\r") {
-                    line_buf.pop();
-                }
-                line_no += 1;
-                let s = crate::text_encoding::decode_line(&line_buf);
-                if !regex.is_match(&s) {
-                    continue;
-                }
-
-                file_matches += 1;
-                match mode {
-                    GrepMode::Files => {
-                        if file_count >= match_limit {
-                            match_limit_reached = true;
-                            stop_now = true;
-                            break;
-                        }
-                        file_count += 1;
-                        match_count += 1;
-                        if total_bytes + rel.len() + 1 > MAX_TOOL_BYTES
-                            || out_lines.len() >= MAX_TOOL_LINES
-                        {
-                            byte_truncated = true;
-                            stop_now = true;
-                            break;
-                        }
-                        total_bytes += rel.len() + 1;
-                        out_lines.push(rel.clone());
-                        break;
-                    }
-                    GrepMode::Count => {
-                        match_count += 1;
-                    }
-                    GrepMode::Content => {
-                        if match_count >= match_limit {
-                            match_limit_reached = true;
-                            stop_now = true;
-                            break;
-                        }
-                        match_count += 1;
-                        if file_matches == 1 {
-                            file_count += 1;
-                        }
-                        let (rendered_line, was_long) = format_line_snippet(&s);
-                        if was_long {
-                            lines_truncated = true;
-                        }
-                        let formatted = format!("{rel}:{line_no}: {rendered_line}");
-                        if total_bytes + formatted.len() + 1 > MAX_TOOL_BYTES
-                            || out_lines.len() >= MAX_TOOL_LINES
-                        {
-                            byte_truncated = true;
-                            stop_now = true;
-                            break;
-                        }
-                        total_bytes += formatted.len() + 1;
-                        out_lines.push(formatted);
-                    }
-                }
-            }
-            if mode == GrepMode::Count && file_matches > 0 && !stop_now {
+        match mode {
+            GrepMode::Files => {
                 if file_count >= match_limit {
                     match_limit_reached = true;
-                    stop_now = true;
-                } else {
-                    file_count += 1;
-                    let formatted = format!("{rel}: {file_matches}");
-                    if total_bytes + formatted.len() + 1 > MAX_TOOL_BYTES
-                        || out_lines.len() >= MAX_TOOL_LINES
-                    {
-                        byte_truncated = true;
-                        stop_now = true;
-                    } else {
-                        total_bytes += formatted.len() + 1;
-                        out_lines.push(formatted);
-                    }
+                    break;
                 }
-            }
-            if stop_now {
-                break;
-            }
-            continue;
-        }
-
-        let mut all_lines = Vec::new();
-        for line_res in reader.split(b'\n') {
-            let Ok(raw_bytes) = line_res else {
-                break;
-            };
-            let mut s = crate::text_encoding::decode_line(&raw_bytes).into_owned();
-            if s.ends_with('\r') {
-                s.pop();
-            }
-            all_lines.push(s);
-        }
-
-        let mut matching_indices = Vec::new();
-        for (idx, line) in all_lines.iter().enumerate() {
-            if regex.is_match(line) {
-                matching_indices.push(idx);
-            }
-        }
-        if matching_indices.is_empty() {
-            continue;
-        }
-
-        // Emit lines cleanly with optional context while tracking line ranges to avoid duplicate context lines
-        let mut emitted = vec![false; all_lines.len()];
-        let is_match = {
-            let mut flags = vec![false; all_lines.len()];
-            for &m in &matching_indices {
-                flags[m] = true;
-            }
-            flags
-        };
-
-        let mut file_emitted = false;
-        let mut prev_emitted_idx: Option<usize> = None;
-        let mut stop_now = false;
-        for &m_idx in &matching_indices {
-            if match_count >= match_limit {
-                match_limit_reached = true;
-                stop_now = true;
-                break;
-            }
-            match_count += 1;
-            if !file_emitted {
-                file_count += 1;
-                file_emitted = true;
-            }
-            let start = m_idx.saturating_sub(context_lines);
-            let end = (m_idx + context_lines).min(all_lines.len().saturating_sub(1));
-            if let Some(prev_idx) = prev_emitted_idx {
-                if start > prev_idx + 1 {
-                    let sep_line = "--".to_string();
-                    if total_bytes + sep_line.len() + 1 > MAX_TOOL_BYTES
-                        || out_lines.len() >= MAX_TOOL_LINES
-                    {
-                        byte_truncated = true;
-                        stop_now = true;
-                        break;
-                    }
-                    total_bytes += sep_line.len() + 1;
-                    out_lines.push(sep_line);
-                }
-            }
-            for i in start..=end {
-                if emitted[i] {
-                    continue;
-                }
-                emitted[i] = true;
-                let (rendered_line, was_long) = format_line_snippet(&all_lines[i]);
-                if was_long {
-                    lines_truncated = true;
-                }
-                let sep = if is_match[i] { ':' } else { '-' };
-                let formatted = format!("{rel}{sep}{}{sep} {rendered_line}", i + 1);
+                let formatted = hit
+                    .lines
+                    .into_iter()
+                    .next()
+                    .map(|(_, s)| s)
+                    .unwrap_or(hit.rel);
                 if total_bytes + formatted.len() + 1 > MAX_TOOL_BYTES
                     || out_lines.len() >= MAX_TOOL_LINES
                 {
                     byte_truncated = true;
-                    stop_now = true;
                     break;
                 }
+                file_count += 1;
+                match_count += 1;
                 total_bytes += formatted.len() + 1;
                 out_lines.push(formatted);
-                prev_emitted_idx = Some(i);
             }
-            if stop_now {
-                break;
+            GrepMode::Count => {
+                if file_count >= match_limit {
+                    match_limit_reached = true;
+                    break;
+                }
+                let formatted = hit
+                    .lines
+                    .into_iter()
+                    .next()
+                    .map(|(_, s)| s)
+                    .unwrap_or_else(|| format!("{}: {}", hit.rel, hit.file_matches));
+                if total_bytes + formatted.len() + 1 > MAX_TOOL_BYTES
+                    || out_lines.len() >= MAX_TOOL_LINES
+                {
+                    byte_truncated = true;
+                    break;
+                }
+                file_count += 1;
+                match_count += hit.file_matches;
+                total_bytes += formatted.len() + 1;
+                out_lines.push(formatted);
             }
-        }
-        if stop_now {
-            break;
+            GrepMode::Content => {
+                let mut file_counted = false;
+                for (is_match, formatted) in hit.lines {
+                    if is_match {
+                        if match_count >= match_limit {
+                            match_limit_reached = true;
+                            break 'outer;
+                        }
+                        match_count += 1;
+                        if !file_counted {
+                            file_count += 1;
+                            file_counted = true;
+                        }
+                    }
+                    if total_bytes + formatted.len() + 1 > MAX_TOOL_BYTES
+                        || out_lines.len() >= MAX_TOOL_LINES
+                    {
+                        byte_truncated = true;
+                        break 'outer;
+                    }
+                    total_bytes += formatted.len() + 1;
+                    out_lines.push(formatted);
+                }
+            }
         }
     }
 

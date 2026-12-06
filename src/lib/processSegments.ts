@@ -191,7 +191,11 @@ export function countMergedStreamProcessPrefix(
     if (part.type === "thinking") {
       // Keep an actively streaming thinking block in StreamingTurnSection so its 260px
       // preview streams smoothly and collapses gracefully when answer text starts.
-      if (includeThinking && i === activeThinkingIdx && part.thinking?.trim()) {
+      if (
+        includeThinking &&
+        i === activeThinkingIdx &&
+        (part.thinking?.trim() || i === parts.length - 1)
+      ) {
         break;
       }
       mergeCount = i + 1;

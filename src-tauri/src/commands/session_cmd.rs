@@ -101,7 +101,7 @@ pub async fn session_preview_file_rewind(
         .get(&session_id)
         .map(|entry| Arc::clone(entry.value()))
         .ok_or_else(|| AppError::NotFound("Session is not loaded".into()))?;
-    let guard = crate::session::file_rewind::FILE_MUTATION_LOCK.lock().await;
+    let guard = crate::session::file_rewind::lock_global_rewind().await;
     let manager = session.lock_owned().await;
     if state.is_running(&session_id) || state.is_branch_switching(&session_id) {
         return Err(AppError::Session(
@@ -135,7 +135,7 @@ pub async fn session_apply_file_rewind(
         ));
     }
     let _operation = BranchSwitchGuard::new(&state, session_id.clone());
-    let guard = crate::session::file_rewind::FILE_MUTATION_LOCK.lock().await;
+    let guard = crate::session::file_rewind::lock_global_rewind().await;
     let manager = session.lock_owned().await;
     if state.is_running(&session_id) {
         return Err(AppError::Session(
@@ -337,6 +337,7 @@ pub async fn session_load(
             loaded.recovered_inputs = mgr.recovered_inputs(None);
             loaded.has_unknown_tool_outcomes = mgr.has_unrecorded_tool_results();
             entry.insert(Arc::new(tokio::sync::Mutex::new(mgr)));
+            loaded.slim_for_display();
             return Ok(loaded);
         }
     };
@@ -346,7 +347,9 @@ pub async fn session_load(
             "A different session file is already loaded with this ID".into(),
         ));
     }
-    Ok(build_loaded_with_queue(&state, &existing, &settings))
+    let mut loaded = build_loaded_with_queue(&state, &existing, &settings);
+    loaded.slim_for_display();
+    Ok(loaded)
 }
 
 #[tauri::command]
@@ -505,6 +508,7 @@ pub async fn session_switch_branch(
     }
     let mut loaded = build_loaded_with_queue(&state, &mgr, &settings);
     loaded.load_warnings.extend(branch_warnings);
+    loaded.slim_for_display();
     Ok(loaded)
 }
 
@@ -558,11 +562,12 @@ pub async fn session_fork(
     };
     let cwd_path = PathBuf::from(&forked.header.cwd);
     let settings = load_effective_settings_for_cwd(&cwd_path)?;
-    let loaded = build_loaded_with_queue(&state, &forked, &settings);
+    let mut loaded = build_loaded_with_queue(&state, &forked, &settings);
     let new_id = loaded.session_id.clone();
     state
         .sessions
         .insert(new_id, Arc::new(tokio::sync::Mutex::new(forked)));
+    loaded.slim_for_display();
     Ok(loaded)
 }
 
