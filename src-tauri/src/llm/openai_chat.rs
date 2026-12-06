@@ -619,12 +619,23 @@ pub fn build_openai_chat_body(req: &LlmRequest) -> Value {
         .rposition(|m| matches!(m, AgentMessage::User { .. }) && !is_transient_system_reminder(m))
         .unwrap_or(0);
 
+    let mut pending_tool_images: Vec<Value> = Vec::new();
+    let flush_tool_images = |messages: &mut Vec<Value>, pending: &mut Vec<Value>| {
+        if !pending.is_empty() {
+            messages.push(json!({
+                "role": "user",
+                "content": std::mem::take(pending)
+            }));
+        }
+    };
+
     for (idx, msg) in req.messages.iter().enumerate() {
         match msg {
             AgentMessage::User { content, .. } => {
-                let has_image = content
-                    .iter()
-                    .any(|p| matches!(p, UserContentPart::Image { .. }));
+                let has_image = !pending_tool_images.is_empty()
+                    || content
+                        .iter()
+                        .any(|p| matches!(p, UserContentPart::Image { .. }));
                 if !has_image {
                     let combined: String = content
                         .iter()
@@ -636,22 +647,25 @@ pub fn build_openai_chat_body(req: &LlmRequest) -> Value {
                         .join("\n");
                     messages.push(json!({ "role": "user", "content": combined }));
                 } else {
-                    let parts: Vec<Value> = content
-                        .iter()
-                        .map(|p| match p {
+                    let mut parts: Vec<Value> = std::mem::take(&mut pending_tool_images);
+                    for p in content {
+                        match p {
                             UserContentPart::Text { text } => {
-                                json!({ "type": "text", "text": text })
+                                parts.push(json!({ "type": "text", "text": text }));
                             }
-                            UserContentPart::Image { data, mime_type } => json!({
-                                "type": "image_url",
-                                "image_url": { "url": format!("data:{mime_type};base64,{data}") }
-                            }),
-                        })
-                        .collect();
+                            UserContentPart::Image { data, mime_type } => {
+                                parts.push(json!({
+                                    "type": "image_url",
+                                    "image_url": { "url": format!("data:{mime_type};base64,{data}") }
+                                }));
+                            }
+                        }
+                    }
                     messages.push(json!({ "role": "user", "content": parts }));
                 }
             }
             AgentMessage::Assistant { content, .. } => {
+                flush_tool_images(&mut messages, &mut pending_tool_images);
                 let mut text_buf = String::new();
                 let mut reasoning_buf = String::new();
                 let mut tool_calls: Vec<Value> = Vec::new();
@@ -702,12 +716,14 @@ pub fn build_openai_chat_body(req: &LlmRequest) -> Value {
                 ..
             } => {
                 let mut text_parts: Vec<String> = Vec::new();
-                let mut images: Vec<(String, String)> = Vec::new();
                 for p in content {
                     match p {
                         ToolResultContentPart::Text { text } => text_parts.push(text.clone()),
                         ToolResultContentPart::Image { data, mime_type } => {
-                            images.push((data.clone(), mime_type.clone()));
+                            pending_tool_images.push(json!({
+                                "type": "image_url",
+                                "image_url": { "url": format!("data:{mime_type};base64,{data}") }
+                            }));
                             text_parts.push(format!("[Image attached: {mime_type}]"));
                         }
                     }
@@ -723,21 +739,10 @@ pub fn build_openai_chat_body(req: &LlmRequest) -> Value {
                     }
                 }
                 messages.push(tool_msg);
-                if !images.is_empty() {
-                    let img_parts: Vec<Value> = images
-                        .into_iter()
-                        .map(|(data, mime)| {
-                            json!({
-                                "type": "image_url",
-                                "image_url": { "url": format!("data:{mime};base64,{data}") }
-                            })
-                        })
-                        .collect();
-                    messages.push(json!({ "role": "user", "content": img_parts }));
-                }
             }
         }
     }
+    flush_tool_images(&mut messages, &mut pending_tool_images);
 
     let max_tokens = req.max_tokens_override.unwrap_or(req.model.max_tokens);
     let model_lower = req.model.id.to_ascii_lowercase();
@@ -960,5 +965,121 @@ mod reasoning_tests {
             })
             .collect();
         assert_eq!(text, "<this is plain text");
+    }
+
+    #[test]
+    fn tool_result_images_stay_after_all_consecutive_tool_messages() {
+        use super::build_openai_chat_body;
+        use crate::config::models::{ApiProtocol, ResolvedModel};
+        use crate::config::settings::{ThinkingBudgets, ThinkingLevel};
+        use crate::llm::{
+            AgentMessage, AssistantContentPart, LlmRequest, ToolResultContentPart, UserContentPart,
+        };
+        use std::collections::HashMap;
+
+        let req = LlmRequest {
+            model: ResolvedModel {
+                id: "minimax-m4".to_string(),
+                name: "MiniMax M4".to_string(),
+                provider: "test".to_string(),
+                api: ApiProtocol::OpenaiCompletions,
+                base_url: "https://example.invalid/v1".to_string(),
+                reasoning: false,
+                reasoning_levels: Vec::new(),
+                supports_image: true,
+                context_window: 128_000,
+                max_tokens: 4096,
+                compaction_keep_recent_tokens: None,
+                headers: HashMap::new(),
+                cost: None,
+                auth_header: None,
+                compat: None,
+            },
+            api_key: None,
+            system_prompt: "sys".to_string(),
+            messages: vec![
+                AgentMessage::Assistant {
+                    content: vec![
+                        AssistantContentPart::ToolCall {
+                            id: "call_1".to_string(),
+                            name: "read".to_string(),
+                            arguments: json!({"path": "a.png"}),
+                        },
+                        AssistantContentPart::ToolCall {
+                            id: "call_2".to_string(),
+                            name: "read".to_string(),
+                            arguments: json!({"path": "b.png"}),
+                        },
+                    ],
+                    api: ApiProtocol::OpenaiCompletions,
+                    provider: "test".to_string(),
+                    model: "minimax-m4".to_string(),
+                    usage: None,
+                    stop_reason: None,
+                    error_message: None,
+                    timestamp: 1,
+                },
+                AgentMessage::ToolResult {
+                    tool_call_id: "call_1".to_string(),
+                    tool_name: "read".to_string(),
+                    content: vec![
+                        ToolResultContentPart::Text {
+                            text: "a".to_string(),
+                        },
+                        ToolResultContentPart::Image {
+                            data: "QUFB".to_string(),
+                            mime_type: "image/png".to_string(),
+                        },
+                    ],
+                    is_error: false,
+                    details: None,
+                    timestamp: 2,
+                },
+                AgentMessage::ToolResult {
+                    tool_call_id: "call_2".to_string(),
+                    tool_name: "read".to_string(),
+                    content: vec![
+                        ToolResultContentPart::Text {
+                            text: "b".to_string(),
+                        },
+                        ToolResultContentPart::Image {
+                            data: "QkJC".to_string(),
+                            mime_type: "image/png".to_string(),
+                        },
+                    ],
+                    is_error: false,
+                    details: None,
+                    timestamp: 3,
+                },
+                AgentMessage::User {
+                    content: vec![UserContentPart::Text {
+                        text: "继续".to_string(),
+                    }],
+                    timestamp: 4,
+                },
+            ],
+            tools: Vec::new(),
+            thinking_level: ThinkingLevel::Off,
+            thinking_budgets: ThinkingBudgets::default(),
+            max_tokens_override: None,
+            extra_headers: HashMap::new(),
+            session_id: None,
+        };
+
+        let body = build_openai_chat_body(&req);
+        let roles: Vec<&str> = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(roles, ["system", "assistant", "tool", "tool", "user"]);
+        assert_eq!(body["messages"][2]["tool_call_id"], "call_1");
+        assert_eq!(body["messages"][3]["tool_call_id"], "call_2");
+        let user_parts = body["messages"][4]["content"].as_array().unwrap();
+        assert_eq!(user_parts.len(), 3);
+        assert_eq!(user_parts[0]["type"], "image_url");
+        assert_eq!(user_parts[1]["type"], "image_url");
+        assert_eq!(user_parts[2], json!({ "type": "text", "text": "继续" }));
     }
 }

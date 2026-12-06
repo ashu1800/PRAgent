@@ -16,9 +16,9 @@ impl ProviderRegistry {
         let client = reqwest::Client::builder()
             .user_agent(crate::llm::PRAGENT_USER_AGENT)
             .connect_timeout(std::time::Duration::from_secs(30))
-            // Keep per-read timeout tight enough to recover from half-open/stalled streams,
-            // and expire idle pooled sockets below common 60s NAT/gateway cutoffs.
-            .read_timeout(std::time::Duration::from_secs(120))
+            // Keep 600s read timeout for slow-TTFT deep thinking upstreams, while expiring idle
+            // pooled sockets below common 60s NAT/gateway cutoffs and probing TCP keepalives.
+            .read_timeout(std::time::Duration::from_secs(600))
             .pool_idle_timeout(Some(std::time::Duration::from_secs(45)))
             .tcp_keepalive(Some(std::time::Duration::from_secs(20)))
             // Never follow redirects: provider auth headers (x-api-key, x-goog-api-key,

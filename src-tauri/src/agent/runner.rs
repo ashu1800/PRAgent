@@ -3704,8 +3704,8 @@ async fn collect_stream_events(
     channel: &EventSink,
     cancel: &CancellationToken,
 ) -> StreamCollectOutcome {
-    const STREAM_FIRST_OUTPUT_TIMEOUT: Duration = Duration::from_secs(90);
-    const STREAM_IDLE_EVENT_TIMEOUT: Duration = Duration::from_secs(120);
+    const STREAM_FIRST_OUTPUT_TIMEOUT: Duration = Duration::from_secs(720);
+    const STREAM_IDLE_EVENT_TIMEOUT: Duration = Duration::from_secs(600);
 
     let stream_started = Instant::now();
     let mut first_token_ms: Option<u64> = None;
