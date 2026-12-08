@@ -26,18 +26,17 @@ use crate::agent::timeline_reports::{
     check_and_emit_due_reports, resolve_report_language, ReportSnapshot,
 };
 use crate::agent::user_question::{self, UserQuestion};
-use crate::config::auth::{AuthCredential, AuthStore};
-use crate::config::model_presets::{ModelPresets, ModelRoute};
+use crate::config::auth::AuthStore;
 use crate::config::models::{
-    build_resolved_providers, is_model_enabled, load_models_config, resolve_provider_retry,
-    resolve_session_model, ApiProtocol, ModelsConfig, ResolvedModel, ResolvedProvider,
+    build_resolved_providers, load_models_config, resolve_provider_retry, resolve_session_model,
+    ModelsConfig, ResolvedModel, ResolvedProvider,
 };
 use crate::config::oauth::refresh_oauth_if_expired;
 use crate::config::paths::PiPaths;
 use crate::config::project_trust::ProjectTrust;
 use crate::config::settings::{
     load_project_settings, load_project_settings_for_trust, load_settings, merge_settings,
-    PiSettings, ThinkingLevel,
+    PiSettings,
 };
 use crate::config::ui_prefs::load_ui_prefs;
 use crate::error::{AppError, AppResult};
@@ -182,10 +181,6 @@ pub enum AgentStreamEvent {
         #[serde(rename = "delayMs")]
         delay_ms: u64,
         reason: String,
-    },
-    ModelFallback {
-        from: ModelRoute,
-        to: ModelRoute,
     },
     CompactionStart {
         reason: String,
@@ -467,7 +462,6 @@ pub async fn start_agent_run_with_sink(
 
     // A panic inside run_loop must not skip the cleanup below (active_runs removal,
     // descendant drain), otherwise the session stays stuck in the Occupied branch forever.
-    let mut used_fallback = false;
     let result = match futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(run_loop(
         &state,
         &session_arc,
@@ -476,7 +470,6 @@ pub async fn start_agent_run_with_sink(
         &handle,
         &options,
         &sink,
-        &mut used_fallback,
     )))
     .await
     {
@@ -547,7 +540,7 @@ pub async fn start_agent_run_with_sink(
 
     // Run auto-title summarization asynchronously after RunFinished so the UI settles
     // immediately without waiting up to 12 seconds for the extra title request.
-    if is_root && options.auto_title && !used_fallback && matches!(result, Ok(false)) {
+    if is_root && options.auto_title && matches!(result, Ok(false)) {
         let providers = Arc::clone(&state.providers);
         let title_session = Arc::clone(&session_arc);
         let title_session_id = session_id;
@@ -683,7 +676,6 @@ impl TurnConfigCache {
 struct TurnLlmSetup {
     paths: PiPaths,
     cwd: PathBuf,
-    project: PathBuf,
     project_trust: Option<ProjectTrust>,
     settings: PiSettings,
     resolved_providers: Vec<ResolvedProvider>,
@@ -697,16 +689,12 @@ async fn resolve_turn_llm_setup(
     session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
     options: &AgentRunOptions,
     cache: &mut TurnConfigCache,
-    load_primary_credentials: bool,
 ) -> AppResult<TurnLlmSetup> {
     let paths = PiPaths::resolve_with_dir(options.agent_dir_override.as_deref());
-    let (cwd, project) = {
+    let cwd = {
         let mgr = session_arc.lock().await;
         mgr.header.ensure_workspace_available()?;
-        (
-            PathBuf::from(&mgr.header.cwd),
-            PathBuf::from(mgr.header.project_cwd()),
-        )
+        PathBuf::from(&mgr.header.cwd)
     };
     let global_settings = cache.load_global_settings(&paths.global_settings_path())?;
     if options.workspace_read_only
@@ -721,9 +709,7 @@ async fn resolve_turn_llm_setup(
     let proj_settings = cache.load_project_settings(&paths, &cwd, project_trust.as_ref())?;
     let settings = merge_settings(&global_settings, proj_settings.as_ref());
     let (models_cfg, resolved_providers) = cache.load_models(&paths.models_path())?;
-    let mut auth_store = load_primary_credentials
-        .then(|| cache.load_auth(&paths.auth_path()))
-        .transpose()?;
+    let mut auth_store = Some(cache.load_auth(&paths.auth_path())?);
 
     let (context_build, mut api_key, model) = {
         let mgr = session_arc.lock().await;
@@ -759,7 +745,7 @@ async fn resolve_turn_llm_setup(
             });
         (built, key, resolved_model)
     };
-    if load_primary_credentials && options.api_key_override.is_none() {
+    if options.api_key_override.is_none() {
         if let Some(fresh_oauth) =
             refresh_oauth_if_expired(&paths.auth_path(), &model.provider).await
         {
@@ -772,7 +758,6 @@ async fn resolve_turn_llm_setup(
     Ok(TurnLlmSetup {
         paths,
         cwd,
-        project,
         project_trust,
         settings,
         resolved_providers,
@@ -781,98 +766,6 @@ async fn resolve_turn_llm_setup(
         api_key,
         model,
     })
-}
-
-struct FallbackContext {
-    estimated_tokens: usize,
-    thinking_level: ThinkingLevel,
-    has_image: bool,
-    has_signed_thinking: bool,
-    has_tool_history: bool,
-}
-
-impl FallbackContext {
-    fn of(request: &LlmRequest, original_messages: &[AgentMessage], session_estimate: u32) -> Self {
-        use crate::session::manager::estimate_msg_chars;
-
-        let mut context = Self {
-            estimated_tokens: session_estimate as usize,
-            thinking_level: request.thinking_level,
-            has_image: false,
-            has_signed_thinking: false,
-            has_tool_history: false,
-        };
-        let mut message_size = 0usize;
-        for message in original_messages {
-            message_size = message_size.saturating_add(estimate_msg_chars(message));
-            match message {
-                AgentMessage::User { content, .. } => {
-                    context.has_image |= content
-                        .iter()
-                        .any(|part| matches!(part, UserContentPart::Image { .. }));
-                }
-                AgentMessage::Assistant { content, .. } => {
-                    context.has_signed_thinking |= content.iter().any(|part| matches!(part,
-                        AssistantContentPart::Thinking { thinking_signature: Some(signature), .. } if !signature.is_empty()));
-                    context.has_tool_history |= content
-                        .iter()
-                        .any(|part| matches!(part, AssistantContentPart::ToolCall { .. }));
-                }
-                AgentMessage::ToolResult { content, .. } => {
-                    context.has_tool_history = true;
-                    context.has_image |= content
-                        .iter()
-                        .any(|part| matches!(part, ToolResultContentPart::Image { .. }));
-                }
-            }
-        }
-        let schema_size =
-            serde_json::to_vec(&request.tools).map_or(usize::MAX, |tools| tools.len());
-        let reminder_size = request
-            .messages
-            .get(original_messages.len()..)
-            .unwrap_or_default()
-            .iter()
-            .map(estimate_msg_chars)
-            .fold(0usize, usize::saturating_add);
-        context.estimated_tokens = context
-            .estimated_tokens
-            .max(message_size.div_ceil(3))
-            .saturating_add(reminder_size.div_ceil(3))
-            .saturating_add(
-                request
-                    .system_prompt
-                    .len()
-                    .saturating_add(schema_size)
-                    .div_ceil(3),
-            )
-            .saturating_add(request.messages.len().saturating_mul(8));
-        context
-    }
-
-    fn fits(&self, model: &ResolvedModel) -> bool {
-        (!self.has_image || model.supports_image)
-            && model.supports_thinking_level(self.thinking_level)
-            && self
-                .estimated_tokens
-                .saturating_add(model.max_tokens as usize)
-                < model.context_window as usize
-    }
-
-    fn can_switch(&self, primary: &ResolvedModel, fallback: &ResolvedModel) -> bool {
-        self.fits(fallback)
-            && !self.has_signed_thinking
-            && (!self.has_tool_history
-                || (primary.api == fallback.api && fallback.api != ApiProtocol::GoogleGenerativeAi))
-    }
-}
-
-fn configured_fallback(paths: &PiPaths, project: &Path) -> Option<ModelRoute> {
-    ModelPresets::for_project(paths, project)
-        .ok()?
-        .load_fallback()
-        .ok()
-        .flatten()
 }
 
 fn strip_foreign_reasoning(messages: &mut [AgentMessage], route: &ResolvedModel) {
@@ -890,90 +783,6 @@ fn strip_foreign_reasoning(messages: &mut [AgentMessage], route: &ResolvedModel)
             }
         }
     }
-}
-
-async fn resolve_fallback(
-    paths: &PiPaths,
-    project: &Path,
-    cwd: &Path,
-    expected: &ModelRoute,
-    primary: &ResolvedModel,
-    context: Option<&FallbackContext>,
-) -> Option<(ResolvedModel, Option<String>)> {
-    if (expected.provider == primary.provider && expected.model_id == primary.id)
-        || configured_fallback(paths, project).as_ref() != Some(expected)
-    {
-        return None;
-    }
-    check_fallback_scope(paths, project, cwd, expected)?;
-    let models_cfg = load_models_config(&paths.models_path()).ok()?;
-    let providers = build_resolved_providers(&models_cfg);
-    let model = expected.resolve(&providers)?.clone();
-    let url = reqwest::Url::parse(&model.base_url).ok()?;
-    if context.is_some_and(|context| !context.can_switch(primary, &model))
-        || !matches!(url.scheme(), "https" | "http")
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return None;
-    }
-    let auth_path = paths.auth_path();
-    let mut api_key = None;
-    if model.auth_header != Some(false) {
-        let auth_store = AuthStore::load(&auth_path).ok()?;
-        let expired = matches!(auth_store.entries.get(&model.provider), Some(AuthCredential::Oauth {
-            expires_at: Some(expires_at), ..
-        }) if *expires_at <= chrono::Utc::now().timestamp());
-        api_key = refresh_oauth_if_expired(&auth_path, &model.provider)
-            .await
-            .or_else(|| {
-                (!expired)
-                    .then(|| {
-                        auth_store
-                            .resolve_api_key(&model.provider, &models_cfg)
-                            .map(|(key, _)| key)
-                    })
-                    .flatten()
-            });
-        if api_key.is_none() && !matches!(url.host_str(), Some("localhost" | "127.0.0.1")) {
-            return None;
-        }
-    }
-    check_fallback_scope(paths, project, cwd, expected)?;
-    (configured_fallback(paths, project).as_ref() == Some(expected)).then_some((model, api_key))
-}
-
-fn check_fallback_scope(
-    paths: &PiPaths,
-    project: &Path,
-    cwd: &Path,
-    route: &ModelRoute,
-) -> Option<()> {
-    let global = load_settings(&paths.global_settings_path()).ok()?;
-    let allows = |settings: &PiSettings| {
-        is_model_enabled(
-            settings.enabled_models.as_deref(),
-            &route.provider,
-            &route.model_id,
-        )
-    };
-    if !allows(&global) {
-        return None;
-    }
-    for scope in [project, cwd] {
-        if !allows(
-            &load_project_settings(paths, scope)
-                .ok()?
-                .unwrap_or_default(),
-        ) {
-            return None;
-        }
-        if project == cwd {
-            break;
-        }
-    }
-    Some(())
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
@@ -1086,7 +895,7 @@ async fn maybe_auto_title_session(
         return;
     };
     let mut cache = TurnConfigCache::default();
-    let Ok(setup) = resolve_turn_llm_setup(&session_arc, &options, &mut cache, true).await else {
+    let Ok(setup) = resolve_turn_llm_setup(&session_arc, &options, &mut cache).await else {
         return;
     };
 
@@ -1173,7 +982,6 @@ async fn run_loop(
     handle: &ActiveRunHandle,
     options: &AgentRunOptions,
     channel: &EventSink,
-    used_fallback: &mut bool,
 ) -> AppResult<bool> {
     match initial {
         InitialUserMessage::Saved(entry) => emit_saved_user_message(channel, *entry),
@@ -1238,8 +1046,6 @@ async fn run_loop(
     let mut turn_index = 0usize;
     let mut turn_config_cache = TurnConfigCache::default();
     let mut progress_tracker = ProgressTracker::default();
-    let mut active_fallback = None;
-    let mut pending_switch = None;
     let mut stale_timeline_steps: u32 = 0;
     let mut last_failed_call: Option<(String, serde_json::Value, u32)> = None;
     struct ReportContext {
@@ -1362,21 +1168,14 @@ async fn run_loop(
         let TurnLlmSetup {
             paths,
             cwd,
-            project,
             project_trust,
             settings,
             resolved_providers,
             auth_store,
             mut context_build,
-            mut api_key,
-            mut model,
-        } = resolve_turn_llm_setup(
-            session_arc,
-            options,
-            &mut turn_config_cache,
-            active_fallback.is_none(),
-        )
-        .await?;
+            api_key,
+            model,
+        } = resolve_turn_llm_setup(session_arc, options, &mut turn_config_cache).await?;
         let progress_cfg = settings.progress_rules.clone().unwrap_or_default();
         // Only the root agent advises the user directly; delegated agents report to
         // their parent, so the section's `ask_user` guidance would be wrong there.
@@ -1386,22 +1185,7 @@ async fn run_loop(
             String::new()
         };
 
-        if let Some((route, endpoint, api)) = &active_fallback {
-            let resolved = tokio::select! {
-                biased;
-                _ = handle.cancel.cancelled() => return Ok(true),
-                resolved = resolve_fallback(&paths, &project, &cwd, route, &model, None) => resolved,
-            };
-            (model, api_key) = resolved.filter(|(active_model, _)| &active_model.base_url == endpoint && active_model.api == *api).ok_or_else(|| {
-                AppError::Config("The active fallback route is no longer available. Start a new turn to use the primary model.".into())
-            })?;
-        }
-        let mut provider = registry.get(model.api);
-        let mut fallback_candidate = (turn_index == 1
-            && options.subagent_meta.is_none()
-            && options.api_key_override.is_none())
-        .then(|| configured_fallback(&paths, &project))
-        .flatten();
+        let provider = registry.get(model.api);
 
         if let Some(ref mandate) = options.mandate {
             mandate.verify_trust(&paths, &cwd)?;
@@ -1678,7 +1462,6 @@ async fn run_loop(
             let reserve = comp_cfg.reserve_tokens.unwrap_or(16_384);
             let est = context_build.estimated_tokens;
             if model.context_window > reserve && est > model.context_window - reserve {
-                fallback_candidate = None;
                 channel.send(AgentStreamEvent::CompactionStart {
                     reason: "auto".to_string(),
                 });
@@ -1752,7 +1535,6 @@ async fn run_loop(
         let pending_entry_id = crate::session::manager::short_id();
         let mut attempt = 0u32;
         let mut overflow_recovered = false;
-        let mut switched_this_turn = false;
 
         let (
             assistant_msg,
@@ -1851,7 +1633,7 @@ async fn run_loop(
 
             if options.subagent_meta.is_none() && timeline_enabled {
                 stale_timeline_steps = stale_timeline_steps.saturating_add(1);
-                if tl_cfg.is_reports_enabled() && fallback_candidate.is_none() {
+                if tl_cfg.is_reports_enabled() {
                     *report_route_slot.write().await = Some((
                         Arc::clone(&provider),
                         model.clone(),
@@ -1892,44 +1674,10 @@ async fn run_loop(
                 extra_headers: HashMap::new(),
                 session_id: Some(session_id.clone()),
             };
-            let fallback_context = fallback_candidate.as_ref().map(|_| {
-                FallbackContext::of(
-                    &req,
-                    &context_build.llm_messages,
-                    context_build.estimated_tokens,
-                )
-            });
-            if active_fallback.is_some()
-                && !FallbackContext::of(
-                    &req,
-                    &context_build.llm_messages,
-                    context_build.estimated_tokens,
-                )
-                .fits(&model)
-            {
-                return Err(AppError::Config("The active fallback model cannot handle this context. Start a new turn to use the primary model.".into()));
-            }
 
             session_arc.lock().await.sync_session_log()?;
             if handle.cancel.is_cancelled() {
                 return Ok(true);
-            }
-            if let Some((route, _, _)) = &active_fallback {
-                if configured_fallback(&paths, &project).as_ref() != Some(route)
-                    || check_fallback_scope(&paths, &project, &cwd, route).is_none()
-                    || project_trust
-                        .as_ref()
-                        .is_some_and(|trust| !trust.still_trusted(&paths, &cwd))
-                {
-                    return Err(AppError::Config("The active fallback route is no longer available. Start a new turn to use the primary model.".into()));
-                }
-                if let Some(from) = pending_switch.take() {
-                    channel.send(AgentStreamEvent::ModelFallback {
-                        from,
-                        to: route.clone(),
-                    });
-                    *used_fallback = true;
-                }
             }
             let (tx, mut rx) = mpsc::unbounded_channel();
             let prov_clone = Arc::clone(&provider);
@@ -2075,12 +1823,10 @@ async fn run_loop(
                     emitted_output,
                 } => {
                     if !overflow_recovered
-                        && !switched_this_turn
                         && !emitted_output
                         && is_context_overflow_error(&message)
                         && comp_cfg.enabled.unwrap_or(true)
                     {
-                        fallback_candidate = None;
                         overflow_recovered = true;
                         let emergency_keep = overflow_keep_recent_tokens(&model, keep_recent);
                         channel.send(AgentStreamEvent::CompactionStart {
@@ -2141,8 +1887,7 @@ async fn run_loop(
                             continue;
                         }
                     }
-                    if retryable && !emitted_output && !switched_this_turn && attempt < max_attempts
-                    {
+                    if retryable && !emitted_output && attempt < max_attempts {
                         let base = retry_policy.base_delay_ms;
                         let max_d = retry_policy.max_delay_ms;
                         let exp = 2u64.saturating_pow((attempt - 1).min(10));
@@ -2165,39 +1910,6 @@ async fn run_loop(
                             _ = tokio::time::sleep(std::time::Duration::from_millis(delay_ms)) => {}
                         }
                         continue;
-                    }
-                    if retryable && !emitted_output && !is_context_overflow_error(&message) {
-                        if let (Some(route), Some(context)) =
-                            (fallback_candidate.take(), fallback_context)
-                        {
-                            let resolved = tokio::select! {
-                                biased;
-                                _ = handle.cancel.cancelled() => return Ok(true),
-                                resolved = resolve_fallback(&paths, &project, &cwd, &route, &model, Some(&context)) => resolved,
-                            };
-                            if let Some((next_model, next_key)) = resolved {
-                                if handle.cancel.is_cancelled() {
-                                    return Ok(true);
-                                }
-                                if project_trust
-                                    .as_ref()
-                                    .is_some_and(|trust| !trust.still_trusted(&paths, &cwd))
-                                {
-                                    return Err(AppError::Config("Project trust changed during the run. Start a new turn to use the current trust settings.".into()));
-                                }
-                                pending_switch = Some(ModelRoute {
-                                    provider: model.provider.clone(),
-                                    model_id: model.id.clone(),
-                                });
-                                active_fallback =
-                                    Some((route, next_model.base_url.clone(), next_model.api));
-                                model = next_model;
-                                api_key = next_key;
-                                provider = registry.get(model.api);
-                                switched_this_turn = true;
-                                continue;
-                            }
-                        }
                     }
                     return Err(AppError::Llm(message));
                 }

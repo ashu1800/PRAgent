@@ -24,7 +24,6 @@ import type {
   DisplayEntry,
   GoalState,
   ImageAttachment,
-  ModelPresetChoice,
   QueuedInput,
   SessionLoadedState,
   SessionSummary,
@@ -133,7 +132,6 @@ export interface SessionRunState {
   lastRunStatus: "completed" | "aborted" | "error" | null;
   isCompacting: boolean;
   retryInfo: { attempt: number; maxAttempts: number; seconds: number } | null;
-  modelFallback: Extract<AgentStreamEvent, { type: "modelFallback" }> | null;
   lastError: string | null;
   steeringQueue: QueuedInput[];
   followUpQueue: QueuedInput[];
@@ -169,7 +167,6 @@ function createEmptyRunState(): SessionRunState {
     lastRunStatus: null,
     isCompacting: false,
     retryInfo: null,
-    modelFallback: null,
     lastError: null,
     steeringQueue: [],
     followUpQueue: [],
@@ -293,13 +290,11 @@ interface SessionStoreState {
     modelId?: string,
     thinkingLevel?: ThinkingLevel,
     worktreeRevision?: string,
-    modelPreset?: ModelPresetChoice,
   ) => Promise<SessionLoadedState | null>;
   openSession: (sessionPath: string) => Promise<SessionLoadedState | null>;
   deleteSession: (sessionPath: string) => Promise<void>;
   renameSession: (name: string) => Promise<void>;
   setModel: (provider: string, modelId: string) => Promise<void>;
-  applyModelPreset: (choice: ModelPresetChoice) => Promise<void>;
   setThinkingLevel: (level: ThinkingLevel) => Promise<void>;
   setPlanMode: (enabled: boolean) => Promise<boolean>;
   togglePlanMode: () => Promise<boolean>;
@@ -746,7 +741,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     }
   },
 
-  async createNewSession(cwd, provider, modelId, thinkingLevel, worktreeRevision, modelPreset) {
+  async createNewSession(cwd, provider, modelId, thinkingLevel, worktreeRevision) {
     const workspace = useWorkspaceStore.getState();
     const project = cwd === workspace.cwd ? workspace.projectCwd : cwd;
     const reqSeq = ++openSessionSeq;
@@ -782,15 +777,12 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       undefined,
       targetThinking,
       worktreeRevision,
-      modelPreset,
     );
     if (reqSeq !== openSessionSeq) {
       if (worktreeRevision) void get().loadSessionList();
       return null;
     }
-    if (!modelPreset) {
-      useAppStore.getState().setLastModelChoice(loaded.activeProvider, loaded.activeModelId, loaded.thinkingLevel);
-    }
+    useAppStore.getState().setLastModelChoice(loaded.activeProvider, loaded.activeModelId, loaded.thinkingLevel);
     const sid = loaded.sessionId;
     set((s) => {
       const nextDrafts = { ...s.draftsBySession };
@@ -1051,35 +1043,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         ? { current: { ...s.current, thinkingLevel: level } }
         : {}
     );
-  },
-
-  async applyModelPreset(choice) {
-    const cur = get().current;
-    if (!cur) return;
-    const viewSeq = openSessionSeq;
-    const modelSeq = ++modelConfigSeq;
-    const { provider, modelId, thinkingLevel, contextWindow, activeLeafId, totalEntries } = await api.agentApplyModelPreset(cur.sessionId, choice);
-    if (openSessionSeq !== viewSeq || modelConfigSeq !== modelSeq || get().current?.sessionId !== cur.sessionId) return;
-    useAppStore.getState().setLastModelChoice(provider, modelId, thinkingLevel);
-    set((s) => {
-      const current = s.current;
-      if (current?.sessionId !== cur.sessionId) return {};
-      return {
-        current: {
-          ...current,
-          activeProvider: provider,
-          activeModelId: modelId,
-          thinkingLevel,
-          activeLeafId,
-          totalEntries,
-          contextStats: {
-            ...current.contextStats,
-            contextWindow,
-            usageRatio: contextWindow > 0 ? current.contextStats.estimatedTokens / contextWindow : 0,
-          },
-        },
-      };
-    });
   },
 
   async setPlanMode(enabled) {
@@ -2099,7 +2062,6 @@ function handleStreamEvent(
           waitingForModel: true,
           lastRunStatus: null,
           retryInfo: null,
-          modelFallback: null,
           lastError: null,
         }))
       );
@@ -2401,10 +2363,6 @@ function handleStreamEvent(
       );
       break;
 
-    case "modelFallback":
-      set((s) => updateSessionRun(s, originSessionId, (rs) => ({ ...rs, modelFallback: ev, retryInfo: null })));
-      break;
-
     case "compactionStart":
       set((s) => updateSessionRun(s, originSessionId, (rs) => ({ ...rs, isCompacting: true })));
       break;
@@ -2660,7 +2618,6 @@ function handleStreamEvent(
         const updated = updateSessionRun(s, originSessionId, (rs) => ({
           ...createEmptyRunState(),
           trace: rs.trace,
-          modelFallback: rs.modelFallback,
           runId: ev.runId,
           lastRunStatus: ev.status,
           lastError: errMsg,

@@ -43,7 +43,7 @@ import { ContextMeter } from "./ContextMeter";
 import { ComposerInput } from "./ComposerInput";
 import { ComposerMetricsBar } from "./ComposerMetricsBar";
 import { MarkdownRenderer } from "./MarkdownRenderer";
-import type { ModelPresetChoice, ThinkingLevel } from "@/types/ipc";
+import type { ThinkingLevel } from "@/types/ipc";
 
 const THINKING_OPTIONS: ThinkingOption[] = [
   { value: "off", label: "Off" },
@@ -88,12 +88,10 @@ export const Composer: React.FC<ComposerProps> = ({
   const rulesOverview = useRulesStore((s) => s.overview);
   const contextStats = useSessionStore((s) => s.current?.contextStats);
   const isRunning = useSessionStore((s) => s.isRunning);
-  const isCompacting = useSessionStore((s) => s.isCompacting);
   const text = useSessionStore((s) => s.composerDraft);
   const setText = useSessionStore((s) => s.setComposerDraft);
   const abortRun = useSessionStore((s) => s.abortRun);
   const setModel = useSessionStore((s) => s.setModel);
-  const applyModelPreset = useSessionStore((s) => s.applyModelPreset);
   const setThinkingLevel = useSessionStore((s) => s.setThinkingLevel);
   const draftPlanMode = useSessionStore((s) => s.draftPlanMode);
   const togglePlanMode = useSessionStore((s) => s.togglePlanMode);
@@ -128,7 +126,6 @@ export const Composer: React.FC<ComposerProps> = ({
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [editorExpanded, setEditorExpanded] = useState(false);
   const [hoverDismissTick, setHoverDismissTick] = useState(0);
-  const [applyingPreset, setApplyingPreset] = useState(false);
 
   const editorRef = useRef<HTMLDivElement>(null);
   const composerRootRef = useRef<HTMLDivElement>(null);
@@ -358,19 +355,6 @@ export const Composer: React.FC<ComposerProps> = ({
     () => THINKING_OPTIONS.filter(({ value }) => thinkingLevels.includes(value)),
     [thinkingLevels],
   );
-
-  const selectPreset = async (choice: ModelPresetChoice) => {
-    setApplyingPreset(true);
-    try {
-      if (hasSession) {
-        await applyModelPreset(choice);
-      } else if (cwd) {
-        await createNewSession(cwd, undefined, undefined, undefined, undefined, choice);
-      }
-    } finally {
-      setApplyingPreset(false);
-    }
-  };
 
   const composerMarkdownEnabled = useAppStore((s) => s.experience.composerMarkdownEnabled);
   const effectiveVariant = isWorkspaceTrigger ? "card" : variant;
@@ -714,13 +698,13 @@ export const Composer: React.FC<ComposerProps> = ({
         >
           <button
             type="button"
-            disabled={!cwd || !hasDraft || applyingPreset}
+            disabled={!cwd || !hasDraft}
             onClick={(e) => {
               e.stopPropagation();
               void handleSubmit();
             }}
             className={`grid h-7 w-7 place-items-center rounded-[var(--ui-radius-pill)] transition-[background-color,color,transform,box-shadow] ${
-              hasDraft && cwd && !applyingPreset
+              hasDraft && cwd
                 ? "bg-accent text-white shadow-[0_1px_2px_rgba(0,0,0,0.14)] hover:bg-accent-hover active:scale-[0.96] cursor-pointer"
                 : "bg-hover-solid/90 text-tx-muted/75 cursor-default"
             }`}
@@ -772,10 +756,6 @@ export const Composer: React.FC<ComposerProps> = ({
       }}
       onKeyDown={(event) => {
         handlePasteShortcut(event);
-        if (applyingPreset && event.key === "Enter" && !event.shiftKey) {
-          if (!event.nativeEvent.isComposing) event.preventDefault();
-          return;
-        }
         handleKeyDown(event);
       }}
       onPaste={handlePaste}
@@ -872,7 +852,7 @@ export const Composer: React.FC<ComposerProps> = ({
           <div
             data-composer-box="true"
             className={`relative ${
-              isInline ? "px-3.5 pt-2.5 pb-1.5" : "px-4 pt-3 pb-2"
+              isInline ? "px-3.5 pt-3 pb-2" : "px-4 pt-3.5 pb-2.5"
             } ${showEditorTools ? "pr-14" : ""}`}
           >
             {composerEditorNode}
@@ -1081,9 +1061,6 @@ export const Composer: React.FC<ComposerProps> = ({
                   isScoped={isScoped}
                   thinkingLevel={displayedThinkingLevel}
                   thinkingOptions={visibleThinkingOptions}
-                  projectCwd={cwd ? projectCwd : ""}
-                  presetDisabled={isRunning || isCompacting}
-                  applyingPreset={applyingPreset}
                   suppressed={acOpen || plusMenuOpen || permMenuOpen}
                   onOpenChange={(open) => {
                     setModelMenuOpen(open);
@@ -1092,7 +1069,6 @@ export const Composer: React.FC<ComposerProps> = ({
                       setPermMenuOpen(false);
                     }
                   }}
-                  onSelectPreset={selectPreset}
                   onSelectModel={async (model) => {
                     if (!hasSession && cwd) {
                       await createNewSession(cwd, model.provider, model.id, currentThinkingLevel);

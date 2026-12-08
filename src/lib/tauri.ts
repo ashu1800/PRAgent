@@ -2,7 +2,6 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   AgentStreamEvent,
   ApiProtocol,
-  AppliedModelPreset,
   BashJobReceipt,
   BashJobSnapshot,
   BashJobSummary,
@@ -29,12 +28,7 @@ import type {
   McpState,
   McpToolExposure,
   ModelDefinition,
-  ModelPreset,
-  ModelPresetChoice,
-  ModelPresets,
-  ModelPresetSlot,
   ModelProbeReport,
-  ModelRoute,
   ModelsConfig,
   NavigationRequest,
   NavigationResult,
@@ -176,10 +170,6 @@ export const api = {
     return invoke("agent_set_model", { sessionId, provider, modelId });
   },
 
-  agentApplyModelPreset(sessionId: string, choice: ModelPresetChoice): Promise<AppliedModelPreset> {
-    return invoke("agent_apply_model_preset", { sessionId, choice });
-  },
-
   agentSetThinking(sessionId: string, level: ThinkingLevel): Promise<void> {
     return invoke("agent_set_thinking", { sessionId, level });
   },
@@ -300,7 +290,6 @@ export const api = {
     maxGoalRounds?: number,
     thinkingLevel?: ThinkingLevel,
     worktreeRevision?: string,
-    modelPreset?: ModelPresetChoice,
   ): Promise<SessionLoadedState> {
     return invoke("session_create", {
       cwd,
@@ -311,7 +300,6 @@ export const api = {
       maxGoalRounds,
       thinkingLevel,
       worktreeRevision,
-      modelPreset,
     });
   },
 
@@ -433,22 +421,6 @@ export const api = {
   // Config & Resources
   configGetState(cwd?: string): Promise<ConfigBundle> {
     return invoke("config_get_state", { cwd });
-  },
-
-  configGetModelPresets(projectCwd: string): Promise<ModelPresets> {
-    return invoke("config_get_model_presets", { projectCwd });
-  },
-
-  configSaveModelPreset(projectCwd: string, slot: ModelPresetSlot, preset: ModelPreset | null): Promise<void> {
-    return invoke("config_save_model_preset", { projectCwd, slot, preset });
-  },
-
-  configGetModelFallback(projectCwd: string): Promise<ModelRoute | null> {
-    return invoke("config_get_model_fallback", { projectCwd });
-  },
-
-  configSaveModelFallback(projectCwd: string, route: ModelRoute | null): Promise<void> {
-    return invoke("config_save_model_fallback", { projectCwd, route });
   },
 
   configGetProjectTrust(cwd: string): Promise<ProjectTrustStatus> {

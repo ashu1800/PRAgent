@@ -5,7 +5,7 @@ test("project trust requires confirmation, can be revoked and does not follow wo
   const sidebar = page.locator("aside").first();
   const original = sidebar.getByRole("button", { name: "修复 formatDuration" });
   await expect(original).toHaveAttribute("aria-current", "page");
-  const openSettings = () => sidebar.getByRole("button", { name: "设置", exact: true }).click();
+  const openSettings = () => sidebar.getByRole("button", { name: "软件设置", exact: true }).click();
   const trust = page.getByRole("region", { name: "项目信任" });
   const allow = trust.getByRole("button", { name: "信任此工作区" });
   const confirm = page.getByRole("alertdialog", { name: "信任这个工作区？" });

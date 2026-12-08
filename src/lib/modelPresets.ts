@@ -1,6 +1,4 @@
-import type { ApiProtocol, ModelPreset, ReasoningLevelOption, ResolvedModel, ThinkingLevel } from "../types/ipc.ts";
-
-export const MODEL_PRESET_SLOTS = ["fast", "deep", "review"] as const;
+import type { ApiProtocol, ReasoningLevelOption, ResolvedModel, ThinkingLevel } from "../types/ipc.ts";
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
@@ -233,15 +231,4 @@ export function clampThinkingLevel(
     }
   }
   return best;
-}
-
-export function getPresetModel(models: ResolvedModel[], preset: ModelPreset) {
-  return models.find(({ provider, id }) => provider === preset.provider && id === preset.modelId);
-}
-
-export function isPresetAvailable(models: ResolvedModel[], preset: ModelPreset) {
-  const model = getPresetModel(models, preset);
-  if (!model) return false;
-  const levels = modelThinkingLevels(model);
-  return levels.includes(resolveThinkingLevel(preset.thinkingLevel, levels));
 }

@@ -1,5 +1,5 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Coins, Database, Gauge } from "lucide-react";
+import { Database, Gauge } from "lucide-react";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { formatCacheHitRate } from "@/lib/agentHelpers";
@@ -122,7 +122,11 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
     return null;
   }
 
-  const primarySpeed = metrics.latestStreamTokPerSec || metrics.avgStreamTokPerSec;
+  const primarySpeed =
+    metrics.recent20StreamTokPerSec ||
+    metrics.latestStreamTokPerSec ||
+    metrics.latestE2eTokPerSec ||
+    metrics.avgStreamTokPerSec;
   const speedParts = splitCompactSpeed(primarySpeed);
 
   return (
@@ -168,7 +172,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
         </button>
       </div>
 
-      {/* Right Pill: Cache Hit Rate & Cost */}
+      {/* Right Pill: Cache Hit Rate */}
       <div
         className="dsw-metric-group inline-flex shrink-0"
         onMouseEnter={() => {
@@ -198,11 +202,6 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
           <span className="tabular-nums text-tx-secondary">
             <span className="dsw-metric-cache-label">{t("composer.cachePrefix")}</span>
             <span>{formatCacheHitRate(metrics.cachePct)}%</span>
-          </span>
-          <span className="dsw-metric-cost-sep text-tx-muted">·</span>
-          <span className="dsw-metric-cost inline-flex items-center gap-0.5 font-mono tabular-nums text-tx-primary">
-            <Coins className="h-3 w-3 text-accent/85" strokeWidth={1.6} />
-            <span>{formatDollarSuffix(metrics.totalCostUsd)}</span>
           </span>
         </button>
       </div>
@@ -241,6 +240,13 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
                     speed: formatDetailedSpeed(metrics.latestE2eTokPerSec),
                   })}
                 </span>
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-tx-muted">{t("stats.composer.recent20Speed")}</span>
+              <span className="font-mono tabular-nums text-tx-primary">
+                {formatDetailedSpeed(metrics.recent20StreamTokPerSec)}
               </span>
             </div>
 

@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 test("MCP OAuth requires explicit browser authorization and can be cleared", async ({ page }) => {
   await page.goto("/?mcp=1");
-  await page.locator("aside").first().getByRole("button", { name: "设置", exact: true }).click();
+  await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
   await page.getByRole("button", { name: "MCP 服务器", exact: true }).click();
   await page.getByRole("button", { name: "编辑", exact: true }).click();
   await page.getByRole("checkbox", { name: "使用 OAuth 登录" }).check();
@@ -28,7 +28,7 @@ test("MCP OAuth requires explicit browser authorization and can be cleared", asy
 
 test("MCP confidential OAuth uses a write-only secret distinct from sign-in", async ({ page }) => {
   await page.goto("/?mcp=1");
-  await page.locator("aside").first().getByRole("button", { name: "设置", exact: true }).click();
+  await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
   await page.getByRole("button", { name: "MCP 服务器", exact: true }).click();
   await page.getByRole("button", { name: "编辑", exact: true }).click();
   await page.getByRole("checkbox", { name: "使用 OAuth 登录" }).check();

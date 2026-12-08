@@ -68,7 +68,7 @@ RPC 不提供桌面的结构化问答回复、项目信任审批、MCP 登录或
 | `toolCallStart`, `toolCallArgsDelta`, `toolCallReady` | `contentIndex`, `toolCallId`, `toolName` / `contentIndex`, `partialJson` / `toolCallId`, `toolName`, `arguments` |
 | `toolExecStart`, `toolExecOutputDelta`, `toolExecEnd` | `toolCallId`；依次提供 `toolName` / `stream`, `chunk` / `toolName`, `isError`, `durationMs`, `result` |
 | `queueUpdated` | `steering`, `followUp`，可选 `recovered` |
-| `retrying`, `modelFallback` | `attempt`, `maxAttempts`, `delayMs`, `reason` / `from`, `to`（`provider`, `modelId`） |
+| `retrying` | `attempt`, `maxAttempts`, `delayMs`, `reason` |
 | `compactionStart`, `compactionEnd` | `reason` / `entryId`, `summary`, `tokensBefore`, `firstKeptEntryId` |
 | `planModeChanged`, `planReviewRequested`, `planReviewResolved` | `planMode` / `reviewId`, `title`, `plan` / `reviewId`, `approved` |
 | `toolApprovalRequested`, `toolApprovalResolved` | `approvalId`, `toolCallId`, `toolName`, `arguments`，可选 `projectMcpUrl` / `approvalId`, `approved` |

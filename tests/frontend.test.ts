@@ -58,7 +58,6 @@ import { applyContextUsage, describeRingArc, getContextBreakdown } from "../src/
 import {
   defaultReasoningLevelsForModel,
   inferModelReasoningProfile,
-  isPresetAvailable,
   modelThinkingLevels,
   clampThinkingLevel,
   resolveThinkingLevel,
@@ -209,7 +208,7 @@ it("keeps real tool errors and abnormal command termination in the summary", () 
   assert.equal(isToolSummaryError({ toolName: "read", status: "error", details: { exitCode: 1 } }), true);
 });
 
-it("only offers model presets for exact catalog entries with supported reasoning levels", () => {
+it("derives supported thinking levels and clamps stale catalog entries", () => {
   const model: ResolvedModel = {
     id: "model/one", provider: "local", name: "Model", api: "openai-completions",
     baseUrl: "https://example.invalid", contextWindow: 32_000, maxTokens: 4096,
@@ -225,7 +224,6 @@ it("only offers model presets for exact catalog entries with supported reasoning
     ],
   };
   const defaultModel: ResolvedModel = { ...model, id: "model/default", reasoningLevels: [] };
-  const preset = { provider: "local", modelId: "model/one", thinkingLevel: "max" as const };
   assert.deepEqual(modelThinkingLevels(model), ["off", "max"]);
   assert.deepEqual(modelThinkingLevels(bothModel), ["off", "xhigh", "max"]);
   assert.deepEqual(modelThinkingLevels(defaultModel), ["off", "minimal", "low", "medium", "high", "xhigh"]);
@@ -243,12 +241,6 @@ it("only offers model presets for exact catalog entries with supported reasoning
   assert.equal(clampThinkingLevel("high", ["off"]), "off");
   assert.equal(clampThinkingLevel("off", ["off", "high"]), "off");
   assert.equal(clampThinkingLevel("high", []), "high");
-  assert.equal(isPresetAvailable([model], preset), true);
-  assert.equal(isPresetAvailable([model], { ...preset, thinkingLevel: "xhigh" }), true);
-  assert.equal(isPresetAvailable([model], { ...preset, provider: "other" }), false);
-  assert.equal(isPresetAvailable([model], { ...preset, modelId: "deleted" }), false);
-  assert.equal(isPresetAvailable([model], { ...preset, thinkingLevel: "low" }), false);
-  assert.equal(isPresetAvailable([{ ...model, reasoning: false }], preset), false);
 });
 
 describe("draft persistence", () => {
@@ -1875,12 +1867,77 @@ describe("modelPricing", () => {
     assert.equal(m.assistantCalls, 1);
     assert.equal(m.latestStreamTokPerSec, 100); // 200 output / 2.0s stream
     assert.equal(m.latestE2eTokPerSec, 80); // 200 output / 2.5s total
+    assert.equal(m.recent20StreamTokPerSec, 100);
     assert.equal(m.latestTtftMs, 500);
     assert.equal(m.latestStreamMs, 2000);
     assert.equal(m.cachePct, 90);
     assert.equal(m.avgCachePct, 90);
     assert.equal(m.latestThinkingPct, 40);
     assert.equal(m.latestContentPct, 60);
+  });
+
+  it("averages output speed over the most recent 20 assistant steps", () => {
+    const entries = Array.from({ length: 25 }, (_, i) => ({
+      kind: "message" as const,
+      id: `a${i}`,
+      timestamp: "2026-12-01T00:00:00Z",
+      message: {
+        role: "assistant" as const,
+        content: [{ type: "text" as const, text: "x" }],
+        api: "anthropic-messages" as const,
+        provider: "mock",
+        model: "mock-sonnet",
+        usage: {
+          input: 10,
+          output: i + 1,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: i + 11,
+          durationMs: 1000,
+          ttftMs: 0,
+        },
+        stopReason: "stop" as const,
+        timestamp: i + 1,
+      },
+    }));
+    const m = summarizeComposerMetrics(entries as any, undefined);
+    assert.equal(m.assistantCalls, 25);
+    // All 25 steps: 325 output / 25s.
+    assert.equal(m.avgStreamTokPerSec, 13);
+    // Last 20 steps (6..25): 310 output / 20s.
+    assert.equal(m.recent20StreamTokPerSec, 15.5);
+  });
+
+  it("counts only user-authored turns, not agent relays or internal continuation notices", () => {
+    const userEntry = (id: string, text: string, source?: unknown) => ({
+      kind: "message" as const,
+      id,
+      timestamp: "2026-12-01T00:00:00Z",
+      ...(source ? { source } : {}),
+      message: {
+        role: "user" as const,
+        content: [{ type: "text" as const, text }],
+        timestamp: 1,
+      },
+    });
+    const entries = [
+      userEntry("u1", "first"),
+      userEntry("relay1", "Subagent worker completed", {
+        kind: "subagentSettled",
+        senderSessionId: "c1",
+        senderName: "worker",
+        stopReason: "completed",
+        summary: "done",
+      }),
+      userEntry(
+        "bg1",
+        '<background_job_completed job_id="j1" status="succeeded"></background_job_completed>'
+      ),
+      userEntry("goal1", '<goal_continue goal_id="g1">continue</goal_continue>'),
+      userEntry("u2", "second"),
+    ] as any;
+    const m = summarizeComposerMetrics(entries, undefined);
+    assert.equal(m.turns, 2);
   });
 });
 

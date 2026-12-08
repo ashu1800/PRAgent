@@ -1142,23 +1142,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           <span className="truncate">{t("sidebar.newSession")}</span>
         </button>
         <div className="space-y-0.5 pt-0.5">
-          {cwd && (
-            <button
-              type="button"
-              disabled={worktree.busy}
-              onClick={() => void handleNewWorktree(cwd)}
-              className="flex w-full h-7 items-center gap-2.5 rounded-[var(--ui-radius-pill)] px-2.5 text-[12.5px] text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-50 cursor-pointer"
-            >
-              <span className="flex h-4 w-4 shrink-0 items-center justify-center text-tx-tertiary">
-                {worktree.busy ? (
-                  <Loader2 aria-hidden="true" className="w-3.5 h-3.5 motion-safe:animate-spin" />
-                ) : (
-                  <GitBranch aria-hidden="true" className="w-3.5 h-3.5" strokeWidth={1.6} />
-                )}
-              </span>
-              <span className="truncate">{t(worktree.busy ? "worktree.creating" : "worktree.new")}</span>
-            </button>
-          )}
           <button
             type="button"
             onClick={handleAddWorkspace}
@@ -1177,7 +1160,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             <span className="flex h-4 w-4 shrink-0 items-center justify-center text-tx-tertiary">
               <SlidersHorizontal className="w-3.5 h-3.5" strokeWidth={1.6} />
             </span>
-            <span className="truncate">{t("sidebar.settings")}</span>
+            <span className="truncate">{t("sidebar.appSettings")}</span>
           </button>
         </div>
       </div>

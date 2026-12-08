@@ -15,8 +15,6 @@ import { useI18n } from "@/lib/i18n";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { ProviderIcon } from "@/components/ui/ProviderIcon";
 import { ModelCatalogEditor, validModelCompactionBudget } from "./ModelCatalogEditor";
-import { WorkspaceModelPresets } from "./WorkspaceModelPresets";
-import { WorkspaceModelFallback } from "./WorkspaceModelFallback";
 import { ModelGenerationCheck, ProviderCatalogCheck, PROVIDER_TEMPLATES, validProviderBaseUrl } from "./ProviderSetupChecks";
 import type {
   ApiProtocol,
@@ -39,7 +37,6 @@ export const ModelsSettings: React.FC = () => {
   const saveAuthKey = useConfigStore((s) => s.saveAuthKey);
   const saveModels = useConfigStore((s) => s.saveModels);
   const cwd = useWorkspaceStore((s) => s.cwd);
-  const projectCwd = useWorkspaceStore((s) => s.projectCwd);
   const { t } = useI18n();
 
   const providers = bundle?.resolvedProviders || [];
@@ -49,6 +46,7 @@ export const ModelsSettings: React.FC = () => {
   const [showAddForm, setShowAddForm] = useState(false);
   const [templateId, setTemplateId] = useState("");
   const [dirtyCards, setDirtyCards] = useState<Record<string, boolean>>({});
+  const dirtyCardsRef = useRef<Record<string, boolean>>({});
   const setSettingsDirty = useAppStore((s) => s.setSettingsDirty);
 
   // Add Custom Provider Form State (Screenshot 3)
@@ -62,13 +60,17 @@ export const ModelsSettings: React.FC = () => {
   const [addError, setAddError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [fallbackDirty, setFallbackDirty] = useState(false);
   const draftModels = [...new Map(newProvModels.flatMap((model) => {
     const id = model.id.trim();
     return id ? [[id, { ...model, id }] as const] : [];
   })).values()];
   const draftRoute = JSON.stringify([newProvId, newProvUrl, newProvProtocol]);
   const draftCompactionInvalid = newProvModels.some((model) => !validModelCompactionBudget(model.compactionKeepRecentTokens));
+  const addFormDirty =
+    showAddForm &&
+    Boolean(newProvId.trim() || newProvUrl.trim() || newProvKey.trim() || newProvModels.length > 0);
+  const addFormDirtyRef = useRef(addFormDirty);
+  addFormDirtyRef.current = addFormDirty;
 
   const updateNewKey = (value: string) => {
     setNewProvKey(value);
@@ -76,9 +78,8 @@ export const ModelsSettings: React.FC = () => {
 
   useEffect(() => {
     const anyCardDirty = Object.values(dirtyCards).some(Boolean);
-    const addDirty = showAddForm && Boolean(newProvId.trim() || newProvUrl.trim() || newProvKey.trim() || newProvModels.length > 0);
-    setSettingsDirty(anyCardDirty || addDirty || fallbackDirty);
-  }, [dirtyCards, showAddForm, newProvId, newProvUrl, newProvKey, newProvModels.length, fallbackDirty, setSettingsDirty]);
+    setSettingsDirty(anyCardDirty || addFormDirty);
+  }, [dirtyCards, addFormDirty, setSettingsDirty]);
 
   useEffect(() => {
     return () => setSettingsDirty(false);
@@ -208,9 +209,6 @@ export const ModelsSettings: React.FC = () => {
         </p>
       </div>
 
-      <WorkspaceModelPresets key={projectCwd} projectCwd={projectCwd} models={providers.flatMap(({ models }) => models)} />
-      {projectCwd && <WorkspaceModelFallback key={projectCwd} projectCwd={projectCwd} models={providers.flatMap(({ models }) => models)} onDirtyChange={setFallbackDirty} />}
-
       {actionError && (
         <div className="flex items-center justify-between gap-2 rounded-lg bg-danger-bg px-3 py-2 text-[11.5px] text-danger">
           <span>{actionError}</span>
@@ -262,11 +260,18 @@ export const ModelsSettings: React.FC = () => {
               onSaveKey={async (key) => {
                 await saveAuthKey(p.id, key, cwd || undefined);
               }}
-              onDirtyChange={(isCardDirty) =>
-                setDirtyCards((prev) =>
-                  Boolean(prev[p.id]) === isCardDirty ? prev : { ...prev, [p.id]: isCardDirty }
-                )
-              }
+              onDirtyChange={(isCardDirty) => {
+                const prev = dirtyCardsRef.current;
+                if (Boolean(prev[p.id]) === isCardDirty) return;
+                const next = { ...prev, [p.id]: isCardDirty };
+                dirtyCardsRef.current = next;
+                setDirtyCards(next);
+                // A successful save reports false from the click handler. Release the
+                // close guard synchronously, but only when every surface is clean.
+                if (!isCardDirty && !addFormDirtyRef.current && !Object.values(next).some(Boolean)) {
+                  setSettingsDirty(false);
+                }
+              }}
             />
           );
         })}
@@ -566,13 +571,17 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
 
   const draftCompactionInvalid = catalogDraft.some((model) => !validModelCompactionBudget(model.compactionKeepRecentTokens));
 
+  // Keep the latest callback in a ref so every parent render does not run the cleanup
+  // (which would report a false dirty state for clean cards).
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
   useEffect(() => {
-    onDirtyChange(dirty || Boolean(keyDraft.trim()));
-  }, [dirty, keyDraft, onDirtyChange]);
+    onDirtyChangeRef.current(dirty || Boolean(keyDraft.trim()));
+  }, [dirty, keyDraft]);
 
   useEffect(() => {
-    return () => onDirtyChange(false);
-  }, [onDirtyChange]);
+    return () => onDirtyChangeRef.current(false);
+  }, []);
 
   const handleSaveKeyOnly = async (nextKey: string | null) => {
     if (saving || oauthBusy) return;
@@ -623,6 +632,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
       setAuthRevision((revision) => revision + 1);
 
       setDirty(false);
+      onDirtyChange(false);
       flashSaved();
     } catch (err) {
       setCardError(err instanceof Error ? err.message : String(err));

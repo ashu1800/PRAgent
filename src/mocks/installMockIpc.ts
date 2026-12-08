@@ -4,7 +4,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
-import { getPresetModel, isPresetAvailable } from "@/lib/modelPresets";
 import type { NavigationRequest, NavigationResult, PullRequestLookup, RunReport, SessionSearchFilters, TaskArtifactEdit, TaskArtifactLink, TaskArtifacts, TaskEvidence, TaskEvidenceTarget } from "@/types/ipc";
 import { appendTraceEvent, type TraceRow } from "@/lib/runTrace";
 import type {
@@ -17,11 +16,6 @@ import type {
   McpServerConfig,
   McpState,
   McpToolExposure,
-  ModelPreset,
-  ModelPresetChoice,
-  ModelPresets,
-  ModelPresetSlot,
-  ModelRoute,
   QueuedInput,
   RulesOverview,
   RulesSettingsPatch,
@@ -183,7 +177,6 @@ async function streamReply(
   ch: ChannelRef,
   save: (entries: DisplayEntry[]) => void,
   initial?: DisplayEntry,
-  fallback?: ModelRoute,
   /**
    * Whether `initial` should also be announced to the transcript.
    *
@@ -231,24 +224,6 @@ async function streamReply(
   if (text === "测试运行失败") {
     mockRuns.delete(sessionId);
     emit({ type: "runFinished", sessionId, runId, status: "error", error: "测试运行失败详情", errorKind: "provider" });
-    out.end();
-    probe.activeRuns--;
-    return;
-  }
-  if (fallback && text === "测试备用模型") {
-    emit({ type: "modelFallback", from: { provider: MOCK_PROVIDER, modelId: MOCK_MODEL }, to: fallback });
-    await sleep(450);
-    emit({ type: "messageStart", entryId, role: "assistant" });
-    const reply = "备用模型已响应。";
-    emit({ type: "textDelta", contentIndex: 0, delta: reply });
-    emit({ type: "messageEnd", entryId, stopReason: "stop", api: "anthropic-messages", provider: fallback.provider, modelId: fallback.modelId });
-    const timestamp = Date.now();
-    persist([
-      { kind: "message", id: `${entryId}-user`, timestamp: new Date(timestamp).toISOString(), message: { role: "user", content: [{ type: "text", text }], timestamp } },
-      { kind: "message", id: entryId, timestamp: new Date(timestamp).toISOString(), message: { role: "assistant", content: [{ type: "text", text: reply }], api: "anthropic-messages", provider: fallback.provider, model: fallback.modelId, timestamp } },
-    ]);
-    mockRuns.delete(sessionId);
-    emit({ type: "runFinished", sessionId, runId, status: "completed" });
     out.end();
     probe.activeRuns--;
     return;
@@ -835,28 +810,6 @@ export function installMockIpc() {
   });
 
   let mockConfig = buildConfig(theme);
-  if (new URLSearchParams(window.location.search).has("presets")) {
-    const models = mockConfig.resolvedProviders[0].models;
-    models.push({ ...models[0], id: "mock-fast", name: "Mock Fast", reasoning: false, contextWindow: 32_000 });
-  }
-  const presetsByProject = new Map<string, ModelPresets>();
-  const fallbackByProject = new Map<string, ModelRoute>();
-  const resolvePreset = (projectCwd: string, choice: ModelPresetChoice) => {
-    const preset = presetsByProject.get(projectCwd)?.[choice.slot];
-    if (!preset || preset.provider !== choice.expected.provider || preset.modelId !== choice.expected.modelId
-      || preset.thinkingLevel !== choice.expected.thinkingLevel) throw new Error("The workspace preset changed");
-    const models = mockConfig.resolvedProviders.flatMap((provider) => provider.models);
-    const model = getPresetModel(models, preset);
-    if (!model || !isPresetAvailable(models, preset)) throw new Error("Preset unavailable");
-    return { ...preset, contextWindow: model.contextWindow };
-  };
-  const applyPreset = (target: SessionLoadedState, preset: ReturnType<typeof resolvePreset>) => {
-    target.activeProvider = preset.provider;
-    target.activeModelId = preset.modelId;
-    target.thinkingLevel = preset.thinkingLevel;
-    const stats = target.contextStats;
-    target.contextStats = { ...stats, contextWindow: preset.contextWindow, usageRatio: stats.estimatedTokens / preset.contextWindow };
-  };
   const trustedRoots = new Set<string>();
   const trustStatus = (cwd: unknown) => {
     const root = String(cwd ?? MOCK_CWD);
@@ -900,26 +853,6 @@ export function installMockIpc() {
         // Config / startup
         case "config_get_state":
           return mockConfig;
-        case "config_get_model_presets":
-          return presetsByProject.get(String(p.projectCwd)) ?? {};
-        case "config_save_model_preset": {
-          const key = String(p.projectCwd);
-          const slot = p.slot as ModelPresetSlot;
-          const preset = p.preset as ModelPreset | null;
-          const current = { ...presetsByProject.get(key) };
-          if (preset) current[slot] = preset;
-          else delete current[slot];
-          presetsByProject.set(key, current);
-          return null;
-        }
-        case "config_get_model_fallback":
-          return fallbackByProject.get(String(p.projectCwd)) ?? null;
-        case "config_save_model_fallback": {
-          const key = String(p.projectCwd);
-          if (p.route) fallbackByProject.set(key, p.route as ModelRoute);
-          else fallbackByProject.delete(key);
-          return null;
-        }
         case "config_get_project_trust":
           return trustStatus(p.cwd);
         case "config_set_project_trust": {
@@ -1683,7 +1616,6 @@ export function installMockIpc() {
                 ? (p.thinkingLevel as SessionLoadedState["thinkingLevel"])
                 : base.thinkingLevel,
           };
-          if (p.modelPreset) applyPreset(created, resolvePreset(cwd, p.modelPreset));
           // Every created session must be listed immediately (even before its first prompt);
           // the sidebar keeps running sessions visible and `sendPrompt` patches the row too.
           addedSessions.set(created.sessionPath, created);
@@ -1846,7 +1778,6 @@ export function installMockIpc() {
               questionEntries.set(p.sessionId, [...(questionEntries.get(p.sessionId) ?? []), ...entries]);
             },
             userEntry,
-            fallbackByProject.get(MOCK_CWD),
             // The optimistic bubble already shows this prompt.
             false
           );
@@ -1892,7 +1823,6 @@ export function installMockIpc() {
               ]);
             },
             existing,
-            undefined,
             // The retried message is already in the transcript.
             false
           );
@@ -1930,17 +1860,6 @@ export function installMockIpc() {
         }
         case "agent_set_model":
           return "medium";
-        case "agent_apply_model_preset": {
-          if (mockRuns.has(p.sessionId)) throw new Error("Model presets can only be applied to an idle session");
-          const target = Array.from(addedSessions.values()).find((item) => item.sessionId === p.sessionId)
-            ?? (session.sessionId === p.sessionId ? session : undefined);
-          if (!target) throw new Error("Unknown session");
-          const preset = resolvePreset(target.worktree?.projectCwd ?? target.cwd, p.choice);
-          applyPreset(target, preset);
-          target.activeLeafId = crypto.randomUUID();
-          target.totalEntries += 1;
-          return { ...preset, activeLeafId: target.activeLeafId, totalEntries: target.totalEntries };
-        }
         case "agent_set_plan_mode":
           return Boolean(p.enabled);
         case "agent_abort":

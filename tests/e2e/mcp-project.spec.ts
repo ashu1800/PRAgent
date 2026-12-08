@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 test("project MCP approval is separate from workspace trust and can be revoked", async ({ page }) => {
   await page.goto("/?scenario=session&mcp=1&projectMcp=1");
-  const openSettings = () => page.locator("aside").first().getByRole("button", { name: "设置", exact: true }).click();
+  const openSettings = () => page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
   const openMcp = () => page.getByRole("button", { name: "MCP 服务器", exact: true }).click();
   const project = page.getByRole("region", { name: "项目 MCP 配置" });
   const approvalButton = project.getByRole("button", { name: "批准此版本" });

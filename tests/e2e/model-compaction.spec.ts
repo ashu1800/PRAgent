@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 test("model compaction retention rejects invalid drafts and saves or clears the override", async ({ page }) => {
   await page.goto("/?scenario=session");
-  await page.locator("aside").first().getByRole("button", { name: "设置", exact: true }).click();
+  await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "设置" });
   await settings.getByRole("button", { name: "模型", exact: true }).click();
   await settings.getByRole("button", { name: "编辑", exact: true }).click();

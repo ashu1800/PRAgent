@@ -36,7 +36,7 @@ PRAgent 已经有运行中引导、子代理、Plan / Goal、Agent Team、Timeli
 | **会话恢复与队列**：插队和追问先持久化再确认，未消费项在停止、失败或重启后需手动处理；使用消费消息的条目 ID 去重。主执行循环在模型请求和工具批次前同步会话日志，缺失工具回执标记为结果未知，不自动重放（[`session/input_queue.rs`](../src-tauri/src/session/input_queue.rs)、[`agent/runner.rs`](../src-tauri/src/agent/runner.rs)）。 | 后续完善诊断和后台任务回执。耐久边界不是外部操作的精确一次保证，重试前仍须核对真实状态。 |
 | **诊断**：已有 `/doctor`、服务商测试；当前工作区加了模型探测和最近一次元数据轨迹（首段输出、重试、模型/工具耗时、结束）。轨迹是 UI 侧、上限 80 条（[`ContextStatsTab.tsx`](../src/components/workbench/ContextStatsTab.tsx)、[`runTrace.ts`](../src/lib/runTrace.ts)）。 | 统一后端运行 ID/阶段、稳定错误分类和可分享报告；`pragent-cli doctor --json` 与桌面共享检查逻辑。先导出版本、协议、失败阶段、耗时；提示词、文件内容、凭据默认排除，本地可预览，绝不自动上传。 |
 | **MCP**：已有 stdio / Streamable HTTP、状态、刷新与重连、按需工具、HTTP OAuth 和只读资源。全局 OAuth 支持公共客户端及预注册 `client_secret_basic`／`client_secret_post`，机密客户端必须固定发行方和令牌端点，密钥单独存储（[`mcp/oauth.rs`](../src-tauri/src/mcp/oauth.rs)）。可信项目 MCP 只接受无凭证的 HTTP 传输配置，按工作区和配置版本单独批准，逐次审批调用，不覆盖全局连接。已实现仅全局桌面的 MCP App 静态预览，按服务器启用、手动读取，普通资源仍排除 Apps。 | 互动版要先完成下文的隔离验收，不以静态预览宣称兼容。固定回调、客户端元数据文档及其他 OAuth 客户端认证方式暂未实现；项目仍不接受可执行命令或凭证。 |
-| **多模型与上下文**：已有四种协议、自定义模型及价格、缓存用量、自动/手动压缩、溢出恢复和 Provider 重试；工作区补充了服务商配置向导、「快速／深度／审查」模型预设，以及按模型覆盖压缩时的近期保留量（[`config/model_presets.rs`](../src-tauri/src/config/model_presets.rs)、[`session/compaction.rs`](../src-tauri/src/session/compaction.rs)）。 | 下一步考虑显式备用模型。备用只在本次请求未输出、未产生副作用时考虑；展示实际模型，不默默切换。 |
+| **多模型与上下文**：已有四种协议、自定义模型及价格、缓存用量、自动/手动压缩、溢出恢复和 Provider 重试；工作区补充了服务商配置向导，以及按模型覆盖压缩时的近期保留量（[`session/compaction.rs`](../src-tauri/src/session/compaction.rs)）。 | 继续完善自定义模型与压缩策略。 |
 | **Timeline / Team**：已有子代理任务板、计划、时间线、讨论与周期报告；现有任务卡已接入收据，可查看关联轮次的历史 Diff、Shell 输出、实际完成代理和直接测试命令的退出结果（[`session/task_evidence.rs`](../src-tauri/src/session/task_evidence.rs)）。 | 只读 PR 检查单独放在「变更」面板，不替代本地任务收据。后续考虑显式产物关联，以及阻塞、待审批和失败提醒。 |
 | **Pi 兼容与 CLI**：已有文本/JSON/RPC、树、HTML 导出；当前工作区支持从外部文件复制活动分支，原文件不应直接续写（[`README.md`](../README.md)、[`cli/mod.rs`](../src-tauri/src/cli/mod.rs)）。 | 增加导入前预检、来源版本和无法恢复的扩展数据说明；用固定 Pi 样本测试普通消息、工具结果、分叉和压缩。优先文档化/版本化已有 JSON/RPC 事件，提供一个 CI 示例；有实际客户端需求再加 ACP 或 SDK，不把“读取 JSONL”承诺成完全兼容。 |
 
@@ -47,7 +47,7 @@ PRAgent 已经有运行中引导、子代理、Plan / Goal、Agent Team、Timeli
 3. **再下一轮：本地 worktree → 可交付任务。** 两个会话从同一提交开始修改同一个文件，彼此、本地原目录和 Git 暂存区互不影响；重启可重新定位工作目录，取消或失败不误删脏目录。随后将收据、测试退出码、产物链接挂到任务卡；先统计冲突拒绝、失败和跳转成功场景，再扩到 PR 与远程。
 4. **并行小项：交互与稳定性。** 问答卡、CLI 诊断和 MCP 按需暴露可各自交付。用模拟流和测试 MCP 分别采集首段输出、待批准时长、工具 schema 体积、重试与异常退出恢复，先建立基线再设性能目标。
 
-暂缓：完整 Cordis 风格热插拔、通用 JS/TS 插件市场、Web/手机远控、生成式 UI、自动长期记忆、自动 PR 写操作。它们是单独的产品承诺，不应阻塞本地编码闭环。若确实需要扩展，先让用户组合已有 Skills、Prompt Templates、模型预设和明确授权的 MCP；安装、执行和工作区信任分开，参考竞品行为而非整体迁入代码。
+暂缓：完整 Cordis 风格热插拔、通用 JS/TS 插件市场、Web/手机远控、生成式 UI、自动长期记忆、自动 PR 写操作。它们是单独的产品承诺，不应阻塞本地编码闭环。若确实需要扩展，先让用户组合已有 Skills、Prompt Templates 和明确授权的 MCP；安装、执行和工作区信任分开，参考竞品行为而非整体迁入代码。
 
 ### MCP Apps 评估与准入条件
 

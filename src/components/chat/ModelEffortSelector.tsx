@@ -3,8 +3,8 @@ import { Check, ChevronDown } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { ProviderIcon } from "@/components/ui/ProviderIcon";
 import { Tooltip } from "@/components/ui/Tooltip";
-import type { ModelPresetChoice, ResolvedModel, ThinkingLevel } from "@/types/ipc";
-import { ModelPresetMenu } from "./ModelPresetMenu";
+import { EffortSliderMotif } from "./EffortSliderMotif";
+import type { ResolvedModel, ThinkingLevel } from "@/types/ipc";
 
 export interface ThinkingOption {
   value: ThinkingLevel;
@@ -19,12 +19,8 @@ interface ModelEffortSelectorProps {
   isScoped: boolean;
   thinkingLevel: ThinkingLevel;
   thinkingOptions: ThinkingOption[];
-  projectCwd: string;
-  presetDisabled: boolean;
-  applyingPreset: boolean;
   suppressed?: boolean;
   onOpenChange?: (open: boolean) => void;
-  onSelectPreset: (choice: ModelPresetChoice) => Promise<void>;
   onSelectModel: (model: ResolvedModel) => Promise<void>;
   onSelectThinking: (level: ThinkingLevel) => Promise<void>;
   onError: (message: string) => void;
@@ -32,54 +28,8 @@ interface ModelEffortSelectorProps {
 
 function effortToneClass(level: ThinkingLevel): string {
   if (level === "off") return "text-tx-muted";
-  if (level === "high" || level === "xhigh" || level === "max") {
-    return "text-[#6d28d9] dark:text-[#a78bfa]";
-  }
-  return "text-[#4f46e5] dark:text-[#818cf8]";
+  return "text-accent";
 }
-
-const SLIDER_STARS = [
-  { cx: 14, cy: 7, r: 1.0, o: 0.7, delay: "0s", dur: "2.4s" },
-  { cx: 26, cy: 20, r: 0.85, o: 0.55, delay: "0.7s", dur: "2.8s" },
-  { cx: 40, cy: 11, r: 1.3, o: 0.9, delay: "0.2s", dur: "2.1s" },
-  { cx: 56, cy: 22, r: 0.95, o: 0.65, delay: "1.1s", dur: "2.6s" },
-  { cx: 70, cy: 6, r: 0.9, o: 0.6, delay: "0.4s", dur: "3.0s" },
-  { cx: 86, cy: 16, r: 1.4, o: 0.95, delay: "1.5s", dur: "2.2s" },
-  { cx: 102, cy: 8, r: 0.85, o: 0.55, delay: "0.9s", dur: "2.5s" },
-  { cx: 118, cy: 21, r: 1.25, o: 0.85, delay: "0.3s", dur: "2.3s" },
-  { cx: 134, cy: 11, r: 0.9, o: 0.65, delay: "1.3s", dur: "2.7s" },
-  { cx: 150, cy: 6, r: 1.15, o: 0.8, delay: "0.6s", dur: "2.0s" },
-  { cx: 164, cy: 19, r: 1.35, o: 0.9, delay: "1.7s", dur: "2.4s" },
-  { cx: 180, cy: 9, r: 0.85, o: 0.6, delay: "0.1s", dur: "2.9s" },
-  { cx: 196, cy: 22, r: 1.1, o: 0.75, delay: "1.0s", dur: "2.2s" },
-  { cx: 212, cy: 12, r: 1.45, o: 0.95, delay: "0.5s", dur: "1.9s" },
-  { cx: 228, cy: 7, r: 0.9, o: 0.65, delay: "1.4s", dur: "2.6s" },
-  { cx: 244, cy: 20, r: 1.2, o: 0.85, delay: "0.8s", dur: "2.3s" },
-  { cx: 260, cy: 10, r: 1.0, o: 0.7, delay: "1.6s", dur: "2.5s" },
-  { cx: 274, cy: 18, r: 1.25, o: 0.85, delay: "0.3s", dur: "2.1s" },
-];
-
-const MAX_SPARKLES = [
-  { x: 24, y: 14, s: 4.5, delay: "0s", dur: "1.8s" },
-  { x: 64, y: 12, s: 5.5, delay: "0.4s", dur: "2.1s" },
-  { x: 108, y: 15, s: 4.8, delay: "0.9s", dur: "1.7s" },
-  { x: 146, y: 11, s: 5.8, delay: "0.2s", dur: "2.0s" },
-  { x: 188, y: 15, s: 5.0, delay: "0.7s", dur: "1.9s" },
-  { x: 226, y: 10, s: 5.6, delay: "1.1s", dur: "1.8s" },
-  { x: 258, y: 15, s: 4.6, delay: "0.5s", dur: "2.2s" },
-];
-
-const MAX_DRIFT_PARTICLES = [
-  { cx: 18, cy: 23, r: 1.5, delay: "0s", dur: "1.9s" },
-  { cx: 48, cy: 24, r: 1.2, delay: "0.5s", dur: "2.2s" },
-  { cx: 78, cy: 22, r: 1.6, delay: "0.9s", dur: "1.7s" },
-  { cx: 114, cy: 24, r: 1.3, delay: "0.2s", dur: "2.1s" },
-  { cx: 142, cy: 23, r: 1.7, delay: "1.1s", dur: "1.8s" },
-  { cx: 174, cy: 24, r: 1.4, delay: "0.4s", dur: "2.0s" },
-  { cx: 204, cy: 22, r: 1.6, delay: "0.8s", dur: "1.7s" },
-  { cx: 236, cy: 24, r: 1.3, delay: "0.3s", dur: "2.1s" },
-  { cx: 266, cy: 22, r: 1.5, delay: "1.0s", dur: "1.9s" },
-];
 
 export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   models,
@@ -89,12 +39,8 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   isScoped,
   thinkingLevel,
   thinkingOptions,
-  projectCwd,
-  presetDisabled,
-  applyingPreset,
   suppressed = false,
   onOpenChange,
-  onSelectPreset,
   onSelectModel,
   onSelectThinking,
   onError,
@@ -144,10 +90,10 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   const displayIdx = dragIdx ?? currentThinkingIdx;
   const activeThinking = thinkingOptions[displayIdx] ?? thinkingOptions[0];
   const hasEffortSlider = Boolean(selected?.reasoning && thinkingOptions.length > 1);
-  const busy = applyingPreset || selectionBusy;
+  const busy = selectionBusy;
 
   const select = useCallback(async (action: () => Promise<void>, shouldClose: boolean) => {
-    if (selectionPending.current || applyingPreset) return;
+    if (selectionPending.current) return;
     selectionPending.current = true;
     setSelectionBusy(true);
     try {
@@ -159,7 +105,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
       selectionPending.current = false;
       setSelectionBusy(false);
     }
-  }, [applyingPreset, close, onError]);
+  }, [close, onError]);
 
   const commitThinkingIndex = useCallback(
     (idx: number, shouldClose = false) => {
@@ -334,7 +280,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
           onClick={(e) => e.stopPropagation()}
           className="absolute bottom-full right-0 z-40 mb-2 max-h-[min(60vh,460px)] w-[336px] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border-[0.5px] border-bd-strong bg-elevated p-2 text-xs dsw-shadow-popover"
         >
-          <div className="flex items-center justify-between px-2 pt-0.5 pb-1.5">
+          <div className="flex items-center justify-between px-2 pt-0.5 pb-1">
             <span className="text-[12px] font-medium text-tx-secondary">
               {t("composer.modelHeading")}
             </span>
@@ -350,7 +296,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
               {t("composer.noModelsHint")}
             </div>
           ) : (
-            <div className="max-h-[272px] space-y-0.5 overflow-y-auto pr-0.5">
+            <div className="max-h-[272px] space-y-0 overflow-y-auto pr-0.5">
               {models.map((model) => {
                 const isSelectedModel =
                   selected?.provider === model.provider && selected.id === model.id;
@@ -369,7 +315,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                         ? `${model.provider} / ${model.id} · ${contextLabel}`
                         : `${model.id} · ${contextLabel}`
                     }
-                    className={`group/row flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left transition-colors cursor-pointer ${
+                    className={`group/row flex w-full items-center gap-2 rounded-[10px] px-2 py-1.5 text-left transition-colors cursor-pointer ${
                       isSelectedModel ? "bg-active" : "hover:bg-hover"
                     }`}
                   >
@@ -415,33 +361,15 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
             </div>
           )}
 
-          {projectCwd && (
-            <ModelPresetMenu
-              projectCwd={projectCwd}
-              models={models}
-              selected={selected}
-              thinkingLevel={thinkingLevel}
-              disabled={presetDisabled || selectionBusy}
-              applying={applyingPreset}
-              onSelect={(choice) => void select(async () => {
-                try {
-                  await onSelectPreset(choice);
-                } finally {
-                  close();
-                }
-              }, false)}
-            />
-          )}
-
           {hasEffortSlider && activeThinking && (
             <div
-              className={`mt-2 rounded-xl border p-2.5 transition-colors ${
+              className={`mt-1.5 rounded-xl border p-2 transition-colors ${
                 effortMode
-                  ? "border-[#7c3aed]/70 bg-surface/90 ring-2 ring-[#7c3aed]/20"
+                  ? "border-accent/70 bg-surface/90 ring-2 ring-accent/20"
                   : "border-bd-strong bg-surface/55"
               }`}
             >
-              <div className="mb-2 flex items-center justify-between gap-2 px-0.5">
+              <div className="mb-1.5 flex items-center justify-between gap-2 px-0.5">
                 <span className="text-[12.5px] font-medium text-tx-primary">
                   {t("composer.reasoningLevel")}
                 </span>
@@ -511,7 +439,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                   isMax ? "pragent-effort-track-max" : ""
                 }`}
               >
-                {/* Cosmic filled bar extending up to the right edge of the white thumb */}
+                {/* Accent-tinted filled bar extending up to the right edge of the thumb */}
                 <div
                   className={`pointer-events-none absolute inset-y-0 left-0 overflow-hidden rounded-full transition-[width] duration-150 ${
                     isOff
@@ -525,61 +453,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                   }}
                 >
                   {isMax && <div className="pragent-effort-shimmer pointer-events-none absolute inset-0" />}
-                  {!isOff && (
-                    <svg
-                      viewBox="0 0 296 28"
-                      className="h-7 w-[296px] max-w-none"
-                      aria-hidden="true"
-                    >
-                      {SLIDER_STARS.map((star, idx) => (
-                        <circle
-                          key={`s-${idx}`}
-                          cx={star.cx}
-                          cy={star.cy}
-                          r={star.r}
-                          fill="#ffffff"
-                          fillOpacity={star.o}
-                          className="pragent-star-twinkle"
-                          style={{
-                            animationDelay: star.delay,
-                            animationDuration: star.dur,
-                          }}
-                        />
-                      ))}
-                      {isMax &&
-                        MAX_DRIFT_PARTICLES.map((p, idx) => (
-                          <circle
-                            key={`p-${idx}`}
-                            cx={p.cx}
-                            cy={p.cy}
-                            r={p.r}
-                            fill="#e9d5ff"
-                            className="pragent-particle-drift"
-                            style={{
-                              animationDelay: p.delay,
-                              animationDuration: p.dur,
-                            }}
-                          />
-                        ))}
-                      {isMax &&
-                        MAX_SPARKLES.map((sp, idx) => (
-                          <g
-                            key={`sp-${idx}`}
-                            transform={`translate(${sp.x} ${sp.y})`}
-                          >
-                            <path
-                              d={`M 0 ${-sp.s} Q 0 0 ${sp.s} 0 Q 0 0 0 ${sp.s} Q 0 0 ${-sp.s} 0 Q 0 0 0 ${-sp.s} Z`}
-                              fill="#ffffff"
-                              className="pragent-sparkle-pop"
-                              style={{
-                                animationDelay: sp.delay,
-                                animationDuration: sp.dur,
-                              }}
-                            />
-                          </g>
-                        ))}
-                    </svg>
-                  )}
+                  {!isOff && <EffortSliderMotif isMax={isMax} />}
                 </div>
 
                 {/* Subtle step stop dots on the track */}
@@ -590,7 +464,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                       className={`h-1 w-1 rounded-full transition-opacity ${
                         idx <= displayIdx
                           ? "opacity-0"
-                          : "bg-[#7c3aed]/35 dark:bg-[#a78bfa]/40 opacity-100"
+                          : "bg-accent/35 dark:bg-accent/40 opacity-100"
                       }`}
                     />
                   ))}
@@ -599,9 +473,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                 {/* White circular thumb */}
                 <div
                   className={`pointer-events-none absolute top-[3px] h-[22px] w-[22px] rounded-full bg-white transition-[left,box-shadow] duration-150 ${
-                    isMax
-                      ? "shadow-[0_0_12px_rgba(243,232,255,0.95),0_1px_4px_rgba(0,0,0,0.28)]"
-                      : "shadow-[0_1px_4px_rgba(0,0,0,0.28)]"
+                    isMax ? "pragent-effort-thumb-max" : "shadow-[0_1px_4px_rgba(0,0,0,0.28)]"
                   }`}
                   style={{
                     left: `calc(${progress * 100}% - ${progress * 28}px + 3px)`,

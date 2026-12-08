@@ -117,7 +117,7 @@ export function ComposerInput({
           // 不让 WebView 把拖入的富文本或文件变成输入框中的任意 DOM 节点。
           if (event.dataTransfer.types.some((type) => type !== "text/plain")) event.preventDefault();
         }}
-        className={`pragent-composer-input relative min-h-[26px] w-full min-w-0 overflow-y-auto whitespace-pre-wrap wrap-anywhere bg-transparent py-px text-[14px] leading-[24px] text-tx-primary transition-[max-height] duration-150 focus:outline-none caret-accent ${
+        className={`pragent-composer-input relative min-h-[44px] w-full min-w-0 overflow-y-auto whitespace-pre-wrap wrap-anywhere bg-transparent py-px text-[14px] leading-[24px] text-tx-primary transition-[max-height] duration-150 focus:outline-none caret-accent ${
           expanded ? "max-h-[460px]" : "max-h-[280px]"
         } ${disabled ? "pointer-events-none cursor-pointer" : ""}`}
       />

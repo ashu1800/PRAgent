@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::config::auth::{AuthCredential, AuthStore};
-use crate::config::model_presets::{ModelPreset, ModelPresetSlot, ModelPresets, ModelRoute};
 use crate::config::models::{
     build_resolved_providers, load_models_config, save_models_config, ApiProtocol, ModelDefinition,
     ModelsConfig,
@@ -25,59 +24,6 @@ use crate::tools::bash::{detect_available_shells, detect_shell, ShellOption};
 pub async fn config_get_state(cwd: Option<String>) -> AppResult<ConfigBundle> {
     let cwd_pb = cwd.filter(|s| !s.trim().is_empty()).map(PathBuf::from);
     load_config_bundle(cwd_pb.as_deref())
-}
-
-#[tauri::command]
-pub async fn config_get_model_presets(
-    project_cwd: String,
-) -> AppResult<BTreeMap<ModelPresetSlot, ModelPreset>> {
-    let presets = ModelPresets::for_project(&PiPaths::resolve(), &PathBuf::from(project_cwd))?;
-    let mut configured = BTreeMap::new();
-    for slot in ModelPresetSlot::ALL {
-        if let Some(preset) = presets.load(slot)? {
-            configured.insert(slot, preset);
-        }
-    }
-    Ok(configured)
-}
-
-#[tauri::command]
-pub async fn config_save_model_preset(
-    project_cwd: String,
-    slot: ModelPresetSlot,
-    preset: Option<ModelPreset>,
-) -> AppResult<()> {
-    let paths = PiPaths::resolve();
-    let project = PathBuf::from(project_cwd);
-    let presets = ModelPresets::for_project(&paths, &project)?;
-    if let Some(preset) = &preset {
-        preset.validate_model(&paths)?;
-    }
-    presets.save(slot, preset.as_ref())
-}
-
-#[tauri::command]
-pub async fn config_get_model_fallback(project_cwd: String) -> AppResult<Option<ModelRoute>> {
-    ModelPresets::for_project(&PiPaths::resolve(), &PathBuf::from(project_cwd))?.load_fallback()
-}
-
-#[tauri::command]
-pub async fn config_save_model_fallback(
-    project_cwd: String,
-    route: Option<ModelRoute>,
-) -> AppResult<()> {
-    let paths = PiPaths::resolve();
-    let project = PathBuf::from(project_cwd);
-    let presets = ModelPresets::for_project(&paths, &project)?;
-    if let Some(route) = &route {
-        let providers = build_resolved_providers(&load_models_config(&paths.models_path())?);
-        if route.resolve(&providers).is_none() {
-            return Err(AppError::Config(
-                "The fallback model is no longer configured".into(),
-            ));
-        }
-    }
-    presets.save_fallback(route.as_ref())
 }
 
 #[tauri::command]

@@ -96,8 +96,9 @@
   --dsh-claude-scale-dropdown: 0.97;
 
   --dsh-composer-fade-h: 40px;
-  --dsh-chat-content-width: 748px;
-  --dsh-composer-card-max-width: 780px;
+  /* Chat column grows with the window, but stays readable on ultrawide screens. */
+  --dsh-chat-content-width: clamp(740px, 70vw, 1120px);
+  --dsh-composer-card-max-width: clamp(772px, 74vw, 1200px);
   --dsh-composer-side-clearance: 16px;
   --dsh-claude-footer-control-height: 26px;
   --dsh-claude-footer-ink-opacity: 0.68;

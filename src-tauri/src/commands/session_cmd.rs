@@ -8,7 +8,6 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::runner::AgentStreamEvent;
 use crate::agent::state::{AppRuntimeState, BranchSwitchGuard};
 use crate::config::auth::AuthStore;
-use crate::config::model_presets::ModelPresetChoice;
 use crate::config::models::{build_resolved_providers, find_resolved_model, load_models_config};
 use crate::config::paths::PiPaths;
 use crate::config::settings::{
@@ -182,7 +181,6 @@ pub async fn session_create(
     max_goal_rounds: Option<u32>,
     thinking_level: Option<ThinkingLevel>,
     worktree_revision: Option<String>,
-    model_preset: Option<ModelPresetChoice>,
 ) -> AppResult<SessionLoadedState> {
     let cwd_path = PathBuf::from(&cwd);
     if !cwd_path.is_dir() {
@@ -196,23 +194,9 @@ pub async fn session_create(
         load_effective_settings_for_cwd(&cwd_path)?
     };
     let paths = PiPaths::resolve();
-    let (def_provider, def_model, def_thinking, context_window) = if let Some(choice) = model_preset
-    {
-        if worktree_revision.is_some() {
-            return Err(AppError::InvalidArg(
-                "Apply the model preset after creating the isolated workspace".into(),
-            ));
-        }
-        let (preset, context_window) = choice.resolve(&paths, &cwd_path, &cwd_path)?;
-        (
-            preset.provider,
-            preset.model_id,
-            preset.thinking_level,
-            context_window,
-        )
-    } else {
-        let models_cfg = load_models_config(&paths.models_path()).unwrap_or_default();
-        let providers = build_resolved_providers(&models_cfg);
+    let models_cfg = load_models_config(&paths.models_path()).unwrap_or_default();
+    let providers = build_resolved_providers(&models_cfg);
+    let (def_provider, def_model, def_thinking, context_window) = {
         let (provider, model) = match (provider, model_id) {
             (Some(provider), Some(model)) => (provider, model),
             _ => settings

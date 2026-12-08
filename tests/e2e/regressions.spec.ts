@@ -692,11 +692,11 @@ test("new session inherits previous session model and thinking level", async ({ 
 
   await page.keyboard.press("Control+Shift+E");
   const effortMenu = page.getByRole("menu").last();
-  await effortMenu.getByRole("menuitemradio", { name: /Max/i }).click();
-  await expect(modelBtn).toContainText("Max");
+  await effortMenu.getByRole("menuitemradio", { name: /XHigh/i }).click();
+  await expect(modelBtn).toContainText("XHigh");
 
-  await page.getByRole("button", { name: /^新会话$|^New session$/i }).first().click();
-  await expect(page.getByRole("button", { name: /Mock Sonnet/i }).first()).toContainText("Max");
+  await page.getByRole("button", { name: /^新建会话$|^New session$/i }).first().click();
+  await expect(page.getByRole("button", { name: /Mock Sonnet/i }).first()).toContainText("XHigh");
 });
 
 test("SessionPanel git changes card renders compact filename with trailing line counts", async ({ page }) => {

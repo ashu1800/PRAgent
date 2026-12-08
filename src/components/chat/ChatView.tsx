@@ -1415,13 +1415,13 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         <div className="flex-1 min-w-0 flex flex-col [overflow-y:clip]">
           <div
             ref={contentRef}
-            className={`mx-auto w-full min-w-0 max-w-[740px] xl:max-w-[780px] xl:pl-10 pt-4 pb-7 ${
+            className={`mx-auto w-full min-w-0 max-w-[var(--dsh-chat-content-width)] xl:pl-10 pt-4 pb-7 ${
               isRunningInSession && autoStick && !isMotionReduced() ? "will-change-transform" : ""
             }`}
           >
           {worktreeNotice}
           {hasUnknownToolOutcomes && (
-            <p role="status" className="mx-auto mb-3 w-full max-w-[772px] rounded-lg border border-warning/35 bg-warning-bg px-3 py-2 text-xs text-tx-primary">
+            <p role="status" className="mx-auto mb-3 w-full max-w-[var(--dsh-composer-card-max-width)] rounded-lg border border-warning/35 bg-warning-bg px-3 py-2 text-xs text-tx-primary">
               {t("chat.unknownToolOutcomes")}
             </p>
           )}
@@ -1483,7 +1483,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
 
         {/* Sticky Docked Composer */}
         <div ref={footerRef} className="sticky bottom-0 z-30 mt-auto min-w-0 dsw-composer-seat pt-9 pb-2.5">
-          <div className="relative mx-auto w-full min-w-0 max-w-[772px]">
+          <div className="relative mx-auto w-full min-w-0 max-w-[var(--dsh-composer-card-max-width)]">
             <ScrollToBottomPill visible={!autoStick} isRunning={isRunningInSession} onClick={scrollToBottom} />
             <div className="pointer-events-none absolute bottom-full left-0 right-0 z-10 mb-1.5 flex justify-center">
               <StickyRunningStatus visible={isRunningInSession && autoStick} />
@@ -1510,9 +1510,6 @@ const ChatStatusBanners: React.FC = memo(() => {
   const liveInlineBash = useSessionStore((s) => s.liveInlineBash);
   const isCompacting = useSessionStore((s) => s.isCompacting);
   const retryInfo = useSessionStore((s) => s.retryInfo);
-  const modelFallback = useSessionStore((s) =>
-    s.current ? s.runStates[s.current.sessionId]?.modelFallback : null
-  );
   const lastRunId = useSessionStore((s) =>
     s.current ? s.runStates[s.current.sessionId]?.runId : null
   );
@@ -1576,15 +1573,6 @@ const ChatStatusBanners: React.FC = memo(() => {
           <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
           <span>{t("chat.retrying", retryInfo)}</span>
         </div>
-      )}
-
-      {modelFallback && (
-        <p role="status" className="my-2 break-words rounded-xl bg-warning-bg px-3 py-2 text-xs text-warning">
-          {t("chat.modelFallback", {
-            from: `${modelFallback.from.provider}/${modelFallback.from.modelId}`,
-            to: `${modelFallback.to.provider}/${modelFallback.to.modelId}`,
-          })}
-        </p>
       )}
 
       {lastError && (

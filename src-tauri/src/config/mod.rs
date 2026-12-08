@@ -1,6 +1,5 @@
 pub mod auth;
 pub mod logging;
-pub mod model_presets;
 pub mod models;
 pub mod oauth;
 pub mod paths;

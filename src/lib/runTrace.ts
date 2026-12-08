@@ -1,6 +1,6 @@
 import type { AgentStreamEvent } from "../types/ipc";
 
-export type TracePhase = "start" | "waiting" | "firstOutput" | "retry" | "fallback" | "model" | "tool" | "mcp" | "approval" | "question" | "compaction" | "finish";
+export type TracePhase = "start" | "waiting" | "firstOutput" | "retry" | "model" | "tool" | "mcp" | "approval" | "question" | "compaction" | "finish";
 export type TraceStatus = "completed" | "error" | "aborted" | "retry";
 export interface TraceRow {
   phase: TracePhase;
@@ -31,7 +31,6 @@ export function appendTraceEvent(rows: TraceRow[], event: AgentStreamEvent, elap
       durationMs = event.usage?.durationMs;
       break;
     case "retrying": phase = "retry"; status = "retry"; durationMs = event.delayMs; break;
-    case "modelFallback": phase = "fallback"; break;
     case "toolExecEnd":
       phase = event.toolName.startsWith("mcp__") || ["mcp_search", "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"].includes(event.toolName) ? "mcp" : "tool";
       status = event.isError ? "error" : "completed";

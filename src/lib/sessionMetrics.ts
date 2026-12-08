@@ -1,5 +1,6 @@
 import type { DisplayEntry, ModelCost, ResolvedProvider } from "../types/ipc.ts";
 import { computeCacheHitRatePct } from "./agentHelpers.ts";
+import { isUserTurnBoundary } from "./chatTurns.ts";
 import {
   calculateTokenCostUsd,
   hasPositiveModelCost,
@@ -34,16 +35,11 @@ export interface ComposerSessionMetrics extends SessionPanelMetrics {
   latestDurationMs?: number;
   latestStreamTokPerSec: number;
   latestE2eTokPerSec: number;
+  /** Total output / total stream time across the most recent 20 timed assistant steps. */
+  recent20StreamTokPerSec: number;
   avgStreamTokPerSec: number;
   latestThinkingPct: number;
   latestContentPct: number;
-}
-
-function isGoalContinueEntry(entry: DisplayEntry): boolean {
-  if (entry.kind !== "message" || entry.message.role !== "user") return false;
-  return entry.message.content
-    .filter((part): part is { type: "text"; text: string } => part.type === "text")
-    .some((part) => part.text.includes("<goal_continue"));
 }
 
 function calcTokPerSec(output: number, durationMs: number | undefined): number {
@@ -136,11 +132,16 @@ export function summarizeComposerMetrics(
 
   let timedStreamOutput = 0;
   let timedStreamMs = 0;
+  const recentSpeedWindow: Array<{ output: number; streamMs: number }> = [];
+  let recentSpeedOutput = 0;
+  let recentSpeedMs = 0;
 
   for (const entry of linearEntries ?? []) {
     if (entry.kind !== "message") continue;
     if (entry.message.role === "user") {
-      if (!isGoalContinueEntry(entry)) {
+      // Only user-authored turn boundaries count: subagent/agent relay messages
+      // (`source`) and internal continuation notices are not new chat turns.
+      if (isUserTurnBoundary(entry)) {
         turns += 1;
         latestTurnSteps = 0;
         latestTurnDurationMs = 0;
@@ -203,6 +204,14 @@ export function summarizeComposerMetrics(
       if (usage.output > 0 && streamMs && streamMs > 0) {
         timedStreamOutput += usage.output;
         timedStreamMs += streamMs;
+        recentSpeedWindow.push({ output: usage.output, streamMs });
+        recentSpeedOutput += usage.output;
+        recentSpeedMs += streamMs;
+        if (recentSpeedWindow.length > 20) {
+          const dropped = recentSpeedWindow.shift()!;
+          recentSpeedOutput -= dropped.output;
+          recentSpeedMs -= dropped.streamMs;
+        }
       }
     }
 
@@ -223,6 +232,7 @@ export function summarizeComposerMetrics(
 
   const avgCachePct = computeCacheHitRatePct(totalCacheRead, totalInput + totalCacheRead);
   const avgStreamTokPerSec = calcTokPerSec(timedStreamOutput, timedStreamMs);
+  const recent20StreamTokPerSec = calcTokPerSec(recentSpeedOutput, recentSpeedMs);
   const totalChars = latestThinkingChars + latestBodyChars;
   const latestThinkingPct =
     totalChars > 0 ? Math.round((latestThinkingChars / totalChars) * 100) : 0;
@@ -252,6 +262,7 @@ export function summarizeComposerMetrics(
     latestDurationMs,
     latestStreamTokPerSec,
     latestE2eTokPerSec,
+    recent20StreamTokPerSec,
     avgStreamTokPerSec,
     latestThinkingPct,
     latestContentPct,

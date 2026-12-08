@@ -7,7 +7,7 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
 
     const heroHeadline = page.locator("text=/今天想|build|Ask anything|准备好/i").first();
     await expect(heroHeadline).toBeVisible();
-    await expect(page.getByRole("button", { name: "Mascot" })).toBeVisible();
+    await expect(page.getByRole("button", { name: /助手桌宠|Mascot/ })).toBeVisible();
 
     // Open Settings and switch palette preset to DeepSeek Blue & Home Layout to Studio
     await page.keyboard.press("Control+Comma");
@@ -22,8 +22,30 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await page.keyboard.press("Escape");
 
     // Studio dashboard cards + bottom inline composer should appear and mascot hidden
-    await expect(page.getByRole("button", { name: "Mascot" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /助手桌宠|Mascot/ })).toHaveCount(0);
     await expect(page.locator("[data-composer-input]")).toBeVisible();
+  });
+
+  test("composer width grows with the window instead of staying fixed", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?scenario=session");
+    await page.locator("[data-turn-id]").first().waitFor();
+
+    const composerWidth = () =>
+      page.evaluate(() => {
+        const box = document
+          .querySelector('[data-composer-box="true"]')
+          ?.closest(".dsw-shadow-composer");
+        return box ? Math.round(box.getBoundingClientRect().width) : 0;
+      });
+
+    const narrow = await composerWidth();
+    expect(narrow).toBeGreaterThan(600);
+
+    await page.setViewportSize({ width: 1920, height: 1000 });
+    await expect.poll(composerWidth).toBeGreaterThan(narrow + 200);
+    const wide = await composerWidth();
+    expect(wide).toBeGreaterThanOrEqual(1100);
   });
 
   test("renders TurnUsageBadge, TurnNavigator, and clean full-height chat stream without redundant header tabs", async ({ page }) => {
@@ -233,6 +255,39 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     expect(geometry!.pillWidth).toBeLessThan(geometry!.trayWidth * 0.65);
     expect(geometry!.pillBottom).toBeLessThanOrEqual(geometry!.trayTop);
     expect(geometry!.trayHeight).toBeLessThanOrEqual(80);
+  });
+
+  test("sidebar top actions expose the three renamed entries and no isolated-session shortcut", async ({ page }) => {
+    await page.goto("/?scenario=session");
+    const sidebar = page.locator("aside").first();
+
+    await expect(sidebar.getByRole("button", { name: "新建会话", exact: true })).toBeVisible();
+    await expect(sidebar.getByRole("button", { name: "打开项目", exact: true })).toBeVisible();
+    await expect(sidebar.getByRole("button", { name: "软件设置", exact: true })).toBeVisible();
+    await expect(sidebar.getByRole("button", { name: "新建独立会话", exact: true })).toHaveCount(0);
+
+    await sidebar.getByRole("button", { name: "软件设置", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: /设置|Settings/i });
+    await expect(dialog).toBeVisible();
+
+    await dialog.getByRole("button", { name: "模型", exact: true }).click();
+    await expect(dialog.getByText("工作区模型预设", { exact: true })).toHaveCount(0);
+    await expect(dialog.getByText("工作区备用模型", { exact: true })).toHaveCount(0);
+  });
+
+  test("turn rail hides its scrollbar and previews one turn beside the hovered mark", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?scenario=long");
+
+    const rail = page.locator("[data-turn-nav-rail]");
+    await expect(rail).toBeVisible();
+    await expect(rail).toHaveCSS("scrollbar-width", "none");
+
+    await page.locator('[data-turn-nav-mark="80"]').hover();
+    const preview = page.locator("[data-turn-nav-preview]");
+    await expect(preview).toBeVisible();
+    await expect(preview).toContainText("第 81 轮");
+    await expect(preview).toContainText("value80");
   });
 
   test("shows a stale session reasoning level instead of falling back to off", async ({ page }) => {

@@ -365,7 +365,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
         {dragOverlay}
 
         <div className="relative z-10 flex-1 overflow-y-auto px-6 py-8">
-          <div className="mx-auto flex w-full max-w-[772px] flex-col gap-6">
+          <div className="mx-auto flex w-full max-w-[var(--dsh-composer-card-max-width)] flex-col gap-6">
             {/* Staggered greeting header */}
             <div className="space-y-2">
               <div
@@ -493,7 +493,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
 
         {/* Sticky Inline Composer anchored at bottom */}
         <div className="relative z-10 mt-auto dsw-composer-seat pt-6 pb-3 px-4">
-          <div className="mx-auto w-full max-w-[772px] space-y-2">
+          <div className="mx-auto w-full max-w-[var(--dsh-composer-card-max-width)] space-y-2">
             <GoalBanner />
             <QueueBanner />
             {!worktreeUnavailable && (
@@ -525,7 +525,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
       <HomeRippleCanvas enabled={homeRipple} />
       {dragOverlay}
 
-      <div className="relative z-10 w-full max-w-[752px] min-w-0 flex flex-col gap-3">
+      <div className="relative z-10 w-full max-w-[var(--dsh-composer-card-max-width)] min-w-0 flex flex-col gap-3">
         {/* Centered Headline + Responsive Logo */}
         <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-3 text-[28px] leading-[36px] font-medium tracking-tight text-tx-primary mb-2">
           <BrandLogo
