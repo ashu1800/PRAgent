@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ClipboardEvent, type RefObject, type KeyboardEventHandler, type ClipboardEventHandler } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type RefObject, type KeyboardEventHandler, type ClipboardEventHandler } from "react";
 import {
   getComposerOffsets,
   getComposerRange,
@@ -8,10 +8,23 @@ import {
 import { useAppStore } from "@/stores/useAppStore";
 import { useSmoothCaret } from "@/lib/useSmoothCaret";
 
+type ScrollFadeEdge = "none" | "top" | "bottom" | "both";
+
+function measureScrollFade(el: HTMLElement): ScrollFadeEdge {
+  if (el.scrollHeight <= el.clientHeight + 4) return "none";
+  const top = el.scrollTop > 4;
+  const bottom = el.scrollTop + el.clientHeight < el.scrollHeight - 4;
+  if (top && bottom) return "both";
+  if (top) return "top";
+  if (bottom) return "bottom";
+  return "none";
+}
+
 interface ComposerInputProps {
   editorRef: RefObject<HTMLDivElement | null>;
   value: string;
   disabled: boolean;
+  expanded?: boolean;
   placeholder: string;
   ariaExpanded?: boolean;
   ariaControls?: string;
@@ -25,6 +38,7 @@ export function ComposerInput({
   editorRef,
   value,
   disabled,
+  expanded = false,
   placeholder,
   ariaExpanded,
   ariaControls,
@@ -34,14 +48,31 @@ export function ComposerInput({
   onPaste,
 }: ComposerInputProps) {
   const wrapperRef = useRef<HTMLDivElement>(null);
+  const [scrollFade, setScrollFade] = useState<ScrollFadeEdge>("none");
   const smoothCaretEnabled = useAppStore((s) => s.experience.smoothCaretEnabled);
   const caret = useSmoothCaret(editorRef, wrapperRef, smoothCaretEnabled && !disabled);
+
+  const syncScrollFade = useCallback(() => {
+    const el = editorRef.current;
+    if (!el) return;
+    const next = measureScrollFade(el);
+    setScrollFade((prev) => (prev === next ? prev : next));
+  }, [editorRef]);
 
   useLayoutEffect(() => {
     const editor = editorRef.current;
     // 输入由 WebView 管理；只在恢复或从外部更新草稿时重建节点，避免打断输入法和撤销。
     if (editor && readComposerEditor(editor) !== value) replaceComposerEditor(editor, value);
-  }, [editorRef, value]);
+    syncScrollFade();
+  }, [editorRef, value, expanded, syncScrollFade]);
+
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(syncScrollFade);
+    observer.observe(editor);
+    return () => observer.disconnect();
+  }, [editorRef, syncScrollFade]);
 
   const copy = (event: ClipboardEvent<HTMLDivElement>) => {
     const editor = event.currentTarget;
@@ -62,6 +93,7 @@ export function ComposerInput({
         data-smooth-caret={smoothCaretEnabled && caret.visible ? "true" : undefined}
         data-placeholder={placeholder}
         data-empty={value === "" ? "" : undefined}
+        data-scroll-fade={scrollFade !== "none" ? scrollFade : undefined}
         role="textbox"
         aria-label={placeholder}
         aria-multiline="true"
@@ -70,7 +102,11 @@ export function ComposerInput({
         aria-activedescendant={ariaActiveDescendant}
         aria-disabled={disabled || undefined}
         contentEditable={!disabled}
-        onInput={(event) => onChange(readComposerEditor(event.currentTarget))}
+        onInput={(event) => {
+          onChange(readComposerEditor(event.currentTarget));
+          syncScrollFade();
+        }}
+        onScroll={syncScrollFade}
         onKeyDown={onKeyDown}
         onPaste={onPaste}
         onCopy={copy}
@@ -81,9 +117,9 @@ export function ComposerInput({
           // 不让 WebView 把拖入的富文本或文件变成输入框中的任意 DOM 节点。
           if (event.dataTransfer.types.some((type) => type !== "text/plain")) event.preventDefault();
         }}
-        className={`pragent-composer-input relative min-h-[26px] max-h-[280px] w-full min-w-0 overflow-y-auto whitespace-pre-wrap wrap-anywhere bg-transparent py-px text-[14px] leading-[24px] text-tx-primary focus:outline-none caret-accent ${
-          disabled ? "pointer-events-none cursor-pointer" : ""
-        }`}
+        className={`pragent-composer-input relative min-h-[26px] w-full min-w-0 overflow-y-auto whitespace-pre-wrap wrap-anywhere bg-transparent py-px text-[14px] leading-[24px] text-tx-primary transition-[max-height] duration-150 focus:outline-none caret-accent ${
+          expanded ? "max-h-[460px]" : "max-h-[280px]"
+        } ${disabled ? "pointer-events-none cursor-pointer" : ""}`}
       />
       {smoothCaretEnabled && caret.visible && (
         <span

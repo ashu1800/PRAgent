@@ -1,9 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
+  AtSign,
   Check,
   Compass,
   FastForward,
+  Image as ImageIcon,
+  Maximize2,
+  Minimize2,
   Plus,
   Shield,
   ShieldAlert,
@@ -30,6 +34,7 @@ import {
 } from "@/lib/agentHelpers";
 import { useI18n } from "@/lib/i18n";
 import { clampThinkingLevel, modelThinkingLevels } from "@/lib/modelPresets";
+import { replaceComposerEditor } from "@/lib/composerEditor";
 import { useComposerAutocomplete } from "@/hooks/useComposerAutocomplete";
 import { useComposerAttachments } from "@/hooks/useComposerAttachments";
 import { useComposerCommands } from "@/hooks/useComposerCommands";
@@ -119,6 +124,10 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const [notice, setNotice] = useState<{ text: string; isError: boolean } | null>(null);
   const [permMenuOpen, setPermMenuOpen] = useState(false);
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [editorExpanded, setEditorExpanded] = useState(false);
+  const [hoverDismissTick, setHoverDismissTick] = useState(0);
   const [applyingPreset, setApplyingPreset] = useState(false);
 
   const editorRef = useRef<HTMLDivElement>(null);
@@ -181,17 +190,20 @@ export const Composer: React.FC<ComposerProps> = ({
       const mod = event.ctrlKey || event.metaKey;
       if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === "m") {
         event.preventDefault();
+        setPlusMenuOpen(false);
         setPermMenuOpen((open) => !open);
         return;
       }
 
-      if (!permMenuOpen) return;
+      if (!permMenuOpen && !plusMenuOpen) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
         setPermMenuOpen(false);
+        setPlusMenuOpen(false);
         return;
       }
+      if (!permMenuOpen) return;
       const inEditable =
         targetEl &&
         (targetEl.tagName === "INPUT" ||
@@ -208,7 +220,7 @@ export const Composer: React.FC<ComposerProps> = ({
     };
     window.addEventListener("keydown", onGlobalKeyDown, true);
     return () => window.removeEventListener("keydown", onGlobalKeyDown, true);
-  }, [permMenuOpen, bundle?.globalSettings, cwd]);
+  }, [permMenuOpen, plusMenuOpen, bundle?.globalSettings, cwd]);
 
   const {
     acItems,
@@ -389,20 +401,171 @@ export const Composer: React.FC<ComposerProps> = ({
   );
 
   const attachTriggerBtn = (
-    <Tooltip content={t("composer.attachImage")} wrapperClassName="inline-flex shrink-0">
-      <button
-        type="button"
-        disabled={isWorkspaceTrigger}
-        onClick={(e) => {
-          e.stopPropagation();
-          fileInputRef.current?.click();
-        }}
-        className="grid h-7 w-7 place-items-center shrink-0 rounded-[var(--ui-radius-pill)] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors disabled:opacity-40 cursor-pointer"
-        aria-label={t("composer.attachImage")}
-      >
-        <Plus className="w-4 h-4" strokeWidth={1.75} />
-      </button>
-    </Tooltip>
+    <div className="relative inline-flex shrink-0">
+      <Tooltip content={t("composer.actionsMenu")} disabled={plusMenuOpen} wrapperClassName="inline-flex shrink-0">
+        <button
+          type="button"
+          disabled={isWorkspaceTrigger}
+          aria-haspopup="menu"
+          aria-expanded={plusMenuOpen}
+          onClick={(e) => {
+            e.stopPropagation();
+            setPermMenuOpen(false);
+            setPlusMenuOpen((open) => !open);
+          }}
+          className={`grid h-7 w-7 place-items-center shrink-0 rounded-[var(--ui-radius-pill)] transition-colors disabled:opacity-40 cursor-pointer ${
+            plusMenuOpen
+              ? "bg-hover text-tx-primary"
+              : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
+          }`}
+          aria-label={t("composer.actionsMenu")}
+        >
+          <Plus
+            className={`w-4 h-4 transition-transform duration-150 ${plusMenuOpen ? "rotate-45" : ""}`}
+            strokeWidth={1.75}
+          />
+        </button>
+      </Tooltip>
+
+      {plusMenuOpen && (
+        <>
+          <div
+            className="fixed inset-0 z-30"
+            onClick={(e) => {
+              e.stopPropagation();
+              setPlusMenuOpen(false);
+            }}
+          />
+          <div
+            role="menu"
+            onClick={(e) => e.stopPropagation()}
+            className="pragent-animate-popover absolute bottom-full left-0 z-40 mb-2 w-[236px] max-w-[calc(100vw-2rem)] rounded-[var(--ui-radius-popover)] border-[0.5px] border-bd-strong bg-elevated p-1.5 text-xs dsw-shadow-popover"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setPlusMenuOpen(false);
+                fileInputRef.current?.click();
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer"
+            >
+              <ImageIcon className="h-3.5 w-3.5 shrink-0 text-tx-muted" strokeWidth={1.6} />
+              <span className="flex-1 truncate">{t("composer.attachImage")}</span>
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!cwd}
+              onClick={() => {
+                setPlusMenuOpen(false);
+                const next = !text
+                  ? "@"
+                  : /\s$/.test(text)
+                    ? `${text}@`
+                    : `${text} @`;
+                setText(next);
+                requestAnimationFrame(() => {
+                  const ed = editorRef.current;
+                  if (ed) {
+                    ed.focus();
+                    replaceComposerEditor(ed, next, next.length);
+                  }
+                });
+              }}
+              className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary disabled:opacity-40 disabled:pointer-events-none cursor-pointer"
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <AtSign className="h-3.5 w-3.5 shrink-0 text-tx-muted" strokeWidth={1.6} />
+                <span className="truncate">{t("composer.insertMention")}</span>
+              </span>
+              <span className="font-mono text-[10px] text-tx-muted">@</span>
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              disabled={Boolean(text.trim()) && !text.startsWith("/")}
+              onClick={() => {
+                setPlusMenuOpen(false);
+                suppressSlashAcRef.current = false;
+                const next = text.startsWith("/") && !text.includes("\n") ? text : "/";
+                setText(next);
+                requestAnimationFrame(() => {
+                  const ed = editorRef.current;
+                  if (ed) {
+                    ed.focus();
+                    replaceComposerEditor(ed, next, next.length);
+                  }
+                });
+              }}
+              className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary disabled:opacity-40 disabled:pointer-events-none cursor-pointer"
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <Terminal className="h-3.5 w-3.5 shrink-0 text-tx-muted" strokeWidth={1.6} />
+                <span className="truncate">{t("composer.insertCommand")}</span>
+              </span>
+              <span className="font-mono text-[10px] text-tx-muted">/</span>
+            </button>
+
+            <div className="my-1 border-t border-bd-subtle" />
+
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={planMode}
+              onClick={async () => {
+                setPlusMenuOpen(false);
+                try {
+                  const next = await togglePlanMode();
+                  flashNotice(next ? t("plan.enabledNotice") : t("plan.disabledNotice"));
+                } catch (err) {
+                  flashNotice(String(err), true);
+                }
+              }}
+              className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors cursor-pointer ${
+                planMode
+                  ? "bg-warning-bg/70 text-warning"
+                  : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
+              }`}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <Compass className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+                <span className="truncate font-medium">{t("composer.planModeMenu")}</span>
+              </span>
+              <span className="flex items-center gap-1.5 shrink-0">
+                <span className="font-mono text-[10px] text-tx-muted">Shift+Tab</span>
+                {planMode && <Check className="h-3.5 w-3.5 text-warning" />}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setPlusMenuOpen(false);
+                useAppStore.getState().setActiveWorkbenchTab("rules");
+              }}
+              className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer"
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <ShieldCheck
+                  className={`h-3.5 w-3.5 shrink-0 ${activeCustomRuleName ? "text-success" : "text-tx-muted"}`}
+                  strokeWidth={1.6}
+                />
+                <span className="truncate">{t("composer.rulesMenu")}</span>
+              </span>
+              {activeCustomRuleName && (
+                <span className="rounded bg-success-bg px-1.5 py-0.5 text-[10px] font-medium text-success shrink-0">
+                  {t("composer.rulesActiveTag")}
+                </span>
+              )}
+            </button>
+          </div>
+        </>
+      )}
+    </div>
   );
 
   const imageRail = images.length > 0 && (
@@ -499,7 +662,7 @@ export const Composer: React.FC<ComposerProps> = ({
               type="button"
               aria-pressed={queueMode === "steer"}
               onClick={() => setQueueMode("steer")}
-              className={`rounded-md px-1.5 py-0.5 transition-colors cursor-pointer ${
+              className={`rounded-[max(4px,calc(var(--ui-radius-pill)-2px))] px-1.5 py-0.5 transition-colors cursor-pointer ${
                 queueMode === "steer"
                   ? "bg-accent-subtle text-accent font-medium"
                   : "text-tx-tertiary hover:text-tx-primary"
@@ -513,7 +676,7 @@ export const Composer: React.FC<ComposerProps> = ({
               type="button"
               aria-pressed={queueMode === "followUp"}
               onClick={() => setQueueMode("followUp")}
-              className={`rounded-md px-1.5 py-0.5 transition-colors cursor-pointer ${
+              className={`rounded-[max(4px,calc(var(--ui-radius-pill)-2px))] px-1.5 py-0.5 transition-colors cursor-pointer ${
                 queueMode === "followUp"
                   ? "bg-accent-subtle text-accent font-medium"
                   : "text-tx-tertiary hover:text-tx-primary"
@@ -577,18 +740,34 @@ export const Composer: React.FC<ComposerProps> = ({
   const acOpen = Boolean(acTrigger && acItems.length > 0);
   const acListId = isInline ? "composer-ac-listbox-inline" : "composer-ac-listbox-card";
   const acOptionId = (id: string) => `${acListId}-${id}`;
+  const showEditorTools =
+    !isWorkspaceTrigger && (editorExpanded || text.length > 140 || text.includes("\n"));
+  const anyMenuOpen = acOpen || plusMenuOpen || permMenuOpen || modelMenuOpen;
+
+  useEffect(() => {
+    if (acOpen) {
+      setPlusMenuOpen(false);
+      setPermMenuOpen(false);
+    }
+  }, [acOpen]);
+
+  useEffect(() => {
+    if (!text) setEditorExpanded(false);
+  }, [text]);
 
   const composerEditorNode = (
     <ComposerInput
       key={cwd || "__none__"}
       editorRef={editorRef}
       disabled={isWorkspaceTrigger}
+      expanded={editorExpanded}
       value={text}
       ariaExpanded={acOpen || undefined}
       ariaControls={acOpen ? acListId : undefined}
       ariaActiveDescendant={acOpen && acItems[acIndex] ? acOptionId(acItems[acIndex].id) : undefined}
       onChange={(value) => {
         suppressSlashAcRef.current = false;
+        setHoverDismissTick((n) => n + 1);
         setText(value);
       }}
       onKeyDown={(event) => {
@@ -686,15 +865,56 @@ export const Composer: React.FC<ComposerProps> = ({
               ? "cursor-pointer border border-dashed border-bd-strong hover:border-accent"
               : planMode
                 ? "border border-warning/55 ring-2 ring-warning/15"
-                : "border border-bd-strong/90 focus-within:border-accent/65 focus-within:ring-2 focus-within:ring-accent/12"
+                : "border border-bd-strong/90 focus-within:border-accent/65"
           }`}
         >
           {imageRail}
           <div
             data-composer-box="true"
-            className={isInline ? "px-3.5 pt-2.5 pb-1" : "px-4 pt-3 pb-1.5"}
+            className={`relative ${
+              isInline ? "px-3.5 pt-2.5 pb-1.5" : "px-4 pt-3 pb-2"
+            } ${showEditorTools ? "pr-14" : ""}`}
           >
             {composerEditorNode}
+            {showEditorTools && (
+              <div className="absolute top-2 right-2.5 z-10 flex items-center gap-0.5">
+                <Tooltip content={t(editorExpanded ? "composer.collapseEditor" : "composer.expandEditor")}>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setEditorExpanded((prev) => !prev);
+                      editorRef.current?.focus();
+                    }}
+                    aria-label={t(editorExpanded ? "composer.collapseEditor" : "composer.expandEditor")}
+                    className="grid h-6 w-6 place-items-center rounded-[var(--ui-radius-pill)] text-tx-muted transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer"
+                  >
+                    {editorExpanded ? (
+                      <Minimize2 className="h-3 w-3" strokeWidth={1.75} />
+                    ) : (
+                      <Maximize2 className="h-3 w-3" strokeWidth={1.75} />
+                    )}
+                  </button>
+                </Tooltip>
+                {text && (
+                  <Tooltip content={t("composer.clearDraft")}>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setText("");
+                        setEditorExpanded(false);
+                        editorRef.current?.focus();
+                      }}
+                      aria-label={t("composer.clearDraft")}
+                      className="grid h-6 w-6 place-items-center rounded-[var(--ui-radius-pill)] text-tx-muted transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer"
+                    >
+                      <X className="h-3 w-3" strokeWidth={1.75} />
+                    </button>
+                  </Tooltip>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Integrated Bottom Controls Bar */}
@@ -703,7 +923,7 @@ export const Composer: React.FC<ComposerProps> = ({
               isInline ? "px-2.5 pb-2 pt-0.5" : "px-3 pb-2.5 pt-1"
             }`}
           >
-            <div className="relative flex items-center gap-1 min-w-0">
+            <div className="relative flex items-center gap-1 shrink-0">
               {attachTriggerBtn}
               <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-bd-divider shrink-0" />
               <Tooltip content={`${permissionTip} (Ctrl+Shift+M)`} disabled={permMenuOpen}>
@@ -711,6 +931,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
+                    setPlusMenuOpen(false);
                     setPermMenuOpen((open) => !open);
                   }}
                   aria-haspopup="menu"
@@ -744,7 +965,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   <div
                     role="menu"
                     onClick={(e) => e.stopPropagation()}
-                    className="absolute bottom-full left-0 z-40 mb-2 w-[240px] rounded-2xl border-[0.5px] border-bd-strong bg-elevated p-1.5 text-xs dsw-shadow-popover"
+                    className="pragent-animate-popover absolute bottom-full left-0 z-40 mb-2 w-[240px] max-w-[calc(100vw-2rem)] rounded-[var(--ui-radius-popover)] border-[0.5px] border-bd-strong bg-elevated p-1.5 text-xs dsw-shadow-popover"
                   >
                     {PERMISSION_OPTIONS.map((opt, idx) => {
                       const selected = permissionMode === opt.value;
@@ -836,6 +1057,19 @@ export const Composer: React.FC<ComposerProps> = ({
               )}
             </div>
 
+            {hasSession && (
+              <ComposerMetricsBar
+                suppressed={anyMenuOpen}
+                dismissSignal={hoverDismissTick}
+                onPopoverOpenChange={(open) => {
+                  if (open) {
+                    setPlusMenuOpen(false);
+                    setPermMenuOpen(false);
+                  }
+                }}
+              />
+            )}
+
             <div className="flex items-center gap-1.5 shrink-0">
               {(hasSession || cwd) && (
                 <ModelEffortSelector
@@ -850,6 +1084,14 @@ export const Composer: React.FC<ComposerProps> = ({
                   projectCwd={cwd ? projectCwd : ""}
                   presetDisabled={isRunning || isCompacting}
                   applyingPreset={applyingPreset}
+                  suppressed={acOpen || plusMenuOpen || permMenuOpen}
+                  onOpenChange={(open) => {
+                    setModelMenuOpen(open);
+                    if (open) {
+                      setPlusMenuOpen(false);
+                      setPermMenuOpen(false);
+                    }
+                  }}
                   onSelectPreset={selectPreset}
                   onSelectModel={async (model) => {
                     if (!hasSession && cwd) {
@@ -873,13 +1115,24 @@ export const Composer: React.FC<ComposerProps> = ({
                   onError={(message) => flashNotice(message, true)}
                 />
               )}
-              {contextStats && <ContextMeter stats={contextStats} />}
+              {contextStats && (
+                <ContextMeter
+                  stats={contextStats}
+                  suppressed={anyMenuOpen}
+                  dismissSignal={hoverDismissTick}
+                  onOpenChange={(open) => {
+                    if (open) {
+                      setPlusMenuOpen(false);
+                      setPermMenuOpen(false);
+                    }
+                  }}
+                />
+              )}
               {actionControls}
             </div>
           </div>
         </div>
         {!isInline && bottomTray}
-        {hasSession && <ComposerMetricsBar />}
       </div>
 
       <ImagePreviewModal

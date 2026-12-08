@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { describeRingArc, formatContextTokens, getContextBreakdown } from "@/lib/contextStats";
 import type { ContextStats } from "@/types/ipc";
@@ -6,17 +6,41 @@ import type { ContextStats } from "@/types/ipc";
 interface ContextMeterProps {
   stats: ContextStats;
   className?: string;
+  suppressed?: boolean;
+  dismissSignal?: number;
+  onOpenChange?: (open: boolean) => void;
 }
 
 const METER_CENTER = 24;
 const METER_RADIUS = 18;
 const METER_STROKE = 5.2;
 
-export const ContextMeter: React.FC<ContextMeterProps> = ({ stats, className = "" }) => {
+export const ContextMeter: React.FC<ContextMeterProps> = ({
+  stats,
+  className = "",
+  suppressed = false,
+  dismissSignal = 0,
+  onOpenChange,
+}) => {
   const { t } = useI18n();
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
-  const open = hovered || focused;
+  const open = !suppressed && (hovered || focused);
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
+
+  useEffect(() => {
+    onOpenChangeRef.current?.(open);
+  }, [open]);
+
+  const lastDismissRef = useRef(dismissSignal);
+  useEffect(() => {
+    if (suppressed || dismissSignal !== lastDismissRef.current) {
+      lastDismissRef.current = dismissSignal;
+      setHovered(false);
+      setFocused(false);
+    }
+  }, [suppressed, dismissSignal]);
 
   useEffect(() => {
     if (!open) return;
@@ -76,13 +100,21 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({ stats, className = "
   return (
     <div
       className={`relative inline-flex ${className}`}
-      onMouseEnter={() => setHovered(true)}
+      onMouseEnter={() => {
+        if (!suppressed) setHovered(true);
+      }}
       onMouseLeave={() => setHovered(false)}
     >
       <button
         type="button"
-        onFocus={() => setFocused(true)}
+        onFocus={() => {
+          if (!suppressed) setFocused(true);
+        }}
         onBlur={() => setFocused(false)}
+        onClick={(e) => {
+          e.stopPropagation();
+          setHovered((prev) => !prev);
+        }}
         className="inline-flex h-7 w-7 items-center justify-center rounded-[var(--ui-radius-pill)] text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-secondary cursor-pointer"
         aria-label={t("stats.ctxUsedTitle") + ` ${pct}%`}
         aria-expanded={open}
@@ -128,7 +160,8 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({ stats, className = "
       {open && (
         <div
           role="tooltip"
-          className="absolute bottom-full right-0 z-40 mb-2.5 w-[286px] rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover p-3.5 text-[12px] leading-5"
+          onClick={(e) => e.stopPropagation()}
+          className="pragent-animate-popover absolute bottom-full right-0 z-40 mb-2.5 w-[286px] max-w-[calc(100vw-2rem)] rounded-[var(--ui-radius-popover)] border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover p-3.5 text-[12px] leading-5"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="font-medium text-tx-primary">{t("stats.ctxWindowTitle")}</span>

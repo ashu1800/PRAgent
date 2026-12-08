@@ -404,6 +404,10 @@ html[data-window="tray-menu"] #root {
   box-shadow: var(--dsw-shadow-composer);
 }
 
+.dsw-shadow-composer:focus-within {
+  box-shadow: var(--dsw-shadow-composer-focus);
+}
+
 .dsw-shadow-card {
   box-shadow: var(--dsw-shadow-composer);
 }
@@ -968,6 +972,50 @@ html[data-window="tray-menu"] #root {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.pragent-composer-input[data-scroll-fade="top"] {
+  mask-image: linear-gradient(to bottom, transparent 0, black 16px);
+}
+
+.pragent-composer-input[data-scroll-fade="bottom"] {
+  mask-image: linear-gradient(to top, transparent 0, black 16px);
+}
+
+.pragent-composer-input[data-scroll-fade="both"] {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    black 16px,
+    black calc(100% - 16px),
+    transparent 100%
+  );
+}
+
+/* Responsive centered metrics bar inside Composer bottom controls */
+.dsw-composer-metrics {
+  container-type: inline-size;
+  container-name: composer-metrics;
+}
+
+@container composer-metrics (max-width: 290px) {
+  .dsw-metric-cache-label {
+    display: none;
+  }
+}
+
+@container composer-metrics (max-width: 220px) {
+  .dsw-metric-speed-unit,
+  .dsw-metric-cost,
+  .dsw-metric-cost-sep {
+    display: none;
+  }
+}
+
+@container composer-metrics (max-width: 130px) {
+  .dsw-metric-group {
+    display: none;
+  }
 }
 
 .pragent-composer-input [data-composer-file] {

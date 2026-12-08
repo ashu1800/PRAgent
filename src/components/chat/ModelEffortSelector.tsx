@@ -22,6 +22,8 @@ interface ModelEffortSelectorProps {
   projectCwd: string;
   presetDisabled: boolean;
   applyingPreset: boolean;
+  suppressed?: boolean;
+  onOpenChange?: (open: boolean) => void;
   onSelectPreset: (choice: ModelPresetChoice) => Promise<void>;
   onSelectModel: (model: ResolvedModel) => Promise<void>;
   onSelectThinking: (level: ThinkingLevel) => Promise<void>;
@@ -90,6 +92,8 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   projectCwd,
   presetDisabled,
   applyingPreset,
+  suppressed = false,
+  onOpenChange,
   onSelectPreset,
   onSelectModel,
   onSelectThinking,
@@ -111,12 +115,22 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const selectionPending = useRef(false);
   const [selectionBusy, setSelectionBusy] = useState(false);
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
 
   const close = useCallback(() => {
     setOpen(false);
     setEffortMode(false);
     setDragIdx(null);
   }, []);
+
+  useEffect(() => {
+    onOpenChangeRef.current?.(open);
+  }, [open]);
+
+  useEffect(() => {
+    if (suppressed && open) close();
+  }, [suppressed, open, close]);
 
   // Fall back to the nearest supported tier, never to option 0 ("off"): an unsupported
   // level (stale session after a catalog change) must not read as reasoning disabled.
@@ -301,7 +315,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
         >
           {selected && <ProviderIcon model={selected} size={14} />}
           <span
-            className={`max-w-[180px] truncate ${
+            className={`max-w-[132px] sm:max-w-[180px] truncate ${
               selected || unlistedModelId ? "text-tx-secondary hover:text-tx-primary" : "text-tx-tertiary"
             }`}
           >

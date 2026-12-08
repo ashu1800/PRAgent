@@ -934,6 +934,7 @@
   --dsw-border-divider: var(--ui-border-divider);
   --dsw-border-focus: var(--dsh-claude-focus-ring);
   --dsw-shadow-composer: var(--ui-shadow-composer);
+  --dsw-shadow-composer-focus: var(--ui-shadow-composer-focus);
   --dsw-shadow-popover: var(--ui-shadow-popover);
 
   --dsw-state-done: var(--ui-state-done);
