@@ -498,7 +498,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
 
   // Classic Centered Hero Layout (DSH default)
   const classicWorkspaceTray = (
-    <div className="flex items-center justify-between gap-2 rounded-b-[18px] border-[0.5px] border-t-0 border-bd-subtle bg-surface/60 px-3 py-1.5 text-[12px] backdrop-blur-xs">
+    <div className="flex items-center justify-between gap-2 rounded-b-[18px] border border-t-0 border-bd-strong/80 bg-surface/80 px-3.5 py-2 text-[12px] backdrop-blur-xs">
       {workspaceTriggerButton}
       {worktreeBranch && !worktreeUnavailable && (
         <span title={sessionCwd} className="truncate font-mono text-[11px] text-tx-secondary">

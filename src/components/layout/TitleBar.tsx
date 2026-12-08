@@ -525,7 +525,7 @@ export const TitleBar: React.FC = () => {
           </button>
         </Tooltip>
 
-        <div className="ml-auto flex items-center gap-0.5">
+        <div className={`ml-auto items-center gap-0.5 ${sidebarCollapsed ? "flex" : "flex md:hidden"}`}>
           <Tooltip content={t("menu.newSession")} side="bottom">
             <button
               type="button"

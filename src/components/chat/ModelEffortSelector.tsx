@@ -26,8 +26,6 @@ interface ModelEffortSelectorProps {
   onSelectModel: (model: ResolvedModel) => Promise<void>;
   onSelectThinking: (level: ThinkingLevel) => Promise<void>;
   onError: (message: string) => void;
-  /** Compact inline bar style: flat 26px trigger without trailing chevron. */
-  compactInline?: boolean;
 }
 
 function effortToneClass(level: ThinkingLevel): string {
@@ -96,7 +94,6 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   onSelectModel,
   onSelectThinking,
   onError,
-  compactInline = false,
 }) => {
   const { t } = useI18n();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -289,7 +286,8 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
       <Tooltip content="Ctrl+Shift+I / Ctrl+Shift+E" disabled={open}>
         <button
           type="button"
-          onClick={() => {
+          onClick={(e) => {
+            e.stopPropagation();
             if (open) {
               close();
             } else {
@@ -297,11 +295,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
               setEffortMode(false);
             }
           }}
-          className={`inline-flex items-center gap-1.5 text-[12px] leading-5 transition-colors hover:bg-hover cursor-pointer ${
-            compactInline
-              ? "h-[26px] rounded-[7px] px-2"
-              : "rounded-[var(--ui-radius-pill)] px-1.5 py-0.5"
-          }`}
+          className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12px] leading-5 transition-colors hover:bg-hover cursor-pointer"
           aria-haspopup="menu"
           aria-expanded={open}
         >
@@ -316,13 +310,14 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
           {selected?.reasoning && activeThinking && (
             <span className="text-[12px] text-tx-tertiary">· {activeThinking.label}</span>
           )}
-          {!compactInline && <ChevronDown className="h-3 w-3 shrink-0 text-tx-tertiary" />}
+          <ChevronDown className="h-3 w-3 shrink-0 text-tx-tertiary" strokeWidth={1.6} />
         </button>
       </Tooltip>
 
       {open && (
         <div
           role="menu"
+          onClick={(e) => e.stopPropagation()}
           className="absolute bottom-full right-0 z-40 mb-2 max-h-[min(60vh,460px)] w-[336px] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border-[0.5px] border-bd-strong bg-elevated p-2 text-xs dsw-shadow-popover"
         >
           <div className="flex items-center justify-between px-2 pt-0.5 pb-1.5">

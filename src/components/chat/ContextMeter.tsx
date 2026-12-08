@@ -83,7 +83,7 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({ stats, className = "
         type="button"
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
-        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-secondary"
+        className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-secondary cursor-pointer"
         aria-label={t("stats.ctxUsedTitle") + ` ${pct}%`}
         aria-expanded={open}
       >
