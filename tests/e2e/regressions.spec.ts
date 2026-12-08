@@ -542,6 +542,16 @@ test("settings modal supports nav search filtering, theme buttons, and reduced m
   await expect(settings.getByRole("button", { name: /通用|General/i })).toBeHidden();
   await searchInput.press("Enter");
   await expect(settings.getByRole("heading", { name: /快捷键|Hotkeys/i })).toBeVisible();
+
+  // A folded group is revealed by search instead of hiding the matching setting.
+  await searchInput.fill("自动更新");
+  await expect(settings.getByRole("button", { name: /通用|General/i })).toBeVisible();
+  await searchInput.press("Enter");
+  const updates = settings.getByRole("button", { name: /关于与更新|About & Updates/i });
+  await expect(updates).toHaveAttribute("aria-expanded", "true");
+  await expect(
+    settings.getByText(/启动时自动检查并下载更新|Check and download updates automatically/i)
+  ).toBeVisible();
 });
 
 test("settings groups keep secondary options folded by default", async ({ page }) => {
@@ -806,6 +816,43 @@ test("GitHub updater auto-downloads, waits for confirmation, and replaces supers
   expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls ?? [])).toEqual(
     expect.arrayContaining(["app_install_update", "app_relaunch"])
   );
+});
+
+test("keeps the cached update installable when a newer download fails", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark&update=available");
+  await expect(page.getByRole("button", { name: /更新就绪|Update ready/i }).first()).toBeVisible({
+    timeout: 15_000,
+  });
+
+  await page.evaluate(() => {
+    window.__PRAGENT_MOCK__!.updateVersion = "0.3.4";
+    window.__PRAGENT_MOCK__!.downloadFailureVersion = "0.3.4";
+  });
+  await page.evaluate(async () => {
+    const { useUpdateStore } = await import("/src/stores/useUpdateStore.ts");
+    await useUpdateStore.getState().checkForUpdates(false);
+  });
+
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const { useUpdateStore } = await import("/src/stores/useUpdateStore.ts");
+        return useUpdateStore.getState().status;
+      })
+    )
+    .toBe("error");
+  expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.updateDownloadedVersion)).toBe("0.3.3");
+
+  await page.getByRole("button", { name: /更新失败|Update failed/i }).first().click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("button", { name: /重新下载|Download Again/i })).toBeVisible();
+  await dialog
+    .getByRole("button", { name: /安装已下载的 v0\.3\.3|Install downloaded v0\.3\.3/i })
+    .click();
+  await expect
+    .poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.updateInstalledVersion))
+    .toBe("0.3.3");
 });
 
 test("Settings Skills management toggles, creates, imports from other agents, and deletes", async ({ page }) => {

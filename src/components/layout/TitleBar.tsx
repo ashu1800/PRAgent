@@ -27,6 +27,7 @@ import {
   Trash2,
   Download,
   RefreshCw,
+  AlertCircle,
 } from "lucide-react";
 import { DEFAULT_HOTKEYS, useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -83,6 +84,7 @@ export const TitleBar: React.FC = () => {
   const updateStatus = useUpdateStore((s) => s.status);
   const availableUpdate = useUpdateStore((s) => s.availableUpdate);
   const updateProgressPct = useUpdateStore((s) => s.progressPct);
+  const updateError = useUpdateStore((s) => s.error);
   const downloadedVersion = useUpdateStore((s) => s.downloadedVersion);
   const dismissedVersion = useUpdateStore((s) => s.dismissedVersion);
   const openUpdateModal = useUpdateStore((s) => s.openUpdateModal);
@@ -673,6 +675,7 @@ export const TitleBar: React.FC = () => {
       {(updateStatus === "ready" ||
         updateStatus === "installing" ||
         updateStatus === "downloading" ||
+        (updateStatus === "error" && Boolean(updateError)) ||
         (updateStatus === "available" &&
           availableUpdate &&
           dismissedVersion !== availableUpdate.version)) && (
@@ -685,9 +688,11 @@ export const TitleBar: React.FC = () => {
                 })
               : updateStatus === "installing"
                 ? t("settings.updates.installing")
-                : availableUpdate
-                  ? t("updater.sidebarTip", { version: availableUpdate.version })
-                  : t("settings.updates.checkNow")
+                : updateStatus === "error"
+                  ? t("updater.sidebarFailedTip")
+                  : availableUpdate
+                    ? t("updater.sidebarTip", { version: availableUpdate.version })
+                    : t("settings.updates.checkNow")
           }
         >
           <button
@@ -696,7 +701,9 @@ export const TitleBar: React.FC = () => {
             className={`mr-1.5 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
               updateStatus === "ready" || updateStatus === "installing"
                 ? "bg-success-bg text-success hover:opacity-90"
-                : "bg-accent-subtle text-accent hover:bg-accent/20"
+                : updateStatus === "error"
+                  ? "bg-danger-bg text-danger hover:opacity-90"
+                  : "bg-accent-subtle text-accent hover:bg-accent/20"
             }`}
           >
             {updateStatus === "ready" || updateStatus === "installing" ? (
@@ -709,6 +716,11 @@ export const TitleBar: React.FC = () => {
                     ? t("titlebar.updateInstalling")
                     : t("titlebar.updateRelaunch")}
                 </span>
+              </>
+            ) : updateStatus === "error" ? (
+              <>
+                <AlertCircle className="h-3 w-3" />
+                <span>{t("titlebar.updateFailed")}</span>
               </>
             ) : updateStatus === "downloading" ? (
               <>

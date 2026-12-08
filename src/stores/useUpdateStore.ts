@@ -35,7 +35,7 @@ interface UpdateStoreState {
   modalOpen: boolean;
 
   checkForUpdates: (silent?: boolean) => Promise<UpdateCheckResult | null>;
-  downloadUpdate: (version?: string) => Promise<boolean>;
+  downloadUpdate: (version?: string, automatic?: boolean) => Promise<boolean>;
   confirmUpdate: () => Promise<void>;
   openUpdateModal: () => void;
   closeUpdateModal: () => void;
@@ -46,17 +46,21 @@ const DEFAULT_RELEASES_URL = "https://github.com/ashu1800/PRAgent/releases";
 let updateCheckInFlight = false;
 let updateCheckSeq = 0;
 let downloadInFlight = false;
+// A deterministic download failure must not trigger a full retry every poll interval.
+// Manual retries and newly published versions clear this guard.
+let autoDownloadFailedVersion: string | null = null;
 
 function deferredDownload(version: string) {
+  if (autoDownloadFailedVersion === version) return;
   // Let the check command release its in-flight guard before starting the download.
   window.setTimeout(() => {
-    void useUpdateStore.getState().downloadUpdate(version);
+    void useUpdateStore.getState().downloadUpdate(version, true);
   }, 0);
 }
 
 export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
   status: "idle",
-  currentVersion: "0.4.27",
+  currentVersion: __APP_VERSION__,
   releaseUrl: DEFAULT_RELEASES_URL,
   availableUpdate: null,
   downloadedVersion: null,
@@ -84,6 +88,7 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
     if (silent && lastCheckedAt !== null && Date.now() - lastCheckedAt < 60_000) {
       return null;
     }
+    if (!silent) autoDownloadFailedVersion = null;
     updateCheckInFlight = true;
     const seq = ++updateCheckSeq;
     if (!silent && curStatus !== "ready") {
@@ -117,6 +122,18 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
           return res;
         }
 
+        if (autoDownloadFailedVersion === res.version) {
+          // Keep the failure visible and let the user retry explicitly instead of hammering
+          // GitHub every two minutes with the same failing package.
+          set({
+            status: "error",
+            currentVersion: res.currentVersion,
+            releaseUrl: info.releaseUrl,
+            availableUpdate: info,
+            lastCheckedAt: Date.now(),
+          });
+          return res;
+        }
         set({
           status: "available",
           currentVersion: res.currentVersion,
@@ -179,9 +196,10 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
     }
   },
 
-  async downloadUpdate(version) {
+  async downloadUpdate(version, automatic = false) {
     const target = version ?? get().availableUpdate?.version;
     if (!target) return false;
+    if (!automatic) autoDownloadFailedVersion = null;
     const state = get();
     if (downloadInFlight || state.status === "downloading" || state.status === "installing") {
       return false;
@@ -225,6 +243,7 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
           set({ progressPct: 100 });
         }
       });
+      autoDownloadFailedVersion = null;
       set({
         status: "ready",
         availableUpdate: {
@@ -241,6 +260,7 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
       return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      if (automatic) autoDownloadFailedVersion = target;
       set({
         status: "error",
         downloadingVersion: null,
@@ -253,7 +273,10 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
   },
 
   async confirmUpdate() {
-    if (get().status !== "ready" || !get().downloadedVersion) return;
+    const state = get();
+    // A failed download of a newer package keeps the previous verified package cached.
+    // Allow installing that fallback from the error view.
+    if ((state.status !== "ready" && state.status !== "error") || !state.downloadedVersion) return;
     set({ status: "installing", error: null });
     try {
       await api.appInstallUpdate();

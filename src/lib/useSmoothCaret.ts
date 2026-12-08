@@ -65,10 +65,16 @@ export function useSmoothCaret(
   });
   const idleTimerRef = useRef<number | null>(null);
   const typingUntilRef = useRef<number>(0);
+  const remeasureRafRef = useRef<number | null>(null);
+
+  const hideCaret = useCallback(() => {
+    typingUntilRef.current = 0;
+    setCaret((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+  }, []);
 
   const measureCaret = useCallback(
     (isTyping: boolean) => {
-      const hide = () => setCaret((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+      const hide = hideCaret;
 
       if (!enabled || isMotionReduced()) {
         hide();
@@ -229,7 +235,21 @@ export function useSmoothCaret(
         hide();
       }
     },
-    [editorRef, wrapperRef, enabled]
+    [editorRef, wrapperRef, enabled, hideCaret]
+  );
+
+  // Layout changes (window resize, sidebar/workbench drag, font size) do not emit
+  // selectionchange, so the overlay must be re-measured or it strands the native caret
+  // (which is transparent while the overlay is visible) at an old coordinate.
+  const scheduleRemeasure = useCallback(
+    (isTyping: boolean) => {
+      if (remeasureRafRef.current !== null) return;
+      remeasureRafRef.current = requestAnimationFrame(() => {
+        remeasureRafRef.current = null;
+        measureCaret(isTyping);
+      });
+    },
+    [measureCaret]
   );
 
   useEffect(() => {
@@ -242,10 +262,7 @@ export function useSmoothCaret(
       typingUntilRef.current = 0;
       measureCaret(false);
     };
-    const onBlur = () => {
-      typingUntilRef.current = 0;
-      setCaret((prev) => (prev.visible ? { ...prev, visible: false } : prev));
-    };
+    const onBlur = () => hideCaret();
 
     editor.addEventListener("input", onInput);
     editor.addEventListener("keyup", onNav);
@@ -255,6 +272,31 @@ export function useSmoothCaret(
     editor.addEventListener("blur", onBlur);
     document.addEventListener("selectionchange", onNav);
 
+    const remeasure = () => scheduleRemeasure(performance.now() < typingUntilRef.current);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") hideCaret();
+      else remeasure();
+    };
+    const onWindowBlur = () => hideCaret();
+    const onWindowFocus = () => remeasure();
+    const observer =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(remeasure) : null;
+    observer?.observe(editor);
+    if (wrapperRef.current) observer?.observe(wrapperRef.current);
+    const motionObserver =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(remeasure)
+        : null;
+    motionObserver?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-motion"],
+    });
+    window.addEventListener("resize", remeasure);
+    window.visualViewport?.addEventListener("resize", remeasure);
+    window.addEventListener("blur", onWindowBlur);
+    window.addEventListener("focus", onWindowFocus);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
     return () => {
       editor.removeEventListener("input", onInput);
       editor.removeEventListener("keyup", onNav);
@@ -263,11 +305,22 @@ export function useSmoothCaret(
       editor.removeEventListener("scroll", onNav);
       editor.removeEventListener("blur", onBlur);
       document.removeEventListener("selectionchange", onNav);
+      observer?.disconnect();
+      motionObserver?.disconnect();
+      window.removeEventListener("resize", remeasure);
+      window.visualViewport?.removeEventListener("resize", remeasure);
+      window.removeEventListener("blur", onWindowBlur);
+      window.removeEventListener("focus", onWindowFocus);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      if (remeasureRafRef.current !== null) {
+        cancelAnimationFrame(remeasureRafRef.current);
+        remeasureRafRef.current = null;
+      }
       if (idleTimerRef.current !== null) {
         window.clearTimeout(idleTimerRef.current);
       }
     };
-  }, [editorRef, enabled, measureCaret]);
+  }, [editorRef, enabled, measureCaret, hideCaret, scheduleRemeasure, wrapperRef]);
 
   return caret;
 }

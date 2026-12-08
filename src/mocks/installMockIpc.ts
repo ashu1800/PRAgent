@@ -53,6 +53,7 @@ interface MockProbe {
   updateVersion?: string;
   updateDownloadedVersion?: string;
   updateInstalledVersion?: string;
+  downloadFailureVersion?: string;
 }
 
 declare global {
@@ -2063,6 +2064,9 @@ export function installMockIpc() {
           const out = channelSender(p.channel as ChannelRef);
           const version = probe.updateVersion ?? "0.3.3";
           return (async () => {
+            if (probe.downloadFailureVersion === version) {
+              throw new Error("Mock update download failed");
+            }
             out.send({ event: "started", contentLength: 1000, version });
             await sleep(80);
             out.send({ event: "progress", chunkLength: 500, downloaded: 500, total: 1000 });

@@ -87,7 +87,7 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
       {
         id: "general",
         labelKey: "settings.nav.general",
-        keywords: "general language theme appearance font motion thinking update github release version context menu right click 通用 语言 主题 外观 字体 动效 思考 更新 版本 检查更新 右键 菜单",
+        keywords: "general language theme appearance font motion thinking update github release version context menu right click 通用 语言 主题 外观 字体 动效 思考 更新 版本 检查更新 自动更新 自动下载 基础设置 外观预设与交互 对话与行为 关于与更新 右键 菜单",
         icon: SettingsIcon,
       },
       {
@@ -583,6 +583,7 @@ export const SettingsModal: React.FC = () => {
                 <SettingsGroup
                   title={t("settings.group.basics")}
                   description={t("settings.group.basicsDesc")}
+                  forceOpen={Boolean(navSearch.trim())}
                 >
                   <SettingRow title={t("settings.language")}>
                     <div className={segmentedWrap}>
@@ -715,6 +716,7 @@ export const SettingsModal: React.FC = () => {
                   description={t("settings.group.experienceDesc")}
                   collapsible
                   defaultOpen={false}
+                  forceOpen={Boolean(navSearch.trim())}
                 >
                   <ExperienceSettingsSection />
 
@@ -761,6 +763,7 @@ export const SettingsModal: React.FC = () => {
                 <SettingsGroup
                   title={t("settings.section.behavior")}
                   description={t("settings.group.behaviorDesc")}
+                  forceOpen={Boolean(navSearch.trim())}
                 >
                   <SettingRow
                     asLabel
@@ -819,6 +822,7 @@ export const SettingsModal: React.FC = () => {
                     </span>
                   }
                   description={`${t("settings.group.updatesDesc")} · v${currentVersion}`}
+                  forceOpen={Boolean(navSearch.trim())}
                   action={
                     <button
                       type="button"
@@ -861,13 +865,17 @@ export const SettingsModal: React.FC = () => {
                           {downloadingVersion ? ` · v${downloadingVersion}` : ""}
                         </span>
                       ) : updateStatus === "ready" ? (
-                        <span className="inline-flex items-center gap-1 text-success">
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          <span>
-                            {t("settings.updates.installed")}
-                            {downloadedVersion ? ` · v${downloadedVersion}` : ""}
+                        updateError ? (
+                          <span className="text-danger">{updateError}</span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-success">
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            <span>
+                              {t("settings.updates.installed")}
+                              {downloadedVersion ? ` · v${downloadedVersion}` : ""}
+                            </span>
                           </span>
-                        </span>
+                        )
                       ) : updateStatus === "installing" ? (
                         <span className="text-accent">
                           {t("settings.updates.installing")}
@@ -1240,6 +1248,7 @@ export const SettingsModal: React.FC = () => {
                   description={t("settings.subagentDesc")}
                   collapsible
                   defaultOpen={false}
+                  forceOpen={Boolean(navSearch.trim())}
                 >
 
                   <SettingRow asLabel title={t("settings.subagentEnabled")}>

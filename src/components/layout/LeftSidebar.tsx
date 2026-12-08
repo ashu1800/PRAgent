@@ -27,6 +27,7 @@ import {
   Trash2,
   Download,
   RefreshCw,
+  AlertCircle,
 } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
@@ -425,6 +426,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const updateStatus = useUpdateStore((s) => s.status);
   const availableUpdate = useUpdateStore((s) => s.availableUpdate);
   const updateProgressPct = useUpdateStore((s) => s.progressPct);
+  const updateError = useUpdateStore((s) => s.error);
   const downloadedVersion = useUpdateStore((s) => s.downloadedVersion);
   const openUpdateModal = useUpdateStore((s) => s.openUpdateModal);
   const { t } = useI18n();
@@ -1664,7 +1666,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         {(updateStatus === "available" ||
           updateStatus === "downloading" ||
           updateStatus === "ready" ||
-          updateStatus === "installing") && (
+          updateStatus === "installing" ||
+          (updateStatus === "error" && Boolean(updateError))) && (
           <Tooltip
             content={
               updateStatus === "ready"
@@ -1673,7 +1676,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   })
                 : updateStatus === "installing"
                   ? t("settings.updates.installing")
-                  : t("updater.sidebarTip", { version: availableUpdate?.version ?? "" })
+                  : updateStatus === "error"
+                    ? t("updater.sidebarFailedTip")
+                    : t("updater.sidebarTip", { version: availableUpdate?.version ?? "" })
             }
           >
             <button
@@ -1682,7 +1687,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               className={`inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] font-medium transition-colors cursor-pointer ${
                 updateStatus === "ready" || updateStatus === "installing"
                   ? "bg-success-bg text-success hover:opacity-90"
-                  : "border border-accent/30 bg-accent-subtle text-accent hover:bg-accent/20"
+                  : updateStatus === "error"
+                    ? "bg-danger-bg text-danger hover:opacity-90"
+                    : "border border-accent/30 bg-accent-subtle text-accent hover:bg-accent/20"
               }`}
             >
               {updateStatus === "ready" || updateStatus === "installing" ? (
@@ -1691,6 +1698,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     updateStatus === "installing" ? "animate-spin" : ""
                   }`}
                 />
+              ) : updateStatus === "error" ? (
+                <AlertCircle className="h-3 w-3 shrink-0" />
               ) : (
                 <Download
                   className={`h-3 w-3 shrink-0 ${updateStatus === "downloading" ? "animate-pulse" : ""}`}
@@ -1703,7 +1712,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     ? t("updater.sidebarReady")
                     : updateStatus === "installing"
                       ? t("titlebar.updateInstalling")
-                      : t("updater.sidebarNewVersion")}
+                      : updateStatus === "error"
+                        ? t("titlebar.updateFailed")
+                        : t("updater.sidebarNewVersion")}
               </span>
             </button>
           </Tooltip>

@@ -89,6 +89,27 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
       .not.toBe(blinkKey);
   });
 
+  test("remeasures the smooth caret when the composer width changes", async ({ page }) => {
+    await page.goto("/?scenario=session");
+    const editor = page.locator("[data-composer-input]");
+    await editor.click();
+    await editor.type("caret follows layout changes ".repeat(3));
+
+    const blink = page.locator(".dsh-smooth-caret-blink");
+    await expect(blink).toBeVisible();
+    const beforeKey = await blink.getAttribute("data-blink-key");
+
+    // Simulate a sidebar/workbench resize without a window resize event.
+    await editor.evaluate((el) => {
+      (el.parentElement as HTMLElement).style.width = "240px";
+    });
+
+    await expect
+      .poll(() => blink.getAttribute("data-blink-key"), { timeout: 2000 })
+      .not.toBe(beforeKey);
+    await expect(blink).toBeVisible();
+  });
+
   test("keeps a single scrollbar in inline composer and advances smooth caret onto the new line after Shift+Enter", async ({
     page,
   }) => {

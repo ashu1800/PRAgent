@@ -1,4 +1,4 @@
-import React, { useId, useState } from "react";
+import React, { useEffect, useId, useState } from "react";
 import { ChevronDown } from "lucide-react";
 
 export const SettingsGroup: React.FC<{
@@ -7,10 +7,24 @@ export const SettingsGroup: React.FC<{
   action?: React.ReactNode;
   collapsible?: boolean;
   defaultOpen?: boolean;
+  /** Open while the settings search is active so folded rows remain discoverable. */
+  forceOpen?: boolean;
   children: React.ReactNode;
-}> = ({ title, description, action, collapsible = false, defaultOpen = true, children }) => {
+}> = ({
+  title,
+  description,
+  action,
+  collapsible = false,
+  defaultOpen = true,
+  forceOpen = false,
+  children,
+}) => {
   const [open, setOpen] = useState(defaultOpen);
   const contentId = useId();
+
+  useEffect(() => {
+    if (forceOpen) setOpen(true);
+  }, [forceOpen]);
 
   const heading = (
     <>

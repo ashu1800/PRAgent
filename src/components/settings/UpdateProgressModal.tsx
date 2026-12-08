@@ -221,7 +221,7 @@ export const UpdateProgressModal: React.FC = () => {
           </button>
 
           <div className="flex items-center gap-2">
-            {isError && (
+            {isError && availableUpdate && (
               <button
                 type="button"
                 onClick={() => void downloadUpdate()}
@@ -229,6 +229,16 @@ export const UpdateProgressModal: React.FC = () => {
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 <span>{t("updater.modal.retryDownload")}</span>
+              </button>
+            )}
+            {isError && downloadedVersion && (
+              <button
+                type="button"
+                onClick={() => void confirmUpdate()}
+                className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] border border-bd-subtle px-3 py-1.5 text-[11.5px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>{t("updater.modal.installCached", { version: downloadedVersion })}</span>
               </button>
             )}
             {isReady && (

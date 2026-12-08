@@ -4,13 +4,27 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, State};
-use tauri_plugin_updater::{Update, UpdaterExt};
+use tauri_plugin_updater::{Update, Updater, UpdaterExt};
+use tauri_plugin_window_state::{AppHandleExt as WindowStateExt, StateFlags};
 use tokio::sync::Mutex;
 
 use crate::agent::state::AppRuntimeState;
 use crate::error::{AppError, AppResult};
 
 pub const GITHUB_RELEASES_URL: &str = "https://github.com/ashu1800/PRAgent/releases";
+
+/// A hung metadata request must not leave the UI stuck in "checking" forever.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+/// Downloads are larger, but still need a finite budget so a stalled transfer cannot hold
+/// the pending-update mutex forever.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+
+fn build_updater(app: &AppHandle, timeout: Duration) -> AppResult<Updater> {
+    app.updater_builder()
+        .timeout(timeout)
+        .build()
+        .map_err(|e| AppError::Updater(normalize_updater_error_message(&e.to_string())))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,9 +98,7 @@ pub fn normalize_updater_error_message(raw: &str) -> String {
 #[tauri::command]
 pub async fn app_check_update(app: AppHandle) -> AppResult<UpdateCheckResult> {
     let current_version = app.package_info().version.to_string();
-    let updater = app
-        .updater()
-        .map_err(|e| AppError::Updater(normalize_updater_error_message(&e.to_string())))?;
+    let updater = build_updater(&app, CHECK_TIMEOUT)?;
 
     match updater.check().await {
         Ok(Some(update)) => Ok(UpdateCheckResult {
@@ -117,18 +129,17 @@ pub async fn app_download_update(
     channel: Channel<UpdateDownloadEvent>,
     state: State<'_, PendingUpdateStore>,
 ) -> AppResult<UpdateDownloadResult> {
-    let updater = app
-        .updater()
-        .map_err(|e| AppError::Updater(normalize_updater_error_message(&e.to_string())))?;
+    let updater = build_updater(&app, CHECK_TIMEOUT)?;
 
     // Keep downloads and installs serialized. A newer release discovered while the user is
     // still deciding replaces the previously cached package instead of racing it.
     let mut slot = state.0.lock().await;
-    let update = updater
+    let mut update = updater
         .check()
         .await
         .map_err(|e| AppError::Updater(normalize_updater_error_message(&e.to_string())))?
         .ok_or_else(|| AppError::Updater("当前已是最新版本，无需更新。".to_string()))?;
+    update.timeout = Some(DOWNLOAD_TIMEOUT);
 
     let version = update.version.clone();
     let date = update.date.map(|d| d.to_string());
@@ -191,8 +202,12 @@ pub async fn app_download_update(
 
 #[tauri::command]
 pub async fn app_install_update(
+    app: AppHandle,
     state: State<'_, PendingUpdateStore>,
 ) -> AppResult<UpdateInstallResult> {
+    // Windows launches the installer and exits from inside `Update::install`, bypassing the
+    // normal exit event. Persist the latest window geometry before that happens.
+    let _ = app.save_window_state(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED);
     let mut slot = state.0.lock().await;
     let pending = slot.as_ref().ok_or_else(|| {
         AppError::Updater("更新包尚未下载完成，请等待下载完成后再试。".to_string())

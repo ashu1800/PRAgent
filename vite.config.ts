@@ -1,6 +1,7 @@
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import { readFileSync } from "node:fs";
 import path from "path";
 
 const host = process.env.TAURI_DEV_HOST;
@@ -27,8 +28,14 @@ function trimKatexFontFormats(): Plugin {
 const MARKDOWN_FAMILY =
   /[/\\](?:katex|react-markdown|remark-|rehype-|micromark|mdast-util-|hast-util-|unist-util-|vfile|unified|hastscript|parse5|character-entities|property-information|space-separated-tokens|comma-separated-tokens|web-namespaces|zwitch|html-void-elements|html-url-attributes|ccount|escape-string-regexp|markdown-table|longest-streak|estree-|devlop|trim-lines|decode-named-character-reference|bail|is-plain-obj|trough|@ungap[\\/]structured-clone|extend|inline-style-parser|style-to-js|style-to-object|stringify-entities)[^/\\]*[/\\]/;
 
+const pkg = JSON.parse(readFileSync(path.resolve(__dirname, "package.json"), "utf8")) as {
+  version: string;
+};
+
 export default defineConfig(async () => ({
   plugins: [react(), tailwindcss(), trimKatexFontFormats()],
+  // Build-time version so the updater UI never carries a hand-maintained fallback.
+  define: { __APP_VERSION__: JSON.stringify(pkg.version) },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "src"),
