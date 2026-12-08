@@ -27,7 +27,14 @@ import { GoalBanner } from "./GoalBanner";
 import { QueueBanner } from "./QueueBanner";
 import type { UsageStatsReport } from "@/types/ipc";
 
-const RIPPLE_GLYPHS = ["·", "+", "◦", "×", "∗", "◇"] as const;
+const PALETTE_RIPPLE_CONFIG: Record<string, { glyphs: readonly string[]; gap: number }> = {
+  claude: { glyphs: ["·", "+", "◦", "×", "∗", "◇"], gap: 42 },
+  deepseek: { glyphs: ["·", "+", "×", "◇", "÷", "≡"], gap: 36 },
+  parchment: { glyphs: ["·", "∗", "※", "—", "◦", "·"], gap: 46 },
+  forest: { glyphs: ["·", "◦", "∘", "✳", "·", "◦"], gap: 44 },
+  dusk: { glyphs: ["·", "✦", "✧", "◦", "·", "∗"], gap: 48 },
+  rose: { glyphs: ["·", "◇", "◦", "∗", "·", "◈"], gap: 42 },
+};
 
 const HEATMAP_CELL_COLORS = [
   "bg-[color-mix(in_srgb,var(--ui-bg-hover-solid)_65%,var(--ui-border-subtle)_35%)]",
@@ -42,6 +49,7 @@ const HEATMAP_CELL_COLORS = [
  */
 const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const palettePreset = useAppStore((s) => s.experience.palettePreset);
 
   useEffect(() => {
     if (!enabled || isMotionReduced()) return;
@@ -50,6 +58,7 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
+    const rippleCfg = PALETTE_RIPPLE_CONFIG[palettePreset] ?? PALETTE_RIPPLE_CONFIG.claude;
     const pointer = { x: -9999, y: -9999, active: false, lastMoveAt: 0 };
     let rafId = 0;
     let width = 0;
@@ -83,7 +92,7 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
 
-      const gap = 42;
+      const gap = rippleCfg.gap;
       const elapsed = now - pointer.lastMoveAt;
       const idleFade = pointer.active ? Math.max(0.15, 1 - elapsed / 2400) : 0.12;
       const cols = Math.ceil(width / gap);
@@ -104,7 +113,7 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
           const alpha = 0.055 + wave * 0.36;
           ctx.globalAlpha = alpha;
           ctx.fillStyle = wave > 0.18 ? accent : muted;
-          const glyph = RIPPLE_GLYPHS[(r * 7 + c * 3) % RIPPLE_GLYPHS.length];
+          const glyph = rippleCfg.glyphs[(r * 7 + c * 3) % rippleCfg.glyphs.length];
           ctx.fillText(glyph, px, py);
         }
       }
@@ -153,7 +162,7 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
       window.removeEventListener("resize", resize);
       ro?.disconnect();
     };
-  }, [enabled]);
+  }, [enabled, palettePreset]);
 
   if (!enabled) return null;
   return (
@@ -169,7 +178,7 @@ export const HeroQuickActions: React.FC = memo(() => {
   const { t } = useI18n();
   const planMode = useSessionStore((s) => s.current?.planMode ?? s.draftPlanMode);
   const chipCls =
-    "inline-flex items-center gap-1.5 rounded-full border-[0.5px] border-bd-subtle bg-elevated/80 px-3 py-1 text-[11px] font-medium text-tx-secondary transition-colors hover:border-bd-strong hover:bg-hover hover:text-tx-primary cursor-pointer";
+    "inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] border-[0.5px] border-bd-subtle bg-elevated/80 px-3 py-1 text-[11px] font-medium text-tx-secondary transition-colors hover:border-bd-strong hover:bg-hover hover:text-tx-primary cursor-pointer";
 
   return (
     <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
@@ -498,7 +507,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
 
   // Classic Centered Hero Layout (DSH default)
   const classicWorkspaceTray = (
-    <div className="flex items-center justify-between gap-2 rounded-b-[18px] border border-t-0 border-bd-strong/80 bg-surface/80 px-3.5 py-2 text-[12px] backdrop-blur-xs">
+    <div className="flex items-center justify-between gap-2 rounded-b-[var(--ui-radius-hero-composer)] border border-t-0 border-bd-strong/80 bg-surface/80 px-3.5 py-2 text-[12px] backdrop-blur-xs">
       {workspaceTriggerButton}
       {worktreeBranch && !worktreeUnavailable && (
         <span title={sessionCwd} className="truncate font-mono text-[11px] text-tx-secondary">

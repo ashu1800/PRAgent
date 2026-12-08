@@ -214,7 +214,6 @@ function applyDomFonts(
       readCssFontFallback("--ui-font-fallback-serif", FALLBACK_FONT_SERIF)
     );
     root.setProperty("--ui-font-serif", serifStack);
-    root.setProperty("--ui-font-prose", serifStack);
     root.setProperty(
       "--ui-font-mono",
       buildFontStack(

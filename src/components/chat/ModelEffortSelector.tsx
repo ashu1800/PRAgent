@@ -295,7 +295,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
               setEffortMode(false);
             }
           }}
-          className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12px] leading-5 transition-colors hover:bg-hover cursor-pointer"
+          className="inline-flex h-7 items-center gap-1.5 rounded-[var(--ui-radius-pill)] px-2 text-[12px] leading-5 transition-colors hover:bg-hover cursor-pointer"
           aria-haspopup="menu"
           aria-expanded={open}
         >

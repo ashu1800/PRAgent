@@ -36,6 +36,7 @@ import { useComposerCommands } from "@/hooks/useComposerCommands";
 import { ModelEffortSelector, type ThinkingOption } from "./ModelEffortSelector";
 import { ContextMeter } from "./ContextMeter";
 import { ComposerInput } from "./ComposerInput";
+import { ComposerMetricsBar } from "./ComposerMetricsBar";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import type { ModelPresetChoice, ThinkingLevel } from "@/types/ipc";
 
@@ -396,7 +397,7 @@ export const Composer: React.FC<ComposerProps> = ({
           e.stopPropagation();
           fileInputRef.current?.click();
         }}
-        className="grid h-7 w-7 place-items-center shrink-0 rounded-lg text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors disabled:opacity-40 cursor-pointer"
+        className="grid h-7 w-7 place-items-center shrink-0 rounded-[var(--ui-radius-pill)] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors disabled:opacity-40 cursor-pointer"
         aria-label={t("composer.attachImage")}
       >
         <Plus className="w-4 h-4" strokeWidth={1.75} />
@@ -492,7 +493,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const actionControls = (
     <div className="flex items-center gap-1.5 shrink-0">
       {isRunning && hasDraft && (
-        <div role="radiogroup" aria-label={t("composer.sendTip")} className="inline-flex h-7 items-center rounded-lg border border-bd-subtle bg-surface p-0.5 text-[11px]">
+        <div role="radiogroup" aria-label={t("composer.sendTip")} className="inline-flex h-7 items-center rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-surface p-0.5 text-[11px]">
           <Tooltip content={t("composer.steerTip")}>
             <button
               type="button"
@@ -531,7 +532,7 @@ export const Composer: React.FC<ComposerProps> = ({
             onClick={() => {
               void abortRun().catch((err) => flashNotice(String(err), true));
             }}
-            className="grid h-7 w-7 place-items-center rounded-lg bg-tx-primary text-canvas shadow-[0_1px_2px_rgba(0,0,0,0.12)] transition-[opacity,transform] hover:opacity-90 active:scale-[0.96] cursor-pointer"
+            className="grid h-7 w-7 place-items-center rounded-[var(--ui-radius-pill)] bg-tx-primary text-canvas shadow-[0_1px_2px_rgba(0,0,0,0.12)] transition-[opacity,transform] hover:opacity-90 active:scale-[0.96] cursor-pointer"
             aria-label={t("composer.stop")}
           >
             <span className="block h-2.5 w-2.5 rounded-[2px] bg-current" />
@@ -555,7 +556,7 @@ export const Composer: React.FC<ComposerProps> = ({
               e.stopPropagation();
               void handleSubmit();
             }}
-            className={`grid h-7 w-7 place-items-center rounded-lg transition-[background-color,color,transform,box-shadow] ${
+            className={`grid h-7 w-7 place-items-center rounded-[var(--ui-radius-pill)] transition-[background-color,color,transform,box-shadow] ${
               hasDraft && cwd && !applyingPreset
                 ? "bg-accent text-white shadow-[0_1px_2px_rgba(0,0,0,0.14)] hover:bg-accent-hover active:scale-[0.96] cursor-pointer"
                 : "bg-hover-solid/90 text-tx-muted/75 cursor-default"
@@ -619,7 +620,7 @@ export const Composer: React.FC<ComposerProps> = ({
           id={acListId}
           role="listbox"
           aria-label={t("composer.autocompleteLabel")}
-          className="absolute bottom-full left-0 right-0 mb-2 max-h-60 overflow-y-auto rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover p-1.5 z-30"
+          className="absolute bottom-full left-0 right-0 mb-2 max-h-60 overflow-y-auto rounded-[var(--ui-radius-popover)] border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover p-1.5 z-30"
         >
           {acItems.map((it, idx) => (
             <button
@@ -676,10 +677,10 @@ export const Composer: React.FC<ComposerProps> = ({
           }
           className={`group/composer dsw-shadow-composer relative flex flex-col bg-composer transition-[border-color,box-shadow] ${
             isInline
-              ? "rounded-[16px]"
+              ? "rounded-[var(--ui-radius-composer)]"
               : bottomTray
-                ? "rounded-t-[18px] rounded-b-none"
-                : "rounded-[18px]"
+                ? "rounded-t-[var(--ui-radius-hero-composer)] rounded-b-none"
+                : "rounded-[var(--ui-radius-hero-composer)]"
           } ${
             isWorkspaceTrigger
               ? "cursor-pointer border border-dashed border-bd-strong hover:border-accent"
@@ -714,7 +715,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   }}
                   aria-haspopup="menu"
                   aria-expanded={permMenuOpen}
-                  className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2 text-[12px] font-medium transition-colors cursor-pointer ${
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-[var(--ui-radius-pill)] border px-2 text-[12px] font-medium transition-colors cursor-pointer ${
                     permissionMode === "full"
                       ? "border-danger/25 bg-danger-bg/60 text-danger hover:bg-danger-bg"
                       : permissionMode === "readOnly"
@@ -784,7 +785,7 @@ export const Composer: React.FC<ComposerProps> = ({
                         flashNotice(String(err), true);
                       }
                     }}
-                    className="inline-flex h-7 items-center gap-1 rounded-lg bg-warning-bg px-2 text-[11.5px] font-medium text-warning transition-colors hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                    className="inline-flex h-7 items-center gap-1 rounded-[var(--ui-radius-pill)] bg-warning-bg px-2 text-[11.5px] font-medium text-warning transition-colors hover:opacity-90 disabled:opacity-40 cursor-pointer"
                   >
                     <Compass className="w-3.5 h-3.5" strokeWidth={1.6} />
                     <span>{t("plan.badgeOn")}</span>
@@ -804,7 +805,7 @@ export const Composer: React.FC<ComposerProps> = ({
                         `${t("goal.statusPrefix")}: ${g.objective} (${g.roundsUsed}/${g.maxGoalRounds})`
                       );
                     }}
-                    className={`inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium transition-colors disabled:opacity-40 cursor-pointer ${
+                    className={`inline-flex h-7 items-center gap-1 rounded-[var(--ui-radius-pill)] px-2 text-[11.5px] font-medium transition-colors disabled:opacity-40 cursor-pointer ${
                       goalState.phase === "active"
                         ? "bg-accent-subtle text-accent"
                         : "bg-surface text-tx-secondary hover:bg-hover hover:text-tx-primary"
@@ -826,7 +827,7 @@ export const Composer: React.FC<ComposerProps> = ({
                       e.stopPropagation();
                       useAppStore.getState().setActiveWorkbenchTab("rules");
                     }}
-                    className="inline-flex h-7 items-center gap-1 rounded-lg bg-success-bg px-2 text-[11.5px] font-medium text-success transition-colors hover:opacity-90 cursor-pointer"
+                    className="inline-flex h-7 items-center gap-1 rounded-[var(--ui-radius-pill)] bg-success-bg px-2 text-[11.5px] font-medium text-success transition-colors hover:opacity-90 cursor-pointer"
                   >
                     <ShieldCheck className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
                     <span className="max-w-[110px] truncate">{activeCustomRuleName}</span>
@@ -878,6 +879,7 @@ export const Composer: React.FC<ComposerProps> = ({
           </div>
         </div>
         {!isInline && bottomTray}
+        {hasSession && <ComposerMetricsBar />}
       </div>
 
       <ImagePreviewModal

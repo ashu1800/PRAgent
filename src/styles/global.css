@@ -205,13 +205,40 @@ html[data-window="tray-menu"] #root {
   color: var(--ui-text-secondary);
   border-left: 2px solid var(--ui-text-muted);
   background: color-mix(in srgb, var(--ui-text-primary) 4%, transparent);
-  border-radius: 0 8px 8px 0;
+  border-radius: 0 var(--ui-radius-card) var(--ui-radius-card) 0;
   padding: 0.6em 1em;
   margin: 12px 0;
 }
 
 [data-theme="dark"] .prose-dsh blockquote {
   background: rgba(250, 249, 245, 0.06);
+}
+
+[data-palette="parchment"] .prose-dsh {
+  line-height: calc(var(--dsw-font-size-base) + 10px);
+}
+
+[data-palette="parchment"] .prose-dsh blockquote {
+  border-left: 3px double var(--ui-accent);
+  background: color-mix(in srgb, var(--ui-accent) 7%, transparent);
+  padding: 0.7em 1.1em;
+}
+
+[data-palette="deepseek"] .prose-dsh blockquote {
+  border-left: 3px solid var(--ui-accent);
+  background: color-mix(in srgb, var(--ui-accent) 5%, transparent);
+}
+
+[data-palette="forest"] .prose-dsh blockquote,
+[data-palette="rose"] .prose-dsh blockquote {
+  border-left: 2.5px solid var(--ui-accent);
+  background: color-mix(in srgb, var(--ui-accent) 6%, transparent);
+}
+
+[data-palette="dusk"] .prose-dsh blockquote {
+  border: 0.5px solid var(--ui-border-subtle);
+  border-left: 2.5px solid var(--ui-accent);
+  background: color-mix(in srgb, var(--ui-accent) 6%, var(--ui-bg-surface));
 }
 
 .prose-dsh hr {
@@ -240,7 +267,7 @@ html[data-window="tray-menu"] #root {
   position: relative;
   margin: 12px 0;
   border: 0.5px solid var(--ui-border-strong);
-  border-radius: 12px;
+  border-radius: var(--ui-radius-card);
   background: var(--ui-bg-surface);
   overflow: hidden;
   box-sizing: border-box;
@@ -495,6 +522,65 @@ html[data-window="tray-menu"] #root {
     linear-gradient(to right, color-mix(in srgb, var(--ui-border-subtle) 42%, transparent) 1px, transparent 1px),
     linear-gradient(to bottom, color-mix(in srgb, var(--ui-border-subtle) 42%, transparent) 1px, transparent 1px);
   background-size: 32px 32px;
+}
+
+/* DeepSeek: 24px minor / 96px major precision engineering blueprint grid */
+[data-palette="deepseek"] .ui-hero-grid {
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--ui-accent) 9%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--ui-accent) 9%, transparent) 1px, transparent 1px),
+    linear-gradient(to right, color-mix(in srgb, var(--ui-border-subtle) 45%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--ui-border-subtle) 45%, transparent) 1px, transparent 1px);
+  background-size: 96px 96px, 96px 96px, 24px 24px, 24px 24px;
+}
+
+/* Parchment: classic horizontal stationery ruled lines */
+[data-palette="parchment"] .ui-hero-grid {
+  background-image:
+    linear-gradient(to bottom, color-mix(in srgb, var(--ui-accent) 11%, transparent) 1px, transparent 1px);
+  background-size: 100% 28px;
+}
+
+/* Forest: organic botanical dot matrix + subtle upper sage wash */
+[data-palette="forest"] .ui-hero-grid {
+  background-image:
+    radial-gradient(ellipse 80% 45% at 50% 0%, color-mix(in srgb, var(--ui-accent) 7%, transparent), transparent 70%),
+    radial-gradient(circle, color-mix(in srgb, var(--ui-accent) 22%, var(--ui-border-subtle)) 1px, transparent 1px);
+  background-size: 100% 100%, 26px 26px;
+}
+
+/* Dusk: studio twilight upper aura + sparse starlight dot grid */
+[data-palette="dusk"] .ui-hero-grid {
+  background-image:
+    radial-gradient(ellipse 72% 48% at 50% 0%, color-mix(in srgb, var(--ui-accent) 10%, transparent), transparent 72%),
+    radial-gradient(circle, color-mix(in srgb, var(--ui-accent) 18%, var(--ui-border-subtle)) 1px, transparent 1px);
+  background-size: 100% 100%, 36px 36px;
+}
+
+/* Rose: fine atelier diagonal lattice + gentle warm bloom */
+[data-palette="rose"] .ui-hero-grid {
+  background-image:
+    radial-gradient(circle at 85% 15%, color-mix(in srgb, var(--ui-accent) 7%, transparent), transparent 45%),
+    repeating-linear-gradient(45deg, color-mix(in srgb, var(--ui-border-subtle) 30%, transparent) 0 1px, transparent 1px 22px),
+    repeating-linear-gradient(-45deg, color-mix(in srgb, var(--ui-border-subtle) 30%, transparent) 0 1px, transparent 1px 22px);
+  background-size: 100% 100%, auto, auto;
+}
+
+/* Palette-specific bubble & surface materiality */
+[data-palette="deepseek"] [data-user-bubble] {
+  box-shadow: inset 0 0 0 1px var(--ui-border-subtle), inset 3px 0 0 var(--ui-accent-border);
+}
+
+[data-palette="parchment"] [data-user-bubble] {
+  box-shadow: inset 0 0 0 1px var(--ui-border-subtle);
+}
+
+[data-palette="dusk"] [data-user-bubble] {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), inset 0 0 0 0.5px var(--ui-border-subtle);
+}
+
+[data-theme="light"][data-palette="dusk"] [data-user-bubble] {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75), inset 0 0 0 0.5px var(--ui-border-subtle);
 }
 
 /* Scrollbar styling matching dsh-claude-style */

@@ -276,7 +276,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
     return (
       <div
         data-session-row={sessionPath}
-        className={`group relative flex h-7 items-center rounded-lg pl-3 pr-2 text-[12.5px] transition-colors ${
+        className={`group relative flex h-7 items-center rounded-[var(--ui-radius-pill)] pl-3 pr-2 text-[12.5px] transition-colors ${
           isActive
             ? "bg-elevated text-tx-primary font-medium ring-1 ring-inset ring-bd-subtle shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
             : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
@@ -1134,7 +1134,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         <button
           type="button"
           onClick={() => handleNewSession()}
-          className="flex w-full h-8 items-center gap-2.5 rounded-lg border border-bd-subtle/80 bg-elevated/90 px-2.5 text-[13px] font-medium text-tx-primary shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:bg-hover-solid hover:border-bd-strong focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent cursor-pointer"
+          className="flex w-full h-8 items-center gap-2.5 rounded-[var(--ui-radius-pill)] border border-bd-subtle/80 bg-elevated/90 px-2.5 text-[13px] font-medium text-tx-primary shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:bg-hover-solid hover:border-bd-strong focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent cursor-pointer"
         >
           <span className="flex h-4 w-4 shrink-0 items-center justify-center text-accent">
             <Plus className="w-4 h-4" strokeWidth={2} />
@@ -1147,7 +1147,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               type="button"
               disabled={worktree.busy}
               onClick={() => void handleNewWorktree(cwd)}
-              className="flex w-full h-7 items-center gap-2.5 rounded-lg px-2.5 text-[12.5px] text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-50 cursor-pointer"
+              className="flex w-full h-7 items-center gap-2.5 rounded-[var(--ui-radius-pill)] px-2.5 text-[12.5px] text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-50 cursor-pointer"
             >
               <span className="flex h-4 w-4 shrink-0 items-center justify-center text-tx-tertiary">
                 {worktree.busy ? (
@@ -1162,7 +1162,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           <button
             type="button"
             onClick={handleAddWorkspace}
-            className="flex w-full h-7 items-center gap-2.5 rounded-lg px-2.5 text-[12.5px] text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent cursor-pointer"
+            className="flex w-full h-7 items-center gap-2.5 rounded-[var(--ui-radius-pill)] px-2.5 text-[12.5px] text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent cursor-pointer"
           >
             <span className="flex h-4 w-4 shrink-0 items-center justify-center text-tx-tertiary">
               <FolderPlus className="w-3.5 h-3.5" strokeWidth={1.6} />
@@ -1172,7 +1172,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           <button
             type="button"
             onClick={() => openSettings("agent")}
-            className="flex w-full h-7 items-center gap-2.5 rounded-lg px-2.5 text-[12.5px] text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent cursor-pointer"
+            className="flex w-full h-7 items-center gap-2.5 rounded-[var(--ui-radius-pill)] px-2.5 text-[12.5px] text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent cursor-pointer"
           >
             <span className="flex h-4 w-4 shrink-0 items-center justify-center text-tx-tertiary">
               <SlidersHorizontal className="w-3.5 h-3.5" strokeWidth={1.6} />
@@ -1372,7 +1372,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 {/* Project Group Row */}
                 <div
                   onPointerDown={(e) => startWorkspaceDrag(e, group.wsKey)}
-                  className={`group relative flex h-7 items-center justify-between rounded-lg px-1.5 text-[12.5px] transition-colors ${
+                  className={`group relative flex h-7 items-center justify-between rounded-[var(--ui-radius-pill)] px-1.5 text-[12.5px] transition-colors ${
                     hasSearch ? "cursor-pointer" : "cursor-grab active:cursor-grabbing"
                   } ${dropEdge ? "bg-hover" : "hover:bg-hover"}`}
                   title={
@@ -1628,7 +1628,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                                 [group.wsKey]: !prev[group.wsKey],
                               }))
                             }
-                            className="flex w-full items-center gap-1.5 rounded-lg px-3 py-1 text-left text-[11px] text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-secondary cursor-pointer"
+                            className="flex w-full items-center gap-1.5 rounded-[var(--ui-radius-pill)] px-3 py-1 text-left text-[11px] text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-secondary cursor-pointer"
                           >
                             <ChevronDown
                               aria-hidden="true"
@@ -1668,7 +1668,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           <button
             type="button"
             onClick={() => openSettings("general")}
-            className="flex flex-1 items-center gap-2 rounded-lg px-1.5 py-1 text-[12.5px] font-medium text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors min-w-0 cursor-pointer"
+            className="flex flex-1 items-center gap-2 rounded-[var(--ui-radius-pill)] px-1.5 py-1 text-[12.5px] font-medium text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors min-w-0 cursor-pointer"
             aria-label={activeProviderLabel}
           >
             <BrandLogo variant="badge" size={22} className="rounded-[6px]" />
@@ -1735,7 +1735,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             <button
               type="button"
               onClick={cycleTheme}
-              className="flex h-7 w-7 items-center justify-center rounded-lg text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
+              className="flex h-7 w-7 items-center justify-center rounded-[var(--ui-radius-pill)] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
               aria-label={`${t("settings.theme")}: ${
                 theme === "light"
                   ? t("settings.theme.light")

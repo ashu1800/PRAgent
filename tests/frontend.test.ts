@@ -170,7 +170,7 @@ import type { ResolvedModel, TimelineAnnotation, TimelineTask, TimelineTree } fr
 import { applyGithubAlertsAst, parseAlertMarker, type MdastNode } from "../src/lib/markdownAlerts.ts";
 import { applyMarkdownFileLinksAst } from "../src/lib/markdownFileLinks.ts";
 import { calculateTokenCostUsd, formatUsd, lookupBuiltinModelCost } from "../src/lib/modelPricing.ts";
-import { summarizeSessionPanelMetrics } from "../src/lib/sessionMetrics.ts";
+import { summarizeComposerMetrics, summarizeSessionPanelMetrics } from "../src/lib/sessionMetrics.ts";
 import { mergeFileToolCalls } from "../src/lib/fileRowMerge.ts";
 import { DEFAULT_EXPERIENCE_PREFS, sanitizeExperiencePrefs } from "../src/lib/experiencePrefs.ts";
 import { getRevisionChain, isSupersededSessionPath, recordRevision } from "../src/lib/revisionHistory.ts";
@@ -1832,6 +1832,55 @@ describe("modelPricing", () => {
     // Latest request only: 800 / (200 + 800) = 80%, NOT cumulative 800 / 2000 = 40%.
     assert.equal(metrics.cachePct, 80);
     assert.ok(metrics.totalCostUsd > 0, `expected positive cost, got ${metrics.totalCostUsd}`);
+  });
+
+  it("summarizes ComposerMetricsBar speeds, latency, output mix, and session averages", () => {
+    const entries = [
+      {
+        kind: "message" as const,
+        id: "u1",
+        timestamp: "2026-12-01T00:00:00Z",
+        message: { role: "user" as const, content: [{ type: "text" as const, text: "hi" }], timestamp: 1 },
+      },
+      {
+        kind: "message" as const,
+        id: "a1",
+        timestamp: "2026-12-01T00:00:04Z",
+        message: {
+          role: "assistant" as const,
+          content: [
+            { type: "thinking" as const, thinking: "a".repeat(40) },
+            { type: "text" as const, text: "b".repeat(60) },
+          ],
+          api: "anthropic-messages" as const,
+          provider: "relay",
+          model: "claude-sonnet-4-6[1m]",
+          usage: {
+            input: 100,
+            output: 200,
+            cacheRead: 900,
+            cacheWrite: 0,
+            totalTokens: 1200,
+            durationMs: 2500,
+            ttftMs: 500,
+          },
+          stopReason: "stop" as const,
+          timestamp: 2,
+        },
+      },
+    ];
+    const m = summarizeComposerMetrics(entries, undefined);
+    assert.equal(m.turns, 1);
+    assert.equal(m.steps, 1);
+    assert.equal(m.assistantCalls, 1);
+    assert.equal(m.latestStreamTokPerSec, 100); // 200 output / 2.0s stream
+    assert.equal(m.latestE2eTokPerSec, 80); // 200 output / 2.5s total
+    assert.equal(m.latestTtftMs, 500);
+    assert.equal(m.latestStreamMs, 2000);
+    assert.equal(m.cachePct, 90);
+    assert.equal(m.avgCachePct, 90);
+    assert.equal(m.latestThinkingPct, 40);
+    assert.equal(m.latestContentPct, 60);
   });
 });
 

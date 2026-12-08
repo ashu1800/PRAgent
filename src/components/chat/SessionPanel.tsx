@@ -15,7 +15,6 @@ import { LiveElapsedDuration } from "@/components/ui/LiveElapsedDuration";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { appToast } from "@/lib/toast";
 import { useAppStore } from "@/stores/useAppStore";
-import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useBashJobs } from "@/hooks/useBashJobs";
@@ -23,12 +22,8 @@ import { useI18n } from "@/lib/i18n";
 import {
   bashCommandTitle,
   compactDiffFileLabels,
-  formatCacheHitRate,
   toRelativeDisplayPath,
 } from "@/lib/agentHelpers";
-import { formatContextTokens, getContextBreakdown } from "@/lib/contextStats";
-import { formatUsd } from "@/lib/modelPricing";
-import { summarizeSessionPanelMetrics } from "@/lib/sessionMetrics";
 
 interface BackgroundTask {
   id: string;
@@ -38,12 +33,6 @@ interface BackgroundTask {
   jobId?: string;
   /** Subagent name that owns the job, when it was spawned by a child session. */
   owner?: string | null;
-}
-
-function formatCompactTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}K`;
-  return String(n);
 }
 
 const CARD_CLASS =
@@ -70,14 +59,12 @@ const SessionPanelBody: React.FC = () => {
   // SessionPanelBody only mounts while a session is open, so these are non-null in practice.
   const sessionId = useSessionStore((s) => s.current?.sessionId)!;
   const linearEntries = useSessionStore((s) => s.current?.linearEntries);
-  const contextStats = useSessionStore((s) => s.current?.contextStats);
   const liveTools = useSessionStore((s) => s.liveTools);
   const liveInlineBash = useSessionStore((s) => s.liveInlineBash);
   const sessionModifiedFiles = useSessionStore((s) => s.sessionModifiedFiles);
   const subagentTree = useSessionStore((s) => s.subagentTrees[sessionId]);
   const openSubagentInspector = useSessionStore((s) => s.openSubagentInspector);
   const interruptSubagent = useSessionStore((s) => s.interruptSubagent);
-  const bundle = useConfigStore((s) => s.bundle);
   const cwd = useWorkspaceStore((s) => s.cwd);
   const projectCwd = useWorkspaceStore((s) => s.projectCwd);
   const worktree = useSessionStore((s) => s.current?.worktree);
@@ -92,7 +79,6 @@ const SessionPanelBody: React.FC = () => {
   const { t } = useI18n();
 
   const [envOpen, setEnvOpen] = useState(false);
-  const [contextOpen, setContextOpen] = useState(true);
   const [outputsOpen, setOutputsOpen] = useState(false);
   const [tasksOpen, setTasksOpen] = useState(false);
   const [refreshingGit, setRefreshingGit] = useState(false);
@@ -106,11 +92,6 @@ const SessionPanelBody: React.FC = () => {
       setRefreshingGit(false);
     }
   };
-
-  const metrics = useMemo(
-    () => summarizeSessionPanelMetrics(linearEntries, bundle?.resolvedProviders),
-    [linearEntries, bundle?.resolvedProviders]
-  );
 
   const backgroundTasks = useMemo(() => {
     const tasks: BackgroundTask[] = [];
@@ -153,59 +134,9 @@ const SessionPanelBody: React.FC = () => {
   const runningSubagents =
     subagentTree?.subagents.filter((s) => s.status === "running").length ?? 0;
 
-  const contextPct = contextStats
-    ? Math.min(100, Math.round(contextStats.usageRatio * 100))
-    : 0;
-  const breakdown = contextStats
-    ? getContextBreakdown(contextStats)
-    : {
-        systemPromptTokens: 0,
-        toolsTokens: 0,
-        messagesTokens: 0,
-        freeTokens: 0,
-        systemPromptPct: 0,
-        toolsPct: 0,
-        messagesPct: 0,
-        freePct: 100,
-      };
   const workspaceName = projectCwd
     ? projectCwd.split(/[\\/]/).filter(Boolean).pop() || projectCwd
     : t("session.panel.noWorkspace");
-
-  const contextRows = [
-    {
-      key: "messages",
-      label: t("stats.ctxConversation"),
-      colorVar: "var(--ui-data-blue)",
-      tokens: breakdown.messagesTokens,
-      pct: breakdown.messagesPct,
-      used: true,
-    },
-    {
-      key: "system",
-      label: t("stats.ctxSystemPrompt"),
-      colorVar: "var(--ui-data-orange)",
-      tokens: breakdown.systemPromptTokens,
-      pct: breakdown.systemPromptPct,
-      used: true,
-    },
-    {
-      key: "tools",
-      label: t("stats.ctxToolsDef"),
-      colorVar: "var(--ui-data-green)",
-      tokens: breakdown.toolsTokens,
-      pct: breakdown.toolsPct,
-      used: true,
-    },
-    {
-      key: "free",
-      label: t("stats.ctxFreeSpace"),
-      colorVar: "var(--ui-data-gray)",
-      tokens: breakdown.freeTokens,
-      pct: breakdown.freePct,
-      used: false,
-    },
-  ];
 
   const isGitRepo = Boolean(gitDiff?.isGitRepo);
   const gitFiles = gitDiff?.files ?? [];
@@ -304,109 +235,6 @@ const SessionPanelBody: React.FC = () => {
                 <span>·</span>
                 <span className="shrink-0">{t(worktree ? "worktree.label" : "session.panel.projectDir")}</span>
               </div>
-            </div>
-          )}
-        </section>
-
-        {/* Context Card */}
-        <section className={CARD_CLASS}>
-          <button
-            type="button"
-            onClick={() => setContextOpen((v) => !v)}
-            aria-expanded={contextOpen}
-            className="flex w-full items-center justify-between gap-2 text-left cursor-pointer"
-          >
-            <span className="flex items-center gap-1 font-medium text-tx-primary">
-              <span>{t("session.panel.contextLabel")}</span>
-              {contextOpen ? (
-                <ChevronDown className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.5} />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.5} />
-              )}
-            </span>
-            {!contextOpen && (
-              <span className="font-mono text-[11px] text-tx-muted tabular-nums">
-                {contextPct}%
-              </span>
-            )}
-          </button>
-
-          {contextOpen && (
-            <div className="mt-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[12px] font-medium text-tx-primary">
-                  {t("session.panel.contextUsed", { pct: contextPct })}
-                </span>
-                <span className="font-mono text-[11px] text-tx-muted tabular-nums">
-                  {formatContextTokens(contextStats?.estimatedTokens ?? 0)} /{" "}
-                  {formatContextTokens(contextStats?.contextWindow ?? 0)}
-                </span>
-              </div>
-
-              {(contextStats?.estimatedTokens ?? 0) === 0 ? (
-                <p className="mt-2 text-[11px] text-tx-muted">
-                  {t("session.panel.contextEmpty")}
-                </p>
-              ) : (
-                <>
-                  <div className="mt-2 flex h-[6px] w-full items-center gap-[2px] overflow-hidden rounded-full bg-[var(--ui-track)]">
-                    {contextRows
-                      .filter((r) => r.used && r.tokens > 0)
-                      .map((row) => (
-                        <div
-                          key={row.key}
-                          className="h-full first:rounded-l-full last:rounded-r-full"
-                          style={{
-                            width: `${row.pct}%`,
-                            minWidth: "3px",
-                            backgroundColor: row.colorVar,
-                          }}
-                        />
-                      ))}
-                  </div>
-
-                  <div className="mt-2.5 space-y-1.5">
-                    {contextRows.map((row) => (
-                      <div key={row.key} className="flex items-center justify-between gap-2 text-[11.5px]">
-                        <div className="flex min-w-0 items-center gap-2 text-tx-secondary">
-                          <span
-                            className="h-2 w-2 shrink-0 rounded-[2px]"
-                            style={{ backgroundColor: row.colorVar }}
-                          />
-                          <span className="truncate">{row.label}</span>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] tabular-nums">
-                          <span className="text-tx-primary">{formatContextTokens(row.tokens)}</span>
-                          <span className="w-10 text-right text-tx-muted">{row.pct.toFixed(1)}%</span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-
-                  <div className="mt-2.5 space-y-1 border-t border-bd-subtle pt-2 text-[11px] text-tx-muted">
-                    <div className="flex items-center justify-between">
-                      <span>{t("session.panel.cacheLabel")}</span>
-                      <span className="font-mono tabular-nums text-tx-secondary">
-                        {formatCacheHitRate(metrics.cachePct)}%
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span>{t("session.panel.spentLabel")}</span>
-                      <span className="font-mono tabular-nums text-tx-secondary">
-                        {formatUsd(metrics.totalCostUsd)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span>
-                        {t("session.panel.turns")} · {t("session.panel.steps")} · {t("session.panel.tokens")}
-                      </span>
-                      <span className="font-mono tabular-nums text-tx-secondary">
-                        {metrics.turns} · {metrics.steps} · {formatCompactTokens(metrics.totalTokens)}
-                      </span>
-                    </div>
-                  </div>
-                </>
-              )}
             </div>
           )}
         </section>

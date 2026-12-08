@@ -16,12 +16,12 @@
   --ui-control-h-sm: 28px;
   --ui-control-h-xs: 24px;
   --ui-radius: 10px;
-  --ui-radius-composer: 14px;
+  --ui-radius-composer: 16px;
   --ui-radius-hero-composer: 18px;
-  --ui-radius-card: 8px;
+  --ui-radius-card: 10px;
   --ui-radius-dialog: 16px;
   --ui-radius-popover: 12px;
-  --ui-radius-pill: 7px;
+  --ui-radius-pill: 8px;
 
   --ui-dur-fast: 60ms;
   --ui-dur-snap: 120ms;
@@ -791,6 +791,114 @@
   --ui-term-fg: #fff9fc;
   --ui-term-cursor: #d4577c;
   --ui-term-selection: rgba(212, 87, 124, 0.3);
+}
+
+/* =========================================================
+ * Palette-specific Typography, Geometry & Surface Personality
+ * ========================================================= */
+[data-palette="deepseek"] {
+  --ui-font-prose: var(--ui-font-sans);
+  --ui-radius: 6px;
+  --ui-radius-composer: 10px;
+  --ui-radius-hero-composer: 12px;
+  --ui-radius-card: 6px;
+  --ui-radius-dialog: 10px;
+  --ui-radius-popover: 8px;
+  --ui-radius-pill: 5px;
+}
+
+[data-theme="light"][data-palette="deepseek"] {
+  --ui-shadow-composer: 0 1px 2px rgba(13, 18, 30, 0.045), 0 0 0 0.5px rgba(77, 107, 254, 0.08);
+  --ui-shadow-composer-focus: 0 0 0 1px rgba(77, 107, 254, 0.24), 0 4px 12px rgba(13, 18, 30, 0.05);
+}
+
+[data-theme="dark"][data-palette="deepseek"] {
+  --ui-shadow-composer: 0 1px 3px rgba(0, 0, 0, 0.36);
+  --ui-shadow-composer-focus: 0 0 0 1px rgba(77, 107, 254, 0.35), 0 4px 14px rgba(0, 0, 0, 0.4);
+}
+
+[data-palette="parchment"] {
+  --ui-font-prose: var(--ui-font-serif);
+  --ui-radius: 6px;
+  --ui-radius-composer: 10px;
+  --ui-radius-hero-composer: 12px;
+  --ui-radius-card: 6px;
+  --ui-radius-dialog: 10px;
+  --ui-radius-popover: 8px;
+  --ui-radius-pill: 5px;
+}
+
+[data-theme="light"][data-palette="parchment"] {
+  --ui-shadow-composer: 0 2px 6px rgba(72, 46, 20, 0.06), 0 1px 0 rgba(72, 46, 20, 0.08);
+  --ui-shadow-composer-focus: 0 0 0 1px rgba(181, 103, 58, 0.25), 0 4px 12px rgba(72, 46, 20, 0.08);
+}
+
+[data-theme="dark"][data-palette="parchment"] {
+  --ui-shadow-composer: 0 2px 10px rgba(0, 0, 0, 0.34);
+  --ui-shadow-composer-focus: 0 0 0 1px rgba(181, 103, 58, 0.3), 0 4px 14px rgba(0, 0, 0, 0.42);
+}
+
+[data-palette="forest"] {
+  --ui-font-prose: var(--ui-font-serif);
+  --ui-radius: 12px;
+  --ui-radius-composer: 18px;
+  --ui-radius-hero-composer: 22px;
+  --ui-radius-card: 12px;
+  --ui-radius-dialog: 18px;
+  --ui-radius-popover: 14px;
+  --ui-radius-pill: 9px;
+}
+
+[data-theme="light"][data-palette="forest"] {
+  --ui-shadow-composer: 0 6px 20px rgba(24, 56, 40, 0.05), 0 1px 4px rgba(24, 56, 40, 0.03);
+  --ui-shadow-composer-focus: 0 0 0 1px rgba(63, 143, 111, 0.2), 0 8px 24px rgba(24, 56, 40, 0.07);
+}
+
+[data-theme="dark"][data-palette="forest"] {
+  --ui-shadow-composer: 0 6px 20px rgba(0, 0, 0, 0.3);
+  --ui-shadow-composer-focus: 0 0 0 1px rgba(63, 143, 111, 0.28), 0 8px 24px rgba(0, 0, 0, 0.38);
+}
+
+[data-palette="dusk"] {
+  --ui-font-prose: var(--ui-font-sans);
+  --ui-radius: 10px;
+  --ui-radius-composer: 16px;
+  --ui-radius-hero-composer: 18px;
+  --ui-radius-card: 10px;
+  --ui-radius-dialog: 16px;
+  --ui-radius-popover: 14px;
+  --ui-radius-pill: 8px;
+}
+
+[data-theme="light"][data-palette="dusk"] {
+  --ui-shadow-composer: inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 4px 14px rgba(48, 34, 92, 0.055);
+  --ui-shadow-composer-focus: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 0 0 1px rgba(138, 106, 230, 0.26), 0 6px 18px rgba(48, 34, 92, 0.08);
+}
+
+[data-theme="dark"][data-palette="dusk"] {
+  --ui-shadow-composer: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 6px 20px rgba(8, 6, 16, 0.42);
+  --ui-shadow-composer-focus: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 0 0 1px rgba(138, 106, 230, 0.35), 0 8px 24px rgba(8, 6, 16, 0.52);
+}
+
+[data-palette="rose"] {
+  --ui-font-prose: var(--ui-font-serif);
+  --ui-radius: 14px;
+  --ui-radius-composer: 20px;
+  --ui-radius-hero-composer: 24px;
+  --ui-radius-card: 14px;
+  --ui-radius-dialog: 20px;
+  --ui-radius-popover: 16px;
+  --ui-radius-pill: 10px;
+}
+
+[data-theme="light"][data-palette="rose"] {
+  --ui-shadow-composer: 0 6px 20px rgba(96, 36, 54, 0.05), 0 1px 3px rgba(96, 36, 54, 0.03);
+  --ui-shadow-composer-focus: 0 0 0 1px rgba(212, 87, 124, 0.22), 0 8px 24px rgba(96, 36, 54, 0.07);
+}
+
+[data-theme="dark"][data-palette="rose"] {
+  --ui-shadow-composer: 0 6px 20px rgba(0, 0, 0, 0.34);
+  --ui-shadow-composer-focus: 0 0 0 1px rgba(212, 87, 124, 0.28), 0 8px 24px rgba(0, 0, 0, 0.42);
 }
 
 /* Legacy --dsw-* aliases read by components and global.css. */
