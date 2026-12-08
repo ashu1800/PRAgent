@@ -1,28 +1,26 @@
 import { expect, test } from "@playwright/test";
 
 test.describe("DSH + dsh-claude-style UI & interactions", () => {
-  test("switches presets, studio/classic home layouts, and mascot visibility in Settings", async ({ page }) => {
+  test("switches presets and studio home layout in Settings", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/?scenario=empty");
 
     const heroHeadline = page.locator("text=/今天想|build|Ask anything|准备好/i").first();
     await expect(heroHeadline).toBeVisible();
-    await expect(page.getByRole("button", { name: /助手桌宠|Mascot/ })).toBeVisible();
 
     // Open Settings and switch palette preset to DeepSeek Blue & Home Layout to Studio
     await page.keyboard.press("Control+Comma");
     const dialog = page.getByRole("dialog", { name: /设置|Settings/i });
     await expect(dialog).toBeVisible();
 
+    await dialog.getByRole("button", { name: /外观预设与交互|Presets & Interaction/i }).click();
     await dialog.getByRole("button", { name: /DeepSeek/i }).click();
     await expect(page.locator("html")).toHaveAttribute("data-palette", "deepseek");
 
     await dialog.getByRole("button", { name: /^工作台$|^Studio$/i }).click();
-    await dialog.getByRole("button", { name: /^关闭$|^Off$/i }).last().click();
     await page.keyboard.press("Escape");
 
-    // Studio dashboard cards + bottom inline composer should appear and mascot hidden
-    await expect(page.getByRole("button", { name: /助手桌宠|Mascot/ })).toHaveCount(0);
+    // Studio dashboard cards + bottom inline composer should appear.
     await expect(page.locator("[data-composer-input]")).toBeVisible();
   });
 
@@ -62,6 +60,33 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await expect(usageBtn).toBeVisible();
     await usageBtn.click();
     await expect(page.getByRole("dialog", { name: "本轮用量" })).toBeVisible();
+  });
+
+  test("blinks the smooth caret at rest and restarts its blink phase after horizontal movement", async ({
+    page,
+  }) => {
+    await page.goto("/?scenario=empty&theme=dark");
+    const editor = page.locator("[data-composer-input]");
+    await editor.click();
+    await editor.type("caret");
+
+    const blink = page.locator(".dsh-smooth-caret-blink");
+    await expect(blink).toBeVisible();
+    await expect
+      .poll(() => blink.evaluate((el) => getComputedStyle(el).animationName), { timeout: 3000 })
+      .toBe("dsh-caret-blink");
+    await expect
+      .poll(() => blink.evaluate((el) => getComputedStyle(el).animationDuration))
+      .toBe("1.1s");
+    await expect
+      .poll(() => page.locator(".dsh-smooth-caret").evaluate((el) => getComputedStyle(el).transitionDuration))
+      .toContain("0.11s");
+
+    const blinkKey = await blink.getAttribute("data-blink-key");
+    await page.keyboard.press("ArrowLeft");
+    await expect
+      .poll(() => blink.getAttribute("data-blink-key"), { timeout: 1000 })
+      .not.toBe(blinkKey);
   });
 
   test("keeps a single scrollbar in inline composer and advances smooth caret onto the new line after Shift+Enter", async ({
@@ -158,10 +183,9 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/?scenario=session");
 
-    // Open Rules & Policy drawer directly from TitleBar.
-    const rulesBtn = page
-      .getByRole("button", { name: /^规则$|^Rules$/ })
-      .first();
+    // Open the workbench, then switch to the Rules tab.
+    await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
+    const rulesBtn = page.getByRole("tab", { name: /^规则$|^Rules$/ }).first();
     await expect(rulesBtn).toBeVisible();
     await rulesBtn.click();
 

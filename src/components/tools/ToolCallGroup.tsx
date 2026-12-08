@@ -114,13 +114,12 @@ const GroupedCallsInner: React.FC<{
 
   const summary = runningCall
     ? describeRunningCall(runningCall, t)
-    : summarizeCompletedCalls(calls, t, locale);
-  const completedCount = calls.filter(
-    (c) => c.status === "done" || c.status === "error"
-  ).length;
+    : awaitingFollowup
+      ? t("thinking.analyzing")
+      : summarizeCompletedCalls(calls, t, locale);
   const totalDurationMs = calls.reduce((acc, c) => acc + (c.durationMs ?? 0), 0);
-  const diffStat = runningCall ? null : summarizeCallsDiff(calls);
   const isRunning = Boolean(runningCall || awaitingFollowup);
+  const diffStat = isRunning ? null : summarizeCallsDiff(calls);
 
   return (
     <div className="my-0.5 flex min-w-0 flex-col">
@@ -157,25 +156,20 @@ const GroupedCallsInner: React.FC<{
             className="ml-1"
           />
         )}
-        {runningCall ? (
-          <span className="inline-flex items-center rounded-full bg-accent-subtle px-1.5 py-0 text-[10px] leading-4 font-medium text-accent shrink-0 tabular-nums">
-            {runningCall.status === "streamingArgs"
-              ? t("tool.status.preparing")
-              : t("tool.status.running")}{" "}
-            · {t("tool.groupProgress", { done: completedCount, total: calls.length })}
-          </span>
-        ) : awaitingFollowup ? (
+        {runningCall && runningCall.status === "streamingArgs" ? (
           <span className="inline-flex items-center rounded-full bg-accent-subtle px-1.5 py-0 text-[10px] leading-4 font-medium text-accent shrink-0">
-            {t("session.status.waitingModel")}
+            {t("tool.status.preparing")}
           </span>
-        ) : errorCount > 0 ? (
-          <span className="text-[11px] text-danger shrink-0">
-            {t("tool.failedCount", { count: errorCount })}
-          </span>
-        ) : totalDurationMs > 0 ? (
-          <span className="text-[11px] text-tx-muted shrink-0 tabular-nums">
-            {formatToolDuration(totalDurationMs)}
-          </span>
+        ) : !runningCall && !awaitingFollowup ? (
+          errorCount > 0 ? (
+            <span className="text-[11px] text-danger shrink-0">
+              {t("tool.failedCount", { count: errorCount })}
+            </span>
+          ) : totalDurationMs > 0 ? (
+            <span className="text-[11px] text-tx-muted shrink-0 tabular-nums">
+              {formatToolDuration(totalDurationMs)}
+            </span>
+          ) : null
         ) : null}
         <span className="text-tx-muted opacity-50 group-hover:opacity-100 transition-opacity shrink-0">
           {open ? (

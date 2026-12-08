@@ -23,6 +23,7 @@ import type {
   SessionLoadedState,
   SessionRulesState,
   TerminalEvent,
+  UiPreferences,
   UserQuestion,
   UserQuestionReply,
   UserQuestionResult,
@@ -49,6 +50,9 @@ interface MockProbe {
   activeRuns: number;
   turnRenders?: Record<string, number>;
   notifications?: Array<{ title: string; body?: string; extra?: Record<string, unknown> }>;
+  updateVersion?: string;
+  updateDownloadedVersion?: string;
+  updateInstalledVersion?: string;
 }
 
 declare global {
@@ -810,6 +814,17 @@ export function installMockIpc() {
   });
 
   let mockConfig = buildConfig(theme);
+  try {
+    const raw = localStorage.getItem("pragent-mock-ui-prefs");
+    const saved = raw ? (JSON.parse(raw) as Partial<UiPreferences>) : null;
+    if (saved) {
+      mockConfig = { ...mockConfig, uiPrefs: { ...mockConfig.uiPrefs, ...saved } };
+      if (saved.theme) mockTrayTheme = saved.theme;
+      if (saved.locale) mockTrayLocale = saved.locale;
+    }
+  } catch {
+    // Ignore malformed/browser-unavailable storage; the mock must always boot.
+  }
   const trustedRoots = new Set<string>();
   const trustStatus = (cwd: unknown) => {
     const root = String(cwd ?? MOCK_CWD);
@@ -915,8 +930,14 @@ export function installMockIpc() {
         case "config_save_ui_prefs": {
           const next = p.prefs as import("@/types/ipc").UiPreferences | undefined;
           if (next) {
+            mockConfig = { ...mockConfig, uiPrefs: next };
             mockTrayLocale = next.locale || mockTrayLocale;
             mockTrayTheme = next.theme || mockTrayTheme;
+            try {
+              localStorage.setItem("pragent-mock-ui-prefs", JSON.stringify(next));
+            } catch {
+              // Ignore storage failures; the in-memory prefs still drive this session.
+            }
           }
           return null;
         }
@@ -931,7 +952,11 @@ export function installMockIpc() {
         case "tray_toggle_theme": {
           const currentlyDark = mockTrayTheme === "dark" || (mockTrayTheme === "system" && Boolean(p.resolvedDark));
           mockTrayTheme = currentlyDark ? "light" : "dark";
-          return { ...buildConfig(mockTrayTheme === "dark" ? "dark" : "light").uiPrefs, locale: mockTrayLocale, theme: mockTrayTheme };
+          mockConfig = {
+            ...mockConfig,
+            uiPrefs: { ...mockConfig.uiPrefs, theme: mockTrayTheme },
+          };
+          return { ...mockConfig.uiPrefs };
         }
         case "tray_show_main":
         case "tray_new_session":
@@ -2021,28 +2046,43 @@ export function installMockIpc() {
 
         // Updater
         case "app_check_update": {
-          const mockAvailable = new URLSearchParams(window.location.search).get("update") === "available";
+          const mockAvailable =
+            new URLSearchParams(window.location.search).get("update") === "available" ||
+            Boolean(probe.updateVersion);
+          const version = probe.updateVersion ?? "0.3.3";
           return {
             currentVersion: "0.3.2",
             available: mockAvailable,
-            version: mockAvailable ? "0.3.3" : undefined,
+            version: mockAvailable ? version : undefined,
             date: mockAvailable ? "2026-11-28T13:30:00Z" : undefined,
             notes: mockAvailable ? "- Improved auto-updater progress modal\n- Polished sidebar shadow and timeline auto-hide" : undefined,
             releaseUrl: "https://github.com/ashu1800/PRAgent/releases",
           };
         }
-        case "app_download_and_install_update": {
+        case "app_download_update": {
           const out = channelSender(p.channel as ChannelRef);
+          const version = probe.updateVersion ?? "0.3.3";
           return (async () => {
-            out.send({ event: "started", contentLength: 1000 });
+            out.send({ event: "started", contentLength: 1000, version });
             await sleep(80);
             out.send({ event: "progress", chunkLength: 500, downloaded: 500, total: 1000 });
             await sleep(80);
             out.send({ event: "progress", chunkLength: 500, downloaded: 1000, total: 1000 });
             out.send({ event: "finished" });
             out.end();
-            return null;
+            probe.updateDownloadedVersion = version;
+            return {
+              version,
+              date: "2026-11-28T13:30:00Z",
+              notes: "- Improved auto-updater progress modal\n- Polished sidebar shadow and timeline auto-hide",
+              releaseUrl: "https://github.com/ashu1800/PRAgent/releases",
+            };
           })();
+        }
+        case "app_install_update": {
+          const version = probe.updateDownloadedVersion ?? probe.updateVersion ?? "0.3.3";
+          probe.updateInstalledVersion = version;
+          return { version };
         }
         case "app_relaunch":
           return null;

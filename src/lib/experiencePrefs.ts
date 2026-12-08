@@ -10,8 +10,6 @@ export type HomeLayoutMode = "classic" | "studio";
 export type ProcessLayoutMode = "column" | "flat";
 export type CollapseTimingMode = "immediate" | "next-input";
 export type TurnNavPosition = "left-top" | "left-center" | "right-center";
-export type MascotKind = "deepy" | "whalegirl" | "off";
-export type MascotScope = "home" | "all";
 
 export interface ExperiencePrefs {
   palettePreset: PalettePreset;
@@ -26,8 +24,6 @@ export interface ExperiencePrefs {
   smoothCaretEnabled: boolean;
   composerMarkdownEnabled: boolean;
   turnNavPosition: TurnNavPosition;
-  mascotKind: MascotKind;
-  mascotScope: MascotScope;
 }
 
 export const DEFAULT_EXPERIENCE_PREFS: ExperiencePrefs = {
@@ -43,8 +39,6 @@ export const DEFAULT_EXPERIENCE_PREFS: ExperiencePrefs = {
   smoothCaretEnabled: true,
   composerMarkdownEnabled: false,
   turnNavPosition: "left-center",
-  mascotKind: "deepy",
-  mascotScope: "all",
 };
 
 const STORAGE_KEY = "pragent-experience-prefs-v1";
@@ -54,8 +48,6 @@ const VALID_HOME_LAYOUTS = new Set<HomeLayoutMode>(["classic", "studio"]);
 const VALID_PROCESS_LAYOUTS = new Set<ProcessLayoutMode>(["column", "flat"]);
 const VALID_COLLAPSE_TIMINGS = new Set<CollapseTimingMode>(["immediate", "next-input"]);
 const VALID_TURN_NAV_POSITIONS = new Set<TurnNavPosition>(["left-top", "left-center", "right-center"]);
-const VALID_MASCOT_KINDS = new Set<MascotKind>(["deepy", "whalegirl", "off"]);
-const VALID_MASCOT_SCOPES = new Set<MascotScope>(["home", "all"]);
 
 export function sanitizeExperiencePrefs(raw: unknown): ExperiencePrefs {
   if (!raw || typeof raw !== "object") return { ...DEFAULT_EXPERIENCE_PREFS };
@@ -95,12 +87,6 @@ export function sanitizeExperiencePrefs(raw: unknown): ExperiencePrefs {
     turnNavPosition: VALID_TURN_NAV_POSITIONS.has(obj.turnNavPosition as TurnNavPosition)
       ? (obj.turnNavPosition as TurnNavPosition)
       : DEFAULT_EXPERIENCE_PREFS.turnNavPosition,
-    mascotKind: VALID_MASCOT_KINDS.has(obj.mascotKind as MascotKind)
-      ? (obj.mascotKind as MascotKind)
-      : DEFAULT_EXPERIENCE_PREFS.mascotKind,
-    mascotScope: VALID_MASCOT_SCOPES.has(obj.mascotScope as MascotScope)
-      ? (obj.mascotScope as MascotScope)
-      : DEFAULT_EXPERIENCE_PREFS.mascotScope,
   };
 }
 

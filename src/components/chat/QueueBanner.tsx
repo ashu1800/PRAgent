@@ -55,18 +55,29 @@ function SessionQueue() {
     const editing = edit?.id === item.id;
     const editIsEmpty = !edit?.text.trim() && !item.images.length && text === item.text.trim();
     return (
-      <div key={item.id} className="space-y-2">
-        <div className="flex items-center gap-2 text-xs">
-          <span className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ${isSteering ? "bg-accent-subtle text-accent" : "bg-hover text-tx-secondary"}`}>
-            <Icon className="size-3" />
+      <div
+        key={item.id}
+        data-mode={mode}
+        className="queue-item"
+      >
+        <div className="queue-item-row">
+          <span className="queue-item-icon" aria-hidden="true">
+            <Icon className="size-3.5" strokeWidth={2.2} />
+          </span>
+          <span className="queue-mode-label">
             {t(isSteering ? "queue.steer" : "queue.followUp")}
           </span>
-          <span className="min-w-0 flex-1 truncate text-tx-primary" title={text}>{text}</span>
-          {item.images.length > 0 && <span className="text-tx-secondary">{t("queue.images", { count: item.images.length })}</span>}
+          <span className="queue-item-text" title={text}>{text}</span>
+          {item.images.length > 0 && (
+            <span className="queue-image-chip">{t("queue.images", { count: item.images.length })}</span>
+          )}
           {isRecovered && (
-            <button type="button" disabled={!canSend || pending || edit !== null}
+            <button
+              type="button"
+              disabled={!canSend || pending || edit !== null}
               onClick={() => void submit(() => sendRecovered(item.id))}
-              className="shrink-0 rounded px-2 py-1 font-medium text-accent hover:bg-accent-subtle disabled:opacity-50">
+              className="queue-send-recovered"
+            >
               {t("queue.sendRecovered")}
             </button>
           )}
@@ -77,7 +88,7 @@ function SessionQueue() {
               setEdit({ mode, id: item.id, text });
             }}
             disabled={pending || edit !== null}
-            className="rounded p-1 text-tx-secondary hover:bg-hover hover:text-tx-primary disabled:opacity-50"
+            className="queue-action"
             aria-label={t("queue.edit")}
             title={t("queue.edit")}
           >
@@ -87,7 +98,8 @@ function SessionQueue() {
             type="button"
             onClick={() => void submit(() => isRecovered ? discardRecovered(mode, item.id) : restoreQueued(mode, item.id))}
             disabled={pending || editing}
-            className="rounded p-1 text-tx-secondary hover:bg-hover hover:text-tx-primary disabled:opacity-50"
+            data-action={isRecovered ? "danger" : "accent"}
+            className="queue-action"
             aria-label={t(isRecovered ? "queue.discardRecovered" : "queue.cancelRestore")}
             title={t(isRecovered ? "queue.discardRecovered" : "queue.cancelRestore")}
           >
@@ -95,10 +107,13 @@ function SessionQueue() {
           </button>
         </div>
         {editing && edit && (
-          <form className="space-y-1.5" onSubmit={(e) => {
-            e.preventDefault();
-            if (!editIsEmpty) void submit(() => updateQueued(mode, item.id, edit.text), true);
-          }}>
+          <form
+            className="queue-edit-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!editIsEmpty) void submit(() => updateQueued(mode, item.id, edit.text), true);
+            }}
+          >
             <textarea
               autoFocus
               rows={2}
@@ -115,11 +130,24 @@ function SessionQueue() {
                   setError(null);
                 }
               }}
-              className="w-full rounded-md border border-bd-subtle bg-canvas px-2 py-1.5 text-xs text-tx-primary focus-visible:border-bd-focus focus-visible:outline-none"
+              className="w-full resize-none rounded-lg border border-bd-subtle bg-canvas px-2.5 py-2 text-xs text-tx-primary focus-visible:border-accent-border focus-visible:outline-none"
             />
-            <div className="flex justify-end gap-2 text-xs">
-              <button type="button" disabled={pending} onClick={() => { setEdit(null); setError(null); }} className="rounded px-2 py-1 text-tx-secondary hover:bg-hover disabled:opacity-50">{t("common.cancel")}</button>
-              <button type="submit" disabled={pending || editIsEmpty} className="rounded bg-brand px-2 py-1 text-brand-fg disabled:opacity-50">{t("queue.save")}</button>
+            <div className="flex justify-end gap-1.5 text-xs">
+              <button
+                type="button"
+                disabled={pending}
+                onClick={() => { setEdit(null); setError(null); }}
+                className="rounded-md px-2.5 py-1 text-tx-secondary hover:bg-hover disabled:opacity-50"
+              >
+                {t("common.cancel")}
+              </button>
+              <button
+                type="submit"
+                disabled={pending || editIsEmpty}
+                className="rounded-md bg-brand px-2.5 py-1 font-medium text-brand-fg disabled:opacity-50"
+              >
+                {t("queue.save")}
+              </button>
             </div>
           </form>
         )}
@@ -127,23 +155,41 @@ function SessionQueue() {
     );
   }
 
+  const queuedCount = steeringQueue.length + followUpQueue.length;
+
   return (
-    <div className="mb-2 max-h-56 space-y-1.5 overflow-y-auto overscroll-contain rounded-lg border border-bd-subtle bg-surface px-3 py-2">
-      {steeringQueue.map((item) => renderItem(item, "steer"))}
-      {followUpQueue.map((item) => renderItem(item, "followUp"))}
-      {recovered.length > 0 && (
-        <section aria-label={t("queue.recovered")} className="space-y-1.5">
-          <p className="text-xs font-medium text-tx-primary">{t("queue.recovered")}</p>
-          <p className="text-xs text-tx-secondary">{t("queue.recoveredHelp")}</p>
-          {recovered.map((item) => renderItem(item, item.mode, true))}
-        </section>
-      )}
-      {(error || (edit && !editStillQueued && !pending)) && (
-        <div className="flex items-center gap-2 text-xs">
-          <p role="alert" className="flex-1 text-danger">{error ?? t("queue.unavailable")}</p>
-          <button type="button" onClick={() => { setError(null); if (!editStillQueued) setEdit(null); }} className="rounded px-2 py-1 text-tx-secondary hover:bg-hover">{t("chat.dismiss")}</button>
+    <div className="queue-dock mb-2 max-h-56 overflow-y-auto overscroll-contain">
+      {queuedCount > 0 && (
+        <div className="queue-dock-head">
+          <span className="queue-dock-pulse" aria-hidden="true" />
+          <span>{t("queue.pending")}</span>
+          <span className="queue-dock-count">{queuedCount}</span>
         </div>
       )}
+      <div className="queue-dock-body">
+        {steeringQueue.map((item) => renderItem(item, "steer"))}
+        {followUpQueue.map((item) => renderItem(item, "followUp"))}
+        {recovered.length > 0 && (
+          <section aria-label={t("queue.recovered")} className="queue-recovered">
+            <p className="queue-section-title">{t("queue.recovered")}</p>
+            <p className="queue-section-help">{t("queue.recoveredHelp")}</p>
+            <div className="space-y-1.5">
+              {recovered.map((item) => renderItem(item, item.mode, true))}
+            </div>
+          </section>
+        )}
+        {(error || (edit && !editStillQueued && !pending)) && (
+          <div className="queue-error">
+            <p role="alert">{error ?? t("queue.unavailable")}</p>
+            <button
+              type="button"
+              onClick={() => { setError(null); if (!editStillQueued) setEdit(null); }}
+            >
+              {t("chat.dismiss")}
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

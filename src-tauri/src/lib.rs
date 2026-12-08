@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use tauri::Manager;
+use tauri_plugin_window_state::StateFlags;
 
 use agent::state::{AppRuntimeState, CliStartupOptions};
 use terminal::pty::TerminalManager;
@@ -49,10 +50,17 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED)
+                .with_denylist(&[tray::TRAY_MENU_LABEL])
+                .build(),
+        )
         .manage(runtime_state)
         .manage(terminal_mgr)
         .manage(workspace::remote::RemoteWorkspaceManager::default())
         .manage(tray::TrayExitState(exit_requested))
+        .manage(commands::updater_cmd::PendingUpdateStore::default())
         .setup(|app| {
             tray::setup_tray(app.handle())?;
             Ok(())
@@ -214,7 +222,8 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::timeline_cmd::timeline_import_from_path,
             commands::timeline_cmd::timeline_remove_tree,
             commands::updater_cmd::app_check_update,
-            commands::updater_cmd::app_download_and_install_update,
+            commands::updater_cmd::app_download_update,
+            commands::updater_cmd::app_install_update,
             commands::updater_cmd::app_relaunch,
             commands::tray_cmd::tray_get_state,
             commands::tray_cmd::tray_show_main,

@@ -1482,8 +1482,19 @@ export interface UpdateCheckResult {
   releaseUrl: string;
 }
 
+export interface UpdateDownloadResult {
+  version: string;
+  date?: string;
+  notes?: string;
+  releaseUrl: string;
+}
+
+export interface UpdateInstallResult {
+  version: string;
+}
+
 export type UpdateDownloadEvent =
-  | { event: "started"; contentLength?: number | null }
+  | { event: "started"; contentLength?: number | null; version: string }
   | { event: "progress"; chunkLength: number; downloaded: number; total?: number | null }
   | { event: "finished" };
 

@@ -1876,6 +1876,47 @@ describe("modelPricing", () => {
     assert.equal(m.latestContentPct, 60);
   });
 
+  it("aggregates session token usage while keeping the latest step separate", () => {
+    const assistant = (id: string, usage: Record<string, number>) => ({
+      kind: "message" as const,
+      id,
+      timestamp: "2026-12-01T00:00:00Z",
+      message: {
+        role: "assistant" as const,
+        content: [{ type: "text" as const, text: "ok" }],
+        api: "anthropic-messages" as const,
+        provider: "mock",
+        model: "mock-sonnet",
+        usage: {
+          totalTokens: usage.input + usage.output + usage.cacheRead + usage.cacheWrite,
+          ...usage,
+        },
+        stopReason: "stop" as const,
+        timestamp: 1,
+      },
+    });
+    const entries = [
+      {
+        kind: "message" as const,
+        id: "u1",
+        timestamp: "2026-12-01T00:00:00Z",
+        message: { role: "user" as const, content: [{ type: "text" as const, text: "hi" }], timestamp: 1 },
+      },
+      assistant("a1", { input: 100, output: 20, cacheRead: 900, cacheWrite: 50 }),
+      assistant("a2", { input: 200, output: 30, cacheRead: 1100, cacheWrite: 0 }),
+    ];
+    const m = summarizeComposerMetrics(entries as any, undefined);
+    assert.equal(m.totalInput, 300);
+    assert.equal(m.totalOutput, 50);
+    assert.equal(m.totalCacheRead, 2000);
+    assert.equal(m.totalCacheWrite, 50);
+    assert.equal(m.totalTokens, 2400);
+    assert.equal(m.latestInput, 200);
+    assert.equal(m.latestOutput, 30);
+    assert.equal(m.latestCacheRead, 1100);
+    assert.equal(m.latestCacheWrite, 0);
+  });
+
   it("averages output speed over the most recent 20 assistant steps", () => {
     const entries = Array.from({ length: 25 }, (_, i) => ({
       kind: "message" as const,
@@ -3001,7 +3042,6 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
       homeLayout: "studio",
       processLayout: "invalid" as unknown as "column",
       collapseTiming: "immediate",
-      mascotKind: "whalegirl",
       turnNavPosition: "right-center",
       composerMarkdownEnabled: true,
     });
@@ -3010,7 +3050,6 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
     assert.equal(sanitized.homeLayout, "studio");
     assert.equal(sanitized.processLayout, DEFAULT_EXPERIENCE_PREFS.processLayout);
     assert.equal(sanitized.collapseTiming, "immediate");
-    assert.equal(sanitized.mascotKind, "whalegirl");
     assert.equal(sanitized.turnNavPosition, "right-center");
     assert.equal(sanitized.composerMarkdownEnabled, true);
     assert.equal(sanitized.sendFlightEnabled, DEFAULT_EXPERIENCE_PREFS.sendFlightEnabled);

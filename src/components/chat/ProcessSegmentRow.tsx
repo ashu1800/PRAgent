@@ -186,17 +186,19 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
 
   const runningCall = calls.find((c) => c.status === "running" || c.status === "streamingArgs");
   const errorCount = calls.filter(isToolSummaryError).length;
-  const completedCount = calls.filter((c) => c.status === "done" || c.status === "error").length;
   const totalDurationMs = calls.reduce((acc, c) => acc + (c.durationMs ?? 0), 0);
-  const diffStat = runningCall ? null : summarizeCallsDiff(calls);
+  const diffStat = runningCall || awaitingFollowup ? null : summarizeCallsDiff(calls);
   const isActive = Boolean(runningCall || awaitingFollowup);
+  // Live rows describe only the current operation; aggregated summaries and counters are for completed rows.
   const summary = runningCall
     ? describeRunningCall(runningCall, t)
-    : calls.length > 0
-      ? thinkingChars > 0
-        ? `${t("thinking.label")}${locale.startsWith("zh") ? "、" : ", "}${summarizeCompletedCalls(calls, t, locale)}`
-        : summarizeCompletedCalls(calls, t, locale)
-      : t("thinking.done", { count: thinkingChars });
+    : awaitingFollowup
+      ? t("thinking.analyzing")
+      : calls.length > 0
+        ? thinkingChars > 0
+          ? `${t("thinking.label")}${locale.startsWith("zh") ? "、" : ", "}${summarizeCompletedCalls(calls, t, locale)}`
+          : summarizeCompletedCalls(calls, t, locale)
+        : t("thinking.done", { count: thinkingChars });
 
   return (
     <div className="my-0.5 flex flex-col">
@@ -234,18 +236,11 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
             className="ml-1"
           />
         )}
-        {runningCall ? (
-          <span className="inline-flex items-center rounded-full bg-accent-subtle px-1.5 py-0 text-[10px] leading-4 font-medium text-accent shrink-0 tabular-nums">
-            {runningCall.status === "streamingArgs"
-              ? t("tool.status.preparing")
-              : t("tool.status.running")}{" "}
-            · {t("tool.groupProgress", { done: completedCount, total: calls.length })}
-          </span>
-        ) : awaitingFollowup ? (
+        {runningCall && runningCall.status === "streamingArgs" ? (
           <span className="inline-flex items-center rounded-full bg-accent-subtle px-1.5 py-0 text-[10px] leading-4 font-medium text-accent shrink-0">
-            {t("session.status.waitingModel")}
+            {t("tool.status.preparing")}
           </span>
-        ) : calls.length > 0 ? (
+        ) : !runningCall && !awaitingFollowup && calls.length > 0 ? (
           errorCount > 0 ? (
             <span className="text-[11px] text-danger shrink-0">
               {t("tool.failedCount", { count: errorCount })}

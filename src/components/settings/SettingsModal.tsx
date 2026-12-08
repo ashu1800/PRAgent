@@ -56,6 +56,7 @@ import { ProjectMcpSettings } from "./ProjectMcpSettings";
 import { WebSearchSettings } from "./WebSearchSettings";
 import { ScheduleSettings } from "./ScheduleSettings";
 import { ExperienceSettingsSection } from "./ExperienceSettingsSection";
+import { SettingsGroup } from "./SettingsGroup";
 import type { PiSettings, ShellOption, ThinkingLevel } from "@/types/ipc";
 
 interface NavItem {
@@ -219,6 +220,8 @@ export const SettingsModal: React.FC = () => {
   const setFontFamilySans = useAppStore((s) => s.setFontFamilySans);
   const fontFamilyMono = useAppStore((s) => s.fontFamilyMono);
   const setFontFamilyMono = useAppStore((s) => s.setFontFamilyMono);
+  const preferLocalAnthropicFonts = useAppStore((s) => s.preferLocalAnthropicFonts);
+  const setPreferLocalAnthropicFonts = useAppStore((s) => s.setPreferLocalAnthropicFonts);
   const motionMode = useAppStore((s) => s.motionMode);
   const setMotionMode = useAppStore((s) => s.setMotionMode);
   const groupToolCalls = useAppStore((s) => s.groupToolCalls);
@@ -239,9 +242,11 @@ export const SettingsModal: React.FC = () => {
   const availableUpdate = useUpdateStore((s) => s.availableUpdate);
   const updateProgressPct = useUpdateStore((s) => s.progressPct);
   const updateError = useUpdateStore((s) => s.error);
+  const downloadedVersion = useUpdateStore((s) => s.downloadedVersion);
+  const downloadingVersion = useUpdateStore((s) => s.downloadingVersion);
   const checkForUpdates = useUpdateStore((s) => s.checkForUpdates);
-  const installUpdate = useUpdateStore((s) => s.installUpdate);
-  const relaunchApp = useUpdateStore((s) => s.relaunchApp);
+  const downloadUpdate = useUpdateStore((s) => s.downloadUpdate);
+  const confirmUpdate = useUpdateStore((s) => s.confirmUpdate);
 
   const bundle = useConfigStore((s) => s.bundle);
   const saveSettings = useConfigStore((s) => s.saveSettings);
@@ -476,11 +481,11 @@ export const SettingsModal: React.FC = () => {
         aria-modal="true"
         aria-label={t("settings.title")}
         onClick={(e) => e.stopPropagation()}
-        className="pragent-animate-modal flex h-[84vh] w-full max-w-[940px] flex-col sm:flex-row overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-canvas dsw-shadow-popover"
+        className="pragent-animate-modal flex h-[86vh] w-full max-w-[1040px] flex-col sm:flex-row overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-canvas dsw-shadow-popover"
       >
         {/* Left Navigation Sidebar */}
-        <aside className="flex max-h-44 sm:max-h-none w-full sm:w-[224px] shrink-0 flex-col border-b sm:border-b-0 sm:border-r border-bd-subtle bg-sidebar p-3 select-none">
-          <div className="mb-3 flex h-8 items-center gap-2 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5">
+        <aside className="flex max-h-44 sm:max-h-none w-full sm:w-[236px] shrink-0 flex-col border-b sm:border-b-0 sm:border-r border-bd-subtle bg-sidebar p-3.5 select-none">
+          <div className="mb-4 flex h-9 items-center gap-2 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5">
             <Search className="h-3.5 w-3.5 shrink-0 text-tx-muted" strokeWidth={1.5} />
             <input
               type="text"
@@ -508,7 +513,7 @@ export const SettingsModal: React.FC = () => {
             )}
           </div>
 
-          <nav className="flex-1 space-y-4 overflow-y-auto">
+          <nav className="flex-1 space-y-5 overflow-y-auto">
             {filteredNavGroups.map((group) => (
               <div key={group.groupKey}>
                 <div className="mb-1 px-2.5 text-[11.5px] font-medium text-tx-muted">
@@ -522,7 +527,7 @@ export const SettingsModal: React.FC = () => {
                         key={id}
                         type="button"
                         onClick={() => openSettings(id)}
-                        className={`flex h-[30px] w-full items-center gap-2.5 rounded-[var(--ui-radius-pill)] px-2.5 text-left text-[13px] transition-colors cursor-pointer ${
+                        className={`flex h-[32px] w-full items-center gap-2.5 rounded-[var(--ui-radius-pill)] px-2.5 text-left text-[13px] transition-colors cursor-pointer ${
                           active
                             ? "bg-active text-tx-primary font-medium"
                             : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
@@ -559,7 +564,7 @@ export const SettingsModal: React.FC = () => {
             <X className="h-4 w-4" strokeWidth={1.5} />
           </button>
 
-          <div className="flex-1 min-h-0 overflow-y-auto px-8 py-6 text-[13px]">
+          <div className="flex-1 min-h-0 overflow-y-auto px-9 py-7 text-[13px]">
             {saveError && (
               <div className="mb-5 flex items-center justify-between gap-2 rounded-[var(--ui-radius-card)] bg-danger-bg px-3 py-2 text-xs text-danger">
                 <span className="break-words">{saveError}</span>
@@ -574,237 +579,247 @@ export const SettingsModal: React.FC = () => {
             )}
 
             {section === "general" && (
-              <div className="max-w-[640px] space-y-7">
-                <section>
-                  <h3 className="mb-1 text-[14px] font-semibold text-tx-primary">
-                    {t("settings.nav.general")}
-                  </h3>
-                  <div>
-                    <SettingRow title={t("settings.language")}>
-                      <div className={segmentedWrap}>
-                        {(
-                          [
-                            { id: "zh-CN", label: "简体中文" },
-                            { id: "en", label: "English" },
-                          ] as const
-                        ).map((item) => (
-                          <button
-                            key={item.id}
-                            type="button"
-                            aria-pressed={locale === item.id}
-                            onClick={() => setLocale(item.id)}
-                            className={`rounded-[5px] px-2.5 py-1 text-[12px] transition-colors cursor-pointer ${
-                              locale === item.id
-                                ? "bg-active text-tx-primary font-medium"
-                                : "text-tx-secondary hover:text-tx-primary"
-                            }`}
-                          >
-                            {item.label}
-                          </button>
-                        ))}
-                      </div>
-                    </SettingRow>
-                  </div>
-                </section>
+              <div className="max-w-[720px] space-y-4">
+                <SettingsGroup
+                  title={t("settings.group.basics")}
+                  description={t("settings.group.basicsDesc")}
+                >
+                  <SettingRow title={t("settings.language")}>
+                    <div className={segmentedWrap}>
+                      {(
+                        [
+                          { id: "zh-CN", label: "简体中文" },
+                          { id: "en", label: "English" },
+                        ] as const
+                      ).map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          aria-pressed={locale === item.id}
+                          onClick={() => setLocale(item.id)}
+                          className={`rounded-[5px] px-2.5 py-1 text-[12px] transition-colors cursor-pointer ${
+                            locale === item.id
+                              ? "bg-active text-tx-primary font-medium"
+                              : "text-tx-secondary hover:text-tx-primary"
+                          }`}
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                  </SettingRow>
 
-                <section>
-                  <h3 className="mb-1 text-[14px] font-semibold text-tx-primary">
-                    {t("settings.section.appearance")}
-                  </h3>
-                  <div>
-                    <SettingRow title={t("settings.theme")}>
-                      <div className={segmentedWrap}>
-                        {(
-                          [
-                            { id: "system", label: t("settings.theme.system"), Icon: Monitor },
-                            { id: "light", label: t("settings.theme.light"), Icon: Sun },
-                            { id: "dark", label: t("settings.theme.dark"), Icon: Moon },
-                          ] as const
-                        ).map(({ id, label, Icon }) => (
-                          <button
-                            key={id}
-                            type="button"
-                            onClick={() => setTheme(id)}
-                            title={label}
-                            aria-label={label}
-                            aria-pressed={theme === id}
-                            className={`flex h-6 w-7 items-center justify-center rounded-[5px] transition-colors cursor-pointer ${
-                              theme === id
-                                ? "bg-active text-tx-primary"
-                                : "text-tx-tertiary hover:text-tx-primary"
-                            }`}
-                          >
-                            <Icon className="h-3.5 w-3.5" strokeWidth={1.5} />
-                          </button>
-                        ))}
-                      </div>
-                    </SettingRow>
+                  <SettingRow title={t("settings.theme")}>
+                    <div className={segmentedWrap}>
+                      {(
+                        [
+                          { id: "system", label: t("settings.theme.system"), Icon: Monitor },
+                          { id: "light", label: t("settings.theme.light"), Icon: Sun },
+                          { id: "dark", label: t("settings.theme.dark"), Icon: Moon },
+                        ] as const
+                      ).map(({ id, label, Icon }) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => setTheme(id)}
+                          title={label}
+                          aria-label={label}
+                          aria-pressed={theme === id}
+                          className={`flex h-6 w-7 items-center justify-center rounded-[5px] transition-colors cursor-pointer ${
+                            theme === id
+                              ? "bg-active text-tx-primary"
+                              : "text-tx-tertiary hover:text-tx-primary"
+                          }`}
+                        >
+                          <Icon className="h-3.5 w-3.5" strokeWidth={1.5} />
+                        </button>
+                      ))}
+                    </div>
+                  </SettingRow>
 
-                    <SettingRow
-                      title={
-                        <span className="inline-flex items-center gap-2">
-                          <span>{t("settings.fontSize")}</span>
-                          <span className="font-mono text-[11px] font-normal text-tx-muted tabular-nums">
-                            {fontSize}px
-                          </span>
+                  <SettingRow
+                    title={
+                      <span className="inline-flex items-center gap-2">
+                        <span>{t("settings.fontSize")}</span>
+                        <span className="font-mono text-[11px] font-normal text-tx-muted tabular-nums">
+                          {fontSize}px
                         </span>
-                      }
-                    >
-                      <div className="inline-flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setFontSize(fontSize - 1)}
-                          disabled={fontSize <= 12}
-                          title={t("settings.fontSizeDecrease")}
-                          aria-label={t("settings.fontSizeDecrease")}
-                          className="flex h-6 w-6 items-center justify-center rounded-[5px] border border-bd-subtle bg-composer text-tx-secondary transition-colors cursor-pointer hover:bg-active hover:text-tx-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-composer disabled:hover:text-tx-secondary"
-                        >
-                          <Minus className="h-3.5 w-3.5" strokeWidth={1.75} />
-                        </button>
-                        <input
-                          type="range"
-                          min={12}
-                          max={17}
-                          step={1}
-                          value={fontSize}
-                          aria-label={t("settings.fontSize")}
-                          onChange={(e) => setFontSize(Number(e.target.value))}
-                          className="w-36 accent-[var(--ui-accent)] cursor-pointer"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setFontSize(fontSize + 1)}
-                          disabled={fontSize >= 17}
-                          title={t("settings.fontSizeIncrease")}
-                          aria-label={t("settings.fontSizeIncrease")}
-                          className="flex h-6 w-6 items-center justify-center rounded-[5px] border border-bd-subtle bg-composer text-tx-secondary transition-colors cursor-pointer hover:bg-active hover:text-tx-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-composer disabled:hover:text-tx-secondary"
-                        >
-                          <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
-                        </button>
-                      </div>
-                    </SettingRow>
-
-                    <SettingRow
-                      title={t("settings.customSansFont")}
-                      description={t("settings.customSansFontPlaceholder")}
-                    >
+                      </span>
+                    }
+                  >
+                    <div className="inline-flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setFontSize(fontSize - 1)}
+                        disabled={fontSize <= 12}
+                        title={t("settings.fontSizeDecrease")}
+                        aria-label={t("settings.fontSizeDecrease")}
+                        className="flex h-6 w-6 items-center justify-center rounded-[5px] border border-bd-subtle bg-composer text-tx-secondary transition-colors cursor-pointer hover:bg-active hover:text-tx-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-composer disabled:hover:text-tx-secondary"
+                      >
+                        <Minus className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      </button>
                       <input
-                        type="text"
-                        aria-label={t("settings.customSansFont")}
-                        value={fontFamilySans}
-                        onChange={(e) => setFontFamilySans(e.target.value)}
-                        placeholder={t("settings.customSansFontPlaceholder")}
-                        className="w-56 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-[12px] text-tx-primary placeholder:text-tx-muted outline-none focus:border-accent"
+                        type="range"
+                        min={12}
+                        max={17}
+                        step={1}
+                        value={fontSize}
+                        aria-label={t("settings.fontSize")}
+                        onChange={(e) => setFontSize(Number(e.target.value))}
+                        className="w-36 accent-[var(--ui-accent)] cursor-pointer"
                       />
-                    </SettingRow>
+                      <button
+                        type="button"
+                        onClick={() => setFontSize(fontSize + 1)}
+                        disabled={fontSize >= 17}
+                        title={t("settings.fontSizeIncrease")}
+                        aria-label={t("settings.fontSizeIncrease")}
+                        className="flex h-6 w-6 items-center justify-center rounded-[5px] border border-bd-subtle bg-composer text-tx-secondary transition-colors cursor-pointer hover:bg-active hover:text-tx-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-composer disabled:hover:text-tx-secondary"
+                      >
+                        <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      </button>
+                    </div>
+                  </SettingRow>
 
-                    <SettingRow
-                      title={t("settings.customMonoFont")}
-                      description={t("settings.customMonoFontPlaceholder")}
-                    >
-                      <input
-                        type="text"
-                        aria-label={t("settings.customMonoFont")}
-                        value={fontFamilyMono}
-                        onChange={(e) => setFontFamilyMono(e.target.value)}
-                        placeholder={t("settings.customMonoFontPlaceholder")}
-                        className="w-56 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 font-mono text-[12px] text-tx-primary placeholder:text-tx-muted outline-none focus:border-accent"
-                      />
-                    </SettingRow>
+                  <SettingRow
+                    title={t("settings.motion")}
+                    description={t("settings.motionDesc")}
+                  >
+                    <div className={segmentedWrap}>
+                      {(
+                        [
+                          { id: "system", label: t("settings.motion.system") },
+                          { id: "reduced", label: t("settings.motion.reduced") },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-pressed={motionMode === opt.id}
+                          onClick={() => setMotionMode(opt.id)}
+                          className={`rounded-[5px] px-2.5 py-1 text-[12px] transition-colors cursor-pointer ${
+                            motionMode === opt.id
+                              ? "bg-active text-tx-primary font-medium"
+                              : "text-tx-secondary hover:text-tx-primary"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </SettingRow>
+                </SettingsGroup>
 
-                    <SettingRow
-                      title={t("settings.motion")}
-                      description={t("settings.motionDesc")}
-                    >
-                      <div className={segmentedWrap}>
-                        {(
-                          [
-                            { id: "system", label: t("settings.motion.system") },
-                            { id: "reduced", label: t("settings.motion.reduced") },
-                          ] as const
-                        ).map((opt) => (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            aria-pressed={motionMode === opt.id}
-                            onClick={() => setMotionMode(opt.id)}
-                            className={`rounded-[5px] px-2.5 py-1 text-[12px] transition-colors cursor-pointer ${
-                              motionMode === opt.id
-                                ? "bg-active text-tx-primary font-medium"
-                                : "text-tx-secondary hover:text-tx-primary"
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
-                      </div>
-                    </SettingRow>
-                  </div>
-                </section>
+                <SettingsGroup
+                  title={t("settings.experience.title")}
+                  description={t("settings.group.experienceDesc")}
+                  collapsible
+                  defaultOpen={false}
+                >
+                  <ExperienceSettingsSection />
 
-                <ExperienceSettingsSection />
+                  <SettingRow
+                    asLabel
+                    title={t("settings.preferLocalAnthropicFonts")}
+                    description={t("settings.preferLocalAnthropicFontsDesc")}
+                  >
+                    <ToggleSwitch
+                      checked={preferLocalAnthropicFonts}
+                      onChange={setPreferLocalAnthropicFonts}
+                    />
+                  </SettingRow>
 
-                <section>
-                  <h3 className="mb-1 text-[14px] font-semibold text-tx-primary">
-                    {t("settings.section.behavior")}
-                  </h3>
-                  <div>
-                    <SettingRow
-                      asLabel
-                      title={t("settings.hideThinking")}
-                      description={t("settings.hideThinkingDesc")}
-                    >
-                      <ToggleSwitch
-                        disabled={saving}
-                        checked={Boolean(globalSettings.hideThinkingBlock)}
-                        onChange={(checked) => updateGlobal({ hideThinkingBlock: checked })}
-                      />
-                    </SettingRow>
+                  <SettingRow
+                    title={t("settings.customSansFont")}
+                    description={t("settings.customSansFontPlaceholder")}
+                  >
+                    <input
+                      type="text"
+                      aria-label={t("settings.customSansFont")}
+                      value={fontFamilySans}
+                      onChange={(e) => setFontFamilySans(e.target.value)}
+                      placeholder={t("settings.customSansFontPlaceholder")}
+                      className="w-56 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-[12px] text-tx-primary placeholder:text-tx-muted outline-none focus:border-accent"
+                    />
+                  </SettingRow>
 
-                    <SettingRow
-                      asLabel
-                      title={t("settings.groupToolCalls")}
-                      description={t("settings.groupToolCallsDesc")}
-                    >
-                      <ToggleSwitch
-                        checked={groupToolCalls}
-                        onChange={(checked) => setGroupToolCalls(checked)}
-                      />
-                    </SettingRow>
+                  <SettingRow
+                    title={t("settings.customMonoFont")}
+                    description={t("settings.customMonoFontPlaceholder")}
+                  >
+                    <input
+                      type="text"
+                      aria-label={t("settings.customMonoFont")}
+                      value={fontFamilyMono}
+                      onChange={(e) => setFontFamilyMono(e.target.value)}
+                      placeholder={t("settings.customMonoFontPlaceholder")}
+                      className="w-56 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 font-mono text-[12px] text-tx-primary placeholder:text-tx-muted outline-none focus:border-accent"
+                    />
+                  </SettingRow>
+                </SettingsGroup>
 
-                    <SettingRow
-                      asLabel
-                      title={t("settings.enableContextMenu")}
-                      description={t("settings.enableContextMenuDesc")}
-                    >
-                      <ToggleSwitch
-                        checked={enableContextMenu}
-                        onChange={(checked) => setEnableContextMenu(checked)}
-                      />
-                    </SettingRow>
+                <SettingsGroup
+                  title={t("settings.section.behavior")}
+                  description={t("settings.group.behaviorDesc")}
+                >
+                  <SettingRow
+                    asLabel
+                    title={t("settings.hideThinking")}
+                    description={t("settings.hideThinkingDesc")}
+                  >
+                    <ToggleSwitch
+                      disabled={saving}
+                      checked={Boolean(globalSettings.hideThinkingBlock)}
+                      onChange={(checked) => updateGlobal({ hideThinkingBlock: checked })}
+                    />
+                  </SettingRow>
 
-                    <SettingRow
-                      asLabel
-                      title={t("settings.systemNotifications")}
-                      description={t("settings.systemNotificationsDesc")}
-                    >
-                      <ToggleSwitch
-                        checked={systemNotifications}
-                        onChange={(checked) => {
-                          setSystemNotifications(checked);
-                          if (checked) void ensureNotificationPermission();
-                        }}
-                      />
-                    </SettingRow>
-                  </div>
-                </section>
+                  <SettingRow
+                    asLabel
+                    title={t("settings.groupToolCalls")}
+                    description={t("settings.groupToolCallsDesc")}
+                  >
+                    <ToggleSwitch
+                      checked={groupToolCalls}
+                      onChange={(checked) => setGroupToolCalls(checked)}
+                    />
+                  </SettingRow>
 
-                <section>
-                  <div className="mb-1 flex items-center justify-between gap-2">
-                    <h3 className="flex items-center gap-2 text-[14px] font-semibold text-tx-primary">
+                  <SettingRow
+                    asLabel
+                    title={t("settings.enableContextMenu")}
+                    description={t("settings.enableContextMenuDesc")}
+                  >
+                    <ToggleSwitch
+                      checked={enableContextMenu}
+                      onChange={(checked) => setEnableContextMenu(checked)}
+                    />
+                  </SettingRow>
+
+                  <SettingRow
+                    asLabel
+                    title={t("settings.systemNotifications")}
+                    description={t("settings.systemNotificationsDesc")}
+                  >
+                    <ToggleSwitch
+                      checked={systemNotifications}
+                      onChange={(checked) => {
+                        setSystemNotifications(checked);
+                        if (checked) void ensureNotificationPermission();
+                      }}
+                    />
+                  </SettingRow>
+                </SettingsGroup>
+
+                <SettingsGroup
+                  title={
+                    <span className="inline-flex items-center gap-2">
                       <BrandLogo variant="badge" size={20} className="rounded-[5px]" />
                       <span>{t("settings.section.updates")}</span>
-                    </h3>
+                    </span>
+                  }
+                  description={`${t("settings.group.updatesDesc")} · v${currentVersion}`}
+                  action={
                     <button
                       type="button"
                       onClick={() => openUrl(releaseUrl).catch(() => {})}
@@ -813,127 +828,138 @@ export const SettingsModal: React.FC = () => {
                       <span>{t("settings.updates.githubReleases")}</span>
                       <ExternalLink className="h-3 w-3" />
                     </button>
-                  </div>
-                  <div>
-                    <SettingRow
-                      asLabel
-                      title={t("settings.updates.autoCheck")}
-                      description={t("settings.updates.autoCheckDesc")}
-                    >
-                      <ToggleSwitch
-                        checked={autoCheckUpdates}
-                        onChange={(checked) => setAutoCheckUpdates(checked)}
-                      />
-                    </SettingRow>
+                  }
+                  collapsible
+                  defaultOpen={false}
+                >
+                  <SettingRow
+                    asLabel
+                    title={t("settings.updates.autoCheck")}
+                    description={t("settings.updates.autoCheckDesc")}
+                  >
+                    <ToggleSwitch
+                      checked={autoCheckUpdates}
+                      onChange={(checked) => setAutoCheckUpdates(checked)}
+                    />
+                  </SettingRow>
 
-                    <SettingRow
-                      title={
-                        <span className="inline-flex items-center gap-2">
-                          <span>{t("settings.updates.currentVersion")}</span>
-                          <span className="rounded-md bg-active px-1.5 py-0.5 font-mono text-[11px] font-normal text-tx-secondary">
-                            v{currentVersion}
+                  <SettingRow
+                    title={t("settings.updates.currentVersion")}
+                    description={
+                      updateStatus === "up_to_date" ? (
+                        <span className="inline-flex items-center gap-1 text-success">
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          <span>{t("settings.updates.upToDate")}</span>
+                        </span>
+                      ) : updateStatus === "available" && availableUpdate ? (
+                        <span className="text-accent font-medium">
+                          {t("settings.updates.available", { version: availableUpdate.version })}
+                        </span>
+                      ) : updateStatus === "downloading" ? (
+                        <span className="text-accent">
+                          {t("settings.updates.downloading", { pct: updateProgressPct })}
+                          {downloadingVersion ? ` · v${downloadingVersion}` : ""}
+                        </span>
+                      ) : updateStatus === "ready" ? (
+                        <span className="inline-flex items-center gap-1 text-success">
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          <span>
+                            {t("settings.updates.installed")}
+                            {downloadedVersion ? ` · v${downloadedVersion}` : ""}
                           </span>
                         </span>
-                      }
-                      description={
-                        updateStatus === "up_to_date" ? (
-                          <span className="inline-flex items-center gap-1 text-success">
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                            <span>{t("settings.updates.upToDate")}</span>
-                          </span>
-                        ) : updateStatus === "available" && availableUpdate ? (
-                          <span className="text-accent font-medium">
-                            {t("settings.updates.available", { version: availableUpdate.version })}
-                          </span>
-                        ) : updateStatus === "downloading" ? (
-                          <span className="text-accent">
-                            {t("settings.updates.downloading", { pct: updateProgressPct })}
-                          </span>
-                        ) : updateStatus === "installed" ? (
-                          <span className="inline-flex items-center gap-1 text-success">
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                            <span>{t("settings.updates.installed")}</span>
-                          </span>
-                        ) : updateStatus === "error" && updateError ? (
-                          <span className="text-danger">{updateError}</span>
-                        ) : undefined
-                      }
-                    >
-                      <div className="flex items-center gap-2">
-                        {updateStatus === "installed" ? (
-                          <button
-                            type="button"
-                            onClick={() => void relaunchApp()}
-                            className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] bg-accent px-3 py-1.5 text-[12px] font-medium text-accent-fg hover:opacity-90 transition-opacity cursor-pointer"
-                          >
+                      ) : updateStatus === "installing" ? (
+                        <span className="text-accent">
+                          {t("settings.updates.installing")}
+                        </span>
+                      ) : updateStatus === "error" && updateError ? (
+                        <span className="text-danger">{updateError}</span>
+                      ) : undefined
+                    }
+                  >
+                    <div className="flex items-center gap-2">
+                      {updateStatus === "ready" ? (
+                        <button
+                          type="button"
+                          onClick={() => void confirmUpdate()}
+                          className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] bg-accent px-3 py-1.5 text-[12px] font-medium text-accent-fg hover:opacity-90 transition-opacity cursor-pointer"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          <span>{t("settings.updates.relaunch")}</span>
+                        </button>
+                      ) : updateStatus === "available" && availableUpdate ? (
+                        <button
+                          type="button"
+                          onClick={() => void downloadUpdate()}
+                          className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] bg-accent px-3 py-1.5 text-[12px] font-medium text-accent-fg hover:opacity-90 transition-opacity cursor-pointer"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          <span>{t("settings.updates.install")}</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={
+                            updateStatus === "checking" ||
+                            updateStatus === "downloading" ||
+                            updateStatus === "installing"
+                          }
+                          onClick={() => void checkForUpdates(false)}
+                          className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-3 py-1.5 text-[12px] text-tx-primary hover:bg-hover disabled:opacity-50 transition-colors cursor-pointer"
+                        >
+                          {updateStatus === "checking" ||
+                          updateStatus === "downloading" ||
+                          updateStatus === "installing" ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
                             <RefreshCw className="h-3.5 w-3.5" />
-                            <span>{t("settings.updates.relaunch")}</span>
-                          </button>
-                        ) : updateStatus === "available" && availableUpdate ? (
-                          <button
-                            type="button"
-                            onClick={() => void installUpdate()}
-                            className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] bg-accent px-3 py-1.5 text-[12px] font-medium text-accent-fg hover:opacity-90 transition-opacity cursor-pointer"
-                          >
-                            <Download className="h-3.5 w-3.5" />
-                            <span>{t("settings.updates.install")}</span>
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={updateStatus === "checking" || updateStatus === "downloading"}
-                            onClick={() => void checkForUpdates(false)}
-                            className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-3 py-1.5 text-[12px] text-tx-primary hover:bg-hover disabled:opacity-50 transition-colors cursor-pointer"
-                          >
-                            {updateStatus === "checking" || updateStatus === "downloading" ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <RefreshCw className="h-3.5 w-3.5" />
-                            )}
-                            <span>
-                              {updateStatus === "checking"
-                                ? t("settings.updates.checking")
-                                : updateStatus === "downloading"
-                                  ? t("settings.updates.downloading", { pct: updateProgressPct })
+                          )}
+                          <span>
+                            {updateStatus === "checking"
+                              ? t("settings.updates.checking")
+                              : updateStatus === "downloading"
+                                ? t("settings.updates.downloading", { pct: updateProgressPct })
+                                : updateStatus === "installing"
+                                  ? t("settings.updates.installing")
                                   : t("settings.updates.checkNow")}
-                            </span>
-                          </button>
-                        )}
-                      </div>
-                    </SettingRow>
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </SettingRow>
 
-                    {updateStatus === "downloading" && (
-                      <div className="py-2">
-                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--ui-track)]">
-                          <div
-                            className="h-full rounded-full bg-accent transition-all duration-150"
-                            style={{ width: `${updateProgressPct}%` }}
-                          />
+                  {updateStatus === "downloading" && (
+                    <div className="py-2">
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--ui-track)]">
+                        <div
+                          className="h-full rounded-full bg-accent transition-all duration-150"
+                          style={{ width: `${updateProgressPct}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {availableUpdate?.notes &&
+                    (updateStatus === "available" ||
+                      updateStatus === "downloading" ||
+                      updateStatus === "ready" ||
+                      updateStatus === "installing") && (
+                      <div className="my-2 rounded-[var(--ui-radius-card)] border border-bd-subtle bg-composer/70 px-3 py-2.5 text-[11.5px] text-tx-secondary">
+                        <div className="mb-1 font-medium text-tx-secondary">
+                          {t("settings.updates.notesLabel")}
                         </div>
+                        <ReleaseNotes
+                          notes={availableUpdate.notes}
+                          className="max-h-56 overflow-y-auto"
+                        />
                       </div>
                     )}
-
-                    {availableUpdate?.notes &&
-                      (updateStatus === "available" ||
-                        updateStatus === "downloading" ||
-                        updateStatus === "installed") && (
-                        <div className="mt-2 rounded-[var(--ui-radius-card)] border border-bd-subtle bg-composer/70 px-3 py-2.5 text-[11.5px] text-tx-secondary">
-                          <div className="mb-1 font-medium text-tx-secondary">
-                            {t("settings.updates.notesLabel")}
-                          </div>
-                          <ReleaseNotes
-                            notes={availableUpdate.notes}
-                            className="max-h-56 overflow-y-auto"
-                          />
-                        </div>
-                      )}
-                  </div>
-                </section>
+                </SettingsGroup>
               </div>
             )}
 
             {section === "agent" && (
-              <div className="max-w-[640px] space-y-7">
+              <div className="max-w-[720px] space-y-7">
                 <section>
                   <h3 className="mb-1 text-[14px] font-semibold text-tx-primary">
                     {t("settings.nav.agent")}
@@ -1209,16 +1235,12 @@ export const SettingsModal: React.FC = () => {
                 </section>
 
                 {/* Subagents */}
-                <section>
-                  <div className="mb-1">
-                    <h3 className="text-[14px] font-semibold text-tx-primary">
-                      {t("settings.subagent")}
-                    </h3>
-                    <div className="mt-0.5 text-[12px] text-tx-muted">
-                      {t("settings.subagentDesc")}
-                    </div>
-                  </div>
-                  <div>
+                <SettingsGroup
+                  title={t("settings.subagent")}
+                  description={t("settings.subagentDesc")}
+                  collapsible
+                  defaultOpen={false}
+                >
 
                   <SettingRow asLabel title={t("settings.subagentEnabled")}>
                     <ToggleSwitch
@@ -1420,8 +1442,7 @@ export const SettingsModal: React.FC = () => {
                       className="w-24 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1 text-right font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
                     />
                   </SettingRow>
-                  </div>
-                </section>
+                </SettingsGroup>
               </div>
             )}
 
@@ -1430,7 +1451,7 @@ export const SettingsModal: React.FC = () => {
             {section === "progressRules" && <ProgressRulesSettings />}
 
             {section === "hotkeys" && (
-              <div className="max-w-[640px] space-y-4 text-xs">
+              <div className="max-w-[720px] space-y-4 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <h3 className="text-[14px] font-semibold text-tx-primary">{t("hotkeys.title")}</h3>
@@ -1479,28 +1500,28 @@ export const SettingsModal: React.FC = () => {
             )}
 
             {section === "models" && (
-              <div className="max-w-[680px]">
+              <div className="max-w-[720px]">
                 <ModelsSettings />
               </div>
             )}
             {section === "instructions" && (
-              <div className="max-w-[700px]">
+              <div className="max-w-[760px]">
                 <InstructionsSettings />
               </div>
             )}
             {section === "skills" && (
-              <div className="max-w-[680px]">
+              <div className="max-w-[720px]">
                 <SkillsSettings />
               </div>
             )}
             {section === "mcp" && (
-              <div className="max-w-[680px] space-y-4">
+              <div className="max-w-[720px] space-y-4">
                 <McpSettings />
                 {cwd && <ProjectMcpSettings key={cwd} cwd={cwd} />}
               </div>
             )}
             {section === "archived" && (
-              <div className="max-w-[680px]">
+              <div className="max-w-[720px]">
                 <ArchivedSessionsSettings />
               </div>
             )}

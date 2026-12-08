@@ -124,13 +124,19 @@ export function ComposerInput({
       {smoothCaretEnabled && caret.visible && (
         <span
           aria-hidden="true"
-          data-typing={caret.typing ? "true" : "false"}
           className="dsh-smooth-caret top-0 left-0"
           style={{
             height: `${caret.height}px`,
             transform: `translate3d(${caret.x}px, ${caret.y}px, 0)`,
           }}
-        />
+        >
+          <span
+            key={caret.blinkKey}
+            data-blink-key={caret.blinkKey}
+            data-typing={caret.typing ? "true" : "false"}
+            className="dsh-smooth-caret-blink"
+          />
+        </span>
       )}
     </div>
   );

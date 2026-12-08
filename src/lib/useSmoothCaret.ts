@@ -7,6 +7,8 @@ export interface SmoothCaretState {
   x: number;
   y: number;
   height: number;
+  /** Remounts the blink layer so navigation always starts from the visible phase. */
+  blinkKey: number;
 }
 
 interface BreakAnchor {
@@ -59,6 +61,7 @@ export function useSmoothCaret(
     x: 0,
     y: 0,
     height: 18,
+    blinkKey: 0,
   });
   const idleTimerRef = useRef<number | null>(null);
   const typingUntilRef = useRef<number>(0);
@@ -194,13 +197,23 @@ export function useSmoothCaret(
           typingUntilRef.current = now + 480;
         }
         const effectiveTyping = isTyping || now < typingUntilRef.current;
+        const nextX = Math.max(0, viewportBox.left - wRect.left);
+        const nextY = viewportBox.top - wRect.top;
+        const nextHeight = viewportBox.height;
 
-        setCaret({
-          visible: true,
-          typing: effectiveTyping,
-          x: Math.max(0, Math.round(viewportBox.left - wRect.left)),
-          y: Math.round(viewportBox.top - wRect.top),
-          height: viewportBox.height,
+        setCaret((prev) => {
+          const moved =
+            Math.abs(prev.x - nextX) > 0.1 ||
+            Math.abs(prev.y - nextY) > 0.1 ||
+            Math.abs(prev.height - nextHeight) > 0.5;
+          return {
+            visible: true,
+            typing: effectiveTyping,
+            x: nextX,
+            y: nextY,
+            height: nextHeight,
+            blinkKey: moved ? prev.blinkKey + 1 : prev.blinkKey,
+          };
         });
 
         if (isTyping) {

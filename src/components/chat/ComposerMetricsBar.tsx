@@ -337,32 +337,32 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
 
           <div className="mt-2.5 space-y-1.5 text-tx-secondary">
             <div className="text-[10.5px] font-medium text-tx-muted">
-              {t("stats.composer.latestCall")}
+              {t("stats.composer.sessionUsage")}
             </div>
             <div className="flex items-center justify-between gap-2">
               <span>{t("chat.usage.uncached")}</span>
               <span className="font-mono tabular-nums text-tx-primary">
-                {formatContextTokens(metrics.latestInput)}
+                {formatContextTokens(metrics.totalInput)}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
               <span>{t("chat.usage.cacheRead")}</span>
               <span className="font-mono tabular-nums text-success">
-                {formatContextTokens(metrics.latestCacheRead)}
+                {formatContextTokens(metrics.totalCacheRead)}
               </span>
             </div>
-            {metrics.latestCacheWrite > 0 && (
+            {metrics.totalCacheWrite > 0 && (
               <div className="flex items-center justify-between gap-2">
                 <span>{t("chat.usage.cacheWrite")}</span>
                 <span className="font-mono tabular-nums text-tx-primary">
-                  {formatContextTokens(metrics.latestCacheWrite)}
+                  {formatContextTokens(metrics.totalCacheWrite)}
                 </span>
               </div>
             )}
             <div className="flex items-center justify-between gap-2">
               <span>{t("chat.usage.output")}</span>
               <span className="font-mono tabular-nums text-tx-primary">
-                {formatContextTokens(metrics.latestOutput)}
+                {formatContextTokens(metrics.totalOutput)}
               </span>
             </div>
           </div>

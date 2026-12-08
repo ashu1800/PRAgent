@@ -4,7 +4,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, State};
-use tauri_plugin_updater::UpdaterExt;
+use tauri_plugin_updater::{Update, UpdaterExt};
+use tokio::sync::Mutex;
 
 use crate::agent::state::AppRuntimeState;
 use crate::error::{AppError, AppResult};
@@ -28,6 +29,7 @@ pub enum UpdateDownloadEvent {
     Started {
         #[serde(rename = "contentLength")]
         content_length: Option<u64>,
+        version: String,
     },
     Progress {
         #[serde(rename = "chunkLength")]
@@ -37,6 +39,30 @@ pub enum UpdateDownloadEvent {
     },
     Finished,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDownloadResult {
+    pub version: String,
+    pub date: Option<String>,
+    pub notes: Option<String>,
+    pub release_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInstallResult {
+    pub version: String,
+}
+
+/// The verified package stays in memory until the user explicitly confirms the restart.
+struct PendingUpdate {
+    update: Update,
+    bytes: Vec<u8>,
+}
+
+#[derive(Default)]
+pub struct PendingUpdateStore(Mutex<Option<PendingUpdate>>);
 
 pub fn normalize_updater_error_message(raw: &str) -> String {
     let lower = raw.to_ascii_lowercase();
@@ -86,31 +112,56 @@ pub async fn app_check_update(app: AppHandle) -> AppResult<UpdateCheckResult> {
 }
 
 #[tauri::command]
-pub async fn app_download_and_install_update(
+pub async fn app_download_update(
     app: AppHandle,
     channel: Channel<UpdateDownloadEvent>,
-) -> AppResult<()> {
+    state: State<'_, PendingUpdateStore>,
+) -> AppResult<UpdateDownloadResult> {
     let updater = app
         .updater()
         .map_err(|e| AppError::Updater(normalize_updater_error_message(&e.to_string())))?;
+
+    // Keep downloads and installs serialized. A newer release discovered while the user is
+    // still deciding replaces the previously cached package instead of racing it.
+    let mut slot = state.0.lock().await;
     let update = updater
         .check()
         .await
         .map_err(|e| AppError::Updater(normalize_updater_error_message(&e.to_string())))?
         .ok_or_else(|| AppError::Updater("当前已是最新版本，无需更新。".to_string()))?;
 
+    let version = update.version.clone();
+    let date = update.date.map(|d| d.to_string());
+    let notes = update.body.clone();
+
+    if let Some(pending) = slot.as_ref() {
+        if pending.update.version == version {
+            let _ = channel.send(UpdateDownloadEvent::Finished);
+            return Ok(UpdateDownloadResult {
+                version,
+                date,
+                notes,
+                release_url: GITHUB_RELEASES_URL.to_string(),
+            });
+        }
+    }
+
     let mut started = false;
     let mut downloaded: u64 = 0;
+    let started_version = version.clone();
 
     let ch_progress = channel.clone();
     let ch_finish = channel.clone();
 
-    update
-        .download_and_install(
+    let bytes = update
+        .download(
             move |chunk_length, content_length| {
                 if !started {
                     started = true;
-                    let _ = ch_progress.send(UpdateDownloadEvent::Started { content_length });
+                    let _ = ch_progress.send(UpdateDownloadEvent::Started {
+                        content_length,
+                        version: started_version.clone(),
+                    });
                 }
                 downloaded = downloaded.saturating_add(chunk_length as u64);
                 let _ = ch_progress.send(UpdateDownloadEvent::Progress {
@@ -126,7 +177,33 @@ pub async fn app_download_and_install_update(
         .await
         .map_err(|e| AppError::Updater(normalize_updater_error_message(&e.to_string())))?;
 
-    Ok(())
+    let result = UpdateDownloadResult {
+        version: version.clone(),
+        date,
+        notes,
+        release_url: GITHUB_RELEASES_URL.to_string(),
+    };
+    // Only replace the cached package after a fully verified download succeeds. If a newer
+    // download fails, the previous ready package remains available for the user.
+    *slot = Some(PendingUpdate { update, bytes });
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn app_install_update(
+    state: State<'_, PendingUpdateStore>,
+) -> AppResult<UpdateInstallResult> {
+    let mut slot = state.0.lock().await;
+    let pending = slot.as_ref().ok_or_else(|| {
+        AppError::Updater("更新包尚未下载完成，请等待下载完成后再试。".to_string())
+    })?;
+    let version = pending.update.version.clone();
+    pending
+        .update
+        .install(&pending.bytes)
+        .map_err(|e| AppError::Updater(normalize_updater_error_message(&e.to_string())))?;
+    *slot = None;
+    Ok(UpdateInstallResult { version })
 }
 
 #[tauri::command]

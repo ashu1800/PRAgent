@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   PanelLeft,
+  PanelRight,
   ArrowLeft,
   ArrowRight,
   Menu,
@@ -18,11 +19,6 @@ import {
   Monitor,
   Languages,
   Terminal,
-  Files,
-  GitCompare,
-  Compass,
-  ListTodo,
-  Cpu,
   Activity,
   ChevronDown,
   ChevronRight,
@@ -31,10 +27,8 @@ import {
   Trash2,
   Download,
   RefreshCw,
-  ShieldCheck,
 } from "lucide-react";
 import { DEFAULT_HOTKEYS, useAppStore } from "@/stores/useAppStore";
-import { useRulesStore } from "@/stores/useRulesStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useUpdateStore } from "@/stores/useUpdateStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
@@ -58,13 +52,8 @@ export const TitleBar: React.FC = () => {
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
   const openSettings = useAppStore((s) => s.openSettings);
-  const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
-  const activeWorkbenchTab = useAppStore((s) => s.activeWorkbenchTab);
   const workbenchOpen = useAppStore((s) => s.workbenchOpen);
   const setWorkbenchOpen = useAppStore((s) => s.setWorkbenchOpen);
-  // Per-session: no rules are "globally on" any more.
-  const customRulesActive = useSessionStore((s) => Boolean(s.current?.rules?.enabled));
-  const refreshRules = useRulesStore((s) => s.refresh);
   const sessionStatusOpen = useAppStore((s) => s.sessionStatusOpen);
   const sessionPanelFits = useAppStore((s) => s.sessionPanelFits);
   const setSessionStatusOpen = useAppStore((s) => s.setSessionStatusOpen);
@@ -90,17 +79,13 @@ export const TitleBar: React.FC = () => {
   );
   const renameSession = useSessionStore((s) => s.renameSession);
   const deleteSession = useSessionStore((s) => s.deleteSession);
-  useEffect(() => {
-    void refreshRules(sessionCwd || undefined, sessionId);
-  }, [refreshRules, sessionCwd, sessionId]);
   const cwd = useWorkspaceStore((s) => s.projectCwd);
   const updateStatus = useUpdateStore((s) => s.status);
   const availableUpdate = useUpdateStore((s) => s.availableUpdate);
   const updateProgressPct = useUpdateStore((s) => s.progressPct);
+  const downloadedVersion = useUpdateStore((s) => s.downloadedVersion);
   const dismissedVersion = useUpdateStore((s) => s.dismissedVersion);
-  const relaunchApp = useUpdateStore((s) => s.relaunchApp);
   const openUpdateModal = useUpdateStore((s) => s.openUpdateModal);
-  const startUpdateFlow = useUpdateStore((s) => s.startUpdateFlow);
 
   const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
   const [maximized, setMaximized] = useState(false);
@@ -685,7 +670,8 @@ export const TitleBar: React.FC = () => {
           titlebar is a deep drag region, so this spacer needs no drag attribute. */}
       <div className="h-full flex-1" />
 
-      {(updateStatus === "installed" ||
+      {(updateStatus === "ready" ||
+        updateStatus === "installing" ||
         updateStatus === "downloading" ||
         (updateStatus === "available" &&
           availableUpdate &&
@@ -693,35 +679,36 @@ export const TitleBar: React.FC = () => {
         <Tooltip
           side="bottom"
           content={
-            updateStatus === "installed"
-              ? t("settings.updates.installed")
-              : availableUpdate
-                ? t("settings.updates.available", { version: availableUpdate.version })
-                : t("settings.updates.checkNow")
+            updateStatus === "ready"
+              ? t("updater.sidebarInstalledTip", {
+                  version: downloadedVersion ?? availableUpdate?.version ?? "",
+                })
+              : updateStatus === "installing"
+                ? t("settings.updates.installing")
+                : availableUpdate
+                  ? t("updater.sidebarTip", { version: availableUpdate.version })
+                  : t("settings.updates.checkNow")
           }
         >
           <button
             type="button"
-            onClick={() => {
-              if (updateStatus === "installed") {
-                openUpdateModal();
-                void relaunchApp();
-              } else if (updateStatus === "downloading") {
-                openUpdateModal();
-              } else {
-                void startUpdateFlow();
-              }
-            }}
+            onClick={openUpdateModal}
             className={`mr-1.5 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
-              updateStatus === "installed"
+              updateStatus === "ready" || updateStatus === "installing"
                 ? "bg-success-bg text-success hover:opacity-90"
                 : "bg-accent-subtle text-accent hover:bg-accent/20"
             }`}
           >
-            {updateStatus === "installed" ? (
+            {updateStatus === "ready" || updateStatus === "installing" ? (
               <>
-                <RefreshCw className="h-3 w-3" />
-                <span>{t("titlebar.updateRelaunch")}</span>
+                <RefreshCw
+                  className={`h-3 w-3 ${updateStatus === "installing" ? "animate-spin" : ""}`}
+                />
+                <span>
+                  {updateStatus === "installing"
+                    ? t("titlebar.updateInstalling")
+                    : t("titlebar.updateRelaunch")}
+                </span>
               </>
             ) : updateStatus === "downloading" ? (
               <>
@@ -746,44 +733,17 @@ export const TitleBar: React.FC = () => {
 
       <div className="flex shrink-0 items-center gap-0.5">
         <TaskReminders />
-        {[
-          { id: "files" as const, label: t("wb.tab.files"), Icon: Files },
-          { id: "changes" as const, label: t("wb.tab.changes"), Icon: GitCompare },
-          { id: "terminal" as const, label: t("wb.tab.terminal"), Icon: Terminal },
-          { id: "plan" as const, label: t("wb.tab.plan"), Icon: Compass },
-          { id: "tasks" as const, label: t("wb.tab.tasks"), Icon: ListTodo },
-          { id: "context" as const, label: t("wb.tab.context"), Icon: Cpu },
-          { id: "rules" as const, label: t("wb.tab.rules"), Icon: ShieldCheck },
-        ].map(({ id, label, Icon }) => {
-          const active = workbenchOpen && activeWorkbenchTab === id;
-          return (
-            <Tooltip key={id} content={label} side="bottom">
-              <button
-                type="button"
-                onClick={() => {
-                  if (active) {
-                    setWorkbenchOpen(false);
-                  } else {
-                    setActiveWorkbenchTab(id);
-                  }
-                }}
-                className={`relative ${iconButton} ${
-                  active ? "bg-hover text-accent" : ""
-                }`}
-                aria-label={label}
-                aria-pressed={active}
-              >
-                <Icon className="h-[15px] w-[15px]" />
-                {id === "rules" && customRulesActive && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-success"
-                  />
-                )}
-              </button>
-            </Tooltip>
-          );
-        })}
+        <Tooltip content={t("header.workbenchTooltip")} side="bottom">
+          <button
+            type="button"
+            onClick={() => setWorkbenchOpen(!workbenchOpen)}
+            className={`${iconButton} ${workbenchOpen ? "bg-hover text-accent" : ""}`}
+            aria-label={t("header.workbenchTooltip")}
+            aria-pressed={workbenchOpen}
+          >
+            <PanelRight className="h-[15px] w-[15px]" strokeWidth={1.5} />
+          </button>
+        </Tooltip>
         {hasActiveConversation && (
           <Tooltip
             content={sessionPanelFits ? t("session.panel.title") : t("session.panel.tooNarrow")}

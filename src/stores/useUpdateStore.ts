@@ -8,7 +8,8 @@ export type UpdateStatus =
   | "up_to_date"
   | "available"
   | "downloading"
-  | "installed"
+  | "ready"
+  | "installing"
   | "error";
 
 export interface AvailableUpdateInfo {
@@ -23,6 +24,8 @@ interface UpdateStoreState {
   currentVersion: string;
   releaseUrl: string;
   availableUpdate: AvailableUpdateInfo | null;
+  downloadedVersion: string | null;
+  downloadingVersion: string | null;
   downloadedBytes: number;
   totalBytes: number | null;
   progressPct: number;
@@ -32,9 +35,8 @@ interface UpdateStoreState {
   modalOpen: boolean;
 
   checkForUpdates: (silent?: boolean) => Promise<UpdateCheckResult | null>;
-  installUpdate: () => Promise<boolean>;
-  startUpdateFlow: () => Promise<void>;
-  relaunchApp: () => Promise<void>;
+  downloadUpdate: (version?: string) => Promise<boolean>;
+  confirmUpdate: () => Promise<void>;
   openUpdateModal: () => void;
   closeUpdateModal: () => void;
   dismissBanner: () => void;
@@ -43,13 +45,22 @@ interface UpdateStoreState {
 const DEFAULT_RELEASES_URL = "https://github.com/ashu1800/PRAgent/releases";
 let updateCheckInFlight = false;
 let updateCheckSeq = 0;
-let relaunchTimer: number | null = null;
+let downloadInFlight = false;
+
+function deferredDownload(version: string) {
+  // Let the check command release its in-flight guard before starting the download.
+  window.setTimeout(() => {
+    void useUpdateStore.getState().downloadUpdate(version);
+  }, 0);
+}
 
 export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
   status: "idle",
   currentVersion: "0.4.27",
   releaseUrl: DEFAULT_RELEASES_URL,
   availableUpdate: null,
+  downloadedVersion: null,
+  downloadingVersion: null,
   downloadedBytes: 0,
   totalBytes: null,
   progressPct: 0,
@@ -60,7 +71,12 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
 
   async checkForUpdates(silent = false) {
     const curStatus = get().status;
-    if (updateCheckInFlight || curStatus === "checking" || curStatus === "downloading" || curStatus === "installed") {
+    if (
+      updateCheckInFlight ||
+      curStatus === "checking" ||
+      curStatus === "downloading" ||
+      curStatus === "installing"
+    ) {
       return null;
     }
     // Background polling is throttled; an explicit user check always goes through.
@@ -70,42 +86,72 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
     }
     updateCheckInFlight = true;
     const seq = ++updateCheckSeq;
-    if (!silent) {
+    if (!silent && curStatus !== "ready") {
       set({ status: "checking", error: null });
     }
     try {
       const res = await api.appCheckUpdate();
       if (seq !== updateCheckSeq) return null;
-      const latestStatus = get().status;
-      if (latestStatus === "downloading" || latestStatus === "installed") {
+      const latest = get();
+      if (latest.status === "downloading" || latest.status === "installing") {
         return res;
       }
       if (res.available && res.version) {
-        const dismissed = get().dismissedVersion;
+        const dismissed = latest.dismissedVersion;
+        const info: AvailableUpdateInfo = {
+          version: res.version,
+          date: res.date,
+          notes: res.notes,
+          releaseUrl: res.releaseUrl || DEFAULT_RELEASES_URL,
+        };
+        if (latest.status === "ready" && latest.downloadedVersion === res.version) {
+          // Already downloaded and still the newest release: keep the confirmation state.
+          set({
+            currentVersion: res.currentVersion,
+            releaseUrl: info.releaseUrl,
+            availableUpdate: info,
+            dismissedVersion: dismissed && dismissed !== res.version ? null : dismissed,
+            error: null,
+            lastCheckedAt: Date.now(),
+          });
+          return res;
+        }
+
         set({
           status: "available",
           currentVersion: res.currentVersion,
-          releaseUrl: res.releaseUrl || DEFAULT_RELEASES_URL,
-          availableUpdate: {
-            version: res.version,
-            date: res.date,
-            notes: res.notes,
-            releaseUrl: res.releaseUrl || DEFAULT_RELEASES_URL,
-          },
+          releaseUrl: info.releaseUrl,
+          availableUpdate: info,
           dismissedVersion: dismissed && dismissed !== res.version ? null : dismissed,
           error: null,
           lastCheckedAt: Date.now(),
         });
-      } else {
+        // Any newly discovered release is downloaded immediately. When a previously downloaded
+        // package is still waiting for confirmation, this replaces it with the latest release.
+        deferredDownload(res.version);
+        return res;
+      }
+
+      if (latest.status === "ready") {
+        // Keep the verified package ready even if the manifest is temporarily unavailable.
         set({
-          status: "up_to_date",
           currentVersion: res.currentVersion,
           releaseUrl: res.releaseUrl || DEFAULT_RELEASES_URL,
-          availableUpdate: null,
           error: null,
           lastCheckedAt: Date.now(),
         });
+        return res;
       }
+      set({
+        status: "up_to_date",
+        currentVersion: res.currentVersion,
+        releaseUrl: res.releaseUrl || DEFAULT_RELEASES_URL,
+        availableUpdate: null,
+        downloadedVersion: null,
+        downloadingVersion: null,
+        error: null,
+        lastCheckedAt: Date.now(),
+      });
       return res;
     } catch (err) {
       if (seq !== updateCheckSeq) return null;
@@ -116,12 +162,16 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
         set({ lastCheckedAt: Date.now() });
         return null;
       }
-      if (get().status !== "downloading" && get().status !== "installed") {
-        set({
-          status: "error",
-          error: msg,
-          lastCheckedAt: Date.now(),
-        });
+      if (get().status !== "downloading" && get().status !== "installing") {
+        if (get().status === "ready") {
+          set({ error: msg, lastCheckedAt: Date.now() });
+        } else {
+          set({
+            status: "error",
+            error: msg,
+            lastCheckedAt: Date.now(),
+          });
+        }
       }
       return null;
     } finally {
@@ -129,19 +179,33 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
     }
   },
 
-  async installUpdate() {
-    if (get().status === "downloading" || get().status === "installed") return false;
+  async downloadUpdate(version) {
+    const target = version ?? get().availableUpdate?.version;
+    if (!target) return false;
+    const state = get();
+    if (downloadInFlight || state.status === "downloading" || state.status === "installing") {
+      return false;
+    }
+    if (state.status === "ready" && state.downloadedVersion === target) {
+      return true;
+    }
+
+    downloadInFlight = true;
     set({
       status: "downloading",
+      downloadingVersion: target,
       downloadedBytes: 0,
       totalBytes: null,
       progressPct: 0,
       error: null,
     });
     try {
-      await api.appDownloadAndInstallUpdate((ev) => {
+      const result = await api.appDownloadUpdate((ev) => {
         if (ev.event === "started") {
+          const current = get().availableUpdate;
           set({
+            downloadingVersion: ev.version,
+            availableUpdate: current ? { ...current, version: ev.version } : current,
             totalBytes: ev.contentLength ?? null,
             downloadedBytes: 0,
             progressPct: 0,
@@ -161,45 +225,44 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
           set({ progressPct: 100 });
         }
       });
-      set({ status: "installed", progressPct: 100, error: null });
+      set({
+        status: "ready",
+        availableUpdate: {
+          version: result.version,
+          date: result.date,
+          notes: result.notes,
+          releaseUrl: result.releaseUrl || DEFAULT_RELEASES_URL,
+        },
+        downloadedVersion: result.version,
+        downloadingVersion: null,
+        progressPct: 100,
+        error: null,
+      });
       return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      set({ status: "error", error: msg });
+      set({
+        status: "error",
+        downloadingVersion: null,
+        error: msg,
+      });
       return false;
+    } finally {
+      downloadInFlight = false;
     }
   },
 
-  async startUpdateFlow() {
-    set({ modalOpen: true });
-    const state = get();
-    if (state.status === "installed") {
-      await state.relaunchApp();
-      return;
-    }
-    if (state.status === "downloading") {
-      return;
-    }
-    const ok = await state.installUpdate();
-    if (ok) {
-      if (relaunchTimer !== null) {
-        window.clearTimeout(relaunchTimer);
-      }
-      relaunchTimer = window.setTimeout(() => {
-        relaunchTimer = null;
-        // The user may have closed the progress modal during the grace period; do not relaunch
-        // underneath them, the modal's "Relaunch" button still calls startUpdateFlow again.
-        if (get().modalOpen) void get().relaunchApp();
-      }, 800);
-    }
-  },
-
-  async relaunchApp() {
+  async confirmUpdate() {
+    if (get().status !== "ready" || !get().downloadedVersion) return;
+    set({ status: "installing", error: null });
     try {
+      await api.appInstallUpdate();
+      // On Windows the installer exits the process before this resolves. On macOS/Linux the
+      // package is installed in place, so gracefully restart to boot the new version.
       await api.appRelaunch();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      set({ status: "error", error: msg });
+      set({ status: "ready", error: msg });
     }
   },
 
@@ -208,10 +271,6 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
   },
 
   closeUpdateModal() {
-    if (relaunchTimer !== null) {
-      window.clearTimeout(relaunchTimer);
-      relaunchTimer = null;
-    }
     set({ modalOpen: false });
   },
 

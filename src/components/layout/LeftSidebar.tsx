@@ -25,6 +25,8 @@ import {
   ExternalLink,
   Archive,
   Trash2,
+  Download,
+  RefreshCw,
 } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
@@ -423,9 +425,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const updateStatus = useUpdateStore((s) => s.status);
   const availableUpdate = useUpdateStore((s) => s.availableUpdate);
   const updateProgressPct = useUpdateStore((s) => s.progressPct);
+  const downloadedVersion = useUpdateStore((s) => s.downloadedVersion);
   const openUpdateModal = useUpdateStore((s) => s.openUpdateModal);
-  const startUpdateFlow = useUpdateStore((s) => s.startUpdateFlow);
-  const relaunchApp = useUpdateStore((s) => s.relaunchApp);
   const { t } = useI18n();
 
   const collapsed = forceExpanded ? false : sidebarCollapsed;
@@ -1662,44 +1663,47 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
         {(updateStatus === "available" ||
           updateStatus === "downloading" ||
-          updateStatus === "installed") && (
+          updateStatus === "ready" ||
+          updateStatus === "installing") && (
           <Tooltip
             content={
-              updateStatus === "installed"
-                ? t("updater.sidebarInstalledTip")
-                : t("updater.sidebarTip", { version: availableUpdate?.version ?? "" })
+              updateStatus === "ready"
+                ? t("updater.sidebarInstalledTip", {
+                    version: downloadedVersion ?? availableUpdate?.version ?? "",
+                  })
+                : updateStatus === "installing"
+                  ? t("settings.updates.installing")
+                  : t("updater.sidebarTip", { version: availableUpdate?.version ?? "" })
             }
           >
             <button
               type="button"
-              onClick={() => {
-                if (updateStatus === "installed") {
-                  openUpdateModal();
-                  void relaunchApp();
-                } else if (updateStatus === "downloading") {
-                  openUpdateModal();
-                } else {
-                  void startUpdateFlow();
-                }
-              }}
+              onClick={openUpdateModal}
               className={`inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] font-medium transition-colors cursor-pointer ${
-                updateStatus === "installed"
+                updateStatus === "ready" || updateStatus === "installing"
                   ? "bg-success-bg text-success hover:opacity-90"
                   : "border border-accent/30 bg-accent-subtle text-accent hover:bg-accent/20"
               }`}
             >
-              <span
-                aria-hidden="true"
-                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                  updateStatus === "installed" ? "bg-success" : "bg-accent"
-                }`}
-              />
+              {updateStatus === "ready" || updateStatus === "installing" ? (
+                <RefreshCw
+                  className={`h-3 w-3 shrink-0 ${
+                    updateStatus === "installing" ? "animate-spin" : ""
+                  }`}
+                />
+              ) : (
+                <Download
+                  className={`h-3 w-3 shrink-0 ${updateStatus === "downloading" ? "animate-pulse" : ""}`}
+                />
+              )}
               <span className="tabular-nums">
                 {updateStatus === "downloading"
                   ? t("updater.sidebarDownloading", { pct: updateProgressPct })
-                  : updateStatus === "installed"
+                  : updateStatus === "ready"
                     ? t("updater.sidebarReady")
-                    : t("updater.sidebarNewVersion")}
+                    : updateStatus === "installing"
+                      ? t("titlebar.updateInstalling")
+                      : t("updater.sidebarNewVersion")}
               </span>
             </button>
           </Tooltip>

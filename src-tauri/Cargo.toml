@@ -1,6 +1,6 @@
 [package]
 name = "pragent"
-version = "0.4.38"
+version = "0.4.39"
 description = "Pi-compatible native coding agent with DSH-inspired workbench UI"
 authors = ["PRAgent"]
 edition = "2021"
@@ -29,6 +29,7 @@ tauri-plugin-clipboard-manager = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 tauri-plugin-notification = "2"
+tauri-plugin-window-state = "2"
 
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }

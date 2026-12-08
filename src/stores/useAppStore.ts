@@ -92,7 +92,10 @@ interface AppStoreState {
   systemNotifications: boolean;
   experience: ExperiencePrefs;
 
-  hydrateFromPrefs: (prefs: UiPreferences) => void;
+  hydrateFromPrefs: (
+    prefs: UiPreferences,
+    options?: { preserveSessionPanel?: boolean }
+  ) => void;
   setExperiencePrefs: (patch: Partial<ExperiencePrefs>) => void;
   setLocale: (locale: AppLocale) => void;
   setTheme: (theme: "system" | "light" | "dark") => void;
@@ -291,6 +294,7 @@ function applyDomTheme(pref: "system" | "light" | "dark", fontSize: number): "li
 }
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let persistChain: Promise<void> = Promise.resolve();
 let systemThemeListenerBound = false;
 let motionListenerBound = false;
 let beforeUnloadBound = false;
@@ -436,7 +440,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     set({ experience: next });
   },
 
-  hydrateFromPrefs(prefs) {
+  hydrateFromPrefs(prefs, options) {
     const clampedFontSize = Number.isFinite(prefs.fontSize)
       ? Math.max(12, Math.min(17, prefs.fontSize))
       : 14;
@@ -472,7 +476,9 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       workbenchOpen: prefs.workbenchOpen,
       workbenchWidth: Math.max(320, Math.min(900, prefs.workbenchWidth || 420)),
       activeWorkbenchTab: prefs.activeWorkbenchTab || "files",
-      sessionStatusOpen: prefs.sessionStatusOpen ?? true,
+      sessionStatusOpen: options?.preserveSessionPanel
+        ? get().sessionStatusOpen
+        : prefs.sessionStatusOpen ?? true,
       groupToolCalls: prefs.groupToolCalls ?? true,
       lastCwd: prefs.lastCwd,
       recentCwds: prefs.recentCwds || [],
@@ -847,37 +853,41 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       persistTimer = null;
     }
     const s = get();
-    api
-      .configSaveUiPrefs({
-        locale: s.locale,
-        theme: s.theme,
-        fontSize: s.fontSize,
-        preferLocalAnthropicFonts: s.preferLocalAnthropicFonts,
-        fontFamilySans: s.fontFamilySans,
-        fontFamilyMono: s.fontFamilyMono,
-        motionMode: s.motionMode,
-        sidebarCollapsed: s.sidebarCollapsed,
-        sidebarWidth: s.sidebarWidth,
-        workbenchOpen: s.workbenchOpen,
-        workbenchWidth: s.workbenchWidth,
-        activeWorkbenchTab: s.activeWorkbenchTab,
-        sessionStatusOpen: s.sessionStatusOpen,
-        groupToolCalls: s.groupToolCalls,
-        lastCwd: s.lastCwd,
-        recentCwds: s.recentCwds,
-        hotkeys: s.hotkeys,
-        pinnedSessionIds: s.pinnedSessionIds,
-        archivedSessionIds: s.archivedSessionIds,
-        workspaceAliases: s.workspaceAliases,
-        workspaceOrder: s.workspaceOrder,
-        hiddenWorkspaces: s.hiddenWorkspaces,
-        lastProvider: s.lastProvider,
-        lastModelId: s.lastModelId,
-        lastThinkingLevel: s.lastThinkingLevel,
-        autoCheckUpdates: s.autoCheckUpdates,
-        enableContextMenu: s.enableContextMenu,
-        systemNotifications: s.systemNotifications,
-      })
+    const prefs: UiPreferences = {
+      locale: s.locale,
+      theme: s.theme,
+      fontSize: s.fontSize,
+      preferLocalAnthropicFonts: s.preferLocalAnthropicFonts,
+      fontFamilySans: s.fontFamilySans,
+      fontFamilyMono: s.fontFamilyMono,
+      motionMode: s.motionMode,
+      sidebarCollapsed: s.sidebarCollapsed,
+      sidebarWidth: s.sidebarWidth,
+      workbenchOpen: s.workbenchOpen,
+      workbenchWidth: s.workbenchWidth,
+      activeWorkbenchTab: s.activeWorkbenchTab,
+      sessionStatusOpen: s.sessionStatusOpen,
+      groupToolCalls: s.groupToolCalls,
+      lastCwd: s.lastCwd,
+      recentCwds: s.recentCwds,
+      hotkeys: s.hotkeys,
+      pinnedSessionIds: s.pinnedSessionIds,
+      archivedSessionIds: s.archivedSessionIds,
+      workspaceAliases: s.workspaceAliases,
+      workspaceOrder: s.workspaceOrder,
+      hiddenWorkspaces: s.hiddenWorkspaces,
+      lastProvider: s.lastProvider,
+      lastModelId: s.lastModelId,
+      lastThinkingLevel: s.lastThinkingLevel,
+      autoCheckUpdates: s.autoCheckUpdates,
+      enableContextMenu: s.enableContextMenu,
+      systemNotifications: s.systemNotifications,
+    };
+    // Serialize writes so a stale snapshot from an earlier action can never land after a
+    // newer one (for example, closing the session panel just before switching sessions).
+    persistChain = persistChain
+      .catch(() => {})
+      .then(() => api.configSaveUiPrefs(prefs))
       .catch(() => {});
   },
 };

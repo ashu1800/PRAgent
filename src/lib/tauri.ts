@@ -76,6 +76,8 @@ import type {
   UiPreferences,
   UpdateCheckResult,
   UpdateDownloadEvent,
+  UpdateDownloadResult,
+  UpdateInstallResult,
   UsageStatsReport,
   UserQuestionReply,
   WebSearchEngine,
@@ -896,16 +898,20 @@ export const api = {
     return invoke("app_check_update");
   },
 
-  appDownloadAndInstallUpdate(
+  appDownloadUpdate(
     onEvent: (ev: UpdateDownloadEvent) => void
-  ): Promise<void> {
+  ): Promise<UpdateDownloadResult> {
     // Rust side names this parameter `channel` (not `onEvent`), keep it in sync.
-    return invokeWithChannel<UpdateDownloadEvent, void>(
-      "app_download_and_install_update",
+    return invokeWithChannel<UpdateDownloadEvent, UpdateDownloadResult>(
+      "app_download_update",
       {},
       "channel",
       onEvent
     );
+  },
+
+  appInstallUpdate(): Promise<UpdateInstallResult> {
+    return invoke("app_install_update");
   },
 
   appRelaunch(): Promise<void> {

@@ -114,7 +114,11 @@ export const App: React.FC = () => {
         });
         const u2 = await listen<UiPreferences>("app://ui-prefs-updated", (event) => {
           if (active && event.payload) {
-            useAppStore.getState().hydrateFromPrefs(event.payload);
+            // Local saves echo back through this event. Panel visibility is an explicit user
+            // choice, so never let an echoed/older snapshot reopen or close it behind their back.
+            useAppStore
+              .getState()
+              .hydrateFromPrefs(event.payload, { preserveSessionPanel: true });
           }
         });
         if (!active) {

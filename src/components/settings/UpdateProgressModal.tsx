@@ -27,18 +27,25 @@ export const UpdateProgressModal: React.FC = () => {
   const status = useUpdateStore((s) => s.status);
   const currentVersion = useUpdateStore((s) => s.currentVersion);
   const availableUpdate = useUpdateStore((s) => s.availableUpdate);
+  const downloadedVersion = useUpdateStore((s) => s.downloadedVersion);
   const downloadedBytes = useUpdateStore((s) => s.downloadedBytes);
   const totalBytes = useUpdateStore((s) => s.totalBytes);
   const progressPct = useUpdateStore((s) => s.progressPct);
   const error = useUpdateStore((s) => s.error);
   const releaseUrl = useUpdateStore((s) => s.releaseUrl);
   const closeUpdateModal = useUpdateStore((s) => s.closeUpdateModal);
-  const startUpdateFlow = useUpdateStore((s) => s.startUpdateFlow);
-  const relaunchApp = useUpdateStore((s) => s.relaunchApp);
+  const downloadUpdate = useUpdateStore((s) => s.downloadUpdate);
+  const confirmUpdate = useUpdateStore((s) => s.confirmUpdate);
 
   const dialogRef = useFocusTrap<HTMLDivElement>(modalOpen);
-  const relaunchBtnRef = useRef<HTMLButtonElement>(null);
+  const confirmBtnRef = useRef<HTMLButtonElement>(null);
   const overlayPressRef = useRef(false);
+
+  const isDownloading = status === "downloading";
+  const isReady = status === "ready";
+  const isInstalling = status === "installing";
+  const isError = status === "error";
+  const canClose = !isInstalling;
 
   useEffect(() => {
     if (!modalOpen) return;
@@ -47,29 +54,27 @@ export const UpdateProgressModal: React.FC = () => {
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopImmediatePropagation();
-        if (status !== "installed") {
+        if (canClose) {
           closeUpdateModal();
         }
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [modalOpen, status, closeUpdateModal]);
+  }, [modalOpen, canClose, closeUpdateModal]);
 
   useEffect(() => {
-    if (modalOpen && status === "installed") {
+    if (modalOpen && isReady) {
       requestAnimationFrame(() => {
-        relaunchBtnRef.current?.focus();
+        confirmBtnRef.current?.focus();
       });
     }
-  }, [modalOpen, status]);
+  }, [modalOpen, isReady]);
 
   if (!modalOpen) return null;
 
-  const targetVersion = availableUpdate?.version ?? "";
-  const isDownloading = status === "downloading";
-  const isInstalled = status === "installed";
-  const isError = status === "error";
+  const targetVersion =
+    (isReady || isInstalling ? downloadedVersion ?? availableUpdate?.version : availableUpdate?.version) ?? "";
 
   const handleOpenRelease = () => {
     const url = availableUpdate?.releaseUrl || releaseUrl;
@@ -85,7 +90,7 @@ export const UpdateProgressModal: React.FC = () => {
       onClick={(e) => {
         const startedOnBackdrop = overlayPressRef.current;
         overlayPressRef.current = false;
-        if (!isInstalled && e.target === e.currentTarget && startedOnBackdrop) {
+        if (canClose && e.target === e.currentTarget && startedOnBackdrop) {
           closeUpdateModal();
         }
       }}
@@ -100,7 +105,7 @@ export const UpdateProgressModal: React.FC = () => {
       >
         <div className="flex items-center justify-between gap-3 border-b border-bd-subtle px-5 py-3.5">
           <div className="flex items-center gap-2.5 min-w-0">
-            {isInstalled ? (
+            {isReady || isInstalling ? (
               <CheckCircle2 className="h-4.5 w-4.5 shrink-0 text-success" />
             ) : isError ? (
               <AlertTriangle className="h-4.5 w-4.5 shrink-0 text-danger" />
@@ -111,13 +116,15 @@ export const UpdateProgressModal: React.FC = () => {
             )}
             <div className="min-w-0">
               <div className="text-[13.5px] font-semibold text-tx-primary truncate">
-                {isInstalled
-                  ? t("updater.modal.relaunchingTitle")
-                  : isError
-                    ? t("updater.modal.errorTitle")
-                    : targetVersion
-                      ? t("updater.modal.downloadingTitle", { version: targetVersion })
-                      : t("updater.modal.title")}
+                {isInstalling
+                  ? t("updater.modal.installingTitle")
+                  : isReady
+                    ? t("updater.modal.readyTitle")
+                    : isError
+                      ? t("updater.modal.errorTitle")
+                      : targetVersion
+                        ? t("updater.modal.downloadingTitle", { version: targetVersion })
+                        : t("updater.modal.title")}
               </div>
               {targetVersion && (
                 <div className="mt-0.5 font-mono text-[11px] text-tx-muted">
@@ -127,7 +134,7 @@ export const UpdateProgressModal: React.FC = () => {
             </div>
           </div>
 
-          {!isInstalled && (
+          {canClose && (
             <button
               type="button"
               onClick={closeUpdateModal}
@@ -145,32 +152,34 @@ export const UpdateProgressModal: React.FC = () => {
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2 text-[12px]">
                 <span className="flex items-center gap-1.5 text-tx-secondary">
-                  {(isDownloading || isInstalled) && (
+                  {(isDownloading || isInstalling) && (
                     <Loader2 className="h-3.5 w-3.5 animate-spin text-accent shrink-0" />
                   )}
                   <span>
-                    {isInstalled
-                      ? t("updater.modal.relaunchingHint")
-                      : isDownloading
-                        ? t("updater.modal.downloadingHint")
-                        : t("updater.modal.readyHint")}
+                    {isInstalling
+                      ? t("updater.modal.installingHint")
+                      : isReady
+                        ? t("updater.modal.readyHint")
+                        : isDownloading
+                          ? t("updater.modal.downloadingHint")
+                          : t("updater.modal.preparingHint")}
                   </span>
                 </span>
                 <span className="font-mono font-semibold text-tx-primary tabular-nums">
-                  {progressPct}%
+                  {isReady || isInstalling ? 100 : progressPct}%
                 </span>
               </div>
 
               <div className="h-2 w-full overflow-hidden rounded-full bg-surface">
                 <div
                   className={`h-full transition-all duration-200 ${
-                    isInstalled ? "bg-success" : "bg-accent"
+                    isReady || isInstalling ? "bg-success" : "bg-accent"
                   }`}
-                  style={{ width: `${Math.max(0, Math.min(100, progressPct))}%` }}
+                  style={{ width: `${isReady || isInstalling ? 100 : Math.max(0, Math.min(100, progressPct))}%` }}
                 />
               </div>
 
-              {downloadedBytes > 0 && (
+              {isDownloading && downloadedBytes > 0 && (
                 <div className="text-right font-mono text-[11px] text-tx-muted tabular-nums">
                   {totalBytes
                     ? `${formatMb(downloadedBytes)} / ${formatMb(totalBytes)}`
@@ -180,8 +189,8 @@ export const UpdateProgressModal: React.FC = () => {
             </div>
           )}
 
-          {/* Error state */}
-          {isError && error && (
+          {/* Download or install failure */}
+          {error && (
             <div className="rounded-xl border border-danger/30 bg-danger-bg px-3.5 py-2.5 text-[12px] leading-relaxed text-danger break-words">
               {error}
             </div>
@@ -215,24 +224,44 @@ export const UpdateProgressModal: React.FC = () => {
             {isError && (
               <button
                 type="button"
-                onClick={() => void startUpdateFlow()}
+                onClick={() => void downloadUpdate()}
                 className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] bg-accent px-3 py-1.5 text-[11.5px] font-medium text-white hover:opacity-90 cursor-pointer"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
-                <span>{t("app.retry")}</span>
+                <span>{t("updater.modal.retryDownload")}</span>
               </button>
             )}
-            {isInstalled ? (
+            {isReady && (
+              <>
+                <button
+                  type="button"
+                  onClick={closeUpdateModal}
+                  className="rounded-[var(--ui-radius-pill)] border border-bd-subtle px-3 py-1.5 text-[11.5px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
+                >
+                  {t("updater.modal.later")}
+                </button>
+                <button
+                  ref={confirmBtnRef}
+                  type="button"
+                  onClick={() => void confirmUpdate()}
+                  className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] bg-brand px-3 py-1.5 text-[11.5px] font-medium text-brand-fg hover:opacity-90 cursor-pointer"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>{t("updater.modal.restartNow")}</span>
+                </button>
+              </>
+            )}
+            {isInstalling && (
               <button
-                ref={relaunchBtnRef}
                 type="button"
-                onClick={() => void relaunchApp()}
-                className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] bg-brand px-3 py-1.5 text-[11.5px] font-medium text-brand-fg hover:opacity-90 cursor-pointer"
+                disabled
+                className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] bg-brand px-3 py-1.5 text-[11.5px] font-medium text-brand-fg opacity-80"
               >
-                <RefreshCw className="h-3.5 w-3.5" />
-                <span>{t("settings.updates.relaunch")}</span>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <span>{t("updater.modal.installingBtn")}</span>
               </button>
-            ) : (
+            )}
+            {!isError && !isReady && !isInstalling && (
               <button
                 type="button"
                 onClick={closeUpdateModal}

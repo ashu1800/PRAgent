@@ -5,8 +5,6 @@ import { ToggleSwitch } from "@/components/ui/FormControls";
 import type {
   CollapseTimingMode,
   HomeLayoutMode,
-  MascotKind,
-  MascotScope,
   PalettePreset,
   ProcessLayoutMode,
   TurnNavPosition,
@@ -192,11 +190,7 @@ export const ExperienceSettingsSection: React.FC = () => {
     }`;
 
   return (
-    <section>
-      <h3 className="mb-1 text-[14px] font-semibold text-tx-primary">
-        {t("settings.experience.title")}
-      </h3>
-
+    <div>
       {/* 6 Color & Typography Presets Grid */}
       <div className="border-b border-bd-subtle py-3.5">
         <div className="text-[13px] font-medium text-tx-primary">
@@ -392,57 +386,6 @@ export const ExperienceSettingsSection: React.FC = () => {
         </div>
       </div>
 
-      {/* Mascot Picker & Scope */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-bd-subtle py-3.5">
-        <div className="min-w-0 flex-1 pr-4">
-          <div className="text-[13px] font-medium text-tx-primary">
-            {t("settings.experience.mascot")}
-          </div>
-          <div className="mt-1 flex flex-wrap items-center gap-2" role="group" aria-label={t("settings.experience.mascot")}>
-            {(
-              [
-                { id: "all", label: t("exp.mascot.all") },
-                { id: "home", label: t("exp.mascot.home") },
-              ] as ReadonlyArray<{ id: MascotScope; label: string }>
-            ).map((sc) => (
-              <button
-                key={sc.id}
-                type="button"
-                aria-pressed={exp.mascotScope === sc.id}
-                disabled={exp.mascotKind === "off"}
-                onClick={() => setExperiencePrefs({ mascotScope: sc.id })}
-                className={`rounded-md px-2 py-0.5 text-[11px] border transition-colors cursor-pointer disabled:opacity-40 ${
-                  exp.mascotScope === sc.id
-                    ? "border-accent/45 bg-accent-subtle text-accent"
-                    : "border-bd-subtle text-tx-muted hover:text-tx-primary"
-                }`}
-              >
-                {sc.label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className={segmentedWrap} role="group" aria-label={t("settings.experience.mascot")}>
-          {(
-            [
-              { id: "deepy", label: "Deepy" },
-              { id: "whalegirl", label: t("exp.mascot.whalegirl") },
-              { id: "off", label: t("exp.mascot.off") },
-            ] as ReadonlyArray<{ id: MascotKind; label: string }>
-          ).map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              aria-pressed={exp.mascotKind === opt.id}
-              onClick={() => setExperiencePrefs({ mascotKind: opt.id })}
-              className={segBtn(exp.mascotKind === opt.id)}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
       {/* Granular Interactive Feature Toggles */}
       <div className="py-3.5 space-y-3">
         <div className="text-[13px] font-medium text-tx-primary">
@@ -473,6 +416,6 @@ export const ExperienceSettingsSection: React.FC = () => {
           ))}
         </div>
       </div>
-    </section>
+    </div>
   );
 };

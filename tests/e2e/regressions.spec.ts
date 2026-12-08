@@ -33,6 +33,12 @@ async function waitForRunsToFinish(page: Page) {
   await expect.poll(async () => (await probe(page)).activeRuns, { timeout: 20_000 }).toBe(0);
 }
 
+/** The workbench tab strip only exists after the single titlebar toggle is opened. */
+async function openWorkbenchTab(page: Page, name: string | RegExp) {
+  await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
+  await page.getByRole("tab", { name }).first().click();
+}
+
 test("chat stays pinned to the bottom while a reply streams", async ({ page }) => {
   await open(page, "scenario=long&theme=dark&speed=slow");
   await expect.poll(() => distanceFromBottom(page)).toBeLessThan(4);
@@ -214,12 +220,16 @@ test("edits queued text in place and safely restores the original image to the d
     "第二条排队文本",
   ]);
   await expect(page.getByText("1 张图片", { exact: true })).toBeVisible();
-  await expect(input).toHaveValue("正在写的草稿");
+  await expect
+    .poll(() => input.evaluate((el) => (el as HTMLElement).innerText))
+    .toBe("正在写的草稿");
   await expect(page.getByAltText("draft.png", { exact: true })).toBeVisible();
 
   await restore.first().click();
   await expect(restore).toHaveCount(1);
-  await expect(input).toHaveValue("正在写的草稿\n第一条编辑后");
+  await expect
+    .poll(() => input.evaluate((el) => (el as HTMLElement).innerText))
+    .toBe("正在写的草稿\n第一条编辑后");
   await expect(page.getByAltText("queued.png", { exact: true })).toBeVisible();
   await expect(page.getByAltText("draft.png", { exact: true })).toBeVisible();
 
@@ -227,20 +237,22 @@ test("edits queued text in place and safely restores the original image to the d
   await editor.fill("消息尚未保存");
   await approve.click();
   await expect(page.getByRole("alert")).toContainText("这条消息已离开队列");
-  await expect(input).toHaveValue("正在写的草稿\n第一条编辑后");
+  await expect
+    .poll(() => input.evaluate((el) => (el as HTMLElement).innerText))
+    .toBe("正在写的草稿\n第一条编辑后");
 });
 
 test("terminal survives switching workbench tabs", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
-  await page.getByRole("button", { name: "终端" }).first().click();
+  await openWorkbenchTab(page, /^终端$|^Terminal$/);
   const term = page.locator(".xterm").first();
   await expect(term).toBeVisible();
   await expect(term).toContainText("mock");
   await term.evaluate((el) => el.setAttribute("data-regression-marker", "1"));
 
-  await page.getByRole("button", { name: "变更", exact: true }).first().click();
+  await page.getByRole("tab", { name: /^变更$|^Changes$/ }).click();
   await expect(term).toBeHidden();
-  await page.getByRole("button", { name: "终端" }).first().click();
+  await page.getByRole("tab", { name: /^终端$|^Terminal$/ }).click();
 
   await expect(page.locator('.xterm[data-regression-marker="1"]')).toBeVisible();
   await expect(term).toContainText("mock");
@@ -260,7 +272,7 @@ test("Ctrl+B toggles sidebar outside terminal, and Alt+Arrows navigate session h
   await expect(sidebar).toBeVisible();
 
   // Focus inside xterm: Ctrl+B and Ctrl+Shift+M must be owned by the terminal.
-  await page.getByRole("button", { name: "终端" }).click();
+  await openWorkbenchTab(page, /^终端$|^Terminal$/);
   const termInput = page.locator(".xterm-helper-textarea").first();
   await termInput.focus();
   await page.keyboard.press("Control+b");
@@ -296,7 +308,7 @@ test("sidebar width is draggable and clamped between 216px and 420px", async ({ 
   expect(box).not.toBeNull();
   expect(Math.round(box!.width)).toBe(288);
 
-  const handle = sidebar.locator('[title*="宽度"], [title*="resize"]').first();
+  const handle = sidebar.getByRole("separator", { name: /拖拽调整侧边栏宽度|Resize sidebar/i }).first();
   const hBox = await handle.boundingBox();
   expect(hBox).not.toBeNull();
 
@@ -321,11 +333,12 @@ test("background session completion shows unread badge in sidebar and clears on 
   await sidebar.getByText("重构侧边栏分组").click();
   await waitForRunsToFinish(page);
 
-  const originRow = sidebar.locator('[role="button"]', { hasText: "修复 formatDuration" }).first();
-  await expect(originRow.getByText("1", { exact: true })).toBeVisible();
+  const originRow = sidebar.getByRole("button", { name: /修复 formatDuration/ }).first();
+  const completedBadge = originRow.getByText(/已完成|Done/i, { exact: true });
+  await expect(completedBadge).toBeVisible();
 
   await originRow.click();
-  await expect(originRow.getByText("1", { exact: true })).toHaveCount(0);
+  await expect(completedBadge).toHaveCount(0);
 });
 
 test("Ctrl+Shift+M/I/E open menus and number keys select options", async ({ page }) => {
@@ -392,14 +405,26 @@ test("historical turns do not re-render while a reply streams", async ({ page })
 
 test("switching theme synchronizes xterm palette", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
-  await page.getByRole("button", { name: "终端" }).click();
+  await openWorkbenchTab(page, /^终端$|^Terminal$/);
   const viewport = page.locator(".xterm-viewport").first();
   await expect(viewport).toBeVisible();
+  const terminalBgValue = () =>
+    page.evaluate(() => {
+      const raw = getComputedStyle(document.documentElement)
+        .getPropertyValue("--ui-term-bg")
+        .trim();
+      const probe = document.createElement("div");
+      probe.style.backgroundColor = raw;
+      document.body.appendChild(probe);
+      const rgb = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return rgb;
+    });
   await expect
     .poll(() => viewport.evaluate((el) => getComputedStyle(el).backgroundColor))
-    .toBe("rgb(21, 21, 21)");
+    .toBe(await terminalBgValue());
 
-  const themeBtn = page.locator("aside.bg-sidebar button[title*='主题']").first();
+  const themeBtn = page.getByRole("button", { name: /外观主题|Appearance theme/i }).first();
   for (let i = 0; i < 3; i++) {
     const cur = await page.locator("html").getAttribute("data-theme");
     if (cur === "light") break;
@@ -408,7 +433,7 @@ test("switching theme synchronizes xterm palette", async ({ page }) => {
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   await expect
     .poll(() => viewport.evaluate((el) => getComputedStyle(el).backgroundColor))
-    .toBe("rgb(252, 252, 252)");
+    .toBe(await terminalBgValue());
 });
 
 test("P6 pane shortcuts Ctrl+Shift+D, Ctrl+`, Ctrl+\\, and Ctrl+O work across panes", async ({ page }) => {
@@ -470,6 +495,7 @@ test("font preferences toggle local Anthropic stack and custom fonts live", asyn
   const settings = page.getByRole("dialog", { name: /设置|Settings/i });
   await expect(settings).toBeVisible();
 
+  await settings.getByRole("button", { name: /外观预设与交互|Presets & Interaction/i }).click();
   await settings.getByText(/优先使用本机已安装的 Anthropic 字体|Prefer locally installed Anthropic fonts/i).click();
   const toggledFonts = await page.evaluate(() => {
     const rootStyle = getComputedStyle(document.documentElement);
@@ -516,6 +542,25 @@ test("settings modal supports nav search filtering, theme buttons, and reduced m
   await expect(settings.getByRole("button", { name: /通用|General/i })).toBeHidden();
   await searchInput.press("Enter");
   await expect(settings.getByRole("heading", { name: /快捷键|Hotkeys/i })).toBeVisible();
+});
+
+test("settings groups keep secondary options folded by default", async ({ page }) => {
+  await open(page, "scenario=session&theme=light");
+  await page.keyboard.press("Control+Comma");
+  const settings = page.getByRole("dialog", { name: /设置|Settings/i });
+  await expect(settings).toBeVisible();
+
+  const presets = settings.getByRole("button", { name: /外观预设与交互|Presets & Interaction/i });
+  await expect(presets).toHaveAttribute("aria-expanded", "false");
+  await expect(settings.getByText(/色彩主题预设|Color & Typography Preset/i)).toHaveCount(0);
+
+  await presets.click();
+  await expect(presets).toHaveAttribute("aria-expanded", "true");
+  await expect(settings.getByText(/色彩主题预设|Color & Typography Preset/i)).toBeVisible();
+  await expect(settings.getByPlaceholder(/JetBrains Mono/i)).toBeVisible();
+
+  const updates = settings.getByRole("button", { name: /关于与更新|About & Updates/i });
+  await expect(updates).toHaveAttribute("aria-expanded", "false");
 });
 
 test("reasoning levels hide redundant API values and save explicit mappings", async ({ page }) => {
@@ -595,14 +640,14 @@ test("Shift+Tab toggles plan mode while composer input is focused", async ({ pag
   await open(page, "scenario=session&theme=dark");
   const ta = composer(page);
   await ta.focus();
-  await expect(ta).toHaveAttribute("placeholder", /输入内容|Type a message/i);
+  await expect(ta).toHaveAttribute("data-placeholder", /输入内容|Type a message/i);
 
   await page.keyboard.press("Shift+Tab");
-  await expect(ta).toHaveAttribute("placeholder", /计划模式|Plan mode/i);
+  await expect(ta).toHaveAttribute("data-placeholder", /计划模式|Plan mode/i);
   await expect(ta).toBeFocused();
 
   await page.keyboard.press("Shift+Tab");
-  await expect(ta).toHaveAttribute("placeholder", /输入内容|Type a message/i);
+  await expect(ta).toHaveAttribute("data-placeholder", /输入内容|Type a message/i);
 });
 
 test("double-clicking terminal tab opens inline rename input without native prompt", async ({ page }) => {
@@ -613,8 +658,11 @@ test("double-clicking terminal tab opens inline rename input without native prom
   });
 
   await open(page, "scenario=session&theme=dark");
-  await page.getByRole("button", { name: "终端" }).first().click();
-  const termTab = page.getByRole("tab").first();
+  await openWorkbenchTab(page, /^终端$|^Terminal$/);
+  const termTab = page
+    .getByRole("tablist", { name: /^终端$|^Terminal$/ })
+    .getByRole("tab")
+    .first();
   await expect(termTab).toBeVisible();
   await termTab.dblclick();
 
@@ -716,20 +764,48 @@ test("SessionPanel git changes card renders compact filename with trailing line 
   await expect(rowBtn).toContainText("-2");
 });
 
-test("GitHub updater checks, downloads, and prompts relaunch", async ({ page }) => {
+test("GitHub updater auto-downloads, waits for confirmation, and replaces superseded versions", async ({ page }) => {
   await open(page, "scenario=session&theme=dark&update=available");
-  const updatePill = page.getByRole("button", { name: /新版本 v0\.2\.0|Update v0\.2\.0/i });
-  await expect(updatePill).toBeVisible({ timeout: 10_000 });
-  await updatePill.click();
+  const readyPill = page.getByRole("button", { name: /更新就绪|Update ready/i }).first();
+  await expect(readyPill).toBeVisible({ timeout: 15_000 });
+  expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.updateDownloadedVersion)).toBe("0.3.3");
+  expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls ?? [])).not.toContain("app_install_update");
 
+  await readyPill.click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByText(/发现新版本 v0\.2\.0|Update available: v0\.2\.0/i)).toBeVisible();
-  await expect(dialog.getByText(/Added GitHub Releases auto-updater/i)).toBeVisible();
+  await expect(dialog.getByText(/更新已就绪，等待确认|Update ready — waiting for confirmation/i)).toBeVisible();
+  await expect(dialog.getByText(/Improved auto-updater progress modal/i)).toBeVisible();
+  await expect(dialog.getByRole("button", { name: /立即重启更新|Restart & Update/i })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: /下载并安装|Download & Install/i })).toHaveCount(0);
 
-  await dialog.getByRole("button", { name: /下载并安装|Download & Install/i }).click();
-  await expect(dialog.getByRole("button", { name: /立即重启|Restart Now/i })).toBeVisible();
-  await expect(page.getByRole("button", { name: /重启以更新|Restart to Update/i })).toBeVisible();
+  // A newer release appears while the previous package is waiting for confirmation.
+  await page.evaluate(() => {
+    window.__PRAGENT_MOCK__!.updateVersion = "0.3.4";
+  });
+  await page.evaluate(async () => {
+    const { useUpdateStore } = await import("/src/stores/useUpdateStore.ts");
+    await useUpdateStore.getState().checkForUpdates(false);
+  });
+  await expect
+    .poll(
+      () =>
+        page.evaluate(async () => {
+          const { useUpdateStore } = await import("/src/stores/useUpdateStore.ts");
+          return useUpdateStore.getState().downloadedVersion;
+        }),
+      { timeout: 15_000 }
+    )
+    .toBe("0.3.4");
+  await expect(dialog.getByText(/v0\.3\.2 → v0\.3\.4/)).toBeVisible();
+
+  await dialog.getByRole("button", { name: /立即重启更新|Restart & Update/i }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.updateInstalledVersion))
+    .toBe("0.3.4");
+  expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls ?? [])).toEqual(
+    expect.arrayContaining(["app_install_update", "app_relaunch"])
+  );
 });
 
 test("Settings Skills management toggles, creates, imports from other agents, and deletes", async ({ page }) => {
@@ -772,11 +848,72 @@ test("Settings Skills management toggles, creates, imports from other agents, an
   await expect(dialog.getByText("/skill:perf-check")).toHaveCount(0);
 });
 
+test("session panel closed state survives session switches and reload", async ({ page }) => {
+  await open(page, "scenario=session&theme=light");
+  const toggle = page.getByRole("button", { name: /^(环境|Environment)$/ });
+  const panelMarker = page.getByText(/^(Git 变更|Git changes)$/i);
+
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(panelMarker).toBeVisible();
+
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect(panelMarker).toHaveCount(0);
+
+  // The preference must be written before switching sessions.
+  await page.waitForFunction(() => {
+    try {
+      const raw = localStorage.getItem("pragent-mock-ui-prefs");
+      return Boolean(raw && JSON.parse(raw).sessionStatusOpen === false);
+    } catch {
+      return false;
+    }
+  });
+
+  await page.getByRole("button", { name: /长会话压力测试/ }).first().click();
+  await expect(panelMarker).toHaveCount(0);
+  expect(
+    await page.evaluate(() => {
+      const raw = localStorage.getItem("pragent-mock-ui-prefs");
+      return raw ? JSON.parse(raw).sessionStatusOpen : null;
+    })
+  ).toBe(false);
+
+  await page.reload();
+  await expect(page.locator("[data-turn-id]").first()).toBeVisible();
+  await expect(page.getByRole("button", { name: /^(环境|Environment)$/ })).toHaveAttribute(
+    "aria-pressed",
+    "false"
+  );
+  await expect(panelMarker).toHaveCount(0);
+
+  // Reopening is also remembered, not just the closed state.
+  const reopenedToggle = page.getByRole("button", { name: /^(环境|Environment)$/ });
+  await reopenedToggle.click();
+  await expect(reopenedToggle).toHaveAttribute("aria-pressed", "true");
+  await expect(panelMarker).toBeVisible();
+  await page.waitForFunction(() => {
+    try {
+      const raw = localStorage.getItem("pragent-mock-ui-prefs");
+      return Boolean(raw && JSON.parse(raw).sessionStatusOpen === true);
+    } catch {
+      return false;
+    }
+  });
+  await page.reload();
+  await expect(page.locator("[data-turn-id]").first()).toBeVisible();
+  await expect(page.getByRole("button", { name: /^(环境|Environment)$/ })).toHaveAttribute(
+    "aria-pressed",
+    "true"
+  );
+  await expect(panelMarker).toBeVisible();
+});
+
 test("Settings Agent shell selector prioritizes PowerShell 7 and supports preset/custom shell", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
   await page.getByRole("button", { name: /设置|Settings/i }).first().click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: /Agent/i }).click();
+  await dialog.getByRole("button", { name: "Agent", exact: true }).click();
 
   const shellSelect = dialog.getByRole("combobox", { name: /命令执行工具|Command Execution Shell/i });
   await expect(shellSelect).toBeVisible();
@@ -799,7 +936,7 @@ test("Shell process isolation is independent of approval policy", async ({ page 
   await open(page, "scenario=session&theme=dark");
   await page.getByRole("button", { name: /设置|Settings/i }).first().click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: /Agent/i }).click();
+  await dialog.getByRole("button", { name: "Agent", exact: true }).click();
   const isolation = dialog.getByRole("combobox", { name: /Shell 进程隔离|Shell process isolation/i });
   const confirm = dialog.getByRole("button", { name: /审批确认|Ask Approval/i });
   await expect(isolation).toHaveValue("off");
@@ -838,14 +975,12 @@ test("Right-click context menu is disabled by default and toggleable in Settings
   expect(await dispatchContextMenu()).toBe(true);
 });
 
-test("Sidebar usage button opens Usage Statistics dashboard in Settings", async ({ page }) => {
+test("Settings usage dashboard renders activity, models, and token breakdown", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
 
-  const usageBtn = page.getByRole("button", { name: /查看用量统计|View Usage Statistics/i });
-  await expect(usageBtn).toBeVisible();
-  await usageBtn.click();
-
+  await page.getByRole("button", { name: /软件设置|App Settings/i }).first().click();
   const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: /^用量统计$|^Usage$/i }).click();
   await expect(dialog).toBeVisible();
   await expect(dialog.getByText(/活跃热力图|Activity Heatmap/i)).toBeVisible();
   await expect(dialog.getByText(/模型分布|Model Distribution/i)).toBeVisible();
@@ -866,7 +1001,7 @@ test("Sidebar usage button opens Usage Statistics dashboard in Settings", async 
 
   const heatmapCard = dialog.locator('section[aria-label*="热力图"], section[aria-label*="Heatmap"]');
   const heatmapCardBox = await heatmapCard.boundingBox();
-  const lastCellBox = await heatmapCard.locator("[title]").last().boundingBox();
+  const lastCellBox = await heatmapCard.getByRole("button").last().boundingBox();
   expect(heatmapCardBox).not.toBeNull();
   expect(lastCellBox).not.toBeNull();
   expect(lastCellBox!.x + lastCellBox!.width).toBeLessThanOrEqual(
@@ -905,11 +1040,11 @@ test("SessionPanel auto-collapses when window is too narrow and restores when wi
   // Opening the right workbench on a 1200px window also shrinks center width and auto-collapses SessionPanel
   await page.setViewportSize({ width: 1200, height: 800 });
   await expect(sessionAside).toBeVisible();
-  await page.getByRole("button", { name: /^(文件|Files)$/i }).click();
+  await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
   await expect(sessionAside).toBeHidden();
 
   // Closing the workbench restores SessionPanel
-  await page.getByRole("button", { name: /^(文件|Files)$/i }).first().click();
+  await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
   await expect(sessionAside).toBeVisible();
 
   // Respect manual hide across narrow -> wide transitions
@@ -925,7 +1060,7 @@ test("Settings Agent tab configures multi-engine Web Search and runs connectivit
 
   await page.getByRole("button", { name: /设置|Settings/i }).first().click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: /智能体|Agent/i }).click();
+  await dialog.getByRole("button", { name: "Agent", exact: true }).click();
 
   const engineSelect = dialog.getByLabel(/默认搜索引擎|Default Search Engine/i);
   await expect(engineSelect).toBeVisible();
@@ -945,11 +1080,11 @@ test("Settings Agent tab configures auto-background threshold and Observe/Enforc
 
   await page.getByRole("button", { name: /设置|Settings/i }).first().click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: /智能体|Agent/i }).click();
+  await dialog.getByRole("button", { name: "Agent", exact: true }).click();
 
   const autoBgSelect = dialog.getByLabel(/短前台命令自动转后台阈值|Auto-background long foreground commands/i);
   await expect(autoBgSelect).toBeVisible();
-  await expect(autoBgSelect).toHaveValue("15");
+  await expect(autoBgSelect).toHaveValue("60");
   await autoBgSelect.selectOption("5");
   await expect(autoBgSelect).toHaveValue("5");
 

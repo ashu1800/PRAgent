@@ -73,7 +73,7 @@ test("hero quick-start action chips work and sidebar resize handle double-click 
 test("titled bash tool shows title while collapsed and reveals actual command when expanded", async ({
   page,
 }) => {
-  await page.goto("/?scenario=empty");
+  await page.goto("/?scenario=empty&speed=slow");
   const composer = page.locator("[data-composer-input]");
   const send = page.getByRole("button", { name: "发送消息", exact: true });
   await expect(composer).toBeVisible();
@@ -82,21 +82,21 @@ test("titled bash tool shows title while collapsed and reveals actual command wh
   await send.click();
 
   // While running, the collapsed header displays the title instead of the raw command.
-  const toolRow = page.getByRole("button", { name: /查找代理工具\/池/ }).first();
-  await expect(toolRow).toBeVisible();
+  const toolTitle = page.getByText("查找代理工具/池", { exact: true }).first();
+  await expect(toolTitle).toBeVisible();
   await expect(page.getByText("rg -n proxy src/")).toHaveCount(0);
 
-  await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns)).toBe(0);
+  await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns), { timeout: 10_000 }).toBe(0);
   await expect(page.getByText("rg -n proxy src/")).toHaveCount(0);
 
   // Completed turn collapses its process list under "已完成"; expanding it shows the command title first,
   // still keeping the raw command hidden until clicking the tool row itself.
   await page.getByRole("button", { name: /已完成/ }).first().click();
-  await expect(toolRow).toBeVisible();
+  await expect(toolTitle).toBeVisible();
   await expect(page.getByText("rg -n proxy src/")).toHaveCount(0);
 
   // Expanding tool details reveals the raw command and its output.
-  await toolRow.click();
+  await page.getByRole("button", { name: "已运行命令", exact: true }).first().click();
   await expect(page.getByText("rg -n proxy src/")).toBeVisible();
   await expect(page.getByText("src/proxy.ts:1:proxyPool")).toBeVisible();
 });
@@ -117,31 +117,59 @@ test("thinking preview collapse leaves bottom spacer to keep existing prose stea
   const waitRow = page.locator('[data-streaming-wait-row="true"]');
   await expect(waitRow).toBeVisible();
 
-  // Capture prose position right as the expanded thinking block (capped at ~260px) starts collapsing.
-  const proseBefore = await page.evaluate(
+  // Capture the prose position both at full thinking cap and as the block closes, so the
+  // assertion covers the collapse transition itself rather than the later idle reclaim.
+  const collapse = await page.evaluate(
     () =>
-      new Promise<{ top: number; scrollTop: number; scrollHeight: number } | null>((resolve) => {
+      new Promise<{
+        topBefore: number;
+        topAfter: number;
+        spacerHeight: number;
+        scrollTop: number;
+        scrollHeight: number;
+      } | null>((resolve) => {
         let sawFullCap = false;
+        let topBefore: number | null = null;
+        let closedAt: number | null = null;
         const deadline = performance.now() + 50_000;
+        const measureTop = (node: HTMLElement) => {
+          const content = document.querySelector<HTMLElement>('[data-bottom-spacer="true"]')
+            ?.previousElementSibling as HTMLElement | null;
+          const matrix = content ? getComputedStyle(content).transform : "none";
+          const slideY = matrix && matrix !== "none" ? new DOMMatrixReadOnly(matrix).m42 : 0;
+          return node.getBoundingClientRect().top - slideY;
+        };
         const step = () => {
           const inner = document.querySelector<HTMLElement>(".dsh-thinking-scroll");
           const block = inner?.closest(".dsh-collapse") as HTMLElement | null;
           const prevTurn = document.querySelector('[data-turn-id="lu159"] .prose-dsh p');
           let el = prevTurn as HTMLElement | null;
           while (el && getComputedStyle(el).overflowY !== "auto") el = el.parentElement;
+          // Once the transition has had time to settle, measure independently of the block:
+          // the collapsed content unmounts after 160ms and would otherwise hide this branch.
+          if (closedAt !== null && performance.now() - closedAt >= 220 && prevTurn && el) {
+            const spacer = document.querySelector<HTMLElement>('[data-bottom-spacer="true"]');
+            resolve({
+              topBefore: topBefore ?? measureTop(prevTurn),
+              topAfter: measureTop(prevTurn),
+              spacerHeight: spacer ? Math.round(spacer.getBoundingClientRect().height) : 0,
+              scrollTop: el.scrollTop,
+              scrollHeight: el.scrollHeight,
+            });
+            return;
+          }
           if (inner && block && prevTurn && el) {
-            if (block.dataset.open === "true" && inner.clientHeight >= 258 && inner.scrollHeight > inner.clientHeight + 20) {
+            if (
+              block.dataset.open === "true" &&
+              inner.clientHeight >= 258 &&
+              inner.scrollHeight > inner.clientHeight + 20
+            ) {
               sawFullCap = true;
             } else if (sawFullCap && block.dataset.open === "false") {
-              const content = document.querySelector<HTMLElement>('[data-bottom-spacer="true"]')?.previousElementSibling as HTMLElement | null;
-              const matrix = content ? getComputedStyle(content).transform : "none";
-              const slideY = matrix && matrix !== "none" ? new DOMMatrixReadOnly(matrix).m42 : 0;
-              resolve({
-                top: prevTurn.getBoundingClientRect().top - slideY,
-                scrollTop: el.scrollTop,
-                scrollHeight: el.scrollHeight,
-              });
-              return;
+              // Anchor to the pre-collapse position (the block may still grow a few pixels
+              // while streaming); the spacer must keep this position stable afterwards.
+              closedAt ??= performance.now();
+              topBefore ??= measureTop(prevTurn);
             }
           }
           if (performance.now() > deadline) {
@@ -153,30 +181,24 @@ test("thinking preview collapse leaves bottom spacer to keep existing prose stea
         requestAnimationFrame(step);
       })
   );
-  expect(proseBefore).not.toBeNull();
+  expect(collapse).not.toBeNull();
+  expect(collapse!.spacerHeight, JSON.stringify(collapse)).toBeGreaterThan(40);
+  expect(
+    Math.abs(collapse!.topAfter - collapse!.topBefore),
+    JSON.stringify(collapse)
+  ).toBeLessThanOrEqual(3);
 
-  // Wait for the run to finish and the thinking block to auto-collapse.
+  // Wait for the run to finish; the idle path then reclaims the temporary spacer.
   await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns), { timeout: 60_000 }).toBe(0);
-  await page.waitForTimeout(300);
-
-  const afterComplete = await page.evaluate(() => {
-    const prevTurn = document.querySelector('[data-turn-id="lu159"] .prose-dsh p');
-    let el = prevTurn as HTMLElement | null;
-    while (el && getComputedStyle(el).overflowY !== "auto") el = el.parentElement;
-    const spacer = document.querySelector<HTMLElement>('[data-bottom-spacer="true"]');
-    return {
-      top: prevTurn?.getBoundingClientRect().top ?? null,
-      scrollTop: el?.scrollTop ?? null,
-      scrollHeight: el?.scrollHeight ?? null,
-      spacerHeight: spacer ? Math.round(spacer.getBoundingClientRect().height) : 0,
-    };
-  });
-  expect(afterComplete.spacerHeight, JSON.stringify({ proseBefore, afterComplete })).toBeGreaterThan(40);
-  expect(afterComplete.top).not.toBeNull();
-  expect(Math.abs(afterComplete.top! - proseBefore!.top), JSON.stringify({ proseBefore, afterComplete })).toBeLessThanOrEqual(3);
-
-  // Once idle, scrolling down reclaims the leftover spacer cleanly instead of entering blank air.
-  await page.waitForTimeout(800);
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        Math.round(
+          document.querySelector<HTMLElement>('[data-bottom-spacer="true"]')?.getBoundingClientRect().height ?? 0
+        )
+      )
+    )
+    .toBe(0);
   const scrollerBox = await page.locator('[data-bottom-spacer="true"]').evaluate((el) => {
     let cur = el.parentElement;
     while (cur && getComputedStyle(cur).overflowY !== "auto") cur = cur.parentElement;
@@ -274,7 +296,7 @@ test("adding a model auto-configures its supported reasoning levels based on mod
   page,
 }) => {
   await page.goto("/?scenario=session");
-  await page.locator("aside").first().getByRole("button", { name: "设置", exact: true }).click();
+  await page.getByRole("button", { name: /软件设置|App Settings/i }).first().click();
   const settings = page.getByRole("dialog", { name: "设置" });
   await settings.getByRole("button", { name: "模型", exact: true }).click();
   await settings.getByRole("button", { name: "编辑", exact: true }).first().click();
