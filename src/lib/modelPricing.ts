@@ -9,7 +9,8 @@ export interface BuiltinModelRate {
 }
 
 /**
- * Curated USD pricing per 1M tokens sourced from BerriAI/litellm (`model_prices_and_context_window.json`).
+ * Curated USD pricing per 1M tokens sourced from BerriAI/litellm
+ * (`model_prices_and_context_window.json`) plus official provider pricing pages.
  * Mirrors `src-tauri/src/config/pricing.rs` so historical sessions without active catalog entries still compute USD costs.
  */
 const BUILTIN_PRICES: readonly BuiltinModelRate[] = [
@@ -79,6 +80,16 @@ const BUILTIN_PRICES: readonly BuiltinModelRate[] = [
   { id: "gemini-3.6-flash", input: 0.75, output: 3.75, cacheRead: 0.075, cacheWrite: 0 },
   { id: "gemini-3.7-flash", input: 0.75, output: 3.75, cacheRead: 0.075, cacheWrite: 0 },
   { id: "gemini-3.8-flash", input: 0.75, output: 3.75, cacheRead: 0.075, cacheWrite: 0 },
+  // Gemini 4 family (official Gemini API standard-tier USD / 1M tokens).
+  { id: "gemini-4-carbon", input: 4.0, output: 20.0, cacheRead: 0.2, cacheWrite: 0 },
+  { id: "gemini-4-neon", input: 3.0, output: 15.0, cacheRead: 0.15, cacheWrite: 0 },
+  { id: "gemini-4-hydrogen", input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 0 },
+  // Argon is deprecated after 2026-12-15 and currently routes at Carbon rates.
+  { id: "gemini-4-argon", input: 4.0, output: 20.0, cacheRead: 0.2, cacheWrite: 0 },
+  // Live models bill mixed modalities; these are the published text-token
+  // equivalents (Live Translate's audio rate converts to $3.50 / $21.00).
+  { id: "gemini-4-live", input: 0.75, output: 4.5, cacheRead: 0, cacheWrite: 0 },
+  { id: "gemini-4-live-translate", input: 3.5, output: 21.0, cacheRead: 0, cacheWrite: 0 },
 
   // DeepSeek
   { id: "deepseek-chat", input: 0.28, output: 0.42, cacheRead: 0.028, cacheWrite: 0 },
@@ -160,6 +171,7 @@ const BUILTIN_PRICES: readonly BuiltinModelRate[] = [
   { id: "minimax-m2.5-lightning", input: 0.3, output: 2.4, cacheRead: 0.03, cacheWrite: 0.375 },
   { id: "minimax-m3", input: 0.3, output: 1.2, cacheRead: 0.06, cacheWrite: 0 },
   { id: "minimax-m3.1-flash", input: 0.15, output: 0.6, cacheRead: 0.015, cacheWrite: 0 },
+  { id: "minimax-m4", input: 0.8, output: 3.1, cacheRead: 0.05, cacheWrite: 0 },
 
   // xAI Grok & Mistral
   { id: "grok-3", input: 3.0, output: 15.0, cacheRead: 0.75, cacheWrite: 0 },

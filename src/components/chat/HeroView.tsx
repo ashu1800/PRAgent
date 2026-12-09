@@ -1,26 +1,9 @@
-import React, { memo, useEffect, useMemo, useRef, useState } from "react";
-import {
-  ChevronDown,
-  Compass,
-  FolderClosed,
-  FolderOpen,
-  GitBranch,
-  Keyboard,
-  MessageSquare,
-  Search,
-  SlidersHorizontal,
-  Sparkles,
-  FileSearch,
-  ListTodo,
-  ArrowUpRight,
-} from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, FolderClosed, FolderOpen, Sparkles } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
-import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
 import { isMotionReduced } from "@/lib/motion";
-import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
-import { appToast } from "@/lib/toast";
 import { api } from "@/lib/tauri";
 import {
   buildHeatmapGrid,
@@ -228,174 +211,6 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
     />
   );
 };
-
-const HeroStarterStrip: React.FC<{ compact?: boolean }> = memo(({ compact = false }) => {
-  const { t } = useI18n();
-  const projectCwd = useWorkspaceStore((s) => s.projectCwd);
-  const sessions = useSessionStore((s) => s.sessions);
-  const openSession = useSessionStore((s) => s.openSession);
-  const archivedIds = useAppStore((s) => s.archivedSessionIds);
-
-  const recentSessions = useMemo(() => {
-    const archived = new Set(archivedIds);
-    const activeWsKey = projectCwd ? normalizeWorkspacePathKey(projectCwd) : "";
-    const filtered = sessions.filter((s) => !archived.has(s.sessionId) && (s.name || s.previewText));
-    const scoped = activeWsKey
-      ? filtered.filter((s) => normalizeWorkspacePathKey(s.projectCwd ?? s.cwd) === activeWsKey)
-      : filtered;
-    const pool = scoped.length > 0 ? scoped : filtered;
-    return pool.slice(0, compact ? 2 : 3);
-  }, [sessions, archivedIds, projectCwd, compact]);
-
-  const starters = useMemo(
-    () => [
-      {
-        id: "review",
-        label: t("hero.starterReview"),
-        prompt: t("hero.starterReviewPrompt"),
-        Icon: GitBranch,
-      },
-      {
-        id: "explore",
-        label: t("hero.starterExplore"),
-        prompt: t("hero.starterExplorePrompt"),
-        Icon: FileSearch,
-      },
-      {
-        id: "plan",
-        label: t("hero.starterPlan"),
-        prompt: t("hero.starterPlanPrompt"),
-        Icon: ListTodo,
-      },
-    ],
-    [t]
-  );
-
-  const applyStarter = (prompt: string) => {
-    useSessionStore.getState().setComposerDraft(prompt);
-    requestAnimationFrame(() => {
-      const ed = document.querySelector<HTMLElement>("[data-composer-input]");
-      if (ed) {
-        ed.focus();
-        const sel = window.getSelection();
-        if (sel) {
-          const range = document.createRange();
-          range.selectNodeContents(ed);
-          range.collapse(false);
-          sel.removeAllRanges();
-          sel.addRange(range);
-        }
-      }
-    });
-  };
-
-  return (
-    <div className="space-y-3">
-      {projectCwd && (
-        <div className="flex flex-wrap items-center justify-center gap-1.5">
-          {starters.map(({ id, label, prompt, Icon }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => applyStarter(prompt)}
-              className="group inline-flex items-center gap-1.5 rounded-full border-[0.5px] border-bd-subtle bg-elevated/85 pl-1.5 pr-3 py-1 text-[11.5px] text-tx-secondary shadow-[0_1px_2px_rgba(0,0,0,0.03)] backdrop-blur-xs transition-all hover:border-accent/45 hover:bg-elevated hover:text-tx-primary hover:shadow-sm cursor-pointer"
-            >
-              <span className="flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-accent-subtle text-accent transition-transform group-hover:scale-105">
-                <Icon className="h-2.5 w-2.5" strokeWidth={1.9} />
-              </span>
-              <span>{label}</span>
-            </button>
-          ))}
-        </div>
-      )}
-
-      {recentSessions.length > 0 && (
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-center gap-1.5 text-[10.5px] font-medium text-tx-muted">
-            <span>{t("hero.resumeRecent")}</span>
-          </div>
-          <div className={`grid gap-2 ${recentSessions.length === 1 ? "grid-cols-1 max-w-md mx-auto" : recentSessions.length === 2 ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1 sm:grid-cols-3"}`}>
-            {recentSessions.map((s) => {
-              const title = s.name || s.previewText || t("header.untitledSession");
-              const wsLabel = (s.projectCwd ?? s.cwd).split(/[\\/]/).filter(Boolean).pop() || s.cwd;
-              return (
-                <button
-                  key={s.sessionPath}
-                  type="button"
-                  onClick={() =>
-                    void openSession(s.sessionPath).catch((err) => {
-                      appToast.error(err instanceof Error ? err.message : String(err));
-                    })
-                  }
-                  className="group flex items-center justify-between gap-2 rounded-[var(--ui-radius-card)] border-[0.5px] border-bd-subtle bg-elevated/75 px-3 py-2 text-left backdrop-blur-xs transition-all hover:border-bd-strong hover:bg-elevated cursor-pointer"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 text-[12px] font-medium text-tx-primary">
-                      <MessageSquare className="h-3 w-3 shrink-0 text-tx-tertiary group-hover:text-accent transition-colors" />
-                      <span className="truncate">{title}</span>
-                    </div>
-                    <div className="mt-0.5 truncate pl-[18px] font-mono text-[10px] text-tx-muted">
-                      {wsLabel}
-                    </div>
-                  </div>
-                  <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-tx-muted opacity-0 transition-opacity group-hover:opacity-100" />
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-});
-HeroStarterStrip.displayName = "HeroStarterStrip";
-
-export const HeroQuickActions: React.FC = memo(() => {
-  const { t } = useI18n();
-  const planMode = useSessionStore((s) => s.current?.planMode ?? s.draftPlanMode);
-  const chipCls =
-    "inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] border border-transparent bg-hover/45 px-2.5 py-1 text-[11px] font-medium text-tx-tertiary transition-colors hover:border-bd-subtle hover:bg-hover hover:text-tx-primary cursor-pointer";
-
-  return (
-    <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
-      <button
-        type="button"
-        onClick={() => useSessionStore.getState().togglePlanMode()}
-        aria-pressed={planMode}
-        className={`${chipCls} ${planMode ? "border-accent/50 bg-accent-subtle text-accent hover:bg-accent/20" : ""}`}
-      >
-        <Compass className="h-3.5 w-3.5 shrink-0" />
-        <span>{t("hero.quickPlan")}</span>
-      </button>
-      <button
-        type="button"
-        onClick={() => useAppStore.getState().openSettings("models")}
-        className={chipCls}
-      >
-        <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
-        <span>{t("hero.quickSettings")}</span>
-      </button>
-      <button
-        type="button"
-        onClick={() => useAppStore.getState().setCommandPaletteOpen(true)}
-        className={chipCls}
-      >
-        <Search className="h-3.5 w-3.5 shrink-0" />
-        <span>{t("palette.trigger")}</span>
-        <kbd className="pragent-kbd rounded bg-hover px-1 py-px font-mono text-[10px] text-tx-muted">Ctrl+K</kbd>
-      </button>
-      <button
-        type="button"
-        onClick={() => useAppStore.getState().setShortcutsOpen(true)}
-        className={chipCls}
-      >
-        <Keyboard className="h-3.5 w-3.5 shrink-0" />
-        <span>{t("hero.quickShortcuts")}</span>
-      </button>
-    </div>
-  );
-});
-HeroQuickActions.displayName = "HeroQuickActions";
 
 interface HeroViewProps {
   dropZoneHandlers: Record<string, unknown>;
@@ -663,11 +478,6 @@ export const HeroView: React.FC<HeroViewProps> = ({
                 )}
               </div>
             </div>
-
-            <div className="space-y-3 pt-1">
-              <HeroStarterStrip />
-              <HeroQuickActions />
-            </div>
           </div>
         </div>
 
@@ -727,8 +537,6 @@ export const HeroView: React.FC<HeroViewProps> = ({
             bottomTray={classicWorkspaceTray}
           />
         )}
-        <HeroQuickActions />
-        <HeroStarterStrip compact />
       </div>
     </div>
   );

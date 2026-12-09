@@ -54,7 +54,7 @@ import {
   diffLineCounts,
   getLiveFileStats,
 } from "../src/lib/liveFileStats.ts";
-import { applyContextUsage, describeRingArc, getContextBreakdown } from "../src/lib/contextStats.ts";
+import { applyContextUsage, describeRingArc, getContextBreakdown, withModelContextWindow } from "../src/lib/contextStats.ts";
 import {
   defaultReasoningLevelsForModel,
   inferModelReasoningProfile,
@@ -873,6 +873,17 @@ describe("chatTurns", () => {
 });
 
 describe("contextStats", () => {
+  it("uses the selected model window without changing session usage", () => {
+    const snapshot = { estimatedTokens: 5_700, contextWindow: 500_000, usageRatio: 0.0114,
+      compactionCount: 1, systemPromptTokens: 2_600, toolsTokens: 3_100, messagesTokens: 0 };
+    const stats = withModelContextWindow(snapshot, 272_000);
+    assert.deepEqual(stats, { ...snapshot, contextWindow: 272_000, usageRatio: 5_700 / 272_000 });
+    assert.equal(getContextBreakdown(stats).freeTokens, 266_300);
+    for (const window of [undefined, 0, NaN, 500_000]) {
+      assert.equal(withModelContextWindow(snapshot, window), snapshot);
+    }
+  });
+
   it("splits context usage into prompt, tools, messages, and free space", () => {
     const breakdown = getContextBreakdown({
       estimatedTokens: 380,
@@ -1708,6 +1719,30 @@ describe("modelPricing", () => {
     const gptMini = lookupBuiltinModelCost("gpt-4o-mini-2024-07-18");
     assert.ok(gptMini);
     assert.equal(gptMini.input, 0.15);
+
+    const carbon = lookupBuiltinModelCost("gemini-4-carbon-preview");
+    assert.ok(carbon);
+    assert.equal(carbon.input, 4.0);
+    assert.equal(carbon.output, 20.0);
+    assert.equal(carbon.cacheRead, 0.2);
+    const neon = lookupBuiltinModelCost("google/gemini-4-neon");
+    assert.ok(neon);
+    assert.equal(neon.input, 3.0);
+    assert.equal(neon.output, 15.0);
+    const hydrogen = lookupBuiltinModelCost("gemini-4-hydrogen");
+    assert.ok(hydrogen);
+    assert.equal(hydrogen.input, 1.5);
+    assert.equal(hydrogen.cacheRead, 0.075);
+    assert.equal(lookupBuiltinModelCost("gemini-4-argon")?.input, 4.0);
+    assert.equal(lookupBuiltinModelCost("gemini-4-live")?.input, 0.75);
+    assert.equal(lookupBuiltinModelCost("gemini-4-live-translate")?.input, 3.5);
+
+    const minimaxM4 = lookupBuiltinModelCost("MiniMax-M4");
+    assert.ok(minimaxM4);
+    assert.equal(minimaxM4.input, 0.8);
+    assert.equal(minimaxM4.output, 3.1);
+    assert.equal(minimaxM4.cacheRead, 0.05);
+    assert.equal(minimaxM4.cacheWrite, 0);
 
     const usd = calculateTokenCostUsd(
       { input: 1_000_000, output: 500_000, cacheRead: 1_000_000, cacheWrite: 0 },

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Scissors, FileText, Sparkles, Terminal } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
+import { useSessionModelContext } from "@/hooks/useSessionModelContext";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useI18n } from "@/lib/i18n";
 import { computeCacheHitRatePct, formatCacheHitRate } from "@/lib/agentHelpers";
@@ -60,7 +61,7 @@ function RunTracePanel({ sessionId }: { sessionId: string }) {
 
 export const ContextStatsTab: React.FC = () => {
   const sessionId = useSessionStore((s) => s.current?.sessionId);
-  const contextStats = useSessionStore((s) => s.current?.contextStats);
+  const { contextStats } = useSessionModelContext();
   const isRunning = useSessionStore((s) => s.isRunning);
   const isCompacting = useSessionStore((s) => s.isCompacting);
   const compactNow = useSessionStore((s) => s.compactNow);

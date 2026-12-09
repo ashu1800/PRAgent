@@ -5,8 +5,14 @@ use crate::notifications::{
     NOTIFICATION_WINDOW_LABEL,
 };
 
+// Notification commands must stay `async` so their body runs on the async runtime instead
+// of the Windows IPC callback on the main thread. `layout_and_show` may lazily build the
+// notification webview, and Tauri documents that `WebviewWindowBuilder::build` deadlocks on
+// Windows when it is called from a synchronous command or event handler. Making these
+// commands async keeps window creation off the main thread's IPC callback.
+
 #[tauri::command]
-pub fn desktop_notification_push(
+pub async fn desktop_notification_push(
     app: AppHandle,
     state: tauri::State<'_, DesktopNotificationState>,
     notification: DesktopNotification,
@@ -25,7 +31,7 @@ pub fn desktop_notification_push(
 }
 
 #[tauri::command]
-pub fn desktop_notification_ready(
+pub async fn desktop_notification_ready(
     app: AppHandle,
     state: tauri::State<'_, DesktopNotificationState>,
 ) -> Result<Vec<DesktopNotification>, String> {
@@ -37,7 +43,7 @@ pub fn desktop_notification_ready(
 }
 
 #[tauri::command]
-pub fn desktop_notification_dismiss(
+pub async fn desktop_notification_dismiss(
     app: AppHandle,
     state: tauri::State<'_, DesktopNotificationState>,
     id: u64,
@@ -49,7 +55,7 @@ pub fn desktop_notification_dismiss(
 }
 
 #[tauri::command]
-pub fn desktop_notification_open(
+pub async fn desktop_notification_open(
     app: AppHandle,
     state: tauri::State<'_, DesktopNotificationState>,
     session_path: String,

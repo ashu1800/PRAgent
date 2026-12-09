@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
+import { formatContextTokens } from "@/lib/contextStats";
 import { useI18n } from "@/lib/i18n";
 import { ProviderIcon } from "@/components/ui/ProviderIcon";
 import { Tooltip } from "@/components/ui/Tooltip";
@@ -300,7 +301,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
               {models.map((model) => {
                 const isSelectedModel =
                   selected?.provider === model.provider && selected.id === model.id;
-                const contextLabel = `${Math.round(model.contextWindow / 1000)}k`;
+                const contextLabel = formatContextTokens(model.contextWindow);
 
                 return (
                   <button

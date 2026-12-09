@@ -17,6 +17,12 @@ export function formatContextTokens(n: number): string {
   return String(Math.max(0, Math.round(n)));
 }
 
+export function withModelContextWindow(stats: ContextStats, contextWindow?: number): ContextStats {
+  if (contextWindow === undefined || !Number.isFinite(contextWindow) || contextWindow <= 0) return stats;
+  if (contextWindow === stats.contextWindow) return stats;
+  return { ...stats, contextWindow, usageRatio: stats.estimatedTokens / contextWindow };
+}
+
 export function applyContextUsage(stats: ContextStats, usage?: TokenUsage): ContextStats {
   if (!usage) return stats;
   const estimatedTokens = usage.input + usage.cacheRead + usage.cacheWrite + usage.output;

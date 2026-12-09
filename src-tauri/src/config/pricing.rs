@@ -9,7 +9,8 @@ struct BuiltinModelPrice {
     cache_write: f64,
 }
 
-/// Curated USD pricing per 1M tokens sourced from BerriAI/litellm (`model_prices_and_context_window.json`).
+/// Curated USD pricing per 1M tokens sourced from BerriAI/litellm
+/// (`model_prices_and_context_window.json`) plus official provider pricing pages.
 const BUILTIN_PRICES: &[BuiltinModelPrice] = &[
     // OpenAI GPT & Reasoning
     BuiltinModelPrice {
@@ -439,6 +440,52 @@ const BUILTIN_PRICES: &[BuiltinModelPrice] = &[
         input: 0.75,
         output: 3.75,
         cache_read: 0.075,
+        cache_write: 0.0,
+    },
+    // Gemini 4 family (official Gemini API standard-tier USD / 1M tokens).
+    BuiltinModelPrice {
+        id: "gemini-4-carbon",
+        input: 4.0,
+        output: 20.0,
+        cache_read: 0.2,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
+        id: "gemini-4-neon",
+        input: 3.0,
+        output: 15.0,
+        cache_read: 0.15,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
+        id: "gemini-4-hydrogen",
+        input: 1.5,
+        output: 7.5,
+        cache_read: 0.075,
+        cache_write: 0.0,
+    },
+    // Argon is deprecated after 2026-12-15 and currently routes at Carbon rates.
+    BuiltinModelPrice {
+        id: "gemini-4-argon",
+        input: 4.0,
+        output: 20.0,
+        cache_read: 0.2,
+        cache_write: 0.0,
+    },
+    // Live models bill mixed modalities; these are the published text-token
+    // equivalents (Live Translate's audio rate converts to $3.50 / $21.00).
+    BuiltinModelPrice {
+        id: "gemini-4-live",
+        input: 0.75,
+        output: 4.5,
+        cache_read: 0.0,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
+        id: "gemini-4-live-translate",
+        input: 3.5,
+        output: 21.0,
+        cache_read: 0.0,
         cache_write: 0.0,
     },
     // DeepSeek
@@ -937,6 +984,13 @@ const BUILTIN_PRICES: &[BuiltinModelPrice] = &[
         cache_read: 0.015,
         cache_write: 0.0,
     },
+    BuiltinModelPrice {
+        id: "minimax-m4",
+        input: 0.8,
+        output: 3.1,
+        cache_read: 0.05,
+        cache_write: 0.0,
+    },
     // xAI Grok & Mistral
     BuiltinModelPrice {
         id: "grok-3",
@@ -1206,6 +1260,38 @@ mod tests {
 
         let gemini = lookup_builtin_model_cost("gemini-3.1-pro-preview-customtools").unwrap();
         assert_eq!(gemini.input, Some(2.0));
+
+        // Gemini 4 standard-tier pricing, including deprecated Argon and Live models.
+        let carbon = lookup_builtin_model_cost("gemini-4-carbon-preview").unwrap();
+        assert_eq!(carbon.input, Some(4.0));
+        assert_eq!(carbon.output, Some(20.0));
+        assert_eq!(carbon.cache_read, Some(0.2));
+        let neon = lookup_builtin_model_cost("google/gemini-4-neon").unwrap();
+        assert_eq!(neon.input, Some(3.0));
+        assert_eq!(neon.output, Some(15.0));
+        let hydrogen = lookup_builtin_model_cost("gemini-4-hydrogen").unwrap();
+        assert_eq!(hydrogen.input, Some(1.5));
+        assert_eq!(hydrogen.cache_read, Some(0.075));
+        assert_eq!(
+            lookup_builtin_model_cost("gemini-4-argon").unwrap().input,
+            Some(4.0)
+        );
+        assert_eq!(
+            lookup_builtin_model_cost("gemini-4-live").unwrap().input,
+            Some(0.75)
+        );
+        assert_eq!(
+            lookup_builtin_model_cost("gemini-4-live-translate")
+                .unwrap()
+                .input,
+            Some(3.5)
+        );
+
+        let minimax_m4 = lookup_builtin_model_cost("MiniMax-M4").unwrap();
+        assert_eq!(minimax_m4.input, Some(0.8));
+        assert_eq!(minimax_m4.output, Some(3.1));
+        assert_eq!(minimax_m4.cache_read, Some(0.05));
+        assert_eq!(minimax_m4.cache_write, Some(0.0));
 
         assert_eq!(
             lookup_builtin_model_cost("claude-sonnet-4-6[1m]")

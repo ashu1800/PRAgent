@@ -37,19 +37,8 @@ test("toast notification displays on /reload and /compact and dismisses cleanly"
   await expect(toast).toBeHidden();
 });
 
-test("hero quick-start action chips work and sidebar resize handle double-click resets width", async ({
-  page,
-}) => {
+test("sidebar resize handle double-click resets width", async ({ page }) => {
   await page.goto("/?scenario=empty");
-
-  // Hero phase shows quick-start action chips
-  const paletteBtn = page.getByRole("button", { name: /命令面板/ });
-  await expect(paletteBtn).toBeVisible();
-  const planChip = page.locator("button[aria-pressed]", { hasText: "计划模式" });
-  await expect(planChip).toBeVisible();
-  await expect(planChip).toHaveAttribute("aria-pressed", "false");
-  await planChip.click();
-  await expect(planChip).toHaveAttribute("aria-pressed", "true");
 
   // Drag left sidebar splitter and double-click to reset to default width (288px)
   const sidebar = page.locator("aside").first();

@@ -39,6 +39,7 @@ import { clampThinkingLevel, modelThinkingLevels } from "@/lib/modelPresets";
 import { replaceComposerEditor } from "@/lib/composerEditor";
 import { useComposerAutocomplete } from "@/hooks/useComposerAutocomplete";
 import { useComposerAttachments } from "@/hooks/useComposerAttachments";
+import { useSessionModelContext } from "@/hooks/useSessionModelContext";
 import { useComposerCommands } from "@/hooks/useComposerCommands";
 import { ModelEffortSelector, type ThinkingOption } from "./ModelEffortSelector";
 import { ContextMeter } from "./ContextMeter";
@@ -88,7 +89,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const thinkingLevel = useSessionStore((s) => s.current?.thinkingLevel);
   const goalState = useSessionStore((s) => s.current?.goalState);
   const rulesOverview = useRulesStore((s) => s.overview);
-  const contextStats = useSessionStore((s) => s.current?.contextStats);
+  const { model: activeModelObj, contextStats } = useSessionModelContext();
   const isRunning = useSessionStore((s) => s.isRunning);
   const text = useSessionStore((s) => s.composerDraft);
   const setText = useSessionStore((s) => s.setComposerDraft);
@@ -317,15 +318,6 @@ export const Composer: React.FC<ComposerProps> = ({
     () => filterScopedModels(allConfiguredModels, enabledPatterns),
     [allConfiguredModels, enabledPatterns]
   );
-
-  const activeModelObj = useMemo(() => {
-    if (!activeProvider || !activeModelId) return null;
-    return (
-      allConfiguredModels.find(
-        (m) => m.provider === activeProvider && m.id === activeModelId
-      ) || null
-    );
-  }, [allConfiguredModels, activeProvider, activeModelId]);
 
   const hasMultipleProviders = useMemo(
     () => new Set(allModels.map((model) => model.provider)).size > 1,
