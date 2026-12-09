@@ -1157,6 +1157,46 @@ export interface SessionSummary {
   hasUserMessage: boolean;
 }
 
+export type SessionImportSource = "zcode" | "dsh";
+export type SessionImportTarget = "original" | "current";
+
+export interface SessionImportSummary {
+  id: string;
+  title: string;
+  cwd: string;
+  updatedAt: string;
+  messageCount: number;
+  preview: string;
+  isChild: boolean;
+  alreadyImported: boolean;
+}
+
+export interface SessionImportScan {
+  source: SessionImportSource;
+  available: boolean;
+  root: string | null;
+  error: string | null;
+  sessions: SessionImportSummary[];
+}
+
+export interface ImportedSession {
+  id: string;
+  title: string;
+  sessionPath: string;
+  cwd: string;
+}
+
+export interface SessionImportFailure {
+  id: string;
+  title: string;
+  error: string;
+}
+
+export interface SessionImportResult {
+  imported: ImportedSession[];
+  failed: SessionImportFailure[];
+}
+
 export type GoalPhase = "active" | "paused" | "blocked" | "complete";
 
 export interface GoalState {

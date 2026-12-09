@@ -28,6 +28,7 @@ import {
   Download,
   RefreshCw,
   AlertCircle,
+  Import as ImportIcon,
 } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
@@ -415,6 +416,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
   const openSettings = useAppStore((s) => s.openSettings);
+  const setSessionImportOpen = useAppStore((s) => s.setSessionImportOpen);
   const lastProvider = useAppStore((s) => s.lastProvider);
   const recentCwds = useAppStore((s) => s.recentCwds);
   const sessionSearchTrigger = useAppStore((s) => s.sessionSearchTrigger);
@@ -1199,6 +1201,17 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           {t("sidebar.workspaces")}
         </span>
         <div className="flex items-center gap-0.5">
+          <Tooltip content={t("sidebar.importSession")}>
+            <button
+              type="button"
+              data-testid="sidebar-import-session"
+              onClick={() => setSessionImportOpen(true)}
+              aria-label={t("sidebar.importSession")}
+              className="flex h-6 w-6 items-center justify-center rounded-md text-tx-tertiary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
+            >
+              <ImportIcon className="w-3.5 h-3.5" strokeWidth={1.5} />
+            </button>
+          </Tooltip>
           <Tooltip content={t("sidebar.searchPlaceholder")}>
             <button
               type="button"

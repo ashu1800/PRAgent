@@ -9,6 +9,7 @@ pub mod remote_workspace_cmd;
 pub mod rules_cmd;
 pub mod schedule_cmd;
 pub mod session_cmd;
+pub mod session_import_cmd;
 pub mod skills_cmd;
 pub mod subagent_cmd;
 pub mod task_evidence_cmd;

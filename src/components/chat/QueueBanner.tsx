@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { CornerDownRight, FastForward, Pencil, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ChevronDown, ChevronUp, CornerDownRight, FastForward, Pencil, X } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { stripAttachedFilesXml } from "@/lib/agentHelpers";
 import { useI18n } from "@/lib/i18n";
@@ -28,7 +28,23 @@ function SessionQueue() {
   const [edit, setEdit] = useState<QueueEdit | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
   const editStillQueued = edit && ((edit.mode === "steer" ? steeringQueue : followUpQueue).some((item) => item.id === edit.id) || recovered.some((item) => item.id === edit.id));
+
+  const queuedCount = steeringQueue.length + followUpQueue.length;
+  const queuedEntries = [
+    ...steeringQueue.map((item) => ({ item, mode: "steer" as const })),
+    ...followUpQueue.map((item) => ({ item, mode: "followUp" as const })),
+  ];
+  const canCollapse = queuedCount > 1;
+  const editingQueued = edit !== null && queuedEntries.some(({ item }) => item.id === edit.id);
+  const showAll = !canCollapse || expanded || editingQueued;
+  const visibleEntries = showAll ? queuedEntries : queuedEntries.slice(0, 1);
+
+  // 队列清空或只剩一条时恢复默认收起，下一次积压仍会自动折叠。
+  useEffect(() => {
+    if (queuedCount <= 1) setExpanded(false);
+  }, [queuedCount]);
 
   if (!steeringQueue.length && !followUpQueue.length && !recovered.length && !edit && !error) return null;
 
@@ -172,20 +188,31 @@ function SessionQueue() {
     );
   }
 
-  const queuedCount = steeringQueue.length + followUpQueue.length;
-
   return (
-    <div className="queue-dock mb-2 max-h-56 overflow-y-auto overscroll-contain">
+    <div className="queue-dock mb-2 max-h-56 overflow-y-auto overscroll-contain" data-testid="queue-dock">
       {queuedCount > 0 && (
         <div className="queue-dock-head">
           <span className="queue-dock-pulse" aria-hidden="true" />
           <span>{t("queue.pending")}</span>
           <span className="queue-dock-count">{queuedCount}</span>
+          {canCollapse && (
+            <button
+              type="button"
+              className="queue-dock-toggle"
+              data-testid="queue-preview-toggle"
+              aria-expanded={showAll}
+              aria-label={t(showAll ? "queue.collapsePreview" : "queue.expandPreview")}
+              title={t(showAll ? "queue.collapsePreview" : "queue.expandPreview")}
+              disabled={editingQueued}
+              onClick={() => setExpanded((value) => !value)}
+            >
+              {showAll ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+            </button>
+          )}
         </div>
       )}
       <div className="queue-dock-body">
-        {steeringQueue.map((item) => renderItem(item, "steer"))}
-        {followUpQueue.map((item) => renderItem(item, "followUp"))}
+        {visibleEntries.map(({ item, mode }) => renderItem(item, mode))}
         {recovered.length > 0 && (
           <section aria-label={t("queue.recovered")} className="queue-recovered">
             <p className="queue-section-title">{t("queue.recovered")}</p>

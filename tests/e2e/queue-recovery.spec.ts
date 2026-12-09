@@ -38,6 +38,36 @@ test("saved queue stays in its session and sends only the selected item", async 
   expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls.filter((cmd) => cmd === "agent_send_recovered").length)).toBe(1);
 });
 
+test("collapses extra queued prompts and toggles the full preview", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const composer = page.locator("[data-composer-input]");
+  await composer.fill("测试问答");
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await expect(page.getByRole("form", { name: /Agent 提问/ })).toBeVisible();
+
+  const dock = page.getByTestId("queue-dock");
+  await composer.fill("第一条排队");
+  await composer.press("Alt+Enter");
+  await expect(dock.getByText("第一条排队", { exact: true })).toBeVisible();
+  await expect(dock.getByTestId("queue-preview-toggle")).toHaveCount(0);
+
+  await composer.fill("第二条排队");
+  await composer.press("Alt+Enter");
+  await expect(dock.locator(".queue-dock-count")).toHaveText("2");
+  await expect(dock.getByText("第一条排队", { exact: true })).toBeVisible();
+  await expect(dock.getByText("第二条排队", { exact: true })).toHaveCount(0);
+
+  const toggle = dock.getByTestId("queue-preview-toggle");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  await expect(dock.getByText("第二条排队", { exact: true })).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+
+  await toggle.click();
+  await expect(dock.getByText("第二条排队", { exact: true })).toHaveCount(0);
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+});
+
 test("stopping an active run keeps both queue modes without adding conversation messages", async ({ page }) => {
   await page.goto("/?scenario=session");
   const composer = page.locator("[data-composer-input]");
@@ -49,6 +79,8 @@ test("stopping an active run keeps both queue modes without adding conversation 
   await expect(page.getByText("中断前插队", { exact: true })).toBeVisible();
   await composer.fill("中断前追问");
   await composer.press("Alt+Enter");
+  const dock = page.getByTestId("queue-dock");
+  await dock.getByTestId("queue-preview-toggle").click();
   await expect(page.getByText("中断前追问", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "停止生成", exact: true }).click();
   const queue = page.getByRole("region", { name: "未发送的消息" });

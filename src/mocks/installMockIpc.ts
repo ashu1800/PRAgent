@@ -1616,6 +1616,50 @@ export function installMockIpc() {
           addedSessions.set(sessionPath, forked);
           return forked;
         }
+        case "session_import_scan": {
+          const source = String(p.source || "zcode");
+          const isZcode = source === "zcode";
+          return {
+            source,
+            available: true,
+            root: isZcode ? "C:\Users\mock\.zcode\cli\db\db.sqlite" : "C:\Users\mock\.dsh\sessions",
+            error: null,
+            sessions: [
+              {
+                id: isZcode ? "zcode-mock-1" : "session-mock-1",
+                title: isZcode ? "ZCode 历史会话" : "DeepSeek Harness 历史会话",
+                cwd: MOCK_CWD,
+                updatedAt: new Date().toISOString(),
+                messageCount: 6,
+                preview: isZcode ? "来自 ZCode 的示例消息" : "来自 DeepSeek Harness 的示例消息",
+                isChild: false,
+                alreadyImported: false,
+              },
+              {
+                id: isZcode ? "zcode-mock-2" : "session-mock-2",
+                title: isZcode ? "已导入的会话" : "已导入的 DSH 会话",
+                cwd: MOCK_CWD,
+                updatedAt: new Date().toISOString(),
+                messageCount: 2,
+                preview: "这条会话已经导入过",
+                isChild: false,
+                alreadyImported: true,
+              },
+            ],
+          };
+        }
+        case "session_import_apply": {
+          const ids = Array.isArray(p.ids) ? p.ids.map(String) : [];
+          return {
+            imported: ids.map((id) => ({
+              id,
+              title: id,
+              sessionPath: `${MOCK_CWD}/.pragent/sessions/${id}.jsonl`,
+              cwd: String(p.cwd || MOCK_CWD),
+            })),
+            failed: [],
+          };
+        }
         case "session_create": {
           const base = buildSession("empty");
           const cwd = String(p.cwd || MOCK_CWD);

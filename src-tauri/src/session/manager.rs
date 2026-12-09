@@ -1179,13 +1179,23 @@ impl SessionManager {
         output_dir: &Path,
         entries: Vec<SessionLine>,
     ) -> AppResult<PathBuf> {
-        let mut session = Self::create_in_memory(
+        Self::write_imported_session(
             cwd,
-            "",
-            "",
-            ThinkingLevel::Off,
-            Some(source.to_string_lossy().into_owned()),
-        )?;
+            source.to_string_lossy().into_owned(),
+            output_dir,
+            entries,
+        )
+    }
+
+    /// 写入一条新的导入会话；`origin` 记录来源标识（如 `zcode:<session-id>`），
+    /// 用于扫描时判断“已导入”，也为后续重新导入保留可追溯性。
+    pub(super) fn write_imported_session(
+        cwd: &Path,
+        origin: String,
+        output_dir: &Path,
+        entries: Vec<SessionLine>,
+    ) -> AppResult<PathBuf> {
+        let mut session = Self::create_in_memory(cwd, "", "", ThinkingLevel::Off, Some(origin))?;
         session.entries = entries;
         let stamp = Utc::now().format("%Y-%m-%dT%H-%M-%S-%3fZ");
         let path = output_dir.join(format!("{stamp}_{}.jsonl", session.header.id));

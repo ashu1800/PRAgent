@@ -28,6 +28,11 @@ const ShortcutCheatsheetModal = lazy(() =>
 const SessionTreeModal = lazy(() =>
   import("@/components/tree/SessionTreeModal").then((m) => ({ default: m.SessionTreeModal }))
 );
+const SessionImportModal = lazy(() =>
+  import("@/components/session/SessionImportModal").then((m) => ({
+    default: m.SessionImportModal,
+  }))
+);
 const SubagentInspectorModal = lazy(() =>
   import("@/components/chat/SubagentInspectorModal").then((m) => ({
     default: m.SubagentInspectorModal,
@@ -67,6 +72,7 @@ export const App: React.FC = () => {
   const shortcutsOpen = useAppStore((s) => s.shortcutsOpen);
   const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
   const treeModalOpen = useAppStore((s) => s.treeModalOpen);
+  const sessionImportOpen = useAppStore((s) => s.sessionImportOpen);
   const subagentInspectorOpen = useSessionStore((s) => s.subagentInspectorTarget !== null);
   const updateModalOpen = useUpdateStore((s) => s.modalOpen);
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
@@ -370,6 +376,7 @@ export const App: React.FC = () => {
         {shortcutsOpen && <ShortcutCheatsheetModal />}
         {commandPaletteOpen && <CommandPalette />}
         {treeModalOpen && <SessionTreeModal />}
+        {sessionImportOpen && <SessionImportModal />}
         {subagentInspectorOpen && <SubagentInspectorModal />}
         {updateModalOpen && <UpdateProgressModal />}
       </Suspense>

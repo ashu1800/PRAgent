@@ -49,6 +49,10 @@ import type {
   ScheduleSnapshot,
   ScheduleTaskView,
   SessionLoadedState,
+  SessionImportResult,
+  SessionImportScan,
+  SessionImportSource,
+  SessionImportTarget,
   SessionSearchFilters,
   SessionSearchResult,
   SessionSummary,
@@ -282,6 +286,19 @@ export const api = {
   // Sessions
   sessionList(cwd?: string, limit = 100): Promise<SessionSummary[]> {
     return invoke("session_list", { cwd, limit });
+  },
+
+  sessionImportScan(source: SessionImportSource, limit?: number): Promise<SessionImportScan> {
+    return invoke("session_import_scan", { source, limit });
+  },
+
+  sessionImportApply(
+    source: SessionImportSource,
+    ids: string[],
+    target: SessionImportTarget,
+    cwd?: string
+  ): Promise<SessionImportResult> {
+    return invoke("session_import_apply", { source, ids, target, cwd });
   },
 
   sessionCreate(

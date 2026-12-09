@@ -1931,6 +1931,30 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 22%, transparent);
 }
 
+.queue-dock-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-left: auto;
+  flex-shrink: 0;
+  border-radius: 6px;
+  color: var(--ui-text-tertiary);
+  transition:
+    color 140ms ease,
+    background-color 140ms ease;
+}
+
+.queue-dock-toggle:hover:not(:disabled) {
+  color: var(--ui-accent);
+  background: var(--ui-accent-subtle);
+}
+
+.queue-dock-toggle:disabled {
+  opacity: 0.4;
+}
+
 .queue-dock-body {
   display: flex;
   flex-direction: column;

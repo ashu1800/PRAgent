@@ -105,6 +105,8 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::notification_cmd::desktop_notification_ready,
             commands::notification_cmd::desktop_notification_dismiss,
             commands::notification_cmd::desktop_notification_open,
+            commands::session_import_cmd::session_import_scan,
+            commands::session_import_cmd::session_import_apply,
             commands::remote_workspace_cmd::remote_workspace_connect_wsl,
             commands::remote_workspace_cmd::remote_workspace_connect_ssh,
             commands::remote_workspace_cmd::remote_workspace_query,

@@ -72,6 +72,7 @@ interface AppStoreState {
   shortcutsOpen: boolean;
   commandPaletteOpen: boolean;
   treeModalOpen: boolean;
+  sessionImportOpen: boolean;
   sessionSearchTrigger: number;
   sessionSearchTarget: { sessionId: string; entryId: string } | null;
   sessionHistory: string[];
@@ -131,6 +132,7 @@ interface AppStoreState {
   setCommandPaletteOpen: (open: boolean) => void;
   toggleCommandPalette: () => void;
   setTreeModalOpen: (open: boolean) => void;
+  setSessionImportOpen: (open: boolean) => void;
   triggerSessionSearch: () => void;
   recordSessionVisit: (sessionPath: string) => void;
   navigateSessionHistory: (delta: -1 | 1) => string | null;
@@ -410,6 +412,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   shortcutsOpen: false,
   commandPaletteOpen: false,
   treeModalOpen: false,
+  sessionImportOpen: false,
   sessionSearchTrigger: 0,
   sessionSearchTarget: null,
   sessionHistory: [],
@@ -643,6 +646,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
   setTreeModalOpen(open) {
     set({ treeModalOpen: open });
+  },
+
+  setSessionImportOpen(open) {
+    set({ sessionImportOpen: open });
   },
 
   triggerSessionSearch() {

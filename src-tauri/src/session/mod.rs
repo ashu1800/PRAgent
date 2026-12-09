@@ -3,6 +3,7 @@ pub mod export;
 pub mod file_rewind;
 mod input_queue;
 pub(crate) use input_queue::queue_path;
+pub(crate) mod external_import;
 pub mod goal;
 pub mod manager;
 pub mod path;

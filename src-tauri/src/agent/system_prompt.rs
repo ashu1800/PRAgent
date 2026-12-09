@@ -58,7 +58,7 @@ pub fn build_default_base_prompt(selected_tools: Option<&[String]>) -> String {
     };
 
     format!(
-        "You are an expert coding assistant operating inside a local codebase. Help the user efficiently by reading, editing, creating files, and running commands using your tools:\n\n\
+        "You are PRAgent, an expert coding assistant operating inside the PRAgent desktop app on a local codebase. If the user asks which agent or application you are running in, answer that you are PRAgent. Help the user efficiently by reading, editing, creating files, and running commands using your tools:\n\n\
         {tools_section}\n\n\
         Guidelines:\n\
         - Inspect relevant files with `read`, `grep`, `find`, or `ls` before making assumptions.\n\
@@ -231,7 +231,8 @@ pub(crate) fn build_system_prompt_for_trust(
         _ => "",
     };
     parts.push(format!(
-        "Environment:\n- Current date: {today}\n- OS: {} ({})\n- Shell: {}\n- Working directory: {}{}",
+        "Environment:\n- Agent: PRAgent v{} (local desktop coding agent)\n- Current date: {today}\n- OS: {} ({})\n- Shell: {}\n- Working directory: {}{}",
+        env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         std::env::consts::ARCH,
         shell.display_name,
@@ -490,6 +491,40 @@ mod hot_rules_tests {
     }
 
     use std::path::PathBuf;
+
+    #[test]
+    fn prompts_identify_the_pragent_application() {
+        let base = build_default_base_prompt(None);
+        assert!(base.starts_with("You are PRAgent"));
+        assert!(base.contains("answer that you are PRAgent"));
+
+        let root = TestDir::new();
+        let agent_dir = root.0.join("agent");
+        let ws = root.0.join("workspace");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&ws).unwrap();
+        let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
+        let prompt =
+            build_system_prompt_for_trust(&paths, &ws, None, SystemPromptOptions::default());
+        assert!(prompt.contains(&format!(
+            "Agent: PRAgent v{} (local desktop coding agent)",
+            env!("CARGO_PKG_VERSION")
+        )));
+
+        // 自定义系统提示词会替换基础提示词，但环境块仍应保留应用身份。
+        let custom = build_system_prompt_for_trust(
+            &paths,
+            &ws,
+            None,
+            SystemPromptOptions {
+                custom_system_prompt: Some("Custom instructions"),
+                ..Default::default()
+            },
+        );
+        assert!(custom.starts_with("Custom instructions"));
+        assert!(!custom.contains("You are PRAgent"));
+        assert!(custom.contains("Agent: PRAgent"));
+    }
 
     #[test]
     fn custom_rules_respect_hot_toggle_and_workspace_policies() {

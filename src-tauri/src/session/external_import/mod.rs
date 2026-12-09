@@ -1,0 +1,543 @@
+//! 从 ZCode / DeepSeek Harness 的本地会话存储导入会话。
+//!
+//! 两个来源的结构完全不同：
+//! - ZCode 使用 `~/.zcode/cli/db/db.sqlite` 中的 `session/message/part` 表；
+//! - DeepSeek Harness 使用 `~/.dsh/sessions/<encoded-cwd>/<session>/session.v4.jsonl.zstd`，
+//!   文件由一串独立 zstd 帧组成，每帧解压后是一段 JSONL。
+//!
+//! 扫描只读取摘要；真正导入时才把可见消息转换为 PRAgent 的 `SessionLine`，并写入
+//! `~/.pragent/sessions/<encoded-cwd>/`，因此不会修改来源数据。
+
+mod dsh;
+mod zcode;
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use crate::config::models::ApiProtocol;
+use crate::error::{AppError, AppResult};
+use crate::llm::{
+    AgentMessage, AssistantContentPart, StopReason, TokenUsage, ToolResultContentPart,
+    UserContentPart,
+};
+use crate::session::manager::SessionManager;
+use crate::session::path::list_sessions;
+use crate::session::schema::{SessionLine, SessionPayload};
+
+/// 单次扫描最多返回的会话数，避免在超大历史目录上卡住弹窗。
+const MAX_SCAN_SESSIONS: usize = 300;
+/// 单次导入最多选择的会话数，防止误选整个历史库。
+const MAX_IMPORT_SESSIONS: usize = 50;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Zcode,
+    Dsh,
+}
+
+impl Source {
+    fn parse(value: &str) -> AppResult<Self> {
+        match value {
+            "zcode" => Ok(Self::Zcode),
+            "dsh" => Ok(Self::Dsh),
+            _ => Err(AppError::InvalidArg(format!(
+                "Unknown session import source: {value}"
+            ))),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Zcode => "zcode",
+            Self::Dsh => "dsh",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionImportSummary {
+    id: String,
+    title: String,
+    cwd: String,
+    updated_at: String,
+    message_count: usize,
+    preview: String,
+    is_child: bool,
+    already_imported: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionImportScan {
+    source: String,
+    available: bool,
+    root: Option<String>,
+    error: Option<String>,
+    sessions: Vec<SessionImportSummary>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedSession {
+    id: String,
+    title: String,
+    session_path: String,
+    cwd: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportFailure {
+    id: String,
+    title: String,
+    error: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionImportResult {
+    imported: Vec<ImportedSession>,
+    failed: Vec<ImportFailure>,
+}
+
+/// 适配器扫描出的中间结构；`id` 只需在来源内稳定。
+pub(super) struct RawSession {
+    pub id: String,
+    pub title: String,
+    pub cwd: String,
+    pub updated_at_ms: i64,
+    pub message_count: usize,
+    pub preview: String,
+    pub is_child: bool,
+}
+
+pub(super) struct SourceScan {
+    pub root: Option<PathBuf>,
+    pub error: Option<String>,
+    pub sessions: Vec<RawSession>,
+}
+
+pub(super) struct ParsedSession {
+    pub title: String,
+    pub cwd: String,
+    pub entries: Vec<SessionLine>,
+}
+
+pub(crate) fn scan(source: &str, limit: Option<usize>) -> AppResult<SessionImportScan> {
+    let source = Source::parse(source)?;
+    let limit = limit
+        .unwrap_or(MAX_SCAN_SESSIONS)
+        .clamp(1, MAX_SCAN_SESSIONS);
+    let raw = match source {
+        Source::Zcode => zcode::scan(limit),
+        Source::Dsh => dsh::scan(limit),
+    }?;
+    let markers = imported_markers();
+    let source_name = source.as_str().to_string();
+    let sessions = raw
+        .sessions
+        .into_iter()
+        .map(|session| {
+            let marker = format!("{source_name}:{}", session.id);
+            let title = normalize_title(&session.title, &session.preview, source);
+            SessionImportSummary {
+                id: session.id,
+                title,
+                cwd: session.cwd,
+                updated_at: format_time(session.updated_at_ms),
+                message_count: session.message_count,
+                preview: truncate_chars(&session.preview, 180),
+                is_child: session.is_child,
+                already_imported: markers.contains(&marker),
+            }
+        })
+        .collect();
+    Ok(SessionImportScan {
+        source: source_name,
+        available: raw.root.is_some(),
+        root: raw.root.map(|path| display_path(&path)),
+        error: raw.error,
+        sessions,
+    })
+}
+
+pub(crate) fn import(
+    source: &str,
+    ids: &[String],
+    target: &str,
+    current_cwd: Option<&Path>,
+) -> AppResult<SessionImportResult> {
+    let source = Source::parse(source)?;
+    let mut unique = Vec::new();
+    let mut seen = HashSet::new();
+    for id in ids {
+        if seen.insert(id.clone()) {
+            unique.push(id.clone());
+        }
+    }
+    if unique.is_empty() {
+        return Err(AppError::InvalidArg("Select at least one session".into()));
+    }
+    if unique.len() > MAX_IMPORT_SESSIONS {
+        return Err(AppError::InvalidArg(format!(
+            "Select at most {MAX_IMPORT_SESSIONS} sessions at a time"
+        )));
+    }
+    let target = match target {
+        "original" => None,
+        "current" => Some(
+            current_cwd
+                .filter(|path| !path.as_os_str().is_empty())
+                .ok_or_else(|| AppError::InvalidArg("A current workspace is required".into()))?,
+        ),
+        other => {
+            return Err(AppError::InvalidArg(format!(
+                "Unknown session import target: {other}"
+            )))
+        }
+    };
+
+    let mut imported = Vec::new();
+    let mut failed = Vec::new();
+    for id in unique {
+        let result = match source {
+            Source::Zcode => zcode::load(&id),
+            Source::Dsh => dsh::load(&id),
+        };
+        let parsed = match result {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                let title = id.clone();
+                failed.push(ImportFailure {
+                    id,
+                    title,
+                    error: err.to_string(),
+                });
+                continue;
+            }
+        };
+        let destination = match target {
+            Some(cwd) => Some(cwd.to_path_buf()),
+            None => Some(PathBuf::from(&parsed.cwd)),
+        }
+        .expect("destination is always present");
+        let result = write_imported(source, &id, &destination, parsed);
+        match result {
+            Ok((title, session_path, cwd)) => imported.push(ImportedSession {
+                id,
+                title,
+                session_path,
+                cwd,
+            }),
+            Err(err) => {
+                let title = id.clone();
+                failed.push(ImportFailure {
+                    id,
+                    title,
+                    error: err.to_string(),
+                });
+            }
+        }
+    }
+    Ok(SessionImportResult { imported, failed })
+}
+
+fn write_imported(
+    source: Source,
+    id: &str,
+    destination: &Path,
+    parsed: ParsedSession,
+) -> AppResult<(String, String, String)> {
+    let canonical = std::fs::canonicalize(destination).map_err(|_| {
+        AppError::NotFound(format!(
+            "Workspace directory not found: {}",
+            display_path(destination)
+        ))
+    })?;
+    if !canonical.is_dir() {
+        return Err(AppError::InvalidArg(format!(
+            "Workspace path is not a directory: {}",
+            display_path(destination)
+        )));
+    }
+    let cwd = crate::workspace::format_display_path(&canonical);
+    let output_dir = crate::session::path::session_dir_for_cwd(Path::new(&cwd));
+    std::fs::create_dir_all(&output_dir)?;
+    let origin = format!("{}:{}", source.as_str(), id);
+    let path = SessionManager::write_imported_session(
+        Path::new(&cwd),
+        origin,
+        &output_dir,
+        parsed.entries,
+    )?;
+    Ok((parsed.title, display_path(&path), cwd))
+}
+
+fn imported_markers() -> HashSet<String> {
+    list_sessions(None, 5000)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|session| session.parent_session)
+        .collect()
+}
+
+fn normalize_title(title: &str, preview: &str, source: Source) -> String {
+    let title = title.trim();
+    if !title.is_empty() {
+        return truncate_chars(title, 120);
+    }
+    let preview = preview.trim();
+    if !preview.is_empty() {
+        return truncate_chars(preview, 48);
+    }
+    match source {
+        Source::Zcode => "ZCode session".to_string(),
+        Source::Dsh => "DeepSeek Harness session".to_string(),
+    }
+}
+
+fn truncate_chars(value: &str, max: usize) -> String {
+    if value.chars().count() <= max {
+        return value.to_string();
+    }
+    let mut truncated: String = value.chars().take(max).collect();
+    truncated.push('…');
+    truncated
+}
+
+fn display_path(path: &Path) -> String {
+    crate::workspace::format_display_path(path)
+}
+
+fn format_time(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|time| time.to_rfc3339())
+        .unwrap_or_else(|| chrono::Utc::now().to_rfc3339())
+}
+
+fn message_time(value: &serde_json::Value, fallback_ms: i64) -> i64 {
+    value["time"]["created"]
+        .as_i64()
+        .or_else(|| value["time"].as_i64())
+        .or_else(|| value["createdAt"].as_i64())
+        .or_else(|| value["timestamp"].as_i64())
+        .unwrap_or(fallback_ms)
+}
+
+fn usage_from_tokens(value: &serde_json::Value) -> Option<TokenUsage> {
+    let total = value["total"]
+        .as_u64()
+        .or_else(|| value["totalTokens"].as_u64());
+    let input = value["input"]
+        .as_u64()
+        .or_else(|| value["inputTokens"].as_u64())
+        .unwrap_or(0);
+    let output = value["output"]
+        .as_u64()
+        .or_else(|| value["outputTokens"].as_u64())
+        .unwrap_or(0);
+    let cache_read = value["cache"]["read"]
+        .as_u64()
+        .or_else(|| value["cacheReadTokens"].as_u64())
+        .unwrap_or(0);
+    let cache_write = value["cache"]["write"]
+        .as_u64()
+        .or_else(|| value["cacheWriteTokens"].as_u64())
+        .unwrap_or(0);
+    if input == 0 && output == 0 && cache_read == 0 && cache_write == 0 {
+        return None;
+    }
+    Some(TokenUsage {
+        // 两个来源的 input 都包含缓存命中，按 PRAgent 约定拆成未缓存输入。
+        input: input.saturating_sub(cache_read),
+        output,
+        cache_read,
+        cache_write,
+        total_tokens: total.unwrap_or(input.saturating_add(output)),
+        duration_ms: None,
+        ttft_ms: None,
+    })
+}
+
+fn stop_reason(value: Option<&str>) -> StopReason {
+    match value.unwrap_or("").to_ascii_lowercase().as_str() {
+        "length" | "max_tokens" => StopReason::Length,
+        "tooluse" | "tool_use" | "tool-calls" | "tool_calls" => StopReason::ToolUse,
+        "aborted" | "interrupted" | "cancelled" => StopReason::Aborted,
+        "error" | "failed" => StopReason::Error,
+        _ => StopReason::Stop,
+    }
+}
+
+fn api_protocol(value: Option<&str>) -> ApiProtocol {
+    match value.unwrap_or("") {
+        "anthropic-messages" => ApiProtocol::AnthropicMessages,
+        "openai-responses" => ApiProtocol::OpenaiResponses,
+        "google-generative-ai" => ApiProtocol::GoogleGenerativeAi,
+        _ => ApiProtocol::OpenaiCompletions,
+    }
+}
+
+/// 逐条追加线性父链，并保证导入后的 entry id 唯一。
+pub(super) struct EntryBuilder {
+    entries: Vec<SessionLine>,
+    parent_id: Option<String>,
+    used: HashSet<String>,
+}
+
+impl EntryBuilder {
+    pub fn new(title: &str, timestamp_ms: i64) -> Self {
+        let mut builder = Self {
+            entries: Vec::new(),
+            parent_id: None,
+            used: HashSet::new(),
+        };
+        let name = title.trim();
+        builder.push(
+            "import-title",
+            timestamp_ms,
+            SessionPayload::SessionInfo {
+                name: (!name.is_empty()).then(|| truncate_chars(name, 120)),
+            },
+        );
+        builder
+    }
+
+    pub fn push(&mut self, hint: &str, timestamp_ms: i64, payload: SessionPayload) -> String {
+        let id = self.unique_id(hint);
+        let parent_id = self.parent_id.clone();
+        self.entries.push(SessionLine {
+            id: id.clone(),
+            parent_id,
+            timestamp: format_time(timestamp_ms),
+            payload,
+            raw_payload: None,
+        });
+        self.parent_id = Some(id.clone());
+        id
+    }
+
+    pub fn finish(self) -> Vec<SessionLine> {
+        self.entries
+    }
+
+    fn unique_id(&mut self, hint: &str) -> String {
+        let base: String = hint
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(160)
+            .collect();
+        let base = if base.trim().is_empty() {
+            "import-entry".to_string()
+        } else {
+            base
+        };
+        if self.used.insert(base.clone()) {
+            return base;
+        }
+        let mut index = 2;
+        loop {
+            let candidate = format!("{base}-{index}");
+            if self.used.insert(candidate.clone()) {
+                return candidate;
+            }
+            index += 1;
+        }
+    }
+}
+
+pub(super) fn user_message(text: String, timestamp_ms: i64) -> SessionPayload {
+    SessionPayload::Message {
+        message: AgentMessage::User {
+            content: vec![UserContentPart::Text { text }],
+            timestamp: timestamp_ms,
+        },
+    }
+}
+
+pub(super) fn assistant_message(
+    content: Vec<AssistantContentPart>,
+    provider: String,
+    model: String,
+    api: ApiProtocol,
+    usage: Option<TokenUsage>,
+    stop: StopReason,
+    timestamp_ms: i64,
+) -> SessionPayload {
+    SessionPayload::Message {
+        message: AgentMessage::Assistant {
+            content,
+            api,
+            provider,
+            model,
+            usage,
+            stop_reason: Some(stop),
+            error_message: None,
+            timestamp: timestamp_ms,
+        },
+    }
+}
+
+pub(super) fn tool_result_message(
+    tool_call_id: String,
+    tool_name: String,
+    text: String,
+    is_error: bool,
+    timestamp_ms: i64,
+) -> SessionPayload {
+    SessionPayload::Message {
+        message: AgentMessage::ToolResult {
+            tool_call_id,
+            tool_name,
+            content: vec![ToolResultContentPart::Text { text }],
+            is_error,
+            details: None,
+            timestamp: timestamp_ms,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::manager::SessionManager;
+
+    #[test]
+    fn imported_session_writer_marks_origin_and_round_trips() {
+        let dir =
+            std::env::temp_dir().join(format!("pragent-import-writer-{}", uuid::Uuid::new_v4()));
+        let workspace = dir.join("workspace");
+        let sessions = dir.join("sessions");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&sessions).unwrap();
+        let entries = vec![SessionLine {
+            id: "entry-1".into(),
+            parent_id: None,
+            timestamp: "2026-12-09T00:00:00Z".into(),
+            payload: user_message("hello import".into(), 1_700_000_000_000),
+            raw_payload: None,
+        }];
+        let path = SessionManager::write_imported_session(
+            &workspace,
+            "zcode:source-1".into(),
+            &sessions,
+            entries,
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut lines = text.lines();
+        let header: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+        assert_eq!(header["parentSession"], "zcode:source-1");
+        assert_eq!(header["cwd"], workspace.to_string_lossy().as_ref());
+        let entry: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+        assert_eq!(entry["type"], "message");
+        assert_eq!(entry["message"]["role"], "user");
+        let loaded = SessionManager::open(&path).unwrap();
+        assert_eq!(loaded.entries.len(), 1);
+        assert_eq!(loaded.entries[0].id, "entry-1");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
