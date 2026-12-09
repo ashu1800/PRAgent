@@ -78,7 +78,11 @@ interface NavItem {
 }
 
 const SETTINGS_NAV_GROUPS: ReadonlyArray<{
-  groupKey: "settings.group.settings" | "settings.group.system" | "settings.group.data";
+  groupKey:
+    | "settings.group.settings"
+    | "settings.group.system"
+    | "settings.group.other"
+    | "settings.group.data";
   items: ReadonlyArray<NavItem>;
 }> = [
   {
@@ -95,18 +99,6 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
         labelKey: "settings.nav.agent",
         keywords: "agent compaction tools permission subagent shell project trust sandbox web search web_search web_fetch schedule observe enforce mandate auto background 压缩 工具 权限 子代理 项目信任 沙箱 联网 搜索 定时 观察 授权 自动后台",
         icon: Code2,
-      },
-      {
-        id: "timeline",
-        labelKey: "settings.nav.timeline",
-        keywords: "timeline tasks tree progress report schedule 时间线 任务树 进度条 报告",
-        icon: GitBranch,
-      },
-      {
-        id: "progressRules",
-        labelKey: "settings.nav.progressRules",
-        keywords: "progress rules narration nudge gate silent steps discipline 过程纪律 提醒 硬闸 沉默 通报",
-        icon: Megaphone,
       },
       {
         id: "models",
@@ -148,6 +140,25 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
         labelKey: "settings.nav.hotkeys",
         keywords: "hotkeys shortcuts keybindings 快捷键",
         icon: Keyboard,
+      },
+    ],
+  },
+  {
+    groupKey: "settings.group.other",
+    items: [
+      {
+        id: "timeline",
+        labelKey: "settings.nav.timeline",
+        keywords:
+          "timeline tasks tree progress report schedule other advanced 时间线 任务树 进度条 报告 其他 高级",
+        icon: GitBranch,
+      },
+      {
+        id: "progressRules",
+        labelKey: "settings.nav.progressRules",
+        keywords:
+          "progress rules narration nudge gate silent steps discipline other advanced 过程纪律 提醒 硬闸 沉默 通报 其他 高级",
+        icon: Megaphone,
       },
     ],
   },
@@ -298,8 +309,8 @@ export const SettingsModal: React.FC = () => {
   }, [capturingAction, setHotkey]);
 
   const globalSettings = bundle?.globalSettings || {};
-  const [reserveTokensDraft, setReserveTokensDraft] = useState(
-    String(globalSettings.compaction?.reserveTokens ?? 16384)
+  const [compactionThresholdDraft, setCompactionThresholdDraft] = useState(
+    String(globalSettings.compaction?.thresholdPercent ?? 90)
   );
   const [keepRecentDraft, setKeepRecentDraft] = useState(
     String(globalSettings.compaction?.keepRecentTokens ?? 20000)
@@ -328,8 +339,8 @@ export const SettingsModal: React.FC = () => {
   );
 
   useEffect(() => {
-    setReserveTokensDraft(String(globalSettings.compaction?.reserveTokens ?? 16384));
-  }, [open, globalSettings.compaction?.reserveTokens]);
+    setCompactionThresholdDraft(String(globalSettings.compaction?.thresholdPercent ?? 90));
+  }, [open, globalSettings.compaction?.thresholdPercent]);
 
   useEffect(() => {
     setKeepRecentDraft(String(globalSettings.compaction?.keepRecentTokens ?? 20000));
@@ -395,7 +406,8 @@ export const SettingsModal: React.FC = () => {
   useEffect(() => {
     if (!open || section !== "agent") return;
     const agentDraftsDirty =
-      reserveTokensDraft.trim() !== String(globalSettings.compaction?.reserveTokens ?? 16384) ||
+      compactionThresholdDraft.trim() !==
+        String(globalSettings.compaction?.thresholdPercent ?? 90) ||
       keepRecentDraft.trim() !== String(globalSettings.compaction?.keepRecentTokens ?? 20000) ||
       maxGoalRoundsDraft.trim() !== String(globalSettings.defaultMaxGoalRounds ?? 256) ||
       subagentMaxDepthDraft.trim() !== String(globalSettings.subagent?.maxDepth ?? 1) ||
@@ -406,13 +418,13 @@ export const SettingsModal: React.FC = () => {
   }, [
     open,
     section,
-    reserveTokensDraft,
+    compactionThresholdDraft,
     keepRecentDraft,
     maxGoalRoundsDraft,
     subagentMaxDepthDraft,
     subagentMaxActiveDraft,
     shellPathDraft,
-    globalSettings.compaction?.reserveTokens,
+    globalSettings.compaction?.thresholdPercent,
     globalSettings.compaction?.keepRecentTokens,
     globalSettings.defaultMaxGoalRounds,
     globalSettings.subagent?.maxDepth,
@@ -974,45 +986,35 @@ export const SettingsModal: React.FC = () => {
                   </h3>
                   <div>
                     <SettingRow
-                      asLabel
-                      title={t("settings.autoCompact")}
-                      description={t("settings.autoCompactDesc")}
+                      title={t("settings.compactionThreshold")}
+                      description={t("settings.compactionThresholdDesc")}
                     >
-                      <ToggleSwitch
-                        disabled={saving}
-                        checked={globalSettings.compaction?.enabled ?? true}
-                        onChange={(checked) =>
-                          updateGlobal((latest) => ({
-                            compaction: {
-                              ...latest.compaction,
-                              enabled: checked,
-                            },
-                          }))
-                        }
-                      />
-                    </SettingRow>
-
-                    <SettingRow title={t("settings.reserveTokens")}>
-                      <input
-                        type="number"
-                        min={0}
-                        aria-label={t("settings.reserveTokens")}
-                        value={reserveTokensDraft}
-                        onChange={(e) => setReserveTokensDraft(e.target.value)}
-                        onBlur={() => {
-                          const parsed = Number.parseInt(reserveTokensDraft.trim(), 10);
-                          const val = Number.isFinite(parsed) && parsed >= 0 ? parsed : 16384;
-                          setReserveTokensDraft(String(val));
-                          if (val === (globalSettings.compaction?.reserveTokens ?? 16384)) return;
-                          void updateGlobal((latest) => ({
-                            compaction: {
-                              ...latest.compaction,
-                              reserveTokens: val,
-                            },
-                          }));
-                        }}
-                        className="w-32 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-right font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
-                      />
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          min={10}
+                          max={99}
+                          aria-label={t("settings.compactionThreshold")}
+                          value={compactionThresholdDraft}
+                          onChange={(e) => setCompactionThresholdDraft(e.target.value)}
+                          onBlur={() => {
+                            const parsed = Number.parseInt(compactionThresholdDraft.trim(), 10);
+                            const val = Number.isFinite(parsed)
+                              ? Math.max(10, Math.min(99, parsed))
+                              : 90;
+                            setCompactionThresholdDraft(String(val));
+                            if (val === (globalSettings.compaction?.thresholdPercent ?? 90)) return;
+                            void updateGlobal((latest) => ({
+                              compaction: {
+                                ...latest.compaction,
+                                thresholdPercent: val,
+                              },
+                            }));
+                          }}
+                          className="w-20 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-right font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
+                        />
+                        <span className="text-[12px] text-tx-muted">%</span>
+                      </div>
                     </SettingRow>
 
                     <SettingRow title={t("settings.keepRecent")}>

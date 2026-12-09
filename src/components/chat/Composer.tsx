@@ -423,7 +423,7 @@ export const Composer: React.FC<ComposerProps> = ({
           <div
             role="menu"
             onClick={(e) => e.stopPropagation()}
-            className="pragent-animate-popover absolute bottom-full left-0 z-40 mb-2 w-[236px] max-w-[calc(100vw-2rem)] rounded-[var(--ui-radius-popover)] border-[0.5px] border-bd-strong bg-elevated p-1.5 text-xs dsw-shadow-popover"
+            className="dsw-composer-menu pragent-animate-popover absolute bottom-full left-0 z-40 mb-2 w-[244px] max-w-[calc(100vw-2rem)] text-xs"
           >
             <button
               type="button"
@@ -432,10 +432,14 @@ export const Composer: React.FC<ComposerProps> = ({
                 setPlusMenuOpen(false);
                 fileInputRef.current?.click();
               }}
-              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer"
+              className="dsw-composer-menu-item cursor-pointer"
             >
-              <ImageIcon className="h-3.5 w-3.5 shrink-0 text-tx-muted" strokeWidth={1.6} />
-              <span className="flex-1 truncate">{t("composer.attachImage")}</span>
+              <span className="dsw-composer-menu-main">
+                <span className="dsw-composer-menu-icon">
+                  <ImageIcon className="h-3.5 w-3.5" strokeWidth={1.6} />
+                </span>
+                <span className="truncate">{t("composer.attachImage")}</span>
+              </span>
             </button>
 
             <button
@@ -458,13 +462,15 @@ export const Composer: React.FC<ComposerProps> = ({
                   }
                 });
               }}
-              className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary disabled:opacity-40 disabled:pointer-events-none cursor-pointer"
+              className="dsw-composer-menu-item cursor-pointer"
             >
-              <span className="flex items-center gap-2 min-w-0">
-                <AtSign className="h-3.5 w-3.5 shrink-0 text-tx-muted" strokeWidth={1.6} />
+              <span className="dsw-composer-menu-main">
+                <span className="dsw-composer-menu-icon">
+                  <AtSign className="h-3.5 w-3.5" strokeWidth={1.6} />
+                </span>
                 <span className="truncate">{t("composer.insertMention")}</span>
               </span>
-              <span className="font-mono text-[10px] text-tx-muted">@</span>
+              <kbd className="dsw-composer-menu-kbd">@</kbd>
             </button>
 
             <button
@@ -484,16 +490,18 @@ export const Composer: React.FC<ComposerProps> = ({
                   }
                 });
               }}
-              className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary disabled:opacity-40 disabled:pointer-events-none cursor-pointer"
+              className="dsw-composer-menu-item cursor-pointer"
             >
-              <span className="flex items-center gap-2 min-w-0">
-                <Terminal className="h-3.5 w-3.5 shrink-0 text-tx-muted" strokeWidth={1.6} />
+              <span className="dsw-composer-menu-main">
+                <span className="dsw-composer-menu-icon">
+                  <Terminal className="h-3.5 w-3.5" strokeWidth={1.6} />
+                </span>
                 <span className="truncate">{t("composer.insertCommand")}</span>
               </span>
-              <span className="font-mono text-[10px] text-tx-muted">/</span>
+              <kbd className="dsw-composer-menu-kbd">/</kbd>
             </button>
 
-            <div className="my-1 border-t border-bd-subtle" />
+            <div className="dsw-composer-menu-sep" role="separator" />
 
             <button
               type="button"
@@ -508,18 +516,17 @@ export const Composer: React.FC<ComposerProps> = ({
                   flashNotice(String(err), true);
                 }
               }}
-              className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors cursor-pointer ${
-                planMode
-                  ? "bg-warning-bg/70 text-warning"
-                  : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
-              }`}
+              className="dsw-composer-menu-item cursor-pointer"
+              data-tone={planMode ? "warning" : undefined}
             >
-              <span className="flex items-center gap-2 min-w-0">
-                <Compass className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+              <span className="dsw-composer-menu-main">
+                <span className="dsw-composer-menu-icon">
+                  <Compass className="h-3.5 w-3.5" strokeWidth={1.6} />
+                </span>
                 <span className="truncate font-medium">{t("composer.planModeMenu")}</span>
               </span>
-              <span className="flex items-center gap-1.5 shrink-0">
-                <span className="font-mono text-[10px] text-tx-muted">Shift+Tab</span>
+              <span className="flex shrink-0 items-center gap-1.5">
+                <kbd className="dsw-composer-menu-kbd">Shift+Tab</kbd>
                 {planMode && <Check className="h-3.5 w-3.5 text-warning" />}
               </span>
             </button>
@@ -531,17 +538,17 @@ export const Composer: React.FC<ComposerProps> = ({
                 setPlusMenuOpen(false);
                 useAppStore.getState().setActiveWorkbenchTab("rules");
               }}
-              className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer"
+              className="dsw-composer-menu-item cursor-pointer"
+              data-tone={activeCustomRuleName ? "success" : undefined}
             >
-              <span className="flex items-center gap-2 min-w-0">
-                <ShieldCheck
-                  className={`h-3.5 w-3.5 shrink-0 ${activeCustomRuleName ? "text-success" : "text-tx-muted"}`}
-                  strokeWidth={1.6}
-                />
+              <span className="dsw-composer-menu-main">
+                <span className="dsw-composer-menu-icon">
+                  <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.6} />
+                </span>
                 <span className="truncate">{t("composer.rulesMenu")}</span>
               </span>
               {activeCustomRuleName && (
-                <span className="rounded bg-success-bg px-1.5 py-0.5 text-[10px] font-medium text-success shrink-0">
+                <span className="shrink-0 rounded bg-success-bg px-1.5 py-0.5 text-[10px] font-medium text-success">
                   {t("composer.rulesActiveTag")}
                 </span>
               )}
@@ -945,8 +952,12 @@ export const Composer: React.FC<ComposerProps> = ({
                   <div
                     role="menu"
                     onClick={(e) => e.stopPropagation()}
-                    className="pragent-animate-popover absolute bottom-full left-0 z-40 mb-2 w-[240px] max-w-[calc(100vw-2rem)] rounded-[var(--ui-radius-popover)] border-[0.5px] border-bd-strong bg-elevated p-1.5 text-xs dsw-shadow-popover"
+                    className="dsw-composer-menu pragent-animate-popover absolute bottom-full left-0 z-40 mb-2 w-[248px] max-w-[calc(100vw-2rem)] text-xs"
                   >
+                    <div className="dsw-composer-menu-head">
+                      <span>{t("composer.permissionMenuTitle")}</span>
+                      <span className="dsw-composer-menu-kbd">1–3</span>
+                    </div>
                     {PERMISSION_OPTIONS.map((opt, idx) => {
                       const selected = permissionMode === opt.value;
                       return (
@@ -956,13 +967,16 @@ export const Composer: React.FC<ComposerProps> = ({
                           role="menuitemradio"
                           aria-checked={selected}
                           onClick={() => void selectPermissionMode(opt.value)}
-                          className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${
-                            selected ? "bg-hover text-tx-primary" : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
-                          }`}
+                          data-selected={selected || undefined}
+                          className="dsw-composer-menu-item cursor-pointer"
                         >
-                          <span className="flex items-center gap-2 min-w-0">
-                            <span className="w-3 shrink-0 font-mono text-[10px] text-tx-muted">{idx + 1}</span>
-                            <span className={selected ? "font-medium text-tx-primary" : ""}>{t(opt.labelKey)}</span>
+                          <span className="dsw-composer-menu-main">
+                            <kbd className="dsw-composer-menu-kbd dsw-composer-menu-key">
+                              {idx + 1}
+                            </kbd>
+                            <span className={selected ? "font-medium text-tx-primary" : ""}>
+                              {t(opt.labelKey)}
+                            </span>
                           </span>
                           {selected && <Check className="h-3.5 w-3.5 shrink-0 text-accent" />}
                         </button>
@@ -1051,6 +1065,19 @@ export const Composer: React.FC<ComposerProps> = ({
             )}
 
             <div className="flex items-center gap-1.5 shrink-0">
+              {contextStats && (
+                <ContextMeter
+                  stats={contextStats}
+                  suppressed={anyMenuOpen}
+                  dismissSignal={hoverDismissTick}
+                  onOpenChange={(open) => {
+                    if (open) {
+                      setPlusMenuOpen(false);
+                      setPermMenuOpen(false);
+                    }
+                  }}
+                />
+              )}
               {(hasSession || cwd) && (
                 <ModelEffortSelector
                   key={projectCwd || "__none__"}
@@ -1089,19 +1116,6 @@ export const Composer: React.FC<ComposerProps> = ({
                     }
                   }}
                   onError={(message) => flashNotice(message, true)}
-                />
-              )}
-              {contextStats && (
-                <ContextMeter
-                  stats={contextStats}
-                  suppressed={anyMenuOpen}
-                  dismissSignal={hoverDismissTick}
-                  onOpenChange={(open) => {
-                    if (open) {
-                      setPlusMenuOpen(false);
-                      setPermMenuOpen(false);
-                    }
-                  }}
                 />
               )}
               {actionControls}

@@ -1137,6 +1137,144 @@ html:not([data-palette]) .pragent-effort-motif-claude {
   container-name: composer-metrics;
 }
 
+/* Soft, theme-aware capsule grouping the compact composer stats as one chip. */
+.dsw-metrics-cluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 1px 2px;
+  border: 0.5px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-pill);
+  background: var(--ui-chip);
+}
+
+.dsw-metrics-divider {
+  flex: none;
+  width: 1px;
+  height: 10px;
+  background: var(--ui-border-divider);
+}
+
+/* Composer attachment & permission popovers share one softer shell: hairline border,
+   grouped icon tiles and keycap badges, all driven by theme tokens. */
+.dsw-composer-menu {
+  padding: 5px;
+  border: 0.5px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-popover);
+  background: var(--ui-bg-popover);
+  box-shadow: var(--ui-shadow-popover);
+}
+
+.dsw-composer-menu-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 7px 5px;
+  color: var(--ui-text-muted);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.dsw-composer-menu-item {
+  display: flex;
+  width: 100%;
+  min-height: 30px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 7px;
+  border-radius: 8px;
+  color: var(--ui-text-secondary);
+  font-size: 12px;
+  text-align: left;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.dsw-composer-menu-item:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ui-text-primary) 4%, transparent);
+  color: var(--ui-text-primary);
+}
+
+.dsw-composer-menu-item:disabled {
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+.dsw-composer-menu-item[data-selected="true"],
+.dsw-composer-menu-item[data-selected="true"]:hover {
+  background: color-mix(in srgb, var(--ui-text-primary) 8%, transparent);
+  color: var(--ui-text-primary);
+}
+
+.dsw-composer-menu-main {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 9px;
+}
+
+.dsw-composer-menu-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--ui-text-primary) 6%, transparent);
+  color: var(--ui-text-tertiary);
+  transition:
+    color 120ms ease,
+    background-color 120ms ease;
+}
+
+.dsw-composer-menu-item:hover:not(:disabled) .dsw-composer-menu-icon {
+  color: var(--ui-text-primary);
+}
+
+.dsw-composer-menu-item[data-tone="warning"],
+.dsw-composer-menu-item[data-tone="warning"]:hover {
+  color: var(--ui-warning);
+  background: var(--ui-warning-bg);
+}
+
+.dsw-composer-menu-item[data-tone="warning"] .dsw-composer-menu-icon,
+.dsw-composer-menu-item[data-tone="warning"]:hover .dsw-composer-menu-icon {
+  color: var(--ui-warning);
+  background: color-mix(in srgb, var(--ui-warning) 16%, transparent);
+}
+
+.dsw-composer-menu-item[data-tone="success"] .dsw-composer-menu-icon {
+  color: var(--ui-success);
+  background: var(--ui-success-bg);
+}
+
+.dsw-composer-menu-kbd {
+  flex: none;
+  padding: 0 5px;
+  border: 0.5px solid var(--ui-border-subtle);
+  border-radius: 5px;
+  background: var(--ui-chip);
+  color: var(--ui-text-muted);
+  font-family: var(--ui-font-mono);
+  font-size: 10px;
+  line-height: 16px;
+}
+
+.dsw-composer-menu-key {
+  min-width: 18px;
+  padding: 0 3px;
+  text-align: center;
+}
+
+.dsw-composer-menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--ui-border-divider);
+}
+
 @container composer-metrics (max-width: 290px) {
   .dsw-metric-cache-label {
     display: none;
@@ -1150,6 +1288,7 @@ html:not([data-palette]) .pragent-effort-motif-claude {
 }
 
 @container composer-metrics (max-width: 130px) {
+  .dsw-metrics-cluster,
   .dsw-metric-group {
     display: none;
   }

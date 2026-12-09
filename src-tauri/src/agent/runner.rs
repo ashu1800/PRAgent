@@ -50,8 +50,9 @@ use crate::mcp::manager::McpCatalogTool;
 use crate::mcp::resources::{self as mcp_resources, ResourceAction};
 use crate::mcp::{load_mcp_config, McpManager, McpToolExposure};
 use crate::session::compaction::{
-    commit_compaction_summary, complete_text_once, execute_compaction_job, keep_recent_tokens,
-    overflow_keep_recent_tokens, prepare_compaction_job,
+    auto_compact_threshold_percent, commit_compaction_summary, complete_text_once,
+    execute_compaction_job, keep_recent_tokens, overflow_keep_recent_tokens,
+    prepare_compaction_job,
 };
 use crate::session::goal::{
     advance_continuation_round, agent_create_goal, agent_update_goal, AgentUpdateGoalArgs,
@@ -1456,64 +1457,64 @@ async fn run_loop(
         }
 
         // 2. Check Auto-Compaction before LLM call
-        let comp_cfg = settings.compaction.clone().unwrap_or_default();
         let keep_recent = keep_recent_tokens(&model, &settings);
-        if comp_cfg.enabled.unwrap_or(true) {
-            let reserve = comp_cfg.reserve_tokens.unwrap_or(16_384);
-            let est = context_build.estimated_tokens;
-            if model.context_window > reserve && est > model.context_window - reserve {
-                channel.send(AgentStreamEvent::CompactionStart {
-                    reason: "auto".to_string(),
-                });
-                let job_res = {
-                    let mgr = session_arc.lock().await;
-                    prepare_compaction_job(&mgr, keep_recent)
-                };
-                let mut completed_ev = None;
-                if let Ok(job) = job_res {
-                    match execute_compaction_job(
-                        job,
-                        provider.as_ref(),
-                        &model,
-                        api_key.clone(),
-                        None,
-                        handle.cancel.clone(),
-                    )
-                    .await
-                    {
-                        Ok(computed) => {
-                            let mut mgr = session_arc.lock().await;
-                            if let Ok(out) = commit_compaction_summary(&mut mgr, computed) {
-                                context_build = mgr.build_llm_context(&settings);
-                                completed_ev = Some(AgentStreamEvent::CompactionEnd {
-                                    entry_id: out.entry_id,
-                                    summary: out.summary,
-                                    tokens_before: out.tokens_before,
-                                    first_kept_entry_id: out.first_kept_entry_id,
-                                });
-                            }
-                        }
-                        Err(AppError::Aborted) => {
-                            channel.send(AgentStreamEvent::CompactionEnd {
-                                entry_id: String::new(),
-                                summary: String::new(),
-                                tokens_before: 0,
-                                first_kept_entry_id: String::new(),
+        let threshold_percent = auto_compact_threshold_percent(&settings);
+        let est = context_build.estimated_tokens;
+        if model.context_window > 0
+            && u64::from(est) * 100
+                >= u64::from(model.context_window) * u64::from(threshold_percent)
+        {
+            channel.send(AgentStreamEvent::CompactionStart {
+                reason: "auto".to_string(),
+            });
+            let job_res = {
+                let mgr = session_arc.lock().await;
+                prepare_compaction_job(&mgr, keep_recent)
+            };
+            let mut completed_ev = None;
+            if let Ok(job) = job_res {
+                match execute_compaction_job(
+                    job,
+                    provider.as_ref(),
+                    &model,
+                    api_key.clone(),
+                    None,
+                    handle.cancel.clone(),
+                )
+                .await
+                {
+                    Ok(computed) => {
+                        let mut mgr = session_arc.lock().await;
+                        if let Ok(out) = commit_compaction_summary(&mut mgr, computed) {
+                            context_build = mgr.build_llm_context(&settings);
+                            completed_ev = Some(AgentStreamEvent::CompactionEnd {
+                                entry_id: out.entry_id,
+                                summary: out.summary,
+                                tokens_before: out.tokens_before,
+                                first_kept_entry_id: out.first_kept_entry_id,
                             });
-                            return Ok(true);
                         }
-                        Err(_) => {}
                     }
+                    Err(AppError::Aborted) => {
+                        channel.send(AgentStreamEvent::CompactionEnd {
+                            entry_id: String::new(),
+                            summary: String::new(),
+                            tokens_before: 0,
+                            first_kept_entry_id: String::new(),
+                        });
+                        return Ok(true);
+                    }
+                    Err(_) => {}
                 }
-                channel.send(
-                    completed_ev.unwrap_or_else(|| AgentStreamEvent::CompactionEnd {
-                        entry_id: String::new(),
-                        summary: String::new(),
-                        tokens_before: 0,
-                        first_kept_entry_id: String::new(),
-                    }),
-                );
             }
+            channel.send(
+                completed_ev.unwrap_or_else(|| AgentStreamEvent::CompactionEnd {
+                    entry_id: String::new(),
+                    summary: String::new(),
+                    tokens_before: 0,
+                    first_kept_entry_id: String::new(),
+                }),
+            );
         }
 
         // Progress discipline: one reminder per silent run, injected as transient
@@ -1822,10 +1823,7 @@ async fn run_loop(
                     retry_after_ms,
                     emitted_output,
                 } => {
-                    if !overflow_recovered
-                        && !emitted_output
-                        && is_context_overflow_error(&message)
-                        && comp_cfg.enabled.unwrap_or(true)
+                    if !overflow_recovered && !emitted_output && is_context_overflow_error(&message)
                     {
                         overflow_recovered = true;
                         let emergency_keep = overflow_keep_recent_tokens(&model, keep_recent);

@@ -2529,9 +2529,8 @@ async fn e2e_model_retention_controls_automatic_and_manual_rpc_compaction() {
         &paths.global_settings_path(),
         &PiSettings {
             compaction: Some(CompactionSettings {
-                reserve_tokens: Some(11_900),
+                threshold_percent: Some(1),
                 keep_recent_tokens: Some(1_600),
-                ..Default::default()
             }),
             ..Default::default()
         },

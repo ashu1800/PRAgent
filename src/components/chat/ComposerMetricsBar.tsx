@@ -134,76 +134,80 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
       data-composer-metrics="true"
       className="dsw-composer-metrics relative flex min-w-0 flex-1 flex-nowrap items-center justify-center gap-x-1.5 px-1 text-[11px] text-tx-tertiary select-none"
     >
-      {/* Left Pill: Turns, Steps & Token Output Speed */}
-      <div
-        className="dsw-metric-group inline-flex shrink-0"
-        onMouseEnter={() => {
-          if (suppressed) return;
-          usagePopover.hideNow();
-          speedPopover.show();
-        }}
-        onMouseLeave={speedPopover.scheduleHide}
-      >
-        <button
-          type="button"
-          onFocus={() => {
+      {/* Themed capsule that keeps the two compact stats grouped as one chip. */}
+      <div className="dsw-metrics-cluster">
+        {/* Left Pill: Turns, Steps & Token Output Speed */}
+        <div
+          className="dsw-metric-group inline-flex shrink-0"
+          onMouseEnter={() => {
             if (suppressed) return;
             usagePopover.hideNow();
             speedPopover.show();
           }}
-          onBlur={speedPopover.scheduleHide}
-          onClick={(e) => {
-            e.stopPropagation();
-            usagePopover.hideNow();
-            speedPopover.setOpen((v) => !v);
-          }}
-          aria-expanded={speedPopover.open}
-          className="inline-flex h-6 items-center gap-1 rounded-[var(--ui-radius-pill)] px-1.5 text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer whitespace-nowrap"
+          onMouseLeave={speedPopover.scheduleHide}
         >
-          <Gauge className="h-3 w-3 shrink-0 text-tx-muted" strokeWidth={1.6} />
-          <span className="tabular-nums">
-            {t("stats.turnsStepsCompact", { turns: metrics.turns, steps: metrics.steps })}
-          </span>
-          <span className="text-tx-muted">·</span>
-          <span className="font-mono tabular-nums text-tx-secondary">
-            {speedParts.value}
-            <span className="dsw-metric-speed-unit">{speedParts.unit}</span>
-          </span>
-        </button>
-      </div>
+          <button
+            type="button"
+            onFocus={() => {
+              if (suppressed) return;
+              usagePopover.hideNow();
+              speedPopover.show();
+            }}
+            onBlur={speedPopover.scheduleHide}
+            onClick={(e) => {
+              e.stopPropagation();
+              usagePopover.hideNow();
+              speedPopover.setOpen((v) => !v);
+            }}
+            aria-expanded={speedPopover.open}
+            className="inline-flex h-6 items-center gap-1 rounded-[var(--ui-radius-pill)] px-1.5 text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer whitespace-nowrap"
+          >
+            <Gauge className="h-3 w-3 shrink-0 text-tx-muted" strokeWidth={1.6} />
+            <span className="tabular-nums">
+              {t("stats.turnsStepsCompact", { turns: metrics.turns, steps: metrics.steps })}
+            </span>
+            <span className="text-tx-muted">·</span>
+            <span className="font-mono tabular-nums text-tx-secondary">
+              {speedParts.value}
+              <span className="dsw-metric-speed-unit">{speedParts.unit}</span>
+            </span>
+          </button>
+        </div>
 
-      {/* Right Pill: Cache Hit Rate */}
-      <div
-        className="dsw-metric-group inline-flex shrink-0"
-        onMouseEnter={() => {
-          if (suppressed) return;
-          speedPopover.hideNow();
-          usagePopover.show();
-        }}
-        onMouseLeave={usagePopover.scheduleHide}
-      >
-        <button
-          type="button"
-          onFocus={() => {
+        {/* Right Pill: Cache Hit Rate */}
+        <span className="dsw-metrics-divider" aria-hidden="true" />
+        <div
+          className="dsw-metric-group inline-flex shrink-0"
+          onMouseEnter={() => {
             if (suppressed) return;
             speedPopover.hideNow();
             usagePopover.show();
           }}
-          onBlur={usagePopover.scheduleHide}
-          onClick={(e) => {
-            e.stopPropagation();
-            speedPopover.hideNow();
-            usagePopover.setOpen((v) => !v);
-          }}
-          aria-expanded={usagePopover.open}
-          className="inline-flex h-6 items-center gap-1 rounded-[var(--ui-radius-pill)] px-1.5 text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer whitespace-nowrap"
+          onMouseLeave={usagePopover.scheduleHide}
         >
-          <Database className="h-3 w-3 shrink-0 text-tx-muted" strokeWidth={1.6} />
-          <span className="tabular-nums text-tx-secondary">
-            <span className="dsw-metric-cache-label">{t("composer.cachePrefix")}</span>
-            <span>{formatCacheHitRate(metrics.cachePct)}%</span>
-          </span>
-        </button>
+          <button
+            type="button"
+            onFocus={() => {
+              if (suppressed) return;
+              speedPopover.hideNow();
+              usagePopover.show();
+            }}
+            onBlur={usagePopover.scheduleHide}
+            onClick={(e) => {
+              e.stopPropagation();
+              speedPopover.hideNow();
+              usagePopover.setOpen((v) => !v);
+            }}
+            aria-expanded={usagePopover.open}
+            className="inline-flex h-6 items-center gap-1 rounded-[var(--ui-radius-pill)] px-1.5 text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer whitespace-nowrap"
+          >
+            <Database className="h-3 w-3 shrink-0 text-tx-muted" strokeWidth={1.6} />
+            <span className="tabular-nums text-tx-secondary">
+              <span className="dsw-metric-cache-label">{t("composer.cachePrefix")}</span>
+              <span>{formatCacheHitRate(metrics.cachePct)}%</span>
+            </span>
+          </button>
+        </div>
       </div>
 
       {speedPopover.open && (

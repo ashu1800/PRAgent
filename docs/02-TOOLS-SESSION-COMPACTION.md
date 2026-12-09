@@ -230,7 +230,7 @@ pub enum SessionEntry {
 ### 3.1 自动触发阈值
 每轮 LLM 请求前检测：
 - 计算当前重建上下文的 Token 总量 `context_tokens`（优先取上一条 `AssistantMessage.usage` 中的 `input + cache_read + cache_write + output`，加上最新未计费的 User/ToolResult 字符估算 `chars / 4`）。
-- 触发条件：`settings.compaction.enabled != false` 且 `context_tokens > model.context_window - reserve_tokens`（默认 `reserve_tokens = 16384`）。
+- 触发条件：`context_tokens >= model.context_window * threshold_percent / 100`（默认 `threshold_percent = 90`）。自动压缩始终启用，用户只能调整阈值与近期保留量。
 
 ### 3.2 `firstKeptEntryId` 切分点算法
 从当前 `leaf` 沿 `path` 倒序累加 Token 估算值（`chars / 4`），直到累计达到 `keep_recent_tokens`（默认 `20000`）：

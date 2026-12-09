@@ -46,8 +46,7 @@ pub struct PiSettings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompactionSettings {
-    pub enabled: Option<bool>,          // 默认 true
-    pub reserve_tokens: Option<u32>,    // 默认 16384
+    pub threshold_percent: Option<u32>, // 默认 90（上下文窗口占比）
     pub keep_recent_tokens: Option<u32>,// 默认 20000
 }
 

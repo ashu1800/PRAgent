@@ -29,8 +29,8 @@ export interface ThinkingBudgets {
 }
 
 export interface CompactionSettings {
-  enabled?: boolean;
-  reserveTokens?: number;
+  /** Share of the model context window that triggers automatic compaction. */
+  thresholdPercent?: number;
   keepRecentTokens?: number;
 }
 

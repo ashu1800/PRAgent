@@ -58,8 +58,9 @@ impl ThinkingBudgets {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CompactionSettings {
-    pub enabled: Option<bool>,
-    pub reserve_tokens: Option<u32>,
+    /// Share of the model context window that triggers automatic compaction.
+    /// Auto-compaction itself is always enabled.
+    pub threshold_percent: Option<u32>,
     pub keep_recent_tokens: Option<u32>,
 }
 
@@ -609,11 +610,8 @@ pub fn merge_settings(global: &PiSettings, project: Option<&PiSettings>) -> PiSe
     }
     if let Some(ref c) = proj.compaction {
         let mut base = merged.compaction.unwrap_or_default();
-        if c.enabled.is_some() {
-            base.enabled = c.enabled;
-        }
-        if c.reserve_tokens.is_some() {
-            base.reserve_tokens = c.reserve_tokens;
+        if c.threshold_percent.is_some() {
+            base.threshold_percent = c.threshold_percent;
         }
         if c.keep_recent_tokens.is_some() {
             base.keep_recent_tokens = c.keep_recent_tokens;

@@ -323,6 +323,40 @@ test("sidebar width is draggable and clamped between 216px and 420px", async ({ 
   expect(Math.round(minBox!.width)).toBe(216);
 });
 
+test("session archive action sits left of the menu and confirms before archiving", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  const sidebar = page.locator("aside").first();
+  const row = sidebar
+    .locator("[data-session-row]")
+    .filter({ hasText: "长会话压力测试" })
+    .first();
+  await expect(row).toBeVisible();
+  await row.getByRole("button").first().hover();
+
+  const archive = row.getByRole("button", { name: "归档会话", exact: true });
+  const more = row.getByRole("button", { name: "更多会话操作", exact: true });
+  await expect(archive).toHaveCSS("opacity", "1");
+  const archiveBox = await archive.boundingBox();
+  const moreBox = await more.boundingBox();
+  expect(archiveBox).not.toBeNull();
+  expect(moreBox).not.toBeNull();
+  expect(archiveBox!.x + archiveBox!.width).toBeLessThanOrEqual(moreBox!.x);
+
+  await archive.click();
+  const dialog = page.getByRole("alertdialog");
+  await expect(dialog).toBeVisible();
+  await expect(
+    dialog.getByText("归档后可在「归档会话」中找回，确定要归档吗？")
+  ).toBeVisible();
+  await dialog.getByRole("button", { name: /^取消$/ }).click();
+  await expect(row).toBeVisible();
+
+  await row.getByRole("button").first().hover();
+  await row.getByRole("button", { name: "归档会话", exact: true }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: /^归档$/ }).click();
+  await expect(row).toHaveCount(0);
+});
+
 test("background session completion shows unread badge in sidebar and clears on open", async ({ page }) => {
   await open(page, "scenario=session&theme=dark&speed=slow");
   await composer(page).fill("后台运行一条消息");
@@ -1149,6 +1183,42 @@ test("Settings Agent tab configures auto-background threshold and Observe/Enforc
   await dialog.getByRole("button", { name: /放行 Enforce|Promote to Enforce/i }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: /放行 Enforce|Promote to Enforce/i }).click();
   await expect(dialog.getByText(/Enforce · 已放行|Enforce · Active/i)).toBeVisible();
+});
+
+test("Agent settings use a percentage auto-compaction threshold without a toggle", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  await page.keyboard.press("Control+Comma");
+  const settings = page.getByRole("dialog", { name: /设置|Settings/i });
+  await settings.getByRole("button", { name: "Agent", exact: true }).click();
+
+  await expect(settings.getByText(/自动上下文压缩|Auto-Compaction/i)).toHaveCount(0);
+
+  const threshold = settings.getByLabel(/自动压缩阈值|Auto-compaction threshold/i);
+  await expect(threshold).toHaveValue("90");
+  await expect(
+    settings.getByLabel(/保留最近对话 Token 数|Keep recent conversation tokens/i)
+  ).toHaveValue("20000");
+  await expect(
+    settings.getByLabel(/目标模式最大续跑轮数|Max goal continuation rounds/i)
+  ).toHaveValue("256");
+  await expect(settings.getByText(/reserveTokens|keepRecentTokens|defaultMaxGoalRounds/)).toHaveCount(0);
+
+  await threshold.fill("75");
+  await threshold.blur();
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const ipc = (window as unknown as {
+          __TAURI_INTERNALS__: { invoke(cmd: string): Promise<import("../../src/types/ipc").PiSettings> };
+        }).__TAURI_INTERNALS__;
+        return (
+          (await ipc.invoke("config_get_state")) as unknown as {
+            globalSettings: { compaction?: { thresholdPercent?: number } };
+          }
+        ).globalSettings.compaction?.thresholdPercent;
+      })
+    )
+    .toBe(75);
 });
 
 test("reasoning slider keeps xhigh and max as distinct selectable stops when both are configured", async ({ page }) => {

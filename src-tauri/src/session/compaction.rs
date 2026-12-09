@@ -13,6 +13,18 @@ use crate::llm::{
 use crate::session::manager::{bash_execution_to_user_message, estimate_msg_chars, SessionManager};
 use crate::session::schema::{CompactionDetails, SessionLine, SessionPayload};
 
+/// Automatic compaction always runs; only the trigger share is configurable.
+pub(crate) const DEFAULT_AUTO_COMPACT_PERCENT: u32 = 90;
+
+pub(crate) fn auto_compact_threshold_percent(settings: &PiSettings) -> u32 {
+    settings
+        .compaction
+        .as_ref()
+        .and_then(|config| config.threshold_percent)
+        .unwrap_or(DEFAULT_AUTO_COMPACT_PERCENT)
+        .clamp(1, 99)
+}
+
 pub(crate) fn keep_recent_tokens(model: &ResolvedModel, settings: &PiSettings) -> u32 {
     model.compaction_keep_recent_tokens.map_or_else(
         || {
@@ -798,5 +810,35 @@ mod retention_tests {
             overflow_keep_recent_tokens(&tiny, keep_recent_tokens(&tiny, &effective)),
             32
         );
+    }
+
+    #[test]
+    fn auto_compaction_threshold_defaults_to_ninety_and_clamps() {
+        let settings_with_threshold = |threshold| PiSettings {
+            compaction: Some(CompactionSettings {
+                threshold_percent: threshold,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        assert_eq!(auto_compact_threshold_percent(&PiSettings::default()), 90);
+        assert_eq!(
+            auto_compact_threshold_percent(&settings_with_threshold(Some(75))),
+            75
+        );
+        assert_eq!(
+            auto_compact_threshold_percent(&settings_with_threshold(Some(0))),
+            1
+        );
+        assert_eq!(
+            auto_compact_threshold_percent(&settings_with_threshold(Some(120))),
+            99
+        );
+
+        let global = settings_with_threshold(Some(80));
+        let project = settings_with_threshold(Some(65));
+        let effective = merge_settings(&global, Some(&project));
+        assert_eq!(auto_compact_threshold_percent(&effective), 65);
     }
 }

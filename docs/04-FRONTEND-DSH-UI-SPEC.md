@@ -244,7 +244,7 @@ DSH 风格工具卡片要求**紧凑、信息密度高、默认可折叠但关�
 ### 3.6 Models & Settings 弹窗 (`SettingsModal` & `ModelsSettings`)
 仿 `@deepseek-ai/dsh-client-ui-settings-models` 双栏设置界面：
 - **General / Appearance**：主题（System / Light / Dark）、基础字号滑块（`12px ~ 17px`）、默认工作区目录、是否隐藏 Thinking 块。
-- **Agent & Compaction**：默认 Thinking 级别、思考 Token 预算（Minimal/Low/Medium/High）、Auto-Compaction 开关及 `reserveTokens` / `keepRecentTokens`、默认 Shell（Windows 下可选 Git Bash / pwsh / powershell）。
+- **Agent & Compaction**：默认 Thinking 级别、思考 Token 预算（Minimal/Low/Medium/High）、自动压缩阈值（`thresholdPercent`，默认 90%）与 `keepRecentTokens`、默认 Shell（Windows 下可选 Git Bash / pwsh / powershell）。自动压缩始终启用，不提供开关。
 - **Providers & Models**：
   - 左侧 Provider 列表（仅显示用户在 `models.json` 中自定义的 Provider；PRAgent 不内置任何供应商）；
   - 右侧配置卡片：API Key 输入框（写入 `auth.json`，显示环境变数状态如 `Detected from $OPENAI_API_KEY`）、Base URL 覆盖、API 协议选择（`openai-completions` / `openai-responses` / `anthropic-messages` / `google-generative-ai`）、自定义模型增删改（`id`, `contextWindow`, `maxTokens`, `reasoning` 开关）——直接持久化至 `~/.pi/agent/models.json`。

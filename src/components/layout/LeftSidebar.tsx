@@ -297,7 +297,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
           aria-current={isActive ? "page" : undefined}
           onClick={() => onOpen(sessionPath)}
           className={`flex h-full min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent ${
-            menuOpen ? "pr-6" : "group-hover:pr-6 group-focus-within:pr-6"
+            menuOpen ? "pr-12" : "group-hover:pr-12 group-focus-within:pr-12"
           }`}
         >
           {isPinned && <Pin className="w-3 h-3 shrink-0 text-accent" strokeWidth={1.5} />}
@@ -312,6 +312,19 @@ const SessionRow: React.FC<SessionRowProps> = memo(
             menuOpen={menuOpen}
           />
         </button>
+        <Tooltip content={t("sidebar.archiveSession")}>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onArchive(sessionId);
+            }}
+            className="absolute right-7 top-1/2 -translate-y-1/2 inline-flex h-5 w-5 items-center justify-center rounded-md opacity-0 pointer-events-none text-tx-tertiary transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus:opacity-100 focus:pointer-events-auto hover:bg-hover-solid hover:text-tx-primary shrink-0 cursor-pointer"
+            aria-label={t("sidebar.archiveSession")}
+          >
+            <Archive className="w-3.5 h-3.5" strokeWidth={1.5} />
+          </button>
+        </Tooltip>
         <Tooltip content={t("sidebar.moreActions")} disabled={menuOpen}>
           <button
             ref={menuTriggerRef}
@@ -388,16 +401,6 @@ const SessionRow: React.FC<SessionRowProps> = memo(
               >
                 <ExternalLink className="w-3.5 h-3.5" />
                 <span>{t("sidebar.openInApp")}</span>
-              </button>
-              <div className="my-1 h-[0.5px] bg-bd-subtle" />
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => onArchive(sessionId)}
-                className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors"
-              >
-                <Archive className="w-3.5 h-3.5" />
-                <span>{t("sidebar.archiveSession")}</span>
               </button>
             </div>
           </>,
@@ -1027,7 +1030,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   );
 
   const handleArchiveFromMenu = useCallback(
-    (sessionId: string) => {
+    async (sessionId: string) => {
       setMenuSessionPath(null);
       if (useSessionStore.getState().runStates[sessionId]?.isRunning) {
         void appAlert({
@@ -1036,6 +1039,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         });
         return;
       }
+      const confirmed = await appConfirm({
+        title: t("sidebar.archiveSession"),
+        message: t("sidebar.archiveConfirm"),
+        confirmLabel: t("sidebar.archiveConfirmAction"),
+      });
+      if (!confirmed) return;
       archiveSession(sessionId);
       if (currentSessionId === sessionId) {
         useSessionStore.setState({
@@ -1132,6 +1141,23 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           </div>
         </Tooltip>
       )}
+      {/* Brand header: app mark, name and the injected build version. */}
+      <div className="flex shrink-0 items-center gap-2.5 px-1 pb-2 pt-0.5">
+        <BrandLogo
+          variant="badge"
+          size={28}
+          className="rounded-[7px] shadow-[0_1px_2px_rgba(0,0,0,0.12)]"
+        />
+        <div className="min-w-0">
+          <div className="truncate text-[13.5px] font-semibold leading-[18px] text-tx-primary">
+            PRAgent
+          </div>
+          <div className="truncate font-mono text-[10.5px] leading-4 text-tx-muted">
+            v{__APP_VERSION__}
+          </div>
+        </div>
+      </div>
+
       {/* Top Action Rows (Primary CTA + Aligned Secondary Actions) */}
       <div className="pb-2 space-y-1 shrink-0">
         <button
@@ -1489,7 +1515,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                             e.stopPropagation();
                             handleNewSession(group.wsPath);
                           }}
-                          className="flex h-5 w-5 items-center justify-center rounded-md hover:bg-hover-solid text-tx-tertiary hover:text-tx-primary transition-colors cursor-pointer"
+                          className="flex h-5 w-5 items-center justify-center rounded-md opacity-0 text-tx-tertiary transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:bg-hover-solid hover:text-tx-primary cursor-pointer"
                           aria-label={t("sidebar.newInWorkspace")}
                         >
                           <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />

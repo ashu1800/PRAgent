@@ -46,6 +46,28 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     expect(wide).toBeGreaterThanOrEqual(1100);
   });
 
+  test("context meter sits to the left of the model selector", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?scenario=session&theme=light");
+    await page.locator("[data-turn-id]").first().waitFor();
+
+    const meter = page.locator('button[aria-label^="上下文已用"]');
+    await expect(meter).toBeVisible();
+    const model = meter
+      .locator("xpath=../..")
+      .locator('button[aria-haspopup="menu"]')
+      .first();
+    await expect(model).toBeVisible();
+
+    const [meterBox, modelBox] = await Promise.all([
+      meter.boundingBox(),
+      model.boundingBox(),
+    ]);
+    expect(meterBox).not.toBeNull();
+    expect(modelBox).not.toBeNull();
+    expect(meterBox!.x + meterBox!.width).toBeLessThanOrEqual(modelBox!.x);
+  });
+
   test("renders TurnUsageBadge, TurnNavigator, and clean full-height chat stream without redundant header tabs", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/?scenario=session");
