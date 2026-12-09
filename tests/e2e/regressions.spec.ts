@@ -165,6 +165,30 @@ test("wheeling inside the streaming thinking block does not drop auto-stick or h
   await waitForRunsToFinish(page);
 });
 
+test("streaming thinking block shows one header when expanded and collapsed", async ({ page }) => {
+  await open(page, "scenario=session&theme=light");
+  await composer(page).fill("长思考：确认思考块标题只显示一次");
+  await composer(page).press("Enter");
+  await expect(page.locator(".dsh-thinking-scroll")).toBeVisible();
+
+  const headers = page.locator("button").filter({ hasText: "正在分析请求" });
+  await expect(headers).toHaveCount(1);
+
+  // Collapsing must swap the single expanded header for the summary header,
+  // not add a second one above the closing content.
+  await headers.first().click();
+  await page.waitForTimeout(400);
+  await expect(headers).toHaveCount(1);
+  await expect(page.locator(".dsh-thinking-scroll")).toHaveCount(0);
+  await expect(headers.first()).toContainText("推理");
+
+  // Re-expanding keeps exactly one header at the content position.
+  await headers.first().click();
+  await page.waitForTimeout(300);
+  await expect(headers).toHaveCount(1);
+  await expect(page.locator(".dsh-thinking-scroll")).toBeVisible();
+});
+
 test("long sessions render a window, not every entry", async ({ page }) => {
   await open(page, "scenario=long&theme=dark");
   // 160 turns × 4 entries = 640 entries, above the 300-entry window.
@@ -586,6 +610,27 @@ test("settings modal supports nav search filtering, theme buttons, and reduced m
   await expect(
     settings.getByText(/启动时自动检查并下载更新|Check and download updates automatically/i)
   ).toBeVisible();
+});
+
+test("settings pages render a single page-level heading", async ({ page }) => {
+  await open(page, "scenario=session&theme=light");
+  await page.keyboard.press("Control+Comma");
+  const settings = page.getByRole("dialog", { name: /设置|Settings/i });
+  await expect(settings).toBeVisible();
+
+  for (const [nav, title] of [
+    ["通用", "通用"],
+    ["模型", "模型"],
+    ["用量统计", "用量统计"],
+    ["快捷键", "快捷键"],
+    ["时间线", "时间线"],
+    ["归档会话", "归档会话"],
+  ] as const) {
+    await settings.getByRole("button", { name: nav, exact: true }).click();
+    const heading = settings.getByRole("heading", { level: 1 });
+    await expect(heading).toHaveCount(1);
+    await expect(heading).toHaveText(title);
+  }
 });
 
 test("settings groups keep secondary options folded by default", async ({ page }) => {
@@ -1064,7 +1109,7 @@ test("Settings usage dashboard renders activity, models, and token breakdown", a
   await dialog.getByRole("button", { name: /^用量统计$|^Usage$/i }).click();
   await expect(dialog).toBeVisible();
   await expect(dialog.getByText(/活跃热力图|Activity Heatmap/i)).toBeVisible();
-  await expect(dialog.getByText(/模型分布|Model Distribution/i)).toBeVisible();
+  await expect(dialog.getByText(/^(模型分布|Model Distribution)$/i)).toBeVisible();
   await expect(dialog.getByText(/Token 统计|Token Breakdown/i)).toBeVisible();
   await expect(dialog.getByText("41.9 亿").first()).toBeVisible();
 

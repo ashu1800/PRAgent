@@ -177,8 +177,8 @@
 ### 3.1 主对话流与消息呈现 (`ChatView` & `MessageBubble`)
 - **自动贴底（Smart Auto-scroll）**：仅当用户本来就在底部（距离底部 `< 60px`）时随流式输出自动滚动；用户向上滚回查看历史时立即锁定滚动位置，并在右下角浮现“回到底部”胶囊按钮。
 - **ThinkingBlock（思考折叠块）**：
-  - 流式思考中：显示脉冲小圆点 + `Thinking... (1.8s)`，默认可配置展开或折叠；
-  - 思考结束：`Thought for 4.2s` 可折叠胶囊，严格遵守 `settings.hideThinkingBlock` 全局设置。
+  - 流式思考中：展开态只显示一个「正在分析请求」标题（不与内层「思考」标题重复），内容实时跟随；
+  - 思考结束：自动收起为「深度思考完成，用时 X」+ 段落预览，严格遵守 `settings.hideThinkingBlock` 全局设置。
 - **Compaction / BranchSummary 分隔卡**：
   - 居中横向虚线分隔 + 温和标签徽章（`Context compacted · 128k → 24k tokens`），点击可展开查看生成的结构化摘要正文。
 - **MarkdownRenderer**：
@@ -242,7 +242,7 @@ DSH 风格工具卡片要求**紧凑、信息密度高、默认可折叠但关�
    - 列出当前生效的 `AGENTS.md` 路径、可用 `Skills` 列表与 `Prompt Templates` 列表（只读排查非常实用）。
 
 ### 3.6 Models & Settings 弹窗 (`SettingsModal` & `ModelsSettings`)
-仿 `@deepseek-ai/dsh-client-ui-settings-models` 双栏设置界面：
+采用现代化双栏布局：左侧为浅灰导航（搜索、分组、版本与配置目录），右侧为 24px 页面标题 + 分组卡片；分组标题位于卡片外，行内使用主题化胶囊与分段控件。
 - **General / Appearance**：主题（System / Light / Dark）、基础字号滑块（`12px ~ 17px`）、默认工作区目录、是否隐藏 Thinking 块。
 - **Agent & Compaction**：默认 Thinking 级别、思考 Token 预算（Minimal/Low/Medium/High）、自动压缩阈值（`thresholdPercent`，默认 90%）与 `keepRecentTokens`、默认 Shell（Windows 下可选 Git Bash / pwsh / powershell）。自动压缩始终启用，不提供开关。
 - **Providers & Models**：

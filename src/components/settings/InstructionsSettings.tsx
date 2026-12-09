@@ -16,6 +16,7 @@ import { useI18n } from "@/lib/i18n";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
+import { SettingsPageHeader } from "./SettingsPageHeader";
 import { ToggleSwitch } from "@/components/ui/FormControls";
 import { appConfirm } from "@/components/ui/AppDialog";
 import type {
@@ -267,30 +268,25 @@ export const InstructionsSettings: React.FC = () => {
 
   return (
     <div className="max-w-[700px] space-y-6 text-xs">
-      {/* Header */}
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <h3 className="text-[14px] font-semibold text-tx-primary">
-            {t("instructions.title")}
-          </h3>
-          <p className="mt-1 text-[12px] leading-relaxed text-tx-muted">
-            {t("instructions.description")}
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => void (async () => {
-            if (await confirmDiscardIfDirty()) {
-              await loadOverview();
-            }
-          })()}
-          disabled={loading}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-[var(--ui-radius-pill)] border border-bd-subtle px-2.5 py-1.5 text-[11.5px] text-tx-secondary hover:bg-hover hover:text-tx-primary disabled:opacity-50 cursor-pointer"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-          <span>{t("instructions.refresh")}</span>
-        </button>
-      </div>
+      <SettingsPageHeader
+        title={t("instructions.title")}
+        description={t("instructions.description")}
+        actions={
+          <button
+            type="button"
+            onClick={() => void (async () => {
+              if (await confirmDiscardIfDirty()) {
+                await loadOverview();
+              }
+            })()}
+            disabled={loading}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-hover px-2.5 py-1.5 text-[11.5px] text-tx-secondary hover:bg-hover-solid hover:text-tx-primary disabled:opacity-50 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+            <span>{t("instructions.refresh")}</span>
+          </button>
+        }
+      />
 
       {error && (
         <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-[12px] text-red-400">
@@ -630,7 +626,7 @@ export const InstructionsSettings: React.FC = () => {
         <h4 className="text-[11px] font-semibold uppercase tracking-wider text-tx-muted">
           {t("instructions.configTitle")}
         </h4>
-        <div className="divide-y divide-bd-subtle border-y border-bd-subtle">
+        <div className="divide-y divide-bd-subtle overflow-hidden rounded-[12px] border border-bd-subtle bg-surface px-4">
           <label className="flex items-center justify-between gap-4 py-3 cursor-pointer">
             <div className="min-w-0 flex-1 pr-4">
               <div className="text-[13px] font-medium text-tx-primary">

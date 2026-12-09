@@ -15,6 +15,7 @@ import { useI18n } from "@/lib/i18n";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { ProviderIcon } from "@/components/ui/ProviderIcon";
 import { ModelCatalogEditor, validModelCompactionBudget } from "./ModelCatalogEditor";
+import { SettingsPageHeader } from "./SettingsPageHeader";
 import { ModelGenerationCheck, ProviderCatalogCheck, PROVIDER_TEMPLATES, validProviderBaseUrl } from "./ProviderSetupChecks";
 import type {
   ApiProtocol,
@@ -198,16 +199,11 @@ export const ModelsSettings: React.FC = () => {
   };
 
   return (
-    <div className="max-w-2xl space-y-4">
-      {/* Page Title & Subtitle matching Screenshot 1 */}
-      <div>
-        <h3 className="text-[15px] font-semibold text-tx-primary">
-          {t("models.pageTitle")}
-        </h3>
-        <p className="text-[12px] text-tx-secondary mt-0.5">
-          {t("models.pageSubtitle")}
-        </p>
-      </div>
+    <div className="max-w-2xl space-y-6">
+      <SettingsPageHeader
+        title={t("models.pageTitle")}
+        description={t("models.pageSubtitle")}
+      />
 
       {actionError && (
         <div className="flex items-center justify-between gap-2 rounded-lg bg-danger-bg px-3 py-2 text-[11.5px] text-danger">

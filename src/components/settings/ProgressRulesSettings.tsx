@@ -3,6 +3,7 @@ import { RotateCcw } from "lucide-react";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
+import { SettingsPageHeader } from "./SettingsPageHeader";
 import { ToggleSwitch } from "@/components/ui/FormControls";
 import {
   DEFAULT_PROGRESS_EVERY_STEPS,
@@ -120,10 +121,10 @@ export const ProgressRulesSettings: React.FC = () => {
 
   return (
     <div className="max-w-[640px] space-y-6 text-[13px]">
-      <div>
-        <h3 className="text-[14px] font-semibold text-tx-primary">{t("progressRules.title")}</h3>
-        <p className="mt-0.5 text-[12px] text-tx-muted">{t("progressRules.desc")}</p>
-      </div>
+      <SettingsPageHeader
+        title={t("progressRules.title")}
+        description={t("progressRules.desc")}
+      />
 
       {error && (
         <div role="alert" className="rounded-xl bg-danger-bg px-3 py-2 text-[11.5px] text-danger">
@@ -131,7 +132,7 @@ export const ProgressRulesSettings: React.FC = () => {
         </div>
       )}
 
-      <section className="divide-y divide-bd-subtle border-y border-bd-subtle">
+      <section className="divide-y divide-bd-subtle overflow-hidden rounded-[12px] border border-bd-subtle bg-surface px-4">
         <label className="flex items-center justify-between gap-4 py-3 cursor-pointer">
           <div>
             <div className="font-medium text-tx-primary">{t("progressRules.enabled")}</div>

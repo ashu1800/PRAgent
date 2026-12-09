@@ -19,6 +19,7 @@ import { Tooltip } from "@/components/ui/Tooltip";
 import { McpAppPreviews } from "./McpAppPreviews";
 import { McpResourcesPanel } from "./McpResourcesPanel";
 import type { McpClientAuthMethod, McpServerConfig, McpServerStatus, McpState, McpToolExposure } from "@/types/ipc";
+import { SettingsPageHeader } from "./SettingsPageHeader";
 
 type Transport = "stdio" | "http";
 
@@ -409,19 +410,26 @@ export const McpSettings: React.FC = () => {
   };
 
   return (
-    <div className="max-w-2xl space-y-4">
-      <div>
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <h3 className="text-[15px] font-semibold text-tx-primary">{t("mcp.title")}</h3>
-            <p className="mt-0.5 text-[11px] text-tx-muted">{t("mcp.description")}</p>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
+    <div className="max-w-2xl space-y-6">
+      <SettingsPageHeader
+        title={t("mcp.title")}
+        description={
+          <>
+            {t("mcp.description")}
+            {state && (
+              <span className="mt-1 block truncate font-mono text-[10px] text-tx-muted">
+                {t("mcp.configPath")}: {state.configPath}
+              </span>
+            )}
+          </>
+        }
+        actions={
+          <>
             <button
               type="button"
               onClick={() => void reconnectAll()}
               disabled={busyId !== null}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-bd-subtle bg-surface px-2.5 py-1.5 text-[11px] text-tx-secondary hover:bg-hover disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-hover px-2.5 py-1.5 text-[11px] text-tx-secondary hover:bg-hover-solid disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${busyId === "*" ? "animate-spin" : ""}`} />
               {t("mcp.refreshAll")}
@@ -440,14 +448,9 @@ export const McpSettings: React.FC = () => {
               <Plus className="h-3.5 w-3.5" />
               {t("mcp.add")}
             </button>
-          </div>
-        </div>
-        {state && (
-          <div className="mt-2 truncate font-mono text-[10px] text-tx-muted">
-            {t("mcp.configPath")}: {state.configPath}
-          </div>
-        )}
-      </div>
+          </>
+        }
+      />
 
       {error && (
         <div role="alert" className="flex items-start justify-between gap-2 rounded-xl bg-danger-bg px-3 py-2 text-[11px] text-danger">

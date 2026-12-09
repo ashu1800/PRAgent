@@ -4,6 +4,7 @@ import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
+import { SettingsPageHeader } from "./SettingsPageHeader";
 import { ToggleSwitch } from "@/components/ui/FormControls";
 import { Tooltip } from "@/components/ui/Tooltip";
 import {
@@ -173,10 +174,10 @@ export const TimelineSettings: React.FC = () => {
 
   return (
     <div className="max-w-[640px] space-y-6 text-[13px]">
-      <div>
-        <h3 className="text-[14px] font-semibold text-tx-primary">{t("tl.settings")}</h3>
-        <p className="mt-0.5 text-[12px] text-tx-muted">{t("tl.guide")}</p>
-      </div>
+      <SettingsPageHeader
+        title={t("settings.nav.timeline")}
+        description={t("tl.guide")}
+      />
 
       {error && (
         <div role="alert" className="rounded-xl bg-danger-bg px-3 py-2 text-[11.5px] text-danger">
@@ -185,7 +186,7 @@ export const TimelineSettings: React.FC = () => {
       )}
 
       {/* Enable + Progress display */}
-      <section className="divide-y divide-bd-subtle border-y border-bd-subtle">
+      <section className="divide-y divide-bd-subtle overflow-hidden rounded-[12px] border border-bd-subtle bg-surface px-4">
         <label className="flex items-center justify-between gap-4 py-3 cursor-pointer">
           <div>
             <div className="font-medium text-tx-primary">{t("tl.enabledTitle")}</div>
@@ -227,7 +228,7 @@ export const TimelineSettings: React.FC = () => {
             <div className="font-medium text-tx-primary">{t("tl.progressDecimals")}</div>
             <div className="mt-0.5 text-[11.5px] text-tx-muted">{t("tl.progressDecimalsHint")}</div>
           </div>
-          <div className="inline-flex rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-surface p-0.5">
+          <div className="dsw-settings-segmented">
             {([0, 1, 2, 3] as const).map((dec) => (
               <button
                 key={dec}
@@ -235,11 +236,8 @@ export const TimelineSettings: React.FC = () => {
                 disabled={saving}
                 aria-pressed={(saved.progressDecimals ?? 2) === dec}
                 onClick={() => void patchTimeline({ progressDecimals: dec })}
-                className={`rounded-[5px] px-2.5 py-1 font-mono text-[11.5px] cursor-pointer ${
-                  (saved.progressDecimals ?? 2) === dec
-                    ? "bg-active font-medium text-tx-primary"
-                    : "text-tx-secondary hover:text-tx-primary"
-                }`}
+                data-active={(saved.progressDecimals ?? 2) === dec || undefined}
+                className="dsw-settings-segment font-mono cursor-pointer"
               >
                 {dec}
               </button>

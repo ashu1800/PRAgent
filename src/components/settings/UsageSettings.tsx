@@ -13,6 +13,7 @@ import {
 import { formatUsd } from "@/lib/modelPricing";
 import { Tooltip } from "@/components/ui/Tooltip";
 import type { UsageStatsReport } from "@/types/ipc";
+import { SettingsPageHeader } from "./SettingsPageHeader";
 
 const HEATMAP_CELL_COLORS = [
   "bg-[color-mix(in_srgb,var(--dsw-bg-active)_78%,var(--dsw-border-subtle)_22%)]",
@@ -143,31 +144,35 @@ export const UsageSettings: React.FC = () => {
   const activeBreakdown = breakdownItems.filter((b) => b.tokens > 0);
 
   return (
-    <div className="max-w-[740px] space-y-4">
-      {/* Header row (pr-10 keeps clear of SettingsModal top-right close button) */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pr-10">
-        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <h3 className="text-[14px] font-semibold text-tx-primary">{t("settings.nav.usage")}</h3>
-          <span className="text-[11.5px] text-tx-muted tabular-nums">
-            {t("usage.summaryLine", {
-              days: String(report.activeDays),
-              sessions: String(report.totalSessions),
-              turns: String(report.totalTurns),
-            })}
-            {" · "}
-            {t("usage.costTotalLabel", { cost: formatUsd(report.totalCostUsd ?? 0) })}
-          </span>
-        </div>
-        <button
-          type="button"
-          onClick={() => void loadUsage()}
-          disabled={loading}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1 text-[11.5px] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer disabled:opacity-50"
-        >
-          <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
-          <span>{t("usage.refresh")}</span>
-        </button>
-      </div>
+    <div className="max-w-[740px] space-y-6">
+      <SettingsPageHeader
+        title={t("settings.nav.usage")}
+        description={
+          <>
+            {t("settings.pageDesc.usage")}
+            <span className="mt-1 block text-[11.5px] text-tx-muted tabular-nums">
+              {t("usage.summaryLine", {
+                days: String(report.activeDays),
+                sessions: String(report.totalSessions),
+                turns: String(report.totalTurns),
+              })}
+              {" · "}
+              {t("usage.costTotalLabel", { cost: formatUsd(report.totalCostUsd ?? 0) })}
+            </span>
+          </>
+        }
+        actions={
+          <button
+            type="button"
+            onClick={() => void loadUsage()}
+            disabled={loading}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-hover px-3 py-1.5 text-[11.5px] text-tx-secondary transition-colors hover:bg-hover-solid hover:text-tx-primary cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
+            <span>{t("usage.refresh")}</span>
+          </button>
+        }
+      />
 
       {error && (
         <div role="alert" className="rounded-[var(--ui-radius-card)] border border-danger/35 bg-danger-bg px-3 py-2 text-[12px] text-danger">

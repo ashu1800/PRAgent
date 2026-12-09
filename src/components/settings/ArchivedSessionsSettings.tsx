@@ -1,3 +1,4 @@
+import { SettingsPageHeader } from "./SettingsPageHeader";
 import React, { useEffect, useState } from "react";
 import { ArchiveRestore, Trash2 } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
@@ -55,13 +56,11 @@ export const ArchivedSessionsSettings: React.FC = () => {
   };
 
   return (
-    <div className="space-y-4 max-w-2xl">
-      <div>
-        <h3 className="text-[15px] font-semibold text-tx-primary">
-          {t("settings.archived.title")}
-        </h3>
-        <p className="mt-0.5 text-[11px] text-tx-muted">{t("settings.archived.desc")}</p>
-      </div>
+    <div className="space-y-6 max-w-2xl">
+      <SettingsPageHeader
+        title={t("settings.archived.title")}
+        description={t("settings.archived.desc")}
+      />
 
       {error && (
         <div role="alert" className="rounded-xl bg-danger-bg px-3 py-2 text-[11.5px] text-danger">

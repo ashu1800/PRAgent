@@ -1,27 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Archive,
-  BarChart3,
   CheckCircle2,
-  Code2,
   Download,
   ExternalLink,
-  FileText,
-  GitBranch,
-  Key,
-  Keyboard,
   Loader2,
-  Megaphone,
   Minus,
   Monitor,
   Moon,
-  Plug,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
-  Settings as SettingsIcon,
-  Sparkles,
   Sun,
   X,
 } from "lucide-react";
@@ -57,6 +46,7 @@ import { WebSearchSettings } from "./WebSearchSettings";
 import { ScheduleSettings } from "./ScheduleSettings";
 import { ExperienceSettingsSection } from "./ExperienceSettingsSection";
 import { SettingsGroup } from "./SettingsGroup";
+import { SettingsPageHeader } from "./SettingsPageHeader";
 import type { PiSettings, ShellOption, ThinkingLevel } from "@/types/ipc";
 
 interface NavItem {
@@ -74,7 +64,8 @@ interface NavItem {
     | "settings.nav.mcp"
     | "settings.nav.archived";
   keywords: string;
-  icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+  /** Page subtitle; only needed for sections rendered directly by the shell. */
+  descKey?: "settings.pageDesc.general" | "settings.pageDesc.agent";
 }
 
 const SETTINGS_NAV_GROUPS: ReadonlyArray<{
@@ -91,26 +82,24 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
       {
         id: "general",
         labelKey: "settings.nav.general",
+        descKey: "settings.pageDesc.general",
         keywords: "general language theme appearance font motion thinking update github release version context menu right click 通用 语言 主题 外观 字体 动效 思考 更新 版本 检查更新 自动更新 自动下载 基础设置 外观预设与交互 对话与行为 关于与更新 右键 菜单",
-        icon: SettingsIcon,
       },
       {
         id: "agent",
         labelKey: "settings.nav.agent",
+        descKey: "settings.pageDesc.agent",
         keywords: "agent compaction tools permission subagent shell project trust sandbox web search web_search web_fetch schedule observe enforce mandate auto background 压缩 工具 权限 子代理 项目信任 沙箱 联网 搜索 定时 观察 授权 自动后台",
-        icon: Code2,
       },
       {
         id: "models",
         labelKey: "settings.nav.models",
         keywords: "models api key provider oauth 模型 密钥 提供商",
-        icon: Key,
       },
       {
         id: "usage",
         labelKey: "settings.nav.usage",
         keywords: "usage statistics tokens heatmap models breakdown 用量 统计 热力图 模型 分布 token",
-        icon: BarChart3,
       },
     ],
   },
@@ -121,25 +110,21 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
         id: "instructions",
         labelKey: "settings.nav.instructions",
         keywords: "instructions custom agents.md override codex claude.md guidance rules prompt 自定义指令 全局指令 覆盖",
-        icon: FileText,
       },
       {
         id: "skills",
         labelKey: "settings.nav.skills",
         keywords: "skills skill import claude codex cursor antigravity agent prompt 技能 导入 启用 禁用 添加 删除",
-        icon: Sparkles,
       },
       {
         id: "mcp",
         labelKey: "settings.nav.mcp",
         keywords: "mcp servers connectors 工具 服务",
-        icon: Plug,
       },
       {
         id: "hotkeys",
         labelKey: "settings.nav.hotkeys",
         keywords: "hotkeys shortcuts keybindings 快捷键",
-        icon: Keyboard,
       },
     ],
   },
@@ -151,14 +136,12 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
         labelKey: "settings.nav.timeline",
         keywords:
           "timeline tasks tree progress report schedule other advanced 时间线 任务树 进度条 报告 其他 高级",
-        icon: GitBranch,
       },
       {
         id: "progressRules",
         labelKey: "settings.nav.progressRules",
         keywords:
           "progress rules narration nudge gate silent steps discipline other advanced 过程纪律 提醒 硬闸 沉默 通报 其他 高级",
-        icon: Megaphone,
       },
     ],
   },
@@ -169,7 +152,6 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
         id: "archived",
         labelKey: "settings.nav.archived",
         keywords: "archived sessions 归档 会话",
-        icon: Archive,
       },
     ],
   },
@@ -196,7 +178,7 @@ const SettingRow: React.FC<{
   const inner = (
     <>
       <div className="min-w-0 flex-1 pr-4">
-        <div className="text-[13px] font-medium text-tx-primary">{title}</div>
+        <div className="text-[13.5px] font-medium text-tx-primary">{title}</div>
         {description && (
           <div className="mt-0.5 text-[12px] leading-snug text-tx-muted">{description}</div>
         )}
@@ -448,6 +430,12 @@ export const SettingsModal: React.FC = () => {
     })).filter((group) => group.items.length > 0);
   }, [navSearch, t]);
 
+  const activeNavItem = useMemo(
+    () => SETTINGS_NAV_GROUPS.flatMap((group) => group.items).find((item) => item.id === section),
+    [section]
+  );
+  const shellPageHeader = section === "general" || section === "agent";
+
   if (!open) return null;
 
   const updateGlobal = (
@@ -470,8 +458,7 @@ export const SettingsModal: React.FC = () => {
     return run;
   };
 
-  const segmentedWrap =
-    "inline-flex items-center rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-surface p-0.5";
+  const segmentedWrap = "dsw-settings-segmented";
 
   return (
     <div
@@ -493,11 +480,11 @@ export const SettingsModal: React.FC = () => {
         aria-modal="true"
         aria-label={t("settings.title")}
         onClick={(e) => e.stopPropagation()}
-        className="pragent-animate-modal flex h-[86vh] w-full max-w-[1040px] flex-col sm:flex-row overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-canvas dsw-shadow-popover"
+        className="pragent-animate-modal flex h-[88vh] max-h-[920px] w-full max-w-[1080px] flex-col overflow-hidden rounded-[18px] border border-bd-subtle bg-canvas dsw-shadow-popover sm:flex-row"
       >
         {/* Left Navigation Sidebar */}
-        <aside className="flex max-h-44 sm:max-h-none w-full sm:w-[236px] shrink-0 flex-col border-b sm:border-b-0 sm:border-r border-bd-subtle bg-sidebar p-3.5 select-none">
-          <div className="mb-4 flex h-9 items-center gap-2 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5">
+        <aside className="flex max-h-48 w-full shrink-0 select-none flex-col border-b border-bd-subtle bg-sidebar px-4 py-4 sm:max-h-none sm:w-[232px] sm:border-b-0 sm:border-r">
+          <div className="mb-5 flex h-9 items-center gap-2 rounded-[10px] bg-hover px-3">
             <Search className="h-3.5 w-3.5 shrink-0 text-tx-muted" strokeWidth={1.5} />
             <input
               type="text"
@@ -525,27 +512,24 @@ export const SettingsModal: React.FC = () => {
             )}
           </div>
 
-          <nav className="flex-1 space-y-5 overflow-y-auto">
+          <nav className="flex-1 space-y-6 overflow-y-auto">
             {filteredNavGroups.map((group) => (
               <div key={group.groupKey}>
-                <div className="mb-1 px-2.5 text-[11.5px] font-medium text-tx-muted">
+                <div className="mb-1.5 px-2.5 text-[11px] font-medium text-tx-muted">
                   {t(group.groupKey)}
                 </div>
                 <div className="space-y-0.5">
-                  {group.items.map(({ id, labelKey, icon: Icon }) => {
+                  {group.items.map(({ id, labelKey }) => {
                     const active = section === id;
                     return (
                       <button
                         key={id}
                         type="button"
                         onClick={() => openSettings(id)}
-                        className={`flex h-[32px] w-full items-center gap-2.5 rounded-[var(--ui-radius-pill)] px-2.5 text-left text-[13px] transition-colors cursor-pointer ${
-                          active
-                            ? "bg-active text-tx-primary font-medium"
-                            : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
-                        }`}
+                        aria-current={active ? "page" : undefined}
+                        data-active={active || undefined}
+                        className="dsw-settings-nav-item cursor-pointer"
                       >
-                        <Icon className="h-4 w-4 shrink-0 text-tx-tertiary" strokeWidth={1.5} />
                         <span className="truncate">{t(labelKey)}</span>
                       </button>
                     );
@@ -555,14 +539,27 @@ export const SettingsModal: React.FC = () => {
             ))}
           </nav>
 
-          {bundle && (
-            <div
-              className="mt-2 truncate border-t border-bd-subtle px-2 pt-2.5 font-mono text-[10.5px] text-tx-muted"
-              title={bundle.agentDir}
-            >
-              {bundle.agentDir}
+          <div className="mt-4 border-t border-bd-subtle px-1 pt-3.5">
+            <div className="flex items-center gap-2.5">
+              <BrandLogo variant="badge" size={28} className="rounded-[7px]" />
+              <div className="min-w-0">
+                <div className="truncate text-[12.5px] font-medium leading-4 text-tx-primary">
+                  PRAgent
+                </div>
+                <div className="truncate font-mono text-[10.5px] leading-4 text-tx-muted">
+                  v{__APP_VERSION__}
+                </div>
+              </div>
             </div>
-          )}
+            {bundle && (
+              <div
+                className="mt-2 truncate font-mono text-[10px] text-tx-muted"
+                title={bundle.agentDir}
+              >
+                {bundle.agentDir}
+              </div>
+            )}
+          </div>
         </aside>
 
         {/* Right Content Area */}
@@ -571,12 +568,12 @@ export const SettingsModal: React.FC = () => {
             type="button"
             aria-label={t("chat.dismiss")}
             onClick={closeSettings}
-            className="absolute right-4 top-3.5 z-10 flex h-7 w-7 items-center justify-center rounded-[var(--ui-radius-pill)] text-tx-muted hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
+            className="absolute right-5 top-5 z-10 flex h-8 w-8 items-center justify-center rounded-lg text-tx-muted transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer"
           >
             <X className="h-4 w-4" strokeWidth={1.5} />
           </button>
 
-          <div className="flex-1 min-h-0 overflow-y-auto px-9 py-7 text-[13px]">
+          <div className="flex-1 min-h-0 overflow-y-auto px-6 py-8 text-[13px] sm:px-12 sm:py-10 lg:px-14">
             {saveError && (
               <div className="mb-5 flex items-center justify-between gap-2 rounded-[var(--ui-radius-card)] bg-danger-bg px-3 py-2 text-xs text-danger">
                 <span className="break-words">{saveError}</span>
@@ -590,8 +587,17 @@ export const SettingsModal: React.FC = () => {
               </div>
             )}
 
+            {shellPageHeader && activeNavItem && (
+              <div className="mb-7 max-w-[720px]">
+                <SettingsPageHeader
+                  title={t(activeNavItem.labelKey)}
+                  description={activeNavItem.descKey ? t(activeNavItem.descKey) : undefined}
+                />
+              </div>
+            )}
+
             {section === "general" && (
-              <div className="max-w-[720px] space-y-4">
+              <div className="max-w-[720px] space-y-6">
                 <SettingsGroup
                   title={t("settings.group.basics")}
                   description={t("settings.group.basicsDesc")}
@@ -610,11 +616,8 @@ export const SettingsModal: React.FC = () => {
                           type="button"
                           aria-pressed={locale === item.id}
                           onClick={() => setLocale(item.id)}
-                          className={`rounded-[5px] px-2.5 py-1 text-[12px] transition-colors cursor-pointer ${
-                            locale === item.id
-                              ? "bg-active text-tx-primary font-medium"
-                              : "text-tx-secondary hover:text-tx-primary"
-                          }`}
+                          data-active={locale === item.id || undefined}
+                          className="dsw-settings-segment cursor-pointer"
                         >
                           {item.label}
                         </button>
@@ -638,11 +641,8 @@ export const SettingsModal: React.FC = () => {
                           title={label}
                           aria-label={label}
                           aria-pressed={theme === id}
-                          className={`flex h-6 w-7 items-center justify-center rounded-[5px] transition-colors cursor-pointer ${
-                            theme === id
-                              ? "bg-active text-tx-primary"
-                              : "text-tx-tertiary hover:text-tx-primary"
-                          }`}
+                          data-active={theme === id || undefined}
+                          className="dsw-settings-segment dsw-settings-segment-icon cursor-pointer"
                         >
                           <Icon className="h-3.5 w-3.5" strokeWidth={1.5} />
                         </button>
@@ -667,7 +667,7 @@ export const SettingsModal: React.FC = () => {
                         disabled={fontSize <= 12}
                         title={t("settings.fontSizeDecrease")}
                         aria-label={t("settings.fontSizeDecrease")}
-                        className="flex h-6 w-6 items-center justify-center rounded-[5px] border border-bd-subtle bg-composer text-tx-secondary transition-colors cursor-pointer hover:bg-active hover:text-tx-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-composer disabled:hover:text-tx-secondary"
+                        className="flex h-7 w-7 items-center justify-center rounded-lg bg-hover text-tx-secondary transition-colors cursor-pointer hover:bg-hover-solid hover:text-tx-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-hover disabled:hover:text-tx-secondary"
                       >
                         <Minus className="h-3.5 w-3.5" strokeWidth={1.75} />
                       </button>
@@ -687,7 +687,7 @@ export const SettingsModal: React.FC = () => {
                         disabled={fontSize >= 17}
                         title={t("settings.fontSizeIncrease")}
                         aria-label={t("settings.fontSizeIncrease")}
-                        className="flex h-6 w-6 items-center justify-center rounded-[5px] border border-bd-subtle bg-composer text-tx-secondary transition-colors cursor-pointer hover:bg-active hover:text-tx-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-composer disabled:hover:text-tx-secondary"
+                        className="flex h-7 w-7 items-center justify-center rounded-lg bg-hover text-tx-secondary transition-colors cursor-pointer hover:bg-hover-solid hover:text-tx-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-hover disabled:hover:text-tx-secondary"
                       >
                         <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
                       </button>
@@ -710,11 +710,8 @@ export const SettingsModal: React.FC = () => {
                           type="button"
                           aria-pressed={motionMode === opt.id}
                           onClick={() => setMotionMode(opt.id)}
-                          className={`rounded-[5px] px-2.5 py-1 text-[12px] transition-colors cursor-pointer ${
-                            motionMode === opt.id
-                              ? "bg-active text-tx-primary font-medium"
-                              : "text-tx-secondary hover:text-tx-primary"
-                          }`}
+                          data-active={motionMode === opt.id || undefined}
+                          className="dsw-settings-segment cursor-pointer"
                         >
                           {opt.label}
                         </button>
@@ -980,10 +977,11 @@ export const SettingsModal: React.FC = () => {
 
             {section === "agent" && (
               <div className="max-w-[720px] space-y-7">
-                <section>
-                  <h3 className="mb-1 text-[14px] font-semibold text-tx-primary">
-                    {t("settings.nav.agent")}
-                  </h3>
+                <SettingsGroup
+                  title={t("settings.group.agentRuntime")}
+                  description={t("settings.group.agentRuntimeDesc")}
+                  forceOpen={Boolean(navSearch.trim())}
+                >
                   <div>
                     <SettingRow
                       title={t("settings.compactionThreshold")}
@@ -1161,7 +1159,7 @@ export const SettingsModal: React.FC = () => {
                       )}
                     </div>
                   </div>
-                </section>
+                </SettingsGroup>
 
                 <ProjectTrustSettings key={cwd} cwd={cwd} />
                 <WebSearchSettings saving={saving} updateGlobal={updateGlobal} onDirtyChange={setWebSearchDirty} />
@@ -1462,30 +1460,30 @@ export const SettingsModal: React.FC = () => {
             {section === "progressRules" && <ProgressRulesSettings />}
 
             {section === "hotkeys" && (
-              <div className="max-w-[720px] space-y-4 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-[14px] font-semibold text-tx-primary">{t("hotkeys.title")}</h3>
-                    <div className="mt-0.5 text-[12px] text-tx-muted">{t("hotkeys.desc")}</div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={resetHotkeys}
-                    className="inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] border border-bd-subtle px-2.5 py-1.5 text-[11.5px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>{t("hotkeys.resetAll")}</span>
-                  </button>
-                </div>
+              <div className="max-w-[720px] space-y-6 text-xs">
+                <SettingsPageHeader
+                  title={t("hotkeys.title")}
+                  description={t("hotkeys.desc")}
+                  actions={
+                    <button
+                      type="button"
+                      onClick={resetHotkeys}
+                      className="inline-flex items-center gap-1 rounded-lg bg-hover px-2.5 py-1.5 text-[11.5px] text-tx-secondary hover:bg-hover-solid hover:text-tx-primary cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>{t("hotkeys.resetAll")}</span>
+                    </button>
+                  }
+                />
 
-                <div className="divide-y divide-bd-subtle border-t border-bd-subtle">
+                <div className="divide-y divide-bd-subtle overflow-hidden rounded-[12px] border border-bd-subtle bg-surface px-4">
                   {(Object.keys(DEFAULT_HOTKEYS) as HotkeyAction[]).map((action) => {
                     const currentCombo = hotkeys[action] || DEFAULT_HOTKEYS[action];
                     const listening = capturingAction === action;
                     return (
                       <div
                         key={action}
-                        className="flex items-center justify-between gap-3 py-2.5"
+                        className="flex items-center justify-between gap-3 py-3"
                       >
                         <span className="text-[13px] font-medium text-tx-primary">
                           {t(`hotkeys.action.${action}` as const)}
@@ -1495,10 +1493,10 @@ export const SettingsModal: React.FC = () => {
                           aria-pressed={listening}
                           aria-label={`${t(`hotkeys.action.${action}` as const)}: ${listening ? t("hotkeys.pressKeys") : currentCombo}`}
                           onClick={() => setCapturingAction(listening ? null : action)}
-                          className={`rounded-[var(--ui-radius-pill)] border px-2.5 py-1 font-mono text-[11px] transition-colors cursor-pointer ${
+                          className={`rounded-lg px-2.5 py-1 font-mono text-[11px] transition-colors cursor-pointer ${
                             listening
-                              ? "border-accent bg-accent-subtle text-accent"
-                              : "border-bd-subtle bg-composer text-tx-primary hover:bg-hover"
+                              ? "bg-accent-subtle text-accent ring-1 ring-accent"
+                              : "bg-hover text-tx-secondary hover:bg-hover-solid hover:text-tx-primary"
                           }`}
                         >
                           {listening ? t("hotkeys.pressKeys") : currentCombo}

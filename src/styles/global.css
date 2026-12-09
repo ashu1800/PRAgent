@@ -1825,3 +1825,79 @@ a.pragent-file-chip code.pragent-file-chip > svg {
 ::highlight(dsh-reveal-5) { color: color-mix(in srgb, var(--ui-text-primary) 82%, transparent); }
 ::highlight(dsh-reveal-6) { color: color-mix(in srgb, var(--ui-text-primary) 92%, transparent); }
 ::highlight(dsh-reveal-7) { color: color-mix(in srgb, var(--ui-text-primary) 97%, transparent); }
+
+/* Settings dialog: neutral, theme-aware navigation and segmented controls. */
+.dsw-settings-nav-item {
+  display: flex;
+  width: 100%;
+  height: 34px;
+  align-items: center;
+  border-radius: 9px;
+  padding: 0 10px;
+  color: var(--ui-text-secondary);
+  font-size: 13px;
+  line-height: 20px;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.dsw-settings-nav-item:hover {
+  background: var(--ui-bg-hover);
+  color: var(--ui-text-primary);
+}
+
+.dsw-settings-nav-item[data-active="true"] {
+  background: color-mix(in srgb, var(--ui-text-primary) 8%, transparent);
+  color: var(--ui-text-primary);
+  font-weight: 500;
+}
+
+.dsw-settings-nav-item:focus-visible,
+.dsw-settings-segment:focus-visible {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: 1px;
+}
+
+.dsw-settings-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--ui-bg-hover);
+}
+
+.dsw-settings-segment {
+  display: inline-flex;
+  height: 24px;
+  min-width: 28px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 9px;
+  border-radius: 8px;
+  color: var(--ui-text-tertiary);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+.dsw-settings-segment:hover {
+  color: var(--ui-text-primary);
+}
+
+.dsw-settings-segment[data-active="true"] {
+  background: var(--ui-bg-selector);
+  color: var(--ui-text-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  font-weight: 500;
+}
+
+.dsw-settings-segment-icon {
+  width: 28px;
+  padding: 0;
+}

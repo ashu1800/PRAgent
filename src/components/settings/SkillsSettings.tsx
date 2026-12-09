@@ -23,6 +23,7 @@ import { useAppStore } from "@/stores/useAppStore";
 import { Checkbox, ToggleSwitch } from "@/components/ui/FormControls";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { SettingsPageHeader } from "./SettingsPageHeader";
 import type {
   ExternalAgentSkillsGroup,
   ImportSkillsResult,
@@ -420,51 +421,49 @@ export const SkillsSettings: React.FC = () => {
   };
 
   return (
-    <div className="space-y-4 text-xs">
-      {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <h3 className="text-[14px] font-semibold text-tx-primary">{t("skills.title")}</h3>
-            {allSkills.length > 0 && (
-              <span className="rounded-md bg-active px-1.5 py-0.5 text-[10.5px] font-medium text-tx-secondary tabular-nums">
-                {t("skills.enabledCount", { enabled: enabledTotal, total: allSkills.length })}
-              </span>
-            )}
-          </div>
-          <p className="mt-0.5 text-[12px] text-tx-muted">{t("skills.description")}</p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-          <Tooltip content={t("skills.refresh")} wrapperClassName="inline-flex">
+    <div className="space-y-6 text-xs">
+      <SettingsPageHeader
+        title={t("skills.title")}
+        description={t("skills.description")}
+        badge={
+          allSkills.length > 0 ? (
+            <span className="rounded-md bg-hover px-1.5 py-0.5 text-[10.5px] font-medium text-tx-muted tabular-nums">
+              {t("skills.enabledCount", { enabled: enabledTotal, total: allSkills.length })}
+            </span>
+          ) : undefined
+        }
+        actions={
+          <>
+            <Tooltip content={t("skills.refresh")} wrapperClassName="inline-flex">
+              <button
+                type="button"
+                onClick={() => void loadSkills()}
+                disabled={loading}
+                className="inline-flex items-center gap-1 rounded-lg bg-hover px-2.5 py-1.5 text-[11.5px] text-tx-secondary hover:bg-hover-solid hover:text-tx-primary disabled:opacity-50 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+                <span>{t("skills.refresh")}</span>
+              </button>
+            </Tooltip>
             <button
               type="button"
-              onClick={() => void loadSkills()}
-              disabled={loading}
-              className="inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] border border-bd-subtle px-2.5 py-1.5 text-[11.5px] text-tx-secondary hover:bg-hover hover:text-tx-primary disabled:opacity-50 cursor-pointer"
+              onClick={openImportPanel}
+              className="inline-flex items-center gap-1 rounded-lg bg-hover px-2.5 py-1.5 text-[11.5px] font-medium text-tx-primary hover:bg-hover-solid cursor-pointer"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-              <span>{t("skills.refresh")}</span>
+              <Download className="w-3.5 h-3.5 text-accent" />
+              <span>{t("skills.import")}</span>
             </button>
-          </Tooltip>
-          <button
-            type="button"
-            onClick={openImportPanel}
-            className="inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-surface px-2.5 py-1.5 text-[11.5px] font-medium text-tx-primary hover:bg-hover cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5 text-accent" />
-            <span>{t("skills.import")}</span>
-          </button>
-          <button
-            type="button"
-            onClick={openCreateForm}
-            className="inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] bg-brand px-3 py-1.5 text-[11.5px] font-medium text-brand-fg hover:opacity-90 cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>{t("skills.add")}</span>
-          </button>
-        </div>
-      </div>
+            <button
+              type="button"
+              onClick={openCreateForm}
+              className="inline-flex items-center gap-1 rounded-lg bg-brand px-3 py-1.5 text-[11.5px] font-medium text-brand-fg hover:opacity-90 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{t("skills.add")}</span>
+            </button>
+          </>
+        }
+      />
 
       {notice && (
         <div className="flex items-center justify-between gap-2 rounded-lg border border-success/30 bg-success-bg px-3 py-2 text-[11.5px] text-success">

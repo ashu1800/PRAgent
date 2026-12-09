@@ -66,11 +66,19 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
   ({ thinking, isStreaming = false, startedAt, durationMs, inProcessColumn = false }) => {
     // Default expanded while streaming; automatically collapsed once completed.
     const [expanded, setExpanded] = useState(isStreaming);
+    // Keep the collapsed summary hidden until the close animation finishes so the
+    // expanded and collapsed headers never render at the same time.
+    const [contentSettled, setContentSettled] = useState(!isStreaming);
     const [manualScrollMode, setManualScrollMode] = useState(false);
     const [scrolledFromTop, setScrolledFromTop] = useState(false);
     const [nowMs, setNowMs] = useState(() => Date.now());
 
     const reasoningStepped = useAppStore((s) => s.experience.reasoningStepped);
+    useEffect(() => {
+      // Covers both user opens and the automatic expand when streaming starts.
+      if (expanded) setContentSettled(false);
+    }, [expanded]);
+
     const wasStreaming = useRef(isStreaming);
     const scrollRef = useRef<HTMLDivElement>(null);
     const manualScrollModeRef = useRef(false);
@@ -273,6 +281,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
     const toggleExpanded = () => {
       markUserLayoutIntent();
       const next = !expanded;
+      if (next) setContentSettled(false);
       if (next) {
         lastScrollTopRef.current = 0;
         programmaticScrollTopRef.current = null;
@@ -283,51 +292,65 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
       setExpanded(next);
     };
 
+    // Expanded flat rows show a single header above the content; the collapsed row
+    // keeps the summary + preview. Process-column rows always keep the outer header.
+    const showSummaryHeader = inProcessColumn || (!expanded && contentSettled);
+
     return (
       <div className={inProcessColumn ? "flex flex-col" : "my-0.5 flex flex-col"}>
-        <button
-          type="button"
-          onClick={toggleExpanded}
-          aria-expanded={expanded}
-          className={`group flex items-center gap-1.5 w-full text-[13px] text-left transition-colors self-start cursor-pointer ${
-            inProcessColumn
-              ? "min-h-[36px] py-1.5 px-0 mx-0 rounded-none"
-              : "py-0.5 px-1 -mx-1 rounded-lg leading-[22px] hover:bg-hover"
-          } ${
-            isStreaming && expanded ? "text-tx-primary" : "text-tx-tertiary hover:text-tx-secondary"
-          }`}
-        >
-          {(!inProcessColumn || isStreaming || expanded) && (
-            expanded ? (
-              <ChevronUp className="w-3.5 h-3.5 shrink-0 text-tx-muted" />
-            ) : (
-              <Atom className="w-3.5 h-3.5 shrink-0 text-tx-muted" />
-            )
-          )}
-          <span className="shrink-0">
-            <TextShimmer active={isStreaming} shimmerText={headerTitle}>
-              {headerTitle}
-            </TextShimmer>
-          </span>
-          {!expanded && previewText && (
-            <>
-              <span className="text-tx-muted shrink-0">·</span>
-              <span className="truncate text-tx-tertiary">{previewText}</span>
-            </>
-          )}
-        </button>
+        {showSummaryHeader && (
+          <button
+            type="button"
+            onClick={toggleExpanded}
+            aria-expanded={expanded}
+            className={`group flex items-center gap-1.5 w-full text-[13px] text-left transition-colors self-start cursor-pointer ${
+              inProcessColumn
+                ? "min-h-[36px] py-1.5 px-0 mx-0 rounded-none"
+                : "py-0.5 px-1 -mx-1 rounded-lg leading-[22px] hover:bg-hover"
+            } ${
+              isStreaming && expanded ? "text-tx-primary" : "text-tx-tertiary hover:text-tx-secondary"
+            }`}
+          >
+            {(!inProcessColumn || isStreaming || expanded) && (
+              expanded ? (
+                <ChevronUp className="w-3.5 h-3.5 shrink-0 text-tx-muted" />
+              ) : (
+                <Atom className="w-3.5 h-3.5 shrink-0 text-tx-muted" />
+              )
+            )}
+            <span className="shrink-0">
+              <TextShimmer active={isStreaming} shimmerText={headerTitle}>
+                {headerTitle}
+              </TextShimmer>
+            </span>
+            {!expanded && previewText && (
+              <>
+                <span className="text-tx-muted shrink-0">·</span>
+                <span className="truncate text-tx-tertiary">{previewText}</span>
+              </>
+            )}
+          </button>
+        )}
 
-        <Collapse open={expanded}>
+        <Collapse open={expanded} onExited={() => setContentSettled(true)}>
           <div className="mt-0.5 flex flex-col">
             {!inProcessColumn && (
               <button
                 type="button"
                 onClick={toggleExpanded}
                 aria-expanded={expanded}
-                className="flex items-center gap-1.5 pl-5 py-0.5 text-[12px] leading-[20px] text-tx-muted hover:text-tx-secondary transition-colors self-start cursor-pointer"
+                className={`flex items-center gap-1.5 pl-5 py-0.5 text-[13px] leading-[22px] transition-colors self-start cursor-pointer ${
+                  isStreaming
+                    ? "text-tx-primary"
+                    : "text-tx-tertiary hover:text-tx-secondary"
+                }`}
               >
-                <ChevronUp className="w-3 h-3 shrink-0" />
-                <span>{t("thinking.label")}</span>
+                <ChevronUp className="w-3.5 h-3.5 shrink-0 text-tx-muted" />
+                <span className="shrink-0">
+                  <TextShimmer active={isStreaming} shimmerText={headerTitle}>
+                    {headerTitle}
+                  </TextShimmer>
+                </span>
               </button>
             )}
 

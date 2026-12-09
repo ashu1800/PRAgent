@@ -29,7 +29,7 @@ export const SettingsGroup: React.FC<{
   const heading = (
     <>
       <div className="min-w-0 flex-1">
-        <h3 className="text-[13.5px] font-semibold text-tx-primary">{title}</h3>
+        <h2 className="text-[14px] font-semibold leading-5 text-tx-primary">{title}</h2>
         {description && (
           <div className="mt-0.5 text-[11.5px] leading-snug text-tx-muted">{description}</div>
         )}
@@ -47,8 +47,8 @@ export const SettingsGroup: React.FC<{
   );
 
   return (
-    <section className="overflow-hidden rounded-[14px] border border-bd-subtle bg-surface/70">
-      <div className="flex items-start gap-3 px-4 py-3.5">
+    <section className="space-y-2">
+      <div className="flex items-start gap-3 px-0.5">
         {collapsible ? (
           <button
             type="button"
@@ -65,7 +65,10 @@ export const SettingsGroup: React.FC<{
         {action && <div className="shrink-0 pt-0.5">{action}</div>}
       </div>
       {open && (
-        <div id={contentId} className="border-t border-bd-subtle px-4 pb-1">
+        <div
+          id={contentId}
+          className="overflow-hidden rounded-[12px] border border-bd-subtle bg-surface px-4"
+        >
           {children}
         </div>
       )}
