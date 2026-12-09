@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Compass, CheckCircle2, RotateCcw } from "lucide-react";
+import { Compass, CheckCircle2, RotateCcw, Copy, Check } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
+import { safeCopyText } from "@/lib/clipboard";
 import { taskReminderKey } from "@/lib/taskReminders";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 
@@ -13,6 +14,7 @@ export const PlanReviewCard: React.FC = () => {
 
   const [feedback, setFeedback] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [copiedPlan, setCopiedPlan] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const activeKeyRef = useRef<string>("");
   const currentKey = `${sessionId ?? ""}::${review?.reviewId ?? ""}`;
@@ -58,9 +60,25 @@ export const PlanReviewCard: React.FC = () => {
             {review.title || t("plan.reviewDefaultTitle")}
           </span>
         </div>
-        <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[10px] font-medium text-warning shrink-0">
-          {t("plan.reviewBadge")}
-        </span>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              void safeCopyText(review.plan).then((ok) => {
+                if (!ok) return;
+                setCopiedPlan(true);
+                window.setTimeout(() => setCopiedPlan(false), 1500);
+              });
+            }}
+            className="inline-flex items-center gap-1 rounded-full border border-bd-subtle bg-canvas px-2 py-0.5 text-[10.5px] font-medium text-tx-secondary hover:border-bd-strong hover:text-tx-primary transition-colors cursor-pointer"
+          >
+            {copiedPlan ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
+            <span>{t(copiedPlan ? "plan.copiedPlan" : "plan.copyPlan")}</span>
+          </button>
+          <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[10px] font-medium text-warning">
+            {t("plan.reviewBadge")}
+          </span>
+        </div>
       </div>
 
       {/* Proposed Markdown Plan */}
@@ -83,6 +101,11 @@ export const PlanReviewCard: React.FC = () => {
               e.currentTarget.blur();
               return;
             }
+            if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+              e.preventDefault();
+              void handleDecision(true);
+              return;
+            }
             if (e.key === "Enter" && !e.shiftKey && feedback.trim()) {
               e.preventDefault();
               void handleDecision(false);
@@ -98,25 +121,30 @@ export const PlanReviewCard: React.FC = () => {
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={() => handleDecision(false)}
-            className="inline-flex items-center gap-1.5 rounded-xl border-[0.5px] border-bd-strong bg-canvas px-3 py-1.5 text-xs font-medium text-tx-secondary hover:bg-hover hover:text-tx-primary disabled:opacity-40 transition-colors cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>{t("plan.requestRevisionBtn")}</span>
-          </button>
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={() => handleDecision(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-brand px-3.5 py-1.5 text-xs font-medium text-brand-fg hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer"
-          >
-            <CheckCircle2 className="w-3.5 h-3.5" />
-            <span>{t("plan.approveBtn")}</span>
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="hidden sm:inline font-mono text-[10.5px] text-tx-muted">
+            {t("plan.shortcutApprove")}
+          </span>
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => handleDecision(false)}
+              className="inline-flex items-center gap-1.5 rounded-xl border-[0.5px] border-bd-strong bg-canvas px-3 py-1.5 text-xs font-medium text-tx-secondary hover:bg-hover hover:text-tx-primary disabled:opacity-40 transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{t("plan.requestRevisionBtn")}</span>
+            </button>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => handleDecision(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-brand px-3.5 py-1.5 text-xs font-medium text-brand-fg hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>{t("plan.approveBtn")}</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

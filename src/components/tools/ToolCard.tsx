@@ -25,8 +25,14 @@ import {
   Globe,
   ListTree,
   MessageCircleQuestion,
+  Copy,
 } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { safeCopyText } from "@/lib/clipboard";
+import { api } from "@/lib/tauri";
+import { appToast } from "@/lib/toast";
+import { useTerminalStore } from "@/stores/useTerminalStore";
+import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import type { ToolResultContentPart, ToolResultDetails } from "@/types/ipc";
 import { DiffView } from "./DiffView";
 import { TaskReceiptCard } from "@/components/timeline/TaskReceiptCard";
@@ -147,7 +153,47 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   );
   const openSubagentInspector = useSessionStore((s) => s.openSubagentInspector);
   const openTimelineTask = useSessionStore((s) => s.openTimelineTask);
+  const [copiedField, setCopiedField] = useState<"cmd" | "out" | null>(null);
   const { t } = useI18n();
+
+  const handleCopyField = (kind: "cmd" | "out", value: string) => {
+    void safeCopyText(value).then((ok) => {
+      if (!ok) return;
+      setCopiedField(kind);
+      window.setTimeout(() => {
+        setCopiedField((prev) => (prev === kind ? null : prev));
+      }, 1500);
+    });
+  };
+
+  const handleSendToTerminal = (command: string) => {
+    setActiveWorkbenchTab("terminal");
+    const termState = useTerminalStore.getState();
+    const activeTerm = termState.tabs.find(
+      (tab) => tab.id === termState.activeTabId && !tab.exited
+    );
+    if (activeTerm) {
+      void api.terminalWrite(activeTerm.id, command).catch(() => {});
+    } else {
+      void safeCopyText(command);
+      appToast.info(t("code.copied"));
+    }
+  };
+
+  const handleOpenFullLog = (fullPath: string) => {
+    const curCwd = useWorkspaceStore.getState().cwd;
+    const normFull = normalizeWorkspacePathKey(fullPath);
+    const normCwd = curCwd ? normalizeWorkspacePathKey(curCwd) : "";
+    if (curCwd && normCwd && normFull.startsWith(`${normCwd}/`)) {
+      const rel = fullPath.replace(/\\/g, "/").slice(curCwd.replace(/\\/g, "/").replace(/\/+$/, "").length).replace(/^\/+/, "");
+      void openFilePreview(rel).then((ok) => {
+        if (ok) setActiveWorkbenchTab("files");
+      });
+      return;
+    }
+    const parent = fullPath.replace(/[\\/][^\\/]*$/, "") || fullPath;
+    void api.workspaceOpenDir(parent).catch(() => {});
+  };
 
   const pathArg = typeof argumentsObj?.path === "string" ? argumentsObj.path : undefined;
   const cmdArg = typeof argumentsObj?.command === "string" ? argumentsObj.command : undefined;
@@ -806,26 +852,84 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
           details.hunks.length > 0 ? (
             <DiffView hunks={details.hunks} />
           ) : (
-            <div className="divide-y-[0.5px] divide-bd-strong text-[12px] font-mono">
+            <div className="divide-y-[0.5px] divide-bd-subtle/80 text-[12px] font-mono">
               {(cmdArg || bashJobArg) && (
-                <div className="grid grid-cols-[max-content_1fr] gap-x-3.5 px-4 py-2.5 max-h-[120px] overflow-y-auto">
-                  <span className="text-tx-muted select-none">IN</span>
+                <div className="group/in relative grid grid-cols-[max-content_1fr_auto] items-start gap-x-3 px-4 py-2.5 max-h-[120px] overflow-y-auto">
+                  <span className="mt-0.5 rounded-[5px] bg-elevated px-1.5 py-0 font-mono text-[10px] leading-4 font-semibold tracking-wide text-tx-tertiary border-[0.5px] border-bd-subtle select-none">
+                    IN
+                  </span>
                   <span className="text-tx-primary whitespace-pre-wrap break-all">
                     {cmdArg ?? `job:${bashJobArg}`}
                   </span>
+                  {cmdArg && (
+                    <div className="flex items-center gap-1 opacity-70 group-hover/in:opacity-100 transition-opacity shrink-0">
+                      <Tooltip content={t("tool.copyCommand")}>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyField("cmd", cmdArg)}
+                          aria-label={t("tool.copyCommand")}
+                          className="grid h-5 w-5 place-items-center rounded text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
+                        >
+                          {copiedField === "cmd" ? (
+                            <Check className="h-3 w-3 text-success" />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                        </button>
+                      </Tooltip>
+                      <Tooltip content={t("tool.runInTerminal")}>
+                        <button
+                          type="button"
+                          onClick={() => handleSendToTerminal(cmdArg)}
+                          aria-label={t("tool.runInTerminal")}
+                          className="grid h-5 w-5 place-items-center rounded text-tx-muted hover:bg-hover hover:text-accent cursor-pointer"
+                        >
+                          <Terminal className="h-3 w-3" />
+                        </button>
+                      </Tooltip>
+                    </div>
+                  )}
                 </div>
               )}
               {toolName === "exit_plan_mode" && typeof argumentsObj?.plan === "string" && (
-                <div className="grid grid-cols-[max-content_1fr] gap-x-3.5 px-4 py-2.5 max-h-[260px] overflow-y-auto">
-                  <span className="text-tx-muted select-none">PLAN</span>
+                <div className="grid grid-cols-[max-content_1fr] gap-x-3 px-4 py-2.5 max-h-[260px] overflow-y-auto">
+                  <span className="mt-0.5 self-start rounded-[5px] bg-warning-bg px-1.5 py-0 font-mono text-[10px] leading-4 font-semibold tracking-wide text-warning border-[0.5px] border-warning/25 select-none">
+                    PLAN
+                  </span>
                   <pre className="text-tx-primary whitespace-pre-wrap break-words leading-relaxed">
                     {argumentsObj.plan}
                   </pre>
                 </div>
               )}
-              <div className="grid grid-cols-[max-content_1fr] gap-x-3.5 px-4 py-2.5 max-h-[220px] overflow-y-auto">
-                <span className="text-tx-muted select-none">OUT</span>
+              <div className="group/out relative grid grid-cols-[max-content_1fr] gap-x-3 px-4 py-2.5 max-h-[220px] overflow-y-auto">
+                <span
+                  className={`mt-0.5 self-start rounded-[5px] px-1.5 py-0 font-mono text-[10px] leading-4 font-semibold tracking-wide border-[0.5px] select-none ${
+                    isError
+                      ? "bg-danger-bg text-danger border-danger/25"
+                      : "bg-elevated text-tx-tertiary border-bd-subtle"
+                  }`}
+                >
+                  OUT
+                </span>
                 <div className="min-w-0">
+                  {resultText && (
+                    <div className="float-right ml-2 mb-1 opacity-70 group-hover/out:opacity-100 transition-opacity">
+                      <Tooltip content={t("tool.copyOutput")}>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyField("out", resultText)}
+                          aria-label={t("tool.copyOutput")}
+                          className="grid h-5 w-5 place-items-center rounded bg-elevated/80 text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
+                        >
+                          {copiedField === "out" ? (
+                            <Check className="h-3 w-3 text-success" />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                        </button>
+                      </Tooltip>
+                    </div>
+                  )}
                   <pre className="text-tx-primary whitespace-pre-wrap break-words leading-relaxed">
                     {resultText || (isRunning ? t("tool.running") : t("tool.noOutput"))}
                   </pre>
@@ -836,7 +940,15 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                   )}
                   {details?.fullOutputPath && (
                     <div className="mt-2 pt-1.5 border-t-[0.5px] border-bd-subtle text-[11px] text-tx-muted">
-                      {t("tool.fullLog")}: {details.fullOutputPath}
+                      <button
+                        type="button"
+                        onClick={() => handleOpenFullLog(details.fullOutputPath!)}
+                        className="inline-flex items-center gap-1 text-accent hover:underline cursor-pointer"
+                        title={details.fullOutputPath}
+                      >
+                        <ExternalLink className="h-3 w-3 shrink-0" />
+                        <span>{t("tool.openFullLog")}: {details.fullOutputPath}</span>
+                      </button>
                     </div>
                   )}
                 </div>

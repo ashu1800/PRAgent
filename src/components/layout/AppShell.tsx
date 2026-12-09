@@ -259,6 +259,20 @@ export const AppShell: React.FC = () => {
       ) {
         e.preventDefault();
         sessState.compactNow();
+      } else if (matchesHotkey(e, resolved.focusComposer)) {
+        const composerEl = document.querySelector<HTMLElement>("[data-composer-input]");
+        if (composerEl) {
+          e.preventDefault();
+          composerEl.focus();
+          const sel = window.getSelection();
+          if (sel) {
+            const range = document.createRange();
+            range.selectNodeContents(composerEl);
+            range.collapse(false);
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+        }
       } else if (
         // Esc inside a secondary input (title rename, inline editors) means
         // "cancel that edit", not "abort the agent run". The main composer

@@ -308,6 +308,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                     type="button"
                     role="menuitemradio"
                     aria-checked={isSelectedModel}
+                    data-selected={isSelectedModel ? "true" : undefined}
                     disabled={busy}
                     onClick={() => void select(() => onSelectModel(model), true)}
                     title={
@@ -315,7 +316,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                         ? `${model.provider} / ${model.id} · ${contextLabel}`
                         : `${model.id} · ${contextLabel}`
                     }
-                    className={`group/row flex w-full items-center gap-2 rounded-[10px] px-2 py-1.5 text-left transition-colors cursor-pointer ${
+                    className={`pragent-model-row group/row flex w-full items-center gap-2 rounded-[10px] px-2 py-1.5 text-left transition-colors cursor-pointer ${
                       isSelectedModel ? "bg-active" : "hover:bg-hover"
                     }`}
                   >
@@ -342,7 +343,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                         </span>
                       )}
 
-                      <span className="shrink-0 rounded-[5px] border border-bd-subtle bg-surface/75 px-1.5 py-[1px] text-[10.5px] leading-4 text-tx-tertiary tabular-nums">
+                      <span className="pragent-model-cap shrink-0 rounded-[5px] border border-bd-subtle bg-surface/75 px-1.5 py-[1px] text-[10.5px] leading-4 text-tx-tertiary tabular-nums">
                         {hasMultipleProviders
                           ? `${model.provider} · ${contextLabel}`
                           : contextLabel}
@@ -363,7 +364,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
 
           {hasEffortSlider && activeThinking && (
             <div
-              className={`mt-1.5 rounded-xl border p-2 transition-colors ${
+              className={`pragent-effort-box mt-1.5 rounded-xl border p-2 transition-colors ${
                 effortMode
                   ? "border-accent/70 bg-surface/90 ring-2 ring-accent/20"
                   : "border-bd-strong bg-surface/55"

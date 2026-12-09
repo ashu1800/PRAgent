@@ -67,7 +67,7 @@ export const SettingsGroup: React.FC<{
       {open && (
         <div
           id={contentId}
-          className="overflow-hidden rounded-[12px] border border-bd-subtle bg-surface px-4"
+          className="overflow-hidden rounded-[12px] border-[0.5px] border-bd-subtle bg-surface px-4 dsw-shadow-card"
         >
           {children}
         </div>

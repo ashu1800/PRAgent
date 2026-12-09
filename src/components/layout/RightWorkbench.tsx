@@ -1,6 +1,18 @@
 import React, { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { X } from "lucide-react";
+import {
+  Compass,
+  FileDiff,
+  FolderTree,
+  ListTodo,
+  PieChart,
+  ShieldCheck,
+  Terminal,
+  X,
+} from "lucide-react";
 import { useAppStore, type WorkbenchTab } from "@/stores/useAppStore";
+import { useSessionStore } from "@/stores/useSessionStore";
+import { useTerminalStore } from "@/stores/useTerminalStore";
+import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { useI18n } from "@/lib/i18n";
 import { FileTreeTab } from "@/components/workbench/FileTreeTab";
@@ -25,14 +37,15 @@ const PANE_TABS: ReadonlyArray<{
     | "wb.tab.tasks"
     | "wb.tab.context"
     | "wb.tab.rules";
+  Icon: React.FC<{ className?: string; strokeWidth?: number }>;
 }> = [
-  { id: "files", labelKey: "wb.tab.files" },
-  { id: "changes", labelKey: "wb.tab.changes" },
-  { id: "terminal", labelKey: "wb.tab.terminal" },
-  { id: "plan", labelKey: "wb.tab.plan" },
-  { id: "tasks", labelKey: "wb.tab.tasks" },
-  { id: "context", labelKey: "wb.tab.context" },
-  { id: "rules", labelKey: "wb.tab.rules" },
+  { id: "files", labelKey: "wb.tab.files", Icon: FolderTree },
+  { id: "changes", labelKey: "wb.tab.changes", Icon: FileDiff },
+  { id: "terminal", labelKey: "wb.tab.terminal", Icon: Terminal },
+  { id: "plan", labelKey: "wb.tab.plan", Icon: Compass },
+  { id: "tasks", labelKey: "wb.tab.tasks", Icon: ListTodo },
+  { id: "context", labelKey: "wb.tab.context", Icon: PieChart },
+  { id: "rules", labelKey: "wb.tab.rules", Icon: ShieldCheck },
 ];
 
 export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
@@ -42,6 +55,10 @@ export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
   const persistPrefs = useAppStore((s) => s.persistPrefs);
   const activeWorkbenchTab = useAppStore((s) => s.activeWorkbenchTab);
   const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
+  const changesCount = useWorkspaceStore((s) => s.gitDiff?.files.length ?? 0);
+  const liveTerminalCount = useTerminalStore((s) => s.tabs.filter((tab) => !tab.exited).length);
+  const rulesEnabled = useSessionStore((s) => Boolean(s.current?.rules?.enabled));
+  const planMode = useSessionStore((s) => Boolean(s.current?.planMode));
   const { t } = useI18n();
 
   const dragging = useRef(false);
@@ -154,14 +171,19 @@ export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
         className="absolute -left-1 top-0 bottom-0 w-2 cursor-col-resize z-20 group touch-none"
         title={t("wb.resizeTip")}
       >
-        <div className="mx-auto h-full w-[2px] bg-transparent group-hover:bg-accent/50 transition-colors" />
+        <div className="pragent-resize-rail mx-auto h-full w-[2px] bg-transparent group-hover:bg-accent/50 transition-colors" />
       </div>
 
       {/* Compact Pane Switcher Bar */}
-      <div className="flex h-8 shrink-0 items-center justify-between gap-1 border-b-[0.5px] border-bd-subtle px-2">
+      <div className="flex h-9 shrink-0 items-center justify-between gap-1 border-b-[0.5px] border-bd-subtle bg-sidebar/40 px-2">
         <div role="tablist" className="flex min-w-0 items-center gap-0.5 overflow-x-auto no-scrollbar">
-          {PANE_TABS.map(({ id, labelKey }, idx) => {
+          {PANE_TABS.map(({ id, labelKey, Icon }, idx) => {
             const active = activeWorkbenchTab === id;
+            const badgeCount = id === "changes" && changesCount > 0 ? changesCount : 0;
+            const showDot =
+              (id === "terminal" && liveTerminalCount > 0) ||
+              (id === "rules" && rulesEnabled) ||
+              (id === "plan" && planMode);
             return (
               <button
                 key={id}
@@ -169,6 +191,7 @@ export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
                 type="button"
                 role="tab"
                 aria-selected={active}
+                data-active={active ? "true" : undefined}
                 aria-controls={`wb-panel-${id}`}
                 tabIndex={active ? 0 : -1}
                 onClick={() => setActiveWorkbenchTab(id)}
@@ -183,13 +206,34 @@ export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
                     }
                   }
                 }}
-                className={`shrink-0 rounded-[var(--ui-radius-pill)] px-2 py-0.5 text-[11.5px] transition-colors cursor-pointer ${
+                className={`pragent-wb-tab inline-flex shrink-0 items-center gap-1 rounded-[var(--ui-radius-pill)] px-2 py-1 text-[11.5px] transition-colors cursor-pointer ${
                   active
                     ? "bg-active text-tx-primary font-medium"
                     : "text-tx-tertiary hover:bg-hover hover:text-tx-primary"
                 }`}
               >
-                {t(labelKey)}
+                <Icon
+                  aria-hidden="true"
+                  className={`h-3 w-3 shrink-0 ${active ? "text-accent" : "opacity-75"}`}
+                  strokeWidth={1.75}
+                />
+                <span>{t(labelKey)}</span>
+                {badgeCount > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="pragent-wb-badge rounded-full bg-accent-subtle px-1.5 py-0 font-mono text-[9.5px] leading-3.5 font-semibold text-accent tabular-nums"
+                  >
+                    {badgeCount}
+                  </span>
+                )}
+                {showDot && (
+                  <span
+                    aria-hidden="true"
+                    className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                      id === "plan" ? "bg-warning" : "bg-success"
+                    }`}
+                  />
+                )}
               </button>
             );
           })}

@@ -229,7 +229,7 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
                     </span>
                   </div>
 
-                  <div className="relative z-10">
+                  <div className="relative z-10 pointer-events-none">
                     <SegmentedProgress
                       value={progress}
                       status={status}

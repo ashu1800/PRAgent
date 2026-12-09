@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { ChevronRight, FileDiff, RotateCcw } from "lucide-react";
+import { ChevronRight, ExternalLink, FileDiff, RotateCcw } from "lucide-react";
 import { DiffView } from "@/components/tools/DiffView";
 import { appConfirm } from "@/components/ui/AppDialog";
+import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
 import { toRelativeDisplayPath } from "@/lib/agentHelpers";
 import type { TurnDiffSummary } from "@/lib/chatTurns";
 import { useI18n } from "@/lib/i18n";
@@ -60,7 +61,7 @@ export function TurnReceipt({ summary, turnId }: { summary: TurnDiffSummary; tur
   };
 
   return (
-    <section aria-label={t("turn.receipt")} className="my-2 min-w-0 rounded-xl border border-bd-subtle bg-surface/65">
+    <section aria-label={t("turn.receipt")} className="pragent-turn-receipt my-2 min-w-0 rounded-[var(--ui-radius-card)] border border-bd-subtle bg-surface/65">
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
         <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
           className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-1 text-left text-xs font-medium text-tx-secondary hover:bg-hover hover:text-tx-primary focus-visible:ring-1 focus-visible:ring-accent">
@@ -89,14 +90,35 @@ export function TurnReceipt({ summary, turnId }: { summary: TurnDiffSummary; tur
       {expanded && (
         <div className="space-y-2 border-t border-bd-subtle px-3 py-2">
           <p className="text-xs leading-relaxed text-tx-muted">{t("turn.receiptScope")}</p>
-          {summary.files.map((file) => (
+          {summary.files.map((file) => {
+            const relPath = toRelativeDisplayPath(file.path, cwd) || file.path;
+            return (
             <div key={file.path} className="overflow-hidden rounded-md border border-bd-subtle">
-              <button type="button" aria-expanded={selectedFile === file.path}
-                onClick={() => setSelectedFile(selectedFile === file.path ? null : file.path)}
-                className="flex min-h-8 w-full items-center justify-between gap-2 px-2 text-left text-xs hover:bg-hover focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent">
-                <span className="flex min-w-0 items-center gap-1.5 font-mono"><ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 ${selectedFile === file.path ? "rotate-90" : ""}`} /><span className="break-all">{toRelativeDisplayPath(file.path, cwd) || file.path}</span></span>
-                <span className="shrink-0 font-mono tabular-nums"><span className="text-success">+{file.addedLines}</span> <span className="text-danger">−{file.removedLines}</span></span>
-              </button>
+              <div className="flex items-center gap-1">
+                <button type="button" aria-expanded={selectedFile === file.path}
+                  onClick={() => setSelectedFile(selectedFile === file.path ? null : file.path)}
+                  className="flex min-h-8 min-w-0 flex-1 items-center justify-between gap-2 px-2 text-left text-xs hover:bg-hover focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent cursor-pointer">
+                  <span className="flex min-w-0 items-center gap-1.5 font-mono">
+                    <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 ${selectedFile === file.path ? "rotate-90" : ""}`} />
+                    <FileTypeIcon filename={file.path} size={13} />
+                    <span className="break-all">{relPath}</span>
+                  </span>
+                  <span className="shrink-0 font-mono tabular-nums"><span className="text-success">+{file.addedLines}</span> <span className="text-danger">−{file.removedLines}</span></span>
+                </button>
+                <button
+                  type="button"
+                  title={t("turn.openFile")}
+                  aria-label={`${t("turn.openFile")}: ${relPath}`}
+                  onClick={() => {
+                    void useWorkspaceStore.getState().openFilePreview(relPath).then((ok) => {
+                      if (ok) useAppStore.getState().setActiveWorkbenchTab("files");
+                    });
+                  }}
+                  className="mr-1 grid h-6 w-6 shrink-0 place-items-center rounded text-tx-muted hover:bg-hover hover:text-accent cursor-pointer"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                </button>
+              </div>
               {selectedFile === file.path && file.edits.map((edit, index) => (
                 <div key={edit.id} className="border-t border-bd-subtle">
                   <p className="px-2 py-1 font-mono text-[11px] text-tx-muted">{index + 1}. {edit.tool}</p>
@@ -104,7 +126,8 @@ export function TurnReceipt({ summary, turnId }: { summary: TurnDiffSummary; tur
                 </div>
               ))}
             </div>
-          ))}
+            );
+          })}
           <div className="space-y-1">
             <p className="text-xs font-medium text-tx-secondary">{t("turn.commands")}</p>
             {summary.commands.length === 0 && <p className="text-xs text-tx-muted">{t("turn.noCommands")}</p>}

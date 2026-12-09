@@ -14,6 +14,7 @@ import {
   WAIT_SAMPLE_MIN_MS,
   WAIT_TTFT_BASELINE_MS,
 } from "@/lib/waitSignal";
+import type { PalettePreset } from "@/lib/experiencePrefs";
 import { SwappingText, TextShimmer } from "./MotionPrimitives";
 import { LiveFileProgress } from "@/components/tools/LiveFileProgress";
 
@@ -130,6 +131,130 @@ const PolarWaitLoader: React.FC = () => {
       ))}
     </span>
   );
+};
+
+/**
+ * Palette-tailored 14px activity loader for StickyRunningStatus; respects reduced-motion.
+ */
+const PaletteWaitLoader: React.FC<{ palettePreset: PalettePreset }> = ({ palettePreset }) => {
+  const reduced = isMotionReduced();
+
+  if (palettePreset === "deepseek") {
+    return (
+      <svg aria-hidden="true" viewBox="0 0 16 16" className="h-3.5 w-3.5 shrink-0 text-accent">
+        <circle
+          cx="8"
+          cy="8"
+          r="5.5"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.25"
+          strokeDasharray="18 10"
+          className={reduced ? "" : "origin-center animate-spin"}
+        />
+        <circle
+          cx="8"
+          cy="8"
+          r="2.25"
+          fill="currentColor"
+          opacity="0.9"
+          className={reduced ? "" : "pragent-wait-pulse"}
+        />
+      </svg>
+    );
+  }
+
+  if (palettePreset === "claude") {
+    return (
+      <svg aria-hidden="true" viewBox="0 0 16 16" className="h-3.5 w-3.5 shrink-0 text-accent">
+        <g className={reduced ? "" : "pragent-wait-spark-spin"}>
+          <path
+            d="M8 2.1v2.6M8 11.3v2.6M2.1 8h2.6M11.3 8h2.6M3.8 3.8l1.85 1.85M10.35 10.35l1.85 1.85M12.2 3.8l-1.85 1.85M5.65 10.35L3.8 12.2"
+            stroke="currentColor"
+            strokeWidth="1.35"
+            strokeLinecap="round"
+          />
+          <circle cx="8" cy="8" r="1.5" fill="currentColor" />
+        </g>
+      </svg>
+    );
+  }
+
+  if (palettePreset === "parchment") {
+    return (
+      <svg aria-hidden="true" viewBox="0 0 16 16" className="h-3.5 w-3.5 shrink-0 text-accent">
+        <path
+          d="M4.5 2.5h7M4.5 13.5h7M5.2 2.7c0 2.7 2.8 4.2 2.8 5.3s-2.8 2.6-2.8 5.3M10.8 2.7c0 2.7-2.8 4.2-2.8 5.3s2.8 2.6 2.8 5.3"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.2"
+          strokeLinecap="round"
+          opacity="0.88"
+        />
+        <circle
+          cx="8"
+          cy="8"
+          r="1.35"
+          fill="currentColor"
+          className={reduced ? "" : "pragent-wait-pulse"}
+        />
+      </svg>
+    );
+  }
+
+  if (palettePreset === "forest") {
+    return (
+      <svg aria-hidden="true" viewBox="0 0 16 16" className="h-3.5 w-3.5 shrink-0 text-accent">
+        {[4, 8, 12].map((cx, i) => (
+          <circle
+            key={cx}
+            cx={cx}
+            cy="8"
+            r="1.55"
+            fill="currentColor"
+            className={reduced ? "" : "pragent-wait-wave"}
+            style={reduced ? undefined : { animationDelay: `${i * 150}ms` }}
+          />
+        ))}
+      </svg>
+    );
+  }
+
+  if (palettePreset === "dusk") {
+    return (
+      <svg aria-hidden="true" viewBox="0 0 16 16" className="h-3.5 w-3.5 shrink-0 text-accent">
+        <circle cx="8" cy="8" r="5" fill="none" stroke="currentColor" strokeWidth="0.9" opacity="0.28" />
+        <g className={reduced ? "" : "pragent-wait-orbit-spin"}>
+          <circle cx="8" cy="3" r="1.5" fill="currentColor" />
+          <circle cx="8" cy="13" r="1.1" fill="currentColor" opacity="0.6" />
+        </g>
+      </svg>
+    );
+  }
+
+  if (palettePreset === "rose") {
+    return (
+      <svg aria-hidden="true" viewBox="0 0 16 16" className="h-3.5 w-3.5 shrink-0 text-accent">
+        <g className={reduced ? "" : "pragent-wait-petal-spin"}>
+          {[0, 120, 240].map((angle) => (
+            <ellipse
+              key={angle}
+              cx="8"
+              cy="4.7"
+              rx="1.55"
+              ry="2.45"
+              fill="currentColor"
+              opacity="0.72"
+              transform={`rotate(${angle} 8 8)`}
+            />
+          ))}
+          <circle cx="8" cy="8" r="1.1" fill="currentColor" />
+        </g>
+      </svg>
+    );
+  }
+
+  return <PolarWaitLoader />;
 };
 
 interface StickyRunningStatusProps {
@@ -367,16 +492,7 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visibl
       className="pointer-events-auto inline-flex max-w-full items-center gap-2.5 rounded-full border-[0.5px] border-bd-subtle/80 bg-elevated/92 px-3 py-1 text-[11.5px] text-tx-secondary backdrop-blur-sm"
     >
       <div className="flex min-w-0 items-center gap-2">
-        {palettePreset === "deepseek" ? (
-          <span
-            aria-hidden="true"
-            className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-accent animate-bounce"
-          >
-            ●
-          </span>
-        ) : (
-          <PolarWaitLoader />
-        )}
+        <PaletteWaitLoader palettePreset={palettePreset} />
         <span className="truncate font-medium text-tx-primary">
           <TextShimmer active={phraseSettled} shimmerText={displayPhrase}>
             <SwappingText text={displayPhrase} />

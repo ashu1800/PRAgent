@@ -112,6 +112,13 @@
   --ui-font-serif: "Anthropic Serif Web Text", var(--ui-font-fallback-serif);
   --ui-font-prose: var(--ui-font-serif);
   --ui-font-mono: "Anthropic Mono Variable", var(--ui-font-fallback-mono);
+
+  /* BrandLogo gradient & frame (Claude warm terracotta default) */
+  --ui-logo-leg-start: #e28766;
+  --ui-logo-leg-end: #c85d3c;
+  --ui-logo-badge-bg-start: #231d1a;
+  --ui-logo-badge-bg-end: #161210;
+  --ui-logo-badge-border: #3d312b;
 }
 
 /* =========================================================
@@ -139,7 +146,7 @@
   --ui-bg-hover: rgba(6, 6, 6, 0.08);
   --ui-bg-hover-solid: #f4f4f4;
   --ui-bg-active: rgba(246, 136, 98, 0.26);
-  --ui-bg-code: #ffffff;
+  --ui-bg-code: #fcfbfa;
   --ui-bg-card: #ffffff;
   --ui-border-card: #e9e9e9;
   --ui-track: #ebeae9;
@@ -202,9 +209,9 @@
   --dsh-claude-context-system: #b67800;
   --dsh-claude-context-fixed: #8f8f8f;
 
-  --ui-shadow-composer: 0 4px 12px rgba(20, 20, 19, 0.04), 0 1px 3px rgba(20, 20, 19, 0.02);
-  --ui-shadow-composer-focus: 0 0 0 1px rgba(20, 20, 19, 0.065), 0 6px 18px rgba(20, 20, 19, 0.03), 0 2px 6px rgba(20, 20, 19, 0.015);
-  --ui-shadow-popover: 0 4px 18px rgba(20, 20, 19, 0.10), 0 1px 3px rgba(20, 20, 19, 0.05);
+  --ui-shadow-composer: 0 4px 14px rgba(20, 20, 19, 0.045), 0 1px 3px rgba(20, 20, 19, 0.025);
+  --ui-shadow-composer-focus: 0 0 0 1px rgba(20, 20, 19, 0.075), 0 8px 24px rgba(20, 20, 19, 0.055), 0 2px 6px rgba(20, 20, 19, 0.02);
+  --ui-shadow-popover: 0 8px 28px rgba(20, 20, 19, 0.11), 0 2px 6px rgba(20, 20, 19, 0.05);
   --ui-shadow-sidebar-edge: rgba(22, 22, 22, 0.06);
   --ui-shadow-sidebar-glow: rgba(22, 22, 22, 0.03);
 
@@ -215,6 +222,22 @@
   --ui-term-fg: #161616;
   --ui-term-cursor: #d97757;
   --ui-term-selection: rgba(51, 102, 208, 0.25);
+  --ui-term-black: #161616;
+  --ui-term-red: #b83732;
+  --ui-term-green: #2b7552;
+  --ui-term-yellow: #a35e18;
+  --ui-term-blue: #225ca8;
+  --ui-term-magenta: #8f4785;
+  --ui-term-cyan: #1e7880;
+  --ui-term-white: #6b6668;
+  --ui-term-bright-black: #7c7678;
+  --ui-term-bright-red: #cf443d;
+  --ui-term-bright-green: #2c8a5e;
+  --ui-term-bright-yellow: #be721f;
+  --ui-term-bright-blue: #3470c2;
+  --ui-term-bright-magenta: #a8559e;
+  --ui-term-bright-cyan: #278e97;
+  --ui-term-bright-white: #161616;
 }
 
 [data-theme="dark"] {
@@ -297,9 +320,9 @@
   --dsh-claude-context-system: #da950b;
   --dsh-claude-context-fixed: #8a8a8a;
 
-  --ui-shadow-composer: 0 4px 12px rgba(0, 0, 0, 0.30), 0 1px 3px rgba(0, 0, 0, 0.15);
-  --ui-shadow-composer-focus: 0 0 0 1px rgba(250, 249, 245, 0.09), 0 4px 16px rgba(0, 0, 0, 0.20);
-  --ui-shadow-popover: 0 4px 16px rgba(0, 0, 0, 0.30), 0 1px 3px rgba(0, 0, 0, 0.14);
+  --ui-shadow-composer: 0 4px 14px rgba(0, 0, 0, 0.32), 0 1px 3px rgba(0, 0, 0, 0.16);
+  --ui-shadow-composer-focus: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 0 0 1px rgba(250, 249, 245, 0.11), 0 8px 24px rgba(0, 0, 0, 0.28);
+  --ui-shadow-popover: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 10px 30px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.20);
   --ui-shadow-sidebar-edge: rgba(0, 0, 0, 0.28);
   --ui-shadow-sidebar-glow: rgba(0, 0, 0, 0.14);
 
@@ -310,6 +333,22 @@
   --ui-term-fg: #fdfdfd;
   --ui-term-cursor: #d97757;
   --ui-term-selection: rgba(138, 180, 248, 0.3);
+  --ui-term-black: #232323;
+  --ui-term-red: #f07671;
+  --ui-term-green: #7bc79c;
+  --ui-term-yellow: #ebaa67;
+  --ui-term-blue: #80aff8;
+  --ui-term-magenta: #cf92d4;
+  --ui-term-cyan: #6ec4cc;
+  --ui-term-white: #ded8da;
+  --ui-term-bright-black: #736b6d;
+  --ui-term-bright-red: #ff8f8a;
+  --ui-term-bright-green: #95d9b2;
+  --ui-term-bright-yellow: #f7c083;
+  --ui-term-bright-blue: #9cc3ff;
+  --ui-term-bright-magenta: #e2a8e6;
+  --ui-term-bright-cyan: #89d9e0;
+  --ui-term-bright-white: #ffffff;
 }
 
 /* =========================================================
@@ -324,9 +363,9 @@
   --ui-accent-ink: #3e57e0;
   --ui-brand: #4d6bfe;
   --ui-brand-fg: #fbfcff;
-  --ui-bg-sidebar: #f7f9ff;
+  --ui-bg-sidebar: #f3f6fc;
   --ui-bg-canvas: #fbfcff;
-  --ui-bg-surface: #fbfcff;
+  --ui-bg-surface: #f5f7fc;
   --ui-bg-elevated: #ffffff;
   --ui-bg-composer: #ffffff;
   --ui-bg-popover: #ffffff;
@@ -335,7 +374,7 @@
   --ui-bg-hover: rgba(4, 4, 6, 0.08);
   --ui-bg-hover-solid: #f0f1f4;
   --ui-bg-active: rgba(95, 124, 255, 0.26);
-  --ui-bg-code: #ffffff;
+  --ui-bg-code: #f6f8ff;
   --ui-bg-card: #fbfcff;
   --ui-chip: #f5f6f9;
   --ui-table-head: #f0f1f4;
@@ -353,12 +392,40 @@
   --dsh-claude-inline-code-fg: #0f1115;
   --dsh-claude-logo-ink: #4d6bfe;
   --dsh-claude-shimmer: #131416;
+  --ui-diff-add-bg: rgba(5, 150, 105, 0.10);
+  --ui-diff-add-text: #059669;
+  --ui-diff-del-bg: rgba(225, 29, 72, 0.10);
+  --ui-diff-del-text: #e11d48;
+  --dsh-claude-context-messages: #4d6bfe;
+  --dsh-claude-context-assistant: #6366f1;
+  --dsh-claude-context-tool-call: #8b5cf6;
+  --dsh-claude-context-tool-result: #0891b2;
+  --dsh-claude-context-tools: #0284c7;
+  --dsh-claude-context-attachment: #059669;
+  --dsh-claude-context-system: #d97706;
+  --dsh-claude-context-fixed: #848892;
   --ui-scrollbar: rgba(209, 210, 213, 0.9);
   --ui-scrollbar-hover: rgba(134, 135, 138, 0.8);
   --ui-term-bg: #fbfcff;
   --ui-term-fg: #131416;
   --ui-term-cursor: #4d6bfe;
   --ui-term-selection: rgba(77, 107, 254, 0.22);
+  --ui-term-black: #131416;
+  --ui-term-red: #cf2248;
+  --ui-term-green: #097d56;
+  --ui-term-yellow: #a85e04;
+  --ui-term-blue: #2f54eb;
+  --ui-term-magenta: #7c3aed;
+  --ui-term-cyan: #087ea4;
+  --ui-term-white: #5e6675;
+  --ui-term-bright-black: #6c7380;
+  --ui-term-bright-red: #e11d48;
+  --ui-term-bright-green: #059669;
+  --ui-term-bright-yellow: #c26f06;
+  --ui-term-bright-blue: #4d6bfe;
+  --ui-term-bright-magenta: #8b5cf6;
+  --ui-term-bright-cyan: #0284c7;
+  --ui-term-bright-white: #131416;
 }
 
 [data-theme="dark"][data-palette="deepseek"] {
@@ -370,9 +437,9 @@
   --ui-accent-ink: #7594fd;
   --ui-brand: #4d6bfe;
   --ui-brand-fg: #f2f7ff;
-  --ui-bg-sidebar: #13161d;
-  --ui-bg-canvas: #13161d;
-  --ui-bg-surface: #1b1e26;
+  --ui-bg-sidebar: #0f1218;
+  --ui-bg-canvas: #141821;
+  --ui-bg-surface: #1b202a;
   --ui-bg-elevated: #22252d;
   --ui-bg-composer: #0e1117;
   --ui-bg-popover: #22252d;
@@ -381,7 +448,7 @@
   --ui-bg-hover: rgba(251, 255, 255, 0.08);
   --ui-bg-hover-solid: #2b2f37;
   --ui-bg-active: rgba(77, 107, 254, 0.3);
-  --ui-bg-code: #1b1e26;
+  --ui-bg-code: #10141c;
   --ui-bg-card: #1d2028;
   --ui-chip: #2b2f37;
   --ui-table-head: #22252d;
@@ -400,12 +467,40 @@
   --dsh-claude-inline-code-fg: #eef1f8;
   --dsh-claude-logo-ink: #4d6bfe;
   --dsh-claude-shimmer: #f4f9ff;
+  --ui-diff-add-bg: rgba(52, 211, 153, 0.14);
+  --ui-diff-add-text: #34d399;
+  --ui-diff-del-bg: rgba(251, 113, 133, 0.15);
+  --ui-diff-del-text: #fb7185;
+  --dsh-claude-context-messages: #6a84ff;
+  --dsh-claude-context-assistant: #818cf8;
+  --dsh-claude-context-tool-call: #a78bfa;
+  --dsh-claude-context-tool-result: #22d3ee;
+  --dsh-claude-context-tools: #38bdf8;
+  --dsh-claude-context-attachment: #34d399;
+  --dsh-claude-context-system: #fbbf24;
+  --dsh-claude-context-fixed: #88929f;
   --ui-scrollbar: rgba(55, 59, 64, 0.9);
   --ui-scrollbar-hover: rgba(105, 109, 115, 0.9);
   --ui-term-bg: #13161d;
   --ui-term-fg: #f4f9ff;
   --ui-term-cursor: #4d6bfe;
   --ui-term-selection: rgba(77, 107, 254, 0.3);
+  --ui-term-black: #1a1f2b;
+  --ui-term-red: #f7768e;
+  --ui-term-green: #73daca;
+  --ui-term-yellow: #e0af68;
+  --ui-term-blue: #7aa2f7;
+  --ui-term-magenta: #bb9af7;
+  --ui-term-cyan: #7dcfff;
+  --ui-term-white: #c0caf5;
+  --ui-term-bright-black: #565f89;
+  --ui-term-bright-red: #ff899d;
+  --ui-term-bright-green: #8ce6d8;
+  --ui-term-bright-yellow: #f0c27d;
+  --ui-term-bright-blue: #96b9ff;
+  --ui-term-bright-magenta: #cdb4ff;
+  --ui-term-bright-cyan: #9de0ff;
+  --ui-term-bright-white: #f4f9ff;
 }
 
 /* =========================================================
@@ -420,18 +515,18 @@
   --ui-accent-ink: #9c542a;
   --ui-brand: #b5673a;
   --ui-brand-fg: #f7f1e3;
-  --ui-bg-sidebar: #f7f0e1;
-  --ui-bg-canvas: #f7f1e3;
-  --ui-bg-surface: #f7f1e3;
-  --ui-bg-elevated: #f5f5f5;
-  --ui-bg-composer: #f5f5f5;
-  --ui-bg-popover: #f5f5f5;
+  --ui-bg-sidebar: #efe7d6;
+  --ui-bg-canvas: #f8f3e7;
+  --ui-bg-surface: #f2ebdc;
+  --ui-bg-elevated: #fdfaf2;
+  --ui-bg-composer: #fdfaf2;
+  --ui-bg-popover: #fdfaf2;
   --ui-bg-selector: #f6f0e2;
   --ui-bg-user-bubble: #ebe5d5;
   --ui-bg-hover: rgba(3, 1, 0, 0.08);
   --ui-bg-hover-solid: #ece6d8;
   --ui-bg-active: rgba(208, 121, 68, 0.26);
-  --ui-bg-code: #f5f5f5;
+  --ui-bg-code: #f3ecde;
   --ui-bg-card: #f7f1e3;
   --ui-chip: #f1ebdd;
   --ui-table-head: #ece6d8;
@@ -450,12 +545,40 @@
   --dsh-claude-inline-code-fg: #2a241c;
   --dsh-claude-logo-ink: #100c04;
   --dsh-claude-shimmer: #100c04;
+  --ui-diff-add-bg: rgba(47, 111, 68, 0.11);
+  --ui-diff-add-text: #2f6f44;
+  --ui-diff-del-bg: rgba(168, 56, 43, 0.11);
+  --ui-diff-del-text: #a8382b;
+  --dsh-claude-context-messages: #3f5c8a;
+  --dsh-claude-context-assistant: #7c5238;
+  --dsh-claude-context-tool-call: #8a4b68;
+  --dsh-claude-context-tool-result: #2e756e;
+  --dsh-claude-context-tools: #b5673a;
+  --dsh-claude-context-attachment: #4c733d;
+  --dsh-claude-context-system: #a8761d;
+  --dsh-claude-context-fixed: #867d6a;
   --ui-scrollbar: rgba(205, 199, 186, 0.9);
   --ui-scrollbar-hover: rgba(130, 125, 113, 0.8);
   --ui-term-bg: #f7f1e3;
   --ui-term-fg: #100c04;
   --ui-term-cursor: #b5673a;
   --ui-term-selection: rgba(181, 103, 58, 0.24);
+  --ui-term-black: #2b2116;
+  --ui-term-red: #9e3124;
+  --ui-term-green: #2c663f;
+  --ui-term-yellow: #966114;
+  --ui-term-blue: #2f557d;
+  --ui-term-magenta: #7d3e5e;
+  --ui-term-cyan: #24665f;
+  --ui-term-white: #6e6350;
+  --ui-term-bright-black: #7a6f5d;
+  --ui-term-bright-red: #b83d2e;
+  --ui-term-bright-green: #387a4e;
+  --ui-term-bright-yellow: #b07419;
+  --ui-term-bright-blue: #3f6b99;
+  --ui-term-bright-magenta: #964e73;
+  --ui-term-bright-cyan: #2f7d75;
+  --ui-term-bright-white: #100c04;
 }
 
 [data-theme="dark"][data-palette="parchment"] {
@@ -467,8 +590,8 @@
   --ui-accent-ink: #c78d6e;
   --ui-brand: #b5673a;
   --ui-brand-fg: #fffdf7;
-  --ui-bg-sidebar: #1d1a16;
-  --ui-bg-canvas: #1d1a16;
+  --ui-bg-sidebar: #181512;
+  --ui-bg-canvas: #1e1b17;
   --ui-bg-surface: #26221e;
   --ui-bg-elevated: #2d2925;
   --ui-bg-composer: #171511;
@@ -497,12 +620,40 @@
   --dsh-claude-inline-code-fg: #f3ecdf;
   --dsh-claude-logo-ink: #fffef9;
   --dsh-claude-shimmer: #fffef9;
+  --ui-diff-add-bg: rgba(126, 196, 149, 0.15);
+  --ui-diff-add-text: #7ec495;
+  --ui-diff-del-bg: rgba(240, 139, 125, 0.16);
+  --ui-diff-del-text: #f08b7d;
+  --dsh-claude-context-messages: #7aa0d6;
+  --dsh-claude-context-assistant: #d69369;
+  --dsh-claude-context-tool-call: #cc80a1;
+  --dsh-claude-context-tool-result: #5ab3a8;
+  --dsh-claude-context-tools: #e3915d;
+  --dsh-claude-context-attachment: #87bc76;
+  --dsh-claude-context-system: #d9a441;
+  --dsh-claude-context-fixed: #99978a;
   --ui-scrollbar: rgba(64, 63, 59, 0.9);
   --ui-scrollbar-hover: rgba(115, 114, 109, 0.9);
   --ui-term-bg: #1d1a16;
   --ui-term-fg: #fffef9;
   --ui-term-cursor: #b5673a;
   --ui-term-selection: rgba(181, 103, 58, 0.3);
+  --ui-term-black: #28231d;
+  --ui-term-red: #ea7867;
+  --ui-term-green: #8fc47a;
+  --ui-term-yellow: #deb154;
+  --ui-term-blue: #7aa0cc;
+  --ui-term-magenta: #cc86a3;
+  --ui-term-cyan: #6db8ab;
+  --ui-term-white: #dfd8c8;
+  --ui-term-bright-black: #7a7265;
+  --ui-term-bright-red: #f59283;
+  --ui-term-bright-green: #a6d991;
+  --ui-term-bright-yellow: #edc46d;
+  --ui-term-bright-blue: #96b8e0;
+  --ui-term-bright-magenta: #de9eb9;
+  --ui-term-bright-cyan: #87cec1;
+  --ui-term-bright-white: #fffef9;
 }
 
 /* =========================================================
@@ -517,9 +668,9 @@
   --ui-accent-ink: #2d795c;
   --ui-brand: #3f8f6f;
   --ui-brand-fg: #f7fbf7;
-  --ui-bg-sidebar: #f6fbf6;
+  --ui-bg-sidebar: #edf4ee;
   --ui-bg-canvas: #f7fbf7;
-  --ui-bg-surface: #f7fbf7;
+  --ui-bg-surface: #eff6f0;
   --ui-bg-elevated: #fdfdfd;
   --ui-bg-composer: #fdfdfd;
   --ui-bg-popover: #fdfdfd;
@@ -528,7 +679,7 @@
   --ui-bg-hover: rgba(3, 4, 3, 0.08);
   --ui-bg-hover-solid: #ecf0ec;
   --ui-bg-active: rgba(74, 166, 131, 0.26);
-  --ui-bg-code: #fdfdfd;
+  --ui-bg-code: #f4f9f5;
   --ui-bg-card: #f7fbf7;
   --ui-chip: #f1f5f1;
   --ui-table-head: #ecf0ec;
@@ -546,12 +697,40 @@
   --dsh-claude-inline-code-fg: #14201a;
   --dsh-claude-logo-ink: #101310;
   --dsh-claude-shimmer: #101310;
+  --ui-diff-add-bg: rgba(35, 122, 82, 0.11);
+  --ui-diff-add-text: #237a52;
+  --ui-diff-del-bg: rgba(191, 67, 53, 0.11);
+  --ui-diff-del-text: #bf4335;
+  --dsh-claude-context-messages: #2d795c;
+  --dsh-claude-context-assistant: #4e8f78;
+  --dsh-claude-context-tool-call: #1f7a8c;
+  --dsh-claude-context-tool-result: #7c6348;
+  --dsh-claude-context-tools: #b87d24;
+  --dsh-claude-context-attachment: #4a9e5c;
+  --dsh-claude-context-system: #7a8c32;
+  --dsh-claude-context-fixed: #7f897f;
   --ui-scrollbar: rgba(205, 209, 205, 0.9);
   --ui-scrollbar-hover: rgba(130, 134, 130, 0.8);
   --ui-term-bg: #f7fbf7;
   --ui-term-fg: #101310;
   --ui-term-cursor: #3f8f6f;
   --ui-term-selection: rgba(63, 143, 111, 0.24);
+  --ui-term-black: #182119;
+  --ui-term-red: #b53f33;
+  --ui-term-green: #22734d;
+  --ui-term-yellow: #996c15;
+  --ui-term-blue: #226685;
+  --ui-term-magenta: #854b76;
+  --ui-term-cyan: #1d756f;
+  --ui-term-white: #5e6a5f;
+  --ui-term-bright-black: #6e7a6f;
+  --ui-term-bright-red: #cc4e41;
+  --ui-term-bright-green: #2d8a5e;
+  --ui-term-bright-yellow: #b37f1c;
+  --ui-term-bright-blue: #2d7da1;
+  --ui-term-bright-magenta: #9e5c8d;
+  --ui-term-bright-cyan: #268f88;
+  --ui-term-bright-white: #101310;
 }
 
 [data-theme="dark"][data-palette="forest"] {
@@ -563,9 +742,9 @@
   --ui-accent-ink: #74a991;
   --ui-brand: #3f8f6f;
   --ui-brand-fg: #f5fdf8;
-  --ui-bg-sidebar: #151a17;
-  --ui-bg-canvas: #151a17;
-  --ui-bg-surface: #1d221f;
+  --ui-bg-sidebar: #111613;
+  --ui-bg-canvas: #161c18;
+  --ui-bg-surface: #1d2420;
   --ui-bg-elevated: #242926;
   --ui-bg-composer: #101512;
   --ui-bg-popover: #242926;
@@ -593,12 +772,40 @@
   --dsh-claude-inline-code-fg: #e9f2ec;
   --dsh-claude-logo-ink: #f7fffa;
   --dsh-claude-shimmer: #f7fffa;
+  --ui-diff-add-bg: rgba(108, 212, 159, 0.14);
+  --ui-diff-add-text: #6cd49f;
+  --ui-diff-del-bg: rgba(242, 132, 119, 0.15);
+  --ui-diff-del-text: #f28477;
+  --dsh-claude-context-messages: #52b08a;
+  --dsh-claude-context-assistant: #76c4a8;
+  --dsh-claude-context-tool-call: #4eb5c7;
+  --dsh-claude-context-tool-result: #b89674;
+  --dsh-claude-context-tools: #df9d41;
+  --dsh-claude-context-attachment: #68c97d;
+  --dsh-claude-context-system: #a8bd5b;
+  --dsh-claude-context-fixed: #8a9a90;
   --ui-scrollbar: rgba(57, 64, 60, 0.9);
   --ui-scrollbar-hover: rgba(108, 115, 110, 0.9);
   --ui-term-bg: #151a17;
   --ui-term-fg: #f7fffa;
   --ui-term-cursor: #3f8f6f;
   --ui-term-selection: rgba(63, 143, 111, 0.3);
+  --ui-term-black: #1e2621;
+  --ui-term-red: #e67e75;
+  --ui-term-green: #7bc78e;
+  --ui-term-yellow: #dbbc7f;
+  --ui-term-blue: #7bb4b8;
+  --ui-term-magenta: #d699b6;
+  --ui-term-cyan: #7cc9a8;
+  --ui-term-white: #d3e0d8;
+  --ui-term-bright-black: #6c7a71;
+  --ui-term-bright-red: #f2968e;
+  --ui-term-bright-green: #96dba7;
+  --ui-term-bright-yellow: #ebd096;
+  --ui-term-bright-blue: #93cbd0;
+  --ui-term-bright-magenta: #e6b0ca;
+  --ui-term-bright-cyan: #94dec0;
+  --ui-term-bright-white: #f7fffa;
 }
 
 /* =========================================================
@@ -613,9 +820,9 @@
   --ui-accent-ink: #7657ca;
   --ui-brand: #8a6ae6;
   --ui-brand-fg: #faf8ff;
-  --ui-bg-sidebar: #faf7ff;
+  --ui-bg-sidebar: #f2eef9;
   --ui-bg-canvas: #faf8ff;
-  --ui-bg-surface: #faf8ff;
+  --ui-bg-surface: #f3effa;
   --ui-bg-elevated: #fdfdfd;
   --ui-bg-composer: #fdfdfd;
   --ui-bg-popover: #fdfdfd;
@@ -642,12 +849,40 @@
   --dsh-claude-inline-code-fg: #17132a;
   --dsh-claude-logo-ink: #121116;
   --dsh-claude-shimmer: #121116;
+  --ui-diff-add-bg: rgba(30, 130, 104, 0.11);
+  --ui-diff-add-text: #1e8268;
+  --ui-diff-del-bg: rgba(201, 56, 96, 0.11);
+  --ui-diff-del-text: #c93860;
+  --dsh-claude-context-messages: #7657ca;
+  --dsh-claude-context-assistant: #4f6be0;
+  --dsh-claude-context-tool-call: #b04c9c;
+  --dsh-claude-context-tool-result: #2285a8;
+  --dsh-claude-context-tools: #8a48c7;
+  --dsh-claude-context-attachment: #1f997a;
+  --dsh-claude-context-system: #c27e18;
+  --dsh-claude-context-fixed: #868391;
   --ui-scrollbar: rgba(208, 206, 213, 0.9);
   --ui-scrollbar-hover: rgba(133, 131, 138, 0.8);
   --ui-term-bg: #faf8ff;
   --ui-term-fg: #121116;
   --ui-term-cursor: #8a6ae6;
   --ui-term-selection: rgba(138, 106, 230, 0.24);
+  --ui-term-black: #1b1826;
+  --ui-term-red: #c4375c;
+  --ui-term-green: #1d7d63;
+  --ui-term-yellow: #9e6514;
+  --ui-term-blue: #4a5ce0;
+  --ui-term-magenta: #7d4bc9;
+  --ui-term-cyan: #197496;
+  --ui-term-white: #666370;
+  --ui-term-bright-black: #787485;
+  --ui-term-bright-red: #db466c;
+  --ui-term-bright-green: #259476;
+  --ui-term-bright-yellow: #b5771b;
+  --ui-term-bright-blue: #6072f2;
+  --ui-term-bright-magenta: #9562e0;
+  --ui-term-bright-cyan: #228aad;
+  --ui-term-bright-white: #121116;
 }
 
 [data-theme="dark"][data-palette="dusk"] {
@@ -659,9 +894,9 @@
   --ui-accent-ink: #a593ed;
   --ui-brand: #8a6ae6;
   --ui-brand-fg: #faf7ff;
-  --ui-bg-sidebar: #18161f;
-  --ui-bg-canvas: #18161f;
-  --ui-bg-surface: #201e28;
+  --ui-bg-sidebar: #14121a;
+  --ui-bg-canvas: #191722;
+  --ui-bg-surface: #211f2b;
   --ui-bg-elevated: #27252f;
   --ui-bg-composer: #131119;
   --ui-bg-popover: #27252f;
@@ -689,12 +924,40 @@
   --dsh-claude-inline-code-fg: #efecfa;
   --dsh-claude-logo-ink: #fcf9ff;
   --dsh-claude-shimmer: #fcf9ff;
+  --ui-diff-add-bg: rgba(45, 212, 191, 0.15);
+  --ui-diff-add-text: #2dd4bf;
+  --ui-diff-del-bg: rgba(251, 113, 133, 0.16);
+  --ui-diff-del-text: #fb7185;
+  --dsh-claude-context-messages: #a98eff;
+  --dsh-claude-context-assistant: #7c95ff;
+  --dsh-claude-context-tool-call: #e07ae0;
+  --dsh-claude-context-tool-result: #38d9f5;
+  --dsh-claude-context-tools: #c084fc;
+  --dsh-claude-context-attachment: #4adeb8;
+  --dsh-claude-context-system: #eab308;
+  --dsh-claude-context-fixed: #97909d;
   --ui-scrollbar: rgba(61, 59, 64, 0.9);
   --ui-scrollbar-hover: rgba(112, 109, 115, 0.9);
   --ui-term-bg: #18161f;
   --ui-term-fg: #fcf9ff;
   --ui-term-cursor: #8a6ae6;
   --ui-term-selection: rgba(138, 106, 230, 0.3);
+  --ui-term-black: #221e2b;
+  --ui-term-red: #f38ba8;
+  --ui-term-green: #74d9b5;
+  --ui-term-yellow: #f2c879;
+  --ui-term-blue: #89a6ff;
+  --ui-term-magenta: #cba6f7;
+  --ui-term-cyan: #74d4e6;
+  --ui-term-white: #dad4e6;
+  --ui-term-bright-black: #6e677a;
+  --ui-term-bright-red: #ffa1bb;
+  --ui-term-bright-green: #8ee8c8;
+  --ui-term-bright-yellow: #fad893;
+  --ui-term-bright-blue: #a4bdff;
+  --ui-term-bright-magenta: #dbbfff;
+  --ui-term-bright-cyan: #8fe3f2;
+  --ui-term-bright-white: #fcf9ff;
 }
 
 /* =========================================================
@@ -709,18 +972,18 @@
   --ui-accent-ink: #b94569;
   --ui-brand: #d4577c;
   --ui-brand-fg: #fdf1f2;
-  --ui-bg-sidebar: #fef0f1;
-  --ui-bg-canvas: #fdf1f2;
-  --ui-bg-surface: #fdf1f2;
-  --ui-bg-elevated: #f8f8f8;
-  --ui-bg-composer: #f8f8f8;
-  --ui-bg-popover: #f8f8f8;
+  --ui-bg-sidebar: #f6e7e9;
+  --ui-bg-canvas: #fdf2f3;
+  --ui-bg-surface: #f7eaec;
+  --ui-bg-elevated: #fff9fa;
+  --ui-bg-composer: #fff9fa;
+  --ui-bg-popover: #fff9fa;
   --ui-bg-selector: #fcf0f1;
   --ui-bg-user-bubble: #f2e4e5;
   --ui-bg-hover: rgba(4, 1, 2, 0.08);
   --ui-bg-hover-solid: #f2e6e7;
   --ui-bg-active: rgba(243, 101, 141, 0.26);
-  --ui-bg-code: #f8f8f8;
+  --ui-bg-code: #faf0f2;
   --ui-bg-card: #fdf1f2;
   --ui-chip: #f7ebec;
   --ui-table-head: #f2e6e7;
@@ -739,12 +1002,40 @@
   --dsh-claude-inline-code-fg: #24141a;
   --dsh-claude-logo-ink: #140c0d;
   --dsh-claude-shimmer: #140c0d;
+  --ui-diff-add-bg: rgba(44, 125, 101, 0.11);
+  --ui-diff-add-text: #2c7d65;
+  --ui-diff-del-bg: rgba(190, 41, 84, 0.11);
+  --ui-diff-del-text: #be2954;
+  --dsh-claude-context-messages: #d4577c;
+  --dsh-claude-context-assistant: #8f4f8e;
+  --dsh-claude-context-tool-call: #b33b60;
+  --dsh-claude-context-tool-result: #3a8572;
+  --dsh-claude-context-tools: #c96f4b;
+  --dsh-claude-context-attachment: #b8842a;
+  --dsh-claude-context-system: #785e96;
+  --dsh-claude-context-fixed: #8f7b7d;
   --ui-scrollbar: rgba(211, 199, 200, 0.9);
   --ui-scrollbar-hover: rgba(136, 125, 126, 0.8);
   --ui-term-bg: #fdf1f2;
   --ui-term-fg: #140c0d;
   --ui-term-cursor: #d4577c;
   --ui-term-selection: rgba(212, 87, 124, 0.24);
+  --ui-term-black: #29181c;
+  --ui-term-red: #b42950;
+  --ui-term-green: #28755f;
+  --ui-term-yellow: #a36222;
+  --ui-term-blue: #38648f;
+  --ui-term-magenta: #913f7d;
+  --ui-term-cyan: #246f75;
+  --ui-term-white: #6e5c5e;
+  --ui-term-bright-black: #826d70;
+  --ui-term-bright-red: #cc3963;
+  --ui-term-bright-green: #328c72;
+  --ui-term-bright-yellow: #bd742b;
+  --ui-term-bright-blue: #4678a8;
+  --ui-term-bright-magenta: #ab4e94;
+  --ui-term-bright-cyan: #2e878f;
+  --ui-term-bright-white: #140c0d;
 }
 
 [data-theme="dark"][data-palette="rose"] {
@@ -756,9 +1047,9 @@
   --ui-accent-ink: #e3879e;
   --ui-brand: #d4577c;
   --ui-brand-fg: #fff7fa;
-  --ui-bg-sidebar: #1d1618;
-  --ui-bg-canvas: #1d1618;
-  --ui-bg-surface: #261e20;
+  --ui-bg-sidebar: #181214;
+  --ui-bg-canvas: #1e1719;
+  --ui-bg-surface: #271f22;
   --ui-bg-elevated: #2d2527;
   --ui-bg-composer: #171113;
   --ui-bg-popover: #2d2527;
@@ -786,12 +1077,40 @@
   --dsh-claude-inline-code-fg: #f8ecef;
   --dsh-claude-logo-ink: #fff9fc;
   --dsh-claude-shimmer: #fff9fc;
+  --ui-diff-add-bg: rgba(106, 209, 179, 0.14);
+  --ui-diff-add-text: #6ad1b3;
+  --ui-diff-del-bg: rgba(255, 123, 157, 0.16);
+  --ui-diff-del-text: #ff7b9d;
+  --dsh-claude-context-messages: #f288a8;
+  --dsh-claude-context-assistant: #c47ec4;
+  --dsh-claude-context-tool-call: #e8648b;
+  --dsh-claude-context-tool-result: #5cc2a5;
+  --dsh-claude-context-tools: #e59672;
+  --dsh-claude-context-attachment: #e0ad4f;
+  --dsh-claude-context-system: #a78bc9;
+  --dsh-claude-context-fixed: #9d8f96;
   --ui-scrollbar: rgba(64, 59, 61, 0.9);
   --ui-scrollbar-hover: rgba(115, 109, 112, 0.9);
   --ui-term-bg: #1d1618;
   --ui-term-fg: #fff9fc;
   --ui-term-cursor: #d4577c;
   --ui-term-selection: rgba(212, 87, 124, 0.3);
+  --ui-term-black: #291f22;
+  --ui-term-red: #f27c9d;
+  --ui-term-green: #72cca9;
+  --ui-term-yellow: #eab580;
+  --ui-term-blue: #88b4e6;
+  --ui-term-magenta: #d494d4;
+  --ui-term-cyan: #79c7cf;
+  --ui-term-white: #e8dce1;
+  --ui-term-bright-black: #78696e;
+  --ui-term-bright-red: #ff94b2;
+  --ui-term-bright-green: #8bddbe;
+  --ui-term-bright-yellow: #f5c99a;
+  --ui-term-bright-blue: #a1c7f2;
+  --ui-term-bright-magenta: #e3ade3;
+  --ui-term-bright-cyan: #93dae0;
+  --ui-term-bright-white: #fff9fc;
 }
 
 /* =========================================================
@@ -806,6 +1125,11 @@
   --ui-radius-dialog: 10px;
   --ui-radius-popover: 8px;
   --ui-radius-pill: 5px;
+  --ui-logo-leg-start: #60a5fa;
+  --ui-logo-leg-end: #4d6bfe;
+  --ui-logo-badge-bg-start: #1a2133;
+  --ui-logo-badge-bg-end: #101420;
+  --ui-logo-badge-border: #2a3654;
 }
 
 [data-theme="light"][data-palette="deepseek"] {
@@ -827,6 +1151,11 @@
   --ui-radius-dialog: 10px;
   --ui-radius-popover: 8px;
   --ui-radius-pill: 5px;
+  --ui-logo-leg-start: #c97b49;
+  --ui-logo-leg-end: #9a5029;
+  --ui-logo-badge-bg-start: #292017;
+  --ui-logo-badge-bg-end: #1a140e;
+  --ui-logo-badge-border: #473726;
 }
 
 [data-theme="light"][data-palette="parchment"] {
@@ -848,6 +1177,11 @@
   --ui-radius-dialog: 18px;
   --ui-radius-popover: 14px;
   --ui-radius-pill: 9px;
+  --ui-logo-leg-start: #52b08a;
+  --ui-logo-leg-end: #2e7357;
+  --ui-logo-badge-bg-start: #18271f;
+  --ui-logo-badge-bg-end: #0f1a14;
+  --ui-logo-badge-border: #2a4536;
 }
 
 [data-theme="light"][data-palette="forest"] {
@@ -869,6 +1203,11 @@
   --ui-radius-dialog: 16px;
   --ui-radius-popover: 14px;
   --ui-radius-pill: 8px;
+  --ui-logo-leg-start: #a98eff;
+  --ui-logo-leg-end: #6d52d4;
+  --ui-logo-badge-bg-start: #211a33;
+  --ui-logo-badge-bg-end: #141022;
+  --ui-logo-badge-border: #3a2e5c;
 }
 
 [data-theme="light"][data-palette="dusk"] {
@@ -877,8 +1216,9 @@
 }
 
 [data-theme="dark"][data-palette="dusk"] {
-  --ui-shadow-composer: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 6px 20px rgba(8, 6, 16, 0.42);
-  --ui-shadow-composer-focus: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 0 0 1px rgba(138, 106, 230, 0.35), 0 8px 24px rgba(8, 6, 16, 0.52);
+  --ui-shadow-composer: inset 0 1px 0 rgba(195, 175, 255, 0.09), 0 6px 20px rgba(8, 6, 16, 0.44);
+  --ui-shadow-composer-focus: inset 0 1px 0 rgba(195, 175, 255, 0.14), 0 0 0 1px rgba(138, 106, 230, 0.38), 0 8px 26px rgba(16, 10, 34, 0.56);
+  --ui-shadow-popover: inset 0 1px 0 rgba(195, 175, 255, 0.11), 0 10px 30px rgba(8, 6, 16, 0.48), 0 2px 8px rgba(0, 0, 0, 0.25);
 }
 
 [data-palette="rose"] {
@@ -890,6 +1230,11 @@
   --ui-radius-dialog: 20px;
   --ui-radius-popover: 16px;
   --ui-radius-pill: 10px;
+  --ui-logo-leg-start: #e57294;
+  --ui-logo-leg-end: #b83c63;
+  --ui-logo-badge-bg-start: #2a1920;
+  --ui-logo-badge-bg-end: #1b1014;
+  --ui-logo-badge-border: #4a2a36;
 }
 
 [data-theme="light"][data-palette="rose"] {

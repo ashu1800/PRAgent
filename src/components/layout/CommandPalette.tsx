@@ -377,9 +377,9 @@ export const CommandPalette: React.FC = () => {
             execute(filtered[selectedIndex]);
           }
         }}
-        className="pragent-animate-modal w-full max-w-[560px] overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-elevated dsw-shadow-popover"
+        className="pragent-palette-dialog pragent-animate-modal w-full max-w-[560px] overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-elevated dsw-shadow-popover"
       >
-        <div className="flex items-center gap-2.5 border-b-[0.5px] border-bd-subtle px-3.5 py-2.5">
+        <div className="pragent-palette-header flex items-center gap-2.5 border-b-[0.5px] border-bd-subtle px-3.5 py-2.5">
           <Search className="h-4 w-4 shrink-0 text-tx-muted" />
           <input
             ref={inputRef}
@@ -410,7 +410,7 @@ export const CommandPalette: React.FC = () => {
               <X className="h-3.5 w-3.5" />
             </button>
           )}
-          <kbd className="hidden sm:inline-block rounded border border-bd-subtle bg-surface px-1.5 py-0.5 font-mono text-[10px] text-tx-muted">
+          <kbd className="pragent-kbd hidden sm:inline-block rounded border border-bd-subtle bg-surface px-1.5 py-0.5 font-mono text-[10px] text-tx-muted">
             Esc
           </kbd>
         </div>
@@ -440,9 +440,10 @@ export const CommandPalette: React.FC = () => {
                     type="button"
                     role="option"
                     aria-selected={selected}
+                    data-selected={selected ? "true" : undefined}
                     onMouseEnter={() => setSelectedIndex(idx)}
                     onClick={() => execute(item)}
-                    className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors cursor-pointer ${
+                    className={`pragent-palette-option flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors cursor-pointer ${
                       selected
                         ? "bg-active text-tx-primary"
                         : "text-tx-secondary hover:bg-hover hover:text-tx-primary"

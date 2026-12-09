@@ -203,7 +203,7 @@ export const SessionTreeModal: React.FC = () => {
         aria-modal="true"
         aria-labelledby="session-tree-dialog-title"
         onClick={(e) => e.stopPropagation()}
-        className="flex h-[80vh] w-full max-w-3xl flex-col rounded-[var(--ui-radius-dialog)] bg-elevated dsw-shadow-popover overflow-hidden"
+        className="pragent-animate-modal flex h-[82vh] w-full max-w-4xl flex-col rounded-[var(--ui-radius-dialog)] border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover overflow-hidden"
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b-[0.5px] border-bd-divider px-5 py-3.5">
@@ -221,16 +221,15 @@ export const SessionTreeModal: React.FC = () => {
               placeholder={t("tree.search")}
               className="w-40 rounded-md border border-bd-subtle bg-surface px-2 py-1 text-xs focus:outline-none focus:border-bd-focus"
             />
-            <div className="flex rounded-lg border border-bd-subtle bg-surface p-0.5 text-[11px]">
+            <div className="dsw-settings-segmented text-[11px]">
               {(["all", "user", "labeled"] as const).map((m) => (
                 <button
                   key={m}
                   type="button"
                   aria-pressed={filterMode === m}
                   onClick={() => setFilterMode(m)}
-                  className={`rounded-md px-2 py-0.5 ${
-                    filterMode === m ? "bg-elevated text-tx-primary shadow-sm" : "text-tx-muted"
-                  }`}
+                  data-active={filterMode === m || undefined}
+                  className="dsw-settings-segment !h-6 !text-[11px] cursor-pointer"
                 >
                   {m === "all"
                     ? t("tree.filter.all")
@@ -251,70 +250,128 @@ export const SessionTreeModal: React.FC = () => {
           </div>
         </div>
 
-        {/* Tree Node List */}
-        <div
-          role="listbox"
-          aria-label={t("tree.title")}
-          className="flex-1 overflow-y-auto p-3 space-y-1"
-        >
-          {orderedNodes.map(({ node, depth }, idx) => {
-            const isSelected = node.id === selectedId;
-            return (
-              <div
-                key={node.id}
-                ref={(el) => {
-                  optionRefs.current[node.id] = el;
-                }}
-                role="option"
-                aria-selected={isSelected}
-                tabIndex={isSelected || (!selectedId && idx === 0) ? 0 : -1}
-                onClick={() => setSelectedId(node.id)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    setSelectedId(node.id);
-                  } else if (e.key === "ArrowDown") {
-                    e.preventDefault();
-                    const nextNode = orderedNodes[Math.min(orderedNodes.length - 1, idx + 1)]?.node;
-                    if (nextNode) {
-                      setSelectedId(nextNode.id);
-                      optionRefs.current[nextNode.id]?.focus();
+        {/* Tree Node List + Node Preview Split */}
+        <div className="flex flex-1 min-h-0 flex-col md:flex-row overflow-hidden">
+          <div
+            role="listbox"
+            aria-label={t("tree.title")}
+            className="flex-1 min-w-0 overflow-y-auto p-3 space-y-1"
+          >
+            {orderedNodes.map(({ node, depth }, idx) => {
+              const isSelected = node.id === selectedId;
+              const indent = Math.min(depth, 8);
+              return (
+                <div
+                  key={node.id}
+                  ref={(el) => {
+                    optionRefs.current[node.id] = el;
+                  }}
+                  role="option"
+                  aria-selected={isSelected}
+                  tabIndex={isSelected || (!selectedId && idx === 0) ? 0 : -1}
+                  onClick={() => setSelectedId(node.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setSelectedId(node.id);
+                    } else if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      const nextNode = orderedNodes[Math.min(orderedNodes.length - 1, idx + 1)]?.node;
+                      if (nextNode) {
+                        setSelectedId(nextNode.id);
+                        optionRefs.current[nextNode.id]?.focus();
+                      }
+                    } else if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      const prevNode = orderedNodes[Math.max(0, idx - 1)]?.node;
+                      if (prevNode) {
+                        setSelectedId(prevNode.id);
+                        optionRefs.current[prevNode.id]?.focus();
+                      }
                     }
-                  } else if (e.key === "ArrowUp") {
-                    e.preventDefault();
-                    const prevNode = orderedNodes[Math.max(0, idx - 1)]?.node;
-                    if (prevNode) {
-                      setSelectedId(prevNode.id);
-                      optionRefs.current[prevNode.id]?.focus();
-                    }
-                  }
-                }}
-                style={{ marginLeft: `${Math.min(depth, 8) * 18}px` }}
-                className={`flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs cursor-pointer border transition-colors ${
-                  isSelected
-                    ? "border-accent bg-active"
-                    : "border-transparent hover:bg-hover"
-                }`}
-              >
-                <span
-                  className={`h-2 w-2 rounded-full shrink-0 ${
-                    node.isOnActivePath ? "bg-accent" : "bg-bd-strong"
+                  }}
+                  className={`relative flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs cursor-pointer transition-all ${
+                    isSelected
+                      ? "bg-elevated ring-1 ring-inset ring-accent/45 shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_1px_3px_rgba(0,0,0,0.05)]"
+                      : "hover:bg-hover"
                   }`}
-                />
-                <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[10px] text-tx-secondary shrink-0">
-                  {node.entryType}
-                </span>
-                {node.label && (
-                  <span className="inline-flex items-center gap-0.5 rounded bg-accent-subtle px-1.5 py-0.5 text-[10px] text-accent shrink-0">
-                    <Bookmark className="w-2.5 h-2.5" />
-                    {node.label}
+                >
+                  {indent > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="flex items-center shrink-0 self-stretch"
+                      style={{ width: `${indent * 16}px` }}
+                    >
+                      {Array.from({ length: indent }).map((_, lvl) => (
+                        <span
+                          key={lvl}
+                          className="h-full w-4 border-l border-bd-divider relative"
+                        >
+                          {lvl === indent - 1 && (
+                            <span className="absolute left-0 top-1/2 w-2.5 border-t border-bd-divider" />
+                          )}
+                        </span>
+                      ))}
+                    </span>
+                  )}
+                  <span
+                    className={`h-2 w-2 rounded-full shrink-0 ${
+                      node.isOnActivePath
+                        ? "bg-accent ring-[3px] ring-accent/20"
+                        : "bg-bd-strong/80"
+                    }`}
+                  />
+                  <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[10px] text-tx-secondary shrink-0">
+                    {node.entryType}
                   </span>
-                )}
-                <span className="truncate flex-1 text-tx-primary">{node.previewText}</span>
-                <span className="font-mono text-[10px] text-tx-muted shrink-0">{node.id}</span>
+                  {node.label && (
+                    <span className="inline-flex items-center gap-0.5 rounded bg-accent-subtle px-1.5 py-0.5 text-[10px] text-accent shrink-0">
+                      <Bookmark className="w-2.5 h-2.5" />
+                      {node.label}
+                    </span>
+                  )}
+                  <span className="truncate flex-1 text-tx-primary">{node.previewText}</span>
+                  <span className="font-mono text-[10px] text-tx-muted shrink-0">{node.id.slice(0, 8)}</span>
+                </div>
+              );
+            })}
+          </div>
+
+          <aside className="flex h-44 md:h-auto md:w-80 shrink-0 flex-col border-t-[0.5px] md:border-t-0 md:border-l-[0.5px] border-bd-divider bg-surface/55 p-3.5 text-xs">
+            <div className="mb-2 flex items-center justify-between gap-2 text-[11px] font-medium text-tx-secondary">
+              <span>{t("tree.previewTitle")}</span>
+              {selectedNode && (
+                <span className="font-mono text-[10px] text-tx-muted">{selectedNode.id}</span>
+              )}
+            </div>
+            {selectedNode ? (
+              <div className="flex-1 min-h-0 overflow-y-auto space-y-2.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="rounded bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-tx-secondary border border-bd-subtle">
+                    {selectedNode.entryType}
+                  </span>
+                  {selectedNode.label && (
+                    <span className="inline-flex items-center gap-0.5 rounded bg-accent-subtle px-1.5 py-0.5 text-[10px] text-accent">
+                      <Bookmark className="w-2.5 h-2.5" />
+                      {selectedNode.label}
+                    </span>
+                  )}
+                  {selectedNode.timestamp && (
+                    <span className="font-mono text-[10px] text-tx-muted">
+                      {selectedNode.timestamp}
+                    </span>
+                  )}
+                </div>
+                <div className="whitespace-pre-wrap break-words rounded-xl border border-bd-subtle bg-canvas p-2.5 text-[12px] leading-relaxed text-tx-primary">
+                  {selectedNode.previewText || "—"}
+                </div>
               </div>
-            );
-          })}
+            ) : (
+              <div className="flex flex-1 items-center justify-center text-center text-[11px] text-tx-muted">
+                {t("tree.selectPreviewHint")}
+              </div>
+            )}
+          </aside>
         </div>
 
         {/* Footer Actions */}

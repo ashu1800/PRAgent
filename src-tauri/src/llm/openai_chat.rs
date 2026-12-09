@@ -87,7 +87,9 @@ impl LlmProvider for OpenAiChatProvider {
         let mut last_tool_pos: Option<usize> = None;
         let mut prev_frame_positions: Vec<usize> = Vec::new();
         let mut saw_tool_calls = false;
-        let mut saw_terminal_frame = false;
+        let mut saw_non_empty_text = false;
+        let mut saw_finish_reason = false;
+        let mut saw_done_marker = false;
 
         loop {
             let next = tokio::select! {
@@ -116,7 +118,7 @@ impl LlmProvider for OpenAiChatProvider {
                 continue;
             }
             if data == "[DONE]" {
-                saw_terminal_frame = true;
+                saw_done_marker = true;
                 break;
             }
 
@@ -173,7 +175,7 @@ impl LlmProvider for OpenAiChatProvider {
             };
 
             if let Some(fr) = choice.get("finish_reason").and_then(|v| v.as_str()) {
-                saw_terminal_frame = true;
+                saw_finish_reason = true;
                 stop_reason = match fr {
                     "tool_calls" => StopReason::ToolUse,
                     "length" => StopReason::Length,
@@ -209,6 +211,9 @@ impl LlmProvider for OpenAiChatProvider {
                                 emit_thinking_delta(&tx, &mut thinking_idx, &mut next_block_idx, t);
                             }
                             ThinkChunk::Text(t) => {
+                                if !t.trim().is_empty() {
+                                    saw_non_empty_text = true;
+                                }
                                 emit_text_delta(&tx, &mut text_idx, &mut next_block_idx, t);
                             }
                         }
@@ -294,12 +299,20 @@ impl LlmProvider for OpenAiChatProvider {
                     emit_thinking_delta(&tx, &mut thinking_idx, &mut next_block_idx, t);
                 }
                 ThinkChunk::Text(t) => {
+                    if !t.trim().is_empty() {
+                        saw_non_empty_text = true;
+                    }
                     emit_text_delta(&tx, &mut text_idx, &mut next_block_idx, t);
                 }
             }
         }
 
-        if !saw_terminal_frame {
+        if !is_openai_chat_stream_complete(
+            saw_finish_reason,
+            saw_done_marker,
+            saw_non_empty_text,
+            saw_tool_calls,
+        ) {
             let _ = tx.send(LlmStreamEvent::Error {
                 message: "OpenAI-Compat stream terminated unexpectedly before completion"
                     .to_string(),
@@ -361,6 +374,15 @@ fn resolve_tool_pos(
     };
     *last_pos = Some(pos);
     pos
+}
+
+fn is_openai_chat_stream_complete(
+    saw_finish_reason: bool,
+    saw_done_marker: bool,
+    has_non_empty_text: bool,
+    has_tool_calls: bool,
+) -> bool {
+    saw_finish_reason || (saw_done_marker && (has_non_empty_text || has_tool_calls))
 }
 
 fn emit_thinking_delta(
@@ -1081,5 +1103,16 @@ mod reasoning_tests {
         assert_eq!(user_parts[0]["type"], "image_url");
         assert_eq!(user_parts[1]["type"], "image_url");
         assert_eq!(user_parts[2], json!({ "type": "text", "text": "继续" }));
+    }
+
+    #[test]
+    fn done_marker_without_finish_reason_requires_text_or_tool_calls() {
+        use super::is_openai_chat_stream_complete;
+
+        assert!(!is_openai_chat_stream_complete(false, true, false, false));
+        assert!(is_openai_chat_stream_complete(false, true, true, false));
+        assert!(is_openai_chat_stream_complete(false, true, false, true));
+        assert!(is_openai_chat_stream_complete(true, false, false, false));
+        assert!(!is_openai_chat_stream_complete(false, false, true, true));
     }
 }

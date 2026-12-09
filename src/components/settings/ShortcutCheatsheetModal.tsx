@@ -56,6 +56,7 @@ export const ShortcutCheatsheetModal: React.FC = () => {
         { label: t("hotkeys.action.togglePlanMode"), combo: comboFor("togglePlanMode") },
         { label: t("hotkeys.action.cycleModelForward"), combo: comboFor("cycleModelForward") },
         { label: t("hotkeys.action.cycleModelBackward"), combo: comboFor("cycleModelBackward") },
+        { label: t("hotkeys.action.focusComposer"), combo: comboFor("focusComposer") },
         { label: t("hotkeys.action.compactSession"), combo: comboFor("compactSession") },
         { label: t("hotkeys.action.abortRun"), combo: comboFor("abortRun") },
       ],

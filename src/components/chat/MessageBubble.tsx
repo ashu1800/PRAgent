@@ -19,6 +19,8 @@ import {
   History,
   Trash2,
   RefreshCw,
+  MoreHorizontal,
+  SquarePen,
 } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
@@ -120,7 +122,7 @@ const SubagentNoticeBubble: React.FC<SubagentNoticeBubbleProps> = ({
   const { t } = useI18n();
 
   return (
-    <div className="my-2 rounded-xl border border-bd-subtle bg-elevated/70 px-3 py-2 text-xs">
+    <div className="my-2 rounded-xl border-[0.5px] border-bd-subtle bg-elevated/75 px-3 py-2 text-xs shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
@@ -312,9 +314,34 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   const [inlineDraft, setInlineDraft] = useState("");
   const [rewindReq, setRewindReq] = useState<RewindRequest | null>(null);
   const [revisionsOpen, setRevisionsOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
   const currentSessionPath = useSessionStore((s) => s.current?.sessionPath ?? "");
   const { t } = useI18n();
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (moreMenuRef.current && !moreMenuRef.current.contains(target)) {
+        setMoreOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setMoreOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [moreOpen]);
 
   useEffect(() => {
     return () => {
@@ -506,12 +533,17 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   const isToolProcessMessage =
     message.role === "assistant" &&
     message.content.some((part) => part.type === "toolCall");
+  const hasMoreMenuItems = !isUserMessage && !isPending && !readOnly;
   const ActionBar = isToolProcessMessage ? null : (
     <div
       className={`${
-        isUserMessage && showRetry
+        moreOpen
           ? "opacity-100"
-          : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+          : isUserMessage && showRetry
+            ? "opacity-100"
+            : isLatestAssistant && !isUserMessage
+              ? "opacity-70 group-hover:opacity-100 group-focus-within:opacity-100"
+              : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
       } transition-opacity flex items-center gap-0.5 text-tx-tertiary`}
     >
       {isUserMessage && msgClock && (
@@ -580,8 +612,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
                     setInlineEditing(true);
                   }}
                 >
-                  <Bot className="hidden" />
-                  <span className="font-mono text-[11px] font-semibold leading-none">Aa</span>
+                  <SquarePen className="size-3.5" />
                 </button>
               </Tooltip>
             </>
@@ -616,86 +647,132 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
         !isPending && !readOnly && (
           <>
             {!isRunning && currentSessionId && turnUserEntryId && (
-              <>
-                <Tooltip content={t("chat.action.rerun")}>
-                  <button
-                    type="button"
-                    aria-label={t("chat.action.rerun")}
-                    className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
-                    onClick={() =>
-                      setRewindReq({
-                        mode: "rerun",
-                        sessionId: currentSessionId,
-                        sessionPath: currentSessionPath,
-                        entryId: turnUserEntryId,
-                        title: (turnUserText || copyText).slice(0, 60) || "Rerun turn",
-                        draftText: turnUserText ?? "",
-                        draftImages: turnUserImages ?? [],
-                      })
-                    }
-                  >
-                    <RefreshCw className="w-[13.5px] h-[13.5px]" />
-                  </button>
-                </Tooltip>
-                <Tooltip content={t("chat.action.deleteTurn")}>
-                  <button
-                    type="button"
-                    aria-label={t("chat.action.deleteTurn")}
-                    className="grid place-items-center h-7 w-7 rounded-full hover:bg-danger-bg hover:text-danger transition-colors cursor-pointer"
-                    onClick={() =>
-                      setRewindReq({
-                        mode: "delete",
-                        sessionId: currentSessionId,
-                        sessionPath: currentSessionPath,
-                        entryId: turnUserEntryId,
-                        title: (turnUserText || copyText).slice(0, 60) || "Delete turn",
-                      })
-                    }
-                  >
-                    <Trash2 className="w-[13.5px] h-[13.5px]" />
-                  </button>
-                </Tooltip>
-              </>
-            )}
-            <Tooltip content={t("msg.label")}>
-              <button
-                type="button"
-                onClick={handleLabel}
-                className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
-                aria-label={t("msg.label")}
-              >
-                <Bookmark className="w-[14px] h-[14px]" />
-              </button>
-            </Tooltip>
-            <Tooltip content={t("msg.fork")}>
-              <button
-                type="button"
-                onClick={() =>
-                  void forkFrom(entry.id).catch((err) =>
-                    appToast.error(err instanceof Error ? err.message : String(err))
-                  )
-                }
-                className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
-                aria-label={t("msg.fork")}
-              >
-                <GitFork className="w-[14px] h-[14px]" />
-              </button>
-            </Tooltip>
-            {!isRunning && (
-              <Tooltip content={t("msg.jump")}>
+              <Tooltip content={t("chat.action.rerun")}>
                 <button
                   type="button"
-                  onClick={() =>
-                    void switchBranch(entry.id, false).catch((err) =>
-                      appToast.error(err instanceof Error ? err.message : String(err))
-                    )
-                  }
+                  aria-label={t("chat.action.rerun")}
                   className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
-                  aria-label={t("msg.jump")}
+                  onClick={() =>
+                    setRewindReq({
+                      mode: "rerun",
+                      sessionId: currentSessionId,
+                      sessionPath: currentSessionPath,
+                      entryId: turnUserEntryId,
+                      title: (turnUserText || copyText).slice(0, 60) || "Rerun turn",
+                      draftText: turnUserText ?? "",
+                      draftImages: turnUserImages ?? [],
+                    })
+                  }
                 >
-                  <ArrowRight className="w-[14px] h-[14px]" />
+                  <RefreshCw className="w-[13.5px] h-[13.5px]" />
                 </button>
               </Tooltip>
+            )}
+            {hasMoreMenuItems && (
+              <div ref={moreMenuRef} className="relative">
+                <Tooltip content={t("msg.moreActions")} disabled={moreOpen}>
+                  <button
+                    type="button"
+                    aria-label={t("msg.moreActions")}
+                    aria-haspopup="menu"
+                    aria-expanded={moreOpen}
+                    onClick={() => setMoreOpen((v) => !v)}
+                    className={`grid place-items-center h-7 w-7 rounded-full transition-colors cursor-pointer ${
+                      moreOpen ? "bg-hover text-tx-primary" : "hover:bg-hover hover:text-tx-primary"
+                    }`}
+                  >
+                    <MoreHorizontal className="w-[14px] h-[14px]" />
+                  </button>
+                </Tooltip>
+                {moreOpen && (
+                  <div
+                    role="menu"
+                    className="dsw-composer-menu pragent-animate-popover absolute bottom-full left-0 z-30 mb-1.5 w-48 text-xs"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        void handleLabel();
+                      }}
+                      className="dsw-composer-menu-item cursor-pointer"
+                    >
+                      <span className="dsw-composer-menu-main">
+                        <span className="dsw-composer-menu-icon">
+                          <Bookmark className="w-3.5 h-3.5" />
+                        </span>
+                        <span className="truncate">{t("msg.label")}</span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        void forkFrom(entry.id).catch((err) =>
+                          appToast.error(err instanceof Error ? err.message : String(err))
+                        );
+                      }}
+                      className="dsw-composer-menu-item cursor-pointer"
+                    >
+                      <span className="dsw-composer-menu-main">
+                        <span className="dsw-composer-menu-icon">
+                          <GitFork className="w-3.5 h-3.5" />
+                        </span>
+                        <span className="truncate">{t("msg.fork")}</span>
+                      </span>
+                    </button>
+                    {!isRunning && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          void switchBranch(entry.id, false).catch((err) =>
+                            appToast.error(err instanceof Error ? err.message : String(err))
+                          );
+                        }}
+                        className="dsw-composer-menu-item cursor-pointer"
+                      >
+                        <span className="dsw-composer-menu-main">
+                          <span className="dsw-composer-menu-icon">
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </span>
+                          <span className="truncate">{t("msg.jump")}</span>
+                        </span>
+                      </button>
+                    )}
+                    {!isRunning && currentSessionId && turnUserEntryId && (
+                      <>
+                        <div className="dsw-composer-menu-sep" role="separator" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setMoreOpen(false);
+                            setRewindReq({
+                              mode: "delete",
+                              sessionId: currentSessionId,
+                              sessionPath: currentSessionPath,
+                              entryId: turnUserEntryId,
+                              title: (turnUserText || copyText).slice(0, 60) || "Delete turn",
+                            });
+                          }}
+                          className="dsw-composer-menu-item text-danger hover:bg-danger-bg hover:text-danger cursor-pointer"
+                        >
+                          <span className="dsw-composer-menu-main">
+                            <span className="dsw-composer-menu-icon !bg-danger-bg !text-danger">
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </span>
+                            <span className="truncate">{t("chat.action.deleteTurn")}</span>
+                          </span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
             )}
           </>
         )
@@ -997,6 +1074,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
 
   const isAborted = message.stopReason === "aborted";
   const showAbortedBadge = isAborted && !suppressAbortedNote;
+  const hasProse = message.content.some((part) => part.type === "text" && part.text.trim().length > 0);
 
   if (
     isAborted &&
@@ -1014,7 +1092,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
       }`}
     >
       {label && (
-        <span className="self-start inline-flex items-center gap-1 rounded-full bg-accent-subtle px-2 py-0.5 text-[10px] text-accent">
+        <span className="pragent-bookmark-pill self-start inline-flex items-center gap-1 rounded-full bg-accent-subtle px-2 py-0.5 text-[10px] text-accent">
           <Bookmark className="w-2.5 h-2.5" />
           {label}
         </span>
@@ -1034,6 +1112,9 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
         <div className="mt-0.5 flex min-h-[28px] items-center justify-between gap-2">
           <div>{ActionBar}</div>
           <div className="ml-auto flex items-center gap-2">
+            {hasProse && !isAborted && (
+              <span aria-hidden="true" className="pragent-reply-colophon select-none" />
+            )}
             {turnUsage && <TurnUsageBadge usage={turnUsage} />}
             {msgClock && (
               <span className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity font-mono text-[10.5px] text-tx-muted tabular-nums select-none">
@@ -1102,20 +1183,20 @@ const UserImageGallery: React.FC<{
             onClick={() => onPreview({ data: im.data, mimeType: im.mimeType })}
             onContextMenu={copyImageOnContextMenu}
             aria-label={previewLabel}
-            className="group/img relative block w-fit max-w-full overflow-hidden rounded-xl border-[0.5px] border-bd-strong bg-surface/50 cursor-zoom-in transition hover:border-accent/60"
+            className="group/img relative block w-fit max-w-full overflow-hidden rounded-xl border-[0.5px] border-bd-strong/85 bg-surface/50 shadow-[0_2px_8px_rgba(0,0,0,0.07)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_2px_10px_rgba(0,0,0,0.3)] cursor-zoom-in transition-[border-color,box-shadow] hover:border-accent/60"
           >
             <img
               src={toImageDataUrl(im)}
               alt="attachment"
               className={
                 single
-                  ? "block max-h-64 max-w-[min(100%,340px)] object-contain transition-transform duration-150 group-hover/img:scale-[1.01]"
-                  : "block h-24 w-24 sm:h-28 sm:w-28 object-cover transition-transform duration-150 group-hover/img:scale-[1.03]"
+                  ? "block max-h-64 max-w-[min(100%,340px)] object-contain transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover/img:scale-[1.015]"
+                  : "block h-24 w-24 sm:h-28 sm:w-28 object-cover transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover/img:scale-[1.03]"
               }
             />
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute bottom-1.5 right-1.5 grid h-6 w-6 place-items-center rounded-full bg-black/55 text-white opacity-0 transition-opacity group-hover/img:opacity-100"
+              className="pointer-events-none absolute bottom-1.5 right-1.5 grid h-6 w-6 place-items-center rounded-full border border-white/15 bg-black/50 text-white backdrop-blur-md opacity-0 transition-opacity group-hover/img:opacity-100"
             >
               <ZoomIn className="h-3.5 w-3.5" />
             </span>

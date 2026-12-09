@@ -124,6 +124,8 @@ export default function RemoteWorkspaceDialog({ mode, onClose }: { mode: "wsl" |
         setFiles(tree);
         setPreview(undefined);
       } else if (path) {
+        // 切换文件时先清空旧预览，读取失败时不能把上一个文件的内容留在面板里。
+        setPreview(undefined);
         const result = await api.remoteWorkspacePreview(connection.connectionId, path);
         if (!closed.current) setPreview(result);
       }

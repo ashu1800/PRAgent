@@ -44,6 +44,28 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
       aria-labelledby={`${formId}-title`}
       tabIndex={-1}
       data-task-reminder={taskReminderKey({ kind: "question", id: request.requestId })}
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+        const target = event.target as HTMLElement | null;
+        if (
+          target?.tagName !== "TEXTAREA" &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.altKey &&
+          /^[1-9]$/.test(event.key)
+        ) {
+          const opt = request.question.options[Number(event.key) - 1];
+          if (opt) {
+            event.preventDefault();
+            setOptionId(opt.id);
+          }
+          return;
+        }
+        if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !tooLong && (optionId || answer)) {
+          event.preventDefault();
+          void submit({ type: "answer", optionId, text: answer || undefined });
+        }
+      }}
       onSubmit={(event) => {
         event.preventDefault();
         if (!tooLong && (optionId || answer)) {
@@ -76,7 +98,7 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
             className="overflow-hidden rounded-xl border-[0.5px] border-bd-subtle bg-canvas divide-y-[0.5px] divide-bd-subtle"
           >
             <legend className="sr-only">{t("question.options")}</legend>
-            {request.question.options.map((option) => {
+            {request.question.options.map((option, idx) => {
               const selected = optionId === option.id;
               return (
                 <label
@@ -113,6 +135,14 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
                       </span>
                     )}
                   </span>
+                  {idx < 9 && (
+                    <kbd
+                      aria-hidden="true"
+                      className="shrink-0 rounded border border-bd-subtle bg-surface px-1.5 py-0 font-mono text-[10px] leading-4 text-tx-muted"
+                    >
+                      {idx + 1}
+                    </kbd>
+                  )}
                 </label>
               );
             })}

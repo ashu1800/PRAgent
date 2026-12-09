@@ -109,7 +109,7 @@ export const TurnUsageBadge: React.FC<{ usage: TurnUsageSummary }> = ({ usage })
           setOpen((v) => !v);
         }}
         aria-expanded={open}
-        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-mono text-tx-muted hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer tabular-nums"
+        className="pragent-usage-badge inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-mono text-tx-muted hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer tabular-nums"
       >
         <BarChart2 className="h-3 w-3 text-tx-tertiary" />
         <span>{formatContextTokens(totalTokens)}</span>
@@ -130,7 +130,7 @@ export const TurnUsageBadge: React.FC<{ usage: TurnUsageSummary }> = ({ usage })
               left: menuStyle.left,
               maxHeight: menuStyle.maxHeight,
             }}
-            className="pragent-animate-popover fixed z-50 w-[252px] overflow-y-auto rounded-2xl border-[0.5px] border-bd-strong bg-elevated p-3 text-[11.5px] dsw-shadow-popover"
+            className="pragent-usage-popover pragent-animate-popover fixed z-50 w-[252px] overflow-y-auto rounded-[var(--ui-radius-popover)] border-[0.5px] border-bd-strong bg-elevated p-3 text-[11.5px] dsw-shadow-popover"
           >
             <div className="mb-2 flex items-center justify-between text-[12px] font-medium text-tx-primary">
               <span>{t("chat.usage.title")}</span>

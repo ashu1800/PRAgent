@@ -1,5 +1,6 @@
 import { createHighlighterCore, type HighlighterCore } from "shiki/core";
 import { createOnigurumaEngine } from "shiki/engine/oniguruma";
+import type { PalettePreset } from "./experiencePrefs";
 
 // `shiki/core` + explicit theme/lang imports: the root `shiki` entry is `bundle-full`, which
 // emits all 70 themes as chunks and inlines the 466 KB oniguruma wasm as base64.
@@ -79,6 +80,40 @@ const MAX_HIGHLIGHT_CACHE_BYTES = 4 * 1024 * 1024;
 const highlightCache = new Map<string, { html: string; bytes: number }>();
 let highlightCacheBytes = 0;
 
+const PALETTE_SHIKI_THEMES: Record<PalettePreset, { light: string; dark: string }> = {
+  claude: { light: "vitesse-light", dark: "vesper" },
+  deepseek: { light: "github-light-default", dark: "tokyo-night" },
+  parchment: { light: "gruvbox-light-soft", dark: "gruvbox-dark-soft" },
+  forest: { light: "everforest-light", dark: "everforest-dark" },
+  dusk: { light: "catppuccin-latte", dark: "catppuccin-mocha" },
+  rose: { light: "rose-pine-dawn", dark: "rose-pine-moon" },
+};
+
+const THEME_LOADERS: Record<string, () => Promise<{ default: unknown }>> = {
+  "vitesse-light": () => import("shiki/themes/vitesse-light.mjs"),
+  vesper: () => import("shiki/themes/vesper.mjs"),
+  "github-light-default": () => import("shiki/themes/github-light-default.mjs"),
+  "tokyo-night": () => import("shiki/themes/tokyo-night.mjs"),
+  "gruvbox-light-soft": () => import("shiki/themes/gruvbox-light-soft.mjs"),
+  "gruvbox-dark-soft": () => import("shiki/themes/gruvbox-dark-soft.mjs"),
+  "everforest-light": () => import("shiki/themes/everforest-light.mjs"),
+  "everforest-dark": () => import("shiki/themes/everforest-dark.mjs"),
+  "catppuccin-latte": () => import("shiki/themes/catppuccin-latte.mjs"),
+  "catppuccin-mocha": () => import("shiki/themes/catppuccin-mocha.mjs"),
+  "rose-pine-dawn": () => import("shiki/themes/rose-pine-dawn.mjs"),
+  "rose-pine-moon": () => import("shiki/themes/rose-pine-moon.mjs"),
+};
+
+const inFlightThemes = new Map<string, Promise<void>>();
+
+export function resolveShikiThemeName(
+  themeMode: "light" | "dark",
+  palettePreset: PalettePreset = "claude"
+): string {
+  const pair = PALETTE_SHIKI_THEMES[palettePreset] ?? PALETTE_SHIKI_THEMES.claude;
+  return themeMode === "dark" ? pair.dark : pair.light;
+}
+
 function hashCodeKey(code: string): string {
   // Dual 32-bit FNV-1a/DJB hashes + length prevent pinning 40KB source strings in Map keys.
   let h1 = 0x811c9dc5;
@@ -103,7 +138,7 @@ function evictOldestHighlight() {
 function getHighlighter(): Promise<HighlighterCore> {
   if (!highlighterPromise) {
     highlighterPromise = createHighlighterCore({
-      themes: [import("shiki/themes/github-light.mjs"), import("shiki/themes/github-dark.mjs")],
+      themes: [],
       langs: PRELOADED_LANGS.map((l) => import(`shiki/langs/${l}.mjs`)),
       engine: getEngine(),
     }).catch((err) => {
@@ -112,6 +147,22 @@ function getHighlighter(): Promise<HighlighterCore> {
     });
   }
   return highlighterPromise;
+}
+
+async function ensureThemeLoaded(hl: HighlighterCore, themeName: string): Promise<void> {
+  if (hl.getLoadedThemes().includes(themeName)) return;
+  let pending = inFlightThemes.get(themeName);
+  if (!pending) {
+    const loader = THEME_LOADERS[themeName];
+    if (!loader) throw new Error(`Unknown Shiki theme: ${themeName}`);
+    pending = loader()
+      .then((mod) => hl.loadTheme(mod.default as never))
+      .finally(() => {
+        inFlightThemes.delete(themeName);
+      });
+    inFlightThemes.set(themeName, pending);
+  }
+  await pending;
 }
 
 export function inferLangFromPath(path: string): string {
@@ -215,13 +266,15 @@ function enqueueHighlight<T>(work: () => T): Promise<T> {
 export function peekHighlightedHtml(
   code: string,
   lang: string,
-  themeMode: "light" | "dark"
+  themeMode: "light" | "dark",
+  palettePreset: PalettePreset = "claude"
 ): string | null {
   const normalized = lang.toLowerCase();
   if (!normalized || normalized === "text" || normalized === "plain") {
     return null;
   }
-  const cacheKey = `${themeMode}:${normalized}:${hashCodeKey(code)}`;
+  const shikiTheme = resolveShikiThemeName(themeMode, palettePreset);
+  const cacheKey = `${shikiTheme}:${normalized}:${hashCodeKey(code)}`;
   const cached = highlightCache.get(cacheKey);
   if (cached !== undefined) {
     highlightCache.delete(cacheKey);
@@ -234,13 +287,15 @@ export function peekHighlightedHtml(
 export async function highlightCodeHtml(
   code: string,
   lang: string,
-  themeMode: "light" | "dark"
+  themeMode: "light" | "dark",
+  palettePreset: PalettePreset = "claude"
 ): Promise<string | null> {
   const normalized = lang.toLowerCase();
   if (!normalized || normalized === "text" || normalized === "plain") {
     return null;
   }
-  const cacheKey = `${themeMode}:${normalized}:${hashCodeKey(code)}`;
+  const shikiTheme = resolveShikiThemeName(themeMode, palettePreset);
+  const cacheKey = `${shikiTheme}:${normalized}:${hashCodeKey(code)}`;
   const cached = highlightCache.get(cacheKey);
   if (cached !== undefined) {
     // Refresh LRU order without reallocating the HTML payload.
@@ -250,6 +305,7 @@ export async function highlightCodeHtml(
   }
   try {
     const hl = await getHighlighter();
+    await ensureThemeLoaded(hl, shikiTheme);
     const loaded = hl.getLoadedLanguages();
     if (!loaded.includes(normalized)) {
       const loader = ON_DEMAND_LANGS[normalized];
@@ -264,7 +320,7 @@ export async function highlightCodeHtml(
     const html = await enqueueHighlight(() =>
       hl.codeToHtml(code, {
         lang: normalized,
-        theme: themeMode === "dark" ? "github-dark" : "github-light",
+        theme: shikiTheme,
       })
     );
     const entryBytes = html.length * 2;

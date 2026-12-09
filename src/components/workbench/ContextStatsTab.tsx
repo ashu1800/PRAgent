@@ -4,6 +4,7 @@ import { useSessionStore } from "@/stores/useSessionStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useI18n } from "@/lib/i18n";
 import { computeCacheHitRatePct, formatCacheHitRate } from "@/lib/agentHelpers";
+import { formatContextTokens, getContextBreakdown } from "@/lib/contextStats";
 import { safeCopyText } from "@/lib/clipboard";
 import { api } from "@/lib/tauri";
 import type { RunReport } from "@/types/ipc";
@@ -93,6 +94,7 @@ export const ContextStatsTab: React.FC = () => {
 
   const pct = Math.min(100, Math.round(contextStats.usageRatio * 100));
   const cs = contextStats;
+  const breakdown = getContextBreakdown(cs);
   const uncachedIn = cs.uncachedInputTokens ?? 0;
   const cacheRead = cs.cacheReadTokens ?? 0;
   const cacheWrite = cs.cacheWriteTokens ?? 0;
@@ -111,13 +113,67 @@ export const ContextStatsTab: React.FC = () => {
             {cs.estimatedTokens.toLocaleString(locale)} / {cs.contextWindow.toLocaleString(locale)} ({pct}%)
           </span>
         </div>
-        <div className="h-2 w-full rounded-full bg-surface overflow-hidden">
-          <div
-            style={{ width: `${pct}%` }}
-            className={`h-full rounded-full transition-all ${
-              pct > 85 ? "bg-danger" : pct > 65 ? "bg-warning" : "bg-accent"
-            }`}
-          />
+        <div className="flex h-2 w-full rounded-full bg-surface overflow-hidden">
+          {breakdown.systemPromptPct > 0 && (
+            <div
+              style={{
+                width: `${breakdown.systemPromptPct}%`,
+                backgroundColor: "var(--dsh-claude-context-system, var(--ui-success))",
+              }}
+              className="h-full transition-all"
+            />
+          )}
+          {breakdown.toolsPct > 0 && (
+            <div
+              style={{
+                width: `${breakdown.toolsPct}%`,
+                backgroundColor: "var(--dsh-claude-context-tools, var(--ui-warning))",
+              }}
+              className="h-full transition-all"
+            />
+          )}
+          {breakdown.messagesPct > 0 && (
+            <div
+              style={{
+                width: `${breakdown.messagesPct}%`,
+                backgroundColor:
+                  pct > 85
+                    ? "var(--dsh-claude-context-ring-danger, var(--ui-danger))"
+                    : "var(--dsh-claude-context-messages, var(--ui-accent))",
+              }}
+              className="h-full transition-all"
+            />
+          )}
+        </div>
+        <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[10.5px] text-tx-secondary tabular-nums">
+          <div className="flex items-center justify-between gap-1">
+            <span className="inline-flex items-center gap-1.5 truncate">
+              <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: "var(--dsh-claude-context-system, var(--ui-success))" }} />
+              <span className="truncate">{t("stats.ctxSystemPrompt")}</span>
+            </span>
+            <span className="font-mono text-tx-muted">{formatContextTokens(breakdown.systemPromptTokens)}</span>
+          </div>
+          <div className="flex items-center justify-between gap-1">
+            <span className="inline-flex items-center gap-1.5 truncate">
+              <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: "var(--dsh-claude-context-tools, var(--ui-warning))" }} />
+              <span className="truncate">{t("stats.ctxToolsDef")}</span>
+            </span>
+            <span className="font-mono text-tx-muted">{formatContextTokens(breakdown.toolsTokens)}</span>
+          </div>
+          <div className="flex items-center justify-between gap-1">
+            <span className="inline-flex items-center gap-1.5 truncate">
+              <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: "var(--dsh-claude-context-messages, var(--ui-accent))" }} />
+              <span className="truncate">{t("stats.ctxConversation")}</span>
+            </span>
+            <span className="font-mono text-tx-muted">{formatContextTokens(breakdown.messagesTokens)}</span>
+          </div>
+          <div className="flex items-center justify-between gap-1">
+            <span className="inline-flex items-center gap-1.5 truncate">
+              <span className="h-1.5 w-1.5 rounded-full shrink-0 bg-bd-strong" />
+              <span className="truncate">{t("stats.ctxFreeSpace")}</span>
+            </span>
+            <span className="font-mono text-tx-muted">{formatContextTokens(breakdown.freeTokens)}</span>
+          </div>
         </div>
         <div className="flex items-center justify-between text-[11px] text-tx-muted">
           <span>{t("ctx.compactions", { count: cs.compactionCount })}</span>

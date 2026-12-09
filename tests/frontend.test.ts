@@ -124,7 +124,7 @@ import {
 } from "../src/lib/layout.ts";
 import { filterAndRankPaletteItems } from "../src/lib/commandPalette.ts";
 import { appToast, useToastStore } from "../src/lib/toast.ts";
-import { peekHighlightedHtml } from "../src/lib/shiki.ts";
+import { peekHighlightedHtml, resolveShikiThemeName } from "../src/lib/shiki.ts";
 import {
   resolveSidebarSessionBadge,
   shouldSendSystemNotification,
@@ -2581,6 +2581,21 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
   it("returns null synchronously from peekHighlightedHtml for plain or uncached code", () => {
     assert.equal(peekHighlightedHtml("hello", "plain", "dark"), null);
     assert.equal(peekHighlightedHtml("const uncached = 42;", "typescript", "dark"), null);
+  });
+
+  it("maps each of the 6 palette presets to curated light/dark Shiki themes", () => {
+    assert.equal(resolveShikiThemeName("light", "claude"), "vitesse-light");
+    assert.equal(resolveShikiThemeName("dark", "claude"), "vesper");
+    assert.equal(resolveShikiThemeName("light", "deepseek"), "github-light-default");
+    assert.equal(resolveShikiThemeName("dark", "deepseek"), "tokyo-night");
+    assert.equal(resolveShikiThemeName("light", "parchment"), "gruvbox-light-soft");
+    assert.equal(resolveShikiThemeName("dark", "parchment"), "gruvbox-dark-soft");
+    assert.equal(resolveShikiThemeName("light", "forest"), "everforest-light");
+    assert.equal(resolveShikiThemeName("dark", "forest"), "everforest-dark");
+    assert.equal(resolveShikiThemeName("light", "dusk"), "catppuccin-latte");
+    assert.equal(resolveShikiThemeName("dark", "dusk"), "catppuccin-mocha");
+    assert.equal(resolveShikiThemeName("light", "rose"), "rose-pine-dawn");
+    assert.equal(resolveShikiThemeName("dark", "rose"), "rose-pine-moon");
   });
 
   it("extracts normalized bashCommandTitle from description/title and streaming args", () => {

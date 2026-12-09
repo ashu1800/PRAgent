@@ -41,6 +41,7 @@ export const DEFAULT_HOTKEYS = {
   openTree: "Mod+Shift+T",
   openSettings: "Mod+,",
   compactSession: "Mod+Shift+C",
+  focusComposer: "Mod+L",
   abortRun: "Escape",
 } as const;
 

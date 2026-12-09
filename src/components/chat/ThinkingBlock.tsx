@@ -1,6 +1,8 @@
 import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Atom, ChevronUp } from "lucide-react";
+import { Check, ChevronUp, Copy } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import type { PalettePreset } from "@/lib/experiencePrefs";
+import { safeCopyText } from "@/lib/clipboard";
 import { markUserLayoutIntent } from "@/lib/layoutIntent";
 import { isMotionReduced } from "@/lib/motion";
 import { extractThinkingPreview, formatThinkingDuration } from "@/lib/agentHelpers";
@@ -46,21 +48,65 @@ function latestCompletedParagraphFirstLine(text: string): string {
   return extractThinkingPreview(normalized);
 }
 
-const DeepThinkingGlyph: React.FC<{ className?: string }> = ({ className = "w-3.5 h-3.5" }) => (
-  <svg
-    viewBox="0 0 16 16"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth={1.45}
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    className={className}
-    aria-hidden="true"
-  >
-    <path d="M2.5 5.5 7.5 3l3.2 3.2L13.5 5l-2 5.2-4.8 2.8-2.4-2.4z" />
-    <path d="M7.5 3v4.8l3.2-1.6" />
-  </svg>
-);
+const PaletteThinkingGlyph: React.FC<{
+  palettePreset: PalettePreset;
+  className?: string;
+}> = ({ palettePreset, className = "w-3.5 h-3.5" }) => {
+  if (palettePreset === "deepseek") {
+    return (
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.35} strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+        <path d="M8 2.2 13 5.1v5.8L8 13.8 3 10.9V5.1L8 2.2Z" />
+        <circle cx="8" cy="8" r="1.6" fill="currentColor" stroke="none" />
+      </svg>
+    );
+  }
+  if (palettePreset === "parchment") {
+    return (
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.35} strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+        <path d="M12.5 2.5C9 2.5 6.3 5 5.4 8.3l-.9 3.2 3.2-.9C11 9.7 13.5 7 13.5 3.5l-1-1Z" />
+        <path d="M4.5 11.5 2.5 13.5M7.2 8.8l1.6-1.6" />
+      </svg>
+    );
+  }
+  if (palettePreset === "forest") {
+    return (
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.35} strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+        <path d="M8 13.5V7.5M8 7.5C8 4.6 10.2 3 13 3c0 2.8-1.6 5-5 5ZM8 9.2C8 6.8 6 5.4 3.4 5.4c0 2.4 1.4 4.2 4.6 4.2" />
+      </svg>
+    );
+  }
+  if (palettePreset === "dusk") {
+    return (
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.35} strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+        <path d="M9.6 2.8a5.2 5.2 0 1 0 3.6 8.8A4.2 4.2 0 0 1 9.6 2.8Z" />
+        <path d="M11.6 4.2v2.2M10.5 5.3h2.2" />
+      </svg>
+    );
+  }
+  if (palettePreset === "rose") {
+    return (
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.35} strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+        <path d="M8 2.4 12.6 7 8 13.6 3.4 7 8 2.4Z" />
+        <path d="M3.4 7h9.2M8 2.4 6.1 7 8 13.6 9.9 7 8 2.4" />
+      </svg>
+    );
+  }
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.45}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <path d="M2.5 5.5 7.5 3l3.2 3.2L13.5 5l-2 5.2-4.8 2.8-2.4-2.4z" />
+      <path d="M7.5 3v4.8l3.2-1.6" />
+    </svg>
+  );
+};
 
 export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
   ({ thinking, isStreaming = false, startedAt, durationMs, inProcessColumn = false }) => {
@@ -71,8 +117,10 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
     const [contentSettled, setContentSettled] = useState(!isStreaming);
     const [manualScrollMode, setManualScrollMode] = useState(false);
     const [scrolledFromTop, setScrolledFromTop] = useState(false);
+    const [copiedThinking, setCopiedThinking] = useState(false);
     const [nowMs, setNowMs] = useState(() => Date.now());
 
+    const palettePreset = useAppStore((s) => s.experience.palettePreset);
     const reasoningStepped = useAppStore((s) => s.experience.reasoningStepped);
     useEffect(() => {
       // Covers both user opens and the automatic expand when streaming starts.
@@ -315,7 +363,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
               expanded ? (
                 <ChevronUp className="w-3.5 h-3.5 shrink-0 text-tx-muted" />
               ) : (
-                <Atom className="w-3.5 h-3.5 shrink-0 text-tx-muted" />
+                <PaletteThinkingGlyph palettePreset={palettePreset} className="w-3.5 h-3.5 shrink-0 text-tx-muted" />
               )
             )}
             <span className="shrink-0">
@@ -335,23 +383,46 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
         <Collapse open={expanded} onExited={() => setContentSettled(true)}>
           <div className="mt-0.5 flex flex-col">
             {!inProcessColumn && (
-              <button
-                type="button"
-                onClick={toggleExpanded}
-                aria-expanded={expanded}
-                className={`flex items-center gap-1.5 pl-5 py-0.5 text-[13px] leading-[22px] transition-colors self-start cursor-pointer ${
-                  isStreaming
-                    ? "text-tx-primary"
-                    : "text-tx-tertiary hover:text-tx-secondary"
-                }`}
-              >
-                <ChevronUp className="w-3.5 h-3.5 shrink-0 text-tx-muted" />
-                <span className="shrink-0">
-                  <TextShimmer active={isStreaming} shimmerText={headerTitle}>
-                    {headerTitle}
-                  </TextShimmer>
-                </span>
-              </button>
+              <div className="flex items-center justify-between gap-2 pl-5 pr-2">
+                <button
+                  type="button"
+                  onClick={toggleExpanded}
+                  aria-expanded={expanded}
+                  className={`flex items-center gap-1.5 py-0.5 text-[13px] leading-[22px] transition-colors cursor-pointer ${
+                    isStreaming
+                      ? "text-tx-primary"
+                      : "text-tx-tertiary hover:text-tx-secondary"
+                  }`}
+                >
+                  <ChevronUp className="w-3.5 h-3.5 shrink-0 text-tx-muted" />
+                  <span className="shrink-0">
+                    <TextShimmer active={isStreaming} shimmerText={headerTitle}>
+                      {headerTitle}
+                    </TextShimmer>
+                  </span>
+                </button>
+                {thinking.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void safeCopyText(thinking).then((ok) => {
+                        if (!ok) return;
+                        setCopiedThinking(true);
+                        window.setTimeout(() => setCopiedThinking(false), 1500);
+                      });
+                    }}
+                    aria-label={t("thinking.copy")}
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-tx-muted hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
+                  >
+                    {copiedThinking ? (
+                      <Check className="h-3 w-3 text-success" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    <span>{t(copiedThinking ? "code.copied" : "thinking.copy")}</span>
+                  </button>
+                )}
+              </div>
             )}
 
             <div
@@ -360,8 +431,9 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
               onScroll={handleScroll}
               data-scrolled-top={scrolledFromTop ? "true" : "false"}
               data-capped={inProcessColumn ? "true" : undefined}
-              className={`dsh-thinking-scroll max-h-[260px] overflow-y-auto overscroll-contain ${
-                inProcessColumn ? "pl-1 pr-2" : "pl-5 pr-2"
+              data-thinking-streaming={isStreaming ? "true" : undefined}
+              className={`dsh-thinking-scroll max-h-[260px] overflow-y-auto overscroll-contain border-l-2 border-accent/25 rounded-r-xl bg-surface/35 py-1.5 ${
+                inProcessColumn ? "ml-1 pl-2.5 pr-2" : "ml-5 pl-3 pr-2"
               } mt-0.5 text-[13px] leading-[1.65] text-tx-secondary whitespace-pre-wrap break-words [overflow-anchor:none]`}
             >
               {visibleText || "..."}
@@ -377,7 +449,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
 
         <Collapse open={isStreaming}>
           <div className="mt-1.5 border-t-[0.5px] border-bd-subtle pt-1.5 flex items-center gap-1.5 text-[13px] leading-[22px] text-accent tabular-nums">
-            <DeepThinkingGlyph className="w-3.5 h-3.5 shrink-0" />
+            <PaletteThinkingGlyph palettePreset={palettePreset} className="w-3.5 h-3.5 shrink-0" />
             <span>
               {t("thinking.deepExploring", {
                 duration: formatThinkingDuration(liveElapsedMs ?? 0, locale),

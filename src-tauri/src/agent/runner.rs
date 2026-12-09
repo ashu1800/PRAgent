@@ -1707,14 +1707,9 @@ async fn run_loop(
                     Ok(()) => StreamCollectOutcome::Success(msg),
                     Err(AppError::Aborted) => StreamCollectOutcome::Aborted(msg),
                     Err(AppError::Http(http_err)) if !handle.cancel.is_cancelled() => {
-                        // No Error event was collected, so only a non-empty message proves
-                        // that content already reached the UI.
-                        let emitted_output = match &msg {
-                            crate::llm::AgentMessage::Assistant { content, .. } => {
-                                !content.is_empty()
-                            }
-                            _ => false,
-                        };
+                        // No Error event was collected, so only visible text or tool calls prove
+                        // that user-facing output already reached the UI.
+                        let emitted_output = assistant_has_visible_output_or_tool_calls(&msg);
                         StreamCollectOutcome::Error {
                             message: format!("HTTP request error: {http_err}"),
                             retryable: true,
@@ -1777,6 +1772,36 @@ async fn run_loop(
                         emitted_output,
                     }
                 }
+            };
+
+            let outcome = match outcome {
+                StreamCollectOutcome::Success(msg) => {
+                    let msg_stop_reason = match &msg {
+                        AgentMessage::Assistant { stop_reason, .. } => {
+                            stop_reason.clone().unwrap_or(StopReason::Stop)
+                        }
+                        _ => StopReason::Stop,
+                    };
+                    if !assistant_has_visible_output_or_tool_calls(&msg)
+                        && !matches!(msg_stop_reason, StopReason::Aborted | StopReason::Error)
+                    {
+                        let message = if msg_stop_reason == StopReason::Length {
+                            "Model ran out of output tokens during reasoning before producing any text or tool calls".to_string()
+                        } else {
+                            "Model ended the turn without producing any text or tool calls"
+                                .to_string()
+                        };
+                        StreamCollectOutcome::Error {
+                            message,
+                            retryable: true,
+                            retry_after_ms: None,
+                            emitted_output: false,
+                        }
+                    } else {
+                        StreamCollectOutcome::Success(msg)
+                    }
+                }
+                other => other,
             };
 
             match outcome {
@@ -3423,10 +3448,11 @@ async fn collect_stream_events(
     let mut max_idx: usize = 0;
     let mut usage: Option<TokenUsage> = None;
     let mut stop_reason = StopReason::Stop;
-    let mut emitted_output = false;
+    let mut saw_any_event = false;
+    let mut emitted_visible_output = false;
 
     loop {
-        let idle_limit = if emitted_output {
+        let idle_limit = if saw_any_event {
             STREAM_IDLE_EVENT_TIMEOUT
         } else {
             STREAM_FIRST_OUTPUT_TIMEOUT
@@ -3448,14 +3474,14 @@ async fn collect_stream_events(
             _ = tokio::time::sleep(idle_limit) => {
                 let secs = idle_limit.as_secs();
                 return StreamCollectOutcome::Error {
-                    message: if emitted_output {
+                    message: if saw_any_event {
                         format!("Model stream stalled with no events for {secs}s")
                     } else {
                         format!("Model stream timed out waiting for first token ({secs}s)")
                     },
                     retryable: true,
                     retry_after_ms: None,
-                    emitted_output,
+                    emitted_output: emitted_visible_output,
                 };
             }
             item = rx.recv() => item,
@@ -3474,6 +3500,9 @@ async fn collect_stream_events(
                 if first_token_ms.is_none() {
                     first_token_ms = Some(stream_started.elapsed().as_millis() as u64);
                 }
+                if !delta.trim().is_empty() {
+                    emitted_visible_output = true;
+                }
                 max_idx = max_idx.max(content_index + 1);
                 match blocks.entry(content_index) {
                     std::collections::hash_map::Entry::Occupied(mut e) => {
@@ -3489,7 +3518,7 @@ async fn collect_stream_events(
                     content_index,
                     delta,
                 });
-                emitted_output = true;
+                saw_any_event = true;
             }
             LlmStreamEvent::ThinkingStart { content_index } => {
                 max_idx = max_idx.max(content_index + 1);
@@ -3500,7 +3529,7 @@ async fn collect_stream_events(
                         signature: None,
                     });
                 channel.send(AgentStreamEvent::ThinkingStart { content_index });
-                emitted_output = true;
+                saw_any_event = true;
             }
             LlmStreamEvent::ThinkingDelta {
                 content_index,
@@ -3530,7 +3559,7 @@ async fn collect_stream_events(
                     content_index,
                     delta,
                 });
-                emitted_output = true;
+                saw_any_event = true;
             }
             LlmStreamEvent::ThinkingSignature {
                 content_index,
@@ -3569,7 +3598,8 @@ async fn collect_stream_events(
                     tool_call_id: id,
                     tool_name: name,
                 });
-                emitted_output = true;
+                saw_any_event = true;
+                emitted_visible_output = true;
             }
             LlmStreamEvent::ToolCallArgsDelta {
                 content_index,
@@ -3584,7 +3614,8 @@ async fn collect_stream_events(
                     content_index,
                     partial_json,
                 });
-                emitted_output = true;
+                saw_any_event = true;
+                emitted_visible_output = true;
             }
             LlmStreamEvent::ToolCallEnd { content_index } => {
                 if let Some(PartialBlock::ToolCall { id, name, json_buf }) =
@@ -3614,7 +3645,7 @@ async fn collect_stream_events(
                     message,
                     retryable,
                     retry_after_ms,
-                    emitted_output,
+                    emitted_output: emitted_visible_output,
                 };
             }
         }
@@ -3641,6 +3672,17 @@ async fn collect_stream_events(
         Some(final_usage),
         stop_reason,
     ))
+}
+
+fn assistant_has_visible_output_or_tool_calls(msg: &AgentMessage) -> bool {
+    match msg {
+        AgentMessage::Assistant { content, .. } => content.iter().any(|part| match part {
+            AssistantContentPart::Text { text } => !text.trim().is_empty(),
+            AssistantContentPart::ToolCall { .. } => true,
+            AssistantContentPart::Thinking { .. } => false,
+        }),
+        _ => true,
+    }
 }
 
 fn finalize_assistant_msg(
@@ -4016,6 +4058,96 @@ mod tests {
         ])
         .await;
         assert!(matches!(outcome, StreamCollectOutcome::Success(_)));
+
+        // Thinking-only stream errors stay retryable because no visible text or tool call reached the UI.
+        let outcome = collect(vec![
+            LlmStreamEvent::ThinkingStart { content_index: 0 },
+            LlmStreamEvent::ThinkingDelta {
+                content_index: 0,
+                delta: "reasoning...".to_string(),
+            },
+            LlmStreamEvent::Error {
+                message: "truncated".to_string(),
+                retryable: true,
+                retry_after_ms: None,
+            },
+        ])
+        .await;
+        match outcome {
+            StreamCollectOutcome::Error { emitted_output, .. } => assert!(!emitted_output),
+            other => panic!("expected Error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn visible_output_guard_rejects_empty_or_thinking_only_messages() {
+        let empty = AgentMessage::Assistant {
+            content: vec![],
+            api: crate::config::models::ApiProtocol::OpenaiCompletions,
+            provider: "test".to_string(),
+            model: "m".to_string(),
+            usage: None,
+            stop_reason: Some(StopReason::Stop),
+            error_message: None,
+            timestamp: 0,
+        };
+        assert!(!assistant_has_visible_output_or_tool_calls(&empty));
+
+        let thinking_only = AgentMessage::Assistant {
+            content: vec![
+                AssistantContentPart::Thinking {
+                    thinking: "deep thought".to_string(),
+                    thinking_signature: None,
+                },
+                AssistantContentPart::Text {
+                    text: "   \n ".to_string(),
+                },
+            ],
+            api: crate::config::models::ApiProtocol::OpenaiCompletions,
+            provider: "test".to_string(),
+            model: "m".to_string(),
+            usage: None,
+            stop_reason: Some(StopReason::Stop),
+            error_message: None,
+            timestamp: 0,
+        };
+        assert!(!assistant_has_visible_output_or_tool_calls(&thinking_only));
+
+        let with_text = AgentMessage::Assistant {
+            content: vec![
+                AssistantContentPart::Thinking {
+                    thinking: "deep thought".to_string(),
+                    thinking_signature: None,
+                },
+                AssistantContentPart::Text {
+                    text: "Done".to_string(),
+                },
+            ],
+            api: crate::config::models::ApiProtocol::OpenaiCompletions,
+            provider: "test".to_string(),
+            model: "m".to_string(),
+            usage: None,
+            stop_reason: Some(StopReason::Stop),
+            error_message: None,
+            timestamp: 0,
+        };
+        assert!(assistant_has_visible_output_or_tool_calls(&with_text));
+
+        let with_tool = AgentMessage::Assistant {
+            content: vec![AssistantContentPart::ToolCall {
+                id: "c1".to_string(),
+                name: "read".to_string(),
+                arguments: serde_json::json!({}),
+            }],
+            api: crate::config::models::ApiProtocol::OpenaiCompletions,
+            provider: "test".to_string(),
+            model: "m".to_string(),
+            usage: None,
+            stop_reason: Some(StopReason::ToolUse),
+            error_message: None,
+            timestamp: 0,
+        };
+        assert!(assistant_has_visible_output_or_tool_calls(&with_tool));
     }
 
     #[test]

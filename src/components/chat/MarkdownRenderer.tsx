@@ -4,8 +4,21 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Check, Copy } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Flame,
+  Hash,
+  Info,
+  Lightbulb,
+  Sparkles,
+  WrapText,
+} from "lucide-react";
 import { highlightCodeHtml, peekHighlightedHtml } from "@/lib/shiki";
+import type { PalettePreset } from "@/lib/experiencePrefs";
 import { safeCopyText } from "@/lib/clipboard";
 import { copyImageOnContextMenu } from "@/lib/imageClipboard";
 import { splitStreamingMarkdownBlocks } from "@/lib/markdownBlocks";
@@ -151,26 +164,50 @@ function useThrottledText(value: string, delayMs: number): string {
   return delayMs <= 0 ? value : text;
 }
 
-const ALERT_STYLES: Record<GithubAlertKind, { border: string; label: string }> = {
+const ALERT_STYLES: Record<
+  GithubAlertKind,
+  {
+    border: string;
+    bg: string;
+    label: string;
+    labelKey: "alert.NOTE" | "alert.TIP" | "alert.IMPORTANT" | "alert.WARNING" | "alert.CAUTION";
+    Icon: React.FC<{ className?: string }>;
+  }
+> = {
   NOTE: {
-    border: "border-[#0969da] dark:border-[#1f6feb]",
+    border: "border-[#0969da] dark:border-[#388bfd]",
+    bg: "bg-[#0969da]/[0.055] dark:bg-[#388bfd]/[0.08]",
     label: "text-[#0969da] dark:text-[#388bfd]",
+    labelKey: "alert.NOTE",
+    Icon: Info,
   },
   TIP: {
-    border: "border-[#1a7f37] dark:border-[#3fb950]",
-    label: "text-[#1a7f37] dark:text-[#3fb950]",
+    border: "border-success",
+    bg: "bg-success-bg/55",
+    label: "text-success",
+    labelKey: "alert.TIP",
+    Icon: Lightbulb,
   },
   IMPORTANT: {
-    border: "border-[#8250df] dark:border-[#a371f7]",
-    label: "text-[#8250df] dark:text-[#a371f7]",
+    border: "border-accent",
+    bg: "bg-accent-subtle/45",
+    label: "text-accent",
+    labelKey: "alert.IMPORTANT",
+    Icon: Sparkles,
   },
   WARNING: {
-    border: "border-[#9a6700] dark:border-[#d29922]",
-    label: "text-[#9a6700] dark:text-[#d29922]",
+    border: "border-warning",
+    bg: "bg-warning-bg/60",
+    label: "text-warning",
+    labelKey: "alert.WARNING",
+    Icon: AlertTriangle,
   },
   CAUTION: {
-    border: "border-[#cf222e] dark:border-[#f85149]",
-    label: "text-[#cf222e] dark:text-[#f85149]",
+    border: "border-danger",
+    bg: "bg-danger-bg/60",
+    label: "text-danger",
+    labelKey: "alert.CAUTION",
+    Icon: Flame,
   },
 };
 
@@ -236,7 +273,7 @@ const MARKDOWN_COMPONENTS: Components = {
               title={title ?? alt ?? undefined}
               loading="lazy"
               onContextMenu={src ? copyImageOnContextMenu : undefined}
-              className="my-1.5 max-w-full rounded-lg border-[0.5px] border-bd-strong"
+              className="my-2 max-w-full rounded-xl border-[0.5px] border-bd-strong/80 shadow-[0_2px_10px_rgba(0,0,0,0.06)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_3px_12px_rgba(0,0,0,0.28)]"
             />
           ),
           ul: ({ children }) => (
@@ -301,13 +338,17 @@ const MARKDOWN_COMPONENTS: Components = {
                 : null;
             if (kind) {
               const tone = ALERT_STYLES[kind];
+              const AlertIcon = tone.Icon;
+              const labelText = translate(useAppStore.getState().locale, tone.labelKey);
               return (
                 <div
                   role="note"
-                  className={`my-1 border-l-[3px] ${tone.border} py-0.5 pl-3.5 pr-2 not-italic text-tx-primary space-y-1.5`}
+                  data-alert-kind={kind}
+                  className={`pragent-md-alert my-2 rounded-r-xl border-l-[3px] ${tone.border} ${tone.bg} py-2.5 pl-3.5 pr-3 not-italic text-tx-primary space-y-1.5`}
                 >
-                  <div className={`text-[12px] font-semibold tracking-wide leading-5 ${tone.label}`}>
-                    {kind}
+                  <div className={`pragent-md-alert-head flex items-center gap-1.5 text-[12px] font-semibold tracking-wide leading-5 ${tone.label}`}>
+                    <AlertIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                    <span>{labelText}</span>
                   </div>
                   {children}
                 </div>
@@ -320,7 +361,11 @@ const MARKDOWN_COMPONENTS: Components = {
           ),
           em: ({ children }) => <em className="text-tx-secondary italic">{children}</em>,
           del: ({ children }) => <del className="text-tx-muted line-through">{children}</del>,
-          hr: () => <hr />,
+          hr: () => (
+            <div role="separator" aria-orientation="horizontal" className="pragent-md-hr">
+              <span aria-hidden="true" className="pragent-md-hr-ornament" />
+            </div>
+          ),
           table: ({ children }) => <TableScrollFrame>{children}</TableScrollFrame>,
           th: ({ children, node: _node, className: _className, ...props }) => (
             <th {...props}>{children}</th>
@@ -471,8 +516,11 @@ const InlineCodeChip: React.FC<{
 };
 
 const TableScrollFrame: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { t } = useI18n();
   const scrollerRef = useRef<HTMLDivElement>(null);
+  const tableRef = useRef<HTMLTableElement>(null);
   const [edges, setEdges] = useState<{ left: boolean; right: boolean }>({ left: false, right: false });
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     const el = scrollerRef.current;
@@ -492,12 +540,38 @@ const TableScrollFrame: React.FC<{ children: React.ReactNode }> = ({ children })
     return () => ro.disconnect();
   }, [children]);
 
+  const handleCopyTsv = () => {
+    const tbl = tableRef.current;
+    if (!tbl) return;
+    const rows = Array.from(tbl.querySelectorAll("tr")).map((tr) =>
+      Array.from(tr.querySelectorAll("th,td"))
+        .map((cell) => (cell.textContent ?? "").replace(/\s+/g, " ").trim())
+        .join("\t")
+    );
+    if (rows.length === 0) return;
+    void safeCopyText(rows.join("\n")).then((ok) => {
+      if (!ok) return;
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    });
+  };
+
   return (
     <div
-      className="pragent-table-shell"
+      className="group/tbl pragent-table-shell"
       data-scroll-left={edges.left ? "true" : undefined}
       data-scroll-right={edges.right ? "true" : undefined}
     >
+      <button
+        type="button"
+        onClick={handleCopyTsv}
+        title={copied ? t("table.copied") : t("table.copyTsv")}
+        aria-label={copied ? t("table.copied") : t("table.copyTsv")}
+        className="absolute right-2 top-1.5 z-10 inline-flex items-center gap-1 rounded-md border border-bd-subtle bg-elevated/90 px-1.5 py-0.5 text-[10.5px] text-tx-secondary opacity-0 shadow-sm backdrop-blur-xs transition-opacity group-hover/tbl:opacity-100 focus-visible:opacity-100 hover:bg-hover hover:text-tx-primary cursor-pointer"
+      >
+        {copied ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
+        <span>{copied ? t("table.copied") : t("table.copyTsv")}</span>
+      </button>
       <div
         ref={scrollerRef}
         className="pragent-table-scroll"
@@ -508,25 +582,35 @@ const TableScrollFrame: React.FC<{ children: React.ReactNode }> = ({ children })
           setEdges((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
         }}
       >
-        <table className="pragent-md-table">{children}</table>
+        <table ref={tableRef} className="pragent-md-table">{children}</table>
       </div>
     </div>
   );
 };
 
+const CODE_COLLAPSE_THRESHOLD = 36;
+
 const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => {
   const resolvedTheme = useAppStore((s) => s.resolvedTheme);
+  const palettePreset = useAppStore((s) => s.experience.palettePreset);
   const streaming = React.useContext(StreamingContext);
+  const lines = useMemo(() => code.split("\n"), [code]);
+  const lineCount = lines.length;
+  const isLongBlock = !streaming && lineCount > CODE_COLLAPSE_THRESHOLD;
   const [copied, setCopied] = useState(false);
+  const [lineNumbers, setLineNumbers] = useState(() => lineCount >= 8);
+  const [wrapLines, setWrapLines] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const [highlighted, setHighlighted] = useState<{
     code: string;
     lang: string;
     theme: "light" | "dark";
+    palette: PalettePreset;
     html: string;
   } | null>(() => {
     if (streaming || code.length > 40_000) return null;
-    const html = peekHighlightedHtml(code, lang, resolvedTheme);
-    return html ? { code, lang, theme: resolvedTheme, html } : null;
+    const html = peekHighlightedHtml(code, lang, resolvedTheme, palettePreset);
+    return html ? { code, lang, theme: resolvedTheme, palette: palettePreset, html } : null;
   });
   const copyTimerRef = useRef<number | null>(null);
   const hasMountedRef = useRef(false);
@@ -541,22 +625,28 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
       return;
     }
 
-    const syncHtml = peekHighlightedHtml(code, lang, resolvedTheme);
+    const syncHtml = peekHighlightedHtml(code, lang, resolvedTheme, palettePreset);
     if (syncHtml) {
       setHighlighted((prev) =>
-        prev?.code === code && prev.lang === lang && prev.theme === resolvedTheme && prev.html === syncHtml
+        prev?.code === code &&
+        prev.lang === lang &&
+        prev.theme === resolvedTheme &&
+        prev.palette === palettePreset &&
+        prev.html === syncHtml
           ? prev
-          : { code, lang, theme: resolvedTheme, html: syncHtml }
+          : { code, lang, theme: resolvedTheme, palette: palettePreset, html: syncHtml }
       );
       hasMountedRef.current = true;
       return;
     }
 
     const runHighlight = () => {
-      highlightCodeHtml(code, lang, resolvedTheme)
+      highlightCodeHtml(code, lang, resolvedTheme, palettePreset)
         .then((out) => {
           if (!cancelled) {
-            setHighlighted(out ? { code, lang, theme: resolvedTheme, html: out } : null);
+            setHighlighted(
+              out ? { code, lang, theme: resolvedTheme, palette: palettePreset, html: out } : null
+            );
           }
         })
         .catch(() => {
@@ -577,7 +667,7 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [code, lang, resolvedTheme, streaming]);
+  }, [code, lang, resolvedTheme, palettePreset, streaming]);
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -614,33 +704,115 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
     highlighted &&
     highlighted.code === code &&
     highlighted.lang === lang &&
-    highlighted.theme === resolvedTheme
+    highlighted.theme === resolvedTheme &&
+    highlighted.palette === palettePreset
       ? highlighted.html
       : null;
 
   return (
-    <div className="md-code-block my-3 overflow-hidden rounded-[12px] border border-bd-subtle bg-code">
-      <div className="flex items-center justify-between border-b border-bd-subtle/80 bg-elevated px-3 py-1.5 text-[11px] text-tx-muted">
-        <span className="font-mono">{lang}</span>
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="inline-flex items-center gap-1 hover:text-tx-primary transition-colors cursor-pointer"
-        >
-          {copied ? <Check className="w-3 h-3 text-success" /> : <Copy className="w-3 h-3" />}
-          <span>{copied ? t("code.copied") : t("code.copy")}</span>
-        </button>
+    <div className="group/code md-code-block my-3 overflow-hidden rounded-[var(--ui-radius-card)] border border-bd-subtle bg-code shadow-[0_1px_3px_rgba(0,0,0,0.035)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_2px_8px_rgba(0,0,0,0.2)]">
+      <div className="pragent-code-header flex items-center justify-between gap-2 border-b border-bd-subtle/80 bg-elevated/90 px-3 py-1.5 text-[11px] text-tx-muted">
+        <div className="flex items-center gap-2 min-w-0">
+          <span aria-hidden="true" className="pragent-code-dot h-1.5 w-1.5 rounded-full bg-accent/70 shrink-0" />
+          <span className="pragent-code-lang font-mono font-medium text-tx-secondary truncate">{lang}</span>
+          {lineCount > 1 && (
+            <span className="font-mono text-[10px] text-tx-muted/80 tabular-nums shrink-0">
+              {t("code.linesCount", { count: lineCount })}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => setLineNumbers((v) => !v)}
+            title={t("code.lineNumbers")}
+            aria-label={t("code.lineNumbers")}
+            aria-pressed={lineNumbers}
+            className={`inline-flex h-5 w-5 items-center justify-center rounded-md transition-all cursor-pointer ${
+              lineNumbers
+                ? "bg-active text-tx-primary opacity-100"
+                : "opacity-35 group-hover/code:opacity-100 focus-visible:opacity-100 hover:bg-hover hover:text-tx-primary"
+            }`}
+          >
+            <Hash className="w-3 h-3" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setWrapLines((v) => !v)}
+            title={t(wrapLines ? "code.unwrap" : "code.wrap")}
+            aria-label={t(wrapLines ? "code.unwrap" : "code.wrap")}
+            aria-pressed={wrapLines}
+            className={`inline-flex h-5 w-5 items-center justify-center rounded-md transition-all cursor-pointer ${
+              wrapLines
+                ? "bg-active text-tx-primary opacity-100"
+                : "opacity-35 group-hover/code:opacity-100 focus-visible:opacity-100 hover:bg-hover hover:text-tx-primary"
+            }`}
+          >
+            <WrapText className="w-3 h-3" />
+          </button>
+          {isLongBlock && (
+            <button
+              type="button"
+              onClick={() => setCollapsed((v) => !v)}
+              title={collapsed ? t("code.expand", { count: lineCount }) : t("code.collapse")}
+              aria-label={collapsed ? t("code.expand", { count: lineCount }) : t("code.collapse")}
+              aria-expanded={!collapsed}
+              className="inline-flex h-5 items-center gap-0.5 rounded-md px-1 opacity-45 group-hover/code:opacity-100 focus-visible:opacity-100 hover:bg-hover hover:text-tx-primary transition-all cursor-pointer"
+            >
+              {collapsed ? <ChevronDown className="w-3 h-3" /> : <ChevronUp className="w-3 h-3" />}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="inline-flex h-5 items-center gap-1 rounded-md px-1.5 text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
+          >
+            {copied ? <Check className="w-3 h-3 text-success" /> : <Copy className="w-3 h-3" />}
+            <span>{copied ? t("code.copied") : t("code.copy")}</span>
+          </button>
+        </div>
       </div>
-      {html ? (
+      <div className="relative">
         <div
-          className="overflow-x-auto p-3 text-xs leading-relaxed [&>pre]:!bg-transparent [&>pre]:!m-0 [&>pre]:!p-0 [&_code]:font-mono"
-          dangerouslySetInnerHTML={{ __html: html }}
-        />
-      ) : (
-        <pre className="overflow-x-auto p-3 font-mono text-xs leading-relaxed text-tx-primary">
-          <code>{code}</code>
-        </pre>
-      )}
+          data-line-numbers={lineNumbers ? "true" : undefined}
+          data-wrap={wrapLines ? "true" : undefined}
+          className={`pragent-code-lines overflow-x-auto p-3 text-xs leading-relaxed ${
+            collapsed ? "max-h-[260px] overflow-y-hidden" : ""
+          }`}
+        >
+          {html ? (
+            <div
+              className="[&>pre]:!bg-transparent [&>pre]:!m-0 [&>pre]:!p-0 [&_code]:font-mono"
+              dangerouslySetInnerHTML={{ __html: html }}
+            />
+          ) : (
+            <pre className="font-mono text-xs leading-relaxed text-tx-primary">
+              <code>
+                {lineNumbers
+                  ? lines.map((line, i) => (
+                      <span key={i} className="line">
+                        {line}
+                        {i < lines.length - 1 ? "\n" : ""}
+                      </span>
+                    ))
+                  : code}
+              </code>
+            </pre>
+          )}
+        </div>
+        {collapsed && (
+          <div className="flex items-center justify-center border-t border-bd-subtle/70 bg-gradient-to-t from-elevated via-elevated/95 to-transparent py-1.5">
+            <button
+              type="button"
+              onClick={() => setCollapsed(false)}
+              className="inline-flex items-center gap-1 rounded-full border border-bd-subtle bg-surface px-3 py-0.5 text-[11px] font-medium text-tx-secondary hover:border-bd-strong hover:text-tx-primary transition-colors cursor-pointer"
+            >
+              <ChevronDown className="w-3 h-3" />
+              <span>{t("code.expand", { count: lineCount })}</span>
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   );
 };

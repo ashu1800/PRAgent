@@ -7,15 +7,10 @@ import "@xterm/xterm/css/xterm.css";
 import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
 import { useAppStore } from "@/stores/useAppStore";
+import { readXtermThemeFromCss } from "@/lib/xtermTheme";
 
 function readRemoteXtermTheme() {
-  const tokens = getComputedStyle(document.documentElement);
-  return {
-    background: tokens.getPropertyValue("--ui-term-bg").trim(),
-    foreground: tokens.getPropertyValue("--ui-term-fg").trim(),
-    cursor: tokens.getPropertyValue("--ui-term-cursor").trim(),
-    selectionBackground: tokens.getPropertyValue("--ui-term-selection").trim(),
-  };
+  return readXtermThemeFromCss();
 }
 
 export default function RemoteTerminal({ connectionId, mode }: { connectionId: string; mode: "wsl" | "ssh" }) {

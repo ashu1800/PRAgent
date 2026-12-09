@@ -321,7 +321,7 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
                   setOpen((value) => !value);
                 }}
                 aria-expanded={open}
-                className="group/task flex max-w-full items-center gap-1 self-start rounded-lg px-1 py-1 -mx-1 text-[13px] leading-5 text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-secondary"
+                className="pragent-task-toggle group/task flex max-w-full items-center gap-1.5 self-start rounded-lg px-1 py-1 -mx-1 text-[13px] leading-5 text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-secondary"
               >
                 <span className="truncate">
                   {isAbortedTurn
@@ -332,6 +332,20 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
                       ? t("chat.taskCompletedWithDuration", { duration })
                       : t("chat.taskCompleted")}
                 </span>
+                {turnDiffSummary && turnDiffSummary.fileCount > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="pragent-task-summary-pill inline-flex items-center gap-1.5 rounded-md bg-surface/80 px-1.5 py-0 font-mono text-[10.5px] leading-4 text-tx-muted tabular-nums shrink-0"
+                  >
+                    <span>{t("task.filesSummary", { count: turnDiffSummary.fileCount })}</span>
+                    {turnDiffSummary.addedLines > 0 && (
+                      <span className="text-success">+{turnDiffSummary.addedLines}</span>
+                    )}
+                    {turnDiffSummary.removedLines > 0 && (
+                      <span className="text-danger">−{turnDiffSummary.removedLines}</span>
+                    )}
+                  </span>
+                )}
                 <span className="text-tx-muted opacity-60 transition-opacity group-hover/task:opacity-100">
                   {open ? (
                     <ChevronDown className="h-3.5 w-3.5" />

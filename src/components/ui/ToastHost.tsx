@@ -31,13 +31,20 @@ const ToastCard: React.FC<{
         ? "text-danger"
         : "text-accent";
 
+  const barColor =
+    item.tone === "success"
+      ? "bg-success/75"
+      : item.tone === "error"
+        ? "bg-danger/75"
+        : "bg-accent/75";
+
   return (
     <div
       role={item.tone === "error" ? "alert" : "status"}
       data-toast-tone={item.tone}
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
-      className="pragent-animate-toast pointer-events-auto flex w-full items-start gap-2.5 rounded-xl border border-bd-strong bg-elevated/95 px-3 py-2.5 text-xs text-tx-primary dsw-shadow-popover backdrop-blur-sm"
+      className="pragent-toast-card pragent-animate-toast relative overflow-hidden pointer-events-auto flex w-full items-start gap-2.5 rounded-xl border border-bd-strong bg-elevated/95 px-3 py-2.5 text-xs text-tx-primary dsw-shadow-popover backdrop-blur-sm"
     >
       <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${iconColor}`} strokeWidth={1.75} />
       <div className="min-w-0 flex-1">
@@ -68,6 +75,16 @@ const ToastCard: React.FC<{
       >
         <X className="h-3.5 w-3.5" />
       </button>
+      {item.durationMs > 0 && (
+        <span
+          aria-hidden="true"
+          style={{
+            animationDuration: `${item.durationMs}ms`,
+            animationPlayState: paused ? "paused" : "running",
+          }}
+          className={`pragent-toast-bar pragent-toast-progress pointer-events-none absolute inset-x-0 bottom-0 h-[2px] ${barColor}`}
+        />
+      )}
     </div>
   );
 };
@@ -75,13 +92,14 @@ const ToastCard: React.FC<{
 export const ToastHost: React.FC = () => {
   const items = useToastStore((s) => s.items);
   const dismiss = useToastStore((s) => s.dismiss);
+  const visibleItems = items.slice(-3);
 
   return (
     <div
       aria-live="polite"
       className="pointer-events-none fixed right-4 top-[calc(var(--ui-titlebar-h)+10px)] z-[120] flex w-[min(22rem,calc(100vw-2rem))] flex-col gap-2"
     >
-      {items.map((item) => (
+      {visibleItems.map((item) => (
         <ToastCard key={item.id} item={item} onDismiss={dismiss} />
       ))}
     </div>

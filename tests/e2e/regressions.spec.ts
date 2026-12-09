@@ -290,7 +290,8 @@ test("Ctrl+B toggles sidebar outside terminal, and Alt+Arrows navigate session h
   await expect(sidebar).toBeVisible();
 
   await page.keyboard.press("Control+b");
-  await expect(sidebar).toHaveCount(0);
+  // 收起动画保留 aside 容器（宽度过渡到 0），因此断言不可见而非从 DOM 移除。
+  await expect(sidebar).toBeHidden();
 
   await page.keyboard.press("Control+b");
   await expect(sidebar).toBeVisible();
@@ -369,6 +370,15 @@ test("session archive action sits left of the menu and confirms before archiving
   await archive.click();
   const dialog = page.getByRole("alertdialog");
   await expect(dialog).toBeVisible();
+  const rowBox = await row.boundingBox();
+  const dialogBox = await dialog.boundingBox();
+  expect(rowBox).not.toBeNull();
+  expect(dialogBox).not.toBeNull();
+  expect(dialogBox!.width).toBeLessThanOrEqual(300);
+  expect(dialogBox!.x).toBeGreaterThanOrEqual(rowBox!.x + rowBox!.width);
+  expect(
+    Math.abs(dialogBox!.y + dialogBox!.height / 2 - (rowBox!.y + rowBox!.height / 2))
+  ).toBeLessThan(40);
   await expect(
     dialog.getByText("归档后可在「归档会话」中找回，确定要归档吗？")
   ).toBeVisible();
@@ -716,13 +726,13 @@ test("completed turn shows recorded file diffs and command exit code separately 
 
   await diffBtn.click();
   await expect(diffBtn).toHaveAttribute("aria-expanded", "true");
-  await receipt.getByRole("button", { name: /src\/lib\/format\.ts/ }).click();
+  await receipt.getByRole("button", { name: /^src\/lib\/format\.ts/ }).click();
   await expect(receipt.getByText(/Number\.isFinite\(ms\)/)).toBeVisible();
   await expect(receipt.getByText("退出码 0")).toBeVisible();
   await receipt.getByRole("button", { name: "仓库变更" }).click();
   const changes = page.getByRole("complementary").filter({ has: page.getByRole("tab", { name: "未暂存 (1)" }) });
   await expect(changes.getByText("Git 变更 (1)")).toBeVisible();
-  await expect(changes.getByRole("button", { name: /src\/lib\/format\.ts/ })).toBeVisible();
+  await expect(changes.getByRole("button", { name: /^src\/lib\/format\.ts/ })).toBeVisible();
 });
 
 test("Shift+Tab toggles plan mode while composer input is focused", async ({ page }) => {
@@ -1684,12 +1694,20 @@ test("frameless titlebar drags from empty space while controls and popovers stay
       };
       const titlebar = document.querySelector('[data-tauri-drag-region="deep"]');
       if (!titlebar) return null;
-      const blank = Array.from(titlebar.querySelectorAll("div")).find(
-        (el) => el.children.length === 0 && el.className.includes("flex-1")
+      const spacers = Array.from(titlebar.querySelectorAll("div")).filter(
+        (el) => el.children.length > 0 && el.className.includes("flex-1")
       );
+      // The center flex spacer hosts the command-palette pill; sample its empty padding.
+      const spacer = spacers[spacers.length - 1];
+      const blankTarget = spacer
+        ? document.elementFromPoint(
+            spacer.getBoundingClientRect().left + 2,
+            spacer.getBoundingClientRect().top + spacer.getBoundingClientRect().height / 2
+          )
+        : null;
       const titleButton = titlebar.querySelector("button[aria-haspopup='menu']");
       return {
-        blank: blank ? drags(blank) : null,
+        blank: blankTarget ? drags(blankTarget) : null,
         titleButton: titleButton ? drags(titleButton) : null,
       };
     });

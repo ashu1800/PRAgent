@@ -61,7 +61,7 @@ async function writeImageClipboard(source: ImageClipboardSource): Promise<boolea
 }
 
 /** Copies whatever is behind an `<img src>` value. */
-async function copyImageFromSrc(src: string): Promise<boolean> {
+export async function copyImageFromSrc(src: string): Promise<boolean> {
   const source = await resolveImageSource(src);
   if (!source) {
     appToast.error(copyMessageKey("imageCopy.failed"));

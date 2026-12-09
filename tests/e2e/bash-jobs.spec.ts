@@ -2,7 +2,8 @@ import { expect, test } from "@playwright/test";
 
 test("task panel shows owned jobs, refreshes logs and stops only the selected job", async ({ page }) => {
   await page.goto("/?scenario=session&jobs=sample", { waitUntil: "domcontentloaded" });
-  await page.getByRole("button", { name: "任务", exact: true }).first().click();
+  await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
+  await page.getByRole("tab", { name: "任务", exact: true }).click();
   const jobs = page.getByRole("region", { name: "Shell 后台作业" });
   await expect(jobs.getByText("退出码 7")).toBeVisible();
   const running = jobs.getByRole("button", { name: /pnpm test --watch.*build-worker/ });
@@ -38,7 +39,8 @@ test("task panel shows owned jobs, refreshes logs and stops only the selected jo
 
 test("shows an expired-job receipt without output or stop controls", async ({ page }) => {
   await page.goto("/?scenario=session&jobs=receipts");
-  await page.getByRole("button", { name: "任务", exact: true }).first().click();
+  await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
+  await page.getByRole("tab", { name: "任务", exact: true }).click();
   const receipts = page.getByRole("region", { name: "已保存的结束回执" });
   await expect(receipts).toContainText("退出码 9");
   await expect(receipts).toContainText("previous-run-id");

@@ -7,6 +7,7 @@ import type {
   HomeLayoutMode,
   PalettePreset,
   ProcessLayoutMode,
+  ProseFontMode,
   TurnNavPosition,
 } from "@/lib/experiencePrefs";
 
@@ -21,6 +22,8 @@ const PALETTE_PRESETS: ReadonlyArray<{
   canvasDark: string;
   surfaceLight: string;
   surfaceDark: string;
+  codeLight: string;
+  codeDark: string;
   inkLight: string;
   inkDark: string;
   radiusPx: number;
@@ -38,6 +41,8 @@ const PALETTE_PRESETS: ReadonlyArray<{
     canvasDark: "#191919",
     surfaceLight: "#fafafa",
     surfaceDark: "#242424",
+    codeLight: "#fcfbfa",
+    codeDark: "#212121",
     inkLight: "#161616",
     inkDark: "#fdfdfd",
     radiusPx: 7,
@@ -55,6 +60,8 @@ const PALETTE_PRESETS: ReadonlyArray<{
     canvasDark: "#13161d",
     surfaceLight: "#f1f4ff",
     surfaceDark: "#1b1e26",
+    codeLight: "#f6f8ff",
+    codeDark: "#10141c",
     inkLight: "#131416",
     inkDark: "#f4f9ff",
     radiusPx: 4,
@@ -72,6 +79,8 @@ const PALETTE_PRESETS: ReadonlyArray<{
     canvasDark: "#1d1a16",
     surfaceLight: "#efe7d4",
     surfaceDark: "#26221e",
+    codeLight: "#f3ecde",
+    codeDark: "#1a1713",
     inkLight: "#100c04",
     inkDark: "#fffef9",
     radiusPx: 4,
@@ -89,6 +98,8 @@ const PALETTE_PRESETS: ReadonlyArray<{
     canvasDark: "#151a17",
     surfaceLight: "#ebf3ec",
     surfaceDark: "#1d221f",
+    codeLight: "#f4f9f5",
+    codeDark: "#1a201c",
     inkLight: "#101310",
     inkDark: "#f7fffa",
     radiusPx: 9,
@@ -106,6 +117,8 @@ const PALETTE_PRESETS: ReadonlyArray<{
     canvasDark: "#18161f",
     surfaceLight: "#f1edf9",
     surfaceDark: "#23202d",
+    codeLight: "#f6f3fc",
+    codeDark: "#1b1826",
     inkLight: "#121116",
     inkDark: "#fcf9ff",
     radiusPx: 7,
@@ -123,6 +136,8 @@ const PALETTE_PRESETS: ReadonlyArray<{
     canvasDark: "#1d1618",
     surfaceLight: "#f7e6e8",
     surfaceDark: "#261e20",
+    codeLight: "#faf0f2",
+    codeDark: "#21181a",
     inkLight: "#140c0d",
     inkDark: "#fff9fc",
     radiusPx: 11,
@@ -176,6 +191,7 @@ export const ExperienceSettingsSection: React.FC = () => {
   const { locale, t } = useI18n();
   const isZh = locale === "zh-CN";
   const exp = useAppStore((s) => s.experience);
+  const fontSize = useAppStore((s) => s.fontSize);
   const resolvedTheme = useAppStore((s) => s.resolvedTheme);
   const setExperiencePrefs = useAppStore((s) => s.setExperiencePrefs);
   const isDark = resolvedTheme === "dark";
@@ -191,6 +207,31 @@ export const ExperienceSettingsSection: React.FC = () => {
 
   return (
     <div>
+      {/* Live Typography & Palette Specimen Card */}
+      <div className="mb-3 rounded-xl border border-bd-subtle bg-surface/85 p-3">
+        <div className="mb-2 flex items-center justify-between gap-2 text-[10.5px] font-medium text-tx-muted">
+          <span>{t("exp.previewLabel")}</span>
+          <span className="font-mono tabular-nums">
+            {fontSize}px · {exp.proseFont} · {exp.codeLigatures ? "liga" : "noliga"}
+          </span>
+        </div>
+        <div
+          className="prose-dsh space-y-1.5 rounded-lg border border-bd-subtle bg-canvas px-3 py-2.5 text-tx-primary"
+          style={{ fontSize: `${fontSize}px`, lineHeight: `${fontSize + 9}px` }}
+        >
+          <p className="m-0">
+            {t("exp.previewProse")}{" "}
+            <code className="pragent-file-chip font-mono text-[0.88em]">src/App.tsx</code>{" "}
+            <span className="font-mono text-[11px] tabular-nums">
+              <span className="text-success">+12</span> <span className="text-danger">−4</span>
+            </span>
+          </p>
+          <div className="flex items-center gap-2 rounded-md border border-bd-subtle bg-code px-2 py-1 font-mono text-[12px] text-tx-secondary">
+            <span>const check = (a, b) =&gt; a !== b &amp;&amp; a === c;</span>
+          </div>
+        </div>
+      </div>
+
       {/* 6 Color & Typography Presets Grid */}
       <div className="border-b border-bd-subtle py-3.5">
         <div className="text-[13px] font-medium text-tx-primary">
@@ -204,6 +245,7 @@ export const ExperienceSettingsSection: React.FC = () => {
             const active = exp.palettePreset === p.id;
             const canvas = isDark ? p.canvasDark : p.canvasLight;
             const surface = isDark ? p.surfaceDark : p.surfaceLight;
+            const code = isDark ? p.codeDark : p.codeLight;
             const ink = isDark ? p.inkDark : p.inkLight;
             return (
               <button
@@ -226,11 +268,17 @@ export const ExperienceSettingsSection: React.FC = () => {
                   }}
                 >
                   <div
-                    className="flex h-6 flex-1 items-center justify-between border px-2"
+                    className="flex h-6 flex-1 items-center justify-between gap-1.5 border px-2"
                     style={{
                       backgroundColor: surface,
                       borderColor: isDark ? "rgba(255,255,255,0.14)" : "rgba(0,0,0,0.1)",
                       borderRadius: `${p.radiusPx}px`,
+                      boxShadow:
+                        isDark && p.id === "dusk"
+                          ? "inset 0 1px 0 rgba(195,175,255,0.18)"
+                          : p.id === "parchment"
+                            ? `inset 2px 0 0 ${p.accent}`
+                            : undefined,
                     }}
                   >
                     <span
@@ -246,10 +294,28 @@ export const ExperienceSettingsSection: React.FC = () => {
                       Aa
                     </span>
                     <span
+                      className="h-2.5 flex-1 rounded-[3px] border"
+                      style={{
+                        backgroundColor: code,
+                        borderColor:
+                          p.id === "deepseek"
+                            ? `${p.accent}44`
+                            : isDark
+                              ? "rgba(255,255,255,0.08)"
+                              : "rgba(0,0,0,0.07)",
+                      }}
+                    />
+                    <span
                       className="h-2.5 w-2.5 shrink-0"
                       style={{
                         backgroundColor: p.accent,
-                        borderRadius: `${Math.max(2, Math.round(p.radiusPx / 2))}px`,
+                        borderRadius:
+                          p.id === "deepseek"
+                            ? "1.5px"
+                            : p.id === "forest" || p.id === "rose"
+                              ? "999px"
+                              : `${Math.max(2, Math.round(p.radiusPx / 2))}px`,
+                        transform: p.id === "deepseek" ? "rotate(45deg) scale(0.82)" : undefined,
                       }}
                     />
                   </div>
@@ -358,6 +424,37 @@ export const ExperienceSettingsSection: React.FC = () => {
         </div>
       </div>
 
+      {/* Prose Font Style */}
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-bd-subtle py-3.5">
+        <div className="min-w-0 flex-1 pr-4">
+          <div className="text-[13px] font-medium text-tx-primary">
+            {t("settings.experience.proseFont")}
+          </div>
+          <div className="mt-0.5 text-[12px] text-tx-muted">
+            {t("exp.proseFontDesc")}
+          </div>
+        </div>
+        <div className={segmentedWrap} role="group" aria-label={t("settings.experience.proseFont")}>
+          {(
+            [
+              { id: "auto", label: t("exp.proseFont.auto") },
+              { id: "serif", label: t("exp.proseFont.serif") },
+              { id: "sans", label: t("exp.proseFont.sans") },
+            ] as ReadonlyArray<{ id: ProseFontMode; label: string }>
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              aria-pressed={(exp.proseFont ?? "auto") === opt.id}
+              onClick={() => setExperiencePrefs({ proseFont: opt.id })}
+              className={segBtn((exp.proseFont ?? "auto") === opt.id)}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
       {/* TurnNav Position */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-bd-subtle py-3.5">
         <div className="min-w-0 flex-1 pr-4">
@@ -401,6 +498,7 @@ export const ExperienceSettingsSection: React.FC = () => {
               { key: "messageFoldEnabled", label: t("exp.toggle.messageFoldEnabled") },
               { key: "smoothCaretEnabled", label: t("exp.toggle.smoothCaretEnabled") },
               { key: "composerMarkdownEnabled", label: t("exp.toggle.composerMarkdownEnabled") },
+              { key: "codeLigatures", label: t("exp.toggle.codeLigatures") },
             ] as const
           ).map((item) => (
             <label
@@ -409,7 +507,7 @@ export const ExperienceSettingsSection: React.FC = () => {
             >
               <span className="text-[12.5px] text-tx-primary">{item.label}</span>
               <ToggleSwitch
-                checked={exp[item.key]}
+                checked={item.key === "codeLigatures" ? exp.codeLigatures !== false : Boolean(exp[item.key])}
                 onChange={(checked) => setExperiencePrefs({ [item.key]: checked })}
               />
             </label>

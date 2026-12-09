@@ -24,6 +24,7 @@ export const TeamBoard: React.FC = () => {
   const openSubagentInspector = useSessionStore((s) => s.openSubagentInspector);
   const { t } = useI18n();
   const [toggling, setToggling] = useState(false);
+  const [filter, setFilter] = useState<"all" | "active" | "blocked">("all");
 
   // The backend always projects a teamView (enabled reflects the session mode override or the
   // settings default), so it is the single source of truth for the toggle.
@@ -61,7 +62,7 @@ export const TeamBoard: React.FC = () => {
   };
 
   return (
-    <div className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] px-3 py-2.5 space-y-2">
+    <div className="pragent-team-board rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] px-3 py-2.5 space-y-2">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
           <Users className="h-3.5 w-3.5 shrink-0 text-accent" strokeWidth={1.6} />
@@ -79,7 +80,7 @@ export const TeamBoard: React.FC = () => {
             disabled={toggling}
             aria-pressed={enabled}
             onClick={() => void handleToggle()}
-            className={`shrink-0 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors cursor-pointer ${
+            className={`pragent-team-toggle shrink-0 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors cursor-pointer ${
               enabled
                 ? "border-accent/40 bg-accent-subtle text-accent hover:bg-accent/15"
                 : "border-bd-subtle bg-surface text-tx-muted hover:text-tx-secondary"
@@ -94,7 +95,39 @@ export const TeamBoard: React.FC = () => {
         <p className="text-[11px] leading-relaxed text-tx-muted">{t("team.board.empty")}</p>
       ) : (
         <div className="space-y-1.5">
-          {tasks.map((task) => {
+          <div className="flex items-center gap-1">
+            {(
+              [
+                { id: "all", labelKey: "team.board.filterAll" },
+                { id: "active", labelKey: "team.board.filterActive" },
+                { id: "blocked", labelKey: "team.board.filterBlocked" },
+              ] as const
+            ).map((f) => {
+              const active = filter === f.id;
+              return (
+                <button
+                  key={f.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setFilter(f.id)}
+                  className={`rounded-full px-2 py-0.5 text-[10.5px] transition-colors cursor-pointer ${
+                    active
+                      ? "bg-active font-medium text-tx-primary"
+                      : "text-tx-muted hover:bg-hover hover:text-tx-secondary"
+                  }`}
+                >
+                  {t(f.labelKey)}
+                </button>
+              );
+            })}
+          </div>
+          {tasks
+            .filter((task) => {
+              if (filter === "active") return task.status === "in_progress" || task.ready;
+              if (filter === "blocked") return task.status === "pending" && !task.ready;
+              return true;
+            })
+            .map((task) => {
             const ownerLabel = task.ownerName || task.ownerId || "";
             const subRef =
               (task.ownerId ? childByNameOrId.get(task.ownerId) : undefined) ??

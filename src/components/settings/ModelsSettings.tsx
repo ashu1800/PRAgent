@@ -285,7 +285,7 @@ export const ModelsSettings: React.FC = () => {
           <label className="block space-y-1.5 font-medium text-tx-primary">
             <span>{t("models.providerTemplate")}</span>
             <select value={templateId} onChange={(event) => applyTemplate(event.target.value)}
-              className="block w-full rounded-lg border border-bd-strong bg-canvas px-3 py-2 focus-visible:ring-2 focus-visible:ring-accent">
+              className="block w-full rounded-lg border-[0.5px] border-bd-strong bg-canvas px-3 py-2 focus-visible:ring-2 focus-visible:ring-accent">
               <option value="">{t("models.providerTemplateCustom")}</option>
               {PROVIDER_TEMPLATES.map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}
             </select>
@@ -381,7 +381,7 @@ export const ModelsSettings: React.FC = () => {
             />
           </div>
 
-          <div className="border-t border-bd-subtle pt-3">
+          <div className="border-t-[0.5px] border-bd-divider pt-3">
             <ProviderCatalogCheck providerId="" baseUrl={newProvUrl} protocol={newProvProtocol} apiKey={newProvKey} />
           </div>
           <div className="pt-1">
@@ -393,7 +393,7 @@ export const ModelsSettings: React.FC = () => {
               apiKey={newProvKey}
             />
           </div>
-          <div className="border-t border-bd-subtle pt-3">
+          <div className="border-t-[0.5px] border-bd-divider pt-3">
             <ModelGenerationCheck key={JSON.stringify([draftRoute, draftModels.map(({ id, api }) => [id, api])])}
               enabled={validProviderBaseUrl(newProvUrl)} models={draftModels}
               probe={(id) => api.configProbeDraftModel(newProvUrl.trim(), draftModels.find((model) => model.id === id)?.api ?? newProvProtocol, id, newProvKey.trim() || undefined)} />
@@ -638,7 +638,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
   };
 
   return (
-    <div className="rounded-[14px] border-[0.5px] border-bd-strong bg-surface/50 overflow-hidden">
+    <div className="rounded-[14px] border-[0.5px] border-bd-subtle bg-surface/65 overflow-hidden dsw-shadow-card">
       {/* Top Row matching Screenshot 1 */}
       <div className="flex items-center justify-between gap-3 px-4 py-3">
         <div className="flex items-center gap-2 min-w-0">

@@ -4,6 +4,8 @@ import {
   AtSign,
   Check,
   Compass,
+  Eye,
+  EyeOff,
   FastForward,
   Image as ImageIcon,
   Maximize2,
@@ -129,6 +131,8 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const editorRef = useRef<HTMLDivElement>(null);
   const composerRootRef = useRef<HTMLDivElement>(null);
+  const plusMenuRef = useRef<HTMLDivElement>(null);
+  const permMenuRef = useRef<HTMLDivElement>(null);
   const noticeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -253,6 +257,21 @@ export const Composer: React.FC<ComposerProps> = ({
   });
 
   useEffect(() => {
+    if (!plusMenuOpen && !permMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (plusMenuOpen && plusMenuRef.current && !plusMenuRef.current.contains(target)) {
+        setPlusMenuOpen(false);
+      }
+      if (permMenuOpen && permMenuRef.current && !permMenuRef.current.contains(target)) {
+        setPermMenuOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [plusMenuOpen, permMenuOpen]);
+
+  useEffect(() => {
     if (!acTrigger) return;
     const onDown = (e: MouseEvent) => {
       if (composerRootRef.current && !composerRootRef.current.contains(e.target as Node)) {
@@ -357,12 +376,13 @@ export const Composer: React.FC<ComposerProps> = ({
   );
 
   const composerMarkdownEnabled = useAppStore((s) => s.experience.composerMarkdownEnabled);
+  const setExperiencePrefs = useAppStore((s) => s.setExperiencePrefs);
   const effectiveVariant = isWorkspaceTrigger ? "card" : variant;
   const isInline = effectiveVariant === "inline";
-  const showMarkdownPreview =
-    composerMarkdownEnabled &&
+  const hasMarkdownSyntax =
     Boolean(text.trim()) &&
     (/(^|\n)(```|#{1,6}\s|>\s|[-*+]\s|\d+\.\s)/.test(text) || /\*\*[^*]+\*\*/.test(text));
+  const showMarkdownPreview = composerMarkdownEnabled && hasMarkdownSyntax;
 
   const markdownPreviewStrip = showMarkdownPreview && (
     <div className="mb-1.5 max-h-36 overflow-y-auto rounded-[12px] border-[0.5px] border-bd-subtle bg-surface/80 px-3 py-2 text-[12.5px]">
@@ -385,7 +405,7 @@ export const Composer: React.FC<ComposerProps> = ({
   );
 
   const attachTriggerBtn = (
-    <div className="relative inline-flex shrink-0">
+    <div ref={plusMenuRef} className="relative inline-flex shrink-0">
       <Tooltip content={t("composer.actionsMenu")} disabled={plusMenuOpen} wrapperClassName="inline-flex shrink-0">
         <button
           type="button"
@@ -412,14 +432,6 @@ export const Composer: React.FC<ComposerProps> = ({
       </Tooltip>
 
       {plusMenuOpen && (
-        <>
-          <div
-            className="fixed inset-0 z-30"
-            onClick={(e) => {
-              e.stopPropagation();
-              setPlusMenuOpen(false);
-            }}
-          />
           <div
             role="menu"
             onClick={(e) => e.stopPropagation()}
@@ -554,7 +566,6 @@ export const Composer: React.FC<ComposerProps> = ({
               )}
             </button>
           </div>
-        </>
       )}
     </div>
   );
@@ -586,6 +597,12 @@ export const Composer: React.FC<ComposerProps> = ({
                   isInline ? "h-[84px] w-[84px]" : "h-14 w-14"
                 }`}
               />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-1 bottom-1 truncate rounded-md bg-black/55 px-1 py-px text-center font-mono text-[9px] leading-3 text-white/95 backdrop-blur-[2px]"
+              >
+                {im.name || (im.mimeType.split("/")[1] || "img").toUpperCase()}
+              </span>
             </button>
           </Tooltip>
           <Tooltip content={t("composer.removeImage")}>
@@ -712,7 +729,7 @@ export const Composer: React.FC<ComposerProps> = ({
             }}
             className={`grid h-7 w-7 place-items-center rounded-[var(--ui-radius-pill)] transition-[background-color,color,transform,box-shadow] ${
               hasDraft && cwd
-                ? "bg-accent text-white shadow-[0_1px_2px_rgba(0,0,0,0.14)] hover:bg-accent-hover active:scale-[0.96] cursor-pointer"
+                ? "pragent-send-btn bg-accent text-white shadow-[0_1px_2px_rgba(0,0,0,0.14)] hover:bg-accent-hover active:scale-[0.96] cursor-pointer"
                 : "bg-hover-solid/90 text-tx-muted/75 cursor-default"
             }`}
             aria-label={t("composer.sendTip")}
@@ -732,7 +749,8 @@ export const Composer: React.FC<ComposerProps> = ({
   const acListId = isInline ? "composer-ac-listbox-inline" : "composer-ac-listbox-card";
   const acOptionId = (id: string) => `${acListId}-${id}`;
   const showEditorTools =
-    !isWorkspaceTrigger && (editorExpanded || text.length > 140 || text.includes("\n"));
+    !isWorkspaceTrigger &&
+    (editorExpanded || text.length > 140 || text.includes("\n") || hasMarkdownSyntax);
   const anyMenuOpen = acOpen || plusMenuOpen || permMenuOpen || modelMenuOpen;
 
   useEffect(() => {
@@ -841,7 +859,8 @@ export const Composer: React.FC<ComposerProps> = ({
                 }
               : undefined
           }
-          className={`group/composer dsw-shadow-composer relative flex flex-col bg-composer transition-[border-color,box-shadow] ${
+          data-plan-mode={planMode && !isWorkspaceTrigger ? "true" : undefined}
+          className={`pragent-composer-shell group/composer dsw-shadow-composer relative flex flex-col bg-composer transition-[border-color,box-shadow] ${
             isInline
               ? "rounded-[var(--ui-radius-composer)]"
               : bottomTray
@@ -851,10 +870,13 @@ export const Composer: React.FC<ComposerProps> = ({
             isWorkspaceTrigger
               ? "cursor-pointer border border-dashed border-bd-strong hover:border-accent"
               : planMode
-                ? "border border-warning/55 ring-2 ring-warning/15"
+                ? "border border-warning/60 shadow-[inset_0_1px_0_color-mix(in_srgb,var(--ui-warning)_24%,transparent),0_2px_14px_color-mix(in_srgb,var(--ui-warning)_12%,transparent)]"
                 : "border border-bd-strong/90 focus-within:border-accent/65"
           }`}
         >
+          {planMode && !isWorkspaceTrigger && (
+            <span aria-hidden="true" className="pragent-plan-brackets pointer-events-none" />
+          )}
           {imageRail}
           <div
             data-composer-box="true"
@@ -865,6 +887,31 @@ export const Composer: React.FC<ComposerProps> = ({
             {composerEditorNode}
             {showEditorTools && (
               <div className="absolute top-2 right-2.5 z-10 flex items-center gap-0.5">
+                {isInline && hasMarkdownSyntax && (
+                  <Tooltip content={t("composer.previewMarkdown")}>
+                    <button
+                      type="button"
+                      aria-pressed={composerMarkdownEnabled}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setExperiencePrefs({ composerMarkdownEnabled: !composerMarkdownEnabled });
+                        editorRef.current?.focus();
+                      }}
+                      aria-label={t("composer.previewMarkdown")}
+                      className={`grid h-6 w-6 place-items-center rounded-[var(--ui-radius-pill)] transition-colors cursor-pointer ${
+                        composerMarkdownEnabled
+                          ? "bg-accent-subtle text-accent"
+                          : "text-tx-muted hover:bg-hover hover:text-tx-primary"
+                      }`}
+                    >
+                      {composerMarkdownEnabled ? (
+                        <Eye className="h-3 w-3" strokeWidth={1.75} />
+                      ) : (
+                        <EyeOff className="h-3 w-3" strokeWidth={1.75} />
+                      )}
+                    </button>
+                  </Tooltip>
+                )}
                 <Tooltip content={t(editorExpanded ? "composer.collapseEditor" : "composer.expandEditor")}>
                   <button
                     type="button"
@@ -910,9 +957,10 @@ export const Composer: React.FC<ComposerProps> = ({
               isInline ? "px-2.5 pb-2 pt-0.5" : "px-3 pb-2.5 pt-1"
             }`}
           >
-            <div className="relative flex items-center gap-1 shrink-0">
+            <div className="relative flex items-center gap-1 shrink-0 min-w-0">
               {attachTriggerBtn}
               <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-bd-divider shrink-0" />
+              <div ref={permMenuRef} className="relative inline-flex shrink-0">
               <Tooltip content={`${permissionTip} (Ctrl+Shift+M)`} disabled={permMenuOpen}>
                 <button
                   type="button"
@@ -923,12 +971,12 @@ export const Composer: React.FC<ComposerProps> = ({
                   }}
                   aria-haspopup="menu"
                   aria-expanded={permMenuOpen}
-                  className={`inline-flex h-7 items-center gap-1.5 rounded-[var(--ui-radius-pill)] border px-2 text-[12px] font-medium transition-colors cursor-pointer ${
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-[var(--ui-radius-pill)] border-[0.5px] px-2 text-[12px] font-medium transition-colors cursor-pointer ${
                     permissionMode === "full"
-                      ? "border-danger/25 bg-danger-bg/60 text-danger hover:bg-danger-bg"
+                      ? "border-danger/30 bg-danger-bg/65 text-danger hover:bg-danger-bg"
                       : permissionMode === "readOnly"
-                        ? "border-accent/25 bg-accent-subtle/60 text-accent hover:bg-accent-subtle"
-                        : "border-bd-subtle/70 bg-surface/75 text-tx-secondary hover:bg-hover hover:text-tx-primary"
+                        ? "border-accent/30 bg-accent-subtle/65 text-accent hover:bg-accent-subtle"
+                        : "border-bd-subtle/80 bg-surface/80 text-tx-secondary hover:bg-hover hover:text-tx-primary"
                   }`}
                 >
                   {permissionMode === "readOnly" ? (
@@ -941,14 +989,6 @@ export const Composer: React.FC<ComposerProps> = ({
               </Tooltip>
 
               {permMenuOpen && (
-                <>
-                  <div
-                    className="fixed inset-0 z-30"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setPermMenuOpen(false);
-                    }}
-                  />
                   <div
                     role="menu"
                     onClick={(e) => e.stopPropagation()}
@@ -983,8 +1023,8 @@ export const Composer: React.FC<ComposerProps> = ({
                       );
                     })}
                   </div>
-                </>
               )}
+              </div>
 
               {planMode && (
                 <Tooltip content={t("plan.toggleTip")}>
@@ -1000,7 +1040,7 @@ export const Composer: React.FC<ComposerProps> = ({
                         flashNotice(String(err), true);
                       }
                     }}
-                    className="inline-flex h-7 items-center gap-1 rounded-[var(--ui-radius-pill)] bg-warning-bg px-2 text-[11.5px] font-medium text-warning transition-colors hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                    className="inline-flex h-7 items-center gap-1 rounded-[var(--ui-radius-pill)] border-[0.5px] border-warning/30 bg-warning-bg/75 px-2 text-[11.5px] font-medium text-warning transition-colors hover:bg-warning-bg disabled:opacity-40 cursor-pointer"
                   >
                     <Compass className="w-3.5 h-3.5" strokeWidth={1.6} />
                     <span>{t("plan.badgeOn")}</span>
@@ -1020,10 +1060,10 @@ export const Composer: React.FC<ComposerProps> = ({
                         `${t("goal.statusPrefix")}: ${g.objective} (${g.roundsUsed}/${g.maxGoalRounds})`
                       );
                     }}
-                    className={`inline-flex h-7 items-center gap-1 rounded-[var(--ui-radius-pill)] px-2 text-[11.5px] font-medium transition-colors disabled:opacity-40 cursor-pointer ${
+                    className={`inline-flex h-7 items-center gap-1 rounded-[var(--ui-radius-pill)] border-[0.5px] px-2 text-[11.5px] font-medium transition-colors disabled:opacity-40 cursor-pointer ${
                       goalState.phase === "active"
-                        ? "bg-accent-subtle text-accent"
-                        : "bg-surface text-tx-secondary hover:bg-hover hover:text-tx-primary"
+                        ? "border-accent/30 bg-accent-subtle/75 text-accent"
+                        : "border-bd-subtle/80 bg-surface/80 text-tx-secondary hover:bg-hover hover:text-tx-primary"
                     }`}
                   >
                     <Target className="w-3.5 h-3.5" strokeWidth={1.6} />
@@ -1042,7 +1082,7 @@ export const Composer: React.FC<ComposerProps> = ({
                       e.stopPropagation();
                       useAppStore.getState().setActiveWorkbenchTab("rules");
                     }}
-                    className="inline-flex h-7 items-center gap-1 rounded-[var(--ui-radius-pill)] bg-success-bg px-2 text-[11.5px] font-medium text-success transition-colors hover:opacity-90 cursor-pointer"
+                    className="inline-flex h-7 items-center gap-1 rounded-[var(--ui-radius-pill)] border-[0.5px] border-success/30 bg-success-bg/75 px-2 text-[11.5px] font-medium text-success transition-colors hover:bg-success-bg cursor-pointer"
                   >
                     <ShieldCheck className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
                     <span className="max-w-[110px] truncate">{activeCustomRuleName}</span>

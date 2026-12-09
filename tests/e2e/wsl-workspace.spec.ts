@@ -54,7 +54,7 @@ test(`${mode.toUpperCase()} preview stays bound to the remote connection and cle
     return received;
   }, mode);
   await page.getByRole("button", { name: "应用", exact: true }).click();
-  await page.getByRole("button", { name }).click();
+  await page.getByRole("menuitem", { name }).click();
   const dialog = page.getByRole("dialog", { name });
   if (mode === "wsl") await dialog.getByLabel("发行版名称").fill("Debian-13");
   else {

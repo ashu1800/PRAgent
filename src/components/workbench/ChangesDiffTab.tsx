@@ -1,9 +1,10 @@
-import { useMemo, useState } from "react";
-import { RefreshCw, FileDiff, GitPullRequest } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { RefreshCw, GitPullRequest, Sparkles } from "lucide-react";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
 import { DiffView } from "@/components/tools/DiffView";
 import { appPrompt } from "@/components/ui/AppDialog";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
@@ -24,8 +25,30 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
   const gitDiffError = useWorkspaceStore((s) => s.gitDiffError);
   const refreshGitDiff = useWorkspaceStore((s) => s.refreshGitDiff);
   const sessionModifiedFiles = useSessionStore((s) => s.sessionModifiedFiles);
+  const requestedChangeFile = useWorkspaceStore((s) => s.selectedChangeFile);
+  const setSelectedChangeFile = useWorkspaceStore((s) => s.setSelectedChangeFile);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [group, setGroup] = useState<DiffGroup | null>(null);
+
+  useEffect(() => {
+    if (!requestedChangeFile || !gitDiff) return;
+    const norm = (p: string) => p.replace(/\\/g, "/").toLowerCase();
+    const target = norm(requestedChangeFile);
+    const inUnstaged = gitDiff.unstaged.find(
+      (f) => norm(f.path) === target || norm(f.path).endsWith(`/${target}`)
+    );
+    const inStaged = gitDiff.staged.find(
+      (f) => norm(f.path) === target || norm(f.path).endsWith(`/${target}`)
+    );
+    if (inUnstaged) {
+      setGroup("unstaged");
+      setSelectedFile(inUnstaged.path);
+    } else if (inStaged) {
+      setGroup("staged");
+      setSelectedFile(inStaged.path);
+    }
+    setSelectedChangeFile(null);
+  }, [requestedChangeFile, gitDiff, setSelectedChangeFile]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [committed, setCommitted] = useState<string | null>(null);
@@ -83,12 +106,22 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
     }
   };
 
-  const commit = () => {
+  const buildDraftCommitMessage = () => {
+    if (staged.length === 0) return "";
+    const names = staged.slice(0, 3).map((f) => f.path.split(/[\\/]/).pop() || f.path);
+    const suffix = staged.length > 3 ? ` (+${staged.length - 3})` : "";
+    const hasOnlyAdds = staged.every((f) => f.status === "A");
+    const prefix = hasOnlyAdds ? "feat" : "chore";
+    return `${prefix}: update ${names.join(", ")}${suffix}`;
+  };
+
+  const commit = (defaultValue?: string) => {
     if (!snapshot) return;
     void runAction(async () => {
       const message = await appPrompt({
         title: t("changes.commit"),
         message: t("changes.commitConfirm", { count: staged.length }),
+        defaultValue,
         placeholder: t("changes.commitMessage"),
         confirmLabel: t("changes.commit"),
       });
@@ -104,7 +137,7 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center justify-between border-b border-bd-subtle px-3 py-1.5 text-[11px] text-tx-muted">
+      <div className="flex items-center justify-between border-b-[0.5px] border-bd-divider px-3 py-1.5 text-[11px] text-tx-muted">
         <span>{showPullRequest ? t("pr.remoteReview") : t("changes.gitHeader", { count: gitDiff?.files.length ?? 0 })}</span>
         <div className="flex items-center gap-1">
           <button type="button" aria-pressed={showPullRequest} onClick={() => setShowPullRequest((previous) => !previous)}
@@ -124,7 +157,8 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
 
       {showPullRequest ? <PullRequestPanel key={cwd} cwd={cwd} /> : <>
 
-      <div className="flex shrink-0 items-center gap-1 border-b border-bd-subtle px-2 py-1 text-[11px]" role="tablist">
+      <div className="shrink-0 border-b-[0.5px] border-bd-divider px-2 py-1.5 text-[11px]">
+        <div role="tablist" className="inline-flex items-center gap-0.5 rounded-[var(--ui-radius-pill)] bg-hover/70 p-0.5">
         {(["staged", "unstaged"] as const).map((key, idx) => (
           <button
             key={key}
@@ -144,13 +178,16 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
                 document.getElementById(`changes-tab-${nextKey}`)?.focus();
               }
             }}
-            className={`rounded px-2 py-0.5 ${
-              effectiveGroup === key ? "bg-active text-accent font-medium" : "text-tx-secondary hover:bg-hover"
+            className={`rounded-[max(4px,calc(var(--ui-radius-pill)-2px))] px-2.5 py-0.5 transition-all cursor-pointer ${
+              effectiveGroup === key
+                ? "bg-selector text-tx-primary font-medium shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
+                : "text-tx-tertiary hover:text-tx-primary"
             }`}
           >
             {t(key === "staged" ? "changes.staged" : "changes.unstaged", { count: (key === "staged" ? staged : unstaged).length })}
           </button>
         ))}
+        </div>
       </div>
 
       {error && <p role="alert" className="shrink-0 px-3 py-1.5 text-xs text-danger">{t("changes.actionFailed")}: {error}</p>}
@@ -183,20 +220,20 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
         </div>
       ) : (
         <div className="flex flex-1 min-h-0 flex-col">
-          <div className="max-h-44 overflow-y-auto border-b border-bd-subtle p-1.5 space-y-0.5">
+          <div className="max-h-44 overflow-y-auto border-b-[0.5px] border-bd-divider p-1.5 space-y-0.5">
             {files.map((f) => (
               <button
                 key={f.path}
                 type="button"
                 onClick={() => setSelectedFile(f.path)}
-                className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left text-xs ${
+                className={`flex w-full items-center justify-between gap-2 rounded-[var(--ui-radius-pill)] px-2 py-1 text-left text-xs transition-colors cursor-pointer ${
                   activeDiff?.path === f.path
-                    ? "bg-active text-accent font-medium"
+                    ? "bg-elevated text-tx-primary font-medium ring-1 ring-inset ring-bd-subtle shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
                     : "text-tx-secondary hover:bg-hover"
                 }`}
               >
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <FileDiff className="w-3.5 h-3.5 shrink-0" />
+                  <FileTypeIcon filename={f.path} size={14} />
                   <span className="truncate font-mono">{f.path}</span>
                 </div>
                 <span className="flex items-center gap-1 font-mono text-[10px] shrink-0">
@@ -209,14 +246,14 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
 
           {activeDiff && (
             <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
-              <div className="flex items-center gap-2 px-3 py-1 bg-surface border-b border-bd-subtle font-mono text-[11px] text-tx-primary">
+              <div className="flex items-center gap-2 px-3 py-1.5 bg-surface/75 border-b-[0.5px] border-bd-divider font-mono text-[11px] text-tx-primary">
                 <span className="truncate flex-1">{activeDiff.path} ({activeDiff.status})</span>
                 {effectiveGroup === "unstaged" && (
                   <button
                     type="button"
                     disabled={busy}
                     onClick={() => void runAction(() => api.workspaceGitStage(cwd, activeDiff.path))}
-                    className="shrink-0 rounded border border-bd-strong px-2 py-0.5 font-sans hover:bg-hover disabled:opacity-50"
+                    className="shrink-0 rounded-[var(--ui-radius-pill)] border-[0.5px] border-bd-strong px-2 py-0.5 font-sans hover:bg-hover disabled:opacity-50 cursor-pointer"
                   >
                     {t("changes.stageFile")}
                   </button>
@@ -224,7 +261,7 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
                 {effectiveGroup === "staged" && activeDiff.status !== "U" && (
                   <button type="button" disabled={busy}
                     onClick={() => void runAction(() => api.workspaceGitUnstage(cwd, activeDiff.path))}
-                    className="shrink-0 rounded border border-bd-strong px-2 py-0.5 font-sans hover:bg-hover disabled:opacity-50">
+                    className="shrink-0 rounded-[var(--ui-radius-pill)] border-[0.5px] border-bd-strong px-2 py-0.5 font-sans hover:bg-hover disabled:opacity-50 cursor-pointer">
                     {t("changes.unstageFile")}
                   </button>
                 )}
@@ -238,15 +275,29 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
       )}
 
       {effectiveGroup === "staged" && staged.length > 0 && (
-        <div className="shrink-0 border-t border-bd-subtle p-2">
-          <button
-            type="button"
-            disabled={busy || !snapshot}
-            onClick={commit}
-            className="w-full rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
-          >
-            {t("changes.commit")}
-          </button>
+        <div className="shrink-0 border-t-[0.5px] border-bd-divider bg-surface/50 p-2">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={busy || !snapshot}
+              onClick={() => commit()}
+              className="flex-1 rounded-[var(--ui-radius-pill)] bg-accent px-3 py-1.5 text-xs font-medium text-white shadow-[0_1px_2px_rgba(0,0,0,0.12)] transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
+            >
+              {t("changes.commit")}
+            </button>
+            <Tooltip content={t("changes.commitDraftFromDiff")}>
+              <button
+                type="button"
+                disabled={busy || !snapshot}
+                onClick={() => commit(buildDraftCommitMessage())}
+                aria-label={t("changes.commitDraftFromDiff")}
+                className="inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-elevated px-2.5 py-1.5 text-xs font-medium text-tx-secondary transition-colors hover:border-bd-strong hover:text-tx-primary disabled:opacity-50 cursor-pointer"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-accent" />
+                <span>{t("changes.commitDraftFromDiff")}</span>
+              </button>
+            </Tooltip>
+          </div>
           {!snapshot && <p className="mt-1.5 text-xs text-tx-muted">{t(`changes.reviewIssue.${commitIssue}`)}</p>}
         </div>
       )}

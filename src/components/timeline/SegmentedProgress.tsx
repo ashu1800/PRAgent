@@ -158,7 +158,7 @@ export const SegmentedProgress: React.FC<SegmentedProgressProps> = ({
     <div className="w-full">
       <div
         ref={barRef}
-        className={`group/prog flex w-full items-center overflow-hidden rounded-full bg-[var(--ui-track)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-1 focus-visible:outline-accent ${
+        className={`pragent-progress-bar group/prog flex w-full items-center overflow-hidden rounded-full bg-[var(--ui-track)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-1 focus-visible:outline-accent ${
           compact ? "h-1.5" : "h-2"
         }`}
         role="progressbar"
@@ -207,7 +207,7 @@ export const SegmentedProgress: React.FC<SegmentedProgressProps> = ({
       >
         {parts === undefined ? (
           <span
-            className={`h-full rounded-full transition-all duration-300 ${STATUS_SINGLE_COLOR[status]}`}
+            className={`pragent-progress-part h-full rounded-full transition-all duration-300 ${STATUS_SINGLE_COLOR[status]}`}
             style={{ width: `${Math.max(0, Math.min(1, value)) * 100}%` }}
           />
         ) : (
@@ -224,7 +224,7 @@ export const SegmentedProgress: React.FC<SegmentedProgressProps> = ({
                   setDismissed(false);
                   setHovered({ part: state, expanded: false });
                 }}
-                className={`h-full transition-all duration-300 ${PART_COLORS[state]} ${
+                className={`pragent-progress-part h-full transition-all duration-300 ${PART_COLORS[state]} ${
                   state === "active" && status === "active" ? "animate-pulse" : ""
                 } ${hovered && !isActivePart ? "opacity-65" : ""}`}
                 style={{ width: `${frac * 100}%` }}
@@ -239,7 +239,7 @@ export const SegmentedProgress: React.FC<SegmentedProgressProps> = ({
             ref={tooltipRef}
             role="tooltip"
             style={{ left: coords.left, top: coords.top }}
-            className={`pointer-events-none fixed z-[120] max-w-xs whitespace-pre-line rounded-lg border border-bd-strong bg-elevated px-2.5 py-1.5 text-[11px] text-tx-primary dsw-shadow-popover transition-opacity duration-100 ${
+            className={`pragent-tooltip pointer-events-none fixed z-[120] max-w-xs whitespace-pre-line rounded-lg border border-bd-strong bg-elevated px-2.5 py-1.5 text-[11px] text-tx-primary dsw-shadow-popover transition-opacity duration-100 ${
               coords.ready ? "opacity-100" : "opacity-0"
             }`}
           >

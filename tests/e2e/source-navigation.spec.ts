@@ -1,8 +1,16 @@
 import { expect, test, type Page } from "@playwright/test";
 
+async function openFiles(page: Page) {
+  const tab = page.getByRole("tab", { name: "文件", exact: true });
+  if (!(await tab.isVisible())) {
+    await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
+  }
+  await tab.click();
+}
+
 async function openSource(page: Page, scenario: "enabled" | "missing" | "go") {
   await page.goto(`/?scenario=session&navigation=${scenario}`);
-  await page.getByRole("button", { name: "文件", exact: true }).first().click();
+  await openFiles(page);
   await page.getByRole("button", { name: scenario === "go" ? "main.go" : "main.rs", exact: true }).click();
   await page.getByRole("button", { name: "代码导航", exact: true }).click();
   const preview = page.getByRole("textbox", { name: "只读源码" });

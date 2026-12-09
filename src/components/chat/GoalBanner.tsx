@@ -86,12 +86,12 @@ export const GoalBanner: React.FC<GoalBannerProps> = ({ docked = false }) => {
 
   const phaseStyle =
     goal.phase === "active"
-      ? "bg-accent-subtle text-accent"
+      ? "border-[0.5px] border-accent/25 bg-accent-subtle/80 text-accent"
       : goal.phase === "paused"
-        ? "bg-surface text-tx-secondary border border-bd-subtle"
+        ? "border-[0.5px] border-bd-subtle bg-surface text-tx-secondary"
         : goal.phase === "blocked"
-          ? "bg-warning-bg text-warning"
-          : "bg-success-bg text-success";
+          ? "border-[0.5px] border-warning/30 bg-warning-bg/80 text-warning"
+          : "border-[0.5px] border-success/30 bg-success-bg/80 text-success";
 
   const phaseLabel =
     goal.phase === "active"
@@ -191,7 +191,7 @@ export const GoalBanner: React.FC<GoalBannerProps> = ({ docked = false }) => {
             {phaseLabel}
           </span>
 
-          <span className="rounded-md bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-tx-muted tabular-nums shrink-0">
+          <span className="rounded-md border-[0.5px] border-bd-divider bg-surface/80 px-1.5 py-0.5 font-mono text-[10.5px] text-tx-muted tabular-nums shrink-0">
             {goal.roundsUsed}/{goal.maxGoalRounds}
           </span>
 

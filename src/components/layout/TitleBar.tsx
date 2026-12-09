@@ -28,6 +28,9 @@ import {
   Download,
   RefreshCw,
   AlertCircle,
+  Search,
+  History,
+  GitBranch,
 } from "lucide-react";
 import { DEFAULT_HOTKEYS, useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -81,6 +84,7 @@ export const TitleBar: React.FC = () => {
   const renameSession = useSessionStore((s) => s.renameSession);
   const deleteSession = useSessionStore((s) => s.deleteSession);
   const cwd = useWorkspaceStore((s) => s.projectCwd);
+  const gitBranch = useWorkspaceStore((s) => s.gitDiff?.branch);
   const updateStatus = useUpdateStore((s) => s.status);
   const availableUpdate = useUpdateStore((s) => s.availableUpdate);
   const updateProgressPct = useUpdateStore((s) => s.progressPct);
@@ -92,19 +96,47 @@ export const TitleBar: React.FC = () => {
   const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
   const [maximized, setMaximized] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [recentMenuOpen, setRecentMenuOpen] = useState(false);
   const [remoteWorkspace, setRemoteWorkspace] = useState<"wsl" | "ssh" | undefined>();
   const [titleMenuOpen, setTitleMenuOpen] = useState(false);
   const [openInOpen, setOpenInOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const renameInputRef = useRef<HTMLInputElement>(null);
+  const appMenuRef = useRef<HTMLDivElement>(null);
+  const recentMenuRef = useRef<HTMLDivElement>(null);
+  const titleMenuRef = useRef<HTMLDivElement>(null);
+
+  const sessions = useSessionStore((s) => s.sessions);
+  const archivedSessionIds = useAppStore((s) => s.archivedSessionIds);
+  const toggleCommandPalette = useAppStore((s) => s.toggleCommandPalette);
 
   useEffect(() => {
     if (!commandPaletteOpen) return;
     setMenuOpen(false);
+    setRecentMenuOpen(false);
     setTitleMenuOpen(false);
     setOpenInOpen(false);
   }, [commandPaletteOpen]);
+
+  useEffect(() => {
+    if (!menuOpen && !titleMenuOpen && !recentMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (menuOpen && appMenuRef.current && !appMenuRef.current.contains(target)) {
+        setMenuOpen(false);
+      }
+      if (recentMenuOpen && recentMenuRef.current && !recentMenuRef.current.contains(target)) {
+        setRecentMenuOpen(false);
+      }
+      if (titleMenuOpen && titleMenuRef.current && !titleMenuRef.current.contains(target)) {
+        setTitleMenuOpen(false);
+        setOpenInOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [menuOpen, titleMenuOpen, recentMenuOpen]);
 
   useEffect(() => {
     if (!renaming) return;
@@ -258,7 +290,7 @@ export const TitleBar: React.FC = () => {
   };
 
   useEffect(() => {
-    if (!menuOpen && !titleMenuOpen) return;
+    if (!menuOpen && !titleMenuOpen && !recentMenuOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
@@ -272,13 +304,14 @@ export const TitleBar: React.FC = () => {
         e.preventDefault();
         e.stopPropagation();
         setMenuOpen(false);
+        setRecentMenuOpen(false);
         setTitleMenuOpen(false);
         setOpenInOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [menuOpen, titleMenuOpen]);
+  }, [menuOpen, titleMenuOpen, recentMenuOpen]);
 
   const isMac =
     typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform ?? "");
@@ -295,6 +328,7 @@ export const TitleBar: React.FC = () => {
   return (
     <div
       data-tauri-drag-region="deep"
+      data-titlebar-chrome="true"
       className="relative flex h-[var(--ui-titlebar-h)] shrink-0 items-center bg-canvas select-none z-[45]"
     >
       {remoteWorkspace && <Suspense fallback={null}><RemoteWorkspaceDialog key={remoteWorkspace} mode={remoteWorkspace} onClose={() => setRemoteWorkspace(undefined)} /></Suspense>}
@@ -306,11 +340,15 @@ export const TitleBar: React.FC = () => {
             : "max-md:bg-canvas md:bg-sidebar md:w-[var(--ui-sidebar-w)] md:dsw-shadow-sidebar-md z-10"
         }`}
       >
-        <div className="relative">
+        <div ref={appMenuRef} className="relative">
           <Tooltip content={t("menu.app")} side="bottom" disabled={menuOpen}>
             <button
               type="button"
-              onClick={() => setMenuOpen((open) => !open)}
+              onClick={() => {
+                setRecentMenuOpen(false);
+                setTitleMenuOpen(false);
+                setMenuOpen((open) => !open);
+              }}
               className={`${iconButton} ${menuOpen ? "bg-hover text-tx-primary" : ""}`}
               aria-label={t("menu.app")}
               aria-haspopup="menu"
@@ -321,12 +359,6 @@ export const TitleBar: React.FC = () => {
           </Tooltip>
 
           {menuOpen && (
-            <>
-              <div
-                data-tauri-drag-region="false"
-                className="fixed inset-0 z-40"
-                onClick={() => setMenuOpen(false)}
-              />
               <div
                 data-tauri-drag-region="false"
                 role="menu"
@@ -452,7 +484,6 @@ export const TitleBar: React.FC = () => {
                   <span>{t("sidebar.settings")}</span>
                 </button>
               </div>
-            </>
           )}
         </div>
 
@@ -534,13 +565,79 @@ export const TitleBar: React.FC = () => {
               <FolderOpen className="h-[15px] w-[15px]" strokeWidth={1.5} />
             </button>
           </Tooltip>
+
+          <div ref={recentMenuRef} className="relative">
+            <Tooltip content={t("titlebar.recentSessions")} side="bottom" disabled={recentMenuOpen}>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setTitleMenuOpen(false);
+                  setRecentMenuOpen((open) => !open);
+                }}
+                className={`${iconButton} ${recentMenuOpen ? "bg-hover text-tx-primary" : ""}`}
+                aria-label={t("titlebar.recentSessions")}
+                aria-haspopup="menu"
+                aria-expanded={recentMenuOpen}
+              >
+                <History className="h-[15px] w-[15px]" strokeWidth={1.5} />
+              </button>
+            </Tooltip>
+            {recentMenuOpen && (
+              <div
+                data-tauri-drag-region="false"
+                role="menu"
+                className="pragent-animate-popover absolute left-0 top-full z-50 mt-1 w-64 rounded-xl border-[0.5px] border-bd-strong bg-elevated p-1.5 text-xs text-tx-primary dsw-shadow-popover"
+              >
+                <div className="px-2.5 py-1 text-[10.5px] font-medium text-tx-muted">
+                  {t("titlebar.recentSessions")}
+                </div>
+                {(() => {
+                  const archivedSet = new Set(archivedSessionIds);
+                  const recentList = sessions
+                    .filter((s) => !archivedSet.has(s.sessionId))
+                    .slice(0, 8);
+                  if (recentList.length === 0) {
+                    return (
+                      <div className="px-2.5 py-2 text-[11px] text-tx-muted">
+                        {t("titlebar.noRecentSessions")}
+                      </div>
+                    );
+                  }
+                  return recentList.map((s) => {
+                    const isCurrent = s.sessionId === sessionId;
+                    const wsLabel = (s.projectCwd ?? s.cwd).split(/[\\/]/).filter(Boolean).pop() || s.cwd;
+                    return (
+                      <button
+                        key={s.sessionPath}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setRecentMenuOpen(false);
+                          void openSession(s.sessionPath).catch((err) => {
+                            appToast.error(err instanceof Error ? err.message : String(err));
+                          });
+                        }}
+                        className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-hover ${
+                          isCurrent ? "bg-active/60 font-medium text-tx-primary" : "text-tx-secondary"
+                        }`}
+                      >
+                        <span className="truncate">{s.name || s.previewText || t("header.untitledSession")}</span>
+                        <span className="shrink-0 font-mono text-[10px] text-tx-muted">{wsLabel}</span>
+                      </button>
+                    );
+                  });
+                })()}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
       {/* Right segment matches main canvas surface */}
       <div className="flex h-full min-w-0 flex-1 items-center justify-between bg-canvas pl-3 pr-0">
       {hasSession && (
-        <div className="relative min-w-0">
+        <div ref={titleMenuRef} className="relative min-w-0">
           {renaming ? (
             <input
               ref={renameInputRef}
@@ -575,7 +672,7 @@ export const TitleBar: React.FC = () => {
                   setTitleMenuOpen((open) => !open);
                   setOpenInOpen(false);
                 }}
-                className="flex min-w-0 max-w-[300px] items-center gap-1 rounded-lg px-2 py-1 text-[13px] font-medium text-tx-primary transition-colors hover:bg-hover"
+                className="pragent-titlebar-pill flex min-w-0 max-w-[300px] items-center gap-1 rounded-lg px-2 py-1 text-[13px] font-medium text-tx-primary transition-colors hover:bg-hover"
                 aria-haspopup="menu"
                 aria-expanded={titleMenuOpen}
               >
@@ -586,16 +683,10 @@ export const TitleBar: React.FC = () => {
           )}
 
           {titleMenuOpen && (
-            <>
-              <div
-                data-tauri-drag-region="false"
-                className="fixed inset-0 z-40"
-                onClick={closeTitleMenu}
-              />
               <div
                 data-tauri-drag-region="false"
                 role="menu"
-                className="absolute left-0 top-full z-50 mt-1 w-[220px] rounded-xl border-[0.5px] border-bd-strong bg-elevated p-1.5 text-xs text-tx-primary dsw-shadow-popover"
+                className="pragent-animate-popover absolute left-0 top-full z-50 mt-1 w-[220px] rounded-xl border-[0.5px] border-bd-strong bg-elevated p-1.5 text-xs text-tx-primary dsw-shadow-popover"
               >
                 <div className="flex items-center justify-between gap-2 px-2.5 py-1 text-[11px] text-tx-muted">
                   <span className="truncate">
@@ -663,14 +754,51 @@ export const TitleBar: React.FC = () => {
                   <span>{t("sidebar.deleteSession")}</span>
                 </button>
               </div>
-            </>
           )}
         </div>
       )}
 
+      {hasSession && (() => {
+        const wsPath = sessionCwd || cwd;
+        const wsName = wsPath ? wsPath.split(/[\\/]/).filter(Boolean).pop() || wsPath : "";
+        const branchName = worktree?.branch || gitBranch || "";
+        if (!wsName && !branchName) return null;
+        return (
+          <Tooltip content={t("titlebar.branchTip")} side="bottom">
+            <button
+              type="button"
+              data-tauri-drag-region="false"
+              aria-label={t("titlebar.branchTip")}
+              onClick={() => useAppStore.getState().setActiveWorkbenchTab("changes")}
+              className="ml-1.5 hidden lg:inline-flex h-[22px] max-w-[200px] shrink-0 items-center gap-1 rounded-full border-[0.5px] border-bd-subtle bg-surface/75 px-2 text-[11px] text-tx-secondary backdrop-blur-xs shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] transition-colors hover:border-bd-strong hover:bg-hover hover:text-tx-primary cursor-pointer"
+            >
+              {branchName && <GitBranch className="h-3 w-3 shrink-0 text-accent" strokeWidth={1.7} />}
+              <span className="truncate font-mono">
+                {branchName ? `${wsName ? `${wsName} · ` : ""}${branchName}` : wsName}
+              </span>
+            </button>
+          </Tooltip>
+        );
+      })()}
+
       {/* Layout gap that keeps the window controls away from the title. The whole
           titlebar is a deep drag region, so this spacer needs no drag attribute. */}
-      <div className="h-full flex-1" />
+      <div className="flex h-full flex-1 items-center justify-center px-2 min-w-0">
+        <Tooltip content={`${t("palette.trigger")} (${formatHotkeyText("Mod+K")})`} side="bottom">
+          <button
+            type="button"
+            onClick={toggleCommandPalette}
+            aria-label={t("titlebar.paletteHint")}
+            className="hidden sm:inline-flex h-[24px] max-w-[260px] min-w-[36px] items-center gap-2 rounded-full border-[0.5px] border-bd-subtle bg-surface/75 px-2.5 text-[11.5px] text-tx-muted backdrop-blur-xs shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] transition-colors hover:border-bd-strong hover:bg-hover hover:text-tx-primary cursor-pointer"
+          >
+            <Search className="h-3 w-3 shrink-0" strokeWidth={1.6} />
+            <span className="hidden md:inline truncate">{t("titlebar.paletteHint")}</span>
+            <kbd className="hidden lg:inline-block rounded bg-hover px-1 py-px font-mono text-[9.5px] text-tx-muted">
+              {formatHotkeyText("Mod+K")}
+            </kbd>
+          </button>
+        </Tooltip>
+      </div>
 
       {(updateStatus === "ready" ||
         updateStatus === "installing" ||

@@ -58,7 +58,15 @@ test("pastes copied files and folders at the selection as inline tokens", async 
   await expect(chips.nth(0)).toHaveText(/测试 文档\.txt$/);
   await expect(chips.nth(1)).toHaveAttribute("data-composer-file", /\/项目 目录$/);
   await expect(chips.nth(1)).toHaveText("项目 目录");
-  await expect(chips.nth(0)).toHaveCSS("color", /^(106, 171, 241|rgb\(106, 171, 241\))$/u);
+  const accentInkColor = await page.evaluate(() => {
+    const probe = document.createElement("span");
+    probe.style.color = "var(--dsw-accent-ink)";
+    document.body.appendChild(probe);
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    return color;
+  });
+  await expect(chips.nth(0)).toHaveCSS("color", accentInkColor);
   // The full paths must stay out of the visible draft.
   await expect(input).not.toContainText("E:/demo/pragent-sample/测试 文档.txt");
   // Focus stays after the trailing separator, not swallowing the kept text.
@@ -187,18 +195,25 @@ test("pastes ordinary text inline without consulting clipboard paths", async ({ 
 test("deletes a token with a single Backspace and undoes the paste as a whole", async ({ page }) => {
   await page.goto("/?scenario=session&clipboardPaths=windows");
   const input = page.locator("[data-composer-input]");
-  await input.fill("查看");
-  await input.dispatchEvent("keydown", { key: "v", ctrlKey: true });
   const chips = input.locator("[data-composer-file]");
+  const pasteShortcut = () => input.dispatchEvent("keydown", { key: "v", ctrlKey: true });
+
+  await input.fill("查看");
+  await pasteShortcut();
+  await expect(chips).toHaveCount(2);
+  // 一次撤销就撤掉整次粘贴，只留下原草稿。
+  await input.press("Control+z");
+  await expect(chips).toHaveCount(0);
+  await expect(input).toHaveText("查看");
+
+  // 重新粘贴：第一次 Backspace 删除末尾分隔空格，第二次整体删除一个引用。
+  await pasteShortcut();
   await expect(chips).toHaveCount(2);
   await input.press("Backspace"); // 删除末尾的分隔空格。
   await input.press("Backspace"); // 整体删除文件引用。
   await expect(chips).toHaveCount(1);
   await input.press("Control+z");
   await expect(chips).toHaveCount(2);
-  await input.press("Control+z");
-  await expect(chips).toHaveCount(0);
-  await expect(input).toHaveText("查看");
 });
 
 test("keeps the draft text intact when the clipboard carries image files only", async ({ page }) => {

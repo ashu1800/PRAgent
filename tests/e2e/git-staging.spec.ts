@@ -3,8 +3,8 @@ import { expect, test, type Page } from "@playwright/test";
 async function openChanges(page: Page, git: "review" | "stale" | "hunks") {
   await page.goto(`/?scenario=session&git=${git}`);
   await expect(page.locator("[data-turn-id]").first()).toBeVisible();
-  await page.keyboard.press("Control+Backslash");
-  await page.getByRole("button", { name: "变更", exact: true }).click();
+  await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
+  await page.getByRole("tab", { name: "变更", exact: true }).click();
 }
 
 async function stageNotes(page: Page) {
@@ -39,7 +39,9 @@ test("stages an untracked file and commits only after explicit confirmation", as
   await expect(page.getByRole("status").filter({ hasText: "提交成功：abc1234" })).toBeVisible();
   await expect(page.getByRole("tab", { name: "已暂存 (0)" })).toBeVisible();
   await page.getByRole("tab", { name: "未暂存 (1)" }).click();
-  await expect(page.getByRole("button", { name: /src\/lib\/format\.ts/ })).toBeVisible();
+  await expect(
+    page.getByRole("tabpanel", { name: "变更" }).getByRole("button", { name: /src\/lib\/format\.ts/ })
+  ).toBeVisible();
 });
 
 test("reports a stale review and refreshes without losing staged changes", async ({ page }) => {

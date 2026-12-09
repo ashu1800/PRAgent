@@ -10,9 +10,9 @@ test("sidebar searches message text explicitly and jumps to a hidden historical 
   await sidebar.getByRole("button", { name: "搜索工作区或会话..." }).click();
   const input = sidebar.getByRole("textbox", { name: "搜索工作区或会话..." });
   await expect(input).toBeFocused();
-  await input.fill("修复 formatDuration");
-  await sidebar.getByRole("button", { name: /^修复 formatDuration/ }).click();
-  await expect(sidebar.locator('[aria-current="page"]')).toContainText("修复 formatDuration");
+  await input.fill("长会话压力测试");
+  await sidebar.getByRole("button", { name: /^长会话压力测试/ }).first().click();
+  await expect(sidebar.locator('[aria-current="page"]')).toContainText("长会话压力测试");
 
   await input.fill("只导出了 `value0`");
   const results = sidebar.getByRole("region", { name: "搜索消息正文" });

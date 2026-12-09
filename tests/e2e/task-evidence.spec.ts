@@ -1,8 +1,16 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+
+async function openTasks(page: Page) {
+  const tab = page.getByRole("tab", { name: "任务", exact: true });
+  if (!(await tab.isVisible())) {
+    await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
+  }
+  await tab.click();
+}
 
 test("Timeline task opens its historical diff, passing test and recorded output", async ({ page }) => {
   await page.goto("/?scenario=session&taskEvidence=sample");
-  await page.getByRole("button", { name: "任务", exact: true }).first().click();
+  await openTasks(page);
   await page.getByRole("button", { name: /核对格式化测试/ }).click();
   const receipt = page.locator("article").getByRole("region", { name: "任务收据" });
   expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls)).not.toContain("task_get_evidence");
@@ -16,7 +24,7 @@ test("Timeline task opens its historical diff, passing test and recorded output"
 
 test("a receipt distinguishes verified net changes, historical edits and current observations", async ({ page }) => {
   await page.goto("/?scenario=session&taskEvidence=net");
-  await page.getByRole("button", { name: "任务", exact: true }).first().click();
+  await openTasks(page);
   await page.getByRole("button", { name: /核对格式化测试/ }).click();
   const receipt = page.locator("article").getByRole("region", { name: "任务收据" });
   await receipt.getByRole("button", { name: "任务收据" }).click();
@@ -35,7 +43,7 @@ test("a receipt distinguishes verified net changes, historical edits and current
 
 test("Team distinguishes a failed test from a missing result or legacy receipt", async ({ page }) => {
   await page.goto("/?scenario=session&taskEvidence=sample");
-  await page.getByRole("button", { name: "任务", exact: true }).first().click();
+  await openTasks(page);
   const failed = page.getByRole("region", { name: "任务收据" }).nth(0);
   const legacy = page.getByRole("region", { name: "任务收据" }).nth(1);
   await failed.getByRole("button", { name: "任务收据" }).click();
@@ -53,19 +61,19 @@ test("Team distinguishes a failed test from a missing result or legacy receipt",
 
 test("a task receipt response does not leak into another session", async ({ page }) => {
   await page.goto("/?scenario=session&taskEvidence=slow");
-  await page.getByRole("button", { name: "任务", exact: true }).first().click();
+  await openTasks(page);
   const receipt = page.getByRole("region", { name: "任务收据" }).first();
   await receipt.getByRole("button", { name: "任务收据" }).click();
   await expect(receipt.getByRole("status")).toHaveText("正在读取任务收据…");
   await page.locator("aside").first().getByRole("button", { name: /重构侧边栏分组/ }).click();
-  await receipt.getByRole("button", { name: "任务收据" }).click();
-  await expect(receipt.getByText("当前分支没有可关联的任务更新记录。")).toBeVisible();
-  await expect(receipt.getByText("完成代理：build-worker")).toHaveCount(0);
+  // 任务看板按会话隔离：切换会话后旧会话的任务收据应整体卸载，不能残留上一次的慢响应。
+  await expect(page.getByRole("region", { name: "任务收据" })).toHaveCount(0);
+  await expect(page.getByText("完成代理：build-worker")).toHaveCount(0);
 });
 
 test("task artifacts are explicit, scoped to the task, and open via the workbench", async ({ page }) => {
   await page.goto("/?scenario=session&taskEvidence=sample");
-  await page.getByRole("button", { name: "任务", exact: true }).first().click();
+  await openTasks(page);
   const team = page.getByRole("region", { name: "任务收据" }).first();
   await team.getByRole("button", { name: "任务收据" }).click();
   await team.getByRole("button", { name: "关联产物" }).click();
@@ -79,7 +87,7 @@ test("task artifacts are explicit, scoped to the task, and open via the workbenc
   await expect(file).toBeVisible();
   await file.click();
   await expect(page.getByText("export function formatDuration", { exact: false }).first()).toBeVisible();
-  await page.getByRole("button", { name: "任务", exact: true }).first().click();
+  await openTasks(page);
   await team.getByRole("button", { name: "任务收据" }).click();
   await team.getByRole("button", { name: "解除关联：格式化源码" }).click();
   await expect(team.getByText("尚未关联交付产物。")).toBeVisible();

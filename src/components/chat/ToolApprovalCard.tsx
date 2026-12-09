@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { ShieldAlert, Check, CheckCheck, X } from "lucide-react";
+import { ShieldAlert, Check, CheckCheck, X, Terminal, FileCode2 } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
 import { taskReminderKey } from "@/lib/taskReminders";
@@ -22,12 +22,20 @@ export const ToolApprovalCard: React.FC = () => {
 
   if (!approval) return null;
 
+  const args = (approval.arguments ?? {}) as Record<string, unknown>;
+  const isBash = approval.toolName === "bash" && typeof args.command === "string";
+  const isFileEdit =
+    (approval.toolName === "edit" || approval.toolName === "write") &&
+    typeof args.path === "string";
+
   let formattedArgs = "";
-  try {
-    const rawJson = JSON.stringify(approval.arguments ?? {}, null, 2);
-    formattedArgs = rawJson.length > 20_000 ? `${rawJson.slice(0, 20_000)}\n…` : rawJson;
-  } catch {
-    formattedArgs = "{}";
+  if (!isBash && !isFileEdit) {
+    try {
+      const rawJson = JSON.stringify(args, null, 2);
+      formattedArgs = rawJson.length > 20_000 ? `${rawJson.slice(0, 20_000)}\n…` : rawJson;
+    } catch {
+      formattedArgs = "{}";
+    }
   }
 
   const handleDecision = async (approved: boolean, allowForSession = false) => {
@@ -43,6 +51,60 @@ export const ToolApprovalCard: React.FC = () => {
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const renderSemanticPreview = () => {
+    if (isBash) {
+      const cmd = String(args.command);
+      const desc = typeof args.description === "string" ? args.description : "";
+      return (
+        <div className="space-y-2">
+          {desc && <div className="text-[11.5px] text-tx-secondary">{desc}</div>}
+          <div className="rounded-xl border-[0.5px] border-bd-subtle bg-code p-3 font-mono text-[11.5px] leading-relaxed text-tx-primary">
+            <div className="flex items-start gap-2">
+              <Terminal className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
+              <pre className="whitespace-pre-wrap break-all">{cmd}</pre>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (isFileEdit) {
+      const filePath = String(args.path);
+      const oldText = typeof args.oldText === "string" ? args.oldText : "";
+      const newText =
+        typeof args.newText === "string"
+          ? args.newText
+          : typeof args.content === "string"
+            ? args.content
+            : "";
+      const clip = (s: string) => (s.length > 8_000 ? `${s.slice(0, 8_000)}\n…` : s);
+      return (
+        <div className="space-y-2">
+          <div className="flex items-center gap-1.5 font-mono text-[11px] text-tx-primary">
+            <FileCode2 className="h-3.5 w-3.5 shrink-0 text-accent" />
+            <span className="truncate">{filePath}</span>
+          </div>
+          {oldText && (
+            <pre className="whitespace-pre-wrap break-words rounded-xl border-[0.5px] border-danger/25 bg-diff-del-bg px-3 py-2 font-mono text-[11px] leading-relaxed text-diff-del-text">
+              {clip(oldText)}
+            </pre>
+          )}
+          {newText && (
+            <pre className="whitespace-pre-wrap break-words rounded-xl border-[0.5px] border-success/25 bg-diff-add-bg px-3 py-2 font-mono text-[11px] leading-relaxed text-diff-add-text">
+              {clip(newText)}
+            </pre>
+          )}
+        </div>
+      );
+    }
+
+    return (
+      <pre className="whitespace-pre-wrap break-words rounded-xl bg-canvas border-[0.5px] border-bd-subtle p-3 font-mono text-[11.5px] leading-relaxed text-tx-secondary">
+        {formattedArgs}
+      </pre>
+    );
   };
 
   return (
@@ -66,9 +128,7 @@ export const ToolApprovalCard: React.FC = () => {
       {/* Tool Arguments Preview */}
       <div className="max-h-56 overflow-y-auto px-4 py-3 text-xs">
         {approval.projectMcpUrl && <p className="mb-2 break-all text-tx-secondary">{t("mcp.project.destination", { url: approval.projectMcpUrl })}</p>}
-        <pre className="whitespace-pre-wrap break-words rounded-xl bg-canvas border-[0.5px] border-bd-subtle p-3 font-mono text-[11.5px] leading-relaxed text-tx-secondary">
-          {formattedArgs}
-        </pre>
+        {renderSemanticPreview()}
       </div>
 
       {/* Feedback & Approval Controls */}
@@ -83,6 +143,11 @@ export const ToolApprovalCard: React.FC = () => {
             if (e.key === "Escape") {
               e.stopPropagation();
               e.currentTarget.blur();
+              return;
+            }
+            if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+              e.preventDefault();
+              void handleDecision(true, false);
               return;
             }
             if (e.key === "Enter" && !e.shiftKey && feedback.trim()) {
@@ -100,34 +165,39 @@ export const ToolApprovalCard: React.FC = () => {
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={() => handleDecision(false, false)}
-            className="inline-flex items-center gap-1.5 rounded-xl border-[0.5px] border-bd-strong bg-canvas px-3 py-1.5 text-xs font-medium text-danger hover:bg-danger-bg disabled:opacity-40 transition-colors cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-            <span>{t("approval.denyBtn")}</span>
-          </button>
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={() => handleDecision(true, false)}
-            className="inline-flex items-center gap-1.5 rounded-xl border-[0.5px] border-bd-strong bg-canvas px-3 py-1.5 text-xs font-medium text-tx-primary hover:bg-hover disabled:opacity-40 transition-colors cursor-pointer"
-          >
-            <Check className="w-3.5 h-3.5" />
-            <span>{t("approval.approveOnceBtn")}</span>
-          </button>
-          {!approval.projectMcpUrl && <button
-            type="button"
-            disabled={submitting}
-            onClick={() => handleDecision(true, true)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-brand px-3.5 py-1.5 text-xs font-medium text-brand-fg hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer"
-          >
-            <CheckCheck className="w-3.5 h-3.5" />
-            <span>{t("approval.allowSessionBtn")}</span>
-          </button>}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="hidden sm:inline font-mono text-[10.5px] text-tx-muted">
+            {t("approval.shortcutApprove")}
+          </span>
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => handleDecision(false, false)}
+              className="inline-flex items-center gap-1.5 rounded-xl border-[0.5px] border-bd-strong bg-canvas px-3 py-1.5 text-xs font-medium text-danger hover:bg-danger-bg disabled:opacity-40 transition-colors cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>{t("approval.denyBtn")}</span>
+            </button>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => handleDecision(true, false)}
+              className="inline-flex items-center gap-1.5 rounded-xl border-[0.5px] border-bd-strong bg-canvas px-3 py-1.5 text-xs font-medium text-tx-primary hover:bg-hover disabled:opacity-40 transition-colors cursor-pointer"
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>{t("approval.approveOnceBtn")}</span>
+            </button>
+            {!approval.projectMcpUrl && <button
+              type="button"
+              disabled={submitting}
+              onClick={() => handleDecision(true, true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-brand px-3.5 py-1.5 text-xs font-medium text-brand-fg hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer"
+            >
+              <CheckCheck className="w-3.5 h-3.5" />
+              <span>{t("approval.allowSessionBtn")}</span>
+            </button>}
+          </div>
         </div>
       </div>
     </div>

@@ -2354,6 +2354,8 @@ function handleStreamEvent(
       set((s) =>
         updateSessionRun(s, originSessionId, (rs) => ({
           ...rs,
+          waitingForModel: true,
+          streaming: null,
           retryInfo: {
             attempt: ev.attempt,
             maxAttempts: ev.maxAttempts,

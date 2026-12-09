@@ -1,5 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
+import { Scissors } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { useAppStore } from "@/stores/useAppStore";
+import { useSessionStore } from "@/stores/useSessionStore";
+import { appToast } from "@/lib/toast";
 import { describeRingArc, formatContextTokens, getContextBreakdown } from "@/lib/contextStats";
 import type { ContextStats } from "@/types/ipc";
 
@@ -23,6 +27,10 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({
   onOpenChange,
 }) => {
   const { t } = useI18n();
+  const palettePreset = useAppStore((s) => s.experience.palettePreset);
+  const isRunning = useSessionStore((s) => s.isRunning);
+  const isCompacting = useSessionStore((s) => s.isCompacting);
+  const hasSession = useSessionStore((s) => Boolean(s.current));
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const open = !suppressed && (hovered || focused);
@@ -124,8 +132,17 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({
           height="16"
           viewBox="0 0 48 48"
           shapeRendering="geometricPrecision"
+          className="pragent-context-ring"
           aria-hidden="true"
         >
+          {palettePreset === "deepseek" && (
+            <g stroke="currentColor" strokeOpacity="0.28" strokeWidth="2.2">
+              <line x1="24" y1="1.5" x2="24" y2="5.5" />
+              <line x1="24" y1="42.5" x2="24" y2="46.5" />
+              <line x1="1.5" y1="24" x2="5.5" y2="24" />
+              <line x1="42.5" y1="24" x2="46.5" y2="24" />
+            </g>
+          )}
           <circle
             cx={METER_CENTER}
             cy={METER_CENTER}
@@ -151,7 +168,7 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({
               fill="none"
               stroke={color}
               strokeWidth={METER_STROKE}
-              strokeLinecap="round"
+              strokeLinecap={palettePreset === "deepseek" ? "butt" : "round"}
             />
           )}
         </svg>
@@ -207,6 +224,26 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({
               </div>
             ))}
           </div>
+
+          {hasSession && (
+            <button
+              type="button"
+              disabled={isRunning || isCompacting}
+              onClick={() => {
+                setHovered(false);
+                setFocused(false);
+                void useSessionStore
+                  .getState()
+                  .compactNow()
+                  .then(() => appToast.success(t("toast.compacted")))
+                  .catch((err) => appToast.error(err instanceof Error ? err.message : String(err)));
+              }}
+              className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-surface px-2.5 py-1.5 text-[11.5px] font-medium text-tx-secondary transition-colors hover:border-bd-strong hover:bg-hover hover:text-tx-primary disabled:opacity-40 cursor-pointer"
+            >
+              <Scissors className="h-3 w-3 text-accent" />
+              <span>{t(isCompacting ? "ctx.compacting" : "ctx.compactNow")}</span>
+            </button>
+          )}
         </div>
       )}
     </div>

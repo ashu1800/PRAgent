@@ -216,9 +216,9 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
           onMouseEnter={speedPopover.show}
           onMouseLeave={speedPopover.scheduleHide}
           onClick={(e) => e.stopPropagation()}
-          className="pragent-animate-popover absolute bottom-full left-1/2 -translate-x-1/2 z-40 mb-2.5 w-[328px] max-w-[calc(100vw-2rem)] rounded-[var(--ui-radius-popover)] border-[0.5px] border-bd-strong bg-elevated p-3.5 text-[11.5px] leading-5 dsw-shadow-popover"
+          className="pragent-animate-popover absolute bottom-full left-1/2 -translate-x-1/2 z-40 mb-2.5 w-[328px] max-w-[calc(100vw-2rem)] rounded-[var(--ui-radius-popover)] border-[0.5px] border-bd-strong bg-elevated/92 p-3.5 text-[11.5px] leading-5 backdrop-blur-md dsw-shadow-popover"
         >
-          <div className="flex items-center justify-between gap-2 pb-2 border-b border-bd-subtle">
+          <div className="flex items-center justify-between gap-2 pb-2 border-b-[0.5px] border-bd-divider">
             <span className="font-medium text-tx-primary">
               {t("stats.composer.currentTurn")}
             </span>
@@ -302,7 +302,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
             )}
           </div>
 
-          <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-bd-subtle pt-2 text-[11px]">
+          <div className="mt-2.5 flex items-center justify-between gap-2 border-t-[0.5px] border-bd-divider pt-2 text-[11px]">
             <span className="font-medium text-tx-secondary">
               {t("stats.composer.sessionTotal")}
             </span>
@@ -326,9 +326,9 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
           onMouseEnter={usagePopover.show}
           onMouseLeave={usagePopover.scheduleHide}
           onClick={(e) => e.stopPropagation()}
-          className="pragent-animate-popover absolute bottom-full left-1/2 -translate-x-1/2 z-40 mb-2.5 w-[316px] max-w-[calc(100vw-2rem)] rounded-[var(--ui-radius-popover)] border-[0.5px] border-bd-strong bg-elevated p-3.5 text-[11.5px] leading-5 dsw-shadow-popover"
+          className="pragent-animate-popover absolute bottom-full left-1/2 -translate-x-1/2 z-40 mb-2.5 w-[316px] max-w-[calc(100vw-2rem)] rounded-[var(--ui-radius-popover)] border-[0.5px] border-bd-strong bg-elevated/92 p-3.5 text-[11.5px] leading-5 backdrop-blur-md dsw-shadow-popover"
         >
-          <div className="flex items-center justify-between gap-2 pb-2 border-b border-bd-subtle">
+          <div className="flex items-center justify-between gap-2 pb-2 border-b-[0.5px] border-bd-divider">
             <span className="font-medium text-tx-primary">
               {t("stats.composer.cacheAndCost")}
             </span>
@@ -371,7 +371,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
             </div>
           </div>
 
-          <div className="mt-2.5 space-y-1.5 border-t border-bd-subtle pt-2">
+          <div className="mt-2.5 space-y-1.5 border-t-[0.5px] border-bd-divider pt-2">
             <div className="flex items-center justify-between gap-2">
               <span className="text-tx-secondary">{t("stats.composer.totalTokens")}</span>
               <span className="font-mono tabular-nums text-tx-primary">

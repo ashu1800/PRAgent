@@ -16,8 +16,8 @@ test("shows the metadata-only trace after a run completes", async ({ page, conte
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.goto("/?scenario=session");
   await expect(page.locator("[data-turn-id]").first()).toBeVisible();
-  await page.keyboard.press("Control+Backslash");
-  await page.getByRole("button", { name: "上下文", exact: true }).click();
+  await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
+  await page.getByRole("tab", { name: "上下文", exact: true }).click();
   const composer = page.locator("[data-composer-input]");
   await composer.fill("这段测试请求不属于运行轨迹");
   await composer.press("Enter");

@@ -212,7 +212,7 @@ export const Tooltip: React.FC<TooltipProps> = ({
             id={tooltipId}
             role="tooltip"
             style={{ left: coords.left, top: coords.top }}
-            className={`pointer-events-none fixed z-[120] max-w-[260px] rounded-[8px] border-[0.5px] border-bd-strong bg-elevated px-2 py-1 text-[11px] leading-[1.35] font-medium text-tx-primary dsw-shadow-popover transition-opacity duration-100 ${
+            className={`pragent-tooltip pointer-events-none fixed z-[120] max-w-[260px] rounded-[8px] border-[0.5px] border-bd-strong bg-elevated/92 px-2 py-1 text-[11px] leading-[1.35] font-medium text-tx-primary backdrop-blur-md dsw-shadow-popover transition-opacity duration-100 ${
               coords.ready ? "opacity-100" : "opacity-0"
             }`}
           >

@@ -8,6 +8,11 @@ interface WorkspaceStoreState {
   cwd: string;
   projectCwd: string;
   tree: FileTreeNode[];
+  expandedDirs: Record<string, boolean>;
+  dirChildrenCache: Record<string, FileTreeNode[]>;
+  fileFilter: string;
+  treeSplitPct: number;
+  selectedChangeFile: string | null;
   selectedFile: FilePreviewPayload | null;
   selectedFileRange?: FileLineRange;
   loadingTree: boolean;
@@ -19,6 +24,10 @@ interface WorkspaceStoreState {
   setCwd: (cwd: string, projectCwd?: string) => Promise<void>;
   refreshTree: () => Promise<void>;
   expandDir: (relPath: string) => Promise<FileTreeNode[]>;
+  setDirExpanded: (relPath: string, expanded: boolean) => void;
+  setFileFilter: (filter: string) => void;
+  setTreeSplitPct: (pct: number) => void;
+  setSelectedChangeFile: (path: string | null) => void;
   openFilePreview: (path: string, range?: FileLineRange) => Promise<boolean>;
   refreshGitDiff: () => Promise<void>;
 }
@@ -32,6 +41,11 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
   cwd: "",
   projectCwd: "",
   tree: [],
+  expandedDirs: {},
+  dirChildrenCache: {},
+  fileFilter: "",
+  treeSplitPct: 40,
+  selectedChangeFile: null,
   selectedFile: null,
   loadingTree: false,
   loadingPreview: false,
@@ -54,6 +68,10 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
       cwd,
       projectCwd,
       tree: [],
+      expandedDirs: {},
+      dirChildrenCache: {},
+      fileFilter: "",
+      selectedChangeFile: null,
       selectedFile: null,
       selectedFileRange: undefined,
       loadingTree: Boolean(cwd),
@@ -97,7 +115,28 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
     if (!cwd) return [];
     const nodes = await api.workspaceListTree(cwd, relPath, 2);
     if (activeCwdSeq !== cwdSeq || get().cwd !== cwd) return [];
+    set((s) => ({
+      dirChildrenCache: { ...s.dirChildrenCache, [relPath]: nodes },
+    }));
     return nodes;
+  },
+
+  setDirExpanded(relPath, expanded) {
+    set((s) => ({
+      expandedDirs: { ...s.expandedDirs, [relPath]: expanded },
+    }));
+  },
+
+  setFileFilter(fileFilter) {
+    set({ fileFilter });
+  },
+
+  setTreeSplitPct(pct) {
+    set({ treeSplitPct: Math.max(18, Math.min(72, Math.round(pct))) });
+  },
+
+  setSelectedChangeFile(selectedChangeFile) {
+    set({ selectedChangeFile });
   },
 
   async openFilePreview(path, range) {

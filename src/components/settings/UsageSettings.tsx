@@ -16,11 +16,11 @@ import type { UsageStatsReport } from "@/types/ipc";
 import { SettingsPageHeader } from "./SettingsPageHeader";
 
 const HEATMAP_CELL_COLORS = [
-  "bg-[color-mix(in_srgb,var(--dsw-bg-active)_78%,var(--dsw-border-subtle)_22%)]",
-  "bg-[#f6cbb7] dark:bg-[#5c2b1e]",
-  "bg-[#ea9b7a] dark:bg-[#8d3e28]",
-  "bg-[#dd7149] dark:bg-[#bd5234]",
-  "bg-[#c9512d] dark:bg-[#e16a45]",
+  "bg-[color-mix(in_srgb,var(--ui-bg-hover-solid)_65%,var(--ui-border-subtle)_35%)]",
+  "bg-[color-mix(in_srgb,var(--ui-accent)_28%,var(--ui-bg-surface))]",
+  "bg-[color-mix(in_srgb,var(--ui-accent)_50%,var(--ui-bg-surface))]",
+  "bg-[color-mix(in_srgb,var(--ui-accent)_74%,var(--ui-bg-surface))]",
+  "bg-accent",
 ] as const;
 
 export const UsageSettings: React.FC = () => {

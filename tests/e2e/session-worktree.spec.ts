@@ -3,7 +3,9 @@ import { expect, test, type Page } from "@playwright/test";
 const projectRow = (page: Page) => page.locator("aside").first();
 
 async function openCreation(page: Page) {
-  await projectRow(page).getByRole("button", { name: "新建独立会话" }).click();
+  const workspace = projectRow(page).getByRole("button", { name: "pragent-sample", exact: true });
+  await workspace.locator("xpath=..").getByRole("button", { name: "更多工作区操作" }).click();
+  await page.getByRole("menuitem", { name: "新建独立会话" }).click();
   const dialog = page.getByRole("dialog", { name: "新建独立会话" });
   await expect(dialog.getByRole("textbox")).toHaveValue("HEAD");
   return dialog;
@@ -22,12 +24,12 @@ test("isolated sessions stay under the project while file tree, changes and term
   await expect(projectRow(page).getByRole("button", { name: "isolated-1", exact: true })).toHaveCount(0);
   await expect(page.getByText("pragent/isolated-1", { exact: true })).toBeVisible();
 
-  await page.keyboard.press("Control+Backslash");
-  await page.getByRole("button", { name: "文件", exact: true }).first().click();
+  await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
+  await page.getByRole("tab", { name: "文件", exact: true }).click();
   await expect(page.getByText("isolated-only.txt", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "变更", exact: true }).first().click();
+  await page.getByRole("tab", { name: "变更", exact: true }).click();
   await expect(page.getByRole("button", { name: /isolated-only\.txt/ })).toBeVisible();
-  await page.getByRole("button", { name: "终端", exact: true }).first().click();
+  await page.getByRole("tab", { name: "终端", exact: true }).click();
   await expect(page.locator(".xterm-rows")).toContainText("worktrees/isolated-1");
 
   await original.click();

@@ -36,7 +36,7 @@ interface BackgroundTask {
 }
 
 const CARD_CLASS =
-  "rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] px-3 py-2.5";
+  "pragent-session-card rounded-[var(--ui-radius-card)] border-[0.5px] border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] px-3 py-2.5 dsw-shadow-card";
 
 export const SessionPanel: React.FC = () => {
   const sessionStatusOpen = useAppStore((s) => s.sessionStatusOpen);
@@ -300,7 +300,10 @@ const SessionPanelBody: React.FC = () => {
                     <button
                       key={row.key}
                       type="button"
-                      onClick={() => setActiveWorkbenchTab("changes")}
+                      onClick={() => {
+                        useWorkspaceStore.getState().setSelectedChangeFile(row.relPath);
+                        setActiveWorkbenchTab("changes");
+                      }}
                       className="flex w-full min-w-0 items-center gap-2 rounded-[var(--ui-radius-pill)] px-1 py-0.5 text-left hover:bg-hover transition-colors cursor-pointer"
                     >
                       <FileTypeIcon filename={row.label} size={14} />

@@ -13,6 +13,17 @@ import {
   Search,
   Sun,
   X,
+  SlidersHorizontal,
+  Bot,
+  Cpu,
+  BarChart3,
+  FileText,
+  Sparkles,
+  Plug,
+  Keyboard,
+  GitBranch,
+  ListChecks,
+  Archive,
 } from "lucide-react";
 import {
   DEFAULT_HOTKEYS,
@@ -67,6 +78,20 @@ interface NavItem {
   /** Page subtitle; only needed for sections rendered directly by the shell. */
   descKey?: "settings.pageDesc.general" | "settings.pageDesc.agent";
 }
+
+const SETTINGS_NAV_ICONS: Record<SettingsSection, React.FC<{ className?: string; strokeWidth?: number }>> = {
+  general: SlidersHorizontal,
+  agent: Bot,
+  models: Cpu,
+  usage: BarChart3,
+  instructions: FileText,
+  skills: Sparkles,
+  mcp: Plug,
+  hotkeys: Keyboard,
+  timeline: GitBranch,
+  progressRules: ListChecks,
+  archived: Archive,
+};
 
 const SETTINGS_NAV_GROUPS: ReadonlyArray<{
   groupKey:
@@ -188,13 +213,13 @@ const SettingRow: React.FC<{
   );
   if (asLabel) {
     return (
-      <label className="flex items-center justify-between gap-4 border-b border-bd-subtle py-3.5 last:border-b-0 cursor-pointer">
+      <label className="flex items-center justify-between gap-4 border-b-[0.5px] border-bd-divider py-3.5 last:border-b-0 cursor-pointer">
         {inner}
       </label>
     );
   }
   return (
-    <div className="flex items-center justify-between gap-4 border-b border-bd-subtle py-3.5 last:border-b-0">
+    <div className="flex items-center justify-between gap-4 border-b-[0.5px] border-bd-divider py-3.5 last:border-b-0">
       {inner}
     </div>
   );
@@ -480,7 +505,7 @@ export const SettingsModal: React.FC = () => {
         aria-modal="true"
         aria-label={t("settings.title")}
         onClick={(e) => e.stopPropagation()}
-        className="pragent-animate-modal flex h-[88vh] max-h-[920px] w-full max-w-[1080px] flex-col overflow-hidden rounded-[18px] border border-bd-subtle bg-canvas dsw-shadow-popover sm:flex-row"
+        className="pragent-settings-dialog pragent-animate-modal flex h-[88vh] max-h-[920px] w-full max-w-[1080px] flex-col overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-subtle bg-canvas dsw-shadow-popover sm:flex-row"
       >
         {/* Left Navigation Sidebar */}
         <aside className="flex max-h-48 w-full shrink-0 select-none flex-col border-b border-bd-subtle bg-sidebar px-4 py-4 sm:max-h-none sm:w-[232px] sm:border-b-0 sm:border-r">
@@ -521,6 +546,7 @@ export const SettingsModal: React.FC = () => {
                 <div className="space-y-0.5">
                   {group.items.map(({ id, labelKey }) => {
                     const active = section === id;
+                    const NavIcon = SETTINGS_NAV_ICONS[id];
                     return (
                       <button
                         key={id}
@@ -528,8 +554,13 @@ export const SettingsModal: React.FC = () => {
                         onClick={() => openSettings(id)}
                         aria-current={active ? "page" : undefined}
                         data-active={active || undefined}
-                        className="dsw-settings-nav-item cursor-pointer"
+                        className="dsw-settings-nav-item gap-2.5 cursor-pointer"
                       >
+                        <NavIcon
+                          aria-hidden="true"
+                          className={`h-3.5 w-3.5 shrink-0 ${active ? "text-accent" : "text-tx-tertiary"}`}
+                          strokeWidth={1.65}
+                        />
                         <span className="truncate">{t(labelKey)}</span>
                       </button>
                     );

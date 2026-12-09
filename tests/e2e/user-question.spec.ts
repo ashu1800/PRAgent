@@ -34,7 +34,11 @@ test("the pending question follows its session and the answer is replayable", as
   await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns)).toBe(0);
   await other.click();
   await original.click();
-  const result = page.getByRole("button", { name: /Agent 提问.*已回答/ });
+  const result = page
+    .locator('div[class~="group/row"]')
+    .filter({ hasText: "已回答" })
+    .locator("button[aria-expanded]")
+    .first();
   await result.click();
   await expect(page.getByText("保持兼容", { exact: true })).toBeVisible();
   await expect(page.getByText("保留旧的配置入口。", { exact: true })).toBeVisible();
@@ -51,7 +55,13 @@ test("supports text-only answers, cancelling a question, and stopping the run", 
   await ask(page);
   await form.getByRole("button", { name: "取消提问" }).click();
   await expect(form).toHaveCount(0);
-  await expect(page.getByRole("button", { name: /Agent 提问.*已取消提问/ })).toBeVisible();
+  await expect(
+    page
+      .locator('div[class~="group/row"]')
+      .filter({ hasText: "已取消提问" })
+      .locator("button[aria-expanded]")
+      .first()
+  ).toBeVisible();
   await ask(page);
   await page.getByRole("button", { name: "停止生成", exact: true }).click();
   await expect(form).toHaveCount(0);

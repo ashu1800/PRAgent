@@ -4,16 +4,23 @@ import {
   Compass,
   FolderClosed,
   FolderOpen,
+  GitBranch,
   Keyboard,
+  MessageSquare,
   Search,
   SlidersHorizontal,
   Sparkles,
+  FileSearch,
+  ListTodo,
+  ArrowUpRight,
 } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
 import { isMotionReduced } from "@/lib/motion";
+import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
+import { appToast } from "@/lib/toast";
 import { api } from "@/lib/tauri";
 import {
   buildHeatmapGrid,
@@ -27,13 +34,16 @@ import { GoalBanner } from "./GoalBanner";
 import { QueueBanner } from "./QueueBanner";
 import type { UsageStatsReport } from "@/types/ipc";
 
-const PALETTE_RIPPLE_CONFIG: Record<string, { glyphs: readonly string[]; gap: number }> = {
-  claude: { glyphs: ["·", "+", "◦", "×", "∗", "◇"], gap: 42 },
-  deepseek: { glyphs: ["·", "+", "×", "◇", "÷", "≡"], gap: 36 },
-  parchment: { glyphs: ["·", "∗", "※", "—", "◦", "·"], gap: 46 },
-  forest: { glyphs: ["·", "◦", "∘", "✳", "·", "◦"], gap: 44 },
-  dusk: { glyphs: ["·", "✦", "✧", "◦", "·", "∗"], gap: 48 },
-  rose: { glyphs: ["·", "◇", "◦", "∗", "·", "◈"], gap: 42 },
+const PALETTE_RIPPLE_CONFIG: Record<
+  string,
+  { glyphs: readonly string[]; gap: number; freq: number; speed: number; radius: number }
+> = {
+  claude: { glyphs: ["·", "+", "◦", "×", "∗", "◇"], gap: 42, freq: 0.055, speed: 0.0045, radius: 210 },
+  deepseek: { glyphs: ["·", "+", "×", "◇", "÷", "≡"], gap: 36, freq: 0.072, speed: 0.0056, radius: 195 },
+  parchment: { glyphs: ["·", "∗", "※", "—", "◦", "·"], gap: 46, freq: 0.038, speed: 0.0028, radius: 225 },
+  forest: { glyphs: ["·", "◦", "∘", "✳", "·", "◦"], gap: 44, freq: 0.044, speed: 0.0033, radius: 220 },
+  dusk: { glyphs: ["·", "✦", "✧", "◦", "·", "∗"], gap: 48, freq: 0.048, speed: 0.0038, radius: 230 },
+  rose: { glyphs: ["·", "◇", "◦", "∗", "·", "◈"], gap: 42, freq: 0.046, speed: 0.0035, radius: 215 },
 };
 
 const HEATMAP_CELL_COLORS = [
@@ -97,6 +107,7 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
       const idleFade = pointer.active ? Math.max(0.15, 1 - elapsed / 2400) : 0.12;
       const cols = Math.ceil(width / gap);
       const rows = Math.ceil(height / gap);
+      const starNodes: Array<[number, number]> = [];
 
       for (let r = 0; r <= rows; r++) {
         const py = r * gap + 20;
@@ -105,16 +116,60 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
           const dx = px - pointer.x;
           const dy = py - pointer.y;
           const dist = Math.hypot(dx, dy);
-          const wave = pointer.active && dist < 210
-            ? Math.max(0, 1 - dist / 210) *
-              (0.55 + 0.45 * Math.sin(dist * 0.055 - now * 0.0045)) *
-              idleFade
-            : 0;
+          const wave =
+            pointer.active && dist < rippleCfg.radius
+              ? Math.max(0, 1 - dist / rippleCfg.radius) *
+                (0.55 + 0.45 * Math.sin(dist * rippleCfg.freq - now * rippleCfg.speed)) *
+                idleFade
+              : 0;
           const alpha = 0.055 + wave * 0.36;
           ctx.globalAlpha = alpha;
           ctx.fillStyle = wave > 0.18 ? accent : muted;
           const glyph = rippleCfg.glyphs[(r * 7 + c * 3) % rippleCfg.glyphs.length];
           ctx.fillText(glyph, px, py);
+          if (palettePreset === "dusk" && wave > 0.16 && dist < 135 && starNodes.length < 12) {
+            starNodes.push([px, py]);
+          }
+        }
+      }
+
+      if (pointer.active && idleFade > 0.18) {
+        if (palettePreset === "dusk" && starNodes.length >= 2) {
+          ctx.strokeStyle = accent;
+          ctx.lineWidth = 0.65;
+          ctx.globalAlpha = 0.12 * idleFade;
+          ctx.beginPath();
+          for (let i = 0; i < starNodes.length - 1; i++) {
+            const [x1, y1] = starNodes[i];
+            const [x2, y2] = starNodes[i + 1];
+            if (Math.hypot(x2 - x1, y2 - y1) < 105) {
+              ctx.moveTo(x1, y1);
+              ctx.lineTo(x2, y2);
+            }
+          }
+          ctx.stroke();
+        } else if (palettePreset === "deepseek") {
+          ctx.strokeStyle = accent;
+          ctx.lineWidth = 0.75;
+          ctx.globalAlpha = 0.18 * idleFade;
+          ctx.beginPath();
+          ctx.arc(pointer.x, pointer.y, 26, 0, Math.PI * 2);
+          ctx.moveTo(pointer.x - 14, pointer.y);
+          ctx.lineTo(pointer.x - 6, pointer.y);
+          ctx.moveTo(pointer.x + 6, pointer.y);
+          ctx.lineTo(pointer.x + 14, pointer.y);
+          ctx.moveTo(pointer.x, pointer.y - 14);
+          ctx.lineTo(pointer.x, pointer.y - 6);
+          ctx.moveTo(pointer.x, pointer.y + 6);
+          ctx.lineTo(pointer.x, pointer.y + 14);
+          ctx.stroke();
+        } else if (palettePreset === "parchment") {
+          ctx.strokeStyle = accent;
+          ctx.lineWidth = 0.7;
+          ctx.globalAlpha = 0.1 * idleFade;
+          ctx.beginPath();
+          ctx.arc(pointer.x, pointer.y, 44 + ((now * 0.03) % 36), 0, Math.PI * 2);
+          ctx.stroke();
         }
       }
 
@@ -174,11 +229,132 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
   );
 };
 
+const HeroStarterStrip: React.FC<{ compact?: boolean }> = memo(({ compact = false }) => {
+  const { t } = useI18n();
+  const projectCwd = useWorkspaceStore((s) => s.projectCwd);
+  const sessions = useSessionStore((s) => s.sessions);
+  const openSession = useSessionStore((s) => s.openSession);
+  const archivedIds = useAppStore((s) => s.archivedSessionIds);
+
+  const recentSessions = useMemo(() => {
+    const archived = new Set(archivedIds);
+    const activeWsKey = projectCwd ? normalizeWorkspacePathKey(projectCwd) : "";
+    const filtered = sessions.filter((s) => !archived.has(s.sessionId) && (s.name || s.previewText));
+    const scoped = activeWsKey
+      ? filtered.filter((s) => normalizeWorkspacePathKey(s.projectCwd ?? s.cwd) === activeWsKey)
+      : filtered;
+    const pool = scoped.length > 0 ? scoped : filtered;
+    return pool.slice(0, compact ? 2 : 3);
+  }, [sessions, archivedIds, projectCwd, compact]);
+
+  const starters = useMemo(
+    () => [
+      {
+        id: "review",
+        label: t("hero.starterReview"),
+        prompt: t("hero.starterReviewPrompt"),
+        Icon: GitBranch,
+      },
+      {
+        id: "explore",
+        label: t("hero.starterExplore"),
+        prompt: t("hero.starterExplorePrompt"),
+        Icon: FileSearch,
+      },
+      {
+        id: "plan",
+        label: t("hero.starterPlan"),
+        prompt: t("hero.starterPlanPrompt"),
+        Icon: ListTodo,
+      },
+    ],
+    [t]
+  );
+
+  const applyStarter = (prompt: string) => {
+    useSessionStore.getState().setComposerDraft(prompt);
+    requestAnimationFrame(() => {
+      const ed = document.querySelector<HTMLElement>("[data-composer-input]");
+      if (ed) {
+        ed.focus();
+        const sel = window.getSelection();
+        if (sel) {
+          const range = document.createRange();
+          range.selectNodeContents(ed);
+          range.collapse(false);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+      }
+    });
+  };
+
+  return (
+    <div className="space-y-3">
+      {projectCwd && (
+        <div className="flex flex-wrap items-center justify-center gap-1.5">
+          {starters.map(({ id, label, prompt, Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => applyStarter(prompt)}
+              className="group inline-flex items-center gap-1.5 rounded-full border-[0.5px] border-bd-subtle bg-elevated/85 pl-1.5 pr-3 py-1 text-[11.5px] text-tx-secondary shadow-[0_1px_2px_rgba(0,0,0,0.03)] backdrop-blur-xs transition-all hover:border-accent/45 hover:bg-elevated hover:text-tx-primary hover:shadow-sm cursor-pointer"
+            >
+              <span className="flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-accent-subtle text-accent transition-transform group-hover:scale-105">
+                <Icon className="h-2.5 w-2.5" strokeWidth={1.9} />
+              </span>
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {recentSessions.length > 0 && (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-center gap-1.5 text-[10.5px] font-medium text-tx-muted">
+            <span>{t("hero.resumeRecent")}</span>
+          </div>
+          <div className={`grid gap-2 ${recentSessions.length === 1 ? "grid-cols-1 max-w-md mx-auto" : recentSessions.length === 2 ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1 sm:grid-cols-3"}`}>
+            {recentSessions.map((s) => {
+              const title = s.name || s.previewText || t("header.untitledSession");
+              const wsLabel = (s.projectCwd ?? s.cwd).split(/[\\/]/).filter(Boolean).pop() || s.cwd;
+              return (
+                <button
+                  key={s.sessionPath}
+                  type="button"
+                  onClick={() =>
+                    void openSession(s.sessionPath).catch((err) => {
+                      appToast.error(err instanceof Error ? err.message : String(err));
+                    })
+                  }
+                  className="group flex items-center justify-between gap-2 rounded-[var(--ui-radius-card)] border-[0.5px] border-bd-subtle bg-elevated/75 px-3 py-2 text-left backdrop-blur-xs transition-all hover:border-bd-strong hover:bg-elevated cursor-pointer"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 text-[12px] font-medium text-tx-primary">
+                      <MessageSquare className="h-3 w-3 shrink-0 text-tx-tertiary group-hover:text-accent transition-colors" />
+                      <span className="truncate">{title}</span>
+                    </div>
+                    <div className="mt-0.5 truncate pl-[18px] font-mono text-[10px] text-tx-muted">
+                      {wsLabel}
+                    </div>
+                  </div>
+                  <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-tx-muted opacity-0 transition-opacity group-hover:opacity-100" />
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});
+HeroStarterStrip.displayName = "HeroStarterStrip";
+
 export const HeroQuickActions: React.FC = memo(() => {
   const { t } = useI18n();
   const planMode = useSessionStore((s) => s.current?.planMode ?? s.draftPlanMode);
   const chipCls =
-    "inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] border-[0.5px] border-bd-subtle bg-elevated/80 px-3 py-1 text-[11px] font-medium text-tx-secondary transition-colors hover:border-bd-strong hover:bg-hover hover:text-tx-primary cursor-pointer";
+    "inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] border border-transparent bg-hover/45 px-2.5 py-1 text-[11px] font-medium text-tx-tertiary transition-colors hover:border-bd-subtle hover:bg-hover hover:text-tx-primary cursor-pointer";
 
   return (
     <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
@@ -206,7 +382,7 @@ export const HeroQuickActions: React.FC = memo(() => {
       >
         <Search className="h-3.5 w-3.5 shrink-0" />
         <span>{t("palette.trigger")}</span>
-        <kbd className="rounded bg-hover px-1 py-px font-mono text-[10px] text-tx-muted">Ctrl+K</kbd>
+        <kbd className="pragent-kbd rounded bg-hover px-1 py-px font-mono text-[10px] text-tx-muted">Ctrl+K</kbd>
       </button>
       <button
         type="button"
@@ -359,8 +535,9 @@ export const HeroView: React.FC<HeroViewProps> = ({
     return (
       <div
         {...dropZoneHandlers}
-        className="relative flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden"
+        className="ui-hero-grid relative flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden"
       >
+        <div aria-hidden="true" className="ui-hero-aura pointer-events-none absolute inset-0" />
         <HomeRippleCanvas enabled={homeRipple} />
         {dragOverlay}
 
@@ -389,6 +566,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
               >
                 {greeting}
               </h1>
+              <div aria-hidden="true" className="pragent-hero-greeting-rule" />
               <p
                 className="dsh-hero-enter text-[13.5px] text-tx-secondary"
                 style={{
@@ -407,7 +585,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
               style={{ animation: "pragent-popover-in 480ms cubic-bezier(0.22,1,0.36,1) 180ms both" }}
             >
               {/* Activity Heatmap Card */}
-              <div className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)]/90 p-4 backdrop-blur-xs">
+              <div className="pragent-hero-card rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)]/90 p-4 backdrop-blur-xs dsw-shadow-card">
                 <div className="flex items-center justify-between text-[12px] mb-3">
                   <span className="font-medium text-tx-primary">
                     {t("hero.recentActivity")}
@@ -426,8 +604,9 @@ export const HeroView: React.FC<HeroViewProps> = ({
                         {week.map((cell) => (
                           <span
                             key={cell.date}
+                            data-level={cell.level}
                             title={`${cell.date}: ${formatUsageTokens(cell.tokens, locale)}`}
-                            className={`h-[9px] w-[9px] rounded-[2px] ${
+                            className={`pragent-heatmap-cell h-[9px] w-[9px] rounded-[2px] ${
                               HEATMAP_CELL_COLORS[cell.level] ?? HEATMAP_CELL_COLORS[0]
                             }`}
                           />
@@ -443,7 +622,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
               </div>
 
               {/* Model Breakdown Card */}
-              <div className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)]/90 p-4 backdrop-blur-xs">
+              <div className="pragent-hero-card rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)]/90 p-4 backdrop-blur-xs dsw-shadow-card">
                 <div className="flex items-center justify-between text-[12px] mb-3">
                   <span className="inline-flex items-center gap-1.5 font-medium text-tx-primary">
                     <Sparkles className="h-3.5 w-3.5 text-accent" />
@@ -467,7 +646,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
                         </div>
                         <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface">
                           <div
-                            className="h-full rounded-full"
+                            className="pragent-model-bar h-full rounded-full"
                             style={{
                               width: `${Math.max(4, series.sharePct)}%`,
                               backgroundColor: series.color,
@@ -485,7 +664,8 @@ export const HeroView: React.FC<HeroViewProps> = ({
               </div>
             </div>
 
-            <div className="pt-1">
+            <div className="space-y-3 pt-1">
+              <HeroStarterStrip />
               <HeroQuickActions />
             </div>
           </div>
@@ -518,10 +698,11 @@ export const HeroView: React.FC<HeroViewProps> = ({
   );
 
   return (
-    <div
+      <div
       {...dropZoneHandlers}
       className="ui-hero-grid relative flex flex-1 min-h-0 min-w-0 flex-col items-center justify-center px-6 pb-10"
     >
+      <div aria-hidden="true" className="ui-hero-aura pointer-events-none absolute inset-0" />
       <HomeRippleCanvas enabled={homeRipple} />
       {dragOverlay}
 
@@ -531,7 +712,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
           <BrandLogo
             variant="glyph"
             size={32}
-            className="text-tx-primary transition-transform duration-300 hover:-rotate-6 hover:scale-105"
+            className="text-tx-primary drop-shadow-[0_2px_10px_color-mix(in_srgb,var(--ui-accent)_22%,transparent)] transition-transform duration-300 hover:-rotate-6 hover:scale-105"
           />
           <span style={{ fontFamily: "var(--ui-font-prose)" }}>{t("hero.headline")}</span>
         </div>
@@ -547,6 +728,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
           />
         )}
         <HeroQuickActions />
+        <HeroStarterStrip compact />
       </div>
     </div>
   );

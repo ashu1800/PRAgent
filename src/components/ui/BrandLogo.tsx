@@ -41,8 +41,8 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
       >
         <defs>
           <linearGradient id={blueId} x1="562" y1="550" x2="782" y2="756" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#3B82F6" />
-            <stop offset="100%" stopColor="#2563EB" />
+            <stop offset="0%" stopColor="#d97757" style={{ stopColor: "var(--ui-logo-leg-start)" }} />
+            <stop offset="100%" stopColor="#c46343" style={{ stopColor: "var(--ui-logo-leg-end)" }} />
           </linearGradient>
         </defs>
         <path fillRule="evenodd" clipRule="evenodd" d={P_PATH} fill="currentColor" />
@@ -63,12 +63,12 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
     >
       <defs>
         <linearGradient id={bgId} x1="160" y1="64" x2="864" y2="960" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#1E2129" />
-          <stop offset="100%" stopColor="#13151B" />
+          <stop offset="0%" stopColor="#231d1a" style={{ stopColor: "var(--ui-logo-badge-bg-start)" }} />
+          <stop offset="100%" stopColor="#161210" style={{ stopColor: "var(--ui-logo-badge-bg-end)" }} />
         </linearGradient>
         <linearGradient id={blueId} x1="562" y1="550" x2="782" y2="756" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#3B82F6" />
-          <stop offset="100%" stopColor="#2563EB" />
+          <stop offset="0%" stopColor="#d97757" style={{ stopColor: "var(--ui-logo-leg-start)" }} />
+          <stop offset="100%" stopColor="#c46343" style={{ stopColor: "var(--ui-logo-leg-end)" }} />
         </linearGradient>
       </defs>
       <rect
@@ -78,7 +78,8 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
         height="928"
         rx="212"
         fill={`url(#${bgId})`}
-        stroke="#303542"
+        stroke="#3d312b"
+        style={{ stroke: "var(--ui-logo-badge-border)" }}
         strokeWidth="12"
       />
       <path fillRule="evenodd" clipRule="evenodd" d={P_PATH} fill="#F1F5F9" />

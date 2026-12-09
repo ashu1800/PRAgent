@@ -3,6 +3,7 @@ import { CornerDownRight, FastForward, Pencil, X } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { stripAttachedFilesXml } from "@/lib/agentHelpers";
 import { useI18n } from "@/lib/i18n";
+import { toImageDataUrl } from "@/lib/imageData";
 import type { QueuedInput } from "@/types/ipc";
 
 type QueueType = "steer" | "followUp";
@@ -69,7 +70,18 @@ function SessionQueue() {
           </span>
           <span className="queue-item-text" title={text}>{text}</span>
           {item.images.length > 0 && (
-            <span className="queue-image-chip">{t("queue.images", { count: item.images.length })}</span>
+            <span className="inline-flex items-center gap-1 shrink-0">
+              {item.images.slice(0, 3).map((im, idx) => (
+                <img
+                  key={idx}
+                  src={toImageDataUrl(im)}
+                  alt=""
+                  aria-hidden="true"
+                  className="h-4 w-4 rounded object-cover border border-bd-subtle"
+                />
+              ))}
+              <span className="queue-image-chip">{t("queue.images", { count: item.images.length })}</span>
+            </span>
           )}
           {isRecovered && (
             <button
@@ -123,6 +135,11 @@ function SessionQueue() {
               onChange={(e) => setEdit({ ...edit, text: e.target.value })}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                  e.preventDefault();
+                  if (!editIsEmpty) void submit(() => updateQueued(mode, item.id, edit.text), true);
+                  return;
+                }
                 if (e.key === "Escape") {
                   e.preventDefault();
                   e.stopPropagation();
