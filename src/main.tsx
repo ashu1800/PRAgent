@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import "./styles/global.css";
 import App from "./App";
 import { TrayMenuWindow } from "@/components/tray/TrayMenuWindow";
+import { DesktopNotificationWindow } from "@/components/notifications/DesktopNotificationWindow";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 
 async function bootstrap() {
@@ -13,14 +14,23 @@ async function bootstrap() {
     installMockIpc();
   }
 
-  const isTrayMenu =
-    typeof window !== "undefined" &&
-    new URLSearchParams(window.location.search).get("view") === "tray-menu";
+  const view = new URLSearchParams(window.location.search).get("view");
+  const isTrayMenu = view === "tray-menu";
+  const isNotification = view === "notification";
+  if (isNotification) {
+    document.documentElement.dataset.window = "notification";
+  }
 
   ReactDOM.createRoot(document.getElementById("root")!).render(
     <React.StrictMode>
       <ErrorBoundary>
-        {isTrayMenu ? <TrayMenuWindow /> : <App />}
+        {isTrayMenu ? (
+          <TrayMenuWindow />
+        ) : isNotification ? (
+          <DesktopNotificationWindow />
+        ) : (
+          <App />
+        )}
       </ErrorBoundary>
     </React.StrictMode>
   );

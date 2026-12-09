@@ -1694,20 +1694,12 @@ test("frameless titlebar drags from empty space while controls and popovers stay
       };
       const titlebar = document.querySelector('[data-tauri-drag-region="deep"]');
       if (!titlebar) return null;
-      const spacers = Array.from(titlebar.querySelectorAll("div")).filter(
-        (el) => el.children.length > 0 && el.className.includes("flex-1")
+      const blank = Array.from(titlebar.querySelectorAll("div")).find(
+        (el) => el.children.length === 0 && el.className.includes("flex-1")
       );
-      // The center flex spacer hosts the command-palette pill; sample its empty padding.
-      const spacer = spacers[spacers.length - 1];
-      const blankTarget = spacer
-        ? document.elementFromPoint(
-            spacer.getBoundingClientRect().left + 2,
-            spacer.getBoundingClientRect().top + spacer.getBoundingClientRect().height / 2
-          )
-        : null;
       const titleButton = titlebar.querySelector("button[aria-haspopup='menu']");
       return {
-        blank: blankTarget ? drags(blankTarget) : null,
+        blank: blank ? drags(blank) : null,
         titleButton: titleButton ? drags(titleButton) : null,
       };
     });

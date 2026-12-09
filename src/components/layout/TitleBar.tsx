@@ -28,7 +28,6 @@ import {
   Download,
   RefreshCw,
   AlertCircle,
-  Search,
   History,
   GitBranch,
 } from "lucide-react";
@@ -109,7 +108,6 @@ export const TitleBar: React.FC = () => {
 
   const sessions = useSessionStore((s) => s.sessions);
   const archivedSessionIds = useAppStore((s) => s.archivedSessionIds);
-  const toggleCommandPalette = useAppStore((s) => s.toggleCommandPalette);
 
   useEffect(() => {
     if (!commandPaletteOpen) return;
@@ -783,22 +781,7 @@ export const TitleBar: React.FC = () => {
 
       {/* Layout gap that keeps the window controls away from the title. The whole
           titlebar is a deep drag region, so this spacer needs no drag attribute. */}
-      <div className="flex h-full flex-1 items-center justify-center px-2 min-w-0">
-        <Tooltip content={`${t("palette.trigger")} (${formatHotkeyText("Mod+K")})`} side="bottom">
-          <button
-            type="button"
-            onClick={toggleCommandPalette}
-            aria-label={t("titlebar.paletteHint")}
-            className="hidden sm:inline-flex h-[24px] max-w-[260px] min-w-[36px] items-center gap-2 rounded-full border-[0.5px] border-bd-subtle bg-surface/75 px-2.5 text-[11.5px] text-tx-muted backdrop-blur-xs shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] transition-colors hover:border-bd-strong hover:bg-hover hover:text-tx-primary cursor-pointer"
-          >
-            <Search className="h-3 w-3 shrink-0" strokeWidth={1.6} />
-            <span className="hidden md:inline truncate">{t("titlebar.paletteHint")}</span>
-            <kbd className="hidden lg:inline-block rounded bg-hover px-1 py-px font-mono text-[9.5px] text-tx-muted">
-              {formatHotkeyText("Mod+K")}
-            </kbd>
-          </button>
-        </Tooltip>
-      </div>
+      <div className="h-full flex-1" />
 
       {(updateStatus === "ready" ||
         updateStatus === "installing" ||

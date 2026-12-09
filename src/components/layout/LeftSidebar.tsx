@@ -1162,7 +1162,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         <button
           type="button"
           onClick={() => handleNewSession()}
-          className="flex w-full h-8 items-center gap-2.5 rounded-[var(--ui-radius-pill)] border border-bd-subtle/80 bg-elevated/90 px-2.5 text-[13px] font-medium text-tx-primary shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:bg-hover-solid hover:border-bd-strong focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent cursor-pointer"
+          className="flex w-full h-8 items-center justify-center gap-2.5 rounded-[var(--ui-radius-pill)] border border-bd-subtle/80 bg-elevated/90 px-2.5 text-[14px] font-medium text-tx-primary shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:bg-hover-solid hover:border-bd-strong focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent cursor-pointer"
         >
           <span className="flex h-4 w-4 shrink-0 items-center justify-center text-accent">
             <Plus className="w-4 h-4" strokeWidth={2} />

@@ -1,5 +1,5 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Database, Gauge } from "lucide-react";
+import { Coins, Database, Gauge } from "lucide-react";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { formatCacheHitRate } from "@/lib/agentHelpers";
@@ -201,6 +201,16 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
             aria-expanded={usagePopover.open}
             className="inline-flex h-6 items-center gap-1 rounded-[var(--ui-radius-pill)] px-1.5 text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer whitespace-nowrap"
           >
+            <span
+              className="inline-flex items-center gap-1 whitespace-nowrap"
+              title={t("stats.composer.totalTokens")}
+            >
+              <Coins className="h-3 w-3 shrink-0 text-tx-muted" strokeWidth={1.6} />
+              <span className="font-mono tabular-nums text-tx-secondary">
+                {formatContextTokens(metrics.totalTokens)}
+              </span>
+            </span>
+            <span className="text-tx-muted" aria-hidden="true">•</span>
             <Database className="h-3 w-3 shrink-0 text-tx-muted" strokeWidth={1.6} />
             <span className="tabular-nums text-tx-secondary">
               <span className="dsw-metric-cache-label">{t("composer.cachePrefix")}</span>
@@ -216,13 +226,13 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
           onMouseEnter={speedPopover.show}
           onMouseLeave={speedPopover.scheduleHide}
           onClick={(e) => e.stopPropagation()}
-          className="pragent-animate-popover absolute bottom-full left-1/2 -translate-x-1/2 z-40 mb-2.5 w-[328px] max-w-[calc(100vw-2rem)] rounded-[var(--ui-radius-popover)] border-[0.5px] border-bd-strong bg-elevated/92 p-3.5 text-[11.5px] leading-5 backdrop-blur-md dsw-shadow-popover"
+          className="pragent-animate-popover absolute bottom-full left-1/2 -translate-x-1/2 z-40 mb-2.5 w-[348px] max-w-[calc(100vw-2rem)] rounded-[var(--ui-radius-popover)] border-[0.5px] border-bd-strong bg-elevated/92 p-3.5 text-[11.5px] leading-5 backdrop-blur-md dsw-shadow-popover"
         >
           <div className="flex items-center justify-between gap-2 pb-2 border-b-[0.5px] border-bd-divider">
-            <span className="font-medium text-tx-primary">
+            <span className="shrink-0 whitespace-nowrap font-medium text-tx-primary">
               {t("stats.composer.currentTurn")}
             </span>
-            <span className="font-mono text-[11px] text-tx-muted tabular-nums">
+            <span className="shrink-0 whitespace-nowrap font-mono text-[11px] text-tx-muted tabular-nums">
               {t("stats.composer.turnStepTime", {
                 turn: metrics.turns,
                 steps: metrics.latestTurnSteps,
@@ -233,8 +243,8 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
 
           <div className="mt-2.5 space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-tx-muted">{t("stats.composer.genSpeed")}</span>
-              <span className="font-mono tabular-nums text-tx-primary">
+              <span className="shrink-0 whitespace-nowrap text-tx-muted">{t("stats.composer.genSpeed")}</span>
+              <span className="whitespace-nowrap text-right font-mono tabular-nums text-tx-primary">
                 {t("stats.composer.streamSpeed", {
                   speed: formatDetailedSpeed(metrics.latestStreamTokPerSec),
                 })}
@@ -248,15 +258,15 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
             </div>
 
             <div className="flex items-center justify-between gap-2">
-              <span className="text-tx-muted">{t("stats.composer.recent20Speed")}</span>
-              <span className="font-mono tabular-nums text-tx-primary">
+              <span className="shrink-0 whitespace-nowrap text-tx-muted">{t("stats.composer.recent20Speed")}</span>
+              <span className="whitespace-nowrap font-mono tabular-nums text-tx-primary">
                 {formatDetailedSpeed(metrics.recent20StreamTokPerSec)}
               </span>
             </div>
 
             <div className="flex items-center justify-between gap-2">
-              <span className="text-tx-muted">{t("stats.composer.latency")}</span>
-              <span className="font-mono text-[11px] tabular-nums text-tx-secondary">
+              <span className="shrink-0 whitespace-nowrap text-tx-muted">{t("stats.composer.latency")}</span>
+              <span className="whitespace-nowrap text-right font-mono text-[11px] tabular-nums text-tx-secondary">
                 {t("stats.composer.ttft", {
                   time: formatSecondsDuration(metrics.latestTtftMs, locale),
                 })}
@@ -273,11 +283,11 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
 
             {metrics.latestThinkingPct + metrics.latestContentPct > 0 && (
               <div className="flex items-center justify-between gap-3">
-                <span className="shrink-0 text-tx-muted">
+                <span className="shrink-0 whitespace-nowrap text-tx-muted">
                   {t("stats.composer.outputRatio")}
                 </span>
                 <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
-                  <span className="shrink-0 text-[10.5px] text-warning tabular-nums">
+                  <span className="shrink-0 whitespace-nowrap text-[10.5px] text-warning tabular-nums">
                     {t("stats.composer.thinkingPct", { pct: metrics.latestThinkingPct })}
                   </span>
                   <div className="flex h-1.5 w-20 shrink-0 overflow-hidden rounded-full bg-[var(--ui-track)]">
@@ -294,7 +304,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
                       />
                     )}
                   </div>
-                  <span className="shrink-0 text-[10.5px] text-success tabular-nums">
+                  <span className="shrink-0 whitespace-nowrap text-[10.5px] text-success tabular-nums">
                     {t("stats.composer.bodyPct", { pct: metrics.latestContentPct })}
                   </span>
                 </div>
@@ -302,20 +312,25 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
             )}
           </div>
 
-          <div className="mt-2.5 flex items-center justify-between gap-2 border-t-[0.5px] border-bd-divider pt-2 text-[11px]">
-            <span className="font-medium text-tx-secondary">
-              {t("stats.composer.sessionTotal")}
-            </span>
-            <span className="font-mono tabular-nums text-tx-secondary">
-              {t("stats.composer.turnsCalls", {
-                turns: metrics.turns,
-                calls: metrics.assistantCalls,
-              })}
-              <span className="mx-1.5 text-tx-muted">·</span>
-              {t("stats.composer.avgSpeed", {
-                speed: formatDetailedSpeed(metrics.avgStreamTokPerSec),
-              })}
-            </span>
+          <div className="mt-2.5 border-t-[0.5px] border-bd-divider pt-2 text-[11px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="shrink-0 whitespace-nowrap font-medium text-tx-secondary">
+                {t("stats.composer.sessionTotal")}
+              </span>
+              <span className="whitespace-nowrap font-mono tabular-nums text-tx-secondary">
+                {t("stats.composer.turnsCalls", {
+                  turns: metrics.turns,
+                  calls: metrics.assistantCalls,
+                })}
+              </span>
+            </div>
+            <div className="mt-0.5 flex justify-end">
+              <span className="whitespace-nowrap font-mono tabular-nums text-tx-muted">
+                {t("stats.composer.avgSpeed", {
+                  speed: formatDetailedSpeed(metrics.avgStreamTokPerSec),
+                })}
+              </span>
+            </div>
           </div>
         </div>
       )}

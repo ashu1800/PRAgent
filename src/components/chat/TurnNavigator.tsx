@@ -193,8 +193,6 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
           ? "right-3 top-1/2 -translate-y-1/2"
           : "left-3 top-1/2 -translate-y-1/2";
 
-    const foundIdx = userTurns.findIndex((u) => u.id === activeTurnId);
-    const activeIdx = foundIdx >= 0 ? foundIdx : userTurns.length - 1;
     const hoveredTurn = hoveredIdx !== null ? userTurns[hoveredIdx] : null;
     // DSH pins the preview inside the rail's frame; the card keeps a fixed
     // 100px height so the clamp stays stable while the pointer moves.
@@ -223,13 +221,7 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
         }}
         className={`${fitsParent ? "hidden min-[900px]:flex" : "hidden"} absolute z-20 items-start ${wrapperPosClass}`}
       >
-        <div className="group/nav relative flex flex-col items-center">
-          <div
-            aria-hidden="true"
-            className="mb-1 rounded-full bg-elevated/85 px-1.5 py-0.5 font-mono text-[9.5px] leading-none text-tx-muted tabular-nums opacity-65 transition-opacity group-hover/nav:opacity-100 border-[0.5px] border-bd-subtle"
-          >
-            {(hoveredIdx ?? activeIdx) + 1}/{userTurns.length}
-          </div>
+        <div className="relative flex flex-col items-center">
           <div className="relative flex items-center">
           {/* 10px-pitch tick marks with vertical fade edge mask. The rail scrolls, but its
               scrollbar is hidden: the thin ticks are the only chrome beside the messages. */}

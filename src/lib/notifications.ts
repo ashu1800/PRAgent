@@ -6,6 +6,7 @@ import {
   sendNotification,
 } from "@tauri-apps/plugin-notification";
 import { translate } from "@/lib/i18n";
+import { api } from "@/lib/tauri";
 import {
   shouldSendSystemNotification,
   summarizeNotificationText,
@@ -89,7 +90,7 @@ export async function notifySessionAttention(
   req: SessionNotificationRequest
 ): Promise<void> {
   if (!hasTauriRuntime()) return;
-  const { systemNotifications, locale } = useAppStore.getState();
+  const { systemNotifications, locale, resolvedTheme, experience } = useAppStore.getState();
   const { focused, visible } = isWindowActiveNow();
   if (
     !shouldSendSystemNotification({
@@ -101,9 +102,6 @@ export async function notifySessionAttention(
   ) {
     return;
   }
-
-  const permitted = await ensureNotificationPermission();
-  if (!permitted) return;
 
   const session = summarizeNotificationText(req.sessionLabel, 48) || "PRAgent";
   const detail = summarizeNotificationText(req.detailText, 140);
@@ -136,6 +134,25 @@ export async function notifySessionAttention(
       body = detail || translate(locale, "notify.planBody");
       break;
   }
+
+  try {
+    await api.desktopNotificationPush({
+      id: 0,
+      kind: req.kind,
+      title,
+      body,
+      sessionPath: req.sessionPath,
+      theme: resolvedTheme,
+      palette: experience.palettePreset,
+      locale,
+    });
+    return;
+  } catch {
+    // Fall back to a native OS notification when the themed window is unavailable.
+  }
+
+  const permitted = await ensureNotificationPermission();
+  if (!permitted) return;
 
   try {
     sendNotification({

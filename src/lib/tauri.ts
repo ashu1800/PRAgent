@@ -9,6 +9,7 @@ import type {
   ConfigBundle,
   DisplayEntry,
   DoctorReport,
+  DesktopNotificationPayload,
   ExternalAgentSkillsGroup,
   FilePreviewPayload,
   FileRewindPreview,
@@ -941,5 +942,22 @@ export const api = {
 
   trayQuitApp(): Promise<void> {
     return invoke("tray_quit_app");
+  },
+
+  // Themed desktop notification window
+  desktopNotificationPush(notification: DesktopNotificationPayload): Promise<void> {
+    return invoke("desktop_notification_push", { notification });
+  },
+
+  desktopNotificationReady(): Promise<DesktopNotificationPayload[]> {
+    return invoke("desktop_notification_ready");
+  },
+
+  desktopNotificationDismiss(id: number): Promise<void> {
+    return invoke("desktop_notification_dismiss", { id });
+  },
+
+  desktopNotificationOpen(sessionPath: string): Promise<void> {
+    return invoke("desktop_notification_open", { sessionPath });
   },
 };
