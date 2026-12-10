@@ -163,15 +163,36 @@ fn sniff_bomless_utf16(bytes: &[u8]) -> Option<(&'static Encoding, &'static str)
             }
         }
     }
-    let pairs = sample_len / 2;
-    let threshold = pairs * 4 / 10;
-    if zero_odd > 0 && zero_odd >= threshold {
-        Some((UTF_16LE, "utf-16le"))
-    } else if zero_even > 0 && zero_even >= threshold {
-        Some((UTF_16BE, "utf-16be"))
+    // ASCII text leaves a NUL in one parity for nearly every code unit, but CJK
+    // text only leaves NULs for newlines/spaces (often <1%). Requiring both a
+    // nonzero NUL count and a near-zero opposite parity keeps binary blobs out
+    // while recognizing common CJK logs.
+    let (encoding, label, zeros, opposite) = if zero_odd >= 2 && zero_even * 2 <= zero_odd {
+        (UTF_16LE, "utf-16le", zero_odd, zero_even)
+    } else if zero_even >= 2 && zero_odd * 2 <= zero_even {
+        (UTF_16BE, "utf-16be", zero_even, zero_odd)
     } else {
-        None
+        return None;
+    };
+    if opposite * 2 > zeros {
+        return None;
     }
+    let (text, had_errors) = encoding.decode_without_bom_handling(sample);
+    if had_errors {
+        return None;
+    }
+    let chars = text.chars().count();
+    if chars == 0 {
+        return None;
+    }
+    let controls = text
+        .chars()
+        .filter(|&c| c.is_control() && !matches!(c, '\n' | '\r' | '\t' | '\u{c}'))
+        .count();
+    if controls * 100 > chars {
+        return None;
+    }
+    Some((encoding, label))
 }
 
 /// Conservative binary check: NUL bytes are a strong signal, and a text file
@@ -319,5 +340,18 @@ mod tests {
             b'D', b'R',
         ];
         assert!(!is_utf16_sample(&png));
+    }
+
+    #[test]
+    fn bommless_cjk_utf16_log_is_detected() {
+        let mut le = Vec::new();
+        for unit in "中文日志\n第二行\n".encode_utf16() {
+            le.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert!(is_utf16_sample(&le));
+        assert_eq!(
+            decode_text(&le).map(|decoded| decoded.text).as_deref(),
+            Some("中文日志\n第二行\n")
+        );
     }
 }

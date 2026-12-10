@@ -301,9 +301,11 @@ fn search_single_file(
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes).ok()?;
         let decoded = crate::text_encoding::decode_text(&bytes)?;
+        // split_terminator avoids a phantom empty line after a trailing newline,
+        // which would shift context line numbers and inflate count mode.
         let all_lines: Vec<String> = decoded
             .text
-            .split('\n')
+            .split_terminator('\n')
             .map(|line| line.trim_end_matches('\r').to_string())
             .collect();
         return search_lines_all(

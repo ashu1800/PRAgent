@@ -260,6 +260,9 @@ pub async fn agent_abort(
         .get(&session_id)
         .map(|entry| entry.value().clone());
     let Some(handle) = handle else {
+        // The root run may have already failed while children kept running. Those
+        // children have no stop button in the UI, so abort them here as well.
+        state.subagents.drain_descendants_of(&session_id).await;
         return Ok(());
     };
     handle.cancel.cancel();

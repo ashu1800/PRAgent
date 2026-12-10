@@ -376,7 +376,8 @@ impl Default for AgentRunOptions {
     }
 }
 
-pub(crate) const WORKSPACE_READ_TOOLS: &[&str] = &["read", "ls", "find", "grep"];
+pub(crate) const WORKSPACE_READ_TOOLS: &[&str] =
+    &["read", "ls", "find", "grep", "record_verification"];
 
 pub enum InitialUserMessage {
     New(AgentMessage),
@@ -498,15 +499,14 @@ pub async fn start_agent_run_with_sink(
                 tokio::time::sleep(std::time::Duration::from_millis(200)).await;
             }
             persist_subagent_inbox_items(&reap_arc, reap_handle.drain_subagent_inbox()).await;
-            // 新运行已接管该会话时不能回收它的根条目和子代理。
-            if reap_state
+            // 新运行已接管该会话时不能回收它的根条目和子代理。使用按 run_id 的条件
+            // 删除，避免“先检查、后删除”之间新运行注册又被旧 reaper 摘掉。
+            let child_ids = reap_state
                 .subagents
-                .live_entry(&reap_session)
-                .is_some_and(|entry| entry.handle.run_id != reap_run_id)
-            {
-                return;
-            }
-            for child_id in reap_state.subagents.unregister_root(&reap_session) {
+                .unregister_root_if(&reap_session, &reap_run_id)
+                .or_else(|| Some(reap_state.subagents.release_root_if_absent(&reap_session)))
+                .unwrap_or_default();
+            for child_id in child_ids {
                 reap_state.sessions.remove_if(&child_id, |_, arc| {
                     arc.try_lock().map(|mgr| mgr.persist).unwrap_or(false)
                 });
@@ -3881,10 +3881,10 @@ fn deterministic_validation_failure(tool_name: &str, args: &serde_json::Value) -
     let int_val = |key: &str| args.get(key).and_then(|v| v.as_i64());
     match tool_name {
         "read" => {
-            // Deterministic on blank path, offset < 1, limit < 1.
+            // Only a blank/non-string path is validated before the file lookup. Offset
+            // and limit are checked after existence, so their failure is not provable
+            // from the arguments if the file may appear later.
             !is_nonempty_str(args.get("path"))
-                || int_val("offset").is_some_and(|n| n < 1)
-                || int_val("limit").is_some_and(|n| n < 1)
         }
         "write" => {
             // content (existence + string type) is validated before path.
@@ -4703,12 +4703,12 @@ mod tests {
             (
                 "read",
                 serde_json::json!({ "path": "a", "offset": 0 }),
-                true,
+                false,
             ),
             (
                 "read",
                 serde_json::json!({ "path": "a", "limit": -3 }),
-                true,
+                false,
             ),
             ("read", serde_json::json!({ "path": 42 }), true),
             (

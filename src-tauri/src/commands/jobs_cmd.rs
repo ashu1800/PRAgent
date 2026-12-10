@@ -49,12 +49,15 @@ pub async fn jobs_recovered(
     session_id: String,
 ) -> AppResult<Vec<RecoveredJob>> {
     require_session(&state, &session_id)?;
-    let live = state.jobs.live_ids(&session_id);
+    let jobs = Arc::clone(&state.jobs);
     let directory = PiPaths::resolve().job_receipts_dir();
     tokio::task::spawn_blocking(move || -> AppResult<Vec<RecoveredJob>> {
         // A terminal receipt is authoritative: it may have been written just before the
         // journal update failed, and the job must not be reported as "unknown" twice.
         let receipts = load_receipts(&directory, &session_id).unwrap_or_default();
+        // Snapshot live jobs immediately before reading the journal so a job started
+        // while this command was queued is not misreported as an unknown outcome.
+        let live = jobs.live_ids(&session_id);
         let recovered = recover_unknown_jobs(&directory, &session_id, &live)?;
         Ok(recovered
             .into_iter()

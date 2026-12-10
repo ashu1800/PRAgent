@@ -33,7 +33,7 @@ impl AgentTool for RecordVerificationTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "record_verification".to_string(),
-            description: "Record what was verified for this task: the exact reproduction input, the result before the change, and the result after. Use status `unverified` when you could not run it. The record is attached to the task receipt; it does not run anything itself.".to_string(),
+            description: "Record what was verified for this task: the exact reproduction input, the result before the change, and the result after. Use status `unverified` when you could not run it. Do not include credentials, tokens, or secrets. The record is attached to the task receipt; it does not run anything itself.".to_string(),
             parameters: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -91,6 +91,16 @@ impl AgentTool for RecordVerificationTool {
         };
         let before = result("before");
         let after = result("after");
+        if status == "passed" && after.is_none() {
+            return Ok(ToolExecutionOutput::error(
+                "A `passed` verification needs a non-empty `after` result as evidence.",
+            ));
+        }
+        if status == "failed" && before.is_none() && after.is_none() {
+            return Ok(ToolExecutionOutput::error(
+                "A `failed` verification needs a `before` or `after` result as evidence.",
+            ));
+        }
         let details = json!({
             "verification": {
                 "summary": summary,
@@ -149,5 +159,35 @@ mod tests {
             .await
             .unwrap();
         assert!(invalid.is_error);
+    }
+
+    #[tokio::test]
+    async fn passed_and_failed_require_result_evidence() {
+        let tool = RecordVerificationTool;
+        for args in [
+            json!({ "summary": "x", "reproduce": "x", "status": "passed" }),
+            json!({ "summary": "x", "reproduce": "x", "status": "failed" }),
+        ] {
+            let out = tool
+                .execute(args, &ToolContext::default(), CancellationToken::new())
+                .await
+                .unwrap();
+            assert!(out.is_error);
+        }
+
+        let failed = tool
+            .execute(
+                json!({
+                    "summary": "still fails",
+                    "reproduce": "cargo test",
+                    "before": "assertion failed",
+                    "status": "failed"
+                }),
+                &ToolContext::default(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!failed.is_error);
     }
 }

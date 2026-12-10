@@ -274,7 +274,7 @@ impl JobContext {
                 log_path: job
                     .full_log_path
                     .as_ref()
-                    .map(|path| format_display_path(path)),
+                    .map(|path| path.to_string_lossy().into_owned()),
                 status: None,
                 exit_code: None,
                 finished_at: None,
@@ -327,11 +327,15 @@ pub struct JobJournalEntry {
     command: String,
     cwd: String,
     started_at: i64,
+    #[serde(default)]
     log_path: Option<String>,
     /// `None` while the job is running; a restart without a terminal status means the
     /// outcome is unknown and the job must never be replayed automatically.
+    #[serde(default)]
     status: Option<JobStatus>,
+    #[serde(default)]
     exit_code: Option<i32>,
+    #[serde(default)]
     finished_at: Option<i64>,
 }
 
@@ -434,20 +438,68 @@ fn mark_journal_finished(
     }
 }
 
-fn read_log_tail(path: &Path) -> (String, bool) {
-    let Ok(mut file) = std::fs::File::open(path) else {
+fn safe_log_path(raw: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(raw);
+    let metadata = std::fs::symlink_metadata(&path).ok()?;
+    if metadata.file_type().is_symlink() {
+        return None;
+    }
+    let root = crate::tools::bash::bash_logs_dir().canonicalize().ok()?;
+    let path = path.canonicalize().ok()?;
+    path.starts_with(root).then_some(path)
+}
+
+fn decode_tail(bytes: &[u8], bom: Option<&[u8]>) -> String {
+    if let Some(bom) = bom {
+        let mut with_bom = Vec::with_capacity(bytes.len() + bom.len());
+        with_bom.extend_from_slice(bom);
+        with_bom.extend_from_slice(bytes);
+        if let Some(decoded) = crate::text_encoding::decode_text(&with_bom) {
+            return decoded.text.replace("\r\n", "\n");
+        }
+    }
+    super::bash::decode_shell_output(bytes).replace("\r\n", "\n")
+}
+
+fn read_log_tail(raw: &str) -> (String, bool) {
+    let Some(path) = safe_log_path(raw) else {
         return (String::new(), false);
     };
-    let Ok(len) = file.metadata().map(|meta| meta.len()) else {
+    let Ok(len) = std::fs::metadata(&path).map(|meta| meta.len()) else {
         return (String::new(), false);
     };
-    if len == 0
-        || file
-            .seek(SeekFrom::Start(
-                len.saturating_sub(MAX_RECOVERED_LOG_BYTES as u64),
-            ))
-            .is_err()
+    if len == 0 {
+        return (String::new(), false);
+    }
+    let mut head = Vec::new();
+    if std::fs::File::open(&path)
+        .and_then(|file| file.take(4096).read_to_end(&mut head))
+        .is_err()
     {
+        return (String::new(), false);
+    }
+    let bom = if head.starts_with(crate::text_encoding::UTF16LE_BOM_BYTES) {
+        Some(crate::text_encoding::UTF16LE_BOM_BYTES)
+    } else if head.starts_with(crate::text_encoding::UTF16BE_BOM_BYTES) {
+        Some(crate::text_encoding::UTF16BE_BOM_BYTES)
+    } else if crate::text_encoding::is_utf16_sample(&head) {
+        crate::text_encoding::decode_text(&head).and_then(|decoded| match decoded.encoding {
+            "utf-16le" => Some(crate::text_encoding::UTF16LE_BOM_BYTES),
+            "utf-16be" => Some(crate::text_encoding::UTF16BE_BOM_BYTES),
+            _ => None,
+        })
+    } else {
+        None
+    };
+    let mut start = len.saturating_sub(MAX_RECOVERED_LOG_BYTES as u64);
+    if bom.is_some() {
+        // UTF-16 is two bytes per code unit; never start in the middle of one.
+        start &= !1;
+    }
+    let Ok(mut file) = std::fs::File::open(&path) else {
+        return (String::new(), false);
+    };
+    if file.seek(SeekFrom::Start(start)).is_err() {
         return (String::new(), false);
     }
     let mut bytes = Vec::new();
@@ -459,13 +511,24 @@ fn read_log_tail(path: &Path) -> (String, bool) {
         return (String::new(), false);
     }
     let truncated = len > MAX_RECOVERED_LOG_BYTES as u64 || bytes.len() > MAX_RECOVERED_LOG_BYTES;
-    let text = super::bash::decode_shell_output(&bytes).replace("\r\n", "\n");
+    let text = decode_tail(&bytes, bom);
     (
         truncate_utf8_suffix(&text, MAX_RECOVERED_LOG_BYTES).to_string(),
         truncated,
     )
 }
 
+/// Removes the per-session journal together with its receipts. The journal can
+/// contain command lines and working directories, so it must not outlive the session.
+pub(crate) fn remove_journal(directory: &Path, session_id: &str) -> std::io::Result<()> {
+    let _guard = JOURNAL_WRITE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    match std::fs::remove_file(journal_path(directory, session_id)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
 /// Returns jobs that never recorded a terminal status and are not live in this process.
 ///
 /// They are shown as "outcome unknown" after a restart. No log is replayed and no
@@ -484,7 +547,7 @@ pub(crate) fn recover_unknown_jobs(
         let (log_tail, log_truncated) = entry
             .log_path
             .as_deref()
-            .map(|path| read_log_tail(Path::new(path)))
+            .map(read_log_tail)
             .unwrap_or_default();
         recovered.push(RecoveredJob {
             job_id: entry.job_id,
@@ -1251,7 +1314,9 @@ mod tests {
             std::env::temp_dir().join(format!("pragent-job-journal-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let session = "session";
-        let log = dir.join("job.log");
+        let logs = crate::tools::bash::bash_logs_dir();
+        std::fs::create_dir_all(&logs).unwrap();
+        let log = logs.join(format!("pragent-job-journal-{}.log", uuid::Uuid::new_v4()));
         let mut content = "x".repeat(40_000).into_bytes();
         content.extend_from_slice(&[13, 10]);
         content.extend_from_slice(b"tail");
@@ -1263,7 +1328,7 @@ mod tests {
             command: "pnpm test --watch".into(),
             cwd: "/workspace".into(),
             started_at: chrono::Utc::now().timestamp_millis(),
-            log_path: Some(format_display_path(&log)),
+            log_path: Some(log.to_string_lossy().into_owned()),
             status,
             exit_code: None,
             finished_at: None,
@@ -1304,5 +1369,41 @@ mod tests {
                 .is_empty()
         );
         let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_file(&log);
+    }
+
+    #[test]
+    fn journal_tail_decodes_bomless_utf16_log() {
+        let dir = std::env::temp_dir().join(format!("pragent-job-utf16-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let logs = crate::tools::bash::bash_logs_dir();
+        std::fs::create_dir_all(&logs).unwrap();
+        let log = logs.join(format!("pragent-job-utf16-{}.log", uuid::Uuid::new_v4()));
+        let mut content = Vec::new();
+        for unit in "行一\r\n行二\r\n".encode_utf16() {
+            content.extend_from_slice(&unit.to_le_bytes());
+        }
+        std::fs::write(&log, content).unwrap();
+        let session = "utf16-session";
+        upsert_journal_entry(
+            &dir,
+            session,
+            JobJournalEntry {
+                job_id: format!("bash-{}", uuid::Uuid::new_v4().simple()),
+                run_id: uuid::Uuid::new_v4().to_string(),
+                command: "echo 行一".into(),
+                cwd: "/workspace".into(),
+                started_at: chrono::Utc::now().timestamp_millis(),
+                log_path: Some(log.to_string_lossy().into_owned()),
+                status: None,
+                exit_code: None,
+                finished_at: None,
+            },
+        );
+        let recovered = recover_unknown_jobs(&dir, session, &HashSet::<String>::new()).unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].log_tail, "行一\n行二\n");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_file(&log);
     }
 }

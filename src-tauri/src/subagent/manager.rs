@@ -311,6 +311,26 @@ impl SubagentRuntime {
     /// (a later cold resume reopens them from disk).
     pub fn unregister_root(&self, session_id: &str) -> Vec<String> {
         self.live_agents.remove(session_id);
+        self.release_root(session_id)
+    }
+
+    /// Removes the root only when it still belongs to `run_id`, then releases its state.
+    /// Used by a straggler reaper so it cannot evict a newer run that took over.
+    pub fn unregister_root_if(&self, session_id: &str, run_id: &str) -> Option<Vec<String>> {
+        self.live_agents
+            .remove_if(session_id, |_, entry| entry.handle.run_id == run_id)
+            .map(|_| self.release_root(session_id))
+    }
+
+    /// Releases settled state only when no run currently owns the session.
+    pub fn release_root_if_absent(&self, session_id: &str) -> Vec<String> {
+        if self.live_agents.contains_key(session_id) {
+            return Vec::new();
+        }
+        self.release_root(session_id)
+    }
+
+    fn release_root(&self, session_id: &str) -> Vec<String> {
         self.closing_roots.remove(session_id);
         self.root_pools.remove_if(session_id, |_, p| p.len() == 0);
         let idle: Vec<String> = self
@@ -971,13 +991,8 @@ impl SubagentRuntime {
             let parent_id = child_entry.ancestors.last().cloned();
             if let Some(pid) = parent_id {
                 if !self.closing_roots.contains_key(&root_id) {
-                    // Only the parent run that spawned/resumed this child may receive its
-                    // result; a straggler must never leak into a later run of that session.
-                    if let Some(parent_live) = self
-                        .live_agents
-                        .get(&pid)
-                        .map(|e| Arc::clone(e.value()))
-                        .filter(|p| p.handle.run_id == child_entry.parent_run_id)
+                    if let Some(parent_live) =
+                        self.live_agents.get(&pid).map(|e| Arc::clone(e.value()))
                     {
                         let (notice_text, notice_source) = create_settlement_notice(
                             &child_id,
@@ -996,8 +1011,12 @@ impl SubagentRuntime {
                             message: notice_msg,
                             source: notice_source,
                         };
-                        if parent_live.handle.closed.load(Ordering::Acquire) {
-                            // 父运行已因错误结束且无人再读收件箱时直接落盘，避免结果丢失。
+                        if parent_live.handle.run_id != child_entry.parent_run_id
+                            || parent_live.handle.closed.load(Ordering::Acquire)
+                        {
+                            // The spawning run is gone (or a newer run now owns this
+                            // session): persist the result for history instead of
+                            // injecting it into a different run's context.
                             crate::agent::runner::persist_subagent_inbox_items(
                                 &parent_live.session_arc,
                                 vec![notice],

@@ -1856,7 +1856,12 @@ async fn e2e_workspace_rpc_keeps_agent_and_read_tools_in_the_selected_workspace(
             .iter()
             .map(|tool| tool["function"]["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["find", "grep", "ls", "read"].into_iter().collect());
+        assert_eq!(
+            names,
+            ["find", "grep", "ls", "read", "record_verification"]
+                .into_iter()
+                .collect()
+        );
         let messages = requests[1]["messages"].to_string();
         assert!(messages.contains("workspace canary"));
         for private in [

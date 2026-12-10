@@ -193,11 +193,11 @@ mod tests {
             .is_empty());
         assert_eq!(
             MandateScope::WorkspaceFull.allowed_tools(RuleMode::Observe),
-            vec!["read", "ls", "find", "grep"]
+            vec!["read", "ls", "find", "grep", "record_verification"]
         );
         assert_eq!(
             MandateScope::WorkspaceWrite.allowed_tools(RuleMode::Observe),
-            vec!["read", "ls", "find", "grep"]
+            vec!["read", "ls", "find", "grep", "record_verification"]
         );
         assert!(MandateScope::WorkspaceFull.is_read_only(RuleMode::Observe));
         assert!(!MandateScope::WorkspaceFull.is_read_only(RuleMode::Enforce));
