@@ -12,7 +12,7 @@ use crate::config::models::{
     ModelsConfig,
 };
 use crate::config::paths::PiPaths;
-use crate::config::project_trust::{set_project_trust, ProjectTrust, ProjectTrustStatus};
+use crate::config::project_trust::ProjectTrust;
 use crate::config::settings::{load_settings, save_settings, PiSettings};
 use crate::config::ui_prefs::{save_ui_prefs, UiPreferences};
 use crate::config::{load_config_bundle, ConfigBundle};
@@ -24,25 +24,6 @@ use crate::tools::bash::{detect_available_shells, detect_shell, ShellOption};
 pub async fn config_get_state(cwd: Option<String>) -> AppResult<ConfigBundle> {
     let cwd_pb = cwd.filter(|s| !s.trim().is_empty()).map(PathBuf::from);
     load_config_bundle(cwd_pb.as_deref())
-}
-
-#[tauri::command]
-pub async fn config_get_project_trust(cwd: String) -> AppResult<ProjectTrustStatus> {
-    Ok(ProjectTrust::inspect(&PiPaths::resolve(), &PathBuf::from(cwd))?.status())
-}
-
-#[tauri::command]
-pub async fn config_set_project_trust(
-    cwd: String,
-    expected_revision: String,
-    trusted: bool,
-) -> AppResult<ProjectTrustStatus> {
-    set_project_trust(
-        &PiPaths::resolve(),
-        &PathBuf::from(cwd),
-        &expected_revision,
-        trusted,
-    )
 }
 
 #[tauri::command]
@@ -82,7 +63,6 @@ pub async fn config_save_settings(
         settings.permission_mode = None;
         settings.shell_path = None;
         settings.bash_auto_background_secs = None;
-        settings.shell_isolation = None;
         settings.default_tools = None;
         settings.subagent = None;
         settings.web_search = None;
@@ -874,7 +854,6 @@ pub struct DoctorReport {
     pub model_count: usize,
     pub shell_name: String,
     pub shell_program: String,
-    pub shell_isolation_status: String,
     pub git_version: Option<String>,
     pub ripgrep_available: bool,
     pub cwd_exists: bool,
@@ -958,12 +937,6 @@ pub(crate) fn collect_doctor_report(cwd: Option<&str>) -> DoctorReport {
     }
 
     let shell = detect_shell(settings.shell_path.as_deref());
-    let shell_isolation_status = if settings_ok {
-        settings.shell_isolation.unwrap_or_default().status()
-    } else {
-        "invalid"
-    }
-    .to_owned();
     let mut git_cmd = std::process::Command::new("git");
     git_cmd.arg("--version");
     #[cfg(windows)]
@@ -1008,7 +981,6 @@ pub(crate) fn collect_doctor_report(cwd: Option<&str>) -> DoctorReport {
         model_count,
         shell_name: shell.display_name,
         shell_program: shell.program,
-        shell_isolation_status,
         git_version,
         ripgrep_available,
         cwd_exists,

@@ -51,10 +51,8 @@ import { UsageSettings } from "./UsageSettings";
 import { ArchivedSessionsSettings } from "./ArchivedSessionsSettings";
 import { TimelineSettings } from "./TimelineSettings";
 import { ProgressRulesSettings } from "./ProgressRulesSettings";
-import { ProjectTrustSettings } from "./ProjectTrustSettings";
 import { ProjectMcpSettings } from "./ProjectMcpSettings";
 import { WebSearchSettings } from "./WebSearchSettings";
-import { ScheduleSettings } from "./ScheduleSettings";
 import { ExperienceSettingsSection } from "./ExperienceSettingsSection";
 import { SettingsGroup } from "./SettingsGroup";
 import { SettingsPageHeader } from "./SettingsPageHeader";
@@ -110,7 +108,8 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
       {
         id: "agent",
         labelKey: "settings.nav.agent",
-        keywords: "agent compaction tools permission subagent shell project trust sandbox web search web_search web_fetch schedule observe enforce mandate auto background 压缩 工具 权限 子代理 项目信任 沙箱 联网 搜索 定时 观察 授权 自动后台",
+        keywords:
+          "agent compaction tools permission subagent shell project web search web_search web_fetch auto background 压缩 工具 权限 子代理 搜索 自动后台",
       },
       {
         id: "models",
@@ -156,7 +155,7 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
         id: "timeline",
         labelKey: "settings.nav.timeline",
         keywords:
-          "timeline tasks tree progress report schedule other advanced 时间线 任务树 进度条 报告 其他 高级",
+          "timeline tasks tree progress report other advanced 时间线 任务树 进度条 报告 其他 高级",
       },
       {
         id: "progressRules",
@@ -334,7 +333,6 @@ export const SettingsModal: React.FC = () => {
   const overlayPressRef = useRef(false);
   const setSettingsDirty = useAppStore((s) => s.setSettingsDirty);
   const [webSearchDirty, setWebSearchDirty] = useState(false);
-  const [scheduleDirty, setScheduleDirty] = useState(false);
 
   const shellPresetIds = useMemo(
     () => new Set(availableShells.map((s) => s.id.toLowerCase())),
@@ -402,7 +400,6 @@ export const SettingsModal: React.FC = () => {
       customShellSelectedRef.current = false;
       setCustomShellMode(false);
       setWebSearchDirty(false);
-      setScheduleDirty(false);
     }
   }, [open]);
 
@@ -416,7 +413,7 @@ export const SettingsModal: React.FC = () => {
       subagentMaxDepthDraft.trim() !== String(globalSettings.subagent?.maxDepth ?? 1) ||
       subagentMaxActiveDraft.trim() !== String(globalSettings.subagent?.maxActiveSubagents ?? 8) ||
       shellPathDraft.trim() !== (globalSettings.shellPath || "").trim();
-    setSettingsDirty(agentDraftsDirty || webSearchDirty || scheduleDirty);
+    setSettingsDirty(agentDraftsDirty || webSearchDirty);
     return () => setSettingsDirty(false);
   }, [
     open,
@@ -434,7 +431,6 @@ export const SettingsModal: React.FC = () => {
     globalSettings.subagent?.maxActiveSubagents,
     globalSettings.shellPath,
     webSearchDirty,
-    scheduleDirty,
     setSettingsDirty,
   ]);
 
@@ -1173,9 +1169,7 @@ export const SettingsModal: React.FC = () => {
                   </div>
                 </SettingsGroup>
 
-                <ProjectTrustSettings key={cwd} cwd={cwd} />
                 <WebSearchSettings saving={saving} updateGlobal={updateGlobal} onDirtyChange={setWebSearchDirty} />
-                <ScheduleSettings key={`sched-${cwd ?? "none"}`} cwd={cwd} onDirtyChange={setScheduleDirty} />
                 {/* Execution Permission Policy */}
                 <section className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] p-4 space-y-3">
                   <div>
@@ -1230,25 +1224,6 @@ export const SettingsModal: React.FC = () => {
                       <option value="0">{t("settings.bashAutoBackgroundOff")}</option>
                     </select>
                   </SettingRow>
-                  <SettingRow asLabel title={t("settings.shellIsolation")}>
-                    <select
-                      aria-label={t("settings.shellIsolation")}
-                      disabled={saving}
-                      value={globalSettings.shellIsolation ?? "off"}
-                      onChange={(event) => {
-                        const next = event.target.value;
-                        if (next === "off" || next === "required") void updateGlobal({ shellIsolation: next });
-                      }}
-                      className="min-w-0 max-w-full rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-xs text-tx-primary outline-none focus-visible:border-accent"
-                    >
-                      {globalSettings.shellIsolation === "invalid" && (
-                        <option value="invalid" disabled>{t("settings.shellIsolationInvalid")}</option>
-                      )}
-                      <option value="off">{t("settings.shellIsolationOff")}</option>
-                      <option value="required">{t("settings.shellIsolationRequired")}</option>
-                    </select>
-                  </SettingRow>
-                  <p className="text-[11.5px] text-tx-muted">{t("settings.shellIsolationPlatform")}</p>
                 </section>
 
                 {/* Subagents */}

@@ -735,6 +735,8 @@ mod tests {
             column: 22,
             mode,
         };
+        let deny = ProjectTrust::inspect(&paths, &workspace).unwrap().status();
+        set_project_trust(&paths, &workspace, &deny.revision, false).unwrap();
         let denied = navigate_with(
             workspace.clone(),
             request(Mode::Definition),
@@ -954,6 +956,8 @@ mod tests {
             )
         };
         // revision 不匹配不再导致 Stale，而是照常进入信任检查。
+        let deny = ProjectTrust::inspect(&paths, &workspace).unwrap().status();
+        set_project_trust(&paths, &workspace, &deny.revision, false).unwrap();
         let denied = query(1, 4, false).await;
         assert!(matches!(denied, NavigationResult::Untrusted), "{denied:?}");
         let grant = ProjectTrust::inspect(&paths, &workspace).unwrap().status();

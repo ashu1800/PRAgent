@@ -124,9 +124,7 @@ pub struct CliArgs {
     pub mcp_resource: Option<McpResourceCommand>,
     pub mcp_project: Option<ProjectMcpCommand>,
     pub doctor_json: Option<bool>,
-    pub project_trust: Option<String>,
     pub pi_session: Option<PiSessionCommand>,
-    pub schedule: Option<crate::schedule::ScheduleCommand>,
 }
 
 impl CliArgs {
@@ -143,9 +141,7 @@ impl CliArgs {
             || self.mcp_resource.is_some()
             || self.mcp_project.is_some()
             || self.doctor_json.is_some()
-            || self.project_trust.is_some()
             || self.pi_session.is_some()
-            || self.schedule.is_some()
         {
             return true;
         }
@@ -165,7 +161,7 @@ impl CliArgs {
     }
 
     pub fn uses_file_logging(&self) -> bool {
-        self.pi_session.is_none() && self.schedule.is_none() && !self.workspace_rpc
+        self.pi_session.is_none() && !self.workspace_rpc
     }
 
     pub fn to_startup_options(&self) -> CliStartupOptions {
@@ -309,28 +305,40 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
         return Ok(parsed);
     }
     if args.first().is_some_and(|arg| arg == "schedule") {
-        parsed.schedule = Some(crate::schedule::parse(&args[1..])?);
-        return Ok(parsed);
+        let removed = matches!(
+            args.get(1).map(String::as_str),
+            None | Some(
+                "add"
+                    | "list"
+                    | "history"
+                    | "run"
+                    | "pause"
+                    | "resume"
+                    | "promote"
+                    | "enforce"
+                    | "observe"
+                    | "remove"
+                    | "--help"
+                    | "-h"
+            )
+        );
+        if removed {
+            return Err(
+                "The schedule subcommand was removed. Use the desktop app for manual sessions."
+                    .into(),
+            );
+        }
     }
-    if args.first().is_some_and(|arg| arg == "trust") {
-        let action = args
-            .get(1)
-            .ok_or("Usage: trust <status|allow|revoke> [--cwd <dir>]")?;
-        if matches!(action.as_str(), "--help" | "-h") {
-            parsed.help = true;
-            return Ok(parsed);
-        }
-        if !matches!(action.as_str(), "status" | "allow" | "revoke") {
-            return Err(format!("Unknown trust action: {action}"));
-        }
-        if args.len() > 2 {
-            if args.len() != 4 || args[2] != "--cwd" {
-                return Err("Usage: trust <status|allow|revoke> [--cwd <dir>]".into());
-            }
-            parsed.cwd = Some(PathBuf::from(&args[3]));
-        }
-        parsed.project_trust = Some(action.clone());
-        return Ok(parsed);
+    if args.first().is_some_and(|arg| arg == "trust")
+        && matches!(
+            args.get(1).map(String::as_str),
+            None | Some("status" | "allow" | "revoke" | "--help" | "-h")
+        )
+    {
+        return Err(
+            "The trust subcommand was removed; project resources are now trusted by default."
+                .into(),
+        );
     }
     if args.first().is_some_and(|arg| arg == "doctor") {
         let mut index = 1;
@@ -538,7 +546,6 @@ USAGE:
   pragent-cli [options] [@files...] [prompt...]
   pragent-cli doctor [--json] [--cwd <dir>]
   pragent-cli workspace-rpc --cwd <absolute-dir>
-  pragent-cli trust <status|allow|revoke> [--cwd <dir>]
   pragent-cli session preflight <file.jsonl>
   pragent-cli session import <file.jsonl> --cwd <dir> --session-dir <dir>
   pragent-cli mcp <login|logout|status> <server-id>
@@ -585,9 +592,7 @@ AUTH SUBCOMMANDS:
   pragent-cli auth status
   pragent-cli auth login --provider <id> --auth-url <url> --token-url <url> --client-id <id> [--client-secret <s>] [--scopes <s>]
   pragent-cli auth logout <provider>
-
-SCHEDULE SUBCOMMANDS:
-  pragent-cli schedule --help"#,
+"#,
         ver = env!("CARGO_PKG_VERSION")
     );
 }
@@ -1058,15 +1063,11 @@ fn redacted_doctor_json(report: &crate::commands::config_cmd::DoctorReport) -> V
         "gitAvailable": report.git_version.is_some(),
         "ripgrepAvailable": report.ripgrep_available,
         "cwdExists": report.cwd_exists,
-        "shellIsolationStatus": report.shell_isolation_status,
         "issueCount": report.issues.len(),
     })
 }
 
 pub fn run_cli(args: CliArgs) -> AppResult<i32> {
-    if let Some(command) = args.schedule {
-        return crate::schedule::execute(PiPaths::resolve(), command);
-    }
     if args.help {
         print_help();
         return Ok(0);
@@ -1190,19 +1191,6 @@ pub fn run_cli(args: CliArgs) -> AppResult<i32> {
     }
     if let Some(json_output) = args.doctor_json {
         return run_doctor(args.cwd.as_deref(), json_output);
-    }
-    if let Some(action) = args.project_trust.as_deref() {
-        use crate::config::project_trust::{set_project_trust, ProjectTrust};
-        let cwd = args.cwd.clone().map_or_else(std::env::current_dir, Ok)?;
-        let paths = PiPaths::resolve();
-        let current = ProjectTrust::inspect(&paths, &cwd)?.status();
-        let result = if action == "status" {
-            current
-        } else {
-            set_project_trust(&paths, &cwd, &current.revision, action == "allow")?
-        };
-        println!("{}", serde_json::to_string(&result)?);
-        return Ok(0);
     }
     if let Some((ref in_path_str, ref out_opt)) = args.export {
         let in_path = PathBuf::from(in_path_str);
@@ -2303,7 +2291,6 @@ where
                         cwd,
                         supports_image: false,
                         shell_path_override: settings.shell_path,
-                        shell_isolation: settings.shell_isolation.unwrap_or_default(),
                         output_tx: None,
                         allow_outside_workspace: false,
                         file_rewind: None,
@@ -2693,7 +2680,6 @@ mod tests {
             model_count: 1,
             shell_name: "private-shell".into(),
             shell_program: "private-program".into(),
-            shell_isolation_status: "off".into(),
             git_version: Some("private-version".into()),
             ripgrep_available: false,
             cwd_exists: true,
@@ -2704,6 +2690,29 @@ mod tests {
         assert_eq!(json["issueCount"], 1);
     }
     use crate::config::models::{ModelDefinition, ModelsConfig, ProviderConfig};
+
+    #[test]
+    fn removed_cli_subcommands_fail_closed_instead_of_becoming_prompts() {
+        for args in [
+            vec!["schedule"],
+            vec!["schedule", "run"],
+            vec!["schedule", "add", "job", "--cwd", "."],
+            vec!["trust"],
+            vec!["trust", "status", "--cwd", "."],
+            vec!["trust", "allow"],
+        ] {
+            let owned: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+            let error = parse_cli_args(&owned).unwrap_err();
+            assert!(error.contains("removed"), "{error}");
+        }
+
+        // Ordinary prompts that happen to start with the same word still work.
+        let prompt = ["trust", "the", "build", "schedule"].map(str::to_owned);
+        assert_eq!(
+            parse_cli_args(&prompt).unwrap().messages,
+            vec!["trust", "the", "build", "schedule"]
+        );
+    }
 
     #[test]
     fn cli_fork_round_trips_pi_subset_without_touching_the_source() {

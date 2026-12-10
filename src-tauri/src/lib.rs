@@ -7,7 +7,6 @@ pub mod llm;
 pub mod mcp;
 pub mod notifications;
 pub mod resources;
-pub mod schedule;
 pub mod session;
 pub mod subagent;
 pub mod terminal;
@@ -158,8 +157,6 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::session_cmd::session_delete,
             commands::session_cmd::session_export_html,
             commands::config_cmd::config_get_state,
-            commands::config_cmd::config_get_project_trust,
-            commands::config_cmd::config_set_project_trust,
             commands::config_cmd::config_get_startup_options,
             commands::config_cmd::config_save_settings,
             commands::config_cmd::config_save_models,
@@ -170,12 +167,6 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::config_cmd::config_fetch_models,
             commands::config_cmd::config_test_provider,
             commands::config_cmd::config_test_web_search,
-            commands::schedule_cmd::schedule_list,
-            commands::schedule_cmd::schedule_create,
-            commands::schedule_cmd::schedule_set_mode,
-            commands::schedule_cmd::schedule_set_enabled,
-            commands::schedule_cmd::schedule_delete,
-            commands::schedule_cmd::schedule_run_now,
             commands::config_cmd::config_probe_model,
             commands::config_cmd::config_probe_draft_model,
             commands::config_cmd::system_list_shells,
@@ -391,7 +382,6 @@ mod tests {
             cwd: dir.clone(),
             supports_image: false,
             shell_path_override: None,
-            shell_isolation: Default::default(),
             output_tx: None,
             allow_outside_workspace: false,
             file_rewind: None,
@@ -500,7 +490,6 @@ mod tests {
             cwd: dir.clone(),
             supports_image: false,
             shell_path_override: None,
-            shell_isolation: Default::default(),
             output_tx: None,
             allow_outside_workspace: false,
             file_rewind: None,
@@ -557,7 +546,6 @@ mod tests {
             cwd: dir.clone(),
             supports_image: false,
             shell_path_override: None,
-            shell_isolation: Default::default(),
             output_tx: None,
             allow_outside_workspace: false,
             file_rewind: None,
@@ -592,7 +580,6 @@ mod tests {
             cwd: dir.clone(),
             supports_image: false,
             shell_path_override: None,
-            shell_isolation: Default::default(),
             output_tx: None,
             allow_outside_workspace: false,
             file_rewind: None,
@@ -2375,7 +2362,6 @@ mod tests {
             cwd: ws.clone(),
             supports_image: false,
             shell_path_override: None,
-            shell_isolation: Default::default(),
             output_tx: None,
             allow_outside_workspace: false,
             file_rewind: None,

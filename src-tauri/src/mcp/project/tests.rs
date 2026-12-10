@@ -52,7 +52,7 @@ fn approval_binds_config_trust_workspace_and_run() {
     let manifest =
         r#"{"mcpServers":{"notes":{"url":"https://notes.example.com/mcp","allowResources":true}}}"#;
     fixture.write(manifest);
-    assert_eq!(status(&paths, &cwd).unwrap().status, "untrusted");
+    assert_eq!(status(&paths, &cwd).unwrap().status, "review");
     assert!(ProjectMcpScope::open(&paths, &cwd).is_none());
     fixture.trust(true);
     let preview = status(&paths, &cwd).unwrap();

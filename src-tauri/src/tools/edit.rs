@@ -602,7 +602,6 @@ mod tests {
             cwd: dir.clone(),
             supports_image: false,
             shell_path_override: None,
-            shell_isolation: Default::default(),
             output_tx: None,
             allow_outside_workspace: false,
             file_rewind: None,

@@ -23,7 +23,6 @@ import type {
   ImportSkillsResult,
   InstructionsOverview,
   JobWakeAck,
-  MandateScope,
   McpResourcePage,
   McpResourceRead,
   McpServerConfig,
@@ -36,19 +35,14 @@ import type {
   NavigationResult,
   PiSettings,
   ProjectMcpStatus,
-  ProjectTrustStatus,
   ProviderTestReport,
   PullRequestLookup,
   QueuedInput,
   RemoteGitStatus,
   RemoteWorkspaceConnection,
   ResourcesBundle,
-  RuleMode,
   RunReport,
   SaveSkillParams,
-  ScheduleActivityView,
-  ScheduleSnapshot,
-  ScheduleTaskView,
   SessionLoadedState,
   SessionImportResult,
   SessionImportScan,
@@ -448,14 +442,6 @@ export const api = {
     return invoke("config_get_state", { cwd });
   },
 
-  configGetProjectTrust(cwd: string): Promise<ProjectTrustStatus> {
-    return invoke("config_get_project_trust", { cwd });
-  },
-
-  configSetProjectTrust(cwd: string, expectedRevision: string, trusted: boolean): Promise<ProjectTrustStatus> {
-    return invoke("config_set_project_trust", { cwd, expectedRevision, trusted });
-  },
-
   mcpProjectStatus(cwd: string): Promise<ProjectMcpStatus> {
     return invoke("mcp_project_status", { cwd });
   },
@@ -531,39 +517,6 @@ export const api = {
     query?: string;
   }): Promise<WebSearchTestReport> {
     return invoke("config_test_web_search", opts);
-  },
-
-  scheduleList(): Promise<ScheduleSnapshot> {
-    return invoke("schedule_list");
-  },
-
-  scheduleCreate(opts: {
-    name: string;
-    cwd: string;
-    intervalMinutes: number;
-    provider: string;
-    model: string;
-    prompt: string;
-    scope?: MandateScope;
-    mode?: RuleMode;
-  }): Promise<ScheduleTaskView> {
-    return invoke("schedule_create", opts);
-  },
-
-  scheduleSetMode(id: string, mode: RuleMode): Promise<ScheduleTaskView> {
-    return invoke("schedule_set_mode", { id, mode });
-  },
-
-  scheduleSetEnabled(id: string, enabled: boolean): Promise<ScheduleTaskView> {
-    return invoke("schedule_set_enabled", { id, enabled });
-  },
-
-  scheduleDelete(id: string): Promise<void> {
-    return invoke("schedule_delete", { id });
-  },
-
-  scheduleRunNow(id: string): Promise<ScheduleActivityView> {
-    return invoke("schedule_run_now", { id });
   },
 
   configProbeModel(providerId: string, modelId: string): Promise<ModelProbeReport> {

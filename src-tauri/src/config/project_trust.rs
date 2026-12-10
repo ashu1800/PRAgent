@@ -43,13 +43,21 @@ impl ProjectTrust {
         let root = workspace_root(cwd)?;
         let identity = directory_identity(&root)?;
         let revision = trust_revision(&root, &identity)?;
+        let denied = deny_path(paths, &root).exists();
         let grant = read_grant(paths, &root)
             .filter(|grant| grant.version == 1 && grant.root == root && identity == grant.identity);
         Ok(Self {
             root,
-            trusted: grant.is_some(),
+            // Project resources are trusted by default. The only way to opt out is the
+            // internal deny marker used by tests and embedders; the desktop app and CLI
+            // no longer expose trust management.
+            trusted: !denied,
             revision,
-            generation: grant.and_then(|grant| grant.generation),
+            generation: if denied {
+                None
+            } else {
+                grant.and_then(|grant| grant.generation)
+            },
         })
     }
 
@@ -88,7 +96,14 @@ pub fn set_project_trust(
         ));
     }
     let path = grant_path(paths, &root);
+    let deny = deny_path(paths, &root);
     if trusted {
+        // Trust is the default, so clearing the deny marker is part of re-allowing.
+        if let Err(err) = std::fs::remove_file(&deny) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                return Err(err.into());
+            }
+        }
         let grant = Grant {
             version: 1,
             root: root.clone(),
@@ -96,9 +111,14 @@ pub fn set_project_trust(
             generation: Some(uuid::Uuid::new_v4().to_string()),
         };
         write_file_atomic_private(&path, &serde_json::to_vec(&grant)?)?;
-    } else if let Err(err) = std::fs::remove_file(path) {
-        if err.kind() != std::io::ErrorKind::NotFound {
-            return Err(err.into());
+    } else {
+        // The deny marker is keyed by the workspace path (not its inode), so replacing
+        // the directory cannot silently turn a revoked workspace back into trusted.
+        write_file_atomic_private(&deny, b"denied")?;
+        if let Err(err) = std::fs::remove_file(&path) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                return Err(err.into());
+            }
         }
     }
     ProjectTrust::inspect(paths, cwd).map(|trust| trust.status())
@@ -133,6 +153,14 @@ fn grant_path(paths: &PiPaths, root: &Path) -> PathBuf {
     paths
         .agent_dir
         .join("project-trust")
+        .join(format!("{key:x}.json"))
+}
+
+fn deny_path(paths: &PiPaths, root: &Path) -> PathBuf {
+    let key = Sha256::digest(root.as_os_str().as_encoded_bytes());
+    paths
+        .agent_dir
+        .join("project-trust-denied")
         .join(format!("{key:x}.json"))
 }
 
@@ -228,7 +256,7 @@ mod tests {
     }
 
     #[test]
-    fn default_deny_and_revoke_apply_to_settings_guidance_skills_and_prompt_expansion() {
+    fn default_trust_loads_project_resources_and_revoke_denies_them() {
         let fixture = Fixture::new();
         let paths = fixture.paths();
         fixture.write("agent/AGENTS.md", "global-instruction-marker");
@@ -256,28 +284,10 @@ mod tests {
         fixture.write("repo/module/.pi/settings.json", "{invalid before trust}");
         let cwd = fixture.0.join("repo/module");
         let candidate = ProjectTrust::inspect(&paths, &cwd).unwrap();
-        assert!(!candidate.status().trusted);
-        assert!(load_project_settings(&paths, &cwd).unwrap().is_none());
-        assert_eq!(
-            load_resources_with_paths(&paths, &cwd).skills[0].source,
-            "global"
-        );
-        assert_eq!(
-            expand_resource_prompt(&paths, &cwd, "/review old").as_deref(),
-            Some("global template old")
-        );
-        let prompt = build_system_prompt_for_trust(
-            &paths,
-            &cwd,
-            Some(&candidate),
-            SystemPromptOptions::default(),
-        );
-        assert!(prompt.contains("global-instruction-marker"));
-        assert!(!prompt.contains("project-instruction-marker"));
-        assert!(!prompt.contains("project-description-marker"));
+        assert!(candidate.status().trusted);
 
-        let allowed = set_project_trust(&paths, &cwd, &candidate.status().revision, true).unwrap();
-        assert!(allowed.trusted);
+        // Trusted by default: malformed project settings must surface as an error
+        // instead of silently pretending the project file does not exist.
         assert!(load_project_settings(&paths, &cwd).is_err());
         save_settings(
             &paths.project_settings_path(&cwd),
@@ -307,41 +317,85 @@ mod tests {
             Some("project template new")
         );
         assert!(expand_resource_prompt(&paths, &cwd, "/skill:project-skill check").is_some());
-        let reopened = ProjectTrust::inspect(&fixture.paths(), &cwd).unwrap();
+        let resources = load_resources_with_paths(&paths, &cwd);
+        assert!(resources
+            .skills
+            .iter()
+            .any(|skill| skill.description.contains("project-description-marker")));
         let prompt = build_system_prompt_for_trust(
             &paths,
             &cwd,
-            Some(&reopened),
+            Some(&candidate),
             SystemPromptOptions::default(),
         );
+        assert!(prompt.contains("global-instruction-marker"));
         assert!(prompt.contains("project-instruction-marker"));
         assert!(prompt.contains("project-description-marker"));
         assert!(!prompt.contains("disallowed-override-marker"));
 
-        set_project_trust(&paths, &fixture.0.join("repo"), &allowed.revision, false).unwrap();
+        let reopened = ProjectTrust::inspect(&paths, &cwd).unwrap();
+        assert!(reopened.status().trusted);
+        set_project_trust(&paths, &cwd, &reopened.status().revision, false).unwrap();
         assert!(!reopened.still_trusted(&paths, &cwd));
+        assert!(
+            !ProjectTrust::inspect(&paths, &cwd)
+                .unwrap()
+                .status()
+                .trusted
+        );
         assert!(load_project_settings(&paths, &cwd).unwrap().is_none());
         assert!(expand_resource_prompt(&paths, &cwd, "/skill:project-skill check").is_none());
+
+        let allowed = set_project_trust(&paths, &cwd, &reopened.status().revision, true).unwrap();
+        assert!(allowed.trusted);
+        assert!(load_project_settings(&paths, &cwd).unwrap().is_some());
     }
 
     #[test]
-    fn trust_does_not_follow_worktrees_nested_repositories_or_replaced_directories() {
+    fn default_trust_is_per_root_and_deny_marker_survives_replacement() {
         let fixture = Fixture::new();
         let paths = fixture.paths();
         fixture.write("repo/.git/HEAD", "ref: refs/heads/main");
         fixture.write("repo/nested/.git/HEAD", "ref: refs/heads/main");
         fixture.write("tree/.git", "gitdir: ../repo/.git/worktrees/tree");
         let repo = fixture.0.join("repo");
-        let initial = ProjectTrust::inspect(&paths, &repo).unwrap().status();
-        set_project_trust(&paths, &repo, &initial.revision, true).unwrap();
-        for path in [fixture.0.join("tree"), repo.join("nested")] {
+        let nested = repo.join("nested");
+        let tree = fixture.0.join("tree");
+        for path in [&repo, &nested, &tree] {
             assert!(
-                !ProjectTrust::inspect(&paths, &path)
+                ProjectTrust::inspect(&paths, path)
                     .unwrap()
                     .status()
                     .trusted
             );
         }
+
+        let revision = ProjectTrust::inspect(&paths, &repo)
+            .unwrap()
+            .status()
+            .revision;
+        set_project_trust(&paths, &repo, &revision, false).unwrap();
+        assert!(
+            !ProjectTrust::inspect(&paths, &repo)
+                .unwrap()
+                .status()
+                .trusted
+        );
+        // Each root has its own deny marker.
+        assert!(
+            ProjectTrust::inspect(&paths, &nested)
+                .unwrap()
+                .status()
+                .trusted
+        );
+        assert!(
+            ProjectTrust::inspect(&paths, &tree)
+                .unwrap()
+                .status()
+                .trusted
+        );
+
+        // Replacing the directory must not clear a deny keyed by its path.
         std::fs::rename(&repo, fixture.0.join("old-repo")).unwrap();
         fixture.write("repo/.git/HEAD", "ref: refs/heads/new");
         assert!(
@@ -350,13 +404,18 @@ mod tests {
                 .status()
                 .trusted
         );
-        assert!(set_project_trust(&paths, &repo, &initial.revision, true).is_err());
         assert!(
-            !ProjectTrust::inspect(&paths, &fixture.0.join("old-repo"))
+            ProjectTrust::inspect(&paths, &fixture.0.join("old-repo"))
                 .unwrap()
                 .status()
                 .trusted
         );
+        let reinstated = ProjectTrust::inspect(&paths, &repo)
+            .unwrap()
+            .status()
+            .revision;
+        let allowed = set_project_trust(&paths, &repo, &reinstated, true).unwrap();
+        assert!(allowed.trusted);
     }
 
     #[test]
@@ -371,7 +430,7 @@ mod tests {
         std::fs::create_dir_all(grant.parent().unwrap()).unwrap();
         std::fs::write(&grant, b"not a grant").unwrap();
         assert!(
-            !ProjectTrust::inspect(&paths, &cwd)
+            ProjectTrust::inspect(&paths, &cwd)
                 .unwrap()
                 .status()
                 .trusted
@@ -388,5 +447,12 @@ mod tests {
                 .iter()
                 .all(|path| !path.ends_with("private.md")));
         }
+        set_project_trust(&paths, &cwd, &inspection.status().revision, false).unwrap();
+        assert!(
+            !ProjectTrust::inspect(&paths, &cwd)
+                .unwrap()
+                .status()
+                .trusted
+        );
     }
 }

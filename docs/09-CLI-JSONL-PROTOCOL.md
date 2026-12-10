@@ -46,7 +46,7 @@ v1 保留已有顶层字段，只增加 `protocolVersion`，不会再套一层 `
 | `bash` | `command`，可选 `excludeFromContext` | `output`, `exitCode`, `cancelled`, `truncated`；Shell 非零退出码不是协议错误 |
 | `export_html` | 可选 `outputPath` | `path` |
 
-RPC 不提供桌面的结构化问答回复、项目信任审批、MCP 登录或 Git 提交界面。`--no-tools` 只影响模型工具目录，不把显式 RPC 命令变成只读；`--no-session` 也不禁止 `export_html` 等显式写入。不要把拥有管理员权限的进程或不可信的输入直接接到此协议。
+RPC 不提供桌面的结构化问答回复、MCP 登录或 Git 提交界面。`--no-tools` 只影响模型工具目录，不把显式 RPC 命令变成只读；`--no-session` 也不禁止 `export_html` 等显式写入。不要把拥有管理员权限的进程或不可信的输入直接接到此协议。
 
 `workspace_*` 命令是同一 CLI 进程的只读工作区接口：文件与 Git 都以活动会话的 cwd 为准。客户端可用 `workspace_info` 验证运行端和目录，不得在远端失联时回退到本地同名路径。只读查询并不把整条 RPC 连接变为只读，也不代表 WSL／SSH 桌面功能已交付。
 

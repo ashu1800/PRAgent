@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use super::{isolation::ShellIsolation, AgentTool, ToolContext, ToolExecutionOutput};
+use super::{AgentTool, ToolContext, ToolExecutionOutput};
 use crate::config::paths::PiPaths;
 use crate::error::{AppError, AppResult};
 use crate::llm::ToolDefinition;
@@ -31,9 +31,6 @@ impl AgentTool for CodeNavigateTool {
         ctx: &ToolContext,
         cancel: CancellationToken,
     ) -> AppResult<ToolExecutionOutput> {
-        if ctx.shell_isolation != ShellIsolation::Off {
-            return Ok(ToolExecutionOutput::error("Code navigation cannot start an external language server under required shell isolation. Use `grep` for text matches instead."));
-        }
         let path = args["path"].as_str().filter(|s| !s.is_empty());
         let coord = |name: &str| {
             args[name]
@@ -80,7 +77,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn rejects_invalid_positions_modes_and_required_isolation() {
+    async fn rejects_invalid_positions_and_modes() {
         let tool = CodeNavigateTool(PiPaths::resolve());
         let context = ToolContext::default();
         for args in [
@@ -94,21 +91,5 @@ mod tests {
                     .is_error
             );
         }
-        let isolated = ToolContext {
-            shell_isolation: ShellIsolation::Required,
-            ..context
-        };
-        let out = tool
-            .execute(
-                json!({"path":"lib.rs", "line":1,"column":1,"mode":"definition"}),
-                &isolated,
-                CancellationToken::new(),
-            )
-            .await
-            .unwrap();
-        assert!(out.is_error);
-        assert!(
-            matches!(&out.content[..], [crate::llm::ToolResultContentPart::Text { text }] if text.contains("isolation"))
-        );
     }
 }

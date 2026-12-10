@@ -521,8 +521,6 @@ export function installMockIpc() {
   };
   const mockTaskEvidence = new URLSearchParams(window.location.search).get("taskEvidence");
   const mockTaskReminders = new URLSearchParams(window.location.search).has("taskReminders");
-  let mockScheduleTasks: import("@/types/ipc").ScheduleTaskView[] = [];
-  let mockScheduleActivity: import("@/types/ipc").ScheduleActivityView[] = [];
   let mockTrayLocale = new URLSearchParams(window.location.search).get("locale") || "zh-CN";
   let mockTrayTheme: "system" | "light" | "dark" = theme;
   const mockTaskArtifacts = new Map<string, TaskArtifacts>();
@@ -826,18 +824,17 @@ export function installMockIpc() {
   } catch {
     // Ignore malformed/browser-unavailable storage; the mock must always boot.
   }
-  const trustedRoots = new Set<string>();
   const trustStatus = (cwd: unknown) => {
     const root = String(cwd ?? MOCK_CWD);
-    return { root, trusted: trustedRoots.has(root), revision: `mock-trust:${root}` };
+    return { root, trusted: true, revision: `mock-trust:${root}` };
   };
   const approvedMcpRoots = new Set<string>();
   const projectMcpStatus = (cwd: unknown) => {
-    const { root, trusted } = trustStatus(cwd);
-    const review = trusted && new URLSearchParams(window.location.search).has("projectMcp");
+    const { root } = trustStatus(cwd);
+    const review = new URLSearchParams(window.location.search).has("projectMcp");
     const approved = review && approvedMcpRoots.has(root);
     return {
-      status: !trusted ? "untrusted" : review ? "review" : "missing",
+      status: review ? "review" : "missing",
       path: `${root}/.pi/mcp.json`,
       revision: review ? `mock-project-mcp:${root}` : null,
       approved,
@@ -869,18 +866,6 @@ export function installMockIpc() {
         // Config / startup
         case "config_get_state":
           return mockConfig;
-        case "config_get_project_trust":
-          return trustStatus(p.cwd);
-        case "config_set_project_trust": {
-          const { root, revision } = trustStatus(p.cwd);
-          if (p.expectedRevision !== revision) throw new Error("Workspace changed");
-          if (p.trusted) trustedRoots.add(root);
-          else {
-            trustedRoots.delete(root);
-            approvedMcpRoots.delete(root);
-          }
-          return trustStatus(root);
-        }
         case "config_get_startup_options":
           return { cwd: MOCK_CWD, continueLatest: false, planMode: false };
         case "config_save_settings":
@@ -977,72 +962,6 @@ export function installMockIpc() {
           }
           const used = eng === "auto" ? "bing" : eng;
           return { ok: true, usedEngine: used, latencyMs: 32, resultCount: 3, sampleTitle: "Mock Web Search Result" };
-        }
-        case "schedule_list":
-          return { tasks: [...mockScheduleTasks], activity: [...mockScheduleActivity].reverse() };
-        case "schedule_create": {
-          const id = `mock-sched-${mockScheduleTasks.length + 1}`;
-          const task: import("@/types/ipc").ScheduleTaskView = {
-            id,
-            name: String(p.name || "Untitled Rule"),
-            cwd: String(p.cwd || ""),
-            intervalMinutes: Number(p.intervalMinutes || 30),
-            provider: String(p.provider || MOCK_PROVIDER),
-            model: String(p.model || MOCK_MODEL),
-            prompt: String(p.prompt || ""),
-            scope: (p.scope as import("@/types/ipc").MandateScope) || "readOnly",
-            mode: (p.mode as import("@/types/ipc").RuleMode) || "observe",
-            policyVersion: 1,
-            enabled: true,
-            nextAt: new Date(Date.now() + 30 * 60_000).toISOString(),
-          };
-          mockScheduleTasks.push(task);
-          return task;
-        }
-        case "schedule_set_mode": {
-          const task = mockScheduleTasks.find((t) => t.id === String(p.id));
-          if (!task) throw new Error("Schedule not found");
-          const nextMode = p.mode as import("@/types/ipc").RuleMode;
-          if (task.mode !== nextMode) {
-            task.mode = nextMode;
-            task.policyVersion += 1;
-          }
-          return { ...task };
-        }
-        case "schedule_set_enabled": {
-          const task = mockScheduleTasks.find((t) => t.id === String(p.id));
-          if (!task) throw new Error("Schedule not found");
-          task.enabled = Boolean(p.enabled);
-          return { ...task };
-        }
-        case "schedule_delete": {
-          mockScheduleTasks = mockScheduleTasks.filter((t) => t.id !== String(p.id));
-          return null;
-        }
-        case "schedule_run_now": {
-          const task = mockScheduleTasks.find((t) => t.id === String(p.id));
-          if (!task) throw new Error("Schedule not found");
-          const entry: import("@/types/ipc").ScheduleActivityView = {
-            taskId: task.id,
-            taskName: task.name,
-            scheduledAt: new Date().toISOString(),
-            status: "completed",
-            occurrences: 1,
-            sessionPath: null,
-            mode: task.mode,
-            scope: task.scope,
-            observation:
-              task.mode === "observe"
-                ? {
-                    wouldAct: true,
-                    summary: `[Observe] Would inspect ${task.cwd} under scope ${task.scope} without modifying files.`,
-                    proposedTools: task.scope === "noTools" ? [] : ["read", "grep"],
-                    proposedTargets: ["README.md"],
-                  }
-                : null,
-          };
-          mockScheduleActivity.push(entry);
-          return entry;
         }
         case "config_probe_draft_model":
           return { outcome: p.modelId === MOCK_MODEL ? "passed" : "requestFailed", latencyMs: 42 };
@@ -1143,9 +1062,9 @@ export function installMockIpc() {
           };
         case "resources_list":
           return {
-            skills: mockSkills.filter((s) => s.enabled && (s.source !== "project" || trustStatus(p.cwd).trusted)).map(({ body: _b, ...rest }) => rest),
-            promptTemplates: trustStatus(p.cwd).trusted ? [{ name: "project-review", content: "Project review", location: `${p.cwd}/.pi/prompts/project-review.md`, source: "project" }] : [],
-            agentsMdFiles: trustStatus(p.cwd).trusted ? ["AGENTS.md"] : [],
+            skills: mockSkills.filter((s) => s.enabled).map(({ body: _b, ...rest }) => rest),
+            promptTemplates: [{ name: "project-review", content: "Project review", location: `${p.cwd}/.pi/prompts/project-review.md`, source: "project" }],
+            agentsMdFiles: ["AGENTS.md"],
           };
         case "instructions_get_overview": {
           const basePath = `${MOCK_CWD}/AGENTS.md`;
@@ -1411,9 +1330,9 @@ export function installMockIpc() {
         case "mcp_project_status":
           return projectMcpStatus(p.cwd);
         case "mcp_set_project_approval": {
-          const { root, trusted } = trustStatus(p.cwd);
+          const { root } = trustStatus(p.cwd);
           const status = projectMcpStatus(root);
-          if (!trusted || (p.approved && p.expectedRevision !== status.revision)) throw new Error("Project MCP configuration changed");
+          if (p.approved && p.expectedRevision !== status.revision) throw new Error("Project MCP configuration changed");
           if (p.approved) approvedMcpRoots.add(root);
           else approvedMcpRoots.delete(root);
           return projectMcpStatus(root);

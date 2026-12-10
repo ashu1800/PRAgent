@@ -640,7 +640,6 @@ pub async fn agent_run_inline_bash(
         cwd,
         supports_image: false,
         shell_path_override: effective.shell_path,
-        shell_isolation: effective.shell_isolation.unwrap_or_default(),
         output_tx: Some(out_tx),
         allow_outside_workspace: false,
         file_rewind: None,

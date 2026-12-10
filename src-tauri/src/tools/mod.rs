@@ -3,7 +3,6 @@ mod code_navigate;
 pub mod edit;
 pub mod find;
 pub mod grep;
-pub mod isolation;
 pub mod jobs;
 pub mod ls;
 pub mod read;
@@ -100,7 +99,6 @@ pub struct ToolContext {
     pub cwd: PathBuf,
     pub supports_image: bool,
     pub shell_path_override: Option<String>,
-    pub shell_isolation: isolation::ShellIsolation,
     pub output_tx: Option<mpsc::UnboundedSender<(String, String)>>, // (stream, chunk)
     /// `full` permission mode: the user has granted unrestricted access, so built-in tools
     /// skip the workspace boundary exactly like `bash` already does.

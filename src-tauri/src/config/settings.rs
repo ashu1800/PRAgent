@@ -450,12 +450,6 @@ pub struct PiSettings {
     pub default_max_goal_rounds: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>, // "full" | "confirm" | "readOnly"
-    #[serde(
-        default,
-        deserialize_with = "crate::tools::isolation::deserialize_setting",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub shell_isolation: Option<crate::tools::isolation::ShellIsolation>,
     /// Maximum combined byte size (in bytes) of discovered AGENTS.md instruction files (0 disables discovery).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project_doc_max_bytes: Option<usize>,

@@ -351,7 +351,6 @@ pub struct AgentRunOptions {
     pub auto_title: bool,
     pub subagent_meta: Option<SubagentRunMeta>,
     pub initial_message_source: Option<MessageSource>,
-    pub mandate: Option<crate::agent::mandate::ExecutionMandate>,
 }
 
 impl Default for AgentRunOptions {
@@ -371,7 +370,6 @@ impl Default for AgentRunOptions {
             auto_title: false,
             subagent_meta: None,
             initial_message_source: None,
-            mandate: None,
         }
     }
 }
@@ -1216,32 +1214,13 @@ async fn run_loop(
 
         let provider = registry.get(model.api);
 
-        if let Some(ref mandate) = options.mandate {
-            mandate.verify_trust(&paths, &cwd)?;
-        }
-
         let raw_tool_selection = options
             .tools_override
             .clone()
             .or_else(|| settings.default_tools.clone());
-        let raw_tool_selection = match &options.mandate {
-            Some(mandate) => {
-                let allowed = mandate.effective_tools();
-                Some(match raw_tool_selection {
-                    Some(existing) => existing
-                        .into_iter()
-                        .filter(|name| allowed.iter().any(|a| a.eq_ignore_ascii_case(name.trim())))
-                        .collect(),
-                    None => allowed,
-                })
-            }
-            None => raw_tool_selection,
-        };
-        let mandate_read_only = options.mandate.as_ref().is_some_and(|m| m.is_read_only());
-        let workspace_read_only = options.workspace_read_only || mandate_read_only;
-        let web_search_enabled = !workspace_read_only
-            && options.mandate.is_none()
-            && settings.web_search.as_ref().is_none_or(|w| w.is_enabled());
+        let workspace_read_only = options.workspace_read_only;
+        let web_search_enabled =
+            !workspace_read_only && settings.web_search.as_ref().is_none_or(|w| w.is_enabled());
         let effective_tool_selection = if web_search_enabled {
             raw_tool_selection
         } else {
@@ -1279,7 +1258,6 @@ async fn run_loop(
             paths.clone(),
         ));
         let allow_special_tools = !workspace_read_only
-            && options.mandate.is_none()
             && effective_tool_selection
                 .as_ref()
                 .is_none_or(|s| !s.is_empty());
@@ -1292,7 +1270,7 @@ async fn run_loop(
             .to_ascii_lowercase();
         let read_only = workspace_read_only
             || matches!(perm_mode.as_str(), "readonly" | "read_only" | "read-only");
-        let allow_outside_workspace = perm_mode == "full" && options.mandate.is_none();
+        let allow_outside_workspace = perm_mode == "full";
         let mcp_catalog = if let Some(manager) =
             mcp_manager.filter(|_| allow_special_tools && !context_build.plan_mode && !read_only)
         {
@@ -1357,11 +1335,7 @@ async fn run_loop(
             sub_cfg.allows_model_selection(),
             can_delegate_subagent,
         );
-        if read_only
-            || context_build.plan_mode
-            || settings.shell_isolation.unwrap_or_default()
-                != crate::tools::isolation::ShellIsolation::Off
-        {
+        if read_only || context_build.plan_mode {
             turn_tools.retain(|tool| tool.name != "code_navigate");
         }
         if allow_user_questions {
@@ -1478,19 +1452,15 @@ async fn run_loop(
             system_prompt.push_str("\n\n");
             system_prompt.push_str(&progress_text);
         }
-        if let Some(ref mandate) = options.mandate {
-            system_prompt.push_str("\n\n");
-            system_prompt.push_str(&mandate.prompt_section());
-            if workspace_read_only {
-                if let Some(extra) = options
-                    .append_system_prompt
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    system_prompt.push_str("\n\n");
-                    system_prompt.push_str(extra);
-                }
+        if workspace_read_only {
+            if let Some(extra) = options
+                .append_system_prompt
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                system_prompt.push_str("\n\n");
+                system_prompt.push_str(extra);
             }
         }
 
@@ -2072,16 +2042,6 @@ async fn run_loop(
         }
 
         // 4. Execute tool calls if any
-        if options.mandate.is_some()
-            && effective_tool_selection
-                .as_ref()
-                .is_some_and(|tools| tools.is_empty())
-            && !tool_calls.is_empty()
-        {
-            return Err(AppError::Tool(
-                "Model emitted unexpected tool calls under a NoTools ExecutionMandate.".into(),
-            ));
-        }
         if tool_calls.is_empty() {
             if stop_reason == StopReason::Aborted || handle.cancel.is_cancelled() {
                 return Ok(true);
@@ -2316,7 +2276,6 @@ async fn run_loop(
                         cwd: cwd.clone(),
                         supports_image: model.supports_image,
                         shell_path_override: settings.shell_path.clone(),
-                        shell_isolation: settings.shell_isolation.unwrap_or_default(),
                         output_tx: Some(out_tx),
                         allow_outside_workspace,
                         file_rewind: file_rewind_dir
@@ -2446,7 +2405,6 @@ async fn run_loop(
                 cwd: cwd.clone(),
                 supports_image: model.supports_image,
                 shell_path_override: settings.shell_path.clone(),
-                shell_isolation: settings.shell_isolation.unwrap_or_default(),
                 output_tx: Some(out_tx),
                 allow_outside_workspace,
                 web_search: Some(web_search_runtime.clone()),

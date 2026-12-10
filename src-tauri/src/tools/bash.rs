@@ -610,32 +610,13 @@ impl AgentTool for BashTool {
         // that a line written to stderr arrives before a later stdout line,
         // which is what made stderr drift behind stdout (audit B6). The UI
         // ignores the stream tag anyway (useSessionStore merges deltas).
-        let mut cmd = match ctx.shell_isolation {
-            super::isolation::ShellIsolation::Off => {
-                let mut cmd = Command::new(&program);
-                cmd.current_dir(&cwd).args(&argv);
-                sanitize_child_env(&mut cmd);
-                cmd
-            }
-            super::isolation::ShellIsolation::Required => {
-                super::isolation::prepare(&ctx.cwd, &cwd, &program, &argv)?
-            }
-            super::isolation::ShellIsolation::Invalid => {
-                return Err(AppError::Tool(
-                    "Invalid OS shell isolation policy; command was not started".into(),
-                ));
-            }
-        };
+        let mut cmd = Command::new(&program);
+        cmd.current_dir(&cwd).args(&argv);
+        sanitize_child_env(&mut cmd);
         cmd.kill_on_drop(true)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(
-                if ctx.shell_isolation == super::isolation::ShellIsolation::Required {
-                    Stdio::piped()
-                } else {
-                    Stdio::null()
-                },
-            );
+            .stderr(Stdio::null());
         cmd.env("PYTHONIOENCODING", "utf-8").env("PYTHONUTF8", "1");
 
         #[cfg(windows)]
