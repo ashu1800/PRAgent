@@ -73,7 +73,7 @@ test("does not clear input when saving a draft fails", async ({ page }) => {
   await page.evaluate(() => {
     const write = Storage.prototype.setItem;
     Storage.prototype.setItem = function(key, value) {
-      if (key === "pragent-saved-drafts-v1") throw new Error("quota");
+      if (key.startsWith("pragent-saved-drafts-v1")) throw new Error("quota");
       return write.call(this, key, value);
     };
   });

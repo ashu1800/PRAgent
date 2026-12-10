@@ -2,8 +2,8 @@ import { useEffect, useId, useRef } from "react";
 import { useI18n } from "@/lib/i18n";
 import { useDraftShelf } from "@/stores/useDraftShelf";
 
-export function ComposerDraftShelf({ open, setOpen, restore }: {
-  open: boolean; setOpen: (open: boolean) => void; restore: (id: string) => void;
+export function ComposerDraftShelf({ scope, open, setOpen, restore }: {
+  scope: string; open: boolean; setOpen: (open: boolean) => void; restore: (id: string) => void;
 }) {
   const drafts = useDraftShelf((s) => s.drafts);
   const { t } = useI18n();
@@ -11,16 +11,16 @@ export function ComposerDraftShelf({ open, setOpen, restore }: {
   const trigger = useRef<HTMLButtonElement>(null);
   const list = useId();
   useEffect(() => {
-    const refresh = useDraftShelf.getState().refresh;
+    const refresh = () => useDraftShelf.getState().refresh(scope);
     refresh();
     window.addEventListener("storage", refresh);
     return () => window.removeEventListener("storage", refresh);
-  }, []);
+  }, [scope]);
   useEffect(() => {
     if (!open) return;
     if (!drafts.length) { setOpen(false); return; }
     root.current?.querySelector<HTMLButtonElement>("[role=dialog] button")?.focus();
-    const outside = (e: PointerEvent) => { if (!root.current?.contains(e.target as Node)) setOpen(false); };
+    const outside = (e: PointerEvent) => { if (!root.current?.contains(e.target as Node)) { setOpen(false); trigger.current?.focus(); } };
     const escape = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !e.isComposing) { setOpen(false); trigger.current?.focus(); }
     };

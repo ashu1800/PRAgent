@@ -44,7 +44,7 @@ import { useSessionModelContext } from "@/hooks/useSessionModelContext";
 import { useComposerCommands } from "@/hooks/useComposerCommands";
 import { ModelEffortSelector, type ThinkingOption } from "./ModelEffortSelector";
 import { ContextMeter } from "./ContextMeter";
-import { useDraftShelf } from "@/stores/useDraftShelf";
+import { useDraftShelf, DraftShelfError, HERO_DRAFT_SCOPE } from "@/stores/useDraftShelf";
 import { ComposerDraftShelf } from "./ComposerDraftShelf";
 import { ComposerInput } from "./ComposerInput";
 import { ComposerMetricsBar } from "./ComposerMetricsBar";
@@ -130,7 +130,11 @@ export const Composer: React.FC<ComposerProps> = ({
   const [permMenuOpen, setPermMenuOpen] = useState(false);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [draftShelfOpen, setDraftShelfOpen] = useState(false);
-  useEffect(() => setDraftShelfOpen(false), [cwd, sessionId]);
+  const draftScope = cwd || sessionId || HERO_DRAFT_SCOPE;
+  useEffect(() => {
+    setDraftShelfOpen(false);
+    useDraftShelf.getState().refresh(draftScope);
+  }, [draftScope]);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [editorExpanded, setEditorExpanded] = useState(false);
   const [hoverDismissTick, setHoverDismissTick] = useState(0);
@@ -358,9 +362,9 @@ export const Composer: React.FC<ComposerProps> = ({
     try {
       const shelf = useDraftShelf.getState();
       const current = { text, images };
-      const restored = id ? shelf.take(id, current) : undefined;
+      const restored = id ? shelf.take(draftScope, id, current) : undefined;
       if (id && !restored) return;
-      if (!id) shelf.save(current);
+      if (!id) shelf.save(draftScope, current);
       setText(restored?.text ?? "");
       setImages(restored?.images ?? []);
       setAcTrigger(null);
@@ -368,8 +372,13 @@ export const Composer: React.FC<ComposerProps> = ({
       setDraftShelfOpen(false);
       editorRef.current?.focus();
       if (restored && (text || images.length)) flashNotice(t("composer.draftSwapped"));
-    } catch {
-      flashNotice(t("composer.draftStorageError"), true);
+    } catch (cause) {
+      flashNotice(
+        cause instanceof DraftShelfError && cause.reason === "too-large"
+          ? t("composer.draftTooLarge")
+          : t("composer.draftStorageError"),
+        true,
+      );
     }
   };
   const showStopButton = isRunning && !hasDraft;
@@ -1046,7 +1055,7 @@ export const Composer: React.FC<ComposerProps> = ({
               )}
               </div>
 
-              {!isWorkspaceTrigger && <ComposerDraftShelf open={draftShelfOpen} setOpen={setDraftShelfOpen} restore={moveDraft} />}
+              {!isWorkspaceTrigger && <ComposerDraftShelf scope={draftScope} open={draftShelfOpen} setOpen={setDraftShelfOpen} restore={moveDraft} />}
 
               {planMode && (
                 <Tooltip content={t("plan.toggleTip")}>
