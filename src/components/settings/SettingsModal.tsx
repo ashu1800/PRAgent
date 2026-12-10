@@ -105,13 +105,11 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
       {
         id: "general",
         labelKey: "settings.nav.general",
-
         keywords: "general language theme appearance font motion thinking update github release version context menu right click 通用 语言 主题 外观 字体 动效 思考 更新 版本 检查更新 自动更新 自动下载 基础设置 外观预设与交互 对话与行为 关于与更新 右键 菜单",
       },
       {
         id: "agent",
         labelKey: "settings.nav.agent",
-
         keywords: "agent compaction tools permission subagent shell project trust sandbox web search web_search web_fetch schedule observe enforce mandate auto background 压缩 工具 权限 子代理 项目信任 沙箱 联网 搜索 定时 观察 授权 自动后台",
       },
       {
@@ -203,7 +201,7 @@ const SettingRow: React.FC<{
       <div className="min-w-0 flex-1 pr-4">
         <div className="text-[13.5px] font-medium text-tx-primary">{title}</div>
         {status && (
-          <div className="mt-0.5 text-[12px] leading-snug text-tx-muted" role="status">{status}</div>
+          <div className="mt-0.5 text-[12px] leading-snug text-tx-muted">{status}</div>
         )}
       </div>
       <div className="shrink-0">{children}</div>

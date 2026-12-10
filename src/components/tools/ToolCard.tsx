@@ -12,6 +12,7 @@ import {
   Compass,
   Target,
   Search,
+  ShieldCheck,
   FolderSearch,
   FolderOpen,
   Bot,
@@ -248,6 +249,8 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                                   ? OctagonX
                                   : toolName === "web_search" || toolName === "web_fetch"
                                     ? Globe
+                                    : toolName === "record_verification"
+                                      ? ShieldCheck
                                     : toolName.startsWith("timeline_")
                                       ? ListTree
                                       : Terminal;

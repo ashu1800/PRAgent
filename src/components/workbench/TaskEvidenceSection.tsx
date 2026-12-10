@@ -142,7 +142,7 @@ function TaskEvidenceContent({ sessionId, target }: { sessionId: string; target:
           <p className="leading-relaxed text-tx-muted">{t("taskEvidence.scope")}</p>
           {evidence.sourceAgent && <p className="break-words text-tx-secondary">{t("taskEvidence.source", { agent: evidence.sourceAgent })}</p>}
           {evidence.truncated && <p className="text-tx-muted">{t("taskEvidence.limited")}</p>}
-          {!evidence.commands.some((command) => command.isTest) && !evidence.truncated && <p className="text-tx-secondary">{t("taskEvidence.noTests")}</p>}
+          {!evidence.commands.some((command) => command.isTest) && !evidence.truncated && !evidence.verifications?.length && <p className="text-tx-secondary">{t("taskEvidence.noTests")}</p>}
           {renderVerifications(evidence.verifications)}
           {renderDiffs("net", evidence.netChanges)}
           {evidence.unverifiedEdits && <p className="leading-relaxed text-tx-muted">{t("taskEvidence.unverified")}</p>}

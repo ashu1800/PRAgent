@@ -50,7 +50,7 @@ export function BashJobsPanel({ sessionId }: { sessionId: string }) {
   const loadReceipts = useCallback(() => api.jobsReceipts(sessionId), [sessionId]);
   const { value: receipts, error: receiptError } = usePoll(loadReceipts, 5000);
   const loadRecovered = useCallback(() => api.jobsRecovered(sessionId), [sessionId]);
-  const { value: recovered, error: recoveredError } = usePoll(loadRecovered, 10_000);
+  const { value: recovered, error: recoveredError } = usePoll(loadRecovered);
   const previousReceipts = jobs && receipts?.filter((receipt) => !jobs.some((job) => job.jobId === receipt.jobId));
   const [selected, setSelected] = useState<string | null>(null);
   const panelId = useId();
@@ -67,7 +67,7 @@ export function BashJobsPanel({ sessionId }: { sessionId: string }) {
       {error && <p role="alert" className="break-words text-danger">{error}</p>}
       {!error && !jobs && <p role="status" className="text-tx-muted">{t("jobs.loading")}</p>}
       {!error && jobs?.length === 0 && <p className="py-1 text-tx-muted">{t("jobs.empty")}</p>}
-      {selected && jobs && !jobs.some((job) => job.jobId === selected) && <p role="status" className="text-tx-muted">{t("jobs.unavailable")}</p>}
+      {selected && !selected.startsWith("recovered:") && jobs && !jobs.some((job) => job.jobId === selected) && <p role="status" className="text-tx-muted">{t("jobs.unavailable")}</p>}
       {jobs?.map((job) => (
         <BashJobRow key={job.jobId} job={job} sessionId={sessionId} expanded={selected === job.jobId}
           onToggle={() => setSelected(selected === job.jobId ? null : job.jobId)} />
