@@ -1,0 +1,44 @@
+import { useEffect, useId, useRef } from "react";
+import { useI18n } from "@/lib/i18n";
+import { useDraftShelf } from "@/stores/useDraftShelf";
+
+export function ComposerDraftShelf({ open, setOpen, restore }: {
+  open: boolean; setOpen: (open: boolean) => void; restore: (id: string) => void;
+}) {
+  const drafts = useDraftShelf((s) => s.drafts);
+  const { t } = useI18n();
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const list = useId();
+  useEffect(() => {
+    const refresh = useDraftShelf.getState().refresh;
+    refresh();
+    window.addEventListener("storage", refresh);
+    return () => window.removeEventListener("storage", refresh);
+  }, []);
+  useEffect(() => {
+    if (!open) return;
+    if (!drafts.length) { setOpen(false); return; }
+    root.current?.querySelector<HTMLButtonElement>("[role=dialog] button")?.focus();
+    const outside = (e: PointerEvent) => { if (!root.current?.contains(e.target as Node)) setOpen(false); };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.isComposing) { setOpen(false); trigger.current?.focus(); }
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", escape);
+    return () => { document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", escape); };
+  }, [open, drafts.length, setOpen]);
+  if (!drafts.length) return null;
+  return <div ref={root} className="relative inline-flex shrink-0">
+    <button type="button" ref={trigger} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? list : undefined}
+      onClick={() => setOpen(!open)} className="h-7 rounded-[var(--ui-radius-pill)] px-2 text-xs text-tx-secondary hover:bg-hover hover:text-tx-primary">
+      {t("composer.savedDrafts")}
+    </button>
+    {open && <div id={list} role="dialog" aria-label={t("composer.savedDrafts")} className="dsw-composer-menu pragent-animate-popover absolute bottom-full -left-16 z-40 mb-2 max-h-60 w-64 max-w-[75vw] overflow-y-auto text-xs">
+      {drafts.map((draft) => <button key={draft.id} type="button" className="dsw-composer-menu-item flex-col !items-start gap-1 text-left" onClick={() => restore(draft.id)}>
+        {draft.text.trim() && <span className="line-clamp-2 w-full whitespace-pre-wrap break-words">{draft.text}</span>}
+        {draft.images.length > 0 && <span className="text-tx-muted">{t("composer.draftImages", { count: draft.images.length })}</span>}
+      </button>)}
+    </div>}
+  </div>;
+}

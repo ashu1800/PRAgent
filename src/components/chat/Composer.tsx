@@ -11,6 +11,7 @@ import {
   Maximize2,
   Minimize2,
   Plus,
+  NotebookPen,
   Shield,
   ShieldAlert,
   ShieldCheck,
@@ -43,6 +44,8 @@ import { useSessionModelContext } from "@/hooks/useSessionModelContext";
 import { useComposerCommands } from "@/hooks/useComposerCommands";
 import { ModelEffortSelector, type ThinkingOption } from "./ModelEffortSelector";
 import { ContextMeter } from "./ContextMeter";
+import { useDraftShelf } from "@/stores/useDraftShelf";
+import { ComposerDraftShelf } from "./ComposerDraftShelf";
 import { ComposerInput } from "./ComposerInput";
 import { ComposerMetricsBar } from "./ComposerMetricsBar";
 import { MarkdownRenderer } from "./MarkdownRenderer";
@@ -126,6 +129,8 @@ export const Composer: React.FC<ComposerProps> = ({
   const [notice, setNotice] = useState<{ text: string; isError: boolean } | null>(null);
   const [permMenuOpen, setPermMenuOpen] = useState(false);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [draftShelfOpen, setDraftShelfOpen] = useState(false);
+  useEffect(() => setDraftShelfOpen(false), [cwd, sessionId]);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [editorExpanded, setEditorExpanded] = useState(false);
   const [hoverDismissTick, setHoverDismissTick] = useState(0);
@@ -193,6 +198,7 @@ export const Composer: React.FC<ComposerProps> = ({
       if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === "m") {
         event.preventDefault();
         setPlusMenuOpen(false);
+        setDraftShelfOpen(false);
         setPermMenuOpen((open) => !open);
         return;
       }
@@ -348,6 +354,24 @@ export const Composer: React.FC<ComposerProps> = ({
   const planMode = currentPlanMode ?? draftPlanMode;
   const isWorkspaceTrigger = !cwd;
   const hasDraft = Boolean(text.trim()) || images.length > 0;
+  const moveDraft = (id?: string) => {
+    try {
+      const shelf = useDraftShelf.getState();
+      const current = { text, images };
+      const restored = id ? shelf.take(id, current) : undefined;
+      if (id && !restored) return;
+      if (!id) shelf.save(current);
+      setText(restored?.text ?? "");
+      setImages(restored?.images ?? []);
+      setAcTrigger(null);
+      setPlusMenuOpen(false);
+      setDraftShelfOpen(false);
+      editorRef.current?.focus();
+      if (restored && (text || images.length)) flashNotice(t("composer.draftSwapped"));
+    } catch {
+      flashNotice(t("composer.draftStorageError"), true);
+    }
+  };
   const showStopButton = isRunning && !hasDraft;
   const heroFallbackModel = !hasSession
     ? (lastProvider && lastModelId
@@ -505,6 +529,10 @@ export const Composer: React.FC<ComposerProps> = ({
               <kbd className="dsw-composer-menu-kbd">/</kbd>
             </button>
 
+            <button type="button" role="menuitem" disabled={!hasDraft} onClick={() => moveDraft()}
+              className="dsw-composer-menu-item cursor-pointer disabled:opacity-40">
+              <span className="dsw-composer-menu-main"><span className="dsw-composer-menu-icon"><NotebookPen className="h-3.5 w-3.5" /></span>{t("composer.saveDraft")}</span>
+            </button>
             <div className="dsw-composer-menu-sep" role="separator" />
 
             <button
@@ -743,7 +771,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const showEditorTools =
     !isWorkspaceTrigger &&
     (editorExpanded || text.length > 140 || text.includes("\n") || hasMarkdownSyntax);
-  const anyMenuOpen = acOpen || plusMenuOpen || permMenuOpen || modelMenuOpen;
+  const anyMenuOpen = draftShelfOpen || acOpen || plusMenuOpen || permMenuOpen || modelMenuOpen;
 
   useEffect(() => {
     if (acOpen) {
@@ -1018,6 +1046,8 @@ export const Composer: React.FC<ComposerProps> = ({
               )}
               </div>
 
+              {!isWorkspaceTrigger && <ComposerDraftShelf open={draftShelfOpen} setOpen={setDraftShelfOpen} restore={moveDraft} />}
+
               {planMode && (
                 <Tooltip content={t("plan.toggleTip")}>
                   <button
@@ -1120,7 +1150,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   isScoped={isScoped}
                   thinkingLevel={displayedThinkingLevel}
                   thinkingOptions={visibleThinkingOptions}
-                  suppressed={acOpen || plusMenuOpen || permMenuOpen}
+                  suppressed={draftShelfOpen || acOpen || plusMenuOpen || permMenuOpen}
                   onOpenChange={(open) => {
                     setModelMenuOpen(open);
                     if (open) {
