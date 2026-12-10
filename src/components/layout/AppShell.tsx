@@ -333,7 +333,7 @@ export const AppShell: React.FC = () => {
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-sidebar text-tx-primary">
-      {/* Frameless Custom Titlebar (36px) */}
+      {/* Frameless Custom Titlebar (40px) */}
       <TitleBar />
 
       {/* Main Body */}

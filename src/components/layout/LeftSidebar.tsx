@@ -1160,36 +1160,36 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       )}
 
       {/* Top Action Rows (Primary CTA + Aligned Secondary Actions) */}
-      <div className="pb-2 space-y-1.5 shrink-0">
+      <div className="pb-2 space-y-2 shrink-0">
         <button
           type="button"
           onClick={() => handleNewSession()}
-          className="flex w-full h-8 items-center justify-center gap-2.5 rounded-[var(--ui-radius-pill)] border border-bd-subtle/80 bg-elevated/90 px-2.5 text-[14px] font-medium text-tx-primary shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:bg-hover-solid hover:border-bd-strong focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent cursor-pointer"
+          className="group flex h-8 w-full cursor-pointer items-center justify-center gap-2 rounded-[var(--ui-radius)] bg-accent px-3 text-[13px] font-semibold text-brand-fg shadow-[0_1px_2px_rgba(0,0,0,0.10)] transition-[background-color,box-shadow] hover:bg-accent-hover hover:shadow-[0_2px_6px_rgba(0,0,0,0.12)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 active:bg-accent-hover"
         >
-          <span className="flex h-4 w-4 shrink-0 items-center justify-center text-accent">
-            <Plus className="w-4 h-4" strokeWidth={2} />
-          </span>
+          <Plus className="h-4 w-4 shrink-0" strokeWidth={2.25} />
           <span className="truncate">{t("sidebar.newSession")}</span>
         </button>
         <div className="grid grid-cols-2 gap-1">
           <button
             type="button"
             onClick={handleAddWorkspace}
-            className="flex h-7 items-center gap-1.5 rounded-[var(--ui-radius-pill)] px-2 text-[12px] text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent cursor-pointer min-w-0"
+            className="group flex h-7 min-w-0 cursor-pointer items-center justify-center gap-1.5 rounded-[var(--ui-radius)] px-1.5 text-[12px] font-medium text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
           >
-            <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center text-tx-tertiary">
-              <FolderPlus className="w-3.5 h-3.5" strokeWidth={1.6} />
-            </span>
+            <FolderPlus
+              className="h-3.5 w-3.5 shrink-0 text-tx-tertiary transition-colors group-hover:text-tx-secondary"
+              strokeWidth={1.7}
+            />
             <span className="truncate">{t("sidebar.addWorkspace")}</span>
           </button>
           <button
             type="button"
             onClick={() => openSettings("agent")}
-            className="flex h-7 items-center gap-1.5 rounded-[var(--ui-radius-pill)] px-2 text-[12px] text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent cursor-pointer min-w-0"
+            className="group flex h-7 min-w-0 cursor-pointer items-center justify-center gap-1.5 rounded-[var(--ui-radius)] px-1.5 text-[12px] font-medium text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
           >
-            <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center text-tx-tertiary">
-              <SlidersHorizontal className="w-3.5 h-3.5" strokeWidth={1.6} />
-            </span>
+            <SlidersHorizontal
+              className="h-3.5 w-3.5 shrink-0 text-tx-tertiary transition-colors group-hover:text-tx-secondary"
+              strokeWidth={1.7}
+            />
             <span className="truncate">{t("sidebar.appSettings")}</span>
           </button>
         </div>

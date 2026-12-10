@@ -96,7 +96,7 @@ export function TaskReminders() {
       <button ref={trigger} type="button" aria-label={t("taskReminders.count", { count })} aria-expanded={open} aria-controls={open ? panelId : undefined} title={t("taskReminders.title")}
         onClick={() => { setOpen(!open); setError(false); }}
         className="relative grid size-7 place-items-center rounded-full text-tx-secondary hover:bg-hover hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-bd-focus">
-        <Bell className="size-4" aria-hidden="true" />
+        <Bell className="size-[18px]" aria-hidden="true" />
         {count > 0 && <span aria-hidden="true" className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-warning" />}
       </button>
       {open && (

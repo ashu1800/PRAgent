@@ -6,7 +6,7 @@
  */
 :root {
   /* Geometry & motion — theme-independent. */
-  --ui-titlebar-h: 36px;
+  --ui-titlebar-h: 40px;
   --ui-sidebar-w: 288px;
   --ui-sidebar-min: 216px;
   --ui-sidebar-max: 420px;

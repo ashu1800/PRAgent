@@ -352,7 +352,7 @@ export const TitleBar: React.FC = () => {
               aria-haspopup="menu"
               aria-expanded={menuOpen}
             >
-              <Menu className="h-[15px] w-[15px]" strokeWidth={1.5} />
+              <Menu className="h-[17px] w-[17px]" strokeWidth={1.5} />
             </button>
           </Tooltip>
 
@@ -497,7 +497,7 @@ export const TitleBar: React.FC = () => {
             aria-label={t("win.expandSidebar")}
             aria-expanded={mobileDrawerOpen}
           >
-            <PanelLeft className="h-[15px] w-[15px]" strokeWidth={1.5} />
+            <PanelLeft className="h-[17px] w-[17px]" strokeWidth={1.5} />
           </button>
         </Tooltip>
 
@@ -513,7 +513,7 @@ export const TitleBar: React.FC = () => {
             aria-label={sidebarCollapsed ? t("win.expandSidebar") : t("win.collapseSidebar")}
             aria-keyshortcuts="Control+b"
           >
-            <PanelLeft className="h-[15px] w-[15px]" strokeWidth={1.5} />
+            <PanelLeft className="h-[17px] w-[17px]" strokeWidth={1.5} />
           </button>
         </Tooltip>
 
@@ -525,7 +525,7 @@ export const TitleBar: React.FC = () => {
             className={iconButton}
             aria-label={t("win.back")}
           >
-            <ArrowLeft className="h-[15px] w-[15px]" strokeWidth={1.5} />
+            <ArrowLeft className="h-[17px] w-[17px]" strokeWidth={1.5} />
           </button>
         </Tooltip>
 
@@ -537,7 +537,7 @@ export const TitleBar: React.FC = () => {
             className={iconButton}
             aria-label={t("win.forward")}
           >
-            <ArrowRight className="h-[15px] w-[15px]" strokeWidth={1.5} />
+            <ArrowRight className="h-[17px] w-[17px]" strokeWidth={1.5} />
           </button>
         </Tooltip>
 
@@ -549,7 +549,7 @@ export const TitleBar: React.FC = () => {
               className={iconButton}
               aria-label={t("menu.newSession")}
             >
-              <SquarePen className="h-[15px] w-[15px]" strokeWidth={1.5} />
+              <SquarePen className="h-[17px] w-[17px]" strokeWidth={1.5} />
             </button>
           </Tooltip>
 
@@ -560,7 +560,7 @@ export const TitleBar: React.FC = () => {
               className={iconButton}
               aria-label={t("menu.openWorkspace")}
             >
-              <FolderOpen className="h-[15px] w-[15px]" strokeWidth={1.5} />
+              <FolderOpen className="h-[17px] w-[17px]" strokeWidth={1.5} />
             </button>
           </Tooltip>
 
@@ -578,7 +578,7 @@ export const TitleBar: React.FC = () => {
                 aria-haspopup="menu"
                 aria-expanded={recentMenuOpen}
               >
-                <History className="h-[15px] w-[15px]" strokeWidth={1.5} />
+                <History className="h-[17px] w-[17px]" strokeWidth={1.5} />
               </button>
             </Tooltip>
             {recentMenuOpen && (
@@ -864,7 +864,7 @@ export const TitleBar: React.FC = () => {
             aria-label={t("header.workbenchTooltip")}
             aria-pressed={workbenchOpen}
           >
-            <PanelRight className="h-[15px] w-[15px]" strokeWidth={1.5} />
+            <PanelRight className="h-[17px] w-[17px]" strokeWidth={1.5} />
           </button>
         </Tooltip>
         {hasActiveConversation && (
@@ -883,7 +883,7 @@ export const TitleBar: React.FC = () => {
               aria-label={t("session.panel.title")}
               aria-pressed={sessionStatusOpen && sessionPanelFits}
             >
-              <Activity className="h-[15px] w-[15px]" />
+              <Activity className="h-[17px] w-[17px]" />
             </button>
           </Tooltip>
         )}
@@ -899,7 +899,7 @@ export const TitleBar: React.FC = () => {
             className="flex h-full w-11 items-center justify-center text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
             aria-label={t("win.minimize")}
           >
-            <Minus className="h-3.5 w-3.5" />
+            <Minus className="h-4 w-4" />
           </button>
         </Tooltip>
         <Tooltip content={maximized ? t("win.restore") : t("win.maximize")} side="bottom">
@@ -909,7 +909,7 @@ export const TitleBar: React.FC = () => {
             className="flex h-full w-11 items-center justify-center text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
             aria-label={maximized ? t("win.restore") : t("win.maximize")}
           >
-            {maximized ? <Copy className="h-3 w-3" /> : <Square className="h-3 w-3" />}
+            {maximized ? <Copy className="h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5" />}
           </button>
         </Tooltip>
         <Tooltip content={t("win.close")} side="bottom">
@@ -919,7 +919,7 @@ export const TitleBar: React.FC = () => {
             className="flex h-full w-11 items-center justify-center text-tx-secondary transition-colors hover:bg-[#e81123] hover:text-white"
             aria-label={t("win.close")}
           >
-            <X className="h-4 w-4" />
+            <X className="h-[18px] w-[18px]" />
           </button>
         </Tooltip>
       </div>
