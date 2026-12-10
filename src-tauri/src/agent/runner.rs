@@ -8,6 +8,9 @@ use tauri::ipc::Channel;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+/// State for consecutive identical failing tool calls within one run: (tool name, arguments, count).
+type RepeatedFailureTracker = (String, serde_json::Value, u32);
+
 use crate::agent::diagnostics::{RunErrorKind, RunRecorder};
 use crate::agent::progress_rules::{assistant_step_is_silent, is_gate_exempt, ProgressTracker};
 use crate::agent::state::{
@@ -69,7 +72,7 @@ use crate::tools::jobs::JobRegistry;
 use crate::tools::{
     exit_plan_mode_tool_definition, is_subagent_tool_name, is_team_tool_name,
     is_timeline_tool_name, team_tool_definitions, timeline_tool_definitions,
-    tool_definitions_for_run_with_delegation, tools_for_selection, truncate_utf8_prefix,
+    tool_definitions_for_run_with_delegation, tools_for_selection_with_paths, truncate_utf8_prefix,
     ToolContext, ToolExecutionOutput, MAX_TOOL_BYTES,
 };
 
@@ -481,7 +484,35 @@ pub async fn start_agent_run_with_sink(
         }
     };
 
-    if is_root {
+    if is_root && !handle.cancel.is_cancelled() && state.subagents.has_active_children(&session_id)
+    {
+        // 主运行因错误或内部异常提前结束：子代理已有独立运行句柄，继续跑完再回收。
+        // 只有用户显式停止（取消令牌）才取消整棵子代理树。
+        let reap_state = Arc::clone(&state);
+        let reap_session = session_id.clone();
+        let reap_run_id = handle.run_id.clone();
+        let reap_handle = handle.clone();
+        let reap_arc = Arc::clone(&session_arc);
+        tokio::spawn(async move {
+            while reap_state.subagents.has_active_children(&reap_session) {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            persist_subagent_inbox_items(&reap_arc, reap_handle.drain_subagent_inbox()).await;
+            // 新运行已接管该会话时不能回收它的根条目和子代理。
+            if reap_state
+                .subagents
+                .live_entry(&reap_session)
+                .is_some_and(|entry| entry.handle.run_id != reap_run_id)
+            {
+                return;
+            }
+            for child_id in reap_state.subagents.unregister_root(&reap_session) {
+                reap_state.sessions.remove_if(&child_id, |_, arc| {
+                    arc.try_lock().map(|mgr| mgr.persist).unwrap_or(false)
+                });
+            }
+        });
+    } else if is_root {
         state.subagents.drain_descendants_of(&session_id).await;
         // Drop idle settled-child sessions from memory; transcripts and cold resume
         // reopen them from disk. Unpersisted or currently locked sessions are kept.
@@ -490,9 +521,6 @@ pub async fn start_agent_run_with_sink(
                 arc.try_lock().map(|mgr| mgr.persist).unwrap_or(false)
             });
         }
-    }
-
-    if is_root {
         persist_subagent_inbox_items(&session_arc, handle.drain_subagent_inbox()).await;
     }
 
@@ -1048,7 +1076,7 @@ async fn run_loop(
     let mut turn_config_cache = TurnConfigCache::default();
     let mut progress_tracker = ProgressTracker::default();
     let mut stale_timeline_steps: u32 = 0;
-    let mut last_failed_call: Option<(String, serde_json::Value, u32)> = None;
+    let mut last_failed_call: Option<RepeatedFailureTracker> = None;
     struct ReportContext {
         snapshot: ReportSnapshot,
         mcp_tools: Vec<McpCatalogTool>,
@@ -1246,7 +1274,10 @@ async fn run_loop(
             settings.web_search.as_ref(),
             auth_for_web_search,
         );
-        let tools_impl = Arc::new(tools_for_selection(effective_tool_selection.as_deref()));
+        let tools_impl = Arc::new(tools_for_selection_with_paths(
+            effective_tool_selection.as_deref(),
+            paths.clone(),
+        ));
         let allow_special_tools = !workspace_read_only
             && options.mandate.is_none()
             && effective_tool_selection
@@ -1326,6 +1357,13 @@ async fn run_loop(
             sub_cfg.allows_model_selection(),
             can_delegate_subagent,
         );
+        if read_only
+            || context_build.plan_mode
+            || settings.shell_isolation.unwrap_or_default()
+                != crate::tools::isolation::ShellIsolation::Off
+        {
+            turn_tools.retain(|tool| tool.name != "code_navigate");
+        }
         if allow_user_questions {
             turn_tools.push(user_question::definition());
         }
@@ -2089,12 +2127,14 @@ async fn run_loop(
                         > 0
                     {
                         woke_with_input = true;
+                        reset_repeated_tool_failure_tracker(&mut last_failed_call);
                         break;
                     }
                     if apply_queued_input(session_arc, handle, channel, "steer").await?
                         || apply_queued_input(session_arc, handle, channel, "followUp").await?
                     {
                         woke_with_input = true;
+                        reset_repeated_tool_failure_tracker(&mut last_failed_call);
                         break;
                     }
                     if !state.subagents.has_active_children(&session_id)
@@ -2113,12 +2153,14 @@ async fn run_loop(
                             > 0
                         {
                             woke_with_input = true;
+                            reset_repeated_tool_failure_tracker(&mut last_failed_call);
                             break;
                         }
                         if apply_queued_input(session_arc, handle, channel, "steer").await?
                             || apply_queued_input(session_arc, handle, channel, "followUp").await?
                         {
                             woke_with_input = true;
+                            reset_repeated_tool_failure_tracker(&mut last_failed_call);
                             break;
                         }
                     }
@@ -2247,6 +2289,17 @@ async fn run_loop(
                         tool_name: tc_name.clone(),
                     });
                     let started = Instant::now();
+                    // Pre-execution guard for parallel batches: an identical
+                    // deterministic-failure call is blocked before it reaches the tool.
+                    // (Readonly batches execute in argument order, so a repeated pair
+                    // within one batch still hits the guard on its second occurrence.)
+                    let pre_blocked = pre_execution_block(&last_failed_call, tc_name, tc_args).map(
+                        |mut blocked| {
+                            blocked.details =
+                                Some(serde_json::json!({ "blockedRepeatedFailure": true }));
+                            blocked
+                        },
+                    );
                     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<(String, String)>();
                     let chan_clone = channel.clone();
                     let tc_id_clone = tc_id.clone();
@@ -2284,11 +2337,17 @@ async fn run_loop(
                     let tc_args = tc_args.clone();
                     let tools_ref = Arc::clone(&tools_impl);
                     let cancel_tok = handle.cancel.clone();
+                    let pre_blocked_task = pre_blocked.clone();
                     tasks.push(tokio::spawn(async move {
-                        let exec_res = run_builtin_tool_from_list(
-                            &tools_ref, &tc_name, tc_args, &ctx, cancel_tok,
-                        )
-                        .await;
+                        let exec_res = match pre_blocked_task {
+                            Some(blocked) => Ok(blocked),
+                            None => {
+                                run_builtin_tool_from_list(
+                                    &tools_ref, &tc_name, tc_args, &ctx, cancel_tok,
+                                )
+                                .await
+                            }
+                        };
                         drop(ctx);
                         let _ = fwd_handle.await;
                         (
@@ -2357,6 +2416,7 @@ async fn run_loop(
                     .await?
                 {
                     steered = true;
+                    reset_repeated_tool_failure_tracker(&mut last_failed_call);
                     break;
                 }
                 continue;
@@ -2435,15 +2495,31 @@ async fn run_loop(
                 });
             // MCP annotations are untrusted hints from the server; treat every MCP
             // tool as mutating for local permission policy.
-            let is_mutating_tool =
-                matches!(tc_name.as_str(), "write" | "edit" | "bash") || is_mcp_tool;
+            let is_mutating_tool = matches!(
+                tc_name.as_str(),
+                "write" | "edit" | "bash" | "code_navigate"
+            ) || is_mcp_tool;
 
             let malformed_json_err = tc_args
                 .get("__pragent_json_error")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
 
-            let exec_res = if options.workspace_read_only
+            // Pre-execution guard: stop a second identical deterministic-failure call
+            // before it reaches the tool again.
+            let pre_block = pre_execution_block(&last_failed_call, tc_name, tc_args);
+            let exec_res = if let Some(blocked) = pre_block {
+                let mut blocked = blocked;
+                if let Some(serde_json::Value::Object(map)) = &mut blocked.details {
+                    map.insert(
+                        "blockedRepeatedFailure".to_string(),
+                        serde_json::Value::Bool(true),
+                    );
+                } else {
+                    blocked.details = Some(serde_json::json!({ "blockedRepeatedFailure": true }));
+                }
+                Ok(blocked)
+            } else if options.workspace_read_only
                 && !WORKSPACE_READ_TOOLS.contains(&tc_name.as_str())
             {
                 Ok(error_tool_output(
@@ -2728,7 +2804,7 @@ async fn run_loop(
                 }
                 Err(e) => error_tool_output(format!("Tool execution failed: {e}")),
             };
-            annotate_repeated_tool_failure(&mut last_failed_call, tc_name, tc_args, &mut tool_out);
+            intercept_repeated_tool_failure(&mut last_failed_call, tc_name, tc_args, &mut tool_out);
 
             persist_and_emit_tool_result(
                 session_arc,
@@ -2744,6 +2820,7 @@ async fn run_loop(
             if check_and_apply_steering(session_arc, handle, channel, &tool_calls[tc_idx..]).await?
             {
                 steered = true;
+                reset_repeated_tool_failure_tracker(&mut last_failed_call);
                 break;
             }
         }
@@ -3086,7 +3163,7 @@ async fn persist_and_emit_tool_result(
 async fn persist_and_emit_tool_results_batch(
     session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
     channel: &EventSink,
-    last_failed_call: &mut Option<(String, serde_json::Value, u32)>,
+    last_failed_call: &mut Option<RepeatedFailureTracker>,
     items: Vec<(String, String, &serde_json::Value, u64, ToolExecutionOutput)>,
     sync_log: bool,
 ) -> AppResult<()> {
@@ -3096,7 +3173,7 @@ async fn persist_and_emit_tool_results_batch(
     let mut payloads = Vec::with_capacity(items.len());
     let mut events = Vec::with_capacity(items.len());
     for (tc_id, tc_name, tc_args, duration_ms, mut tool_out) in items {
-        annotate_repeated_tool_failure(last_failed_call, &tc_name, tc_args, &mut tool_out);
+        intercept_repeated_tool_failure(last_failed_call, &tc_name, tc_args, &mut tool_out);
         let persisted_details = match tool_out.details.clone() {
             Some(serde_json::Value::Object(mut map)) => {
                 map.insert("durationMs".to_string(), serde_json::json!(duration_ms));
@@ -3776,12 +3853,187 @@ pub(crate) async fn persist_subagent_inbox_items(
     }
 }
 
-fn annotate_repeated_tool_failure(
+/// Consecutive identical failing calls after which a call whose failure is provably
+/// deterministic (pure argument validation) is blocked before it can execute again.
+/// Transient failures (network, service, filesystem state) are never blocked; they only
+/// get the advisory annotation at `GENERIC_ANNOTATE_THRESHOLD`.
+const DETERMINISTIC_BLOCK_THRESHOLD: u32 = 2;
+const GENERIC_ANNOTATE_THRESHOLD: u32 = 3;
+
+fn is_nonempty_str(v: Option<&serde_json::Value>) -> bool {
+    v.and_then(|val| val.as_str())
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+/// Whether this exact failing call is provably deterministic from the arguments alone:
+/// the tool's own pure argument validation must reject these args identically on every
+/// retry, regardless of filesystem/session state, and the validator runs before any
+/// side effect. Mirrors each tool's parsing order and tolerance (wrong-typed optional
+/// params are silently defaulted, whitespace-only grep patterns are allowed, empty
+/// `newText` is valid). Returns `false` for everything not provably deterministic:
+/// unknown tools, MCP tools, and tools whose failures depend on external state.
+/// Never inspects error text.
+fn deterministic_validation_failure(tool_name: &str, args: &serde_json::Value) -> bool {
+    if args.get("__pragent_json_error").is_some() {
+        // Malformed JSON for this exact call is deterministic by definition.
+        return true;
+    }
+    let int_val = |key: &str| args.get(key).and_then(|v| v.as_i64());
+    match tool_name {
+        "read" => {
+            // Deterministic on blank path, offset < 1, limit < 1.
+            !is_nonempty_str(args.get("path"))
+                || int_val("offset").is_some_and(|n| n < 1)
+                || int_val("limit").is_some_and(|n| n < 1)
+        }
+        "write" => {
+            // content (existence + string type) is validated before path.
+            !args.get("content").is_some_and(|v| v.is_string())
+                || !is_nonempty_str(args.get("path"))
+        }
+        "edit" => {
+            // Deterministic on: blank path, mixing both edit styles, missing/blank or
+            // non-string oldText, missing or non-string newText, non-array or empty
+            // `edits`, and per-item type errors. Empty newText is valid.
+            if !is_nonempty_str(args.get("path")) {
+                return true;
+            }
+            let top_old = args.get("oldText");
+            let top_new = args.get("newText");
+            let edits = args.get("edits");
+            match (top_old, top_new, edits) {
+                (Some(_), _, Some(_)) | (_, Some(_), Some(_)) => true, // both styles passed
+                (Some(o), Some(n), None) => {
+                    !(o.is_string() && !o.as_str().unwrap_or_default().is_empty() && n.is_string())
+                }
+                (Some(_), None, None) | (None, Some(_), None) | (None, None, None) => true,
+                (None, None, Some(v)) => match v.as_array() {
+                    None => true, // `edits` must be an array
+                    Some(items) if items.is_empty() => true,
+                    Some(items) => !items.iter().all(|item| {
+                        let old = item.get("oldText");
+                        old.is_some_and(|v| {
+                            v.is_string() && !v.as_str().unwrap_or_default().is_empty()
+                        }) && item.get("newText").is_some_and(|v| v.is_string())
+                    }),
+                },
+            }
+        }
+        "grep" => {
+            // Deterministic on missing/non-string/empty-string pattern (whitespace-only
+            // patterns are allowed), limit < 1, and unknown mode.
+            let Some(pattern) = args.get("pattern") else {
+                return true;
+            };
+            if !pattern.is_string() || pattern.as_str().unwrap_or_default().is_empty() {
+                return true;
+            }
+            if int_val("limit").is_some_and(|n| n < 1) {
+                return true;
+            }
+            if let Some(mode) = args.get("mode").and_then(|v| v.as_str()).map(str::trim) {
+                if !matches!(
+                    mode,
+                    "" | "content" | "files" | "files_with_matches" | "count"
+                ) {
+                    return true;
+                }
+            }
+            false
+        }
+        "find" => {
+            // find trims the pattern; missing/non-string/whitespace-only is a hard error.
+            // Bad `limit` types are silently defaulted and never fail deterministically.
+            !is_nonempty_str(args.get("pattern"))
+        }
+        "bash" => {
+            let job = args
+                .get("job_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let command = args
+                .get("command")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if job.is_some() && command.is_some() {
+                // Mutually exclusive arguments are rejected before any side effect.
+                return true;
+            }
+            if let Some(job) = job {
+                // Well-formed job ids fail on session state (unknown job), not deterministically.
+                return !is_valid_background_job_id(job);
+            }
+            if command.is_none() {
+                // Missing required parameter: command.
+                return true;
+            }
+            args.get("timeout")
+                .filter(|v| !v.is_null())
+                .is_some_and(|v| v.as_u64().is_none_or(|s| !(1..=86400).contains(&s)))
+        }
+        // ls has no required parameters and silently defaults bad optional values;
+        // every ls failure depends on filesystem state.
+        // read/find/ls limit clamping and web/MCP tools are deliberately absent:
+        // their failures depend on network/session/filesystem state.
+        _ => false,
+    }
+}
+
+/// Reuse the bash tool's own job-id grammar without importing from `tools::bash`.
+fn is_valid_background_job_id(raw: &str) -> bool {
+    raw.strip_prefix("bash-").is_some_and(|rest| {
+        (rest.len() == 32 && rest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            || ((1..=27).contains(&rest.len()) && rest.bytes().all(|byte| byte.is_ascii_digit()))
+    })
+}
+
+/// Called BEFORE dispatching a tool call. When the same (tool, args) pair already failed
+/// `DETERMINISTIC_BLOCK_THRESHOLD` times in a row and the failure is provably
+/// deterministic argument validation, returns a blocking error instead of executing the
+/// call again. Returns `None` when the call should proceed normally.
+fn pre_execution_block(
+    tracker: &Option<(String, serde_json::Value, u32)>,
+    tool_name: &str,
+    args: &serde_json::Value,
+) -> Option<ToolExecutionOutput> {
+    let (prev_name, prev_args, count) = tracker.as_ref()?;
+    if prev_name != tool_name || prev_args != args {
+        return None;
+    }
+    if *count < DETERMINISTIC_BLOCK_THRESHOLD || !deterministic_validation_failure(tool_name, args)
+    {
+        return None;
+    }
+    Some(ToolExecutionOutput::error(format!(
+        "[Blocked] Identical failing `{tool_name}` call rejected without execution \
+         (attempt {}, deterministic argument-validation failure; the previous attempt \
+         already failed with these exact arguments). Fix the parameters or change \
+         approach; retrying unchanged will keep failing.",
+        count + 1
+    )))
+}
+
+/// Called AFTER a tool call finished. A success clears the tracker; a different failing
+/// call replaces it; a repeated failing call increments the count for the pre-execution
+/// guard above. Failures that are not provably deterministic only get the advisory
+/// annotation at `GENERIC_ANNOTATE_THRESHOLD`. Calls already blocked before execution are
+/// skipped here so their synthetic failure does not double-count. Queued user input
+/// (steer/follow-up) resets the tracker via [`reset_repeated_tool_failure_tracker`].
+fn intercept_repeated_tool_failure(
     tracker: &mut Option<(String, serde_json::Value, u32)>,
     tool_name: &str,
     args: &serde_json::Value,
     out: &mut ToolExecutionOutput,
 ) {
+    if out
+        .details
+        .as_ref()
+        .is_some_and(|d| d.get("blockedRepeatedFailure").and_then(|v| v.as_bool()) == Some(true))
+    {
+        return;
+    }
     if !out.is_error {
         *tracker = None;
         return;
@@ -3796,13 +4048,19 @@ fn annotate_repeated_tool_failure(
             1
         }
     };
-    if count >= 3 {
+    if count >= GENERIC_ANNOTATE_THRESHOLD {
         out.content.push(ToolResultContentPart::Text {
             text: format!(
                 "[Repeated identical failing tool call detected ({count}x). Change parameters or try a different approach instead of retrying unchanged.]"
             ),
         });
     }
+}
+
+/// Clears the repeated-failure tracker after newly arrived user input (steer/follow-up)
+/// so the user's redirection never gets entangled with the model's previous loop.
+fn reset_repeated_tool_failure_tracker(tracker: &mut Option<(String, serde_json::Value, u32)>) {
+    *tracker = None;
 }
 
 async fn drain_wake_inboxes(
@@ -3975,6 +4233,20 @@ fn consume_queued_input(
 
 #[cfg(test)]
 mod tests {
+    fn tracked_text(out: &ToolExecutionOutput) -> String {
+        out.content
+            .iter()
+            .filter_map(|part| match part {
+                ToolResultContentPart::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(
+                "
+",
+            )
+    }
+
     use super::*;
     use crate::config::models::ApiProtocol;
 
@@ -4228,5 +4500,348 @@ mod tests {
         let (read_kind, read_len) = compute_parallel_batch(&reads, &cwd, false);
         assert!(matches!(read_kind, Some(ParallelBatchKind::Readonly)));
         assert_eq!(read_len, 2);
+    }
+
+    fn tracked_out(text: &str, is_error: bool) -> ToolExecutionOutput {
+        ToolExecutionOutput {
+            content: vec![ToolResultContentPart::Text {
+                text: text.to_string(),
+            }],
+            is_error,
+            details: None,
+        }
+    }
+
+    /// Runs one intercepted call through the tracker and returns (count-aware) output.
+    fn intercept(
+        tracker: &mut Option<RepeatedFailureTracker>,
+        name: &str,
+        args: serde_json::Value,
+        out: ToolExecutionOutput,
+    ) -> ToolExecutionOutput {
+        let mut out = out;
+        intercept_repeated_tool_failure(tracker, name, &args, &mut out);
+        out
+    }
+
+    #[test]
+    fn intercept_repeated_tool_failure_resets_on_success() {
+        let mut tracker = None;
+        let bad = tracked_out("Missing required parameter: path", true);
+        let first = intercept(&mut tracker, "read", serde_json::json!({ "path": "" }), bad);
+        assert!(first.is_error);
+        assert!(!tracked_text(&first).contains("[Blocked]"));
+        assert!(tracker.is_some());
+
+        // A successful call clears the tracker entirely.
+        let ok = intercept(
+            &mut tracker,
+            "read",
+            serde_json::json!({ "path": "ok.rs" }),
+            tracked_out("contents", false),
+        );
+        assert!(!ok.is_error);
+        assert!(tracker.is_none());
+    }
+
+    #[test]
+    fn blocks_second_identical_deterministic_failure_before_execution() {
+        let mut tracker = None;
+        let args = serde_json::json!({ "path": "a.rs", "oldText": "x" });
+        // edit requires newText; omitting the key is a deterministic validator failure.
+        for attempt in 0..2 {
+            let out = intercept(
+                &mut tracker,
+                "edit",
+                args.clone(),
+                tracked_out("Missing required parameter: newText", true),
+            );
+            assert!(
+                !tracked_text(&out).contains("[Blocked]"),
+                "attempt {attempt}"
+            );
+        }
+
+        let mut blocked = pre_execution_block(&tracker, "edit", &args)
+            .expect("identical deterministic failure must be blocked before execution");
+        blocked.details = Some(serde_json::json!({ "blockedRepeatedFailure": true }));
+        let text = tracked_text(&blocked);
+        assert!(text.contains("[Blocked]"), "got: {text}");
+        assert!(text.contains("deterministic argument-validation failure"));
+
+        // Re-feeding the synthetic block must not inflate the failure counter.
+        let before = tracker.as_ref().unwrap().2;
+        intercept_repeated_tool_failure(&mut tracker, "edit", &args, &mut blocked);
+        assert_eq!(tracker.as_ref().unwrap().2, before);
+    }
+
+    #[test]
+    fn blocked_output_replaces_execution_and_is_not_counted() {
+        let mut tracker = None;
+        let args = serde_json::json!({ "path": "" });
+        for _ in 0..2 {
+            let _ = intercept(
+                &mut tracker,
+                "read",
+                args.clone(),
+                tracked_out("Missing required parameter: path", true),
+            );
+        }
+        let mut blocked = pre_execution_block(&tracker, "read", &args)
+            .expect("second identical deterministic failure must be blocked");
+        blocked.details = Some(serde_json::json!({ "blockedRepeatedFailure": true }));
+        let text = tracked_text(&blocked);
+        assert!(!text.contains("Missing required parameter"));
+        assert!(text.contains("[Blocked] Identical failing `read` call"));
+
+        let before = tracker.as_ref().unwrap().2;
+        intercept_repeated_tool_failure(&mut tracker, "read", &args, &mut blocked);
+        assert_eq!(tracker.as_ref().unwrap().2, before);
+    }
+
+    #[test]
+    fn intercept_never_blocks_transient_or_unknown_tools() {
+        let mut tracker = None;
+        let args = serde_json::json!({ "command": "curl https://api.example.com" });
+        for _ in 0..5 {
+            let out = intercept(
+                &mut tracker,
+                "bash",
+                args.clone(),
+                tracked_out("Command exited with code 7 (connection refused)", true),
+            );
+            assert!(!tracked_text(&out).contains("[Blocked]"));
+        }
+        // Generic annotation still kicks in at 3+.
+        assert!(tracker.as_ref().unwrap().2 >= 3);
+
+        // Unknown/MCP-shaped tools are annotation-only regardless of count.
+        let mut tracker2 = None;
+        let mcp_args = serde_json::json!({});
+        for _ in 0..5 {
+            let out = intercept(
+                &mut tracker2,
+                "mcp__ssh__execute_command",
+                mcp_args.clone(),
+                tracked_out("connect EHOSTUNREACH", true),
+            );
+            assert!(!tracked_text(&out).contains("[Blocked]"));
+        }
+        let web_args = serde_json::json!({ "query": "rust tokio" });
+        for _ in 0..5 {
+            let out = intercept(
+                &mut tracker2,
+                "web_search",
+                web_args.clone(),
+                tracked_out("network timeout", true),
+            );
+            assert!(!tracked_text(&out).contains("[Blocked]"));
+        }
+    }
+
+    #[test]
+    fn intercept_does_not_block_different_args_or_nonvalidator_failures() {
+        let mut tracker = None;
+        // Alternating args never accumulate a count.
+        for i in 0..4 {
+            let args =
+                serde_json::json!({ "path": format!("f{i}.rs"), "oldText": "x", "newText": "" });
+            let out = intercept(
+                &mut tracker,
+                "edit",
+                args,
+                tracked_out("Missing required parameter: newText", true),
+            );
+            assert!(!tracked_text(&out).contains("[Blocked]"));
+        }
+        // Deterministic-looking tool but non-validator failure (state not provable from args):
+        // edit with valid-shaped args that fails because the file does not exist.
+        let mut tracker2 = None;
+        let args = serde_json::json!({ "path": "missing.rs", "oldText": "a", "newText": "b" });
+        for _ in 0..4 {
+            let out = intercept(
+                &mut tracker2,
+                "edit",
+                args.clone(),
+                tracked_out("File not found: missing.rs", true),
+            );
+            assert!(!tracked_text(&out).contains("[Blocked]"));
+        }
+    }
+
+    #[test]
+    fn intercept_distinct_failure_switches_tracker_without_blocking() {
+        let mut tracker = None;
+        let _ = intercept(
+            &mut tracker,
+            "read",
+            serde_json::json!({ "path": "" }),
+            tracked_out("Missing required parameter: path", true),
+        );
+        // A different (tool, args) pair resets the count to 1 -> no block.
+        let out = intercept(
+            &mut tracker,
+            "grep",
+            serde_json::json!({ "pattern": "" }),
+            tracked_out("Parameter 'pattern' must not be empty.", true),
+        );
+        assert!(!tracked_text(&out).contains("[Blocked]"));
+        assert_eq!(tracker.as_ref().unwrap().0, "grep");
+    }
+
+    #[test]
+    fn deterministic_validation_failure_matches_tool_behaviour() {
+        // (tool, args, deterministic) — true only when the arguments alone prove the
+        // failure, so retrying the identical call cannot succeed.
+        let cases = [
+            (
+                "read",
+                serde_json::json!({ "__pragent_json_error": "e" }),
+                true,
+            ),
+            ("read", serde_json::json!({ "path": "  " }), true),
+            (
+                "read",
+                serde_json::json!({ "path": "a", "offset": 0 }),
+                true,
+            ),
+            (
+                "read",
+                serde_json::json!({ "path": "a", "limit": -3 }),
+                true,
+            ),
+            ("read", serde_json::json!({ "path": 42 }), true),
+            (
+                "read",
+                serde_json::json!({ "path": "a", "offset": 2 }),
+                false,
+            ),
+            ("write", serde_json::json!({ "path": "a" }), true),
+            (
+                "write",
+                serde_json::json!({ "path": "a", "content": 7 }),
+                true,
+            ),
+            (
+                "write",
+                serde_json::json!({ "path": "", "content": "x" }),
+                true,
+            ),
+            (
+                "write",
+                serde_json::json!({ "path": "a", "content": "x" }),
+                false,
+            ),
+            (
+                "edit",
+                serde_json::json!({ "path": "a", "oldText": "", "newText": "n" }),
+                true,
+            ),
+            (
+                "edit",
+                serde_json::json!({ "path": "a", "oldText": 5, "newText": "n" }),
+                true,
+            ),
+            (
+                "edit",
+                serde_json::json!({ "path": "a", "oldText": "o", "newText": "n", "edits": [] }),
+                true,
+            ),
+            (
+                "edit",
+                serde_json::json!({ "path": "a", "edits": [{ "oldText": "o" }] }),
+                true,
+            ),
+            (
+                "edit",
+                serde_json::json!({ "path": "a", "edits": [{ "oldText": "o", "newText": 3 }] }),
+                true,
+            ),
+            (
+                "edit",
+                serde_json::json!({ "path": "a", "edits": [{ "oldText": "o", "newText": "n" }] }),
+                false,
+            ),
+            ("grep", serde_json::json!({}), true),
+            ("grep", serde_json::json!({ "pattern": "" }), true),
+            ("grep", serde_json::json!({ "pattern": "  " }), false),
+            ("grep", serde_json::json!({ "pattern": "  x  " }), false),
+            (
+                "grep",
+                serde_json::json!({ "pattern": "x", "limit": 0 }),
+                true,
+            ),
+            (
+                "grep",
+                serde_json::json!({ "pattern": "x", "mode": "bogus" }),
+                true,
+            ),
+            ("find", serde_json::json!({}), true),
+            ("find", serde_json::json!({ "pattern": "*.rs" }), false),
+            (
+                "bash",
+                serde_json::json!({ "command": "ls", "job_id": "bash-1" }),
+                true,
+            ),
+            ("bash", serde_json::json!({ "job_id": "bash-nope" }), true),
+            ("bash", serde_json::json!({ "command": "ls" }), false),
+            (
+                "bash",
+                serde_json::json!({ "command": "ls", "timeout": 0 }),
+                true,
+            ),
+            ("ls", serde_json::json!({}), false),
+            ("web_search", serde_json::json!({}), false),
+            ("other_tool", serde_json::json!({}), false),
+        ];
+        for (tool, args, expected) in cases {
+            assert_eq!(
+                deterministic_validation_failure(tool, &args),
+                expected,
+                "{tool} {args}"
+            );
+        }
+    }
+
+    #[test]
+    fn intercept_generic_annotation_threshold_and_notes() {
+        let mut tracker = None;
+        let args = serde_json::json!({ "path": "missing.rs", "oldText": "a", "newText": "b" });
+        let mut texts = Vec::new();
+        for _ in 0..4 {
+            let out = intercept(
+                &mut tracker,
+                "edit",
+                args.clone(),
+                tracked_out("File not found: missing.rs", true),
+            );
+            texts.push(tracked_text(&out));
+        }
+        assert!(!texts[0].contains("Repeated identical"));
+        assert!(!texts[1].contains("Repeated identical"));
+        assert!(texts[2].contains("Repeated identical failing tool call detected (3x)"));
+        assert!(texts[3].contains("Repeated identical failing tool call detected (4x)"));
+        // None of the non-validator failures turned into blocks.
+        assert!(texts.iter().all(|t| !t.contains("[Blocked]")));
+    }
+
+    #[test]
+    fn reset_repeated_tool_failure_tracker_clears_state() {
+        let mut tracker = None;
+        let _ = intercept(
+            &mut tracker,
+            "read",
+            serde_json::json!({ "path": "" }),
+            tracked_out("Missing required parameter: path", true),
+        );
+        let _ = intercept(
+            &mut tracker,
+            "read",
+            serde_json::json!({ "path": "" }),
+            tracked_out("Missing required parameter: path", true),
+        );
+        assert!(tracker.is_some());
+        reset_repeated_tool_failure_tracker(&mut tracker);
+        assert!(tracker.is_none());
     }
 }

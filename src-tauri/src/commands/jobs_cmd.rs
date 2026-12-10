@@ -6,7 +6,10 @@ use tauri::State;
 use crate::agent::state::AppRuntimeState;
 use crate::config::paths::PiPaths;
 use crate::error::{AppError, AppResult};
-use crate::tools::jobs::{load_receipts, JobReceipt, JobSnapshot, JobSummary, WakeClaim};
+use crate::tools::jobs::{
+    load_receipts, recover_unknown_jobs, JobReceipt, JobSnapshot, JobSummary, RecoveredJob,
+    WakeClaim,
+};
 
 fn require_session(state: &AppRuntimeState, session_id: &str) -> AppResult<()> {
     if state.sessions.contains_key(session_id) {
@@ -35,6 +38,35 @@ pub async fn jobs_receipts(
     tokio::task::spawn_blocking(move || load_receipts(&directory, &session_id))
         .await
         .map_err(|error| AppError::Internal(format!("Job receipt worker failed: {error}")))?
+}
+
+/// Background jobs whose outcome was never recorded because the app stopped.
+///
+/// Only the saved journal and log tail are exposed; nothing is re-attached or replayed.
+#[tauri::command]
+pub async fn jobs_recovered(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+) -> AppResult<Vec<RecoveredJob>> {
+    require_session(&state, &session_id)?;
+    let live = state.jobs.live_ids(&session_id);
+    let directory = PiPaths::resolve().job_receipts_dir();
+    tokio::task::spawn_blocking(move || -> AppResult<Vec<RecoveredJob>> {
+        // A terminal receipt is authoritative: it may have been written just before the
+        // journal update failed, and the job must not be reported as "unknown" twice.
+        let receipts = load_receipts(&directory, &session_id).unwrap_or_default();
+        let recovered = recover_unknown_jobs(&directory, &session_id, &live)?;
+        Ok(recovered
+            .into_iter()
+            .filter(|job| {
+                !receipts
+                    .iter()
+                    .any(|receipt| receipt.job_id() == job.job_id)
+            })
+            .collect())
+    })
+    .await
+    .map_err(|error| AppError::Internal(format!("Job recovery worker failed: {error}")))?
 }
 
 #[tauri::command]

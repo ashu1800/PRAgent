@@ -29,7 +29,7 @@ use pragent_lib::config::settings::{
 };
 use pragent_lib::config::write_file_atomic;
 use pragent_lib::error::AppError;
-use pragent_lib::llm::{AgentMessage, StopReason, UserContentPart};
+use pragent_lib::llm::{AgentMessage, StopReason, ToolResultContentPart, UserContentPart};
 use pragent_lib::mcp::{McpManager, McpToolExposure};
 use pragent_lib::session::goal::{human_goal_action, GoalPhase};
 use pragent_lib::session::manager::SessionManager;
@@ -3464,6 +3464,35 @@ async fn e2e_file_tools_ergonomics_and_clean_paths() {
     let fsub_txt = format!("{:?}", find_sub.content);
     assert!(fsub_txt.contains("sub/a.rs"), "{fsub_txt}");
 
+    std::fs::create_dir_all(ws.join("sub/nested")).unwrap();
+    std::fs::write(ws.join("sub/nested/file.txt"), "sample").unwrap();
+    for pattern in ["nested/*.txt", "sub/nested/*.txt", "file.txt"] {
+        let result = FindTool
+            .execute(
+                json!({"path":"sub", "pattern":pattern}),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!result.is_error);
+        assert!(
+            matches!(&result.content[..], [ToolResultContentPart::Text { text }] if text == "sub/nested/file.txt"),
+            "{pattern}: {:?}",
+            result.content
+        );
+    }
+    for args in [json!({"path":"sub"}), json!({"pattern":"  "})] {
+        let result = FindTool
+            .execute(args, &ctx, CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(result.is_error);
+        assert!(
+            matches!(&result.content[..], [ToolResultContentPart::Text { text }] if text.contains("*.rs") && text.contains("`ls`"))
+        );
+    }
+
     // 5. `grep` with context separates non-adjacent hunks with `--`.
     let grep_ctx = GrepTool
         .execute(
@@ -3701,6 +3730,11 @@ async fn e2e_permission_mode_readonly_and_confirm() {
                 json!({ "path": "blocked.txt", "content": "nope" }),
             ),
             ("tc_b", "bash", json!({ "command": "echo should_not_run" })),
+            (
+                "tc_nav",
+                "code_navigate",
+                json!({ "path":"main.go", "line":1,"column":1,"mode":"definition" }),
+            ),
         ]),
         openai_chat_text_sse("ReadOnly complete"),
     ])
@@ -3771,6 +3805,10 @@ async fn e2e_permission_mode_readonly_and_confirm() {
     assert!(ro_errors
         .iter()
         .any(|(id, err, txt)| id == "tc_b" && *err && txt.contains("Read-Only")));
+
+    assert!(ro_errors
+        .iter()
+        .any(|(id, err, txt)| id == "tc_nav" && *err && txt.contains("Read-Only")));
 
     // Phase B: confirm gates mutating tools, honors deny feedback, and remembers allow_for_session
     save_settings(
@@ -5602,5 +5640,220 @@ async fn e2e_agent_team_collaboration() {
         Some(completion.session_id.as_str())
     );
 
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
+async fn e2e_subagent_finishes_after_root_provider_error() {
+    use pragent_lib::config::settings::SubagentSettings;
+
+    let (base, agent_dir, ws) = new_temp_env("subagent_survive_error");
+    let srv = RoutedMockServer::start(|req, seq| {
+        let s = req.to_string();
+        // 子代理请求：慢速但成功的回答。
+        if s.contains("<subagent_delegation_context>") {
+            let d = json!({ "choices": [{ "index": 0, "delta": { "content": "child completed" } }] });
+            let end = json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }] });
+            return MockHttpReply::Sse {
+                chunks: vec![
+                    format!("data: {d}\n\n"),
+                    format!("data: {end}\n\n"),
+                    "data: [DONE]\n\n".to_string(),
+                ],
+                delay_per_chunk_ms: 600,
+            };
+        }
+        // 主代理：第一次派生子代理，之后的模型请求直接失败。
+        if seq == 0 {
+            return openai_chat_tool_sse(vec![(
+                "tc_sub",
+                "subagent",
+                json!({ "name": "worker", "description": "Background worker", "prompt": "Do work" }),
+            )]);
+        }
+        MockHttpReply::Error {
+            status: 400,
+            body: r#"{"error":{"message":"provider rejected"}}"#.to_string(),
+        }
+    })
+    .await;
+
+    write_mock_provider_config(
+        &agent_dir,
+        "p-err",
+        &srv.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m1",
+        128_000,
+    );
+    let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
+    save_settings(
+        &paths.global_settings_path(),
+        &PiSettings {
+            subagent: Some(SubagentSettings {
+                enabled: Some(true),
+                max_depth: Some(1),
+                ..Default::default()
+            }),
+            retry: Some(RetrySettings {
+                max_retries: Some(0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let mgr =
+        SessionManager::create_in_memory(&ws, "p-err", "m1", ThinkingLevel::Off, None).unwrap();
+    let sid = mgr.header.id.clone();
+    let state = Arc::new(AppRuntimeState::new());
+    let session_arc = Arc::new(tokio::sync::Mutex::new(mgr));
+    state.sessions.insert(sid.clone(), Arc::clone(&session_arc));
+    let handle = ActiveRunHandle::new("r_survive".to_string());
+    state.active_runs.insert(sid.clone(), handle.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    tokio::spawn(start_agent_run_with_sink(
+        Arc::clone(&state),
+        Arc::clone(&session_arc),
+        sid.clone(),
+        "r_survive".to_string(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "Spawn a worker then fail".to_string(),
+            }],
+            timestamp: Utc::now().timestamp_millis(),
+        },
+        handle.clone(),
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir),
+            non_interactive: true,
+            ..Default::default()
+        },
+        EventSink::Channel(tx),
+    ));
+
+    let mut finished_status = String::new();
+    while let Some(ev) = recv_ev(&mut rx).await {
+        if let AgentStreamEvent::RunFinished { status, .. } = ev {
+            finished_status = status;
+            break;
+        }
+    }
+    assert_eq!(finished_status, "error");
+    assert!(
+        state.subagents.has_active_children(&sid),
+        "意外的供应商错误不应终止仍在工作的子代理"
+    );
+
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        while state.subagents.has_active_children(&sid) {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("子代理应在主运行结束后自行完成");
+
+    let mgr = session_arc.lock().await;
+    let persisted = mgr.entries.iter().any(|entry| {
+        matches!(
+            &entry.payload,
+            SessionPayload::SubagentMessage { message, .. }
+                if serde_json::to_string(message)
+                    .unwrap_or_default()
+                    .contains("child completed")
+        )
+    });
+    assert!(persisted, "子代理完成通知应写入父会话");
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
+async fn e2e_record_verification_result_is_persisted_with_structured_details() {
+    let (base, agent_dir, ws) = new_temp_env("record_verification");
+    let srv = MockServer::start(vec![
+        openai_chat_tool_sse(vec![(
+            "tc_verify",
+            "record_verification",
+            json!({
+                "summary": "中文 UTF-16 文件可以被 grep 搜到",
+                "reproduce": "grep 中文 utf16.txt",
+                "before": "No matches found.",
+                "after": "utf16.txt:2: needle 中文",
+                "status": "passed"
+            }),
+        )]),
+        openai_chat_text_sse("verification recorded"),
+    ])
+    .await;
+    write_mock_provider_config(
+        &agent_dir,
+        "p-verify",
+        &srv.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m1",
+        128_000,
+    );
+    let mgr =
+        SessionManager::create_in_memory(&ws, "p-verify", "m1", ThinkingLevel::Off, None).unwrap();
+    let sid = mgr.header.id.clone();
+    let state = Arc::new(AppRuntimeState::new());
+    let session_arc = Arc::new(tokio::sync::Mutex::new(mgr));
+    state.sessions.insert(sid.clone(), Arc::clone(&session_arc));
+    let handle = ActiveRunHandle::new("r_verify".to_string());
+    state.active_runs.insert(sid.clone(), handle.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    tokio::spawn(start_agent_run_with_sink(
+        Arc::clone(&state),
+        Arc::clone(&session_arc),
+        sid,
+        "r_verify".to_string(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "Record the verification".to_string(),
+            }],
+            timestamp: Utc::now().timestamp_millis(),
+        },
+        handle,
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir),
+            non_interactive: true,
+            ..Default::default()
+        },
+        EventSink::Channel(tx),
+    ));
+
+    while let Some(ev) = recv_ev(&mut rx).await {
+        if let AgentStreamEvent::RunFinished { status, .. } = ev {
+            assert_eq!(status, "completed");
+            break;
+        }
+    }
+
+    let mgr = session_arc.lock().await;
+    let record = mgr.entries.iter().find_map(|entry| {
+        let SessionPayload::Message {
+            message:
+                AgentMessage::ToolResult {
+                    tool_name,
+                    details,
+                    is_error,
+                    ..
+                },
+        } = &entry.payload
+        else {
+            return None;
+        };
+        (tool_name == "record_verification" && !is_error)
+            .then(|| details.as_ref()?.get("verification").cloned())
+            .flatten()
+    });
+    let record = record.expect("record_verification result must be persisted");
+    assert_eq!(record["status"], "passed");
+    assert_eq!(record["reproduce"], "grep 中文 utf16.txt");
+    assert_eq!(record["before"], "No matches found.");
+    assert!(srv.requests.lock().await.len() >= 2);
     let _ = std::fs::remove_dir_all(base);
 }

@@ -1,5 +1,5 @@
-use std::collections::{HashMap, VecDeque};
-use std::io::Read;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -14,6 +14,12 @@ use crate::error::{AppError, AppResult};
 use crate::tools::{format_display_path, truncate_utf8_suffix};
 
 pub(super) const JOB_OUTPUT_BYTES: usize = 32 * 1024;
+const MAX_JOURNAL_BYTES: u64 = 256 * 1024;
+const MAX_JOURNAL_ENTRIES: usize = 50;
+const JOURNAL_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+/// Tail of a recovered job log exposed after a restart.
+const MAX_RECOVERED_LOG_BYTES: usize = 32 * 1024;
+static JOURNAL_WRITE: Mutex<()> = Mutex::new(());
 const JOB_TTL: Duration = Duration::from_secs(3600);
 const MAX_FINISHED: usize = 100;
 const MAX_ACTIVE: usize = 32;
@@ -96,6 +102,12 @@ struct JobOwner {
     run_id: String,
     agent_name: Option<String>,
     receipt_directory: Option<PathBuf>,
+    journal_directory: Option<PathBuf>,
+}
+
+pub(super) struct JobOutputSink {
+    pub output: Arc<Mutex<JobOutput>>,
+    pub full_log_path: Option<PathBuf>,
 }
 
 impl JobContext {
@@ -116,6 +128,7 @@ impl JobContext {
                 run_id,
                 agent_name: subagent.map(|(_, name)| name.to_string()),
                 receipt_directory: None,
+                journal_directory: None,
             },
             wake_inbox: None,
             auto_background_secs: 0,
@@ -123,7 +136,8 @@ impl JobContext {
     }
 
     pub(crate) fn with_receipts(mut self, directory: PathBuf) -> Self {
-        self.owner.receipt_directory = Some(directory);
+        self.owner.receipt_directory = Some(directory.clone());
+        self.owner.journal_directory = Some(directory);
         self
     }
 
@@ -146,17 +160,21 @@ impl JobContext {
         &self,
         command: &str,
         cwd: &Path,
-        output: Arc<Mutex<JobOutput>>,
+        sink: JobOutputSink,
         cancel: CancellationToken,
         notify_on_complete: bool,
         spawn: impl FnOnce() -> AppResult<T>,
     ) -> AppResult<(Arc<BackgroundJob>, T)> {
+        let JobOutputSink {
+            output,
+            full_log_path,
+        } = sink;
         self.launch_inner(
             command,
             cwd,
             Instant::now(),
             output,
-            None,
+            full_log_path,
             false,
             notify_on_complete,
             cancel,
@@ -202,6 +220,7 @@ impl JobContext {
         cancel: CancellationToken,
         spawn: impl FnOnce() -> AppResult<T>,
     ) -> AppResult<(Arc<BackgroundJob>, T)> {
+        let started_at_ms = chrono::Utc::now().timestamp_millis();
         let mut registry = self.registry.lock();
         registry.prune();
         if registry.closing || cancel.is_cancelled() {
@@ -219,12 +238,14 @@ impl JobContext {
             )));
         }
         let child = spawn()?;
+        let job_id = format!("bash-{}", uuid::Uuid::new_v4().simple());
         let job = Arc::new(BackgroundJob {
-            id: format!("bash-{}", uuid::Uuid::new_v4().simple()),
+            id: job_id.clone(),
             owner: self.owner.clone(),
             command: command.to_string(),
             cwd: format_display_path(cwd),
             started_at,
+            journal_directory: self.owner.journal_directory.clone(),
             cancel,
             completion: watch::channel(None).0,
             output,
@@ -241,6 +262,25 @@ impl JobContext {
             },
         });
         registry.jobs.insert(job.id.clone(), Arc::clone(&job));
+        drop(registry);
+        if let Some(directory) = &self.owner.journal_directory {
+            let mut truncated = false;
+            let entry = JobJournalEntry {
+                job_id: job_id.clone(),
+                run_id: self.owner.run_id.clone(),
+                command: bounded_text(command, 1024, &mut truncated),
+                cwd: job.cwd.clone(),
+                started_at: started_at_ms,
+                log_path: job
+                    .full_log_path
+                    .as_ref()
+                    .map(|path| format_display_path(path)),
+                status: None,
+                exit_code: None,
+                finished_at: None,
+            };
+            upsert_journal_entry(directory, &self.owner.root_session_id, entry);
+        }
         Ok((job, child))
     }
 
@@ -271,6 +311,194 @@ pub struct JobReceipt {
     elapsed_ms: u64,
     exit_code: Option<i32>,
     finished_at: i64,
+}
+
+impl JobReceipt {
+    pub(crate) fn job_id(&self) -> &str {
+        &self.job_id
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobJournalEntry {
+    job_id: String,
+    run_id: String,
+    command: String,
+    cwd: String,
+    started_at: i64,
+    log_path: Option<String>,
+    /// `None` while the job is running; a restart without a terminal status means the
+    /// outcome is unknown and the job must never be replayed automatically.
+    status: Option<JobStatus>,
+    exit_code: Option<i32>,
+    finished_at: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveredJob {
+    pub job_id: String,
+    pub command: String,
+    pub cwd: String,
+    pub started_at: i64,
+    pub log_tail: String,
+    pub log_truncated: bool,
+}
+
+fn journal_path(directory: &Path, session_id: &str) -> PathBuf {
+    directory.join(format!(
+        "journal-{:x}.json",
+        Sha256::digest(session_id.as_bytes())
+    ))
+}
+
+fn bounded_text(text: &str, max: usize, truncated: &mut bool) -> String {
+    if text.len() > max {
+        *truncated = true;
+        crate::tools::truncate_utf8_prefix(text, max).to_string()
+    } else {
+        text.to_string()
+    }
+}
+
+fn load_journal(directory: &Path, session_id: &str) -> AppResult<Vec<JobJournalEntry>> {
+    let path = journal_path(directory, session_id);
+    let data = match std::fs::read(&path) {
+        Ok(data) => data,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    if data.len() as u64 > MAX_JOURNAL_BYTES {
+        return Err(AppError::InvalidArg(
+            "Background job journal exceeds its limit".into(),
+        ));
+    }
+    let mut entries: Vec<JobJournalEntry> = serde_json::from_slice(&data)?;
+    entries.retain(|entry| {
+        entry
+            .job_id
+            .strip_prefix("bash-")
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+            && uuid::Uuid::parse_str(&entry.run_id).is_ok()
+            && (0..=8_640_000_000_000_000).contains(&entry.started_at)
+    });
+    entries.truncate(MAX_JOURNAL_ENTRIES);
+    Ok(entries)
+}
+
+fn write_journal(directory: &Path, session_id: &str, entries: &[JobJournalEntry]) -> AppResult<()> {
+    std::fs::create_dir_all(directory)?;
+    crate::config::write_file_atomic_private(
+        &journal_path(directory, session_id),
+        &serde_json::to_vec(entries)?,
+    )
+}
+
+fn upsert_journal_entry(directory: &Path, session_id: &str, entry: JobJournalEntry) {
+    let _guard = JOURNAL_WRITE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let mut entries = load_journal(directory, session_id).unwrap_or_default();
+    let cutoff = chrono::Utc::now().timestamp_millis() - JOURNAL_TTL_MS;
+    entries.retain(|prior| prior.job_id != entry.job_id && prior.started_at >= cutoff);
+    entries.insert(0, entry);
+    entries.truncate(MAX_JOURNAL_ENTRIES);
+    if let Err(error) = write_journal(directory, session_id, &entries) {
+        tracing::warn!("Could not save background job journal: {error}");
+    }
+}
+
+fn mark_journal_finished(
+    directory: &Path,
+    session_id: &str,
+    job_id: &str,
+    status: JobStatus,
+    exit_code: Option<i32>,
+    finished_at: i64,
+) {
+    let _guard = JOURNAL_WRITE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let Ok(mut entries) = load_journal(directory, session_id) else {
+        return;
+    };
+    let Some(entry) = entries.iter_mut().find(|entry| entry.job_id == job_id) else {
+        return;
+    };
+    entry.status = Some(status);
+    entry.exit_code = exit_code;
+    entry.finished_at = Some(finished_at);
+    if let Err(error) = write_journal(directory, session_id, &entries) {
+        tracing::warn!("Could not update background job journal: {error}");
+    }
+}
+
+fn read_log_tail(path: &Path) -> (String, bool) {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return (String::new(), false);
+    };
+    let Ok(len) = file.metadata().map(|meta| meta.len()) else {
+        return (String::new(), false);
+    };
+    if len == 0
+        || file
+            .seek(SeekFrom::Start(
+                len.saturating_sub(MAX_RECOVERED_LOG_BYTES as u64),
+            ))
+            .is_err()
+    {
+        return (String::new(), false);
+    }
+    let mut bytes = Vec::new();
+    if file
+        .take(MAX_RECOVERED_LOG_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return (String::new(), false);
+    }
+    let truncated = len > MAX_RECOVERED_LOG_BYTES as u64 || bytes.len() > MAX_RECOVERED_LOG_BYTES;
+    let text = super::bash::decode_shell_output(&bytes).replace("\r\n", "\n");
+    (
+        truncate_utf8_suffix(&text, MAX_RECOVERED_LOG_BYTES).to_string(),
+        truncated,
+    )
+}
+
+/// Returns jobs that never recorded a terminal status and are not live in this process.
+///
+/// They are shown as "outcome unknown" after a restart. No log is replayed and no
+/// process is re-attached; the journal only exposes the last saved output tail.
+pub(crate) fn recover_unknown_jobs(
+    directory: &Path,
+    session_id: &str,
+    live: &HashSet<String>,
+) -> AppResult<Vec<RecoveredJob>> {
+    let entries = load_journal(directory, session_id)?;
+    let mut recovered = Vec::new();
+    for entry in entries {
+        if entry.status.is_some() || live.contains(&entry.job_id) {
+            continue;
+        }
+        let (log_tail, log_truncated) = entry
+            .log_path
+            .as_deref()
+            .map(|path| read_log_tail(Path::new(path)))
+            .unwrap_or_default();
+        recovered.push(RecoveredJob {
+            job_id: entry.job_id,
+            command: entry.command,
+            cwd: entry.cwd,
+            started_at: entry.started_at,
+            log_tail,
+            log_truncated,
+        });
+        if recovered.len() >= 20 {
+            break;
+        }
+    }
+    Ok(recovered)
 }
 
 fn receipt_path(directory: &Path, session_id: &str) -> PathBuf {
@@ -402,6 +630,7 @@ pub(super) struct BackgroundJob {
     owner: JobOwner,
     cwd: String,
     started_at: Instant,
+    journal_directory: Option<PathBuf>,
     pub(super) cancel: CancellationToken,
     pub(super) completion: watch::Sender<Option<JobCompletion>>,
     output: Arc<Mutex<JobOutput>>,
@@ -477,6 +706,25 @@ impl BackgroundJob {
             if !matches!(persisted, Ok(Ok(()))) {
                 tracing::warn!(job_id = %self.id, "Could not save background job receipt");
             }
+        }
+        if let Some(directory) = &self.journal_directory {
+            let directory = directory.clone();
+            let session_id = self.owner.root_session_id.clone();
+            let job_id = self.id.clone();
+            let status = completion.status;
+            let exit_code = completion.exit_code;
+            let finished_at = chrono::Utc::now().timestamp_millis();
+            let _ = tokio::task::spawn_blocking(move || {
+                mark_journal_finished(
+                    &directory,
+                    &session_id,
+                    &job_id,
+                    status,
+                    exit_code,
+                    finished_at,
+                )
+            })
+            .await;
         }
         let wake_inbox = (self.wake_owner && !self.wake_suppressed.load(Ordering::Acquire))
             .then(|| self.wake_inbox.clone())
@@ -727,6 +975,17 @@ impl JobRegistry {
         })
     }
 
+    pub fn live_ids(&self, root_session_id: &str) -> HashSet<String> {
+        let mut registry = self.lock();
+        registry.prune();
+        registry
+            .jobs
+            .values()
+            .filter(|job| job.owner.root_session_id == root_session_id)
+            .map(|job| job.id.clone())
+            .collect()
+    }
+
     pub fn list(&self, root_session_id: &str) -> Vec<JobSummary> {
         let mut registry = self.lock();
         registry.prune();
@@ -822,7 +1081,10 @@ mod tests {
             .launch(
                 "private-command",
                 Path::new("private-path"),
-                output,
+                JobOutputSink {
+                    output,
+                    full_log_path: None,
+                },
                 CancellationToken::new(),
                 false,
                 || Ok(()),
@@ -848,7 +1110,7 @@ mod tests {
         assert!(!raw.contains("private"));
         remove_receipts(&directory, "root").unwrap();
         assert!(load_receipts(&directory, "root").unwrap().is_empty());
-        std::fs::remove_dir(directory).unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -860,7 +1122,10 @@ mod tests {
             .launch(
                 "test",
                 Path::new("."),
-                output.clone(),
+                JobOutputSink {
+                    output: output.clone(),
+                    full_log_path: None,
+                },
                 CancellationToken::new(),
                 false,
                 || Ok(()),
@@ -892,7 +1157,10 @@ mod tests {
             .launch(
                 "echo hi",
                 Path::new("."),
-                output,
+                JobOutputSink {
+                    output,
+                    full_log_path: None,
+                },
                 CancellationToken::new(),
                 // notify_on_complete: a detached job, not an auto-promoted one.
                 true,
@@ -954,7 +1222,10 @@ mod tests {
             .launch(
                 "serve",
                 Path::new("."),
-                output,
+                JobOutputSink {
+                    output,
+                    full_log_path: None,
+                },
                 CancellationToken::new(),
                 false,
                 || Ok(()),
@@ -972,5 +1243,66 @@ mod tests {
             registry.claim_completed_notice("root", &job.id),
             WakeClaim::Unavailable
         ));
+    }
+
+    #[test]
+    fn journal_recovers_only_unknown_jobs_and_exposes_log_tail() {
+        let dir =
+            std::env::temp_dir().join(format!("pragent-job-journal-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let session = "session";
+        let log = dir.join("job.log");
+        let mut content = "x".repeat(40_000).into_bytes();
+        content.extend_from_slice(&[13, 10]);
+        content.extend_from_slice(b"tail");
+        content.extend_from_slice(&[13, 10]);
+        std::fs::write(&log, content).unwrap();
+        let entry = |status: Option<JobStatus>| JobJournalEntry {
+            job_id: format!("bash-{}", uuid::Uuid::new_v4().simple()),
+            run_id: uuid::Uuid::new_v4().to_string(),
+            command: "pnpm test --watch".into(),
+            cwd: "/workspace".into(),
+            started_at: chrono::Utc::now().timestamp_millis(),
+            log_path: Some(format_display_path(&log)),
+            status,
+            exit_code: None,
+            finished_at: None,
+        };
+
+        let unknown = entry(None);
+        let unknown_id = unknown.job_id.clone();
+        upsert_journal_entry(&dir, session, unknown);
+        // Finished jobs are covered by receipts, not by the unknown list.
+        upsert_journal_entry(&dir, session, entry(Some(JobStatus::Succeeded)));
+        let live = entry(None);
+        let live_id = live.job_id.clone();
+        upsert_journal_entry(&dir, session, live);
+
+        let recovered =
+            recover_unknown_jobs(&dir, session, &HashSet::from([live_id.clone()])).unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].job_id, unknown_id);
+        assert!(recovered[0].log_truncated);
+        assert!(recovered[0].log_tail.len() <= MAX_RECOVERED_LOG_BYTES);
+        assert!(recovered[0].log_tail.ends_with(
+            "tail
+"
+        ));
+        assert!(!recovered[0].log_tail.contains(char::from(13)));
+
+        mark_journal_finished(
+            &dir,
+            session,
+            &unknown_id,
+            JobStatus::Failed,
+            Some(1),
+            chrono::Utc::now().timestamp_millis(),
+        );
+        assert!(
+            recover_unknown_jobs(&dir, session, &HashSet::from([live_id]))
+                .unwrap()
+                .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

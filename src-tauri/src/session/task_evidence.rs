@@ -52,6 +52,8 @@ pub struct TaskEvidence {
     pub unverified_edits: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub limited_observations: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub verifications: Vec<TaskVerification>,
     #[serde(skip)]
     records: Vec<Option<EditRecord>>,
 }
@@ -187,6 +189,28 @@ pub enum CommandOutcome {
     Succeeded,
     Failed,
     NotRecorded,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum VerificationStatus {
+    Passed,
+    Failed,
+    Unverified,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskVerification {
+    pub id: String,
+    pub summary: String,
+    pub reproduce: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+    pub status: VerificationStatus,
+    pub truncated: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -466,6 +490,56 @@ fn collect_turn(path: &[&SessionLine], end: usize) -> TaskEvidence {
                 }
                 evidence.commands.push(result);
             }
+            SessionPayload::Message {
+                message:
+                    AgentMessage::ToolResult {
+                        tool_name,
+                        details,
+                        is_error,
+                        ..
+                    },
+            } if tool_name == "record_verification" && !*is_error => {
+                let Some(record) = details.as_ref().and_then(|d| d.get("verification")) else {
+                    continue;
+                };
+                let Some(summary) = record.get("summary").and_then(Value::as_str) else {
+                    continue;
+                };
+                let reproduce = record
+                    .get("reproduce")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let mut truncated = record
+                    .get("truncated")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let before = record
+                    .get("before")
+                    .and_then(Value::as_str)
+                    .map(|text| bounded(text, MAX_OUTPUT_BYTES, &mut truncated));
+                let after = record
+                    .get("after")
+                    .and_then(Value::as_str)
+                    .map(|text| bounded(text, MAX_OUTPUT_BYTES, &mut truncated));
+                let status = match record.get("status").and_then(Value::as_str) {
+                    Some("passed") => VerificationStatus::Passed,
+                    Some("failed") => VerificationStatus::Failed,
+                    _ => VerificationStatus::Unverified,
+                };
+                evidence.verifications.push(TaskVerification {
+                    id: entry.id.clone(),
+                    summary: bounded(summary, 512, &mut truncated),
+                    reproduce: bounded(reproduce, MAX_OUTPUT_BYTES, &mut truncated),
+                    before,
+                    after,
+                    status,
+                    truncated,
+                });
+                if evidence.verifications.len() > 8 {
+                    evidence.verifications.remove(0);
+                    evidence.truncated = true;
+                }
+            }
             SessionPayload::BashExecution {
                 command,
                 output,
@@ -684,6 +758,43 @@ mod tests {
     fn session() -> SessionManager {
         SessionManager::create_in_memory(Path::new("."), "test", "model", ThinkingLevel::Off, None)
             .unwrap()
+    }
+
+    #[test]
+    fn record_verification_tool_result_becomes_task_evidence() {
+        let mut mgr = session();
+        user(&mut mgr, "fix the utf16 search");
+        mgr.append_payload(SessionPayload::Message {
+            message: AgentMessage::ToolResult {
+                tool_call_id: "verify-1".into(),
+                tool_name: "record_verification".into(),
+                content: vec![],
+                is_error: false,
+                timestamp: 1,
+                details: Some(json!({"verification": {
+                    "summary": "UTF-16 中文可以被 grep 搜到",
+                    "reproduce": "grep 中文 utf16.txt",
+                    "before": "No matches found.",
+                    "after": "utf16.txt:2: needle 中文",
+                    "status": "passed",
+                    "truncated": false
+                }})),
+            },
+        })
+        .unwrap();
+
+        let path = mgr.active_path_entries();
+        let evidence = collect_turn(&path, path.len());
+        assert_eq!(evidence.verifications.len(), 1);
+        let verification = &evidence.verifications[0];
+        assert_eq!(verification.status, VerificationStatus::Passed);
+        assert_eq!(verification.summary, "UTF-16 中文可以被 grep 搜到");
+        assert_eq!(verification.before.as_deref(), Some("No matches found."));
+        assert_eq!(
+            verification.after.as_deref(),
+            Some("utf16.txt:2: needle 中文")
+        );
+        assert!(!verification.truncated);
     }
 
     #[test]

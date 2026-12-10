@@ -992,12 +992,20 @@ impl SubagentRuntime {
                             content: vec![UserContentPart::Text { text: notice_text }],
                             timestamp: Utc::now().timestamp_millis(),
                         };
-                        parent_live
-                            .handle
-                            .push_subagent_input(PendingSubagentInput {
-                                message: notice_msg,
-                                source: notice_source,
-                            });
+                        let notice = PendingSubagentInput {
+                            message: notice_msg,
+                            source: notice_source,
+                        };
+                        if parent_live.handle.closed.load(Ordering::Acquire) {
+                            // 父运行已因错误结束且无人再读收件箱时直接落盘，避免结果丢失。
+                            crate::agent::runner::persist_subagent_inbox_items(
+                                &parent_live.session_arc,
+                                vec![notice],
+                            )
+                            .await;
+                        } else {
+                            parent_live.handle.push_subagent_input(notice);
+                        }
                     }
                 }
             }

@@ -1,4 +1,5 @@
 pub mod bash;
+mod code_navigate;
 pub mod edit;
 pub mod find;
 pub mod grep;
@@ -6,6 +7,7 @@ pub mod isolation;
 pub mod jobs;
 pub mod ls;
 pub mod read;
+pub mod verification;
 pub mod web;
 pub mod write;
 
@@ -125,28 +127,43 @@ pub const ALL_BUILTIN_TOOL_NAMES: &[&str] = &[
     "edit",
     "bash",
     "grep",
+    "code_navigate",
     "find",
     "ls",
     "web_search",
     "web_fetch",
+    "record_verification",
 ];
 
 pub fn all_builtin_tools() -> Vec<Box<dyn AgentTool>> {
+    builtin_tools_with_paths(crate::config::paths::PiPaths::resolve())
+}
+
+fn builtin_tools_with_paths(paths: crate::config::paths::PiPaths) -> Vec<Box<dyn AgentTool>> {
     vec![
         Box::new(read::ReadTool),
         Box::new(write::WriteTool),
         Box::new(edit::EditTool),
         Box::new(bash::BashTool),
         Box::new(grep::GrepTool),
+        Box::new(code_navigate::CodeNavigateTool(paths)),
         Box::new(find::FindTool),
         Box::new(ls::LsTool),
         Box::new(web::WebSearchTool),
         Box::new(web::WebFetchTool),
+        Box::new(verification::RecordVerificationTool),
     ]
 }
 
 pub fn tools_for_selection(selection: Option<&[String]>) -> Vec<Box<dyn AgentTool>> {
-    let all = all_builtin_tools();
+    tools_for_selection_with_paths(selection, crate::config::paths::PiPaths::resolve())
+}
+
+pub(crate) fn tools_for_selection_with_paths(
+    selection: Option<&[String]>,
+    paths: crate::config::paths::PiPaths,
+) -> Vec<Box<dyn AgentTool>> {
+    let all = builtin_tools_with_paths(paths);
     let Some(allowed) = selection else {
         return all;
     };

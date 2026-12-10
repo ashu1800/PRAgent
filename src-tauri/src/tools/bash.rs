@@ -26,7 +26,7 @@ const DEFAULT_MAX_LINE_CHARS: usize = 2000;
 const MAX_LINE_CHARS_LIMIT: usize = 20_000;
 /// How long to keep draining stdout/stderr after a timeout/abort before giving up.
 const DRAIN_GRACE: Duration = Duration::from_millis(1500);
-use super::jobs::{BackgroundJob, JobCompletion, JobOutput, JobStatus};
+use super::jobs::{BackgroundJob, JobCompletion, JobOutput, JobOutputSink, JobStatus};
 
 pub fn bash_logs_dir() -> std::path::PathBuf {
     std::env::temp_dir().join("pragent-bash-logs")
@@ -653,10 +653,17 @@ impl AgentTool for BashTool {
                 return Ok(bash_err("Background jobs require a managed session."));
             };
             let output = Arc::new(Mutex::new(JobOutput::default()));
+            // 显式后台作业从第一条输出就写完整日志，重启后才能接回日志尾部。
+            cleanup_old_bash_logs();
+            let full_log_path =
+                bash_logs_dir().join(format!("pi-bash-{}.log", uuid::Uuid::new_v4()));
             let (job, mut child) = scope.launch(
                 command_str,
                 &cwd,
-                Arc::clone(&output),
+                JobOutputSink {
+                    output: Arc::clone(&output),
+                    full_log_path: Some(full_log_path.clone()),
+                },
                 cancel.child_token(),
                 notify_on_complete,
                 || Ok(cmd.spawn()?),
@@ -666,11 +673,22 @@ impl AgentTool for BashTool {
             let reader =
                 spawn_multiplexed_reader(child.stdout.take(), child.stderr.take(), chunk_tx);
             let writer = tokio::spawn(async move {
+                use std::io::Write;
+                if let Some(parent) = full_log_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let mut log_file = open_log_file(&full_log_path).ok();
                 while let Some((_, chunk)) = chunk_rx.recv().await {
+                    if let Some(file) = &mut log_file {
+                        let _ = file.write_all(&chunk);
+                    }
                     output
                         .lock()
                         .unwrap_or_else(|err| err.into_inner())
                         .push(&chunk);
+                }
+                if let Some(file) = log_file.as_mut() {
+                    let _ = file.flush();
                 }
             });
             let job_id = job.id.clone();

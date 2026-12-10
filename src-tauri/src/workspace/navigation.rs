@@ -196,7 +196,11 @@ fn read_source(file: &Path) -> Option<String> {
     (text.len() <= MAX_SOURCE_BYTES && !text.contains('\0')).then_some(text)
 }
 
-fn source_at(cwd: &Path, request: &NavigationRequest) -> Result<Source, NavigationResult> {
+fn source_at(
+    cwd: &Path,
+    request: &NavigationRequest,
+    skip_revision: bool,
+) -> Result<Source, NavigationResult> {
     let path = Path::new(&request.path);
     if !cwd.is_absolute()
         || path.as_os_str().is_empty()
@@ -217,7 +221,7 @@ fn source_at(cwd: &Path, request: &NavigationRequest) -> Result<Source, Navigati
         .ok_or(NavigationResult::Unavailable)?;
     let language = Language::of(&file).ok_or(NavigationResult::Unsupported)?;
     let text = read_source(&file).ok_or(NavigationResult::Stale)?;
-    if request.revision != revision(&text) {
+    if !skip_revision && request.revision != revision(&text) {
         return Err(NavigationResult::Stale);
     }
     let position = Position {
@@ -427,10 +431,61 @@ fn search(source: Source) -> NavigationResult {
 }
 
 pub async fn navigate(cwd: PathBuf, request: NavigationRequest) -> NavigationResult {
-    navigate_with(cwd, request, PiPaths::resolve(), |project, language| {
-        super::path_program(language.program(), project)
-    })
+    navigate_with(
+        cwd,
+        request,
+        PiPaths::resolve(),
+        |project, language| super::path_program(language.program(), project),
+        false,
+    )
     .await
+}
+
+/// Agent 侧语义查询入口：`line`/`column` 为 1 起 UTF-16 坐标，`references=false` 查定义。
+/// 只读语义查询（LSP definition/references），复用信任检查、进程/超时/返回值过滤；
+/// 跳过 revision 校验（Agent 直接以盘上内容为锚，查询后仍有内容一致性检查），
+/// 绝不回退到同名文本搜索；信任根用调用方传入的 `paths` 解析，供 CLI `--agent-dir` 复用。
+pub(crate) async fn navigate_agent(
+    cwd: PathBuf,
+    path: String,
+    line: u32,
+    column: u32,
+    references: bool,
+    paths: PiPaths,
+) -> NavigationResult {
+    navigate_agent_with(
+        cwd,
+        path,
+        line,
+        column,
+        references,
+        paths,
+        |project, language| super::path_program(language.program(), project),
+    )
+    .await
+}
+
+async fn navigate_agent_with(
+    cwd: PathBuf,
+    path: String,
+    line: u32,
+    column: u32,
+    references: bool,
+    paths: PiPaths,
+    find_server: impl FnOnce(&Path, Language) -> Option<PathBuf>,
+) -> NavigationResult {
+    let request = NavigationRequest {
+        path,
+        revision: String::new(),
+        line,
+        column,
+        mode: if references {
+            Mode::References
+        } else {
+            Mode::Definition
+        },
+    };
+    navigate_with(cwd, request, paths, find_server, true).await
 }
 
 pub(crate) async fn shutdown() {
@@ -442,6 +497,7 @@ async fn navigate_with(
     request: NavigationRequest,
     paths: PiPaths,
     find_server: impl FnOnce(&Path, Language) -> Option<PathBuf>,
+    skip_revision: bool,
 ) -> NavigationResult {
     let slot = if request.mode == Mode::Text {
         &SEARCH_SLOT
@@ -453,12 +509,14 @@ async fn navigate_with(
     };
     let mode = request.mode;
     let cwd_to_read = cwd.clone();
-    let source = match tokio::task::spawn_blocking(move || source_at(&cwd_to_read, &request)).await
-    {
-        Ok(Ok(source)) => source,
-        Ok(Err(result)) => return result,
-        Err(_) => return NavigationResult::Unavailable,
-    };
+    let source =
+        match tokio::task::spawn_blocking(move || source_at(&cwd_to_read, &request, skip_revision))
+            .await
+        {
+            Ok(Ok(source)) => source,
+            Ok(Err(result)) => return result,
+            Err(_) => return NavigationResult::Unavailable,
+        };
     if mode == Mode::Text {
         return tokio::task::spawn_blocking(move || {
             let _permit = permit;
@@ -588,7 +646,7 @@ mod tests {
             column: 4,
             mode: Mode::Text,
         };
-        let source = source_at(&workspace, &request).unwrap();
+        let source = source_at(&workspace, &request, false).unwrap();
         let NavigationResult::Found {
             mode,
             locations,
@@ -609,12 +667,12 @@ mod tests {
         );
         request.revision = revision("older snapshot");
         assert!(matches!(
-            source_at(&workspace, &request),
+            source_at(&workspace, &request, false),
             Err(NavigationResult::Stale)
         ));
         request.path = "../outside.rs".into();
         assert!(matches!(
-            source_at(&workspace, &request),
+            source_at(&workspace, &request, false),
             Err(NavigationResult::Unavailable)
         ));
     }
@@ -655,8 +713,12 @@ mod tests {
         );
     }
 
+    // 真实导航入口共用一个进程槽；测试之间不应相互制造 Busy。
+    static TEST_NAV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
     async fn navigation_requires_trust_and_can_use_an_installed_rust_analyzer() {
+        let _guard = TEST_NAV.lock().await;
         let (_temp, workspace, paths) = fixture();
         std::fs::write(
             workspace.join("Cargo.toml"),
@@ -678,6 +740,7 @@ mod tests {
             request(Mode::Definition),
             paths.clone(),
             |_, _| panic!("untrusted workspace must not resolve a server"),
+            false,
         )
         .await;
         assert!(matches!(denied, NavigationResult::Untrusted));
@@ -688,6 +751,7 @@ mod tests {
             request(Mode::Definition),
             paths.clone(),
             |_, _| None,
+            false,
         )
         .await;
         assert!(
@@ -704,6 +768,7 @@ mod tests {
             request(Mode::Definition),
             paths.clone(),
             |_, _| Some(server.clone()),
+            false,
         )
         .await;
         assert!(
@@ -722,6 +787,7 @@ mod tests {
             },
             paths,
             |_, _| Some(server),
+            false,
         )
         .await;
         assert!(
@@ -786,13 +852,18 @@ mod tests {
                 mode,
             };
             for mode in [Mode::Definition, Mode::Text] {
-                let found =
-                    navigate_with(root.clone(), request(mode), paths.clone(), |_, actual| {
+                let found = navigate_with(
+                    root.clone(),
+                    request(mode),
+                    paths.clone(),
+                    |_, actual| {
                         assert_eq!(actual, language);
                         assert_eq!(mode, Mode::Definition);
                         Some(program.clone())
-                    })
-                    .await;
+                    },
+                    false,
+                )
+                .await;
                 assert!(
                     matches!(&found, NavigationResult::Found {locations, ..} if locations.iter().any(|hit| hit.path == helper_name)),
                     "{language:?}: {found:?}"
@@ -812,6 +883,7 @@ mod tests {
                 },
                 paths.clone(),
                 |_, _| Some(program.clone()),
+                false,
             )
             .await;
             assert!(
@@ -832,6 +904,7 @@ mod tests {
                 request(Mode::Definition),
                 paths.clone(),
                 |_, _| Some(program.clone()),
+                false,
             )
             .await;
             let expected_line = if language == Language::Go { 3 } else { 2 };
@@ -848,11 +921,123 @@ mod tests {
             })
             .await
             .expect("trust revocation must evict an idle server");
-            let denied = navigate_with(root, request(Mode::Definition), paths, |_, _| {
-                panic!("revoked trust must not start the server")
-            })
+            let denied = navigate_with(
+                root,
+                request(Mode::Definition),
+                paths,
+                |_, _| panic!("revoked trust must not start the server"),
+                false,
+            )
             .await;
             assert!(matches!(denied, NavigationResult::Untrusted));
+        }
+    }
+
+    #[tokio::test]
+    async fn agent_entry_skips_revision_but_keeps_trust_and_position_checks() {
+        let _guard = TEST_NAV.lock().await;
+        let (_temp, workspace, paths) = fixture();
+        let content = "fn target() { target_other(); }\n";
+        std::fs::write(workspace.join("src/lib.rs"), content).unwrap();
+        let query = |line, column, may_resolve: bool| {
+            navigate_agent_with(
+                workspace.clone(),
+                "src/lib.rs".into(),
+                line,
+                column,
+                false,
+                paths.clone(),
+                move |_, _| {
+                    assert!(may_resolve);
+                    None
+                },
+            )
+        };
+        // revision 不匹配不再导致 Stale，而是照常进入信任检查。
+        let denied = query(1, 4, false).await;
+        assert!(matches!(denied, NavigationResult::Untrusted), "{denied:?}");
+        let grant = ProjectTrust::inspect(&paths, &workspace).unwrap().status();
+        set_project_trust(&paths, &workspace, &grant.revision, true).unwrap();
+        let missing = query(1, 4, true).await;
+        assert!(
+            matches!(missing, NavigationResult::MissingServer),
+            "{missing:?}"
+        );
+        // 列必须落在标识符内部；行越界与 0 行同样拒绝。
+        for (line, column) in [(1, 3), (1, 10), (1, 27), (1, 33), (2, 1), (0, 1)] {
+            let invalid = query(line, column, false).await;
+            assert!(
+                matches!(invalid, NavigationResult::InvalidPosition),
+                "{line},{column}: {invalid:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires go and gopls on PATH"]
+    async fn agent_entry_resolves_same_name_go_symbols_without_revision() {
+        let _guard = TEST_NAV.lock().await;
+        let (_temp, workspace, paths) = fixture();
+        let root = workspace.canonicalize().unwrap();
+        std::fs::write(
+            root.join("go.mod"),
+            "module example.invalid/agentnav
+
+go 1.21
+",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("types.go"),
+            "package main
+type A struct{}
+type B struct{}
+func (A) Run() {}
+func (B) Run() {}
+",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("main.go"),
+            "package main
+func main() {
+ A{}.Run()
+ B{}.Run()
+}
+",
+        )
+        .unwrap();
+        let grant = ProjectTrust::inspect(&paths, &root).unwrap().status();
+        set_project_trust(&paths, &root, &grant.revision, true).unwrap();
+        let tool =
+            crate::tools::tools_for_selection_with_paths(Some(&["code_navigate".into()]), paths)
+                .pop()
+                .unwrap();
+        let ctx = crate::tools::ToolContext {
+            cwd: root,
+            ..Default::default()
+        };
+        for (call, def) in [(3, 4), (4, 5)] {
+            for (mode, input, line, col, expected, dest, destcol) in [
+                ("definition", "main.go", call, 6, "types.go", def, 10),
+                ("references", "types.go", def, 10, "main.go", call, 6),
+            ] {
+                let args = json!({"mode":mode,"path":input,"line":line,"column":col});
+                let out = tool
+                    .execute(args, &ctx, tokio_util::sync::CancellationToken::new())
+                    .await
+                    .unwrap();
+                assert!(!out.is_error, "{mode} {input}:{line}: {:?}", out.content);
+                let [crate::llm::ToolResultContentPart::Text { text }] = &out.content[..] else {
+                    panic!("expected a single text result")
+                };
+                let result: serde_json::Value = serde_json::from_str(text).unwrap();
+                assert_eq!(
+                    result["locations"],
+                    json!([{"path":expected,"line":dest,"column":destcol}]),
+                    "{mode} {input}:{line}"
+                );
+            }
         }
     }
 }
