@@ -296,13 +296,13 @@ test("adding a model auto-configures its supported reasoning levels based on mod
 
   await idInput.fill("glm-5.3-flash");
   await expect(reasoningToggle).toBeChecked();
-  await expect(settings.getByRole("combobox", { name: "档位 1" })).toHaveValue("low");
-  await expect(settings.getByRole("combobox", { name: "档位 2" })).toHaveValue("medium");
-  await expect(settings.getByRole("combobox", { name: "档位 3" })).toHaveValue("high");
+  await expect(settings.getByRole("combobox", { name: "档位 1" })).toHaveAttribute("data-value", "low");
+  await expect(settings.getByRole("combobox", { name: "档位 2" })).toHaveAttribute("data-value", "medium");
+  await expect(settings.getByRole("combobox", { name: "档位 3" })).toHaveAttribute("data-value", "high");
 
   await idInput.fill("claude-opus-4-6");
   await expect(reasoningToggle).toBeChecked();
-  await expect(settings.getByRole("combobox", { name: "档位 4" })).toHaveValue("max");
+  await expect(settings.getByRole("combobox", { name: "档位 4" })).toHaveAttribute("data-value", "max");
 
   await idInput.fill("gpt-4o-mini");
   await expect(reasoningToggle).not.toBeChecked();

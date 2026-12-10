@@ -519,6 +519,10 @@ pub fn infer_model_reasoning_profile(model_id: &str) -> (bool, Vec<ReasoningLeve
         return (false, Vec::new());
     }
 
+    if base.starts_with("gpt-oss") {
+        return (true, to_level_options(&["low", "medium", "high"]));
+    }
+
     if base.starts_with("gpt-5.2")
         || base.starts_with("gpt-5.3")
         || base.starts_with("gpt-5.4")
@@ -552,11 +556,7 @@ pub fn infer_model_reasoning_profile(model_id: &str) -> (bool, Vec<ReasoningLeve
         return (true, to_level_options(&["low", "medium", "high"]));
     }
 
-    if base.starts_with("claude-opus-4-6")
-        || base.starts_with("claude-opus-4.6")
-        || base.starts_with("claude-sonnet-4-6")
-        || base.starts_with("claude-sonnet-4.6")
-    {
+    if base.starts_with("claude") && (base.contains("4-6") || base.contains("4.6")) {
         return (true, to_level_options(&["low", "medium", "high", "max"]));
     }
     if base.starts_with("claude-3-7-sonnet")
@@ -595,19 +595,27 @@ pub fn infer_model_reasoning_profile(model_id: &str) -> (bool, Vec<ReasoningLeve
         return (true, to_level_options(&["low", "medium", "high"]));
     }
 
-    if base.starts_with("grok-3-mini") || base.starts_with("grok-4") {
+    if base.starts_with("grok-3-mini")
+        || base.starts_with("grok-4")
+        || base.starts_with("grok-code")
+    {
         return (true, to_level_options(&["low", "high"]));
     }
 
     if base.starts_with("deepseek-reasoner")
         || base.starts_with("deepseek-r1")
+        || base.starts_with("deepseek-v3.1")
+        || base.starts_with("deepseek-v3-1")
+        || base.starts_with("deepseek-v3.2")
+        || base.starts_with("deepseek-v3-2")
+        || base.starts_with("deepseek-v4")
         || base.starts_with("qwq")
         || base.starts_with("qwen3")
-        || base.starts_with("kimi-k2-thinking")
-        || base.starts_with("kimi-k2.5")
+        || base.starts_with("kimi-k1")
+        || base.starts_with("kimi-k2")
         || base.starts_with("kimi-thinking")
-        || base.starts_with("minimax-m1")
-        || base.starts_with("minimax-m2")
+        || base.starts_with("kimi-latest")
+        || base.starts_with("minimax-m")
         || base.starts_with("doubao-seed-1")
         || base.contains("-r1")
         || base.contains("reasoner")
@@ -804,6 +812,34 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["low", "high"]
         );
+
+        let tiers = |id: &str| {
+            infer_model_reasoning_profile(id)
+                .1
+                .iter()
+                .map(|o| o.level.clone())
+                .collect::<Vec<_>>()
+        };
+        for (id, expected) in [
+            ("claude-sonnet-4-5-20250929", vec!["low", "medium", "high"]),
+            ("claude-opus-4-6", vec!["low", "medium", "high", "max"]),
+            ("gpt-5.1-codex-max", vec!["low", "medium", "high", "xhigh"]),
+            ("gpt-oss-120b", vec!["low", "medium", "high"]),
+            (
+                "gemini-3-flash-preview",
+                vec!["minimal", "low", "medium", "high"],
+            ),
+            ("grok-4.1-fast", vec!["low", "high"]),
+            ("grok-code-fast-1", vec!["low", "high"]),
+            ("deepseek-v4.1-flash", vec!["low", "medium", "high"]),
+            ("deepseek-v3.2-exp", vec!["low", "medium", "high"]),
+            ("kimi-k2.5", vec!["low", "medium", "high"]),
+            ("minimax-m2.1", vec!["low", "medium", "high"]),
+            ("glm-4.6", vec!["low", "medium", "high"]),
+            ("qwen3-max", vec!["low", "medium", "high"]),
+        ] {
+            assert_eq!(tiers(id), expected, "{id}");
+        }
 
         let (r_plain, l_plain) = infer_model_reasoning_profile("gpt-4o-mini");
         assert!(!r_plain);

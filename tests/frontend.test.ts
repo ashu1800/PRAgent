@@ -58,6 +58,8 @@ import { applyContextUsage, describeRingArc, getContextBreakdown, withModelConte
 import {
   defaultReasoningLevelsForModel,
   inferModelReasoningProfile,
+  availableReasoningLevels,
+  nextReasoningLevel,
   modelThinkingLevels,
   clampThinkingLevel,
   resolveThinkingLevel,
@@ -2790,6 +2792,41 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
       ["low", "medium", "high", "max"]
     );
     assert.equal(sameReasoningLevels(glm.reasoningLevels, defaultReasoningLevelsForModel("glm-5.4")), true);
+  });
+
+  it("offers only unused reasoning tiers and appends the tier after the last configured one", () => {
+    const levels = (names: string[]) => names.map((level) => ({ level, apiValue: level }));
+    assert.deepEqual(
+      availableReasoningLevels(levels(["low", "high"]), "low"),
+      ["minimal", "low", "medium", "xhigh", "max"]
+    );
+    assert.equal(nextReasoningLevel([]), "minimal");
+    assert.equal(nextReasoningLevel(levels(["low"])), "medium");
+    assert.equal(nextReasoningLevel(levels(["low", "high"])), "xhigh");
+    assert.equal(nextReasoningLevel(levels(["low", "medium", "high"])), "xhigh");
+    assert.equal(nextReasoningLevel(levels(["max"])), null);
+    assert.equal(
+      nextReasoningLevel(levels(["minimal", "low", "medium", "high", "xhigh", "max"])),
+      null
+    );
+    assert.equal(nextReasoningLevel(levels(["custom"])), "minimal");
+  });
+
+  it("preloads reasoning tiers for the built-in vendor families", () => {
+    const tiers = (id: string) => inferModelReasoningProfile(id).reasoningLevels.map((l) => l.level);
+    assert.deepEqual(tiers("claude-sonnet-4-5-20250929"), ["low", "medium", "high"]);
+    assert.deepEqual(tiers("claude-opus-4-6"), ["low", "medium", "high", "max"]);
+    assert.deepEqual(tiers("gpt-5.1-codex-max"), ["low", "medium", "high", "xhigh"]);
+    assert.deepEqual(tiers("gpt-oss-120b"), ["low", "medium", "high"]);
+    assert.deepEqual(tiers("gemini-3-flash-preview"), ["minimal", "low", "medium", "high"]);
+    assert.deepEqual(tiers("grok-4.1-fast"), ["low", "high"]);
+    assert.deepEqual(tiers("grok-code-fast-1"), ["low", "high"]);
+    assert.deepEqual(tiers("deepseek-v4.1-flash"), ["low", "medium", "high"]);
+    assert.deepEqual(tiers("deepseek-v3.2-exp"), ["low", "medium", "high"]);
+    assert.deepEqual(tiers("kimi-k2.5"), ["low", "medium", "high"]);
+    assert.deepEqual(tiers("minimax-m2.1"), ["low", "medium", "high"]);
+    assert.deepEqual(tiers("glm-4.6"), ["low", "medium", "high"]);
+    assert.deepEqual(tiers("qwen3-max"), ["low", "medium", "high"]);
   });
 
   it("summarizes consecutive MCP and custom tools without repeating verbs and formats running args", () => {

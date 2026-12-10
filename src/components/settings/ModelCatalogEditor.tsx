@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -12,6 +12,7 @@ import { useI18n } from "@/lib/i18n";
 import { Checkbox, ToggleSwitch } from "@/components/ui/FormControls";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { ReasoningLevelsEditor } from "./ReasoningLevelsEditor";
+import { ModelImportDialog } from "./ModelImportDialog";
 import {
   defaultReasoningLevelsForModel,
   inferModelReasoningProfile,
@@ -29,8 +30,12 @@ interface ModelCatalogEditorProps {
   showCustomizedSubtitle?: boolean;
 }
 
+/** Defaults for models created by hand or imported from a fetched catalog. */
+export const DEFAULT_CONTEXT_WINDOW = 500_000;
+export const DEFAULT_MAX_TOKENS = 128_000;
+
 export function formatTokenCountK(n?: number): string {
-  const val = n ?? 128_000;
+  const val = n ?? DEFAULT_CONTEXT_WINDOW;
   if (val >= 1000 && val % 1000 === 0) {
     return `${val / 1000}K`;
   }
@@ -77,6 +82,8 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   const [fetchInfo, setFetchInfo] = useState<{ text: string; isError?: boolean } | null>(
     null
   );
+  const [importCandidate, setImportCandidate] = useState<ModelDefinition[] | null>(null);
+  const importExistingIds = useMemo(() => new Set(models.map((m) => m.id)), [models]);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [dragArmedIdx, setDragArmedIdx] = useState<number | null>(null);
   // Keep raw text drafts while typing K-formatted numbers (e.g. "500K")
@@ -188,8 +195,8 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
       name: "",
       reasoning: false,
       input: ["text"],
-      contextWindow: 128_000,
-      maxTokens: 16_000,
+      contextWindow: DEFAULT_CONTEXT_WINDOW,
+      maxTokens: DEFAULT_MAX_TOKENS,
       reasoningLevels: [],
     };
     const uid = getUid(created);
@@ -210,38 +217,12 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
         providerId
       );
       if (!mountedRef.current) return;
-      const latest = latestModelsRef.current;
-      const byId = new Map(latest.map((m) => [m.id, m]));
-      const merged: ModelDefinition[] = [...latest];
-      let added = 0;
-      for (const fm of fetched) {
-        if (!byId.has(fm.id)) {
-          const inferred = inferModelReasoningProfile(fm.id);
-          const fetchedLevels = fm.reasoningLevels ?? [];
-          const reasoning = fetchedLevels.length > 0 ? true : fm.reasoning || inferred.reasoning;
-          const reasoningLevels = !reasoning
-            ? []
-            : fetchedLevels.length > 0
-              ? fetchedLevels
-              : inferred.reasoningLevels.length > 0
-                ? inferred.reasoningLevels
-                : defaultReasoningLevelsForModel(fm.id, protocol);
-          merged.push({
-            ...fm,
-            name: fm.name || fm.id,
-            contextWindow: fm.contextWindow || 128_000,
-            maxTokens: fm.maxTokens || 16_000,
-            input: fm.input || ["text"],
-            reasoning,
-            reasoningLevels,
-          });
-          added++;
-        }
+      if (fetched.length === 0) {
+        setFetchInfo({ text: t("models.fetchCount", { count: 0 }) });
+        return;
       }
-      onChange(merged);
-      setFetchInfo({
-        text: t("models.fetchCount", { count: fetched.length }) + (added > 0 ? ` (+${added})` : ""),
-      });
+      // Fetched models are staged for selection; nothing is written to the provider yet.
+      setImportCandidate(fetched);
     } catch (err) {
       if (!mountedRef.current) return;
       setFetchInfo({ text: String(err), isError: true });
@@ -249,6 +230,42 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
       if (mountedRef.current) {
         setFetching(false);
       }
+    }
+  };
+
+  const handleImportModels = (picked: ModelDefinition[]) => {
+    const latest = latestModelsRef.current;
+    const byId = new Set(latest.map((m) => m.id));
+    const merged: ModelDefinition[] = [...latest];
+    let added = 0;
+    for (const fm of picked) {
+      if (byId.has(fm.id)) continue;
+      const inferred = inferModelReasoningProfile(fm.id);
+      const fetchedLevels = fm.reasoningLevels ?? [];
+      const reasoning = fetchedLevels.length > 0 ? true : fm.reasoning || inferred.reasoning;
+      const reasoningLevels = !reasoning
+        ? []
+        : fetchedLevels.length > 0
+          ? fetchedLevels
+          : inferred.reasoningLevels.length > 0
+            ? inferred.reasoningLevels
+            : defaultReasoningLevelsForModel(fm.id, protocol);
+      merged.push({
+        ...fm,
+        name: fm.name || fm.id,
+        contextWindow: fm.contextWindow || DEFAULT_CONTEXT_WINDOW,
+        maxTokens: fm.maxTokens || DEFAULT_MAX_TOKENS,
+        input: fm.input || ["text"],
+        reasoning,
+        reasoningLevels,
+      });
+      byId.add(fm.id);
+      added++;
+    }
+    if (added > 0) onChange(merged);
+    setImportCandidate(null);
+    if (added > 0) {
+      setFetchInfo({ text: t("models.importedCount", { count: added }) });
     }
   };
 
@@ -428,7 +445,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                             id={`${fieldId}-${ctxKey}`}
                             type="text"
                             value={
-                              tokenDrafts[ctxKey] ?? formatTokenCountK(m.contextWindow ?? 128_000)
+                              tokenDrafts[ctxKey] ?? formatTokenCountK(m.contextWindow ?? DEFAULT_CONTEXT_WINDOW)
                             }
                             onChange={(e) => {
                               const raw = e.target.value;
@@ -441,7 +458,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                             onBlur={(e) => {
                               const parsed = parseTokenCountK(
                                 e.target.value,
-                                m.contextWindow ?? 128_000
+                                m.contextWindow ?? DEFAULT_CONTEXT_WINDOW
                               );
                               setTokenDrafts((prev) => {
                                 const next = { ...prev };
@@ -462,7 +479,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                             id={`${fieldId}-${maxKey}`}
                             type="text"
                           value={
-                            tokenDrafts[maxKey] ?? formatTokenCountK(m.maxTokens ?? 16_000)
+                            tokenDrafts[maxKey] ?? formatTokenCountK(m.maxTokens ?? DEFAULT_MAX_TOKENS)
                           }
                           onChange={(e) => {
                             const raw = e.target.value;
@@ -475,7 +492,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                           onBlur={(e) => {
                             const parsed = parseTokenCountK(
                               e.target.value,
-                              m.maxTokens ?? 16_000
+                              m.maxTokens ?? DEFAULT_MAX_TOKENS
                             );
                             setTokenDrafts((prev) => {
                               const next = { ...prev };
@@ -673,6 +690,14 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
           })()}
         </div>
       )}
+
+      <ModelImportDialog
+        open={importCandidate !== null}
+        models={importCandidate ?? []}
+        existingIds={importExistingIds}
+        onCancel={() => setImportCandidate(null)}
+        onImport={handleImportModels}
+      />
 
       {/* + 添加模型 button */}
       <div>

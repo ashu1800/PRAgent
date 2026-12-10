@@ -37,6 +37,10 @@ test("provider setup keeps connections and draft generation results separate", a
   await expect(settings.getByRole("status").filter({ hasText: "模型列表可访问：" })).toBeVisible();
 
   await settings.getByRole("button", { name: "获取可用模型" }).click();
+  const importDialog = page.getByRole("dialog", { name: "选择要导入的模型" });
+  await expect(importDialog).toBeVisible();
+  await importDialog.getByRole("button", { name: /导入所选/ }).click();
+  await expect(importDialog).toHaveCount(0);
   await settings.getByRole("combobox", { name: "选择要验证的草稿模型" }).selectOption("mock-sonnet");
   await generate.click();
   await expect(settings.getByText("收到模型文本（42 ms）")).toBeVisible();

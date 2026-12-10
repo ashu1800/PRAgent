@@ -2,6 +2,45 @@ import type { ApiProtocol, ReasoningLevelOption, ResolvedModel, ThinkingLevel } 
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
+/** Canonical effort order used by the per-model reasoning tier editor. */
+export const REASONING_LEVEL_ORDER = [
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
+
+/**
+ * Options a tier dropdown may offer: the row's current level plus every unused preset.
+ * Levels already configured on other rows are omitted instead of shown as disabled.
+ */
+export function availableReasoningLevels(
+  configured: readonly ReasoningLevelOption[],
+  current: string
+): string[] {
+  const currentLevel = current.toLowerCase();
+  const used = new Set(configured.map((item) => item.level.toLowerCase()));
+  return REASONING_LEVEL_ORDER.filter((level) => level === currentLevel || !used.has(level));
+}
+
+/**
+ * Next tier to append. It follows the last configured tier in canonical order, so
+ * "low" → "medium" and "high" → "xhigh"; returns null once nothing stronger is left.
+ */
+export function nextReasoningLevel(
+  configured: readonly ReasoningLevelOption[]
+): string | null {
+  const used = new Set(configured.map((item) => item.level.toLowerCase()));
+  const last = configured[configured.length - 1]?.level.toLowerCase();
+  const start = last ? REASONING_LEVEL_ORDER.indexOf(last as (typeof REASONING_LEVEL_ORDER)[number]) : -1;
+  for (let index = start + 1; index < REASONING_LEVEL_ORDER.length; index += 1) {
+    if (!used.has(REASONING_LEVEL_ORDER[index])) return REASONING_LEVEL_ORDER[index];
+  }
+  return null;
+}
+
 function toLevelOptions(levels: readonly string[]): ReasoningLevelOption[] {
   return levels.map((level) => ({ level, apiValue: level }));
 }
@@ -44,6 +83,9 @@ export function inferModelReasoningProfile(modelId: string): InferredReasoningPr
   }
 
   // OpenAI GPT-5 & o-series / Codex reasoning models
+  if (base.startsWith("gpt-oss")) {
+    return { matched: true, reasoning: true, reasoningLevels: toLevelOptions(["low", "medium", "high"]) };
+  }
   if (
     base.startsWith("gpt-5.2") ||
     base.startsWith("gpt-5.3") ||
@@ -77,10 +119,8 @@ export function inferModelReasoningProfile(modelId: string): InferredReasoningPr
 
   // Anthropic Claude 3.7 / 4.x / 4.5 / 4.6 models
   if (
-    base.startsWith("claude-opus-4-6") ||
-    base.startsWith("claude-opus-4.6") ||
-    base.startsWith("claude-sonnet-4-6") ||
-    base.startsWith("claude-sonnet-4.6")
+    base.startsWith("claude") &&
+    (base.includes("4-6") || base.includes("4.6"))
   ) {
     return { matched: true, reasoning: true, reasoningLevels: toLevelOptions(["low", "medium", "high", "max"]) };
   }
@@ -124,7 +164,11 @@ export function inferModelReasoningProfile(modelId: string): InferredReasoningPr
   }
 
   // xAI Grok reasoning models
-  if (base.startsWith("grok-3-mini") || base.startsWith("grok-4")) {
+  if (
+    base.startsWith("grok-3-mini") ||
+    base.startsWith("grok-4") ||
+    base.startsWith("grok-code")
+  ) {
     return { matched: true, reasoning: true, reasoningLevels: toLevelOptions(["low", "high"]) };
   }
 
@@ -132,13 +176,18 @@ export function inferModelReasoningProfile(modelId: string): InferredReasoningPr
   if (
     base.startsWith("deepseek-reasoner") ||
     base.startsWith("deepseek-r1") ||
+    base.startsWith("deepseek-v3.1") ||
+    base.startsWith("deepseek-v3-1") ||
+    base.startsWith("deepseek-v3.2") ||
+    base.startsWith("deepseek-v3-2") ||
+    base.startsWith("deepseek-v4") ||
     base.startsWith("qwq") ||
     base.startsWith("qwen3") ||
-    base.startsWith("kimi-k2-thinking") ||
-    base.startsWith("kimi-k2.5") ||
+    base.startsWith("kimi-k1") ||
+    base.startsWith("kimi-k2") ||
     base.startsWith("kimi-thinking") ||
-    base.startsWith("minimax-m1") ||
-    base.startsWith("minimax-m2") ||
+    base.startsWith("kimi-latest") ||
+    base.startsWith("minimax-m") ||
     base.startsWith("doubao-seed-1") ||
     base.includes("-r1") ||
     base.includes("reasoner") ||

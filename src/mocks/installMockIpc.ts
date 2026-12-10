@@ -971,7 +971,27 @@ export function installMockIpc() {
         case "tray_quit_app":
           return null;
         case "config_fetch_models":
-          return buildConfig(theme).resolvedProviders[0].models;
+          // Deliberately mixed limits: imported models without provider limits must fall back
+          // to the 500K / 128K defaults the settings UI promises.
+          return [
+            {
+              id: "mock-sonnet",
+              name: "Mock Sonnet",
+              reasoning: true,
+              input: ["text", "image"],
+              contextWindow: 200_000,
+              maxTokens: 32_000,
+            },
+            { id: "mock-defaults", name: "Mock Defaults", reasoning: false, input: ["text"] },
+            {
+              id: "mock-large",
+              name: "Mock Large",
+              reasoning: false,
+              input: ["text"],
+              contextWindow: 1_000_000,
+              maxTokens: 64_000,
+            },
+          ];
         case "config_test_provider": {
           const outcome = String(p.baseUrl).includes("invalid-catalog") ? "invalidCatalog" : p.apiKey === "bad-key" ? "authRejected" : "catalogAvailable";
           return { outcome, ok: outcome === "catalogAvailable", statusCode: outcome === "authRejected" ? 401 : 200, latencyMs: 21, modelCount: outcome === "catalogAvailable" ? 1 : null };

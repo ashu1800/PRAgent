@@ -727,14 +727,24 @@ test("reasoning levels hide redundant API values and save explicit mappings", as
   await expect(settings.getByRole("textbox", { name: /API 参数值/ })).toHaveCount(0);
 
   const low = settings.getByRole("combobox", { name: "档位 1" });
-  await expect(low.getByRole("option", { name: "high", exact: true })).toBeDisabled();
+  await low.click();
+  const lowMenu = page.getByRole("listbox", { name: "档位 1" });
+  await expect(lowMenu.getByRole("option", { name: "medium", exact: true })).toBeVisible();
+  // Already configured tiers are omitted instead of rendered as disabled rows.
+  await expect(lowMenu.getByRole("option", { name: "high", exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(lowMenu).toHaveCount(0);
   await lowApi.press("Enter");
   const apiValue = settings.getByRole("textbox", { name: /low 的 API 参数值/ });
   await expect(apiValue).toHaveValue("minimal");
   await apiValue.fill("balanced");
   await lowApi.click();
 
-  await settings.getByRole("combobox", { name: "档位 2" }).selectOption("medium");
+  await settings.getByRole("combobox", { name: "档位 2" }).click();
+  await page
+    .getByRole("listbox", { name: "档位 2" })
+    .getByRole("option", { name: "medium", exact: true })
+    .click();
   await settings.getByRole("button", { name: "保存更改" }).click();
   await expect(settings.getByText("✓ 已保存")).toBeVisible();
   expect(await savedLevels()).toEqual([
@@ -1216,10 +1226,10 @@ test("reasoning slider keeps xhigh and max as distinct selectable stops when bot
   await settings.getByRole("button", { name: "编辑", exact: true }).click();
   await settings.getByRole("button", { name: "Mock Sonnet", exact: true }).click();
 
-  await settings.getByRole("button", { name: "添加档位" }).click();
-  await settings.getByRole("combobox", { name: "档位 3" }).selectOption("xhigh");
-  await settings.getByRole("button", { name: "添加档位" }).click();
-  await settings.getByRole("combobox", { name: "档位 4" }).selectOption("max");
+  await settings.getByRole("button", { name: /添加下一档（xhigh）/ }).click();
+  await expect(settings.getByRole("combobox", { name: "档位 3" })).toHaveAttribute("data-value", "xhigh");
+  await settings.getByRole("button", { name: /添加下一档（max）/ }).click();
+  await expect(settings.getByRole("combobox", { name: "档位 4" })).toHaveAttribute("data-value", "max");
 
   await settings.getByRole("button", { name: "保存更改" }).click();
   await expect(settings.getByText("✓ 已保存")).toBeVisible();
