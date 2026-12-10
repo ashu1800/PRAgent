@@ -520,7 +520,6 @@ export function installMockIpc() {
     message: { role: "user", content: [{ type: "text", text: "旧版路由记录" }], timestamp: Date.now() },
   };
   const mockTaskEvidence = new URLSearchParams(window.location.search).get("taskEvidence");
-  const mockTaskReminders = new URLSearchParams(window.location.search).has("taskReminders");
   let mockTrayLocale = new URLSearchParams(window.location.search).get("locale") || "zh-CN";
   let mockTrayTheme: "system" | "light" | "dark" = theme;
   const mockTaskArtifacts = new Map<string, TaskArtifacts>();
@@ -545,20 +544,6 @@ export function installMockIpc() {
     session.teamView = { enabled: true, tasks: [
       { id: "team-failed", revision: 3, subject: "核对编译测试", description: "", status: "completed", ownerName: "previous-owner", blockedBy: [], writeScopes: [], ready: false, writeScopeWarnings: [] },
       { id: "team-missing", revision: 2, subject: "旧版任务", description: "", status: "completed", blockedBy: [], writeScopes: [], ready: false, writeScopeWarnings: [] },
-    ] };
-  }
-  if (mockTaskReminders) {
-    const at = Date.now();
-    session.timelineView = {
-      activeTreeId: "block-tree", annotations: [], reports: [], error: null,
-      trees: [{ id: "block-tree", title: "验收计划", description: "", createdAt: at, tasks: [{
-        id: "blocked-one", parent: null, title: "等待依赖模块", description: "", status: "blocked",
-        done: [0, 1], timeShare: 1, remaining: null, mode: "serial", note: "", details: "", priority: null,
-        history: [], createdAt: at, updatedAt: at,
-      }] }],
-    };
-    session.teamView = { enabled: true, tasks: [
-      { id: "team-blocked", revision: 1, subject: "等待接口确认", description: "", status: "pending", blockedBy: ["upstream"], writeScopes: [], ready: false, writeScopeWarnings: [] },
     ] };
   }
   if (new URLSearchParams(window.location.search).get("thinking") === "stale") {
@@ -1509,7 +1494,6 @@ export function installMockIpc() {
             activeLeafId: otherAssistantId,
             // Never inherit the previously open conversation's rules.
             rules: resolveMockRules(summary.sessionId)?.rules ?? offRules(),
-            ...(mockTaskReminders ? { timelineView: undefined, teamView: undefined } : {}),
           });
         }
         case "session_switch_branch":
@@ -1541,7 +1525,7 @@ export function installMockIpc() {
           return {
             source,
             available: true,
-            root: isZcode ? "C:\Users\mock\.zcode\cli\db\db.sqlite" : "C:\Users\mock\.dsh\sessions",
+            root: isZcode ? "C:/Users/mock/.zcode/cli/db/db.sqlite" : "C:/Users/mock/.dsh/sessions",
             error: null,
             sessions: [
               {
@@ -1563,6 +1547,16 @@ export function installMockIpc() {
                 preview: "这条会话已经导入过",
                 isChild: false,
                 alreadyImported: true,
+              },
+              {
+                id: isZcode ? "zcode-mock-3" : "session-mock-3",
+                title: isZcode ? "另一个项目的会话" : "另一个项目的 DSH 会话",
+                cwd: "C:/Users/mock/other-project",
+                updatedAt: new Date(Date.now() - 86_400_000).toISOString(),
+                messageCount: 3,
+                preview: "来自另一个文件夹的示例消息",
+                isChild: false,
+                alreadyImported: false,
               },
             ],
           };
@@ -1624,8 +1618,32 @@ export function installMockIpc() {
         case "session_set_label":
         case "session_delete":
           return null;
-        case "subagent_list_tree":
-          return { rootSessionId: session.sessionId, running: 0, limit: 4, subagents: [] };
+        case "subagent_list_tree": {
+          const running = new URLSearchParams(window.location.search).get("subagents") === "running";
+          const now = Date.now();
+          return {
+            rootSessionId: session.sessionId,
+            running: running ? 3 : 0,
+            limit: 4,
+            subagents: running
+              ? [1, 2, 3].map((index) => ({
+                  childId: `mock-subagent-${index}`,
+                  parentSessionId: session.sessionId,
+                  rootSessionId: session.sessionId,
+                  name: `worker-${index}`,
+                  label: `worker-${index}`,
+                  mode: "spawn",
+                  provider: MOCK_PROVIDER,
+                  modelId: MOCK_MODEL,
+                  status: "running",
+                  delegationDepth: 1,
+                  createdAt: now - index * 3_000,
+                  startedAt: now - index * 3_000,
+                  sessionPath: `${MOCK_CWD}/.pragent/sessions/mock-subagent-${index}.jsonl`,
+                }))
+              : [],
+          };
+        }
         case "team_set_enabled": {
           const nextEnabled = Boolean(p.enabled);
           const nextTeam = { ...(session.teamView ?? { tasks: [] }), enabled: nextEnabled };

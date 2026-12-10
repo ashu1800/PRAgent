@@ -35,8 +35,6 @@ pub struct UiPreferences {
     pub workbench_width: u32,
     pub active_workbench_tab: String, // "files" | "changes" | "terminal" | "context"
     #[serde(default = "default_true")]
-    pub session_status_open: bool,
-    #[serde(default = "default_true")]
     pub prefer_local_anthropic_fonts: bool,
     #[serde(default)]
     pub font_family_sans: String,
@@ -85,7 +83,6 @@ impl Default for UiPreferences {
             workbench_open: false,
             workbench_width: 420,
             active_workbench_tab: "files".to_string(),
-            session_status_open: true,
             prefer_local_anthropic_fonts: true,
             font_family_sans: String::new(),
             font_family_mono: String::new(),

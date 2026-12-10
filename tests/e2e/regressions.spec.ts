@@ -228,6 +228,8 @@ test("edits queued text in place and safely restores the original image to the d
   await input.fill("第二条排队文本");
   await input.press("Enter");
   const edit = page.getByRole("button", { name: "编辑排队消息" });
+  // The queue preview collapses to one row by default; expand it to edit both.
+  await page.getByTestId("queue-preview-toggle").click();
   await expect(edit).toHaveCount(2);
 
   await files.setInputFiles({ name: "draft.png", mimeType: "image/png", buffer: png });
@@ -846,21 +848,17 @@ test("new session inherits previous session model and thinking level", async ({ 
   await expect(page.getByRole("button", { name: /Mock Sonnet/i }).first()).toContainText("XHigh");
 });
 
-test("SessionPanel git changes card renders compact filename with trailing line counts", async ({ page }) => {
+test("titlebar branch pill shows aggregate Git line counts without a per-file panel", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
+  const branchPill = page.getByRole("button", {
+    name: /点击查看当前分支变更|View branch changes in workbench/i,
+  });
+  await expect(branchPill).toBeVisible();
+  await expect(branchPill).toContainText("+4");
+  await expect(branchPill).toContainText("-2");
+
   const panel = page.locator("aside:visible").last();
-  const gitTitle = { name: /^(Git 变更|Git changes)$/i };
-  const gitCard = panel.locator("section").filter({ has: page.getByRole("button", gitTitle) });
-  const gitHeader = gitCard.getByRole("button", gitTitle);
-  await expect(gitHeader).toBeVisible();
-  await expect(gitCard.getByText("+4", { exact: true })).toBeVisible();
-  await expect(gitCard.getByText("-2", { exact: true })).toBeVisible();
-  await gitHeader.click();
-  const rowBtn = gitCard.getByRole("button", { name: /format\.ts/ });
-  await expect(rowBtn).toBeVisible();
-  await expect(rowBtn).not.toContainText("src/lib/format.ts");
-  await expect(rowBtn).toContainText("+4");
-  await expect(rowBtn).toContainText("-2");
+  await expect(panel.getByText(/^(Git 变更|Git changes)$/i)).toHaveCount(0);
 });
 
 test("GitHub updater auto-downloads, waits for confirmation, and replaces superseded versions", async ({ page }) => {
@@ -984,67 +982,6 @@ test("Settings Skills management toggles, creates, imports from other agents, an
   await expect(dialog.getByText("/skill:perf-check")).toHaveCount(0);
 });
 
-test("session panel closed state survives session switches and reload", async ({ page }) => {
-  await open(page, "scenario=session&theme=light");
-  const toggle = page.getByRole("button", { name: /^(环境|Environment)$/ });
-  const panelMarker = page.getByText(/^(Git 变更|Git changes)$/i);
-
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
-  await expect(panelMarker).toBeVisible();
-
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-pressed", "false");
-  await expect(panelMarker).toHaveCount(0);
-
-  // The preference must be written before switching sessions.
-  await page.waitForFunction(() => {
-    try {
-      const raw = localStorage.getItem("pragent-mock-ui-prefs");
-      return Boolean(raw && JSON.parse(raw).sessionStatusOpen === false);
-    } catch {
-      return false;
-    }
-  });
-
-  await page.getByRole("button", { name: /长会话压力测试/ }).first().click();
-  await expect(panelMarker).toHaveCount(0);
-  expect(
-    await page.evaluate(() => {
-      const raw = localStorage.getItem("pragent-mock-ui-prefs");
-      return raw ? JSON.parse(raw).sessionStatusOpen : null;
-    })
-  ).toBe(false);
-
-  await page.reload();
-  await expect(page.locator("[data-turn-id]").first()).toBeVisible();
-  await expect(page.getByRole("button", { name: /^(环境|Environment)$/ })).toHaveAttribute(
-    "aria-pressed",
-    "false"
-  );
-  await expect(panelMarker).toHaveCount(0);
-
-  // Reopening is also remembered, not just the closed state.
-  const reopenedToggle = page.getByRole("button", { name: /^(环境|Environment)$/ });
-  await reopenedToggle.click();
-  await expect(reopenedToggle).toHaveAttribute("aria-pressed", "true");
-  await expect(panelMarker).toBeVisible();
-  await page.waitForFunction(() => {
-    try {
-      const raw = localStorage.getItem("pragent-mock-ui-prefs");
-      return Boolean(raw && JSON.parse(raw).sessionStatusOpen === true);
-    } catch {
-      return false;
-    }
-  });
-  await page.reload();
-  await expect(page.locator("[data-turn-id]").first()).toBeVisible();
-  await expect(page.getByRole("button", { name: /^(环境|Environment)$/ })).toHaveAttribute(
-    "aria-pressed",
-    "true"
-  );
-  await expect(panelMarker).toBeVisible();
-});
-
 test("Settings Agent shell selector prioritizes PowerShell 7 and supports preset/custom shell", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
   await page.getByRole("button", { name: /设置|Settings/i }).first().click();
@@ -1066,21 +1003,6 @@ test("Settings Agent shell selector prioritizes PowerShell 7 and supports preset
   await expect(customInput).toHaveValue("D:\\tools\\nu.exe");
   await expect(dialog.getByText(/enabledModels/)).toHaveCount(0);
   await expect(dialog.getByText(/defaultTools/)).toHaveCount(0);
-});
-
-test("Shell process isolation is independent of approval policy", async ({ page }) => {
-  await open(page, "scenario=session&theme=dark");
-  await page.getByRole("button", { name: /设置|Settings/i }).first().click();
-  const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: "Agent", exact: true }).click();
-  const isolation = dialog.getByRole("combobox", { name: /Shell 进程隔离|Shell process isolation/i });
-  const confirm = dialog.getByRole("button", { name: /审批确认|Ask Approval/i });
-  await expect(isolation).toHaveValue("off");
-  await expect(confirm).toHaveAttribute("aria-pressed", "true");
-  await isolation.selectOption("required");
-  await expect(isolation).toHaveValue("required");
-  await expect(confirm).toHaveAttribute("aria-pressed", "true");
-  await expect(dialog.getByText(/Windows 和 macOS|Windows or macOS/)).toBeVisible();
 });
 
 test("Right-click context menu is disabled by default and toggleable in Settings", async ({ page }) => {
@@ -1145,52 +1067,6 @@ test("Settings usage dashboard renders activity, models, and token breakdown", a
   );
 });
 
-test("SessionPanel auto-collapses when window is too narrow and restores when wide enough", async ({ page }) => {
-  await open(page, "scenario=session&theme=dark");
-
-  const sessionAside = page.locator("aside").filter({
-    has: page.getByRole("button", { name: /^(Git 变更|Git changes)$/i }),
-  });
-  const toggleBtn = page.getByRole("button", { name: /^(环境|Environment)$/ });
-
-  await expect(sessionAside).toBeVisible();
-  const initialBox = await sessionAside.boundingBox();
-  expect(initialBox).not.toBeNull();
-  expect(initialBox!.width).toBeGreaterThanOrEqual(300);
-  expect(initialBox!.x + initialBox!.width).toBeLessThanOrEqual(1347);
-
-  // Narrow the window below the threshold needed for sidebar + chat + SessionPanel
-  await page.setViewportSize({ width: 960, height: 800 });
-  await expect(sessionAside).toBeHidden();
-  await expect(toggleBtn).toBeDisabled();
-
-  // Widen the window back: SessionPanel automatically reappears completely
-  await page.setViewportSize({ width: 1347, height: 932 });
-  await expect(sessionAside).toBeVisible();
-  await expect(toggleBtn).toBeEnabled();
-  const restoredBox = await sessionAside.boundingBox();
-  expect(restoredBox).not.toBeNull();
-  expect(restoredBox!.width).toBeGreaterThanOrEqual(300);
-  expect(restoredBox!.x + restoredBox!.width).toBeLessThanOrEqual(1347);
-
-  // Opening the right workbench on a 1200px window also shrinks center width and auto-collapses SessionPanel
-  await page.setViewportSize({ width: 1200, height: 800 });
-  await expect(sessionAside).toBeVisible();
-  await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
-  await expect(sessionAside).toBeHidden();
-
-  // Closing the workbench restores SessionPanel
-  await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
-  await expect(sessionAside).toBeVisible();
-
-  // Respect manual hide across narrow -> wide transitions
-  await toggleBtn.click();
-  await expect(sessionAside).toBeHidden();
-  await page.setViewportSize({ width: 960, height: 800 });
-  await page.setViewportSize({ width: 1347, height: 932 });
-  await expect(sessionAside).toBeHidden();
-});
-
 test("Settings Agent tab configures multi-engine Web Search and runs connectivity test", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
 
@@ -1211,7 +1087,7 @@ test("Settings Agent tab configures multi-engine Web Search and runs connectivit
   await expect(dialog.getByRole("status").filter({ hasText: /401/ })).toBeVisible();
 });
 
-test("Settings Agent tab configures auto-background threshold and Observe/Enforce scheduled rules", async ({ page }) => {
+test("Settings Agent tab configures the auto-background threshold", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
 
   await page.getByRole("button", { name: /设置|Settings/i }).first().click();
@@ -1223,21 +1099,6 @@ test("Settings Agent tab configures auto-background threshold and Observe/Enforc
   await expect(autoBgSelect).toHaveValue("60");
   await autoBgSelect.selectOption("5");
   await expect(autoBgSelect).toHaveValue("5");
-
-  await dialog.getByRole("button", { name: /新建规则|Add rule/i }).click();
-  await dialog.getByLabel(/规则名称|Rule name/i).fill("Nightly check");
-  await dialog.getByLabel(/规则指令|Prompt/i).fill("Inspect README for broken links.");
-  await dialog.getByRole("button", { name: /创建规则|Create rule/i }).click();
-
-  await expect(dialog.getByText("Nightly check")).toBeVisible();
-  await expect(dialog.getByText(/Observe · 仅观察|Observe · Dry-run/i)).toBeVisible();
-
-  await dialog.getByRole("button", { name: /试跑一次|Run once/i }).click();
-  await expect(dialog.getByText(/拟采取行动|Would act/i)).toBeVisible();
-
-  await dialog.getByRole("button", { name: /放行 Enforce|Promote to Enforce/i }).click();
-  await page.getByRole("alertdialog").getByRole("button", { name: /放行 Enforce|Promote to Enforce/i }).click();
-  await expect(dialog.getByText(/Enforce · 已放行|Enforce · Active/i)).toBeVisible();
 });
 
 test("Agent settings use a percentage auto-compaction threshold without a toggle", async ({ page }) => {

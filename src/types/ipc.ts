@@ -703,7 +703,6 @@ export interface UiPreferences {
   workbenchOpen: boolean;
   workbenchWidth: number;
   activeWorkbenchTab: "files" | "changes" | "terminal" | "plan" | "tasks" | "context" | "rules";
-  sessionStatusOpen?: boolean;
   preferLocalAnthropicFonts?: boolean;
   fontFamilySans?: string;
   fontFamilyMono?: string;

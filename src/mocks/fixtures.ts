@@ -207,7 +207,6 @@ export function buildConfig(theme: MockTheme): ConfigBundle {
     workbenchOpen: false,
     workbenchWidth: 420,
     activeWorkbenchTab: "changes",
-    sessionStatusOpen: true,
     groupToolCalls: true,
     lastCwd: MOCK_CWD,
     recentCwds: [MOCK_CWD, "E:/demo/another-repo"],

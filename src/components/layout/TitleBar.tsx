@@ -19,7 +19,6 @@ import {
   Monitor,
   Languages,
   Terminal,
-  Activity,
   ChevronDown,
   ChevronRight,
   ExternalLink,
@@ -37,11 +36,12 @@ import { useUpdateStore } from "@/stores/useUpdateStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { api } from "@/lib/tauri";
 import { deriveFallbackSessionTitle } from "@/lib/agentHelpers";
+import { useGitChangeTotals } from "@/hooks/useGitChangeTotals";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { appToast } from "@/lib/toast";
 import { useI18n } from "@/lib/i18n";
-import { TaskReminders } from "./TaskReminders";
+import { ActivityIsland } from "./ActivityIsland";
 
 const RemoteWorkspaceDialog = lazy(() => import("@/components/workbench/RemoteWorkspaceDialog"));
 const supportsWsl = /Windows/i.test(navigator.userAgent);
@@ -57,9 +57,6 @@ export const TitleBar: React.FC = () => {
   const openSettings = useAppStore((s) => s.openSettings);
   const workbenchOpen = useAppStore((s) => s.workbenchOpen);
   const setWorkbenchOpen = useAppStore((s) => s.setWorkbenchOpen);
-  const sessionStatusOpen = useAppStore((s) => s.sessionStatusOpen);
-  const sessionPanelFits = useAppStore((s) => s.sessionPanelFits);
-  const setSessionStatusOpen = useAppStore((s) => s.setSessionStatusOpen);
   const sessionHistoryLen = useAppStore((s) => s.sessionHistory.length);
   const sessionHistoryIndex = useAppStore((s) => s.sessionHistoryIndex);
   const navigateSessionHistory = useAppStore((s) => s.navigateSessionHistory);
@@ -73,17 +70,11 @@ export const TitleBar: React.FC = () => {
   const sessionId = useSessionStore((s) => s.current?.sessionId);
   const sessionPath = useSessionStore((s) => s.current?.sessionPath);
   const linearEntries = useSessionStore((s) => s.current?.linearEntries);
-  const hasActiveConversation = useSessionStore((s) =>
-    Boolean(
-      s.current?.linearEntries.some(
-        (entry) => entry.kind === "message" && entry.message.role === "user"
-      )
-    )
-  );
   const renameSession = useSessionStore((s) => s.renameSession);
   const deleteSession = useSessionStore((s) => s.deleteSession);
   const cwd = useWorkspaceStore((s) => s.projectCwd);
   const gitBranch = useWorkspaceStore((s) => s.gitDiff?.branch);
+  const gitTotals = useGitChangeTotals();
   const updateStatus = useUpdateStore((s) => s.status);
   const availableUpdate = useUpdateStore((s) => s.availableUpdate);
   const updateProgressPct = useUpdateStore((s) => s.progressPct);
@@ -768,20 +759,33 @@ export const TitleBar: React.FC = () => {
               data-tauri-drag-region="false"
               aria-label={t("titlebar.branchTip")}
               onClick={() => useAppStore.getState().setActiveWorkbenchTab("changes")}
-              className="ml-1.5 hidden lg:inline-flex h-[22px] max-w-[200px] shrink-0 items-center gap-1 rounded-full border-[0.5px] border-bd-subtle bg-surface/75 px-2 text-[11px] text-tx-secondary backdrop-blur-xs shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] transition-colors hover:border-bd-strong hover:bg-hover hover:text-tx-primary cursor-pointer"
+              className="ml-1.5 hidden lg:inline-flex h-[22px] max-w-[260px] shrink-0 items-center gap-1 rounded-full border-[0.5px] border-bd-subtle bg-surface/75 px-2 text-[11px] text-tx-secondary backdrop-blur-xs shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] transition-colors hover:border-bd-strong hover:bg-hover hover:text-tx-primary cursor-pointer"
             >
               {branchName && <GitBranch className="h-3 w-3 shrink-0 text-accent" strokeWidth={1.7} />}
               <span className="truncate font-mono">
                 {branchName ? `${wsName ? `${wsName} · ` : ""}${branchName}` : wsName}
               </span>
+              {(gitTotals.added > 0 || gitTotals.removed > 0) && (
+                <span className="ml-0.5 flex shrink-0 items-center gap-1 font-mono text-[10px] tabular-nums">
+                  {gitTotals.added > 0 ? (
+                    <span className="text-success">+{gitTotals.added}</span>
+                  ) : null}
+                  {gitTotals.removed > 0 ? (
+                    <span className="text-danger">-{gitTotals.removed}</span>
+                  ) : null}
+                </span>
+              )}
+              <ChevronDown className="h-3 w-3 shrink-0 text-tx-tertiary" strokeWidth={1.7} />
             </button>
           </Tooltip>
         );
       })()}
 
-      {/* Layout gap that keeps the window controls away from the title. The whole
-          titlebar is a deep drag region, so this spacer needs no drag attribute. */}
-      <div className="h-full flex-1" />
+      {/* Live background activity sits in the empty titlebar space, island-style.
+          The spacer keeps the window controls away from the title. */}
+      <div className="flex h-full min-w-0 flex-1 items-center justify-center px-2">
+        <ActivityIsland />
+      </div>
 
       {(updateStatus === "ready" ||
         updateStatus === "installing" ||
@@ -855,7 +859,6 @@ export const TitleBar: React.FC = () => {
       )}
 
       <div className="flex shrink-0 items-center gap-0.5">
-        <TaskReminders />
         <Tooltip content={t("header.workbenchTooltip")} side="bottom">
           <button
             type="button"
@@ -867,26 +870,6 @@ export const TitleBar: React.FC = () => {
             <PanelRight className="h-[17px] w-[17px]" strokeWidth={1.5} />
           </button>
         </Tooltip>
-        {hasActiveConversation && (
-          <Tooltip
-            content={sessionPanelFits ? t("session.panel.title") : t("session.panel.tooNarrow")}
-            side="bottom"
-            wrapperClassName="inline-flex"
-          >
-            <button
-              type="button"
-              disabled={!sessionPanelFits}
-              onClick={() => setSessionStatusOpen(!sessionStatusOpen)}
-              className={`${iconButton} ${
-                sessionStatusOpen && sessionPanelFits ? "bg-hover text-accent" : ""
-              }`}
-              aria-label={t("session.panel.title")}
-              aria-pressed={sessionStatusOpen && sessionPanelFits}
-            >
-              <Activity className="h-[17px] w-[17px]" />
-            </button>
-          </Tooltip>
-        )}
       </div>
 
       <div className="mx-1 h-4 w-[0.5px] bg-bd-subtle" />

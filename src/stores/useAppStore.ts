@@ -62,9 +62,6 @@ interface AppStoreState {
   workbenchOpen: boolean;
   workbenchWidth: number;
   activeWorkbenchTab: WorkbenchTab;
-  sessionStatusOpen: boolean;
-  /** Runtime layout fit flag: false when the center canvas cannot fit SessionPanel alongside chat. */
-  sessionPanelFits: boolean;
   transcriptExpanded: boolean;
   groupToolCalls: boolean;
   settingsOpen: boolean;
@@ -94,10 +91,7 @@ interface AppStoreState {
   systemNotifications: boolean;
   experience: ExperiencePrefs;
 
-  hydrateFromPrefs: (
-    prefs: UiPreferences,
-    options?: { preserveSessionPanel?: boolean }
-  ) => void;
+  hydrateFromPrefs: (prefs: UiPreferences) => void;
   setExperiencePrefs: (patch: Partial<ExperiencePrefs>) => void;
   setLocale: (locale: AppLocale) => void;
   setTheme: (theme: "system" | "light" | "dark") => void;
@@ -112,8 +106,6 @@ interface AppStoreState {
   setWorkbenchOpen: (open: boolean) => void;
   setWorkbenchWidth: (width: number) => void;
   setActiveWorkbenchTab: (tab: WorkbenchTab) => void;
-  setSessionStatusOpen: (open: boolean) => void;
-  setSessionPanelFits: (fits: boolean) => void;
   toggleTranscriptExpanded: () => void;
   setGroupToolCalls: (enabled: boolean) => void;
   openSettings: (section?: SettingsSection) => void;
@@ -401,8 +393,6 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   workbenchOpen: false,
   workbenchWidth: 420,
   activeWorkbenchTab: "files",
-  sessionStatusOpen: true,
-  sessionPanelFits: true,
   transcriptExpanded: false,
   groupToolCalls: true,
   settingsOpen: false,
@@ -444,7 +434,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     set({ experience: next });
   },
 
-  hydrateFromPrefs(prefs, options) {
+  hydrateFromPrefs(prefs) {
     const clampedFontSize = Number.isFinite(prefs.fontSize)
       ? Math.max(12, Math.min(17, prefs.fontSize))
       : 14;
@@ -480,9 +470,6 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       workbenchOpen: prefs.workbenchOpen,
       workbenchWidth: Math.max(320, Math.min(900, prefs.workbenchWidth || 420)),
       activeWorkbenchTab: prefs.activeWorkbenchTab || "files",
-      sessionStatusOpen: options?.preserveSessionPanel
-        ? get().sessionStatusOpen
-        : prefs.sessionStatusOpen ?? true,
       groupToolCalls: prefs.groupToolCalls ?? true,
       lastCwd: prefs.lastCwd,
       recentCwds: prefs.recentCwds || [],
@@ -574,17 +561,6 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   setActiveWorkbenchTab(tab) {
     set({ activeWorkbenchTab: tab, workbenchOpen: true });
     get().persistPrefs();
-  },
-
-  setSessionStatusOpen(open) {
-    set({ sessionStatusOpen: open });
-    get().persistPrefs();
-  },
-
-  setSessionPanelFits(fits) {
-    if (get().sessionPanelFits !== fits) {
-      set({ sessionPanelFits: fits });
-    }
   },
 
   toggleTranscriptExpanded() {
@@ -874,7 +850,6 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       workbenchOpen: s.workbenchOpen,
       workbenchWidth: s.workbenchWidth,
       activeWorkbenchTab: s.activeWorkbenchTab,
-      sessionStatusOpen: s.sessionStatusOpen,
       groupToolCalls: s.groupToolCalls,
       lastCwd: s.lastCwd,
       recentCwds: s.recentCwds,

@@ -3234,13 +3234,7 @@ html:not([data-palette]) .pragent-turn-nav-index,
   border-color: color-mix(in srgb, var(--ui-accent) 24%, var(--ui-border-subtle));
 }
 
-/* SessionPanel inspector cards & Message bookmark badges */
-[data-palette="deepseek"] .pragent-session-card {
-  border-top: 1.5px solid color-mix(in srgb, var(--ui-accent) 30%, var(--ui-border-card));
-}
-[data-theme="dark"][data-palette="dusk"] .pragent-session-card {
-  box-shadow: inset 0 1px 0 rgba(195, 175, 255, 0.12), var(--dsw-shadow-composer);
-}
+/* Message bookmark badges */
 [data-palette="parchment"] .pragent-bookmark-pill {
   border-radius: 3px 999px 999px 3px;
   box-shadow: inset 2px 0 0 var(--ui-accent);

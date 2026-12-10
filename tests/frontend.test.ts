@@ -116,12 +116,6 @@ import {
   markCollapseBusy,
   resetUserLayoutIntent,
 } from "../src/lib/layoutIntent.ts";
-import {
-  canFitSessionPanel,
-  DEFAULT_SESSION_PANEL_WIDTH,
-  MIN_CHAT_WIDTH_FOR_SESSION_PANEL,
-  SESSION_PANEL_FIT_HYSTERESIS,
-} from "../src/lib/layout.ts";
 import { filterAndRankPaletteItems } from "../src/lib/commandPalette.ts";
 import { appToast, useToastStore } from "../src/lib/toast.ts";
 import { peekHighlightedHtml, resolveShikiThemeName } from "../src/lib/shiki.ts";
@@ -2301,22 +2295,6 @@ describe("streamSlide and collapse busy guards", () => {
   });
 });
 
-describe("canFitSessionPanel", () => {
-  it("requires center width >= panelWidth + MIN_CHAT_WIDTH_FOR_SESSION_PANEL", () => {
-    const threshold = DEFAULT_SESSION_PANEL_WIDTH + MIN_CHAT_WIDTH_FOR_SESSION_PANEL;
-    assert.equal(canFitSessionPanel(threshold), true);
-    assert.equal(canFitSessionPanel(threshold - 1), false);
-    assert.equal(canFitSessionPanel(threshold + 200), true);
-  });
-
-  it("supports custom panel widths and rejects invalid numbers", () => {
-    assert.equal(canFitSessionPanel(750, 250), true);
-    assert.equal(canFitSessionPanel(749, 250), false);
-    assert.equal(canFitSessionPanel(Number.NaN), false);
-    assert.equal(canFitSessionPanel(1000, 0), false);
-  });
-});
-
 describe("Attention Budget & Background Wake Helpers", () => {
   it("prioritizes immediate human-decision reminders ahead of background blockers", () => {
     const unsorted: TaskReminderItem[] = [
@@ -2547,33 +2525,6 @@ describe("userMessageLayout", () => {
 });
 
 describe("UX polish, layout hysteresis, command palette, and toast queue", () => {
-  it("applies hysteresis band to canFitSessionPanel when currentlyFits is provided", () => {
-    const threshold = DEFAULT_SESSION_PANEL_WIDTH + MIN_CHAT_WIDTH_FOR_SESSION_PANEL;
-    // Without hysteresis, boundary switches strictly at threshold.
-    assert.equal(canFitSessionPanel(threshold, DEFAULT_SESSION_PANEL_WIDTH), true);
-    assert.equal(canFitSessionPanel(threshold - 1, DEFAULT_SESSION_PANEL_WIDTH), false);
-
-    // When currently mounted, tolerates shrinking up to SESSION_PANEL_FIT_HYSTERESIS px.
-    assert.equal(
-      canFitSessionPanel(threshold - SESSION_PANEL_FIT_HYSTERESIS, DEFAULT_SESSION_PANEL_WIDTH, true),
-      true
-    );
-    assert.equal(
-      canFitSessionPanel(threshold - SESSION_PANEL_FIT_HYSTERESIS - 1, DEFAULT_SESSION_PANEL_WIDTH, true),
-      false
-    );
-
-    // When currently hidden, requires clearing threshold + hysteresis before remounting.
-    assert.equal(
-      canFitSessionPanel(threshold + SESSION_PANEL_FIT_HYSTERESIS - 1, DEFAULT_SESSION_PANEL_WIDTH, false),
-      false
-    );
-    assert.equal(
-      canFitSessionPanel(threshold + SESSION_PANEL_FIT_HYSTERESIS, DEFAULT_SESSION_PANEL_WIDTH, false),
-      true
-    );
-  });
-
   it("ranks command palette items by priorityBoost and query prefix matches", () => {
     const items = [
       { id: "a", category: "session" as const, title: "Fix login", subtitle: "web", priorityBoost: 10 },

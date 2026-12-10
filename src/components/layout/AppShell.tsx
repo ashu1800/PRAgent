@@ -1,20 +1,14 @@
-import React, { useEffect, useLayoutEffect, useRef } from "react";
+import React, { useEffect } from "react";
 import { DEFAULT_HOTKEYS, type HotkeyAction, useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { appToast } from "@/lib/toast";
 import { filterScopedModels } from "@/lib/agentHelpers";
-import {
-  canFitSessionPanel,
-  DEFAULT_SESSION_PANEL_WIDTH,
-  readCssPixelVar,
-} from "@/lib/layout";
 import { TitleBar } from "./TitleBar";
 import { LeftSidebar } from "./LeftSidebar";
 import { RightWorkbench } from "./RightWorkbench";
 import { ChatView } from "@/components/chat/ChatView";
-import { SessionPanel } from "@/components/chat/SessionPanel";
 import { useBackgroundJobCallbacks } from "@/hooks/useBackgroundJobCallbacks";
 
 function matchesHotkey(e: KeyboardEvent, combo: string): boolean {
@@ -49,8 +43,6 @@ export const AppShell: React.FC = () => {
   const setWorkbenchOpen = useAppStore((s) => s.setWorkbenchOpen);
   const setTreeModalOpen = useAppStore((s) => s.setTreeModalOpen);
   const openSettings = useAppStore((s) => s.openSettings);
-  const setSessionPanelFits = useAppStore((s) => s.setSessionPanelFits);
-  const centerCanvasRef = useRef<HTMLDivElement>(null);
 
   const sessionPath = useSessionStore((s) => s.current?.sessionPath);
   const isEmptySession = useSessionStore(
@@ -200,13 +192,7 @@ export const AppShell: React.FC = () => {
 
       if (matchesHotkey(e, resolved.toggleWorkbench)) {
         e.preventDefault();
-        if (appState.workbenchOpen) {
-          setWorkbenchOpen(false);
-        } else if (appState.sessionStatusOpen) {
-          appState.setSessionStatusOpen(false);
-        } else {
-          setWorkbenchOpen(true);
-        }
+        setWorkbenchOpen(!appState.workbenchOpen);
       } else if (matchesHotkey(e, resolved.toggleDiffPane)) {
         e.preventDefault();
         if (appState.workbenchOpen && appState.activeWorkbenchTab === "changes") {
@@ -294,41 +280,6 @@ export const AppShell: React.FC = () => {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [hotkeys, setWorkbenchOpen, setTreeModalOpen, openSettings]);
 
-  useLayoutEffect(() => {
-    const el = centerCanvasRef.current;
-    if (!el) return;
-
-    const measure = (width: number) => {
-      if (width <= 0) {
-        setSessionPanelFits(false);
-        return;
-      }
-      const panelWidth = readCssPixelVar(
-        document.documentElement,
-        "--ui-details-w",
-        DEFAULT_SESSION_PANEL_WIDTH
-      );
-      const currentFits = useAppStore.getState().sessionPanelFits;
-      setSessionPanelFits(canFitSessionPanel(width, panelWidth, currentFits));
-    };
-
-    measure(el.clientWidth);
-
-    if (typeof ResizeObserver === "undefined") {
-      const onResize = () => measure(el.clientWidth);
-      window.addEventListener("resize", onResize);
-      return () => window.removeEventListener("resize", onResize);
-    }
-
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[entries.length - 1];
-      const nextWidth = entry ? entry.contentRect.width : el.clientWidth;
-      measure(nextWidth);
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [setSessionPanelFits]);
-
   const isHeroPhase = isEmptySession;
 
   return (
@@ -357,13 +308,9 @@ export const AppShell: React.FC = () => {
         )}
 
         {/* Center Canvas (borderless against sidebar; background contrast only) */}
-        <div
-          ref={centerCanvasRef}
-          className="relative flex flex-1 min-w-0 flex-col bg-canvas overflow-hidden"
-        >
+        <div className="relative flex flex-1 min-w-0 flex-col bg-canvas overflow-hidden">
           <div className="flex min-h-0 min-w-0 flex-1">
             <ChatView isHeroPhase={isHeroPhase} />
-            <SessionPanel />
           </div>
         </div>
 

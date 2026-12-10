@@ -58,23 +58,22 @@ test("hides background job completion notices from chat body while keeping subag
   await expect(page.getByText(/bash-hidden-1/)).toHaveCount(0);
 });
 
-test("session panel background card lists running shell jobs instead of reporting none", async ({
-  page,
-}) => {
-  await page.goto("/?scenario=session&jobs=sample");
-  const panel = page.locator("aside:visible").last();
-  const header = panel.getByRole("button", { name: /后台任务|Background tasks/ });
-  await expect(header).toBeVisible();
-  // The mock seeds one running job; the card used to count only in-turn tools and showed 0.
-  await expect(header).toContainText("1");
+test("titlebar activity island lists live jobs and subagents on hover", async ({ page }) => {
+  await page.goto("/?scenario=session&jobs=sample&subagents=running");
+  const island = page.getByRole("button", { name: /后台活动|Background activity/ });
+  await expect(island).toBeVisible();
+  await expect(island).toContainText(/子智能体|Subagents/);
+  await expect(island).toContainText(/后台进程|Background processes/);
 
-  await header.click();
-  const row = panel.getByRole("button", { name: /pnpm test --watch/ });
-  await expect(row).toBeVisible();
-  await expect(panel.getByText(/无后台任务|No background tasks/)).toHaveCount(0);
+  await island.hover();
+  const popover = page.getByRole("dialog", { name: /后台活动|Background activity/ });
+  await expect(popover).toBeVisible();
+  await expect(popover).toContainText("worker-1");
+  await expect(popover).toContainText("pnpm test --watch");
+  await expect(popover).toContainText("build-worker");
 
-  // The row leads to the job's output/stop controls.
-  await row.click();
+  // The job row leads to its output/stop controls.
+  await popover.getByRole("button", { name: /pnpm test --watch/ }).click();
   await expect(page.getByRole("region", { name: "Shell 后台作业" })).toBeVisible();
 });
 
@@ -106,9 +105,10 @@ test("a detached job that finishes calls the model back with a hidden completion
   // ambiguity now that the transcript holds more than one user message).
   await expect(page.locator('[data-user-bubble]:has-text("background_job_completed")')).toHaveCount(0);
   await expect(page.locator('[data-user-bubble]:has-text("pnpm run build:slow")')).toHaveCount(0);
-  // The job is finished, so it must no longer count as running in the panel.
-  const panel = page.locator("aside:visible").last();
-  await expect(panel.getByRole("button", { name: /后台任务|Background tasks/ })).toContainText("0");
+  // The job is finished, so it must no longer count as running in the titlebar island.
+  await expect(
+    page.getByRole("button", { name: /后台活动|Background activity/ })
+  ).toHaveCount(0);
 });
 
 test("a job finishing mid-run wakes the model silently instead of queueing a visible prompt", async ({

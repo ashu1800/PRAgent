@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Database,
+  Folder,
   Import as ImportIcon,
   Loader2,
   RefreshCw,
@@ -20,6 +21,7 @@ import type {
   SessionImportResult,
   SessionImportScan,
   SessionImportSource,
+  SessionImportSummary,
   SessionImportTarget,
 } from "@/types/ipc";
 
@@ -39,6 +41,14 @@ function formatUpdatedAt(value: string): string {
   });
 }
 
+function folderLabel(cwd: string): string {
+  const parts = cwd.split(/[\\/]+/).filter(Boolean);
+  return parts[parts.length - 1] ?? cwd;
+}
+
+// A NUL byte cannot appear in a workspace path, so it is safe as the "all folders" key.
+const ALL_FOLDERS = "\u0000";
+
 export const SessionImportModal: React.FC = () => {
   const { t } = useI18n();
   const setOpen = useAppStore((s) => s.setSessionImportOpen);
@@ -47,6 +57,7 @@ export const SessionImportModal: React.FC = () => {
   const [scans, setScans] = useState<Partial<Record<SessionImportSource, SessionImportScan>>>({});
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState("");
+  const [folder, setFolder] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [target, setTarget] = useState<SessionImportTarget>("original");
   const [busy, setBusy] = useState(false);
@@ -79,16 +90,45 @@ export const SessionImportModal: React.FC = () => {
 
   const report = scans[source];
   const sessions = useMemo(() => report?.sessions ?? [], [report]);
+  const folderGroups = useMemo(() => {
+    const groups = new Map<string, SessionImportSummary[]>();
+    for (const session of sessions) {
+      const key = session.cwd || "";
+      const entries = groups.get(key);
+      if (entries) entries.push(session);
+      else groups.set(key, [session]);
+    }
+    return [...groups.entries()]
+      .map(([key, entries]) => ({
+        key,
+        label: key ? folderLabel(key) : "",
+        entries,
+        latest: entries.reduce((latest, session) => {
+          const time = new Date(session.updatedAt).getTime();
+          return Number.isFinite(time) ? Math.max(latest, time) : latest;
+        }, 0),
+      }))
+      .sort((a, b) => b.latest - a.latest || a.label.localeCompare(b.label));
+  }, [sessions]);
+  const activeFolder = useMemo(() => {
+    if (folder === ALL_FOLDERS) return ALL_FOLDERS;
+    if (folder !== null && folderGroups.some((group) => group.key === folder)) return folder;
+    return folderGroups[0]?.key ?? ALL_FOLDERS;
+  }, [folder, folderGroups]);
   const visibleSessions = useMemo(() => {
+    const scoped =
+      activeFolder === ALL_FOLDERS
+        ? sessions
+        : sessions.filter((session) => (session.cwd || "") === activeFolder);
     const needle = query.trim().toLowerCase();
-    if (!needle) return sessions;
-    return sessions.filter(
+    if (!needle) return scoped;
+    return scoped.filter(
       (session) =>
         session.title.toLowerCase().includes(needle) ||
         session.cwd.toLowerCase().includes(needle) ||
         session.preview.toLowerCase().includes(needle)
     );
-  }, [query, sessions]);
+  }, [activeFolder, query, sessions]);
   const selectable = useMemo(
     () => visibleSessions.filter((session) => !session.alreadyImported),
     [visibleSessions]
@@ -116,6 +156,7 @@ export const SessionImportModal: React.FC = () => {
     if (next === source) return;
     setSource(next);
     setQuery("");
+    setFolder(null);
     setActionError(null);
     if (!scans[next]) void scan(next);
     else setSelected(new Set());
@@ -187,9 +228,6 @@ export const SessionImportModal: React.FC = () => {
                 {t("sessionImport.title")}
               </h2>
             </div>
-            <p className="mt-1 text-[11.5px] leading-relaxed text-tx-muted">
-              {t("sessionImport.desc")}
-            </p>
           </div>
           <button
             type="button"
@@ -304,128 +342,215 @@ export const SessionImportModal: React.FC = () => {
           </span>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
-          {actionError ? (
-            <div className="m-2 flex items-start gap-2 rounded-lg border border-danger/30 bg-danger-bg px-3 py-2 text-[11.5px] text-danger">
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span className="min-w-0 break-words">{actionError}</span>
-            </div>
-          ) : null}
-
-          {result ? (
-            <div className="mx-2 mb-2 rounded-lg border border-bd-subtle bg-canvas px-3 py-2 text-[11.5px]">
-              <div className="flex items-center gap-1.5 text-success">
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                <span>
-                  {t("sessionImport.success", {
-                    count: String(result.imported.length),
-                  })}
-                </span>
+        <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
+          {folderGroups.length > 0 ? (
+            <nav
+              aria-label={t("sessionImport.folders")}
+              data-testid="session-import-folders"
+              className="flex shrink-0 gap-1 overflow-x-auto border-b border-bd-subtle px-2 py-2 sm:w-56 sm:flex-col sm:overflow-x-hidden sm:overflow-y-auto sm:border-b-0 sm:border-r"
+            >
+              <div className="hidden px-2 pb-1 text-[10.5px] font-medium text-tx-muted sm:block">
+                {t("sessionImport.folders")}
               </div>
-              {result.failed.length > 0 ? (
-                <div className="mt-1.5 space-y-1 text-danger">
-                  {result.failed.map((failure) => (
-                    <div key={failure.id} className="break-words">
-                      {failure.title}: {failure.error}
-                    </div>
-                  ))}
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-
-          {loading && !report ? (
-            <div className="flex items-center justify-center gap-2 py-12 text-tx-muted">
-              <Loader2 className="h-4 w-4 animate-spin text-accent" />
-              <span>{t("sessionImport.scanning")}</span>
-            </div>
-          ) : report && !report.available ? (
-            <div className="mx-2 rounded-lg border border-dashed border-bd-subtle px-4 py-8 text-center text-[11.5px] text-tx-muted">
-              {t("sessionImport.unavailable", {
-                source: t(
-                  source === "zcode"
-                    ? "sessionImport.source.zcode"
-                    : "sessionImport.source.dsh"
-                ),
-              })}
-            </div>
-          ) : report && report.error ? (
-            <div className="mx-2 rounded-lg border border-danger/30 bg-danger-bg px-4 py-6 text-center text-[11.5px] text-danger">
-              {report.error}
-            </div>
-          ) : visibleSessions.length === 0 ? (
-            <div className="mx-2 rounded-lg border border-dashed border-bd-subtle px-4 py-8 text-center text-[11.5px] text-tx-muted">
-              {t("sessionImport.noSessions")}
-            </div>
-          ) : (
-            <div className="space-y-1">
-              {visibleSessions.map((session) => {
-                const checked = selected.has(session.id);
-                const disabled = session.alreadyImported;
+              <button
+                type="button"
+                onClick={() => setFolder(ALL_FOLDERS)}
+                aria-pressed={activeFolder === ALL_FOLDERS}
+                data-testid="session-import-folder-all"
+                className={`flex min-w-0 shrink-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors sm:w-full ${
+                  activeFolder === ALL_FOLDERS
+                    ? "bg-accent-subtle/60 text-tx-primary"
+                    : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
+                }`}
+              >
+                <Folder
+                  className={`h-3.5 w-3.5 shrink-0 ${activeFolder === ALL_FOLDERS ? "text-accent" : "text-tx-tertiary"}`}
+                  strokeWidth={1.7}
+                />
+                <span className="min-w-0 flex-1 truncate text-[12px] font-medium">
+                  {t("sessionImport.allFolders")}
+                </span>
+                <span className="shrink-0 text-[10px] tabular-nums text-tx-muted">
+                  {sessions.length}
+                </span>
+              </button>
+              {folderGroups.map((group) => {
+                const active = activeFolder === group.key;
+                const label = group.label || t("sessionImport.unknownFolder");
                 return (
-                  <label
-                    key={session.id}
-                    data-testid={`session-import-row-${session.id}`}
-                    className={`flex items-start gap-3 rounded-lg border px-3 py-2.5 transition-colors ${
-                      disabled
-                        ? "cursor-default border-transparent opacity-65"
-                        : checked
-                          ? "cursor-pointer border-accent/40 bg-accent-subtle/40"
-                          : "cursor-pointer border-transparent hover:border-bd-subtle hover:bg-hover/60"
+                  <button
+                    key={group.key}
+                    type="button"
+                    onClick={() => setFolder(group.key)}
+                    aria-pressed={active}
+                    data-testid="session-import-folder"
+                    data-folder={group.key}
+                    className={`flex min-w-0 shrink-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors sm:w-full sm:items-start sm:py-2 ${
+                      active
+                        ? "bg-accent-subtle/60 text-tx-primary"
+                        : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
                     }`}
                   >
-                    <span className="mt-0.5">
-                      <Checkbox
-                        checked={checked}
-                        disabled={disabled}
-                        onChange={() => toggle(session.id)}
-                        ariaLabel={session.title}
-                      />
-                    </span>
+                    <Folder
+                      className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${active ? "text-accent" : "text-tx-tertiary"}`}
+                      strokeWidth={1.7}
+                    />
                     <span className="min-w-0 flex-1">
-                      <span className="flex flex-wrap items-center gap-1.5">
-                        <span className="truncate text-[12.5px] font-medium text-tx-primary">
-                          {session.title}
+                      <span className="flex items-center justify-between gap-2">
+                        <span className="truncate text-[12px] font-medium">{label}</span>
+                        <span className="shrink-0 text-[10px] tabular-nums text-tx-muted">
+                          {group.entries.length}
                         </span>
-                        {session.alreadyImported ? (
-                          <span className="rounded bg-active px-1.5 py-0 text-[10px] text-tx-muted">
-                            {t("sessionImport.importedBadge")}
-                          </span>
-                        ) : null}
-                        {session.isChild ? (
-                          <span className="rounded bg-warning-bg px-1.5 py-0 text-[10px] text-warning">
-                            {t("sessionImport.childBadge")}
-                          </span>
-                        ) : null}
                       </span>
-                      <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-tx-muted">
-                        <span className="truncate font-mono" title={session.cwd}>
-                          {session.cwd}
-                        </span>
-                        {session.messageCount > 0 ? (
-                          <>
-                            <span>·</span>
-                            <span>
-                              {t("sessionImport.messageCount", {
-                                count: String(session.messageCount),
-                              })}
-                            </span>
-                          </>
-                        ) : null}
-                        <span>·</span>
-                        <span>{formatUpdatedAt(session.updatedAt)}</span>
+                      <span
+                        className="mt-0.5 hidden truncate font-mono text-[10px] text-tx-muted sm:block"
+                        title={group.key || undefined}
+                      >
+                        {group.key || t("sessionImport.unknownFolder")}
                       </span>
-                      {session.preview ? (
-                        <span className="mt-1 line-clamp-2 block text-[11px] leading-relaxed text-tx-secondary">
-                          {session.preview}
-                        </span>
-                      ) : null}
                     </span>
-                  </label>
+                  </button>
                 );
               })}
-            </div>
-          )}
+            </nav>
+          ) : null}
+
+          <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
+            {actionError ? (
+              <div className="m-2 flex items-start gap-2 rounded-lg border border-danger/30 bg-danger-bg px-3 py-2 text-[11.5px] text-danger">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span className="min-w-0 break-words">{actionError}</span>
+              </div>
+            ) : null}
+
+            {result ? (
+              <div className="mx-2 mb-2 rounded-lg border border-bd-subtle bg-canvas px-3 py-2 text-[11.5px]">
+                <div className="flex items-center gap-1.5 text-success">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  <span>
+                    {t("sessionImport.success", {
+                      count: String(result.imported.length),
+                    })}
+                  </span>
+                </div>
+                {result.failed.length > 0 ? (
+                  <div className="mt-1.5 space-y-1 text-danger">
+                    {result.failed.map((failure) => (
+                      <div key={failure.id} className="break-words">
+                        {failure.title}: {failure.error}
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            {activeFolder !== ALL_FOLDERS && activeFolder ? (
+              <div className="mb-2 flex items-center gap-1.5 px-1 text-[10.5px] text-tx-muted">
+                <Folder className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span className="truncate font-mono" title={activeFolder}>
+                  {activeFolder}
+                </span>
+              </div>
+            ) : null}
+
+            {loading && !report ? (
+              <div className="flex items-center justify-center gap-2 py-12 text-tx-muted">
+                <Loader2 className="h-4 w-4 animate-spin text-accent" />
+                <span>{t("sessionImport.scanning")}</span>
+              </div>
+            ) : report && !report.available ? (
+              <div className="mx-2 rounded-lg border border-dashed border-bd-subtle px-4 py-8 text-center text-[11.5px] text-tx-muted">
+                {t("sessionImport.unavailable", {
+                  source: t(
+                    source === "zcode"
+                      ? "sessionImport.source.zcode"
+                      : "sessionImport.source.dsh"
+                  ),
+                })}
+              </div>
+            ) : report && report.error ? (
+              <div className="mx-2 rounded-lg border border-danger/30 bg-danger-bg px-4 py-6 text-center text-[11.5px] text-danger">
+                {report.error}
+              </div>
+            ) : visibleSessions.length === 0 ? (
+              <div className="mx-2 rounded-lg border border-dashed border-bd-subtle px-4 py-8 text-center text-[11.5px] text-tx-muted">
+                {t("sessionImport.noSessions")}
+              </div>
+            ) : (
+              <div className="space-y-1">
+                {visibleSessions.map((session) => {
+                  const checked = selected.has(session.id);
+                  const disabled = session.alreadyImported;
+                  return (
+                    <label
+                      key={session.id}
+                      data-testid={`session-import-row-${session.id}`}
+                      className={`flex items-start gap-3 rounded-lg border px-3 py-2.5 transition-colors ${
+                        disabled
+                          ? "cursor-default border-transparent opacity-65"
+                          : checked
+                            ? "cursor-pointer border-accent/40 bg-accent-subtle/40"
+                            : "cursor-pointer border-transparent hover:border-bd-subtle hover:bg-hover/60"
+                      }`}
+                    >
+                      <span className="mt-0.5">
+                        <Checkbox
+                          checked={checked}
+                          disabled={disabled}
+                          onChange={() => toggle(session.id)}
+                          ariaLabel={session.title}
+                        />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate text-[12.5px] font-medium text-tx-primary">
+                            {session.title}
+                          </span>
+                          {session.alreadyImported ? (
+                            <span className="rounded bg-active px-1.5 py-0 text-[10px] text-tx-muted">
+                              {t("sessionImport.importedBadge")}
+                            </span>
+                          ) : null}
+                          {session.isChild ? (
+                            <span className="rounded bg-warning-bg px-1.5 py-0 text-[10px] text-warning">
+                              {t("sessionImport.childBadge")}
+                            </span>
+                          ) : null}
+                        </span>
+                        <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-tx-muted">
+                          {activeFolder === ALL_FOLDERS && session.cwd ? (
+                            <>
+                              <span className="truncate font-mono" title={session.cwd}>
+                                {session.cwd}
+                              </span>
+                              <span>·</span>
+                            </>
+                          ) : null}
+                          {session.messageCount > 0 ? (
+                            <>
+                              <span>
+                                {t("sessionImport.messageCount", {
+                                  count: String(session.messageCount),
+                                })}
+                              </span>
+                              <span>·</span>
+                            </>
+                          ) : null}
+                          <span>{formatUpdatedAt(session.updatedAt)}</span>
+                        </span>
+                        {session.preview ? (
+                          <span className="mt-1 line-clamp-2 block text-[11px] leading-relaxed text-tx-secondary">
+                            {session.preview}
+                          </span>
+                        ) : null}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="flex items-center justify-between gap-3 border-t-[0.5px] border-bd-divider px-5 py-3">
