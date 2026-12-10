@@ -130,3 +130,15 @@ test("a job finishing mid-run wakes the model silently instead of queueing a vis
     page.getByRole("status").filter({ hasText: /正在处理|Working/ })
   ).toBeVisible();
 });
+
+test("shows jobs without a recorded outcome and never offers to re-attach or stop them", async ({ page }) => {
+  await page.goto("/?scenario=session&jobs=recovered");
+  await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
+  await page.getByRole("tab", { name: "任务", exact: true }).click();
+  const recovered = page.getByRole("region", { name: "上次未正常结束的作业" });
+  await expect(recovered).toContainText("结果未知");
+  await expect(recovered).toContainText("pnpm test --watch");
+  await expect(recovered.getByRole("button", { name: "停止作业", exact: true })).toHaveCount(0);
+  await recovered.getByRole("button", { name: /pnpm test --watch/ }).click();
+  await expect(recovered).toContainText("✓ first.test.ts");
+});

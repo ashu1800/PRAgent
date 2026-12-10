@@ -3,6 +3,7 @@ import type {
   AgentStreamEvent,
   ApiProtocol,
   BashJobReceipt,
+  BashJobRecovered,
   BashJobSnapshot,
   BashJobSummary,
   CliStartupOptions,
@@ -230,6 +231,10 @@ export const api = {
 
   jobsReceipts(sessionId: string): Promise<BashJobReceipt[]> {
     return invoke("jobs_receipts", { sessionId });
+  },
+
+  jobsRecovered(sessionId: string): Promise<BashJobRecovered[]> {
+    return invoke("jobs_recovered", { sessionId });
   },
 
   agentRunReport(sessionId: string): Promise<RunReport | null> {

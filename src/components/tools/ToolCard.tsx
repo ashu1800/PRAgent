@@ -273,6 +273,8 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
           return t("tool.running.webSearch");
         case "web_fetch":
           return t("tool.running.webFetch");
+        case "record_verification":
+          return t("tool.running.recordVerification");
         case "exit_plan_mode":
           return t("tool.running.plan");
         case "get_goal":
@@ -329,6 +331,8 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
           return t("tool.verb.webSearch");
         case "web_fetch":
           return t("tool.verb.webFetch");
+        case "record_verification":
+          return t("tool.verb.recordVerification");
         case "exit_plan_mode":
           return t("tool.verb.plan");
         case "get_goal":
@@ -431,6 +435,9 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     }
     if (toolName === "ls") {
       return pathArg || ".";
+    }
+    if (toolName === "record_verification") {
+      return typeof argumentsObj?.summary === "string" ? argumentsObj.summary : "...";
     }
     if (toolName === "web_search") {
       const q = typeof argumentsObj?.query === "string" ? argumentsObj.query : "";

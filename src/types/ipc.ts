@@ -411,8 +411,28 @@ export interface TaskEvidenceEdit {
   truncated: boolean;
 }
 
+export interface BashJobRecovered {
+  jobId: string;
+  command: string;
+  cwd: string;
+  startedAt: number;
+  logTail: string;
+  logTruncated: boolean;
+}
+
+export interface TaskEvidenceVerification {
+  id: string;
+  summary: string;
+  reproduce: string;
+  before?: string;
+  after?: string;
+  status: "passed" | "failed" | "unverified";
+  truncated: boolean;
+}
+
 export interface TaskEvidence {
   sourceAgent: string | null;
+  verifications?: TaskEvidenceVerification[];
   edits: TaskEvidenceEdit[];
   netChanges?: TaskEvidenceEdit[];
   observedChanges?: TaskEvidenceEdit[];

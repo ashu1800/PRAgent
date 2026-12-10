@@ -5,7 +5,7 @@ import { formatElapsedDuration } from "@/lib/agentHelpers";
 import { useI18n } from "@/lib/i18n";
 import { api } from "@/lib/tauri";
 import { useSessionStore } from "@/stores/useSessionStore";
-import type { BashJobSnapshot, BashJobStatus, BashJobSummary } from "@/types/ipc";
+import type { BashJobRecovered, BashJobSnapshot, BashJobStatus, BashJobSummary } from "@/types/ipc";
 
 const statusTone: Record<BashJobStatus, string> = {
   running: "bg-accent-subtle text-accent",
@@ -49,6 +49,8 @@ export function BashJobsPanel({ sessionId }: { sessionId: string }) {
   const { value: jobs, error } = usePoll(load, 1000);
   const loadReceipts = useCallback(() => api.jobsReceipts(sessionId), [sessionId]);
   const { value: receipts, error: receiptError } = usePoll(loadReceipts, 5000);
+  const loadRecovered = useCallback(() => api.jobsRecovered(sessionId), [sessionId]);
+  const { value: recovered, error: recoveredError } = usePoll(loadRecovered, 10_000);
   const previousReceipts = jobs && receipts?.filter((receipt) => !jobs.some((job) => job.jobId === receipt.jobId));
   const [selected, setSelected] = useState<string | null>(null);
   const panelId = useId();
@@ -70,6 +72,19 @@ export function BashJobsPanel({ sessionId }: { sessionId: string }) {
         <BashJobRow key={job.jobId} job={job} sessionId={sessionId} expanded={selected === job.jobId}
           onToggle={() => setSelected(selected === job.jobId ? null : job.jobId)} />
       ))}
+      {recoveredError && <p role="alert" className="text-danger">{t("jobs.recoveredFailed")}</p>}
+      {recovered && recovered.length > 0 && (
+        <section aria-label={t("jobs.recoveredTitle")} className="space-y-1 border-t border-bd-subtle pt-2">
+          <h4 className="font-medium text-tx-primary">{t("jobs.recoveredTitle")}</h4>
+          <p className="leading-relaxed text-tx-muted">{t("jobs.recoveredScope")}</p>
+          <ul className="space-y-1">
+            {recovered.map((job) => (
+              <RecoveredJobRow key={job.jobId} job={job} expanded={selected === `recovered:${job.jobId}`}
+                onToggle={() => setSelected(selected === `recovered:${job.jobId}` ? null : `recovered:${job.jobId}`)} />
+            ))}
+          </ul>
+        </section>
+      )}
       {receiptError && <p role="alert" className="text-danger">{t("jobs.receiptsFailed")}</p>}
       {previousReceipts && previousReceipts.length > 0 && (
         <section aria-label={t("jobs.receiptsTitle")} className="space-y-1 border-t border-bd-subtle pt-2">
@@ -92,6 +107,36 @@ export function BashJobsPanel({ sessionId }: { sessionId: string }) {
         </section>
       )}
     </section>
+  );
+}
+
+function RecoveredJobRow({ job, expanded, onToggle }: {
+  job: BashJobRecovered;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const { locale, t } = useI18n();
+  const outputId = useId();
+  return (
+    <li className="min-w-0 rounded-lg border border-bd-subtle bg-surface/60">
+      <button type="button" aria-expanded={expanded} aria-controls={expanded ? outputId : undefined} onClick={onToggle}
+        className="flex min-h-9 w-full cursor-pointer items-center gap-1.5 rounded-md p-1.5 text-left hover:bg-hover focus-visible:outline-2 focus-visible:outline-bd-focus">
+        <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 ${expanded ? "rotate-90" : ""}`} />
+        <span className="min-w-0 flex-1">
+          <code className="block truncate text-tx-primary" title={job.command}>{job.command}</code>
+          <span className="block truncate text-tx-secondary">
+            {t("jobs.recoveredStarted", { time: new Date(job.startedAt).toLocaleString(locale) })} · {job.cwd}
+          </span>
+        </span>
+        <span className="shrink-0 rounded-full bg-warning-bg px-1.5 text-warning">{t("jobs.recoveredUnknown")}</span>
+      </button>
+      {expanded && (
+        <div id={outputId} className="border-t border-bd-subtle px-2 py-1.5">
+          <pre className="max-h-52 overflow-auto whitespace-pre-wrap break-words rounded bg-code px-2 py-1 font-mono text-[11px] leading-5">{job.logTail || t("jobs.recoveredNoLog")}</pre>
+          {job.logTruncated && <p className="text-tx-muted">{t("jobs.recoveredPartial")}</p>}
+        </div>
+      )}
+    </li>
   );
 }
 

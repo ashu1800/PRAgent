@@ -1,9 +1,9 @@
 import { useEffect, useId, useState } from "react";
-import { ChevronRight, FileDiff, ReceiptText, Terminal } from "lucide-react";
+import { ChevronRight, FileDiff, ReceiptText, ShieldCheck, Terminal } from "lucide-react";
 import { DiffView } from "@/components/tools/DiffView";
-import { useI18n } from "@/lib/i18n";
+import { useI18n, type I18nKey } from "@/lib/i18n";
 import { api } from "@/lib/tauri";
-import type { TaskEvidence, TaskEvidenceEdit, TaskEvidenceTarget } from "@/types/ipc";
+import type { TaskEvidence, TaskEvidenceEdit, TaskEvidenceTarget, TaskEvidenceVerification } from "@/types/ipc";
 import { TaskArtifacts } from "./TaskArtifacts";
 
 export function TaskEvidenceSection({ sessionId, target }: {
@@ -87,6 +87,41 @@ function TaskEvidenceContent({ sessionId, target }: { sessionId: string; target:
     </section>
   );
 
+  const renderVerifications = (items?: TaskEvidenceVerification[]) => !items?.length ? null : (
+    <section aria-label={t("taskEvidence.verification")} className="space-y-1">
+      <h4 className="flex items-center gap-1.5 font-medium text-tx-secondary"><ShieldCheck aria-hidden="true" className="size-3.5" />{t("taskEvidence.verification")}</h4>
+      {items.map((verification) => {
+        const rowKey = `verification:${verification.id}`;
+        const status = verification.status === "passed" ? "taskEvidence.verificationPassed"
+          : verification.status === "failed" ? "taskEvidence.verificationFailed" : "taskEvidence.verificationUnverified";
+        const tone = verification.status === "passed" ? "text-success" : verification.status === "failed" ? "text-danger" : "text-tx-muted";
+        const pane = (label: I18nKey, text?: string) => (
+          <div className="space-y-0.5">
+            <div className="text-tx-muted">{t(label)}</div>
+            <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded bg-code px-2 py-1 font-mono text-[11px] leading-5">{text || t("taskEvidence.notRun")}</pre>
+          </div>
+        );
+        return (
+          <div key={rowKey} className="min-w-0 overflow-hidden rounded-md border border-bd-subtle">
+            <button type="button" aria-expanded={selected === rowKey} className={rowClass} onClick={() => setSelected(selected === rowKey ? undefined : rowKey)}>
+              <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 ${selected === rowKey ? "rotate-90" : ""}`} />
+              <span className={`${tone} shrink-0 font-medium`}>{t(status)}</span>
+              <span className="min-w-0 flex-1 break-words">{verification.summary}</span>
+            </button>
+            {selected === rowKey && (
+              <div className="space-y-1.5 border-t border-bd-subtle px-2 py-1.5">
+                {pane("taskEvidence.reproduce", verification.reproduce)}
+                {pane("taskEvidence.before", verification.before)}
+                {pane("taskEvidence.after", verification.after)}
+                {verification.truncated && <p className="text-tx-muted">{t("taskEvidence.partial")}</p>}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </section>
+  );
+
   return (
     <div className="space-y-2 border-t border-bd-subtle px-2 py-2 text-xs">
       <TaskArtifacts sessionId={sessionId} target={target} />
@@ -108,6 +143,7 @@ function TaskEvidenceContent({ sessionId, target }: { sessionId: string; target:
           {evidence.sourceAgent && <p className="break-words text-tx-secondary">{t("taskEvidence.source", { agent: evidence.sourceAgent })}</p>}
           {evidence.truncated && <p className="text-tx-muted">{t("taskEvidence.limited")}</p>}
           {!evidence.commands.some((command) => command.isTest) && !evidence.truncated && <p className="text-tx-secondary">{t("taskEvidence.noTests")}</p>}
+          {renderVerifications(evidence.verifications)}
           {renderDiffs("net", evidence.netChanges)}
           {evidence.unverifiedEdits && <p className="leading-relaxed text-tx-muted">{t("taskEvidence.unverified")}</p>}
           {renderDiffs("diffs", evidence.edits)}

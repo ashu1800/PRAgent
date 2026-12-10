@@ -103,6 +103,9 @@ export function summarizeCompletedCalls(
       case "web_fetch":
         pushUnique(t("tool.verb.webFetch"));
         break;
+      case "record_verification":
+        pushUnique(t("tool.verb.recordVerification"));
+        break;
       case "exit_plan_mode":
         pushUnique(t("tool.verb.plan"));
         break;
@@ -205,6 +208,8 @@ export function describeRunningCall(
         return t("tool.running.webSearch");
       case "web_fetch":
         return t("tool.running.webFetch");
+      case "record_verification":
+        return t("tool.running.recordVerification");
       case "exit_plan_mode":
         return t("tool.running.plan");
       case "get_goal":

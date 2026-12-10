@@ -1776,6 +1776,13 @@ export function installMockIpc() {
         case "jobs_list":
           return Array.from(mockJobs.values()).filter((record) => record.root === p.sessionId).map(({ job, startedAt }) =>
             mockJobSummary(job.status === "running" ? { ...job, elapsedMs: Date.now() - startedAt } : job));
+        case "jobs_recovered":
+          return p.sessionId === session.sessionId && new URLSearchParams(window.location.search).get("jobs") === "recovered"
+            ? [{
+                jobId: "bash-recovered-output", command: "pnpm test --watch", cwd: MOCK_CWD,
+                startedAt: Date.now() - 90_000, logTail: "Running 3 test files...\n✓ first.test.ts\n", logTruncated: false,
+              }]
+            : [];
         case "jobs_receipts":
           return p.sessionId === session.sessionId && new URLSearchParams(window.location.search).get("jobs") === "receipts"
             ? [{ jobId: "bash-previous-result", runId: "previous-run-id", status: "failed", elapsedMs: 1250, exitCode: 9, finishedAt: 1796000000000 }]
