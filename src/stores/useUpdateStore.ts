@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { api } from "@/lib/tauri";
+import { useAppStore } from "@/stores/useAppStore";
 import type { UpdateCheckResult } from "@/types/ipc";
 
 export type UpdateStatus =
@@ -279,6 +280,9 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
     if ((state.status !== "ready" && state.status !== "error") || !state.downloadedVersion) return;
     set({ status: "installing", error: null });
     try {
+      // Windows terminates this process inside install; anything still queued here
+      // (for example a just-archived session) would be lost before it reaches disk.
+      await useAppStore.getState().flushPrefs();
       await api.appInstallUpdate();
       // On Windows the installer exits the process before this resolves. On macOS/Linux the
       // package is installed in place, so gracefully restart to boot the new version.

@@ -393,6 +393,32 @@ test("session archive action sits left of the menu and confirms before archiving
   await expect(row).toHaveCount(0);
 });
 
+test("archives many sessions in a row and keeps them archived after a reload", async ({ page }) => {
+  await page.goto("/?scenario=session&theme=dark");
+  const sidebar = page.locator("aside").first();
+  const names = ["修复 formatDuration", "长会话压力测试", "重构侧边栏分组"];
+  for (const name of names) {
+    const row = sidebar.locator("[data-session-row]").filter({ hasText: name }).first();
+    await expect(row).toBeVisible();
+    await row.hover();
+    await row.getByRole("button", { name: "归档会话", exact: true }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: /^归档$/ }).click();
+    await expect(row).toHaveCount(0);
+  }
+  const saved = await page.evaluate(() => localStorage.getItem("pragent-mock-ui-prefs"));
+  expect(JSON.parse(saved!).archivedSessionIds).toHaveLength(names.length);
+
+  await page.reload();
+  for (const name of names) {
+    await expect(sidebar.locator("[data-session-row]").filter({ hasText: name })).toHaveCount(0);
+  }
+  const archived = await page.evaluate(() => {
+    const prefs = JSON.parse(localStorage.getItem("pragent-mock-ui-prefs")!);
+    return prefs.archivedSessionIds.length;
+  });
+  expect(archived).toBe(names.length);
+});
+
 test("background session completion shows unread badge in sidebar and clears on open", async ({ page }) => {
   await open(page, "scenario=session&theme=dark&speed=slow");
   await composer(page).fill("后台运行一条消息");
@@ -917,6 +943,37 @@ test("GitHub updater auto-downloads, waits for confirmation, and replaces supers
   expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls ?? [])).toEqual(
     expect.arrayContaining(["app_install_update", "app_relaunch"])
   );
+});
+
+test("saves a fresh archive before the update installer replaces the process", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark&update=available");
+  const sidebar = page.locator("aside").first();
+  const row = sidebar.locator("[data-session-row]").filter({ hasText: "长会话压力测试" }).first();
+  await expect(row).toBeVisible();
+  await row.hover();
+  await row.getByRole("button", { name: "归档会话", exact: true }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: /^归档$/ }).click();
+  await expect(row).toHaveCount(0);
+
+  const readyPill = page.getByRole("button", { name: /更新就绪|Update ready/i }).first();
+  await expect(readyPill).toBeVisible({ timeout: 15_000 });
+  await readyPill.click();
+  await page.getByRole("dialog").getByRole("button", { name: /立即重启更新|Restart & Update/i }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.updateInstalledVersion))
+    .toBe("0.3.3");
+
+  const stored = await page.evaluate(() => {
+    const prefs = JSON.parse(localStorage.getItem("pragent-mock-ui-prefs")!);
+    const calls = window.__PRAGENT_MOCK__?.calls ?? [];
+    return {
+      archived: prefs.archivedSessionIds.length,
+      savedBeforeInstall:
+        calls.lastIndexOf("config_save_ui_prefs") < calls.indexOf("app_install_update"),
+    };
+  });
+  expect(stored.archived).toBe(1);
+  expect(stored.savedBeforeInstall).toBe(true);
 });
 
 test("keeps the cached update installable when a newer download fails", async ({ page }) => {

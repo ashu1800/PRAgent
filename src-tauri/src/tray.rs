@@ -238,6 +238,13 @@ pub fn toggle_theme_from_tray(
 
 pub fn notify_ui_prefs_updated(app: &AppHandle, prefs: &UiPreferences) {
     let _ = app.emit("app://ui-prefs-updated", prefs);
+    notify_tray_prefs(app, prefs);
+}
+
+/// The main window is the writer of its own preferences; echoing a save back into it can
+/// replace newer in-memory state (a just-archived session) with the older payload that
+/// is still in flight. Only the tray menu needs to observe these saves.
+pub fn notify_tray_prefs(app: &AppHandle, prefs: &UiPreferences) {
     let state = TrayUiState {
         locale: prefs.locale.clone(),
         theme: prefs.theme.clone(),

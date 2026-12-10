@@ -117,7 +117,7 @@ pub async fn config_save_auth_key(provider: String, api_key: Option<String>) -> 
 pub async fn config_save_ui_prefs(app: tauri::AppHandle, prefs: UiPreferences) -> AppResult<()> {
     let paths = PiPaths::resolve();
     save_ui_prefs(&paths.ui_prefs_path(), &prefs)?;
-    crate::tray::notify_ui_prefs_updated(&app, &prefs);
+    crate::tray::notify_tray_prefs(&app, &prefs);
     Ok(())
 }
 

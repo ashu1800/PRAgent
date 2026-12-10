@@ -145,6 +145,8 @@ interface AppStoreState {
   setEnableContextMenu: (enabled: boolean) => void;
   setSystemNotifications: (enabled: boolean) => void;
   persistPrefs: () => void;
+  /** Waits until every queued preference write has reached the backend. */
+  flushPrefs: () => Promise<void>;
 }
 
 // Last-resort copy of tokens.css --ui-font-fallback-* (read at runtime below); keep the mono stack monospace-only.
@@ -290,6 +292,10 @@ function applyDomTheme(pref: "system" | "light" | "dark", fontSize: number): "li
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let persistChain: Promise<void> = Promise.resolve();
+// The store starts with defaults; writing them before the first hydrate would replace
+// archives/pins/workspace order on disk with empty lists (seen after an update restart).
+let prefsHydrated = false;
+let persistFailureNotified = false;
 let systemThemeListenerBound = false;
 let motionListenerBound = false;
 let beforeUnloadBound = false;
@@ -435,6 +441,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   },
 
   hydrateFromPrefs(prefs) {
+    prefsHydrated = true;
     const clampedFontSize = Number.isFinite(prefs.fontSize)
       ? Math.max(12, Math.min(17, prefs.fontSize))
       : 14;
@@ -832,6 +839,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   },
 
   persistPrefs() {
+    if (!prefsHydrated) return;
     if (persistTimer) {
       clearTimeout(persistTimer);
       persistTimer = null;
@@ -871,7 +879,22 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     persistChain = persistChain
       .catch(() => {})
       .then(() => api.configSaveUiPrefs(prefs))
-      .catch(() => {});
+      .catch((err) => {
+        if (!persistFailureNotified) {
+          persistFailureNotified = true;
+          console.warn("Could not save UI preferences", err);
+        }
+      });
+  },
+
+  async flushPrefs() {
+    if (!prefsHydrated) return;
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+      get().persistPrefs();
+    }
+    await persistChain.catch(() => {});
   },
 };
 });
