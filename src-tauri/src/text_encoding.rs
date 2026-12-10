@@ -30,6 +30,11 @@ const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 const UTF16LE_BOM: &[u8] = &[0xFF, 0xFE];
 const UTF16BE_BOM: &[u8] = &[0xFE, 0xFF];
 
+/// Public BOM byte constants for tools that need to write or sniff encodings.
+pub const UTF8_BOM_BYTES: &[u8] = UTF8_BOM;
+pub const UTF16LE_BOM_BYTES: &[u8] = UTF16LE_BOM;
+pub const UTF16BE_BOM_BYTES: &[u8] = UTF16BE_BOM;
+
 /// Decode bytes as text, or return `None` when the content looks binary.
 ///
 /// Order of attempts:
@@ -101,6 +106,17 @@ pub fn decode_text(bytes: &[u8]) -> Option<DecodedText> {
 ///
 /// Used by line-oriented tools (`grep`) so legacy-encoded files still match.
 pub fn decode_line(bytes: &[u8]) -> Cow<'_, str> {
+    // UTF-16LE/BE bytes are also valid UTF-8 (they are full of NUL bytes), so the
+    // borrow shortcut below would return the raw code units. Decode those first.
+    if bytes.starts_with(UTF16LE_BOM)
+        || bytes.starts_with(UTF16BE_BOM)
+        || (bytes.contains(&0) && sniff_bomless_utf16(bytes).is_some())
+    {
+        return match decode_text(bytes) {
+            Some(decoded) => Cow::Owned(decoded.text),
+            None => String::from_utf8_lossy(bytes),
+        };
+    }
     if let Ok(s) = std::str::from_utf8(bytes) {
         return Cow::Borrowed(s);
     }
@@ -184,6 +200,16 @@ pub fn is_likely_binary_sample(bytes: &[u8]) -> bool {
     looks_binary(bytes)
 }
 
+/// True when the sample decodes as UTF-16 (explicit BOM or a convincing BOM-less
+/// sniff). Line-oriented tools such as `grep` use this to switch to whole-file
+/// decoding so line splitting agrees with `read`.
+pub fn is_utf16_sample(bytes: &[u8]) -> bool {
+    matches!(
+        decode_text(bytes),
+        Some(decoded) if decoded.encoding == "utf-16le" || decoded.encoding == "utf-16be"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,5 +283,41 @@ mod tests {
     fn decode_line_borrows_valid_utf8() {
         let line = "plain ascii".as_bytes();
         assert!(matches!(decode_line(line), Cow::Borrowed("plain ascii")));
+    }
+
+    #[test]
+    fn decode_line_handles_gbk_and_utf16_bytes() {
+        let gbk_line = [0xD6, 0xD0, 0xCE, 0xC4]; // "中文" in GBK/GB18030
+        assert_eq!(decode_line(&gbk_line), "中文");
+
+        let mut utf16_line = Vec::new();
+        for unit in "needle".encode_utf16() {
+            utf16_line.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert_eq!(decode_line(&utf16_line), "needle");
+    }
+
+    #[test]
+    fn utf16_sample_detection_agrees_with_decode_text() {
+        let mut le = UTF16LE_BOM.to_vec();
+        for unit in "needle 日志".encode_utf16() {
+            le.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert!(is_utf16_sample(&le));
+
+        // BOM-less UTF-16BE: NUL-parity sniff must still detect it.
+        let mut be: Vec<u8> = Vec::new();
+        for unit in "needle 日志".encode_utf16() {
+            be.extend_from_slice(&unit.to_be_bytes());
+        }
+        assert!(is_utf16_sample(&be));
+
+        assert!(!is_utf16_sample(b"plain utf-8 text"));
+
+        let png = [
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H',
+            b'D', b'R',
+        ];
+        assert!(!is_utf16_sample(&png));
     }
 }

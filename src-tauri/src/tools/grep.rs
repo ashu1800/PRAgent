@@ -26,7 +26,7 @@ impl AgentTool for GrepTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "grep".to_string(),
-            description: "Search file contents for a regex or literal pattern. Always respects `.gitignore` (ignored build/dependency files are skipped; use `bash` if you must search ignored artifacts). Returns matching lines (`mode='content'`), file paths (`mode='files'`), or per-file counts (`mode='count'`).".to_string(),
+            description: "Search file contents for a regex or literal pattern. Always respects `.gitignore` (ignored build/dependency files are skipped; use `bash` if you must search ignored artifacts). Returns matching lines (`mode='content'`), file paths (`mode='files'`), or per-file counts (`mode='count'`). Non-UTF-8 text (GB18030/GBK, UTF-16 with or without BOM, Windows-1252) is decoded before matching, so results agree with `read`.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -37,7 +37,7 @@ impl AgentTool for GrepTool {
                     "ignoreCase": { "type": "boolean", "description": "Case-insensitive search (default: false)" },
                     "literal": { "type": "boolean", "description": "Treat pattern as literal string instead of regex (default: false)" },
                     "context": { "type": "integer", "minimum": 0, "maximum": 20, "description": "Number of context lines before and after each match (default: 0; applies to mode='content')" },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 2000, "description": "Maximum number of matching lines or files to return (default: 100)" }
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 2000, "description": "Maximum number of matching lines or files to return (default: 100). In mode='content' it counts matching lines only; context lines are shown in addition and do not consume the limit." }
                 },
                 "required": ["pattern"]
             }),
@@ -50,11 +50,17 @@ impl AgentTool for GrepTool {
         ctx: &ToolContext,
         cancel: CancellationToken,
     ) -> AppResult<ToolExecutionOutput> {
+        // NOTE: `pattern` is matched verbatim and is never trimmed — a literal-space
+        // pattern like " " is legal and keeps its spaces.
         let Some(raw_pattern) = args.get("pattern").and_then(|v| v.as_str()) else {
-            return Ok(err_output("Missing required parameter: pattern"));
+            return Ok(err_output(
+                "Missing required parameter: pattern. Example: {\"pattern\": \"fn main\", \"path\": \"src\", \"mode\": \"content\"}. If you have not located the target file yet, run `ls` or `find` first.",
+            ));
         };
         if raw_pattern.is_empty() {
-            return Ok(err_output("Parameter 'pattern' must not be empty."));
+            return Ok(err_output(
+                "Parameter 'pattern' must not be empty. It is used verbatim (never trimmed): to search literal spaces pass {\"pattern\": \" \", \"literal\": true}, or use {\"pattern\": \"\\\\s+\"} for any whitespace run. To browse files instead of searching, use `ls` or `find`.",
+            ));
         }
 
         let raw_path = args
@@ -178,8 +184,13 @@ impl AgentTool for GrepTool {
         let mut text = outcome.lines.join("\n");
         let mut notices = Vec::new();
         if outcome.match_limit_reached {
+            let unit = match mode {
+                GrepMode::Files => "matching files",
+                GrepMode::Count => "files with matches",
+                GrepMode::Content => "matching lines (context lines shown but not counted)",
+            };
             notices.push(format!(
-                "[Match limit of {match_limit} reached. Refine your pattern or path, or increase 'limit'.]"
+                "[Limit of {match_limit} {unit} reached. Refine your pattern or path, or increase 'limit'.]"
             ));
         }
         if outcome.byte_truncated {
@@ -189,7 +200,9 @@ impl AgentTool for GrepTool {
             ));
         }
         if outcome.lines_truncated {
-            notices.push("[Some long lines were truncated at 500 characters.]".to_string());
+            notices.push(format!(
+            "[Some long lines were shortened to at most {MAX_GREP_LINE_CHARS} characters; match lines keep the match itself.]"
+        ));
         }
         if !notices.is_empty() {
             text.push_str("\n\n");
@@ -254,6 +267,10 @@ struct FileSearchHit {
     lines: Vec<(bool, String)>,
     file_matches: usize,
     lines_truncated: bool,
+    /// True when the per-file match cap stopped a file that still had more
+    /// matches, so the caller must surface `match_limit_reached` even if no
+    /// later file triggers the usual limit check (e.g. single-file searches).
+    limit_hit_in_file: bool,
 }
 
 fn search_single_file(
@@ -272,17 +289,42 @@ fn search_single_file(
     {
         return None;
     }
-    if is_likely_binary(file_path) {
+    let file = File::open(file_path).ok()?;
+    let mut reader = BufReader::with_capacity(16 * 1024, file);
+
+    // Sniff a buffered head sample first. UTF-16 text (with or without BOM)
+    // cannot be split on raw `\n` bytes, so those files are decoded whole —
+    // exactly like `read` does — and searched from the decoded lines. All other
+    // files keep the streaming line-by-line path below.
+    let sample: Vec<u8> = reader.fill_buf().unwrap_or(&[]).to_vec();
+    if crate::text_encoding::is_utf16_sample(&sample) {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).ok()?;
+        let decoded = crate::text_encoding::decode_text(&bytes)?;
+        let all_lines: Vec<String> = decoded
+            .text
+            .split('\n')
+            .map(|line| line.trim_end_matches('\r').to_string())
+            .collect();
+        return search_lines_all(
+            rel,
+            &all_lines,
+            regex,
+            mode,
+            context_lines,
+            max_matches_per_file,
+        );
+    }
+    if crate::text_encoding::is_likely_binary_sample(&sample) {
         return None;
     }
-    let file = File::open(file_path).ok()?;
-    let mut reader = BufReader::new(file);
 
     if mode != GrepMode::Content || context_lines == 0 {
         let mut line_no = 0usize;
         let mut file_matches = 0usize;
         let mut lines = Vec::new();
         let mut lines_truncated = false;
+        let mut limit_hit_in_file = false;
         loop {
             line_buf.clear();
             let Ok(n) = reader.read_until(b'\n', line_buf) else {
@@ -310,16 +352,40 @@ fn search_single_file(
                         lines: vec![(true, rel)],
                         file_matches: 1,
                         lines_truncated: false,
+                        limit_hit_in_file: false,
                     });
                 }
                 GrepMode::Count => {}
                 GrepMode::Content => {
-                    let (rendered_line, was_long) = format_line_snippet(&s);
+                    let (rendered_line, was_long) =
+                        format_line_snippet(&s, first_match_span(regex, &s));
                     if was_long {
                         lines_truncated = true;
                     }
                     lines.push((true, format!("{rel}:{line_no}: {rendered_line}")));
                     if file_matches >= max_matches_per_file {
+                        // Cap reached: keep scanning (without rendering) until the
+                        // next match or EOF so truncation is reported honestly.
+                        loop {
+                            line_buf.clear();
+                            let Ok(n) = reader.read_until(b'\n', line_buf) else {
+                                break;
+                            };
+                            if n == 0 {
+                                break;
+                            }
+                            if line_buf.ends_with(b"\n") {
+                                line_buf.pop();
+                            }
+                            if line_buf.ends_with(b"\r") {
+                                line_buf.pop();
+                            }
+                            let rest = crate::text_encoding::decode_line(line_buf);
+                            if regex.is_match(&rest) {
+                                limit_hit_in_file = true;
+                                break;
+                            }
+                        }
                         break;
                     }
                 }
@@ -336,6 +402,7 @@ fn search_single_file(
             lines,
             file_matches,
             lines_truncated,
+            limit_hit_in_file,
         });
     }
 
@@ -351,19 +418,64 @@ fn search_single_file(
         all_lines.push(s);
     }
 
-    let mut matching_indices = Vec::new();
+    search_lines_all(
+        rel,
+        &all_lines,
+        regex,
+        mode,
+        context_lines,
+        max_matches_per_file,
+    )
+}
+
+/// Shared renderer for a fully decoded line list. Used by the content+context
+/// streaming path and by whole-file UTF-16 decoding; handles all three modes.
+fn search_lines_all(
+    rel: String,
+    all_lines: &[String],
+    regex: &Regex,
+    mode: GrepMode,
+    context_lines: usize,
+    max_matches_per_file: usize,
+) -> Option<FileSearchHit> {
+    let mut matching_indices: Vec<usize> = Vec::new();
+    let mut limit_hit_in_file = false;
     for (idx, line) in all_lines.iter().enumerate() {
         if regex.is_match(line) {
-            matching_indices.push(idx);
-            if matching_indices.len() >= max_matches_per_file {
+            if mode == GrepMode::Content && matching_indices.len() >= max_matches_per_file {
+                // One probe past the cap: the file had more matches than the
+                // per-file limit, which the caller must surface as truncation.
+                limit_hit_in_file = true;
                 break;
+            }
+            matching_indices.push(idx);
+            if mode == GrepMode::Files {
+                return Some(FileSearchHit {
+                    rel: rel.clone(),
+                    lines: vec![(true, rel.clone())],
+                    file_matches: 1,
+                    lines_truncated: false,
+                    limit_hit_in_file: false,
+                });
             }
         }
     }
     if matching_indices.is_empty() {
         return None;
     }
+    if mode == GrepMode::Count {
+        let count = matching_indices.len();
+        let line = format!("{rel}: {count}");
+        return Some(FileSearchHit {
+            rel,
+            lines: vec![(true, line)],
+            file_matches: count,
+            lines_truncated: false,
+            limit_hit_in_file: false,
+        });
+    }
 
+    // GrepMode::Content, with or without context.
     let mut emitted = vec![false; all_lines.len()];
     let mut is_match = vec![false; all_lines.len()];
     for &m in &matching_indices {
@@ -376,9 +488,11 @@ fn search_single_file(
     for &m_idx in &matching_indices {
         let start = m_idx.saturating_sub(context_lines);
         let end = (m_idx + context_lines).min(all_lines.len().saturating_sub(1));
-        if let Some(prev_idx) = prev_emitted_idx {
-            if start > prev_idx + 1 {
-                lines.push((false, "--".to_string()));
+        if context_lines > 0 {
+            if let Some(prev_idx) = prev_emitted_idx {
+                if start > prev_idx + 1 {
+                    lines.push((false, "--".to_string()));
+                }
             }
         }
         for i in start..=end {
@@ -386,7 +500,13 @@ fn search_single_file(
                 continue;
             }
             emitted[i] = true;
-            let (rendered_line, was_long) = format_line_snippet(&all_lines[i]);
+            let line = &all_lines[i];
+            let span = if is_match[i] {
+                first_match_span(regex, line)
+            } else {
+                None
+            };
+            let (rendered_line, was_long) = format_line_snippet(line, span);
             if was_long {
                 lines_truncated = true;
             }
@@ -404,6 +524,7 @@ fn search_single_file(
         lines,
         file_matches: matching_indices.len(),
         lines_truncated,
+        limit_hit_in_file,
     })
 }
 
@@ -600,6 +721,7 @@ fn run_grep_blocking(
             }
             GrepMode::Content => {
                 let mut file_counted = false;
+                let limit_hit_in_file = hit.limit_hit_in_file;
                 for (is_match, formatted) in hit.lines {
                     if is_match {
                         if match_count >= match_limit {
@@ -621,6 +743,12 @@ fn run_grep_blocking(
                     total_bytes += formatted.len() + 1;
                     out_lines.push(formatted);
                 }
+                if limit_hit_in_file && match_count >= match_limit {
+                    // A capped file still had matches beyond the limit; surface
+                    // the truncation even when it is the last matching file
+                    // (single-file searches otherwise end silently at the cap).
+                    match_limit_reached = true;
+                }
             }
         }
     }
@@ -635,13 +763,69 @@ fn run_grep_blocking(
     })
 }
 
-fn format_line_snippet(line: &str) -> (String, bool) {
+/// Character-index span of the first regex match in `line`, for snippet windowing.
+fn first_match_span(regex: &Regex, line: &str) -> Option<(usize, usize)> {
+    regex.find(line).map(|m| {
+        let start = line[..m.start()].chars().count();
+        let len = m.as_str().chars().count();
+        (start, start + len)
+    })
+}
+
+/// Character budget reserved for the `…[N chars]…` fold markers.
+const SNIPPET_MARKER_RESERVE: usize = 24;
+
+/// Builds the display snippet for a grep output line.
+///
+/// Short lines pass through unchanged. Long lines are folded: match lines keep
+/// a window around the first match so the hit itself stays visible, while
+/// context (non-match) lines keep head and tail like `read`'s folding. Returns
+/// the snippet and whether folding happened.
+fn format_line_snippet(line: &str, match_span: Option<(usize, usize)>) -> (String, bool) {
     let char_count = line.chars().count();
     if char_count <= MAX_GREP_LINE_CHARS {
         return (line.to_string(), false);
     }
-    let prefix: String = line.chars().take(MAX_GREP_LINE_CHARS).collect();
-    (format!("{prefix}... [truncated]"), true)
+    let Some((m_start, m_end)) = match_span else {
+        // No match to preserve (context line): keep head and tail.
+        return (
+            crate::tools::fold_long_line(line, MAX_GREP_LINE_CHARS),
+            true,
+        );
+    };
+    let budget = MAX_GREP_LINE_CHARS
+        .saturating_sub(SNIPPET_MARKER_RESERVE)
+        .max(16);
+    let m_len = (m_end - m_start).min(char_count - m_start);
+    let (m_take, match_cut) = if m_len > budget {
+        (budget, true)
+    } else {
+        (m_len, false)
+    };
+    let side_budget = budget - m_take;
+    let head_keep = (side_budget / 3).min(m_start);
+    let tail_keep = (side_budget - side_budget / 3).min(char_count - m_end);
+    let head_skip = m_start - head_keep;
+    let tail_skip = char_count - m_end - tail_keep;
+
+    let mut out = String::with_capacity((MAX_GREP_LINE_CHARS + SNIPPET_MARKER_RESERVE) * 2);
+    use std::fmt::Write as _;
+    if head_skip > 0 {
+        let _ = write!(out, "…[{head_skip} chars]…");
+    }
+    out.extend(
+        line.chars()
+            .skip(m_start - head_keep)
+            .take(head_keep + m_take),
+    );
+    if match_cut {
+        out.push_str("…[match truncated]");
+    }
+    out.extend(line.chars().skip(m_end).take(tail_keep));
+    if tail_skip > 0 {
+        let _ = write!(out, "…[{tail_skip} chars]");
+    }
+    (out, true)
 }
 
 fn display_rel_path(cwd: &Path, target: &Path, file: &Path) -> String {
@@ -661,17 +845,313 @@ fn display_rel_path(cwd: &Path, target: &Path, file: &Path) -> String {
     truncate_utf8_prefix(&clean, 400).replace('\\', "/")
 }
 
-fn is_likely_binary(path: &Path) -> bool {
-    let Ok(mut f) = File::open(path) else {
-        return true;
-    };
-    let mut buf = [0u8; 4096];
-    let Ok(n) = f.read(&mut buf) else {
-        return true;
-    };
-    crate::text_encoding::is_likely_binary_sample(&buf[..n])
-}
-
 fn err_output(msg: &str) -> ToolExecutionOutput {
     ToolExecutionOutput::error(msg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::ToolContext;
+    use serde_json::json;
+    use tokio_util::sync::CancellationToken;
+
+    struct WsDir(std::path::PathBuf);
+
+    impl WsDir {
+        fn new(tag: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("pragent-grep-{tag}-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for WsDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn ctx_for(dir: &std::path::Path) -> ToolContext {
+        ToolContext {
+            cwd: dir.to_path_buf(),
+            ..Default::default()
+        }
+    }
+
+    async fn grep_text(args: serde_json::Value, ctx: &ToolContext) -> String {
+        let out = GrepTool
+            .execute(args, ctx, CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(!out.is_error, "grep call failed: {:?}", out.content);
+        match &out.content[0] {
+            crate::llm::ToolResultContentPart::Text { text } => text.clone(),
+            other => panic!("expected text part, got {other:?}"),
+        }
+    }
+
+    fn utf16_bytes(text: &str, bom: Option<bool>) -> Vec<u8> {
+        let mut bytes = match bom {
+            Some(true) => crate::text_encoding::UTF16LE_BOM_BYTES.to_vec(),
+            Some(false) => crate::text_encoding::UTF16BE_BOM_BYTES.to_vec(),
+            None => Vec::new(),
+        };
+        let le = bom.unwrap_or(true);
+        for unit in text.encode_utf16() {
+            if le {
+                bytes.extend_from_slice(&unit.to_le_bytes());
+            } else {
+                bytes.extend_from_slice(&unit.to_be_bytes());
+            }
+        }
+        bytes
+    }
+
+    fn utf8_bom_bytes(text: &str) -> Vec<u8> {
+        let mut bytes = crate::text_encoding::UTF8_BOM_BYTES.to_vec();
+        bytes.extend_from_slice(text.as_bytes());
+        bytes
+    }
+
+    #[tokio::test]
+    async fn grep_finds_matches_in_utf16_le_be_and_bom_less_files_like_read() {
+        let ws = WsDir::new("utf16");
+        let ctx = ctx_for(&ws.0);
+        let body = "alpha line\nneedle here\ngamma\nneedle again\n";
+        for (name, bytes) in [
+            ("le.txt", utf16_bytes(body, Some(true))),
+            ("be.txt", utf16_bytes(body, Some(false))),
+            ("nobom.txt", utf16_bytes(body, None)),
+        ] {
+            std::fs::write(ws.0.join(name), bytes).unwrap();
+        }
+
+        let text = grep_text(
+            json!({ "pattern": "needle", "path": ".", "mode": "content" }),
+            &ctx,
+        )
+        .await;
+        for name in ["le.txt", "be.txt", "nobom.txt"] {
+            assert!(text.contains(&format!("{name}:2: needle here")), "{text}");
+            assert!(text.contains(&format!("{name}:4: needle again")), "{text}");
+        }
+
+        // Same behavior on the single-file context path.
+        let single = grep_text(
+            json!({ "pattern": "needle", "path": "be.txt", "mode": "content" }),
+            &ctx,
+        )
+        .await;
+        assert!(single.contains("be.txt:2: needle here"), "{single}");
+        assert!(single.contains("be.txt:4: needle again"), "{single}");
+    }
+
+    #[tokio::test]
+    async fn grep_utf16_files_and_count_modes_match_read() {
+        let ws = WsDir::new("utf16-modes");
+        let ctx = ctx_for(&ws.0);
+        std::fs::write(
+            ws.0.join("a.txt"),
+            utf16_bytes("x\nneedle\ny\n", Some(true)),
+        )
+        .unwrap();
+        std::fs::write(ws.0.join("b.txt"), utf16_bytes("needle\nneedle\n", None)).unwrap();
+        std::fs::write(ws.0.join("plain.txt"), "no match here\n").unwrap();
+
+        let files = grep_text(json!({ "pattern": "needle", "mode": "files" }), &ctx).await;
+        assert!(files.contains("a.txt"), "{files}");
+        assert!(files.contains("b.txt"), "{files}");
+        assert!(!files.contains("plain.txt"), "{files}");
+
+        let count = grep_text(json!({ "pattern": "needle", "mode": "count" }), &ctx).await;
+        assert!(count.contains("a.txt: 1"), "{count}");
+        assert!(count.contains("b.txt: 2"), "{count}");
+    }
+
+    #[tokio::test]
+    async fn grep_utf8_bom_and_gbk_files_still_match() {
+        let ws = WsDir::new("encodings");
+        let ctx = ctx_for(&ws.0);
+        std::fs::write(ws.0.join("bom.txt"), utf8_bom_bytes("hello\nneedle\n")).unwrap();
+        let mut gbk = Vec::new();
+        gbk.extend_from_slice("之前\n".as_bytes());
+        gbk.extend_from_slice(&[0xD6, 0xD0, 0xCE, 0xC4]); // "中文" in GBK
+        gbk.extend_from_slice(b" needle\n");
+        std::fs::write(ws.0.join("gbk.txt"), gbk).unwrap();
+
+        let text = grep_text(json!({ "pattern": "needle", "mode": "content" }), &ctx).await;
+        assert!(text.contains("bom.txt:2: needle"), "{text}");
+        assert!(text.contains("gbk.txt:2: 中文 needle"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn grep_binary_file_is_skipped() {
+        let ws = WsDir::new("binary");
+        let ctx = ctx_for(&ws.0);
+        let mut png = vec![0x89, b'P', b'N', b'G'];
+        png.extend(std::iter::repeat_n(0u8, 64));
+        png.extend_from_slice(b"needle");
+        std::fs::write(ws.0.join("img.png"), png).unwrap();
+
+        let text = grep_text(json!({ "pattern": "needle" }), &ctx).await;
+        assert_eq!(text, "No matches found.");
+    }
+
+    #[tokio::test]
+    async fn grep_context_mode_keeps_line_numbers_and_separators() {
+        let ws = WsDir::new("context");
+        let ctx = ctx_for(&ws.0);
+        std::fs::write(
+            ws.0.join("c.txt"),
+            "l1\nl2\nmatch\nl4\nl5\n\nl7\nmatch\nl9\n",
+        )
+        .unwrap();
+
+        let text = grep_text(
+            json!({ "pattern": "match", "path": "c.txt", "context": 1 }),
+            &ctx,
+        )
+        .await;
+        assert!(text.contains("c.txt-2- l2"), "{text}");
+        assert!(text.contains("c.txt:3: match"), "{text}");
+        assert!(text.contains("c.txt-4- l4"), "{text}");
+        assert!(text.contains("--"), "{text}");
+        assert!(text.contains("c.txt-7- l7"), "{text}");
+        assert!(text.contains("c.txt:8: match"), "{text}");
+
+        let details_count = {
+            let out = GrepTool
+                .execute(
+                    json!({ "pattern": "match", "path": "c.txt", "context": 1, "limit": 1 }),
+                    &ctx,
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            let crate::llm::ToolResultContentPart::Text { text } = &out.content[0] else {
+                panic!("expected text");
+            };
+            assert!(text.contains("c.txt:3: match"), "{text}");
+            out.details.clone().unwrap()
+        };
+        assert_eq!(details_count["matchCount"], 1);
+    }
+
+    #[tokio::test]
+    async fn grep_limit_visibility_on_single_file_and_directory() {
+        let ws = WsDir::new("limit");
+        let ctx = ctx_for(&ws.0);
+        let body: String = (1..=5).map(|i| format!("needle {i}\n")).collect();
+        std::fs::write(ws.0.join("solo.txt"), body.clone()).unwrap();
+        std::fs::write(ws.0.join("other.txt"), body).unwrap();
+
+        // Single file: cap is per file; a later match beyond the cap must surface truncation.
+        let text = grep_text(
+            json!({ "pattern": "needle", "path": "solo.txt", "limit": 2 }),
+            &ctx,
+        )
+        .await;
+        assert!(text.contains("solo.txt:1: needle 1"), "{text}");
+        assert!(text.contains("solo.txt:2: needle 2"), "{text}");
+        assert!(text.contains("Limit of 2"), "{text}");
+
+        // Directory mode still reports the limit when capped early.
+        let text = grep_text(
+            json!({ "pattern": "needle", "path": ".", "limit": 3 }),
+            &ctx,
+        )
+        .await;
+        assert!(text.contains("Limit of 3"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn grep_long_match_line_keeps_the_match_visible() {
+        let ws = WsDir::new("snippet");
+        let ctx = ctx_for(&ws.0);
+        let mut long = "x".repeat(2000);
+        long.push_str("NEEDLE");
+        long.push_str(&"y".repeat(2000));
+        std::fs::write(ws.0.join("long.txt"), format!("{long}\n")).unwrap();
+
+        let text = grep_text(json!({ "pattern": "NEEDLE", "path": "long.txt" }), &ctx).await;
+        let line = text.lines().next().unwrap();
+        assert!(line.contains("NEEDLE"), "match lost from snippet: {line}");
+        assert!(line.contains("chars"), "expected fold marker: {line}");
+        assert!(line.chars().count() < 2000, "snippet not shortened: {line}");
+        assert!(text.contains("shortened"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn grep_long_context_line_folds_head_and_tail() {
+        let ws = WsDir::new("ctx-fold");
+        let ctx = ctx_for(&ws.0);
+        let mut ctx_line = "p".repeat(2000);
+        ctx_line.push_str("MID");
+        ctx_line.push_str(&"q".repeat(2000));
+        std::fs::write(ws.0.join("f.txt"), format!("{ctx_line}\nmatch line\n")).unwrap();
+
+        let text = grep_text(
+            json!({ "pattern": "match line", "path": "f.txt", "context": 1 }),
+            &ctx,
+        )
+        .await;
+        assert!(text.contains("chars folded"), "{text}");
+        assert!(
+            !text.contains("MID"),
+            "context folding keeps head and tail, so the middle is dropped"
+        );
+        assert!(text.contains("f.txt:2: match line"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn grep_missing_or_empty_pattern_gives_correction_examples() {
+        let ws = WsDir::new("params");
+        let ctx = ctx_for(&ws.0);
+
+        let missing = GrepTool
+            .execute(json!({}), &ctx, CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(missing.is_error);
+        let crate::llm::ToolResultContentPart::Text { text: miss_txt } = &missing.content[0] else {
+            panic!("expected text");
+        };
+        assert!(miss_txt.contains("\"pattern\""), "{miss_txt}");
+        assert!(miss_txt.contains("ls"), "{miss_txt}");
+
+        let empty = GrepTool
+            .execute(json!({ "pattern": "" }), &ctx, CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(empty.is_error);
+        let crate::llm::ToolResultContentPart::Text { text: empty_txt } = &empty.content[0] else {
+            panic!("expected text");
+        };
+        assert!(empty_txt.contains("\\s+"), "{empty_txt}");
+    }
+
+    #[tokio::test]
+    async fn grep_literal_space_pattern_is_matched_verbatim() {
+        let ws = WsDir::new("spaces");
+        let ctx = ctx_for(&ws.0);
+        std::fs::write(ws.0.join("s.txt"), "two  spaces\nno doubles\n").unwrap();
+
+        // Double-space literal pattern keeps its spaces (no trimming).
+        let text = grep_text(
+            json!({ "pattern": "two  spaces", "literal": true, "path": "s.txt" }),
+            &ctx,
+        )
+        .await;
+        assert!(text.contains("s.txt:1: two  spaces"), "{text}");
+
+        let text = grep_text(
+            json!({ "pattern": " ", "literal": true, "path": "s.txt" }),
+            &ctx,
+        )
+        .await;
+        assert!(text.contains("s.txt:1"), "{text}");
+        assert!(text.contains("s.txt:2"), "{text}");
+    }
 }

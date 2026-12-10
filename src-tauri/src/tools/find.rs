@@ -15,6 +15,7 @@ use crate::tools::{
 };
 
 const DEFAULT_FIND_LIMIT: usize = 1000;
+const PATTERN_HINT: &str = r#"Expected a non-empty filename glob, e.g. {"path":"src","pattern":"*.rs"}. To list one directory, use `ls` with `path` only."#;
 
 pub struct FindTool;
 
@@ -42,13 +43,14 @@ impl AgentTool for FindTool {
         ctx: &ToolContext,
         cancel: CancellationToken,
     ) -> AppResult<ToolExecutionOutput> {
-        let Some(raw_pattern) = args.get("pattern").and_then(|v| v.as_str()) else {
-            return Ok(err_output("Missing required parameter: pattern"));
+        let Some(pattern) = args
+            .get("pattern")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(err_output(PATTERN_HINT));
         };
-        let pattern = raw_pattern.trim();
-        if pattern.is_empty() {
-            return Ok(err_output("Parameter 'pattern' must not be empty."));
-        }
 
         let raw_path = args
             .get("path")
@@ -246,7 +248,10 @@ fn run_find_blocking(
                     .unwrap_or_else(|_| format_display_path(path))
                     .replace('\\', "/");
                 let name = entry.file_name().to_string_lossy();
-                if globset.is_match(rel.as_str()) || globset.is_match(name.as_ref()) {
+                if globset.is_match(rel.as_str())
+                    || globset.is_match(name.as_ref())
+                    || path.strip_prefix(target).is_ok_and(|p| globset.is_match(p))
+                {
                     let display = if is_dir { format!("{rel}/") } else { rel };
                     let mtime = entry
                         .metadata()
