@@ -147,20 +147,6 @@ export const UsageSettings: React.FC = () => {
     <div className="max-w-[740px] space-y-6">
       <SettingsPageHeader
         title={t("settings.nav.usage")}
-        description={
-          <>
-            {t("settings.pageDesc.usage")}
-            <span className="mt-1 block text-[11.5px] text-tx-muted tabular-nums">
-              {t("usage.summaryLine", {
-                days: String(report.activeDays),
-                sessions: String(report.totalSessions),
-                turns: String(report.totalTurns),
-              })}
-              {" · "}
-              {t("usage.costTotalLabel", { cost: formatUsd(report.totalCostUsd ?? 0) })}
-            </span>
-          </>
-        }
         actions={
           <button
             type="button"
@@ -173,6 +159,15 @@ export const UsageSettings: React.FC = () => {
           </button>
         }
       />
+      <span className="block text-[11.5px] text-tx-muted tabular-nums">
+        {t("usage.summaryLine", {
+          days: String(report.activeDays),
+          sessions: String(report.totalSessions),
+          turns: String(report.totalTurns),
+        })}
+        {" · "}
+        {t("usage.costTotalLabel", { cost: formatUsd(report.totalCostUsd ?? 0) })}
+      </span>
 
       {error && (
         <div role="alert" className="rounded-[var(--ui-radius-card)] border border-danger/35 bg-danger-bg px-3 py-2 text-[12px] text-danger">

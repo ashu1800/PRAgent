@@ -176,7 +176,6 @@ export const TimelineSettings: React.FC = () => {
     <div className="max-w-[640px] space-y-6 text-[13px]">
       <SettingsPageHeader
         title={t("settings.nav.timeline")}
-        description={t("tl.guide")}
       />
 
       {error && (
@@ -190,7 +189,6 @@ export const TimelineSettings: React.FC = () => {
         <label className="flex items-center justify-between gap-4 py-3 cursor-pointer">
           <div>
             <div className="font-medium text-tx-primary">{t("tl.enabledTitle")}</div>
-            <div className="mt-0.5 text-[11.5px] text-tx-muted">{t("tl.enabledDesc")}</div>
           </div>
           <ToggleSwitch
             disabled={saving}
@@ -202,7 +200,6 @@ export const TimelineSettings: React.FC = () => {
         <label className="flex items-center justify-between gap-4 py-3 cursor-pointer">
           <div>
             <div className="font-medium text-tx-primary">{t("tl.autoOpenSidebar")}</div>
-            <div className="mt-0.5 text-[11.5px] text-tx-muted">{t("tl.autoOpenSidebarHint")}</div>
           </div>
           <ToggleSwitch
             disabled={saving}
@@ -214,7 +211,6 @@ export const TimelineSettings: React.FC = () => {
         <label className="flex items-center justify-between gap-4 py-3 cursor-pointer">
           <div>
             <div className="font-medium text-tx-primary">{t("tl.segmentedProgress")}</div>
-            <div className="mt-0.5 text-[11.5px] text-tx-muted">{t("tl.segmentedProgressHint")}</div>
           </div>
           <ToggleSwitch
             disabled={saving}
@@ -226,7 +222,6 @@ export const TimelineSettings: React.FC = () => {
         <div className="flex items-center justify-between gap-4 py-3">
           <div>
             <div className="font-medium text-tx-primary">{t("tl.progressDecimals")}</div>
-            <div className="mt-0.5 text-[11.5px] text-tx-muted">{t("tl.progressDecimalsHint")}</div>
           </div>
           <div className="dsw-settings-segmented">
             {([0, 1, 2, 3] as const).map((dec) => (
@@ -248,7 +243,6 @@ export const TimelineSettings: React.FC = () => {
         <div className="flex items-center justify-between gap-4 py-3">
           <div>
             <div className="font-medium text-tx-primary">{t("tl.language")}</div>
-            <div className="mt-0.5 text-[11.5px] text-tx-muted">{t("tl.languageHint")}</div>
           </div>
           <select
             disabled={saving}
@@ -275,7 +269,6 @@ export const TimelineSettings: React.FC = () => {
         <div className="flex items-center justify-between gap-4">
           <div>
             <div className="font-medium text-tx-primary">{t("tl.reminderIterations")}</div>
-            <div className="mt-0.5 text-[11.5px] text-tx-muted">{t("tl.reminderHint")}</div>
           </div>
           <div className="flex items-center gap-1.5">
             <input
@@ -303,7 +296,6 @@ export const TimelineSettings: React.FC = () => {
           <div className="flex items-center justify-between">
             <div>
               <div className="font-medium text-tx-primary">{t("tl.taskPrompt")}</div>
-              <div className="text-[11.5px] text-tx-muted">{t("tl.taskPromptHint")}</div>
             </div>
             <button
               type="button"
@@ -340,7 +332,6 @@ export const TimelineSettings: React.FC = () => {
         <div className="flex items-center justify-between gap-4">
           <div>
             <h4 className="text-[13px] font-semibold text-tx-primary">{t("tl.progressReports")}</h4>
-            <p className="mt-0.5 text-[11.5px] text-tx-muted">{t("tl.reportsEnabledHint")}</p>
           </div>
           <ToggleSwitch
             disabled={saving}
@@ -353,7 +344,6 @@ export const TimelineSettings: React.FC = () => {
           <div className="flex items-center justify-between">
             <div>
               <div className="text-[12px] font-medium text-tx-primary">{t("tl.hierarchy")}</div>
-              <div className="text-[11px] text-tx-muted">{t("tl.hierarchyHint")}</div>
             </div>
             {periods.length < 5 && (
               <button
@@ -483,7 +473,6 @@ export const TimelineSettings: React.FC = () => {
           <div className="flex items-center justify-between">
             <div>
               <div className="font-medium text-tx-primary">{t("tl.globalPrompt")}</div>
-              <div className="text-[11.5px] text-tx-muted">{t("tl.globalPromptHint")}</div>
             </div>
             <button
               type="button"

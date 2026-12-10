@@ -270,7 +270,6 @@ export const InstructionsSettings: React.FC = () => {
     <div className="max-w-[700px] space-y-6 text-xs">
       <SettingsPageHeader
         title={t("instructions.title")}
-        description={t("instructions.description")}
         actions={
           <button
             type="button"
@@ -303,7 +302,6 @@ export const InstructionsSettings: React.FC = () => {
       <div className="flex items-center justify-between gap-3 rounded-xl border border-bd-subtle bg-surface px-3.5 py-2.5">
         <div className="min-w-0">
           <div className="text-[12.5px] font-medium text-tx-primary">{t("rules.title")}</div>
-          <p className="mt-0.5 text-[11.5px] text-tx-muted">{t("rules.settingsHint")}</p>
         </div>
         <button
           type="button"
@@ -325,9 +323,6 @@ export const InstructionsSettings: React.FC = () => {
           <div>
             <div className="text-[13px] font-semibold text-tx-primary">
               {t("instructions.globalEditorTitle")}
-            </div>
-            <div className="mt-0.5 text-[11.5px] text-tx-muted">
-              {t("instructions.globalEditorDesc")}
             </div>
           </div>
           <div role="group" aria-label={t("instructions.globalEditorTitle")} className="inline-flex items-center rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer p-0.5">
@@ -632,9 +627,6 @@ export const InstructionsSettings: React.FC = () => {
               <div className="text-[13px] font-medium text-tx-primary">
                 {t("instructions.codexGlobalToggle")}
               </div>
-              <div className="mt-0.5 text-[12px] text-tx-muted">
-                {t("instructions.codexGlobalDesc")}
-              </div>
             </div>
             <ToggleSwitch
               checked={globalSettings.enableCodexGlobalGuidance ?? true}
@@ -649,9 +641,6 @@ export const InstructionsSettings: React.FC = () => {
             <div className="min-w-0 flex-1 pr-4">
               <div className="text-[13px] font-medium text-tx-primary">
                 {t("instructions.maxBytesTitle")}
-              </div>
-              <div className="mt-0.5 text-[12px] text-tx-muted">
-                {t("instructions.maxBytesDesc")}
               </div>
             </div>
             <div className="flex items-center gap-1.5">
@@ -697,9 +686,6 @@ export const InstructionsSettings: React.FC = () => {
             <div className="min-w-0 flex-1 pr-4">
               <div className="text-[13px] font-medium text-tx-primary">
                 {t("instructions.fallbackTitle")}
-              </div>
-              <div className="mt-0.5 text-[12px] text-tx-muted">
-                {t("instructions.fallbackDesc")}
               </div>
             </div>
             <input

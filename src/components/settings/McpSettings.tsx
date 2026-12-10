@@ -413,16 +413,6 @@ export const McpSettings: React.FC = () => {
     <div className="max-w-2xl space-y-6">
       <SettingsPageHeader
         title={t("mcp.title")}
-        description={
-          <>
-            {t("mcp.description")}
-            {state && (
-              <span className="mt-1 block truncate font-mono text-[10px] text-tx-muted">
-                {t("mcp.configPath")}: {state.configPath}
-              </span>
-            )}
-          </>
-        }
         actions={
           <>
             <button
@@ -451,6 +441,11 @@ export const McpSettings: React.FC = () => {
           </>
         }
       />
+      {state && (
+        <span className="mt-1 block truncate font-mono text-[10px] text-tx-muted">
+          {t("mcp.configPath")}: {state.configPath}
+        </span>
+      )}
 
       {error && (
         <div role="alert" className="flex items-start justify-between gap-2 rounded-xl bg-danger-bg px-3 py-2 text-[11px] text-danger">

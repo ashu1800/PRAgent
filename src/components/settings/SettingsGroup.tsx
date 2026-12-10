@@ -3,7 +3,6 @@ import { ChevronDown } from "lucide-react";
 
 export const SettingsGroup: React.FC<{
   title: React.ReactNode;
-  description?: React.ReactNode;
   action?: React.ReactNode;
   collapsible?: boolean;
   defaultOpen?: boolean;
@@ -12,7 +11,6 @@ export const SettingsGroup: React.FC<{
   children: React.ReactNode;
 }> = ({
   title,
-  description,
   action,
   collapsible = false,
   defaultOpen = true,
@@ -30,9 +28,6 @@ export const SettingsGroup: React.FC<{
     <>
       <div className="min-w-0 flex-1">
         <h2 className="text-[14px] font-semibold leading-5 text-tx-primary">{title}</h2>
-        {description && (
-          <div className="mt-0.5 text-[11.5px] leading-snug text-tx-muted">{description}</div>
-        )}
       </div>
       {collapsible && (
         <ChevronDown

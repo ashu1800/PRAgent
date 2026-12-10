@@ -59,7 +59,6 @@ export const ArchivedSessionsSettings: React.FC = () => {
     <div className="space-y-6 max-w-2xl">
       <SettingsPageHeader
         title={t("settings.archived.title")}
-        description={t("settings.archived.desc")}
       />
 
       {error && (

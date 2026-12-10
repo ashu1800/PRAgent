@@ -123,7 +123,6 @@ export const ProgressRulesSettings: React.FC = () => {
     <div className="max-w-[640px] space-y-6 text-[13px]">
       <SettingsPageHeader
         title={t("progressRules.title")}
-        description={t("progressRules.desc")}
       />
 
       {error && (
@@ -136,7 +135,6 @@ export const ProgressRulesSettings: React.FC = () => {
         <label className="flex items-center justify-between gap-4 py-3 cursor-pointer">
           <div>
             <div className="font-medium text-tx-primary">{t("progressRules.enabled")}</div>
-            <div className="mt-0.5 text-[11.5px] text-tx-muted">{t("progressRules.enabledHint")}</div>
           </div>
           <ToggleSwitch
             disabled={saving}
@@ -148,7 +146,6 @@ export const ProgressRulesSettings: React.FC = () => {
         <div className="flex items-center justify-between gap-4 py-3">
           <div>
             <div className="font-medium text-tx-primary">{t("progressRules.everySteps")}</div>
-            <div className="mt-0.5 text-[11.5px] text-tx-muted">{t("progressRules.everyStepsHint")}</div>
           </div>
           <div className="flex items-center gap-1.5">
             <input
@@ -169,7 +166,6 @@ export const ProgressRulesSettings: React.FC = () => {
         <label className="flex items-center justify-between gap-4 py-3 cursor-pointer">
           <div>
             <div className="font-medium text-tx-primary">{t("progressRules.nudge")}</div>
-            <div className="mt-0.5 text-[11.5px] text-tx-muted">{t("progressRules.nudgeHint")}</div>
           </div>
           <ToggleSwitch
             disabled={saving || !enabled}
@@ -181,7 +177,6 @@ export const ProgressRulesSettings: React.FC = () => {
         <label className="flex items-center justify-between gap-4 py-3 cursor-pointer">
           <div>
             <div className="font-medium text-tx-primary">{t("progressRules.gate")}</div>
-            <div className="mt-0.5 text-[11.5px] text-tx-muted">{t("progressRules.gateHint")}</div>
           </div>
           <ToggleSwitch
             disabled={saving || !enabled}
@@ -198,7 +193,6 @@ export const ProgressRulesSettings: React.FC = () => {
           <div className="flex items-center justify-between">
             <div>
               <div className="font-medium text-tx-primary">{t("progressRules.text")}</div>
-              <div className="text-[11.5px] text-tx-muted">{t("progressRules.textHint")}</div>
             </div>
             {resetButton(resetText)}
           </div>
@@ -220,7 +214,6 @@ export const ProgressRulesSettings: React.FC = () => {
           <div className="flex items-center justify-between">
             <div>
               <div className="font-medium text-tx-primary">{t("progressRules.reminder")}</div>
-              <div className="text-[11.5px] text-tx-muted">{t("progressRules.reminderHint")}</div>
             </div>
             {resetButton(resetReminder)}
           </div>
@@ -242,7 +235,6 @@ export const ProgressRulesSettings: React.FC = () => {
           <div className="flex items-center justify-between">
             <div>
               <div className="font-medium text-tx-primary">{t("progressRules.gateMessage")}</div>
-              <div className="text-[11.5px] text-tx-muted">{t("progressRules.gateMessageHint")}</div>
             </div>
             {resetButton(resetGate)}
           </div>

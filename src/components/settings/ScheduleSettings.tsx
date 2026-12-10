@@ -211,9 +211,6 @@ export const ScheduleSettings: React.FC<ScheduleSettingsProps> = ({ cwd, onDirty
           <h3 id="schedule-rules-heading" className="text-[14px] font-semibold text-tx-primary">
             {t("settings.scheduleTitle")}
           </h3>
-          <p className="mt-0.5 text-[11.5px] text-tx-muted">
-            {t("settings.scheduleDesc")}
-          </p>
         </div>
         <button
           type="button"

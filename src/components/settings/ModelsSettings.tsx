@@ -202,7 +202,6 @@ export const ModelsSettings: React.FC = () => {
     <div className="max-w-2xl space-y-6">
       <SettingsPageHeader
         title={t("models.pageTitle")}
-        description={t("models.pageSubtitle")}
       />
 
       {actionError && (
@@ -289,7 +288,6 @@ export const ModelsSettings: React.FC = () => {
               <option value="">{t("models.providerTemplateCustom")}</option>
               {PROVIDER_TEMPLATES.map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}
             </select>
-            <span className="block font-normal text-tx-muted">{t("models.providerTemplateHint")}</span>
           </label>
 
           {addError && (
@@ -315,9 +313,6 @@ export const ModelsSettings: React.FC = () => {
               placeholder={t("models.providerIdPlaceholder")}
               className="w-full rounded-[10px] border-[0.5px] border-bd-strong bg-canvas px-3 py-2 font-mono text-[12.5px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus"
             />
-            <p className="mt-1.5 text-[11px] text-tx-muted">
-              {t("models.providerIdHint")}
-            </p>
           </div>
 
           <div>

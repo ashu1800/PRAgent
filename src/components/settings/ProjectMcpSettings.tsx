@@ -58,7 +58,6 @@ export function ProjectMcpSettings({ cwd }: { cwd: string }) {
         <h3 id="project-mcp-heading" className="font-medium text-tx-primary">{t("mcp.project.title")}</h3>
         <button type="button" className={buttonClass} disabled={busy || (!status && !error)} onClick={reload}>{t("mcp.project.refresh")}</button>
       </div>
-      <p className="text-xs leading-relaxed text-tx-secondary">{t("mcp.project.description")}</p>
       {!status && !error && <p role="status" className="text-xs text-tx-secondary">{t("mcp.project.loading")}</p>}
       {error && <p role="alert" className="break-words text-xs text-danger">{error}</p>}
       {status && stateLabel && (

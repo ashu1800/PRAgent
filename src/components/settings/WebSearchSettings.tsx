@@ -191,9 +191,6 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
             <Globe className="h-4 w-4 text-accent shrink-0" />
             <span>{t("settings.webSearch")}</span>
           </div>
-          <div className="mt-0.5 text-[11.5px] text-tx-muted">
-            {t("settings.webSearchDesc")}
-          </div>
         </div>
         <ToggleSwitch
           checked={enabled}
@@ -209,9 +206,6 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
             <div className="min-w-0">
               <div className="text-[12.5px] font-medium text-tx-primary">
                 {t("settings.webSearchEngine")}
-              </div>
-              <div className="text-[11px] text-tx-muted">
-                {t("settings.webSearchEngineDesc")}
               </div>
             </div>
             <select
@@ -241,9 +235,6 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
             <div className="min-w-0">
               <div className="text-[12.5px] font-medium text-tx-primary">
                 {t("settings.webSearchFallback")}
-              </div>
-              <div className="text-[11px] text-tx-muted">
-                {t("settings.webSearchFallbackDesc")}
               </div>
             </div>
             <ToggleSwitch

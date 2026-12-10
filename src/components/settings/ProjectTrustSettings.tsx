@@ -61,7 +61,6 @@ export function ProjectTrustSettings({ cwd }: { cwd: string }) {
         <Icon aria-hidden="true" className="size-4 shrink-0 text-tx-secondary" />
         <h3 id="project-trust-heading" className="font-medium text-tx-primary">{t("projectTrust.title")}</h3>
       </div>
-      <p className="text-xs leading-relaxed text-tx-secondary">{t("projectTrust.description")}</p>
       {!cwd && <p className="text-xs text-tx-secondary">{t("projectTrust.noWorkspace")}</p>}
       {cwd && !status && !error && <p role="status" className="text-xs text-tx-secondary">{t("projectTrust.loading")}</p>}
       {status && (

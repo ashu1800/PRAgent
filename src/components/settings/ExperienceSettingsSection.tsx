@@ -237,9 +237,6 @@ export const ExperienceSettingsSection: React.FC = () => {
         <div className="text-[13px] font-medium text-tx-primary">
           {t("settings.experience.palette")}
         </div>
-        <div className="mt-0.5 text-[12px] text-tx-muted">
-          {t("settings.experience.paletteHint")}
-        </div>
         <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
           {PALETTE_PRESETS.map((p) => {
             const active = exp.palettePreset === p.id;
@@ -340,9 +337,6 @@ export const ExperienceSettingsSection: React.FC = () => {
           <div className="text-[13px] font-medium text-tx-primary">
             {t("settings.experience.homeLayout")}
           </div>
-          <div className="mt-0.5 text-[12px] text-tx-muted">
-            {t("exp.homeLayoutDesc")}
-          </div>
         </div>
         <div className={segmentedWrap} role="group" aria-label={t("settings.experience.homeLayout")}>
           {(
@@ -369,9 +363,6 @@ export const ExperienceSettingsSection: React.FC = () => {
         <div className="min-w-0 flex-1 pr-4">
           <div className="text-[13px] font-medium text-tx-primary">
             {t("settings.experience.processLayout")}
-          </div>
-          <div className="mt-0.5 text-[12px] text-tx-muted">
-            {t("exp.processLayoutDesc")}
           </div>
         </div>
         <div className={segmentedWrap} role="group" aria-label={t("settings.experience.processLayout")}>
@@ -400,9 +391,6 @@ export const ExperienceSettingsSection: React.FC = () => {
           <div className="text-[13px] font-medium text-tx-primary">
             {t("settings.experience.collapseTiming")}
           </div>
-          <div className="mt-0.5 text-[12px] text-tx-muted">
-            {t("exp.collapseTimingDesc")}
-          </div>
         </div>
         <div className={segmentedWrap} role="group" aria-label={t("settings.experience.collapseTiming")}>
           {(
@@ -429,9 +417,6 @@ export const ExperienceSettingsSection: React.FC = () => {
         <div className="min-w-0 flex-1 pr-4">
           <div className="text-[13px] font-medium text-tx-primary">
             {t("settings.experience.proseFont")}
-          </div>
-          <div className="mt-0.5 text-[12px] text-tx-muted">
-            {t("exp.proseFontDesc")}
           </div>
         </div>
         <div className={segmentedWrap} role="group" aria-label={t("settings.experience.proseFont")}>

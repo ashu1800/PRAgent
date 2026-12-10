@@ -78,7 +78,6 @@ export function ProviderCatalogCheck({ providerId, baseUrl, protocol, apiKey }: 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0 flex-1">
           <p className="font-medium text-tx-primary">{t("models.catalogCheck")}</p>
-          <p className="text-tx-muted">{t("models.catalogCheckHint")}</p>
         </div>
         <button type="button" className={BUTTON} disabled={pending || !validProviderBaseUrl(baseUrl)} onClick={() => void check()}>
           {t(pending ? "models.testingBtn" : "models.testBtn")}
@@ -143,7 +142,6 @@ export function ModelGenerationCheck({ models, probe, enabled, saved = false }: 
   return (
     <div className="space-y-1.5 text-[12px] text-tx-secondary">
       <p className="font-medium text-tx-primary">{t("models.generationCheck")}</p>
-      <p className="text-tx-muted">{t("models.probeModelHint")}</p>
       {!models.length ? <p className="text-tx-muted">{t("models.probeAddModel")}</p> : (
         <div className="flex items-center gap-2">
           <select aria-label={t(saved ? "models.probeModelSelect" : "models.probeDraftSelect")} disabled={pending || !enabled}

@@ -424,7 +424,6 @@ export const SkillsSettings: React.FC = () => {
     <div className="space-y-6 text-xs">
       <SettingsPageHeader
         title={t("skills.title")}
-        description={t("skills.description")}
         badge={
           allSkills.length > 0 ? (
             <span className="rounded-md bg-hover px-1.5 py-0.5 text-[10.5px] font-medium text-tx-muted tabular-nums">
@@ -863,7 +862,6 @@ export const SkillsSettings: React.FC = () => {
             </div>
           ) : (
             <form onSubmit={handleImportLocalPath} className="space-y-3">
-              <p className="text-[11.5px] text-tx-muted">{t("skills.importModal.localHint")}</p>
               <div className="flex flex-wrap items-center gap-2">
                 <input
                   type="text"

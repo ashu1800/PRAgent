@@ -75,8 +75,6 @@ interface NavItem {
     | "settings.nav.mcp"
     | "settings.nav.archived";
   keywords: string;
-  /** Page subtitle; only needed for sections rendered directly by the shell. */
-  descKey?: "settings.pageDesc.general" | "settings.pageDesc.agent";
 }
 
 const SETTINGS_NAV_ICONS: Record<SettingsSection, React.FC<{ className?: string; strokeWidth?: number }>> = {
@@ -107,13 +105,13 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
       {
         id: "general",
         labelKey: "settings.nav.general",
-        descKey: "settings.pageDesc.general",
+
         keywords: "general language theme appearance font motion thinking update github release version context menu right click 通用 语言 主题 外观 字体 动效 思考 更新 版本 检查更新 自动更新 自动下载 基础设置 外观预设与交互 对话与行为 关于与更新 右键 菜单",
       },
       {
         id: "agent",
         labelKey: "settings.nav.agent",
-        descKey: "settings.pageDesc.agent",
+
         keywords: "agent compaction tools permission subagent shell project trust sandbox web search web_search web_fetch schedule observe enforce mandate auto background 压缩 工具 权限 子代理 项目信任 沙箱 联网 搜索 定时 观察 授权 自动后台",
       },
       {
@@ -196,16 +194,16 @@ function formatComboFromKeyEvent(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "met
 
 const SettingRow: React.FC<{
   title: React.ReactNode;
-  description?: React.ReactNode;
+  status?: React.ReactNode;
   children: React.ReactNode;
   asLabel?: boolean;
-}> = ({ title, description, children, asLabel = false }) => {
+}> = ({ title, status, children, asLabel = false }) => {
   const inner = (
     <>
       <div className="min-w-0 flex-1 pr-4">
         <div className="text-[13.5px] font-medium text-tx-primary">{title}</div>
-        {description && (
-          <div className="mt-0.5 text-[12px] leading-snug text-tx-muted">{description}</div>
+        {status && (
+          <div className="mt-0.5 text-[12px] leading-snug text-tx-muted" role="status">{status}</div>
         )}
       </div>
       <div className="shrink-0">{children}</div>
@@ -622,7 +620,6 @@ export const SettingsModal: React.FC = () => {
               <div className="mb-7 max-w-[720px]">
                 <SettingsPageHeader
                   title={t(activeNavItem.labelKey)}
-                  description={activeNavItem.descKey ? t(activeNavItem.descKey) : undefined}
                 />
               </div>
             )}
@@ -631,7 +628,6 @@ export const SettingsModal: React.FC = () => {
               <div className="max-w-[720px] space-y-6">
                 <SettingsGroup
                   title={t("settings.group.basics")}
-                  description={t("settings.group.basicsDesc")}
                   forceOpen={Boolean(navSearch.trim())}
                 >
                   <SettingRow title={t("settings.language")}>
@@ -727,7 +723,6 @@ export const SettingsModal: React.FC = () => {
 
                   <SettingRow
                     title={t("settings.motion")}
-                    description={t("settings.motionDesc")}
                   >
                     <div className={segmentedWrap}>
                       {(
@@ -753,7 +748,6 @@ export const SettingsModal: React.FC = () => {
 
                 <SettingsGroup
                   title={t("settings.experience.title")}
-                  description={t("settings.group.experienceDesc")}
                   collapsible
                   defaultOpen={false}
                   forceOpen={Boolean(navSearch.trim())}
@@ -763,7 +757,6 @@ export const SettingsModal: React.FC = () => {
                   <SettingRow
                     asLabel
                     title={t("settings.preferLocalAnthropicFonts")}
-                    description={t("settings.preferLocalAnthropicFontsDesc")}
                   >
                     <ToggleSwitch
                       checked={preferLocalAnthropicFonts}
@@ -773,7 +766,6 @@ export const SettingsModal: React.FC = () => {
 
                   <SettingRow
                     title={t("settings.customSansFont")}
-                    description={t("settings.customSansFontPlaceholder")}
                   >
                     <input
                       type="text"
@@ -787,7 +779,6 @@ export const SettingsModal: React.FC = () => {
 
                   <SettingRow
                     title={t("settings.customMonoFont")}
-                    description={t("settings.customMonoFontPlaceholder")}
                   >
                     <input
                       type="text"
@@ -802,13 +793,11 @@ export const SettingsModal: React.FC = () => {
 
                 <SettingsGroup
                   title={t("settings.section.behavior")}
-                  description={t("settings.group.behaviorDesc")}
                   forceOpen={Boolean(navSearch.trim())}
                 >
                   <SettingRow
                     asLabel
                     title={t("settings.hideThinking")}
-                    description={t("settings.hideThinkingDesc")}
                   >
                     <ToggleSwitch
                       disabled={saving}
@@ -820,7 +809,6 @@ export const SettingsModal: React.FC = () => {
                   <SettingRow
                     asLabel
                     title={t("settings.groupToolCalls")}
-                    description={t("settings.groupToolCallsDesc")}
                   >
                     <ToggleSwitch
                       checked={groupToolCalls}
@@ -831,7 +819,6 @@ export const SettingsModal: React.FC = () => {
                   <SettingRow
                     asLabel
                     title={t("settings.enableContextMenu")}
-                    description={t("settings.enableContextMenuDesc")}
                   >
                     <ToggleSwitch
                       checked={enableContextMenu}
@@ -842,7 +829,6 @@ export const SettingsModal: React.FC = () => {
                   <SettingRow
                     asLabel
                     title={t("settings.systemNotifications")}
-                    description={t("settings.systemNotificationsDesc")}
                   >
                     <ToggleSwitch
                       checked={systemNotifications}
@@ -859,9 +845,9 @@ export const SettingsModal: React.FC = () => {
                     <span className="inline-flex items-center gap-2">
                       <BrandLogo variant="badge" size={20} className="rounded-[5px]" />
                       <span>{t("settings.section.updates")}</span>
+                      <span className="font-mono text-[11px] text-tx-muted">v{currentVersion}</span>
                     </span>
                   }
-                  description={`${t("settings.group.updatesDesc")} · v${currentVersion}`}
                   forceOpen={Boolean(navSearch.trim())}
                   action={
                     <button
@@ -879,7 +865,6 @@ export const SettingsModal: React.FC = () => {
                   <SettingRow
                     asLabel
                     title={t("settings.updates.autoCheck")}
-                    description={t("settings.updates.autoCheckDesc")}
                   >
                     <ToggleSwitch
                       checked={autoCheckUpdates}
@@ -889,7 +874,7 @@ export const SettingsModal: React.FC = () => {
 
                   <SettingRow
                     title={t("settings.updates.currentVersion")}
-                    description={
+                    status={
                       updateStatus === "up_to_date" ? (
                         <span className="inline-flex items-center gap-1 text-success">
                           <CheckCircle2 className="h-3.5 w-3.5" />
@@ -1010,13 +995,11 @@ export const SettingsModal: React.FC = () => {
               <div className="max-w-[720px] space-y-7">
                 <SettingsGroup
                   title={t("settings.group.agentRuntime")}
-                  description={t("settings.group.agentRuntimeDesc")}
                   forceOpen={Boolean(navSearch.trim())}
                 >
                   <div>
                     <SettingRow
                       title={t("settings.compactionThreshold")}
-                      description={t("settings.compactionThresholdDesc")}
                     >
                       <div className="flex items-center gap-1.5">
                         <input
@@ -1201,9 +1184,6 @@ export const SettingsModal: React.FC = () => {
                     <div className="font-medium text-tx-primary">
                       {t("settings.permissionPolicy")}
                     </div>
-                    <div className="text-[11.5px] text-tx-muted">
-                      {t("settings.permissionPolicyDesc")}
-                    </div>
                   </div>
                   <div className="grid grid-cols-3 gap-1.5">
                     {(["full", "confirm", "readOnly"] as const).map((policy) => {
@@ -1232,7 +1212,7 @@ export const SettingsModal: React.FC = () => {
                       );
                     })}
                   </div>
-                  <SettingRow asLabel title={t("settings.bashAutoBackground")} description={t("settings.bashAutoBackgroundDesc")}>
+                  <SettingRow asLabel title={t("settings.bashAutoBackground")}>
                     <select
                       aria-label={t("settings.bashAutoBackground")}
                       disabled={saving}
@@ -1252,7 +1232,7 @@ export const SettingsModal: React.FC = () => {
                       <option value="0">{t("settings.bashAutoBackgroundOff")}</option>
                     </select>
                   </SettingRow>
-                  <SettingRow asLabel title={t("settings.shellIsolation")} description={t("settings.shellIsolationDesc")}>
+                  <SettingRow asLabel title={t("settings.shellIsolation")}>
                     <select
                       aria-label={t("settings.shellIsolation")}
                       disabled={saving}
@@ -1276,7 +1256,6 @@ export const SettingsModal: React.FC = () => {
                 {/* Subagents */}
                 <SettingsGroup
                   title={t("settings.subagent")}
-                  description={t("settings.subagentDesc")}
                   collapsible
                   defaultOpen={false}
                   forceOpen={Boolean(navSearch.trim())}
@@ -1300,7 +1279,6 @@ export const SettingsModal: React.FC = () => {
                   <SettingRow
                     asLabel
                     title={t("settings.subagentTeamEnabled")}
-                    description={t("settings.subagentTeamEnabledDesc")}
                   >
                     <ToggleSwitch
                       checked={globalSettings.subagent?.teamEnabled ?? true}
@@ -1318,7 +1296,6 @@ export const SettingsModal: React.FC = () => {
 
                   <SettingRow
                     title={t("settings.subagentDefaultModel")}
-                    description={t("settings.subagentDefaultModelDesc")}
                   >
                     {(() => {
                       const providers = bundle?.resolvedProviders ?? [];
@@ -1386,7 +1363,6 @@ export const SettingsModal: React.FC = () => {
 
                   <SettingRow
                     title={t("settings.subagentDefaultThinking")}
-                    description={t("settings.subagentDefaultThinkingDesc")}
                   >
                     <select
                       aria-label={t("settings.subagentDefaultThinking")}
@@ -1494,7 +1470,6 @@ export const SettingsModal: React.FC = () => {
               <div className="max-w-[720px] space-y-6 text-xs">
                 <SettingsPageHeader
                   title={t("hotkeys.title")}
-                  description={t("hotkeys.desc")}
                   actions={
                     <button
                       type="button"
