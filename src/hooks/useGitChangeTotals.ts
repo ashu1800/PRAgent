@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { toRelativeDisplayPath } from "@/lib/agentHelpers";
+import { normalizeWorkspacePathKey, toRelativeDisplayPath } from "@/lib/agentHelpers";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 
@@ -16,15 +16,26 @@ export interface GitChangeTotals {
  */
 export function useGitChangeTotals(): GitChangeTotals {
   const gitDiff = useWorkspaceStore((s) => s.gitDiff);
+  const gitDiffCwd = useWorkspaceStore((s) => s.gitDiffCwd);
   const cwd = useWorkspaceStore((s) => s.cwd);
   const sessionCwd = useSessionStore((s) => s.current?.cwd);
   const sessionModifiedFiles = useSessionStore((s) => s.sessionModifiedFiles);
   const linearEntries = useSessionStore((s) => s.current?.linearEntries);
 
   return useMemo(() => {
-    if (!gitDiff?.isGitRepo) return { added: 0, removed: 0 };
-    const files = gitDiff.files;
-    if (files.length > 0) {
+    const root = sessionCwd || cwd;
+    // A snapshot is only usable for the workspace it was fetched from. While switching
+    // sessions the store keeps the previous result around until the new fetch lands; using
+    // it would attribute another folder's changes to this conversation.
+    const snapshotOwned =
+      gitDiff !== null &&
+      normalizeWorkspacePathKey(gitDiffCwd ?? "") === normalizeWorkspacePathKey(root);
+    if (snapshotOwned) {
+      if (!gitDiff.isGitRepo) return { added: 0, removed: 0 };
+      const files = gitDiff.files;
+      // A loaded snapshot is authoritative even when it has no rows: falling back to old
+      // edit/write tool results here would resurrect counts after a commit or revert.
+      if (files.length === 0) return { added: 0, removed: 0 };
       return files.reduce<GitChangeTotals>(
         (totals, file) => ({
           added: totals.added + Math.max(0, file.addedLines),
@@ -35,7 +46,6 @@ export function useGitChangeTotals(): GitChangeTotals {
     }
     if (sessionModifiedFiles.length === 0) return { added: 0, removed: 0 };
 
-    const root = sessionCwd || cwd;
     const stats = new Map<string, GitChangeTotals>();
     for (const entry of linearEntries ?? []) {
       if (entry.kind !== "message" || entry.message.role !== "toolResult") continue;
@@ -60,5 +70,5 @@ export function useGitChangeTotals(): GitChangeTotals {
       removed += stat.removed;
     }
     return { added, removed };
-  }, [cwd, gitDiff, linearEntries, sessionCwd, sessionModifiedFiles]);
+  }, [cwd, gitDiff, gitDiffCwd, linearEntries, sessionCwd, sessionModifiedFiles]);
 }

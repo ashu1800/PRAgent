@@ -45,10 +45,11 @@ test(`${mode.toUpperCase()} preview stays bound to the remote connection and cle
       if (command === "remote_workspace_stop_prompt") { finishPrompt?.("aborted"); return; }
       const query = args?.query as { kind: string; path?: string };
       if (query.kind === "tree") {
-        return { files: ["remote.txt", "offline.txt"].map((name) => ({ name, relPath: name, isDir: false })) };
+        return { files: ["remote.txt", "missing.txt", "offline.txt"].map((name) => ({ name, relPath: name, isDir: false })) };
       }
       if (query.kind === "gitStatus") return { isGitRepo: true, branch: "remote-branch", files: [] };
-      if (query.path === "offline.txt") throw new Error("Disconnected remote fixture");
+      if (query.path === "missing.txt") throw new Error("Remote file not found");
+      if (query.path === "offline.txt") throw new Error("Configuration error: Remote workspace disconnected. Reconnect explicitly; no local fallback");
       return { relPath: query.path, kind: "text", content: "Remote only fixture" };
     };
     return received;
@@ -77,8 +78,12 @@ test(`${mode.toUpperCase()} preview stays bound to the remote connection and cle
   await expect(dialog.getByRole("button", { name: "remote.txt" })).toBeDisabled();
   await dialog.getByRole("button", { name: "停止回答" }).click();
   await expect(dialog.getByText("已停止 · read")).toBeVisible();
+  await dialog.getByRole("button", { name: "missing.txt" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("Remote file not found");
+  await expect(dialog.getByText("Remote only fixture")).toHaveCount(0);
+  await expect(dialog.getByText("Remote Agent fixture")).toBeVisible();
   await dialog.getByRole("button", { name: "offline.txt" }).click();
-  await expect(dialog.getByRole("alert")).toContainText("Disconnected remote fixture");
+  await expect(dialog.getByRole("alert")).toContainText("Remote workspace disconnected");
   await expect(dialog.getByText("Remote only fixture")).toHaveCount(0);
   await expect(dialog.getByText("Remote Agent fixture")).toHaveCount(0);
   await expect.poll(async () => (await calls.jsonValue()).some((call) => call.command === "terminal_kill")).toBe(true);

@@ -19,7 +19,6 @@ use crate::agent::state::{
 use crate::commands::agent_cmd::prepare_user_prompt_parts;
 use crate::config::auth::{AuthCredential, AuthStore};
 use crate::config::models::{build_resolved_providers, load_models_config, ResolvedModel};
-use crate::config::oauth::{run_oauth_pkce_login, OAuthLoginParams};
 use crate::config::paths::PiPaths;
 use crate::config::settings::{load_settings, merge_settings, PiSettings, ThinkingLevel};
 use crate::error::{AppError, AppResult};
@@ -29,7 +28,7 @@ use crate::resources::{expand_resource_prompt, load_resources_with_paths};
 use crate::session::compaction::{keep_recent_tokens, run_compaction};
 use crate::session::export::export_session_to_html;
 use crate::session::goal::{human_goal_action, DEFAULT_MAX_GOAL_ROUNDS};
-use crate::session::manager::{SessionLoadedState, SessionManager};
+use crate::session::manager::{SessionLoadedState, SessionManager, SessionRunLease};
 use crate::session::path::list_sessions;
 use crate::session::schema::SessionPayload;
 use crate::tools::bash::BashTool;
@@ -590,7 +589,6 @@ MODEL & EXECUTION OPTIONS:
 
 AUTH SUBCOMMANDS:
   pragent-cli auth status
-  pragent-cli auth login --provider <id> --auth-url <url> --token-url <url> --client-id <id> [--client-secret <s>] [--scopes <s>]
   pragent-cli auth logout <provider>
 "#,
         ver = env!("CARGO_PKG_VERSION")
@@ -738,7 +736,7 @@ fn open_or_create_cli_session(
     args: &CliArgs,
     cwd: &Path,
     agent_dir: Option<&Path>,
-) -> AppResult<(SessionManager, AgentRunOptions)> {
+) -> AppResult<(SessionManager, AgentRunOptions, Option<SessionRunLease>)> {
     let paths = PiPaths::resolve_with_dir(agent_dir);
     let effective = effective_cli_settings(&paths, cwd);
     let models_cfg = load_models_config(&paths.models_path()).unwrap_or_default();
@@ -837,6 +835,9 @@ fn open_or_create_cli_session(
         )?
     };
 
+    // 会话模型、计划等启动选项也会改日志，不能写进另一个进程正在生成的回合。
+    let lease = mgr.try_acquire_run_lease()?;
+    mgr.refresh_from_disk()?;
     if (args.model.is_some() || args.provider.is_some())
         && !init_provider.is_empty()
         && !init_model.is_empty()
@@ -884,27 +885,7 @@ fn open_or_create_cli_session(
         ..Default::default()
     };
 
-    Ok((mgr, run_opts))
-}
-
-fn open_browser_best_effort(url: &str) {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(url).spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
-    }
+    Ok((mgr, run_opts, lease))
 }
 
 fn run_auth_subcommand(args: &[String]) -> AppResult<i32> {
@@ -912,7 +893,7 @@ fn run_auth_subcommand(args: &[String]) -> AppResult<i32> {
     let paths = PiPaths::resolve();
     match sub {
         "help" | "-h" | "--help" => {
-            println!("Usage:\n  pragent-cli auth status\n  pragent-cli auth login --provider <id> --auth-url <url> --token-url <url> --client-id <id> [--client-secret <secret>] [--scopes <scopes>]\n  pragent-cli auth logout <provider>");
+            println!("Usage:\n  pragent-cli auth status\n  pragent-cli auth logout <provider>");
             Ok(0)
         }
         "status" => {
@@ -925,18 +906,8 @@ fn run_auth_subcommand(args: &[String]) -> AppResult<i32> {
                 for k in keys {
                     match &store.entries[&k] {
                         AuthCredential::ApiKey { .. } => println!("{k}: api_key"),
-                        AuthCredential::Oauth {
-                            expires_at,
-                            refresh_token,
-                            ..
-                        } => {
-                            let exp_str = expires_at
-                                .map(|ts| ts.to_string())
-                                .unwrap_or_else(|| "none".to_string());
-                            println!(
-                                "{k}: oauth (expires_at={exp_str}, refresh={})",
-                                refresh_token.is_some()
-                            );
+                        AuthCredential::LegacyOauth { .. } => {
+                            println!("{k}: oauth (legacy entry, ignored)")
                         }
                     }
                 }
@@ -961,66 +932,8 @@ fn run_auth_subcommand(args: &[String]) -> AppResult<i32> {
             }
             Ok(0)
         }
-        "login" => {
-            let mut provider_id = None;
-            let mut auth_url = None;
-            let mut token_url = None;
-            let mut client_id = None;
-            let mut client_secret = None;
-            let mut scopes = None;
-            let mut i = 1usize;
-            while i < args.len() {
-                let flag = args[i].as_str();
-                i += 1;
-                let val = args
-                    .get(i)
-                    .ok_or_else(|| AppError::InvalidArg(format!("Missing value for {flag}")))?;
-                match flag {
-                    "--provider" => provider_id = Some(val.clone()),
-                    "--auth-url" => auth_url = Some(val.clone()),
-                    "--token-url" => token_url = Some(val.clone()),
-                    "--client-id" => client_id = Some(val.clone()),
-                    "--client-secret" => client_secret = Some(val.clone()),
-                    "--scopes" => scopes = Some(val.clone()),
-                    other => {
-                        return Err(AppError::InvalidArg(format!(
-                            "Unknown auth login option: {other}"
-                        )));
-                    }
-                }
-                i += 1;
-            }
-            let params = OAuthLoginParams {
-                provider_id: provider_id
-                    .ok_or_else(|| AppError::InvalidArg("--provider is required".to_string()))?,
-                auth_url: auth_url
-                    .ok_or_else(|| AppError::InvalidArg("--auth-url is required".to_string()))?,
-                token_url: token_url
-                    .ok_or_else(|| AppError::InvalidArg("--token-url is required".to_string()))?,
-                client_id: client_id
-                    .ok_or_else(|| AppError::InvalidArg("--client-id is required".to_string()))?,
-                client_secret,
-                scopes,
-            };
-            let rt = tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| AppError::Session(format!("Failed to build Tokio runtime: {e}")))?;
-            let result = rt.block_on(async {
-                run_oauth_pkce_login(&paths.auth_path(), &params, |url| {
-                    println!("Opening browser for OAuth login:\n  {url}");
-                    open_browser_best_effort(url);
-                })
-                .await
-            })?;
-            println!(
-                "OAuth login succeeded for '{}' (refresh_token={})",
-                result.provider, result.has_refresh_token
-            );
-            Ok(0)
-        }
         other => Err(AppError::InvalidArg(format!(
-            "Unknown auth subcommand '{other}'. Expected: status, login, logout."
+            "Unknown auth subcommand '{other}'. Expected: status, logout."
         ))),
     }
 }
@@ -1234,7 +1147,9 @@ pub fn run_cli(args: CliArgs) -> AppResult<i32> {
             } else {
                 cwd
             };
-            let (mgr, mut run_opts) = open_or_create_cli_session(&args, &cwd, None)?;
+            let (mgr, mut run_opts, lease) = open_or_create_cli_session(&args, &cwd, None)?;
+            // RPC is idle between requests; only the individual run may hold the lease.
+            drop(lease);
             if args.workspace_rpc {
                 run_opts.workspace_read_only = true;
                 run_opts.tools_override = Some(
@@ -1296,7 +1211,7 @@ pub fn run_cli(args: CliArgs) -> AppResult<i32> {
                     .into(),
             ));
         }
-        let (mgr, run_opts) = open_or_create_cli_session(&args, &cwd, None)?;
+        let (mgr, run_opts, lease) = open_or_create_cli_session(&args, &cwd, None)?;
         if !args.messages.is_empty() {
             let joined = args.messages.join(" ");
             prompt_sections.push(
@@ -1313,7 +1228,8 @@ pub fn run_cli(args: CliArgs) -> AppResult<i32> {
             ));
         }
 
-        let exit_code = run_oneshot_headless(mgr, run_opts, &combined_prompt, mode).await?;
+        let exit_code =
+            run_oneshot_with_lease(mgr, run_opts, &combined_prompt, mode, lease).await?;
         Ok(exit_code)
     })
 }
@@ -1323,6 +1239,16 @@ pub async fn run_oneshot_headless(
     run_opts: AgentRunOptions,
     prompt_text: &str,
     mode: CliMode,
+) -> AppResult<i32> {
+    run_oneshot_with_lease(mgr, run_opts, prompt_text, mode, None).await
+}
+
+async fn run_oneshot_with_lease(
+    mgr: SessionManager,
+    run_opts: AgentRunOptions,
+    prompt_text: &str,
+    mode: CliMode,
+    lease: Option<SessionRunLease>,
 ) -> AppResult<i32> {
     mgr.header.ensure_workspace_available()?;
     let cwd = PathBuf::from(&mgr.header.cwd);
@@ -1356,6 +1282,7 @@ pub async fn run_oneshot_headless(
 
     let run_id = uuid::Uuid::new_v4().to_string();
     let handle = ActiveRunHandle::new(run_id.clone());
+    handle.set_run_lease(lease);
     state.active_runs.insert(session_id.clone(), handle.clone());
 
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<AgentStreamEvent>();
@@ -2135,6 +2062,11 @@ where
                 let providers = build_resolved_providers(&models_cfg);
                 let auth_store = AuthStore::load(&paths.auth_path()).unwrap_or_default();
                 let mut mgr = session_arc.lock().await;
+                if state.is_running(&current_session_id) {
+                    return Err(AppError::Session("Cannot compact while agent is running".into()));
+                }
+                let _lease = mgr.try_acquire_run_lease()?;
+                mgr.refresh_from_disk()?;
                 let settings = effective_cli_settings(&paths, Path::new(&mgr.header.cwd));
                 let built = mgr.build_context(&settings);
                 let model = crate::config::models::find_resolved_model(
@@ -2293,6 +2225,7 @@ where
                         shell_path_override: settings.shell_path,
                         output_tx: None,
                         allow_outside_workspace: false,
+                        strict_workspace_reads: false,
                         file_rewind: None,
                         jobs: None,
                         web_search: None,
@@ -2578,10 +2511,13 @@ async fn handle_rpc_recovered(
             "Resolve recovered inputs after the current run finishes".into(),
         ));
     }
+    let lease = mgr.try_acquire_run_lease()?;
+    mgr.refresh_from_disk()?;
     let saved = mgr
         .consume_recovered_input(item_id)?
         .ok_or_else(|| AppError::NotFound("This saved input is no longer available".into()))?;
     let handle = ActiveRunHandle::new(uuid::Uuid::new_v4().to_string());
+    handle.set_run_lease(lease);
     handle.set_sink(EventSink::Channel(ev_tx.clone()));
     state
         .active_runs
@@ -2742,7 +2678,8 @@ mod tests {
             session_dir: Some(output_dir.to_string_lossy().into_owned()),
             ..CliArgs::default()
         };
-        let (mut fork, _) = open_or_create_cli_session(&args, &source_dir, Some(&root)).unwrap();
+        let (mut fork, _, fork_lease) =
+            open_or_create_cli_session(&args, &source_dir, Some(&root)).unwrap();
         assert_ne!(fork.header.id, "source");
         assert_eq!(fork.file_path.parent(), Some(output_dir.as_path()));
         assert_eq!(fork.header.parent_session.as_deref(), source.to_str());
@@ -2771,7 +2708,22 @@ mod tests {
         );
         assert_eq!(std::fs::read(&source).unwrap(), fixture.as_bytes());
 
-        let (in_memory, _) = open_or_create_cli_session(
+        drop(fork_lease);
+        let output_paths = || {
+            std::fs::read_dir(&output_dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let before = output_paths();
+        assert_eq!(
+            before
+                .iter()
+                .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+                .count(),
+            1
+        );
+        let (in_memory, _, lease) = open_or_create_cli_session(
             &CliArgs {
                 no_session: true,
                 ..args
@@ -2782,7 +2734,8 @@ mod tests {
         .unwrap();
         assert!(!in_memory.persist);
         assert!(in_memory.file_path.as_os_str().is_empty());
-        assert_eq!(std::fs::read_dir(&output_dir).unwrap().count(), 1);
+        assert!(lease.is_none());
+        assert_eq!(output_paths(), before);
         std::fs::remove_dir_all(root).unwrap();
     }
 

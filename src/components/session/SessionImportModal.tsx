@@ -49,6 +49,9 @@ function folderLabel(cwd: string): string {
 // A NUL byte cannot appear in a workspace path, so it is safe as the "all folders" key.
 const ALL_FOLDERS = "\u0000";
 
+/** Mirrors the backend import cap; selecting more would fail the whole batch. */
+const MAX_IMPORT_SESSIONS = 50;
+
 export const SessionImportModal: React.FC = () => {
   const { t } = useI18n();
   const setOpen = useAppStore((s) => s.setSessionImportOpen);
@@ -64,18 +67,22 @@ export const SessionImportModal: React.FC = () => {
   const [actionError, setActionError] = useState<string | null>(null);
   const [result, setResult] = useState<SessionImportResult | null>(null);
   const dialogRef = useFocusTrap<HTMLDivElement>(true);
-  const overlayPressRef = useRef(false);
   const scanSeq = useRef(0);
+  const sourceRef = useRef<SessionImportSource>(source);
+  sourceRef.current = source;
 
   const scan = useCallback(async (next: SessionImportSource) => {
     const seq = ++scanSeq.current;
     setLoading(true);
     setActionError(null);
+    setResult(null);
     try {
       const report = await api.sessionImportScan(next, 300);
       if (seq !== scanSeq.current) return;
       setScans((previous) => ({ ...previous, [next]: report }));
-      setSelected(new Set());
+      // Only the visible source owns the selection: a slow scan finishing for another
+      // source must not clear the rows the user is currently ticking.
+      if (sourceRef.current === next) setSelected(new Set());
     } catch (err) {
       if (seq !== scanSeq.current) return;
       setActionError(err instanceof Error ? err.message : String(err));
@@ -89,6 +96,7 @@ export const SessionImportModal: React.FC = () => {
   }, [scan]);
 
   const report = scans[source];
+  const warnings = report?.warnings ?? [];
   const sessions = useMemo(() => report?.sessions ?? [], [report]);
   const folderGroups = useMemo(() => {
     const groups = new Map<string, SessionImportSummary[]>();
@@ -135,11 +143,13 @@ export const SessionImportModal: React.FC = () => {
   );
   const selectedCount = selected.size;
 
+  const atSelectionLimit = selectedCount >= MAX_IMPORT_SESSIONS;
+
   const toggle = (id: string) => {
     setSelected((previous) => {
       const next = new Set(previous);
       if (next.has(id)) next.delete(id);
-      else next.add(id);
+      else if (next.size < MAX_IMPORT_SESSIONS) next.add(id);
       return next;
     });
   };
@@ -147,7 +157,10 @@ export const SessionImportModal: React.FC = () => {
   const selectAll = () => {
     setSelected((previous) => {
       const next = new Set(previous);
-      for (const session of selectable) next.add(session.id);
+      for (const session of selectable) {
+        if (next.size >= MAX_IMPORT_SESSIONS) break;
+        next.add(session.id);
+      }
       return next;
     });
   };
@@ -158,12 +171,13 @@ export const SessionImportModal: React.FC = () => {
     setQuery("");
     setFolder(null);
     setActionError(null);
+    setResult(null);
+    setSelected(new Set());
     if (!scans[next]) void scan(next);
-    else setSelected(new Set());
   };
 
   const handleImport = async () => {
-    if (selectedCount === 0 || busy) return;
+    if (selectedCount === 0 || selectedCount > MAX_IMPORT_SESSIONS || busy) return;
     setBusy(true);
     setActionError(null);
     setResult(null);
@@ -203,12 +217,7 @@ export const SessionImportModal: React.FC = () => {
     <div
       className="fixed inset-0 z-[60] flex items-center justify-center bg-black/30 p-4 backdrop-blur-[2px]"
       onMouseDown={(event) => {
-        overlayPressRef.current = event.target === event.currentTarget;
-      }}
-      onClick={(event) => {
-        const startedOnBackdrop = overlayPressRef.current;
-        overlayPressRef.current = false;
-        if (event.target === event.currentTarget && startedOnBackdrop) setOpen(false);
+        if (event.target === event.currentTarget) event.preventDefault();
       }}
     >
       <div
@@ -323,7 +332,7 @@ export const SessionImportModal: React.FC = () => {
           <button
             type="button"
             onClick={selectAll}
-            disabled={selectable.length === 0}
+            disabled={selectable.length === 0 || atSelectionLimit}
             className="text-[11.5px] text-accent-ink hover:underline disabled:opacity-40 cursor-pointer"
           >
             {t("sessionImport.selectAll")}
@@ -442,6 +451,15 @@ export const SessionImportModal: React.FC = () => {
                     ))}
                   </div>
                 ) : null}
+                {(result.warnings ?? []).length > 0 ? (
+                  <div className="mt-1.5 space-y-1 text-warning">
+                    {(result.warnings ?? []).map((warning) => (
+                      <div key={warning} className="break-words">
+                        {warning}
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
               </div>
             ) : null}
 
@@ -451,6 +469,34 @@ export const SessionImportModal: React.FC = () => {
                 <span className="truncate font-mono" title={activeFolder}>
                   {activeFolder}
                 </span>
+              </div>
+            ) : null}
+
+            {warnings.length > 0 ? (
+              <div
+                data-testid="session-import-warnings"
+                className="m-2 flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-bg px-3 py-2 text-[11.5px] text-warning"
+              >
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <div className="min-w-0 space-y-1 break-words">
+                  {warnings.map((warning) => (
+                    <div key={warning}>{warning}</div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            {report?.error ? (
+              <div
+                data-testid="session-import-warning"
+                className={`m-2 flex items-start gap-2 rounded-lg border px-3 py-2 text-[11.5px] ${
+                  sessions.length > 0
+                    ? "border-warning/30 bg-warning-bg text-warning"
+                    : "border-danger/30 bg-danger-bg text-danger"
+                }`}
+              >
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span className="min-w-0 break-words">{report.error}</span>
               </div>
             ) : null}
 
@@ -469,10 +515,6 @@ export const SessionImportModal: React.FC = () => {
                   ),
                 })}
               </div>
-            ) : report && report.error ? (
-              <div className="mx-2 rounded-lg border border-danger/30 bg-danger-bg px-4 py-6 text-center text-[11.5px] text-danger">
-                {report.error}
-              </div>
             ) : visibleSessions.length === 0 ? (
               <div className="mx-2 rounded-lg border border-dashed border-bd-subtle px-4 py-8 text-center text-[11.5px] text-tx-muted">
                 {t("sessionImport.noSessions")}
@@ -481,7 +523,7 @@ export const SessionImportModal: React.FC = () => {
               <div className="space-y-1">
                 {visibleSessions.map((session) => {
                   const checked = selected.has(session.id);
-                  const disabled = session.alreadyImported;
+                  const disabled = session.alreadyImported || (!checked && atSelectionLimit);
                   return (
                     <label
                       key={session.id}
@@ -554,7 +596,7 @@ export const SessionImportModal: React.FC = () => {
         </div>
 
         <div className="flex items-center justify-between gap-3 border-t-[0.5px] border-bd-divider px-5 py-3">
-          <span className="text-[11px] text-tx-muted">
+          <span className={`text-[11px] ${atSelectionLimit ? "font-medium text-warning" : "text-tx-muted"}`}>
             {t("sessionImport.limitHint")}
           </span>
           <div className="flex items-center gap-2">

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::config::paths::PiPaths;
-use crate::config::settings::{load_settings, save_settings};
+use crate::config::settings::{load_settings, save_settings, update_global_settings};
 use crate::config::write_file_atomic;
 use crate::error::{AppError, AppResult};
 use crate::resources::skills::{
@@ -228,13 +228,15 @@ pub fn set_skill_enabled_with_paths(
         return Err(AppError::InvalidArg("Skill name is required".to_string()));
     }
     let global_path = paths.global_settings_path();
-    let mut global_settings = load_settings(&global_path)?;
-    if enabled {
-        global_settings.disabled_skills.retain(|n| n != trimmed);
-    } else if !global_settings.disabled_skills.iter().any(|n| n == trimmed) {
-        global_settings.disabled_skills.push(trimmed.to_string());
-    }
-    save_settings(&global_path, &global_settings)?;
+    update_global_settings(&global_path, |settings| {
+        let mut disabled = settings.disabled_skills.clone();
+        if enabled {
+            disabled.retain(|n| n != trimmed);
+        } else if !disabled.iter().any(|n| n == trimmed) {
+            disabled.push(trimmed.to_string());
+        }
+        serde_json::json!({ "disabledSkills": disabled })
+    })?;
 
     // If re-enabling, also clear from current project's settings.json if overridden there.
     if enabled {
@@ -374,13 +376,16 @@ pub fn delete_skill_with_paths(
 
     if let Some(name) = skill_name {
         let global_path = paths.global_settings_path();
-        if let Ok(mut settings) = load_settings(&global_path) {
-            let before = settings.disabled_skills.len();
-            settings.disabled_skills.retain(|n| n != &name);
-            if settings.disabled_skills.len() != before {
-                let _ = save_settings(&global_path, &settings);
+        let _ = update_global_settings(&global_path, |settings| {
+            let mut disabled = settings.disabled_skills.clone();
+            let before = disabled.len();
+            disabled.retain(|n| n != &name);
+            if disabled.len() == before {
+                serde_json::json!({})
+            } else {
+                serde_json::json!({ "disabledSkills": disabled })
             }
-        }
+        });
     }
 
     Ok(())

@@ -604,6 +604,7 @@ mod tests {
             shell_path_override: None,
             output_tx: None,
             allow_outside_workspace: false,
+            strict_workspace_reads: false,
             file_rewind: None,
             jobs: None,
             web_search: None,

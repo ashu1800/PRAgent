@@ -333,7 +333,7 @@ interface SessionStoreState {
   ) => Promise<void>;
   runInlineBash: (command: string, excludeFromContext: boolean) => Promise<void>;
   abortRun: () => Promise<void>;
-  sendRecovered: (itemId: string) => Promise<boolean>;
+  sendRecovered: (itemId: string, interrupt?: boolean) => Promise<boolean>;
   discardRecovered: (queueType: "steer" | "followUp", itemId: string) => Promise<boolean>;
   restoreQueued: (queueType: "steer" | "followUp", itemId: string) => Promise<boolean>;
   updateQueued: (queueType: "steer" | "followUp", itemId: string, text: string) => Promise<boolean>;
@@ -1545,10 +1545,37 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     await api.agentAbort(cur.sessionId);
   },
 
-  async sendRecovered(itemId) {
+  async sendRecovered(itemId, interrupt = false) {
     const cur = get().current;
-    if (!cur || cur.worktreeUnavailable || get().runStates[cur.sessionId]?.isRunning || !cur.recoveredInputs?.some((item) => item.id === itemId)) return false;
+    if (!cur || cur.worktreeUnavailable) return false;
     const originSessionId = cur.sessionId;
+    const run = get().runStates[originSessionId];
+    if (interrupt) {
+      if (!run?.isRunning || !run.runId) return false;
+      const runId = run.runId;
+      await api.agentAbort(originSessionId, { runId, itemId });
+      // 必须等旧运行自己的完成事件，不能让它清空新运行的界面状态。
+      const stopped = await new Promise<boolean>((resolve) => {
+        const finish = (ready: boolean) => {
+          window.clearTimeout(timer);
+          unsubscribe();
+          resolve(ready);
+        };
+        const check = () => {
+          const currentRun = get().runStates[originSessionId];
+          if (currentRun?.runId !== runId) finish(false);
+          else if (!currentRun.isRunning) finish(currentRun.lastRunStatus !== null);
+        };
+        const unsubscribe = useSessionStore.subscribe(check);
+        const timer = window.setTimeout(() => finish(false), 30_000);
+        check();
+      });
+      if (!stopped || deletedSessionIds.has(originSessionId) || get().runStates[originSessionId]?.isRunning) {
+        throw new Error("The interrupted run did not settle before sending the queued message");
+      }
+    } else if (run?.isRunning || !cur.recoveredInputs?.some((item) => item.id === itemId)) {
+      return false;
+    }
     set((s) => updateSessionRun(s, originSessionId, (rs) => ({
       ...rs,
       isRunning: true,

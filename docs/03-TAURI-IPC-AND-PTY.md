@@ -83,9 +83,9 @@ export interface SessionLoadedState {
 | Command 名 | 参数 | 返回值 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `config_get_state` | `cwd?: string` | `Promise<ConfigBundle>` | 返回合并后的 `PiSettings`、`ModelsConfig`（仅用户自定义 Provider）、脱敏后的 `AuthStatus`（仅告知已配置哪家及掩码前缀 `sk-***1234`，或编辑弹窗按需读取）、`UiPreferences` |
-| `config_save_settings` | `settings: PiSettings`, `scope: "global" \| "project"`, `cwd?: string` | `Promise<void>` | 保留 `unknown_fields` 写回 `settings.json` |
+| `config_save_settings` | `settings: object`, `scope: "global" \| "project"`, `cwd?: string` | `Promise<void>` | 全局作用域按字段递归合并，`null` 删除字段、数组整体替换，保留未涉及字段；项目作用域仍保存项目设置对象，不接受全局权限等字段 |
 | `config_save_models` | `models: ModelsConfig` | `Promise<void>` | 写回 `~/.pi/agent/models.json` |
-| `config_save_auth_key` | `provider: string`, `apiKey: string \| null` | `Promise<void>` | 新增/更新/删除 `auth.json` 中的 `api_key`（保留其他 provider 与 oauth 字段） |
+| `config_save_auth_key` | `provider: string`, `apiKey: string \| null` | `Promise<void>` | 新增/更新/删除 `auth.json` 中的 `api_key`（保留其他 provider 条目；旧 `oauth` 条目原样写回但不解析） |
 | `config_save_ui_prefs` | `prefs: UiPreferences` | `Promise<void>` | 写回 `dsh-ui.json`（主题、字体大小、最近打开的 CWD 列表等） |
 | `resources_list` | `cwd: string` | `Promise<ResourcesBundle>` | 扫描返回可用 `skills`（名称/描述/路径）、`promptTemplates`（命令名/描述/内容）、`agentsMdFiles`（路径列表） |
 

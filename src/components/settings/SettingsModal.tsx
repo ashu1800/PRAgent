@@ -114,7 +114,7 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
       {
         id: "models",
         labelKey: "settings.nav.models",
-        keywords: "models api key provider oauth 模型 密钥 提供商",
+        keywords: "models api key provider 模型 密钥 提供商",
       },
       {
         id: "usage",
@@ -455,16 +455,12 @@ export const SettingsModal: React.FC = () => {
 
   if (!open) return null;
 
-  const updateGlobal = (
-    patch: Partial<PiSettings> | ((latest: typeof globalSettings) => Partial<PiSettings>)
-  ) => {
+  const updateGlobal = (patch: Partial<PiSettings>) => {
     const run = writeQueueRef.current.then(async () => {
       setSaving(true);
       setSaveError(null);
       try {
-        const latest = useConfigStore.getState().bundle?.globalSettings || {};
-        const resolved = typeof patch === "function" ? patch(latest) : patch;
-        await saveSettings({ ...latest, ...resolved }, "global", cwd || undefined);
+        await saveSettings(patch, "global", cwd || undefined);
       } catch (err) {
         setSaveError(String(err));
       } finally {
@@ -1010,12 +1006,11 @@ export const SettingsModal: React.FC = () => {
                               : 90;
                             setCompactionThresholdDraft(String(val));
                             if (val === (globalSettings.compaction?.thresholdPercent ?? 90)) return;
-                            void updateGlobal((latest) => ({
+                            void updateGlobal({
                               compaction: {
-                                ...latest.compaction,
                                 thresholdPercent: val,
                               },
-                            }));
+                            });
                           }}
                           className="w-20 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-right font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
                         />
@@ -1035,12 +1030,11 @@ export const SettingsModal: React.FC = () => {
                           const val = Number.isFinite(parsed) && parsed >= 0 ? parsed : 20000;
                           setKeepRecentDraft(String(val));
                           if (val === (globalSettings.compaction?.keepRecentTokens ?? 20000)) return;
-                          void updateGlobal((latest) => ({
+                          void updateGlobal({
                             compaction: {
-                              ...latest.compaction,
                               keepRecentTokens: val,
                             },
-                          }));
+                          });
                         }}
                         className="w-32 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-right font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
                       />
@@ -1239,12 +1233,11 @@ export const SettingsModal: React.FC = () => {
                       checked={globalSettings.subagent?.enabled ?? true}
                       disabled={saving}
                       onChange={(checked) =>
-                        void updateGlobal((latest) => ({
+                        void updateGlobal({
                           subagent: {
-                            ...(latest.subagent ?? {}),
                             enabled: checked,
                           },
-                        }))
+                        })
                       }
                     />
                   </SettingRow>
@@ -1257,12 +1250,11 @@ export const SettingsModal: React.FC = () => {
                       checked={globalSettings.subagent?.teamEnabled ?? true}
                       disabled={saving || !(globalSettings.subagent?.enabled ?? true)}
                       onChange={(checked) =>
-                        void updateGlobal((latest) => ({
+                        void updateGlobal({
                           subagent: {
-                            ...(latest.subagent ?? {}),
                             teamEnabled: checked,
                           },
-                        }))
+                        })
                       }
                     />
                   </SettingRow>
@@ -1288,26 +1280,24 @@ export const SettingsModal: React.FC = () => {
                           onChange={(e) => {
                             const raw = e.target.value;
                             if (!raw) {
-                              void updateGlobal((latest) => ({
+                              void updateGlobal({
                                 subagent: {
-                                  ...(latest.subagent ?? {}),
                                   defaultProvider: undefined,
                                   defaultModel: undefined,
                                 },
-                              }));
+                              });
                               return;
                             }
                             const sep = raw.indexOf("\t");
                             if (sep <= 0) return;
                             const nextProvider = raw.slice(0, sep);
                             const nextModel = raw.slice(sep + 1);
-                            void updateGlobal((latest) => ({
+                            void updateGlobal({
                               subagent: {
-                                ...(latest.subagent ?? {}),
                                 defaultProvider: nextProvider,
                                 defaultModel: nextModel,
                               },
-                            }));
+                            });
                           }}
                           className="w-60 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-[12px] text-tx-primary outline-none focus:border-accent"
                         >
@@ -1343,12 +1333,11 @@ export const SettingsModal: React.FC = () => {
                       value={globalSettings.subagent?.defaultThinkingLevel ?? ""}
                       onChange={(e) => {
                         const raw = e.target.value;
-                        void updateGlobal((latest) => ({
+                        void updateGlobal({
                           subagent: {
-                            ...(latest.subagent ?? {}),
                             defaultThinkingLevel: raw ? (raw as ThinkingLevel) : undefined,
                           },
-                        }));
+                        });
                       }}
                       className="w-60 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-[12px] text-tx-primary outline-none focus:border-accent"
                     >
@@ -1368,12 +1357,11 @@ export const SettingsModal: React.FC = () => {
                       checked={globalSettings.subagent?.modelSelection ?? true}
                       disabled={saving}
                       onChange={(checked) =>
-                        void updateGlobal((latest) => ({
+                        void updateGlobal({
                           subagent: {
-                            ...(latest.subagent ?? {}),
                             modelSelection: checked,
                           },
-                        }))
+                        })
                       }
                     />
                   </SettingRow>
@@ -1394,12 +1382,11 @@ export const SettingsModal: React.FC = () => {
                           : 1;
                         setSubagentMaxDepthDraft(String(val));
                         if (val === (globalSettings.subagent?.maxDepth ?? 1)) return;
-                        void updateGlobal((latest) => ({
+                        void updateGlobal({
                           subagent: {
-                            ...(latest.subagent ?? {}),
                             maxDepth: val,
                           },
-                        }));
+                        });
                       }}
                       className="w-24 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1 text-right font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
                     />
@@ -1421,12 +1408,11 @@ export const SettingsModal: React.FC = () => {
                           : 8;
                         setSubagentMaxActiveDraft(String(val));
                         if (val === (globalSettings.subagent?.maxActiveSubagents ?? 8)) return;
-                        void updateGlobal((latest) => ({
+                        void updateGlobal({
                           subagent: {
-                            ...(latest.subagent ?? {}),
                             maxActiveSubagents: val,
                           },
-                        }));
+                        });
                       }}
                       className="w-24 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1 text-right font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
                     />

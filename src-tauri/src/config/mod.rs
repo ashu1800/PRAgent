@@ -1,8 +1,8 @@
 pub mod auth;
 pub mod logging;
 pub mod models;
-pub mod oauth;
 pub mod paths;
+pub mod pkce;
 pub mod pricing;
 pub mod project_trust;
 pub mod settings;

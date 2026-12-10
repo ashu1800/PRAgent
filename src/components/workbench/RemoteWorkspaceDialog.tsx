@@ -18,12 +18,19 @@ const fieldLabel = {
 } as const;
 const RemoteTerminal = lazy(() => import("./RemoteTerminal"));
 
+// AppError crosses the IPC boundary as a string. Only this canonical error drops the connection.
+function isConnectionLost(cause: unknown): boolean {
+  const message = cause instanceof Error ? cause.message : String(cause);
+  return message === "Configuration error: Remote workspace disconnected. Reconnect explicitly; no local fallback";
+}
+
 export default function RemoteWorkspaceDialog({ mode, onClose }: { mode: "wsl" | "ssh"; onClose: () => void }) {
   const { t } = useI18n();
   const title = useId();
   const dialog = useFocusTrap<HTMLDivElement>(true);
   const [target, setTarget] = useState(initialTarget);
   const [connection, setConnection] = useState<RemoteWorkspaceConnection>();
+  const [hasConnected, setHasConnected] = useState(false);
   const [files, setFiles] = useState<FileTreeNode[]>([]);
   const [directory, setDirectory] = useState<string>();
   const [git, setGit] = useState<RemoteGitStatus>();
@@ -46,7 +53,7 @@ export default function RemoteWorkspaceDialog({ mode, onClose }: { mode: "wsl" |
     };
   }, []);
 
-  async function perform(action: () => Promise<void>, onFailure?: () => void) {
+  async function perform(action: () => Promise<void>, onFailure?: (cause: unknown) => void) {
     setBusy(true);
     setError("");
     try {
@@ -54,7 +61,7 @@ export default function RemoteWorkspaceDialog({ mode, onClose }: { mode: "wsl" |
     } catch (cause) {
       if (!closed.current) {
         setError(String(cause));
-        onFailure?.();
+        onFailure?.(cause);
       }
     } finally {
       if (!closed.current) setBusy(false);
@@ -95,9 +102,10 @@ export default function RemoteWorkspaceDialog({ mode, onClose }: { mode: "wsl" |
       }
       activeId.current = next.connectionId;
       setConnection(next);
+      setHasConnected(true);
       resetConnectedUi();
       // Independent round trips: fetch both together, but a git failure must not
-// block the file tree.
+      // block the file tree unless the connection was lost.
       const [treeResult, gitResult] = await Promise.allSettled([
         api.remoteWorkspaceTree(next.connectionId),
         api.remoteWorkspaceGitStatus(next.connectionId),
@@ -106,29 +114,32 @@ export default function RemoteWorkspaceDialog({ mode, onClose }: { mode: "wsl" |
       if (treeResult.status === "rejected") throw treeResult.reason;
       setFiles(treeResult.value);
       if (gitResult.status === "fulfilled") setGit(gitResult.value);
+      else if (isConnectionLost(gitResult.reason)) throw gitResult.reason;
       else setError(String(gitResult.reason));
-    }, () => {
-      activeId.current = undefined;
-      setConnection(undefined);
-      resetConnectedUi();
+    }, (cause) => {
+      const id = activeId.current;
+      if (id) invalidateConnection(id, String(cause));
     });
   }
 
   async function open(path?: string, isDirectory = true) {
     if (!connection) return;
+    const id = connection.connectionId;
     await perform(async () => {
       if (isDirectory) {
-        const tree = await api.remoteWorkspaceTree(connection.connectionId, path);
-        if (closed.current) return;
+        const tree = await api.remoteWorkspaceTree(id, path);
+        if (closed.current || activeId.current !== id) return;
         setDirectory(path);
         setFiles(tree);
         setPreview(undefined);
       } else if (path) {
         // 切换文件时先清空旧预览，读取失败时不能把上一个文件的内容留在面板里。
         setPreview(undefined);
-        const result = await api.remoteWorkspacePreview(connection.connectionId, path);
-        if (!closed.current) setPreview(result);
+        const result = await api.remoteWorkspacePreview(id, path);
+        if (!closed.current && activeId.current === id) setPreview(result);
       }
+    }, (cause) => {
+      if (isConnectionLost(cause)) invalidateConnection(id, String(cause));
     });
   }
 
@@ -138,16 +149,11 @@ export default function RemoteWorkspaceDialog({ mode, onClose }: { mode: "wsl" |
       if (closed.current) return;
       activeId.current = undefined;
       setConnection(undefined);
-      setTerminalOpen(false);
-      setAgentOpen(false);
-      setAgentBusy(false);
-      setFiles([]);
-      setGit(undefined);
-      setPreview(undefined);
+      resetConnectedUi();
     });
   }
 
-  function agentDisconnected(id: string, cause: string) {
+  function invalidateConnection(id: string, cause: string) {
     if (closed.current || activeId.current !== id) return;
     activeId.current = undefined;
     setConnection(undefined);
@@ -204,7 +210,7 @@ export default function RemoteWorkspaceDialog({ mode, onClose }: { mode: "wsl" |
               ))}
             </fieldset>
             <div className="flex items-center gap-2">
-              <button className={buttonClass} type="submit" disabled={busy}>{t(connection ? "remote.wsl.reconnect" : "remote.wsl.connect")}</button>
+              <button className={buttonClass} type="submit" disabled={busy}>{t(hasConnected ? "remote.wsl.reconnect" : "remote.wsl.connect")}</button>
               {connection && <button className={buttonClass} type="button" disabled={busy} onClick={() => void disconnect()}>{t("remote.wsl.disconnect")}</button>}
               {busy && <span role="status" className="text-xs text-tx-secondary">{t("remote.wsl.loading")}</span>}
             </div>
@@ -221,7 +227,7 @@ export default function RemoteWorkspaceDialog({ mode, onClose }: { mode: "wsl" |
               </div>
               {terminalOpen && <Suspense fallback={<p role="status">{t(`remote.${mode}.terminal.connecting`)}</p>}><RemoteTerminal key={connection.connectionId} connectionId={connection.connectionId} mode={mode} /></Suspense>}
               {agentOpen && <RemoteAgentSession key={connection.connectionId} connectionId={connection.connectionId}
-                onDisconnected={(cause) => agentDisconnected(connection.connectionId, cause)}
+                onDisconnected={(cause) => invalidateConnection(connection.connectionId, cause)}
                 onBusyChange={(next) => { if (!closed.current && activeId.current === connection.connectionId) setAgentBusy(next); }} />}
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="rounded-lg border border-bd-subtle p-2">

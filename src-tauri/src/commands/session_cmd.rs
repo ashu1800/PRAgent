@@ -135,12 +135,14 @@ pub async fn session_apply_file_rewind(
     }
     let _operation = BranchSwitchGuard::new(&state, session_id.clone());
     let guard = crate::session::file_rewind::lock_global_rewind().await;
-    let manager = session.lock_owned().await;
+    let mut manager = session.lock_owned().await;
     if state.is_running(&session_id) {
         return Err(AppError::Session(
             "Wait for the active run to finish".into(),
         ));
     }
+    let lease = manager.try_acquire_run_lease()?;
+    manager.refresh_from_disk()?;
     manager.header.ensure_workspace_available()?;
     let cwd = std::path::Path::new(&manager.header.cwd);
     let settings = load_effective_settings_for_cwd(cwd)?;
@@ -163,6 +165,7 @@ pub async fn session_apply_file_rewind(
     let directory = PiPaths::resolve().file_rewind_dir();
     tokio::task::spawn_blocking(move || {
         let _guard = guard;
+        let _lease = lease;
         crate::session::file_rewind::apply(&manager, &directory, &turn_id, &token)
     })
     .await
@@ -325,11 +328,19 @@ pub async fn session_load(
             return Ok(loaded);
         }
     };
-    let existing = existing_arc.lock().await;
+    let mut existing = existing_arc.lock().await;
     if std::fs::canonicalize(&existing.file_path).ok().as_ref() != Some(&canon_path) {
         return Err(AppError::Session(
             "A different session file is already loaded with this ID".into(),
         ));
+    }
+    // Pick up entries appended by the CLI or another process since this manager loaded.
+    // A transient read failure must not block opening the session; keep the cached tree.
+    if let Err(err) = existing.refresh_from_disk() {
+        tracing::warn!(session = %existing.header.id, "Could not refresh the session from disk: {err}");
+    }
+    if let Err(err) = existing.reload_input_queue() {
+        tracing::warn!(session = %existing.header.id, "Could not refresh the input queue from disk: {err}");
     }
     let mut loaded = build_loaded_with_queue(&state, &existing, &settings);
     loaded.slim_for_display();
@@ -376,8 +387,11 @@ pub async fn session_switch_branch(
         .ok_or_else(|| AppError::NotFound(format!("Session not loaded: {session_id}")))?;
 
     // Snapshot abandoned branch under brief lock, then drop lock before awaiting LLM summary
-    let (prev_leaf, settings, summary_job) = {
-        let mgr = session_arc.lock().await;
+    let (_lease, prev_leaf, settings, summary_job) = {
+        let mut mgr = session_arc.lock().await;
+        let lease = mgr.try_acquire_run_lease()?;
+        mgr.refresh_from_disk()?;
+        mgr.reload_input_queue()?;
         ensure_branch_inputs_settled(&state, &session_id, &mgr)?;
         if !mgr.index_by_id.contains_key(&target_entry_id) {
             return Err(AppError::NotFound(format!(
@@ -424,7 +438,7 @@ pub async fn session_switch_branch(
                 }
             }
         }
-        (prev_leaf, settings, job)
+        (lease, prev_leaf, settings, job)
     };
 
     let mut branch_warnings: Vec<String> = Vec::new();
@@ -654,12 +668,10 @@ pub async fn session_compact(
         .map(|r| Arc::clone(r.value()))
         .ok_or_else(|| AppError::NotFound(format!("Session not loaded: {session_id}")))?;
 
-    let _ = on_event.send(AgentStreamEvent::CompactionStart {
-        reason: "manual".to_string(),
-    });
-
-    let (job, model, api_key) = {
-        let mgr = session_arc.lock().await;
+    let (lease, job, model, api_key) = {
+        let mut mgr = session_arc.lock().await;
+        let lease = mgr.try_acquire_run_lease()?;
+        mgr.refresh_from_disk()?;
         let cwd_path = PathBuf::from(&mgr.header.cwd);
         let settings = load_effective_settings_for_cwd(&cwd_path)?;
         let built = mgr.build_context(&settings);
@@ -682,8 +694,11 @@ pub async fn session_compact(
             .resolve_api_key(&model.provider, &models_cfg)
             .map(|(k, _)| k);
         let job = prepare_compaction_job(&mgr, keep_recent_tokens(&model, &settings))?;
-        (job, model, api_key)
+        (lease, job, model, api_key)
     };
+    let _ = on_event.send(AgentStreamEvent::CompactionStart {
+        reason: "manual".to_string(),
+    });
 
     let reg = ProviderRegistry::new();
     let prov = reg.get(model.api);
@@ -724,6 +739,7 @@ pub async fn session_compact(
         let mut mgr = session_arc.lock().await;
         commit_compaction_summary(&mut mgr, computed)?
     };
+    drop(lease);
 
     let _ = on_event.send(AgentStreamEvent::CompactionEnd {
         entry_id: out.entry_id,

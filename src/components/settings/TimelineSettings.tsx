@@ -122,15 +122,7 @@ export const TimelineSettings: React.FC = () => {
       setSaving(true);
       setError(null);
       try {
-        const fresh = useConfigStore.getState().bundle?.globalSettings ?? {};
-        const next = {
-          ...fresh,
-          timeline: {
-            ...(fresh.timeline ?? {}),
-            ...patch,
-          },
-        };
-        await saveSettings(next, "global", cwd || undefined);
+        await saveSettings({ timeline: patch }, "global", cwd || undefined);
       } catch (err) {
         setError(String(err));
       } finally {
@@ -163,8 +155,7 @@ export const TimelineSettings: React.FC = () => {
     }
     setFactorsDraft(nextFactors);
     setLevelPromptsDraft(nextLvlPrompts);
-    // Single write: two concurrent patchTimeline calls would both read the same stale
-    // bundle and the second save would revert the first one's rollupFactors.
+    // 同时更新周期和对应的提示词，避免中间状态不一致。
     await patchTimeline({
       intervalMs: intervalDraft,
       rollupFactors: nextFactors,

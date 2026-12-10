@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
-use std::fs::OpenOptions;
-use std::io::Write;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
@@ -137,7 +137,170 @@ pub struct SessionManager {
     pub index_by_id: HashMap<String, usize>,
     pub active_leaf_id: Option<String>,
     pub load_warnings: Vec<String>,
+    /// Byte length of `file_path` as of our last load/write. Used under the per-append
+    /// file lock to detect entries appended by another process (desktop + CLI) and to
+    /// merge them instead of branching from a stale leaf.
+    observed_len: u64,
     pub(super) input_queue: SessionInputQueue,
+}
+
+/// Exclusive advisory lock over the session file, held for one append transaction.
+///
+/// Desktop and CLI processes can both append to the same JSONL. Holding this lock while
+/// refreshing the tail and writing the new lines keeps the log linear instead of letting
+/// the stale writer branch off an old leaf; it also makes the failure rollback safe.
+pub(crate) struct LockedSessionFile {
+    file: File,
+    /// File length before this transaction appended anything.
+    original_len: u64,
+}
+
+impl LockedSessionFile {
+    fn open(path: &Path) -> AppResult<Self> {
+        // Never create the session file here: a missing transcript must surface as an error
+        // instead of being replaced by an empty, headerless pseudo-session.
+        // No O_APPEND: writes explicitly seek to EOF under the exclusive lock (O_APPEND
+        // plus WRITE would trip clippy::ineffective_open_options, and `set_len` still needs
+        // WRITE access for a race-safe rollback).
+        let file = OpenOptions::new()
+            .create(false)
+            .write(true)
+            .read(true)
+            .open(path)?;
+        file.lock()?;
+        Ok(Self {
+            file,
+            original_len: 0,
+        })
+    }
+
+    /// Appends `entries` as one write, returning the new file length.
+    fn append(&mut self, entries: &[SessionLine], durable: bool) -> AppResult<u64> {
+        let mut buf = String::new();
+        for entry in entries {
+            buf.push_str(&serde_json::to_string(entry)?);
+            buf.push('\n');
+        }
+        // A crash can leave a torn last line without '\n'. Start on a fresh line so the
+        // fragment stays one isolated malformed line instead of swallowing this entry.
+        if self.original_len > 0 {
+            let mut last = [0u8; 1];
+            self.file.seek(SeekFrom::End(-1))?;
+            self.file.read_exact(&mut last)?;
+            if last[0] != b'\n' {
+                buf.insert(0, '\n');
+            }
+        }
+        let expected_len = self.original_len + buf.len() as u64;
+        // Single write so batched lines are committed together without repeated file opens.
+        self.file.seek(SeekFrom::End(0))?;
+        let result = self.file.write_all(buf.as_bytes()).and_then(|()| {
+            if durable {
+                self.file.sync_data()
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(error) = result {
+            let current_len = self
+                .file
+                .metadata()
+                .map(|meta| meta.len())
+                .unwrap_or(u64::MAX);
+            // Only undo bytes this transaction appended. A concurrent writer may have grown
+            // the file past `expected_len`; truncating then would destroy its entries.
+            if can_rollback_append(current_len, self.original_len, expected_len) {
+                if let Err(rollback) = self
+                    .file
+                    .set_len(self.original_len)
+                    .and_then(|()| self.file.sync_data())
+                {
+                    tracing::error!(
+                        "Failed to roll back an unsuccessful session append: {rollback}"
+                    );
+                }
+            } else {
+                tracing::error!(
+                    "Skipped rolling back an unsuccessful session append: file length {current_len} is outside {}..={expected_len}",
+                    self.original_len
+                );
+            }
+            return Err(error.into());
+        }
+        Ok(expected_len)
+    }
+}
+
+impl Drop for LockedSessionFile {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
+/// A failed append may only be rolled back while the file still ends inside the byte range
+/// this transaction wrote. If another process appended past `expected_len`, truncating to
+/// `original_len` would silently destroy its entries, so the rollback must be skipped.
+fn can_rollback_append(current_len: u64, original_len: u64, expected_len: u64) -> bool {
+    (original_len..=expected_len).contains(&current_len)
+}
+
+/// Cross-process lease held for the whole duration of an agent run on a session file.
+///
+/// It is independent from the short per-append file lock: the lease keeps two desktop/CLI
+/// processes from running the same session at once (which would interleave two turns), while
+/// the per-append lock only serializes individual writes. Drop releases the lease.
+#[derive(Debug)]
+pub struct SessionRunLease {
+    file: File,
+}
+
+impl Drop for SessionRunLease {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
+impl SessionManager {
+    /// Lock file next to the canonical session path, so different spellings of the same
+    /// session (relative/absolute, symlinked) contend on the same lease.
+    fn run_lease_path(&self) -> Option<PathBuf> {
+        if !self.persist || self.file_path.as_os_str().is_empty() {
+            return None;
+        }
+        let canonical =
+            std::fs::canonicalize(&self.file_path).unwrap_or_else(|_| self.file_path.clone());
+        Some(canonical.with_extension("run.lock"))
+    }
+
+    /// Tries to take the cross-process run lease without blocking.
+    ///
+    /// - `Ok(None)` — in-memory sessions have no lease (nothing to contend with).
+    /// - `Err(Session)` — another desktop/CLI process currently holds the lease.
+    ///
+    /// The returned lease owns the locked file handle; dropping it releases the lock.
+    /// The `.run.lock` file itself is left on disk (empty, harmless) so the path is stable.
+    pub fn try_acquire_run_lease(&self) -> AppResult<Option<SessionRunLease>> {
+        let Some(path) = self.run_lease_path() else {
+            return Ok(None);
+        };
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(SessionRunLease { file })),
+            Err(std::fs::TryLockError::WouldBlock) => Err(AppError::Session(format!(
+                "This session is already running in another process: {}",
+                path.display()
+            ))),
+            Err(std::fs::TryLockError::Error(err)) => Err(err.into()),
+        }
+    }
 }
 
 impl SessionManager {
@@ -231,6 +394,7 @@ impl SessionManager {
             delegation_depth: None,
         };
 
+        let mut observed_len = 0u64;
         if persist {
             if let Some(parent) = file_path.parent() {
                 std::fs::create_dir_all(parent)?;
@@ -241,6 +405,7 @@ impl SessionManager {
                 .truncate(true)
                 .open(&file_path)?;
             writeln!(file, "{}", serde_json::to_string(&header)?)?;
+            observed_len = file.metadata()?.len();
         }
 
         let mut mgr = Self {
@@ -251,6 +416,7 @@ impl SessionManager {
             index_by_id: HashMap::new(),
             active_leaf_id: None,
             load_warnings: Vec::new(),
+            observed_len,
             input_queue: SessionInputQueue::default(),
         };
 
@@ -275,7 +441,14 @@ impl SessionManager {
                 path.display()
             )));
         }
-        let content = std::fs::read_to_string(path)?;
+        // Take a shared lock so a concurrent append (another GUI/CLI process) cannot be
+        // observed half-written; the lock is released before the manager is used.
+        let mut file = File::open(path)?;
+        file.lock_shared()?;
+        let mut content = String::new();
+        let read_result = file.read_to_string(&mut content);
+        let _ = file.unlock();
+        read_result?;
         let mut mgr = Self::from_jsonl(path, &content)?;
         mgr.input_queue = SessionInputQueue::load(
             path,
@@ -353,6 +526,7 @@ impl SessionManager {
             index_by_id,
             active_leaf_id,
             load_warnings,
+            observed_len: content.len() as u64,
             input_queue: SessionInputQueue::default(),
         })
     }
@@ -391,7 +565,13 @@ impl SessionManager {
     }
 
     pub fn append_payload(&mut self, payload: SessionPayload) -> AppResult<SessionLine> {
-        self.append_entry(short_id(), self.active_leaf_id.clone(), payload, false)
+        self.append_entry(
+            short_id(),
+            self.active_leaf_id.clone(),
+            payload,
+            false,
+            true,
+        )
     }
 
     pub fn append_payloads_batch(
@@ -406,6 +586,7 @@ impl SessionManager {
             return Ok(vec![entry]);
         }
 
+        let mut locked = self.begin_write()?;
         let mut pending = Vec::with_capacity(payloads.len());
         let mut parent_id = self.active_leaf_id.clone();
         for payload in payloads {
@@ -421,25 +602,60 @@ impl SessionManager {
             pending.push(entry);
         }
 
-        self.write_entry_lines(&pending, false)?;
-        for entry in &pending {
-            let idx = self.entries.len();
-            self.index_by_id.insert(entry.id.clone(), idx);
-            self.active_leaf_id = Some(entry.id.clone());
-            self.entries.push(entry.clone());
-        }
+        let expected_len = match locked.as_mut() {
+            Some(file) => file.append(&pending, false)?,
+            None => self.observed_len,
+        };
+        drop(locked);
+        self.commit_entries(&pending, expected_len);
         Ok(pending)
     }
 
+    /// Appends an entry with a caller-chosen id.
+    ///
+    /// Idempotent: if another process already committed the same logical entry (for example
+    /// both desktop and CLI restored the same queued input), the existing entry is returned
+    /// instead of writing a duplicate.
     pub(crate) fn append_durable_payload(
         &mut self,
         id: String,
         payload: SessionPayload,
     ) -> AppResult<SessionLine> {
-        if self.index_by_id.contains_key(&id) {
-            return Err(AppError::Session("Session entry already exists".into()));
+        let mut locked = self.begin_write()?;
+        self.append_durable_payload_locked(locked.as_mut(), id, payload)
+    }
+
+    /// Durable append for a caller that already holds the session file lock.
+    ///
+    /// The transcript is reloaded under the lock first, so the entry chains onto the real
+    /// latest leaf even if another writer appended since this manager loaded. Used by the
+    /// single-transaction queue consumer; ordinary appends stay conservative and reject
+    /// stale state in `begin_write`.
+    pub(crate) fn append_durable_payload_locked(
+        &mut self,
+        mut locked: Option<&mut LockedSessionFile>,
+        id: String,
+        payload: SessionPayload,
+    ) -> AppResult<SessionLine> {
+        if let Some(file) = locked.as_deref_mut() {
+            self.reload_transcript_locked(file)?;
         }
-        self.append_entry(id, self.active_leaf_id.clone(), payload, true)
+        if let Some(&idx) = self.index_by_id.get(&id) {
+            return Ok(self.entries[idx].clone());
+        }
+        let entry = SessionLine {
+            id,
+            parent_id: self.active_leaf_id.clone(),
+            timestamp: Utc::now().to_rfc3339(),
+            payload,
+            raw_payload: None,
+        };
+        let expected_len = match locked {
+            Some(file) => file.append(std::slice::from_ref(&entry), true)?,
+            None => self.observed_len,
+        };
+        self.commit_entries(std::slice::from_ref(&entry), expected_len);
+        Ok(entry)
     }
 
     pub(crate) fn sync_session_log(&self) -> AppResult<()> {
@@ -457,7 +673,7 @@ impl SessionManager {
         parent_id: Option<String>,
         payload: SessionPayload,
     ) -> AppResult<SessionLine> {
-        self.append_entry(short_id(), parent_id, payload, false)
+        self.append_entry(short_id(), parent_id, payload, false, false)
     }
 
     fn append_entry(
@@ -466,7 +682,19 @@ impl SessionManager {
         parent_id: Option<String>,
         payload: SessionPayload,
         durable: bool,
+        follow_active_leaf: bool,
     ) -> AppResult<SessionLine> {
+        let mut locked = self.begin_write()?;
+        if self.index_by_id.contains_key(&id) {
+            return Err(AppError::Session("Session entry already exists".into()));
+        }
+        // `begin_write` verified the file still matches our snapshot, so the cached
+        // `active_leaf_id` is the file's latest leaf.
+        let parent_id = if follow_active_leaf {
+            self.active_leaf_id.clone()
+        } else {
+            parent_id
+        };
         let entry = SessionLine {
             id,
             parent_id,
@@ -474,64 +702,117 @@ impl SessionManager {
             payload,
             raw_payload: None,
         };
-        self.write_entry_line(&entry, durable)?;
-        let idx = self.entries.len();
-        self.index_by_id.insert(entry.id.clone(), idx);
-        self.active_leaf_id = Some(entry.id.clone());
-        self.entries.push(entry.clone());
+        let expected_len = match locked.as_mut() {
+            Some(file) => file.append(std::slice::from_ref(&entry), durable)?,
+            None => self.observed_len,
+        };
+        drop(locked);
+        self.commit_entries(std::slice::from_ref(&entry), expected_len);
         Ok(entry)
     }
 
-    fn write_entry_line(&self, entry: &SessionLine, durable: bool) -> AppResult<()> {
-        self.write_entry_lines(std::slice::from_ref(entry), durable)
+    /// Locks the session file (when persistent) and verifies nobody else appended since we
+    /// loaded it. A stale manager must reload before writing: silently rebasing onto another
+    /// writer's tail could interleave two runs (user/tool-result pairs from different turns).
+    fn begin_write(&mut self) -> AppResult<Option<LockedSessionFile>> {
+        if !self.persist || self.file_path.as_os_str().is_empty() {
+            return Ok(None);
+        }
+        let mut locked = LockedSessionFile::open(&self.file_path)?;
+        let current_len = locked.file.metadata()?.len();
+        if current_len != self.observed_len {
+            return Err(AppError::Session(format!(
+                "Session was modified by another process (expected {} bytes, found {current_len}); reload it before writing",
+                self.observed_len
+            )));
+        }
+        locked.original_len = current_len;
+        Ok(Some(locked))
     }
 
-    fn write_entry_lines(&self, entries: &[SessionLine], durable: bool) -> AppResult<()> {
-        if entries.is_empty() || !self.persist || self.file_path.as_os_str().is_empty() {
+    /// Reloads the whole tree from disk.
+    ///
+    /// This is the explicit opt-in for picking up entries appended by another process
+    /// (desktop/CLI). Appends never rebase implicitly; callers that want to continue a
+    /// session written elsewhere must refresh first.
+    pub(crate) fn refresh_from_disk(&mut self) -> AppResult<()> {
+        if !self.persist || self.file_path.as_os_str().is_empty() {
             return Ok(());
         }
-        let mut file = OpenOptions::new()
-            .create(!durable)
-            .write(durable)
-            .read(true)
-            .append(true)
-            .open(&self.file_path)?;
-        let mut buf = String::new();
-        for entry in entries {
-            buf.push_str(&serde_json::to_string(entry)?);
-            buf.push('\n');
+        let mut file = File::open(&self.file_path)?;
+        file.lock_shared()?;
+        let len = file.metadata()?.len();
+        if len == self.observed_len {
+            let _ = file.unlock();
+            return Ok(());
         }
-        // A crash can leave a torn last line without '\n'. Start on a fresh line so the
-        // fragment stays one isolated malformed line instead of swallowing this entry.
-        let original_len = file.metadata()?.len();
-        if original_len > 0 {
-            use std::io::{Read, Seek, SeekFrom};
-            let mut last = [0u8; 1];
-            file.seek(SeekFrom::End(-1))?;
-            file.read_exact(&mut last)?;
-            if last[0] != b'\n' {
-                buf.insert(0, '\n');
-            }
+        let mut content = String::new();
+        let read_result = file.read_to_string(&mut content);
+        let _ = file.unlock();
+        read_result?;
+        self.replace_from_content(&content)
+    }
+
+    /// Reloads the in-memory tree from an already locked file handle (exclusive lock held).
+    pub(crate) fn reload_transcript_locked(
+        &mut self,
+        locked: &mut LockedSessionFile,
+    ) -> AppResult<()> {
+        let len = locked.file.metadata()?.len();
+        if len == self.observed_len {
+            locked.original_len = len;
+            return Ok(());
         }
-        // Single write so batched lines are committed together without repeated file opens.
-        let result = file.write_all(buf.as_bytes()).and_then(|()| {
-            if durable {
-                file.sync_data()
-            } else {
-                Ok(())
-            }
-        });
-        if let Err(error) = result {
-            if durable {
-                if let Err(rollback) = file.set_len(original_len).and_then(|()| file.sync_data()) {
-                    tracing::error!(
-                        "Failed to roll back an unsuccessful session append: {rollback}"
-                    );
-                }
-            }
-            return Err(error.into());
-        }
+        locked.file.seek(SeekFrom::Start(0))?;
+        let mut content = String::new();
+        locked.file.read_to_string(&mut content)?;
+        self.replace_from_content(&content)?;
+        locked.original_len = locked.file.metadata()?.len();
         Ok(())
+    }
+
+    fn replace_from_content(&mut self, content: &str) -> AppResult<()> {
+        let reloaded = Self::from_jsonl(&self.file_path, content)?;
+        if reloaded.header.id != self.header.id {
+            return Err(AppError::Session(
+                "Session file was replaced by a different session".into(),
+            ));
+        }
+        self.entries = reloaded.entries;
+        self.index_by_id = reloaded.index_by_id;
+        self.active_leaf_id = reloaded.active_leaf_id;
+        self.load_warnings = reloaded.load_warnings;
+        self.observed_len = content.len() as u64;
+        Ok(())
+    }
+
+    /// Runs `f` while holding the session file lock (the same lock appends use).
+    ///
+    /// Queue mutations use this so two processes cannot lose each other's queued inputs
+    /// between reading and rewriting the queue file. The closure receives the locked file
+    /// so it can append in the same transaction without re-acquiring the lock.
+    pub(crate) fn with_session_file_lock<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self, Option<&mut LockedSessionFile>) -> AppResult<T>,
+    ) -> AppResult<T> {
+        if !self.persist || self.file_path.as_os_str().is_empty() {
+            return f(self, None);
+        }
+        let mut locked = LockedSessionFile::open(&self.file_path)?;
+        locked.original_len = locked.file.metadata()?.len();
+        f(self, Some(&mut locked))
+    }
+
+    fn commit_entries(&mut self, entries: &[SessionLine], expected_len: u64) {
+        for entry in entries {
+            let idx = self.entries.len();
+            self.index_by_id.insert(entry.id.clone(), idx);
+            self.active_leaf_id = Some(entry.id.clone());
+            self.entries.push(entry.clone());
+        }
+        if self.persist {
+            self.observed_len = expected_len;
+        }
     }
 
     pub fn active_path_entries(&self) -> Vec<&SessionLine> {
@@ -1160,6 +1441,7 @@ impl SessionManager {
         })?;
         self.persist = true;
         self.file_path = path;
+        self.observed_len = std::fs::metadata(&self.file_path)?.len();
         Ok(())
     }
 
@@ -1270,6 +1552,7 @@ impl SessionManager {
             active_leaf_id: prev_kept_id,
             entries: path_entries,
             load_warnings: Vec::new(),
+            observed_len: 0,
             input_queue: SessionInputQueue::default(),
         };
         let project = Path::new(self.header.project_cwd());
@@ -1338,6 +1621,7 @@ impl SessionManager {
             entries.push(e.clone());
         }
 
+        let mut observed_len = 0u64;
         if persist {
             if let Some(parent) = file_path.parent() {
                 std::fs::create_dir_all(parent)?;
@@ -1351,6 +1635,7 @@ impl SessionManager {
             for entry in &entries {
                 entry.write_jsonl(&mut file)?;
             }
+            observed_len = file.metadata()?.len();
         }
 
         let mut mgr = Self {
@@ -1361,6 +1646,7 @@ impl SessionManager {
             index_by_id,
             active_leaf_id,
             load_warnings: Vec::new(),
+            observed_len,
             input_queue: SessionInputQueue::default(),
         };
 
@@ -2281,6 +2567,281 @@ mod tests {
         assert_eq!(reopened_built.active_provider, "prov-b");
         assert_eq!(reopened_built.active_model_id, "model-new");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn persistent_mgr(dir: &Path) -> SessionManager {
+        SessionManager::create_with_options(dir, Some(dir), true, "", "", ThinkingLevel::Off, None)
+            .unwrap()
+    }
+
+    #[test]
+    fn rollback_only_covers_bytes_this_append_wrote() {
+        assert!(can_rollback_append(100, 100, 150));
+        assert!(can_rollback_append(130, 100, 150));
+        assert!(
+            !can_rollback_append(151, 100, 150),
+            "a concurrent append past this transaction must survive"
+        );
+        assert!(
+            !can_rollback_append(99, 100, 150),
+            "the file shrank below this transaction's baseline"
+        );
+    }
+
+    #[test]
+    fn stale_writer_is_rejected_until_it_reloads() {
+        let dir = std::env::temp_dir().join(format!("pragent_conc_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut desktop = persistent_mgr(&dir);
+        let mut cli = SessionManager::open(&desktop.file_path).unwrap();
+
+        let a = desktop
+            .append_payload(SessionPayload::Message {
+                message: user("from desktop"),
+            })
+            .unwrap();
+        let stale = cli
+            .append_payload(SessionPayload::Message {
+                message: user("from cli"),
+            })
+            .expect_err("a stale writer must not rebase onto the desktop tail");
+        assert!(
+            stale.to_string().contains("modified by another process"),
+            "unexpected error: {stale}"
+        );
+
+        cli.refresh_from_disk().unwrap();
+        let b = cli
+            .append_payload(SessionPayload::Message {
+                message: user("from cli"),
+            })
+            .unwrap();
+        assert_eq!(
+            b.parent_id.as_deref(),
+            Some(a.id.as_str()),
+            "after an explicit refresh the CLI continues the desktop leaf"
+        );
+
+        assert!(
+            desktop
+                .append_payload(SessionPayload::Message {
+                    message: user("desktop again"),
+                })
+                .is_err(),
+            "the desktop must also notice the CLI append"
+        );
+        desktop.refresh_from_disk().unwrap();
+        let c = desktop
+            .append_payload(SessionPayload::Message {
+                message: user("desktop again"),
+            })
+            .unwrap();
+        assert_eq!(c.parent_id.as_deref(), Some(b.id.as_str()));
+
+        let reopened = SessionManager::open(&desktop.file_path).unwrap();
+        let active: Vec<&str> = reopened
+            .active_path_entries()
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect();
+        assert_eq!(active.last().copied(), Some(c.id.as_str()));
+        assert!(active.contains(&a.id.as_str()));
+        assert!(active.contains(&b.id.as_str()));
+        assert_eq!(
+            reopened.entries.len(),
+            4,
+            "thinking entry + three messages, all on one branch"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_manager_rejects_an_external_tail_until_refreshed() {
+        let dir = std::env::temp_dir().join(format!("pragent_ext_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut mgr = persistent_mgr(&dir);
+        let anchor = mgr.active_leaf_id.clone();
+        let external = SessionLine {
+            id: "external-1".to_string(),
+            parent_id: anchor,
+            timestamp: "2026-01-01T00:00:00Z".to_string(),
+            payload: SessionPayload::Message {
+                message: user("written by another process"),
+            },
+            raw_payload: None,
+        };
+        {
+            use std::io::Write as _;
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&mgr.file_path)
+                .unwrap();
+            writeln!(file, "{}", serde_json::to_string(&external).unwrap()).unwrap();
+        }
+
+        assert!(
+            mgr.append_payload(SessionPayload::Message {
+                message: user("after the external entry"),
+            })
+            .is_err(),
+            "the external append must not be silently rebased"
+        );
+        mgr.refresh_from_disk().unwrap();
+        let appended = mgr
+            .append_payload(SessionPayload::Message {
+                message: user("after the external entry"),
+            })
+            .unwrap();
+        assert_eq!(appended.parent_id.as_deref(), Some("external-1"));
+        assert!(mgr.entries.iter().any(|entry| entry.id == "external-1"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn truncated_log_is_rejected_until_refreshed() {
+        let dir = std::env::temp_dir().join(format!("pragent_trunc_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut mgr = persistent_mgr(&dir);
+        let kept = mgr
+            .append_payload(SessionPayload::Message {
+                message: user("kept"),
+            })
+            .unwrap();
+        let rolled_back = mgr
+            .append_payload(SessionPayload::Message {
+                message: user("rolled back"),
+            })
+            .unwrap();
+
+        // Simulate another process rolling its failed append back after ours.
+        let content = std::fs::read_to_string(&mgr.file_path).unwrap();
+        let lines: Vec<&str> = content.lines().collect();
+        let keep_until = lines
+            .iter()
+            .position(|line| line.contains(&kept.id))
+            .expect("kept entry line");
+        std::fs::write(&mgr.file_path, lines[..=keep_until].join("\n") + "\n").unwrap();
+
+        assert!(
+            mgr.append_payload(SessionPayload::Message {
+                message: user("after rollback"),
+            })
+            .is_err(),
+            "a stale in-memory tail must not be appended to"
+        );
+        mgr.refresh_from_disk().unwrap();
+        let next = mgr
+            .append_payload(SessionPayload::Message {
+                message: user("after rollback"),
+            })
+            .unwrap();
+        assert_eq!(
+            next.parent_id.as_deref(),
+            Some(kept.id.as_str()),
+            "after refresh the new entry follows the truncated log"
+        );
+        let reopened = SessionManager::open(&mgr.file_path).unwrap();
+        assert_eq!(reopened.active_leaf_id.as_deref(), Some(next.id.as_str()));
+        assert!(
+            !reopened
+                .entries
+                .iter()
+                .any(|entry| entry.id == rolled_back.id),
+            "truncated entries must not reappear"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn durable_append_is_idempotent_after_an_explicit_refresh() {
+        let dir = std::env::temp_dir().join(format!("pragent_idem_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut desktop = persistent_mgr(&dir);
+        let mut cli = SessionManager::open(&desktop.file_path).unwrap();
+        let id = "queued-input-1".to_string();
+
+        let first = desktop
+            .append_durable_payload(
+                id.clone(),
+                SessionPayload::Message {
+                    message: user("once"),
+                },
+            )
+            .unwrap();
+        assert!(
+            cli.append_durable_payload(
+                id.clone(),
+                SessionPayload::Message {
+                    message: user("duplicate"),
+                },
+            )
+            .is_err(),
+            "the CLI must reload before adopting a durable entry"
+        );
+        cli.refresh_from_disk().unwrap();
+        let second = cli
+            .append_durable_payload(
+                id.clone(),
+                SessionPayload::Message {
+                    message: user("duplicate"),
+                },
+            )
+            .unwrap();
+
+        assert_eq!(
+            second.id, first.id,
+            "the existing durable entry is returned"
+        );
+        let reopened = SessionManager::open(&desktop.file_path).unwrap();
+        assert_eq!(
+            reopened
+                .entries
+                .iter()
+                .filter(|entry| entry.id == id)
+                .count(),
+            1,
+            "the logical entry must exist exactly once"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn run_lease_is_exclusive_and_does_not_touch_appends() {
+        let dir = std::env::temp_dir().join(format!("pragent_lease_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mgr = persistent_mgr(&dir);
+        let lease = mgr
+            .try_acquire_run_lease()
+            .unwrap()
+            .expect("the first lease is granted");
+
+        assert!(
+            mgr.try_acquire_run_lease()
+                .unwrap_err()
+                .to_string()
+                .contains("already running"),
+            "the same process must not take a second lease"
+        );
+        let other = SessionManager::open(&mgr.file_path).unwrap();
+        assert!(
+            other.try_acquire_run_lease().is_err(),
+            "another manager must see the held lease"
+        );
+
+        drop(lease);
+        assert!(
+            other.try_acquire_run_lease().unwrap().is_some(),
+            "releasing the lease lets the next run start"
+        );
+
+        let memory =
+            SessionManager::create_in_memory(Path::new("."), "", "", ThinkingLevel::Off, None)
+                .unwrap();
+        assert!(
+            memory.try_acquire_run_lease().unwrap().is_none(),
+            "in-memory sessions have no lease"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

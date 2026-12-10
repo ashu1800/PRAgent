@@ -605,18 +605,21 @@ impl AgentTool for BashTool {
         let shell = detect_shell(ctx.shell_path_override.as_deref());
         let (program, argv) = build_shell_invocation(&shell, command_str);
 
-        // stderr is merged into stdout by the shell (`2>&1`) so the kernel
-        // serialises both into ONE pipe. Two separate pipes cannot guarantee
-        // that a line written to stderr arrives before a later stdout line,
-        // which is what made stderr drift behind stdout (audit B6). The UI
-        // ignores the stream tag anyway (useSessionStore merges deltas).
+        // PowerShell/Posix merge stderr into stdout with `2>&1` so one pipe keeps
+        // ordering. `cmd.exe` redirection only binds to the last command in a
+        // compound line, so it would drop earlier stderr; capture its real stderr
+        // pipe instead and let the multiplexed reader merge both streams.
         let mut cmd = Command::new(&program);
         cmd.current_dir(&cwd).args(&argv);
         sanitize_child_env(&mut cmd);
         cmd.kill_on_drop(true)
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stdout(Stdio::piped());
+        if shell.flavor == ShellFlavor::Cmd {
+            cmd.stderr(Stdio::piped());
+        } else {
+            cmd.stderr(Stdio::null());
+        }
         cmd.env("PYTHONIOENCODING", "utf-8").env("PYTHONUTF8", "1");
 
         #[cfg(windows)]
@@ -1036,7 +1039,9 @@ fn build_shell_invocation(shell: &ResolvedShell, command_str: &str) -> (String, 
                 "/d".to_string(),
                 "/s".to_string(),
                 "/c".to_string(),
-                format!("{command_str} 2>&1"),
+                // Keep the user command byte-for-byte: appending `2>&1` changes
+                // compound-line redirection and can alter quoting/exit semantics.
+                command_str.to_string(),
             ],
         ),
         ShellFlavor::Posix => (
@@ -1891,6 +1896,60 @@ mod tests {
             Some("中文测试")
         );
         assert_eq!(decode_shell_output("UTF8中文\n".as_bytes()), "UTF8中文\n");
+    }
+
+    #[test]
+    fn cmd_invocation_keeps_the_command_verbatim() {
+        let shell = ResolvedShell {
+            program: r"C:\Windows\System32\cmd.exe".to_string(),
+            flavor: ShellFlavor::Cmd,
+            display_name: "Command Prompt (cmd.exe)".to_string(),
+        };
+        let command = "echo out & echo err 1>&2 & exit /b 7";
+        let (_, argv) = build_shell_invocation(&shell, command);
+        assert_eq!(argv.last().map(String::as_str), Some(command));
+        assert!(!argv.iter().any(|arg| arg.contains("2>&1")));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn cmd_captures_stderr_from_every_compound_segment_and_keeps_exit_code() {
+        let (program, installed) = find_cmd_program();
+        if !installed {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("pragent-bash-cmd-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            shell_path_override: Some(program),
+            ..Default::default()
+        };
+        let out = BashTool
+            .execute(
+                json!({
+                    "command": "echo out1 & echo err1 1>&2 & echo out2 & exit /b 7"
+                }),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let crate::llm::ToolResultContentPart::Text { text } = &out.content[0] else {
+            panic!("expected text output");
+        };
+        assert!(text.contains("out1"), "{text}");
+        assert!(
+            text.contains("err1"),
+            "stderr from the first segment was lost: {text}"
+        );
+        assert!(text.contains("out2"), "{text}");
+        assert_eq!(
+            out.details.as_ref().and_then(|d| d["exitCode"].as_i64()),
+            Some(7)
+        );
+        assert!(out.is_error);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

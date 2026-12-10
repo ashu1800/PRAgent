@@ -162,7 +162,11 @@ pub enum AuthCredential {
     ApiKey {
         key: String,
     },
-    Oauth {
+    /// Legacy model-provider OAuth entries are still parsed and written back verbatim so
+    /// existing `auth.json` files keep loading. They are never used to authenticate requests;
+    /// model providers now support API keys, environment variables, and `models.json` only.
+    #[serde(rename = "oauth")]
+    LegacyOauth {
         access_token: Option<String>,
         refresh_token: Option<String>,
         expires_at: Option<i64>,
@@ -170,7 +174,7 @@ pub enum AuthCredential {
         token_url: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client_id: Option<String>,
-        /// Needed for confidential-client refreshes; absent for public PKCE clients.
+        /// Preserved as-is for legacy compatibility; this build never uses it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client_secret: Option<String>,
         #[serde(flatten)]
@@ -191,7 +195,7 @@ pub struct AuthStatusEntry {
     pub configured: bool,
     pub source: String, // "auth.json" | "env" | "models.json" | "none"
     pub masked_preview: Option<String>,
-    pub auth_type: String, // "api_key" | "oauth" | "env" | "models.json" | "local" | "none"
+    pub auth_type: String, // "api_key" | "env" | "models.json" | "local" | "none"
 }
 
 impl AuthStore {
@@ -205,22 +209,10 @@ impl AuthStore {
         }
         let mut store: Self = serde_json::from_str(&content)?;
         for cred in store.entries.values_mut() {
-            match cred {
-                AuthCredential::ApiKey { key } => {
-                    *key = unprotect_secret_from_disk(key);
-                }
-                AuthCredential::Oauth {
-                    access_token,
-                    refresh_token,
-                    ..
-                } => {
-                    if let Some(tok) = access_token {
-                        *tok = unprotect_secret_from_disk(tok);
-                    }
-                    if let Some(rt) = refresh_token {
-                        *rt = unprotect_secret_from_disk(rt);
-                    }
-                }
+            // Legacy OAuth entries are left untouched (including DPAPI ciphertext) so a later
+            // save never rewrites or migrates tokens from a format this build cannot use.
+            if let AuthCredential::ApiKey { key } = cred {
+                *key = unprotect_secret_from_disk(key);
             }
         }
         Ok(store)
@@ -240,19 +232,11 @@ impl AuthStore {
         provider: &str,
         models_cfg: &ModelsConfig,
     ) -> Option<(String, &'static str)> {
-        // 1. auth.json
-        if let Some(cred) = self.entries.get(provider) {
-            match cred {
-                AuthCredential::ApiKey { key } if is_usable_secret(key) => {
-                    return Some((key.clone(), "auth.json"));
-                }
-                AuthCredential::Oauth {
-                    access_token: Some(tok),
-                    ..
-                } if is_usable_secret(tok) => {
-                    return Some((tok.clone(), "auth.json"));
-                }
-                _ => {}
+        // 1. auth.json API keys only. Legacy OAuth entries are tolerated on disk but never
+        // resolved as credentials, so an old token cannot silently keep a provider working.
+        if let Some(AuthCredential::ApiKey { key }) = self.entries.get(provider) {
+            if is_usable_secret(key) {
+                return Some((key.clone(), "auth.json"));
             }
         }
 
@@ -335,48 +319,42 @@ impl AuthStore {
     ) -> Vec<AuthStatusEntry> {
         providers
             .iter()
-            .map(|p| {
-                let is_oauth =
-                    matches!(self.entries.get(&p.id), Some(AuthCredential::Oauth { .. }));
-                match self.resolve_api_key(&p.id, models_cfg) {
-                    Some((key, source)) => AuthStatusEntry {
-                        provider: p.id.clone(),
-                        configured: true,
-                        source: source.to_string(),
-                        masked_preview: Some(mask_key(&key)),
-                        auth_type: if source == "auth.json" && is_oauth {
-                            "oauth".to_string()
-                        } else if source == "auth.json" {
-                            "api_key".to_string()
-                        } else {
-                            source.to_string()
-                        },
+            .map(|p| match self.resolve_api_key(&p.id, models_cfg) {
+                Some((key, source)) => AuthStatusEntry {
+                    provider: p.id.clone(),
+                    configured: true,
+                    source: source.to_string(),
+                    masked_preview: Some(mask_key(&key)),
+                    auth_type: if source == "auth.json" {
+                        "api_key".to_string()
+                    } else {
+                        source.to_string()
                     },
-                    None => {
-                        let is_local = reqwest::Url::parse(&p.base_url)
-                            .ok()
-                            .map(|u| {
-                                matches!(
-                                    u.host_str(),
-                                    Some("localhost" | "127.0.0.1" | "::1" | "[::1]")
-                                )
-                            })
-                            .unwrap_or(false);
-                        AuthStatusEntry {
-                            provider: p.id.clone(),
-                            configured: is_local,
-                            source: if is_local {
-                                "local".to_string()
-                            } else {
-                                "none".to_string()
-                            },
-                            masked_preview: None,
-                            auth_type: if is_local {
-                                "local".to_string()
-                            } else {
-                                "none".to_string()
-                            },
-                        }
+                },
+                None => {
+                    let is_local = reqwest::Url::parse(&p.base_url)
+                        .ok()
+                        .map(|u| {
+                            matches!(
+                                u.host_str(),
+                                Some("localhost" | "127.0.0.1" | "::1" | "[::1]")
+                            )
+                        })
+                        .unwrap_or(false);
+                    AuthStatusEntry {
+                        provider: p.id.clone(),
+                        configured: is_local,
+                        source: if is_local {
+                            "local".to_string()
+                        } else {
+                            "none".to_string()
+                        },
+                        masked_preview: None,
+                        auth_type: if is_local {
+                            "local".to_string()
+                        } else {
+                            "none".to_string()
+                        },
                     }
                 }
             })
@@ -415,4 +393,53 @@ fn mask_key(key: &str) -> String {
     let prefix: String = chars[..4].iter().collect();
     let suffix: String = chars[chars.len() - 4..].iter().collect();
     format!("{prefix}••••{suffix}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_oauth_entries_are_tolerated_but_not_resolved() {
+        let dir =
+            std::env::temp_dir().join(format!("pragent_auth_compat_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("auth.json");
+        std::fs::write(
+            &path,
+            r#"{
+  "acme": { "type": "api_key", "key": "sk-live-key" },
+  "legacy-gw": {
+    "type": "oauth",
+    "access_token": "tok-old",
+    "refresh_token": "ref-old",
+    "expires_at": 1,
+    "token_url": "https://example.invalid/token",
+    "custom": "kept"
+  }
+}"#,
+        )
+        .unwrap();
+
+        let store = AuthStore::load(&path).unwrap();
+        let (key, source) = store
+            .resolve_api_key("acme", &ModelsConfig::default())
+            .unwrap();
+        assert_eq!(key, "sk-live-key");
+        assert_eq!(source, "auth.json");
+        assert!(store
+            .resolve_api_key("legacy-gw", &ModelsConfig::default())
+            .is_none());
+
+        // Saving an unrelated key must keep the legacy entry intact instead of migrating it.
+        store.save(&path).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("\"type\": \"oauth\""));
+        assert!(saved.contains("tok-old"));
+        assert!(saved.contains("ref-old"));
+        assert!(saved.contains("kept"));
+        assert!(!saved.contains(DPAPI_PREFIX));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

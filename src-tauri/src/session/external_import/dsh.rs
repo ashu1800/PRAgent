@@ -21,31 +21,56 @@ use crate::session::schema::SessionPayload;
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 const MAX_COMPRESSED_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_DECOMPRESSED_BYTES: usize = 512 * 1024 * 1024;
+/// 扫描摘要只需要文件开头的少量帧，也要防止压缩炸弹把整段历史解压进内存。
+const MAX_PREFIX_DECOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
+/// Bound zstd's window allocation so a crafted frame cannot claim a multi-GiB window.
+const MAX_DECODER_WINDOW_LOG: u32 = 27; // 128 MiB
 const MAX_RECORDS: usize = 200_000;
 
-pub(super) fn scan(limit: usize) -> AppResult<SourceScan> {
+/// 扫描结果连同非致命警告一起返回；DSH 文件尾部帧可能因追加写入中断而不完整。
+pub(super) struct DshScanOutcome {
+    pub source: SourceScan,
+    pub warnings: Vec<String>,
+}
+
+pub(super) struct DshLoadOutcome {
+    pub parsed: ParsedSession,
+    pub warnings: Vec<String>,
+}
+
+pub(super) fn scan(limit: usize) -> AppResult<DshScanOutcome> {
     let Some(root) = sessions_root() else {
-        return Ok(SourceScan {
-            root: None,
-            error: None,
-            sessions: Vec::new(),
+        return Ok(DshScanOutcome {
+            source: SourceScan {
+                root: None,
+                error: None,
+                sessions: Vec::new(),
+            },
+            warnings: Vec::new(),
         });
     };
     if !root.is_dir() {
-        return Ok(SourceScan {
-            root: Some(root),
-            error: None,
-            sessions: Vec::new(),
+        return Ok(DshScanOutcome {
+            source: SourceScan {
+                root: Some(root),
+                error: None,
+                sessions: Vec::new(),
+            },
+            warnings: Vec::new(),
         });
     }
-    scan_root(&root, limit).map(|sessions| SourceScan {
-        root: Some(root),
-        error: None,
-        sessions,
+    let (sessions, warnings) = scan_root(&root, limit)?;
+    Ok(DshScanOutcome {
+        source: SourceScan {
+            root: Some(root),
+            error: None,
+            sessions,
+        },
+        warnings,
     })
 }
 
-pub(super) fn load(id: &str) -> AppResult<ParsedSession> {
+pub(super) fn load(id: &str) -> AppResult<DshLoadOutcome> {
     if !is_safe_session_id(id) {
         return Err(AppError::InvalidArg(
             "Invalid DeepSeek Harness session id".into(),
@@ -56,7 +81,14 @@ pub(super) fn load(id: &str) -> AppResult<ParsedSession> {
     })?;
     let file = find_session_file(&root, id)
         .ok_or_else(|| AppError::NotFound(format!("DeepSeek Harness session not found: {id}")))?;
-    load_file(&file)
+    let (parsed, warning) = load_file(&file)?;
+    Ok(DshLoadOutcome {
+        parsed,
+        warnings: warning
+            .into_iter()
+            .map(|warning| format!("{id}: {warning}"))
+            .collect(),
+    })
 }
 
 fn sessions_root() -> Option<PathBuf> {
@@ -77,7 +109,7 @@ fn is_safe_session_id(id: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
 }
 
-fn scan_root(root: &Path, limit: usize) -> AppResult<Vec<RawSession>> {
+fn scan_root(root: &Path, limit: usize) -> AppResult<(Vec<RawSession>, Vec<String>)> {
     let home = root.parent().unwrap_or(root);
     let cache_dir = home
         .join("storages")
@@ -117,18 +149,29 @@ fn scan_root(root: &Path, limit: usize) -> AppResult<Vec<RawSession>> {
     files.truncate(limit);
 
     let mut sessions = Vec::new();
+    let mut warnings = Vec::new();
     for (modified, file, uuid) in files {
         // 扫描弹窗只需要标题、首条消息和工作区。优先读 DSH 自己维护的 projcache，
         // 没有缓存时只解压文件开头的少量帧，绝不为了列表解析整段历史。
-        let session = cache_summary(&cache_dir, &uuid, modified)
-            .or_else(|| prefix_summary(&file, &uuid, modified).ok());
-        if let Some(session) = session {
+        let summary = match cache_summary(&cache_dir, &uuid, modified) {
+            Some(session) => Some(session),
+            None => match prefix_summary(&file, &uuid, modified) {
+                Ok((session, warning)) => {
+                    if let Some(warning) = warning {
+                        warnings.push(format!("{uuid}: {warning}"));
+                    }
+                    Some(session)
+                }
+                Err(_) => None,
+            },
+        };
+        if let Some(session) = summary {
             if !session.title.trim().is_empty() || !session.preview.trim().is_empty() {
                 sessions.push(session);
             }
         }
     }
-    Ok(sessions)
+    Ok((sessions, warnings))
 }
 
 fn session_uuid(dir: &Path) -> Option<String> {
@@ -181,8 +224,12 @@ fn cache_summary(cache_dir: &Path, uuid: &str, modified: i64) -> Option<RawSessi
     })
 }
 
-fn prefix_summary(path: &Path, uuid: &str, modified: i64) -> AppResult<RawSession> {
-    let records = read_prefix_records(path, 64, 2048)?;
+fn prefix_summary(
+    path: &Path,
+    uuid: &str,
+    modified: i64,
+) -> AppResult<(RawSession, Option<String>)> {
+    let (records, warning) = read_prefix_records(path, 64, 2048)?;
     let header = records
         .iter()
         .find(|record| record["type"].as_str() == Some("session"))
@@ -216,80 +263,55 @@ fn prefix_summary(path: &Path, uuid: &str, modified: i64) -> AppResult<RawSessio
         .find(|record| is_visible_user(record))
         .map(user_text)
         .unwrap_or_default();
-    Ok(RawSession {
-        id: header_id,
-        title,
-        cwd,
-        updated_at_ms: modified,
-        message_count: 0,
-        preview,
-        is_child: header["delegationDepth"].as_i64().unwrap_or(0) > 0,
-    })
+    Ok((
+        RawSession {
+            id: header_id,
+            title,
+            cwd,
+            updated_at_ms: modified,
+            message_count: 0,
+            preview,
+            is_child: header["delegationDepth"].as_i64().unwrap_or(0) > 0,
+        },
+        warning,
+    ))
 }
 
 fn read_prefix_records(
     path: &Path,
     max_frames: usize,
     max_records: usize,
-) -> AppResult<Vec<Value>> {
-    let metadata = std::fs::metadata(path)?;
-    if !metadata.is_file() {
-        return Err(AppError::InvalidArg(
-            "Expected a DeepSeek Harness session file".into(),
-        ));
-    }
-    if metadata.len() > MAX_COMPRESSED_BYTES {
-        return Err(AppError::Session(
-            "DeepSeek Harness session exceeds the 128 MiB input limit".into(),
-        ));
-    }
-    let mut file = std::fs::File::open(path)?;
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    file.read_to_end(&mut bytes)?;
+) -> AppResult<(Vec<Value>, Option<String>)> {
+    let bytes = read_session_bytes(path)?;
     let mut records = Vec::new();
-    if path.extension().and_then(|value| value.to_str()) == Some("zstd") {
-        let offsets = zstd_frame_offsets(&bytes)?;
-        for (index, start) in offsets.iter().take(max_frames).enumerate() {
-            let end = offsets.get(index + 1).copied().unwrap_or(bytes.len());
-            let decoded = zstd::stream::decode_all(&bytes[*start..end]).map_err(|err| {
-                AppError::Session(format!(
-                    "Cannot decompress DeepSeek Harness session frame {}: {err}",
-                    index + 1
-                ))
-            })?;
-            let text = String::from_utf8(decoded).map_err(|_| {
-                AppError::Session("DeepSeek Harness session is not valid UTF-8".into())
-            })?;
-            for line in text.lines() {
-                let line = line.trim();
-                if line.is_empty() {
-                    continue;
-                }
-                if let Ok(record) = serde_json::from_str::<Value>(line) {
-                    records.push(record);
-                    if records.len() >= max_records {
-                        return Ok(records);
-                    }
-                }
-            }
-        }
+    let warning = if path.extension().and_then(|value| value.to_str()) == Some("zstd") {
+        let decoded = decode_zstd_frames(&bytes, Some(max_frames), MAX_PREFIX_DECOMPRESSED_BYTES)?;
+        let text = String::from_utf8(decoded.text)
+            .map_err(|_| AppError::Session("DeepSeek Harness session is not valid UTF-8".into()))?;
+        push_prefix_lines(&text, max_records, &mut records);
+        decoded.warning
     } else {
         let text = String::from_utf8(bytes)
             .map_err(|_| AppError::Session("DeepSeek Harness session is not valid UTF-8".into()))?;
-        for line in text.lines() {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            if let Ok(record) = serde_json::from_str::<Value>(line) {
-                records.push(record);
-                if records.len() >= max_records {
-                    break;
-                }
+        push_prefix_lines(&text, max_records, &mut records);
+        None
+    };
+    Ok((records, warning))
+}
+
+fn push_prefix_lines(text: &str, max_records: usize, records: &mut Vec<Value>) {
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Ok(record) = serde_json::from_str::<Value>(line) {
+            records.push(record);
+            if records.len() >= max_records {
+                return;
             }
         }
     }
-    Ok(records)
 }
 
 fn find_session_file(root: &Path, id: &str) -> Option<PathBuf> {
@@ -336,7 +358,7 @@ struct Header {
 
 #[cfg(test)]
 fn parse_file(path: &Path) -> AppResult<ParsedFile> {
-    let records = read_records(path)?;
+    let (records, _) = read_records(path)?;
     let header_value = records
         .iter()
         .find(|record| record["type"].as_str() == Some("session"))
@@ -391,7 +413,7 @@ fn parse_file(path: &Path) -> AppResult<ParsedFile> {
     })
 }
 
-fn read_records(path: &Path) -> AppResult<Vec<Value>> {
+fn read_session_bytes(path: &Path) -> AppResult<Vec<u8>> {
     let metadata = std::fs::metadata(path)?;
     if !metadata.is_file() {
         return Err(AppError::InvalidArg(
@@ -403,16 +425,37 @@ fn read_records(path: &Path) -> AppResult<Vec<Value>> {
             "DeepSeek Harness session exceeds the 128 MiB input limit".into(),
         ));
     }
-    let mut file = std::fs::File::open(path)?;
+    // DSH keeps appending frames: cap the actual read too, not just the metadata check.
+    let file = std::fs::File::open(path)?;
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    file.read_to_end(&mut bytes)?;
+    file.take(MAX_COMPRESSED_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_COMPRESSED_BYTES {
+        return Err(AppError::Session(
+            "DeepSeek Harness session exceeds the 128 MiB input limit".into(),
+        ));
+    }
+    Ok(bytes)
+}
 
-    let text = if path.extension().and_then(|value| value.to_str()) == Some("zstd") {
-        String::from_utf8(decompress_frames(&bytes)?)
-            .map_err(|_| AppError::Session("DeepSeek Harness session is not valid UTF-8".into()))?
+fn read_records(path: &Path) -> AppResult<(Vec<Value>, Option<String>)> {
+    let bytes = read_session_bytes(path)?;
+
+    let (text, warning) = if path.extension().and_then(|value| value.to_str()) == Some("zstd") {
+        let (decoded, warning) = decompress_frames(&bytes)?;
+        (
+            String::from_utf8(decoded).map_err(|_| {
+                AppError::Session("DeepSeek Harness session is not valid UTF-8".into())
+            })?,
+            warning,
+        )
     } else {
-        String::from_utf8(bytes)
-            .map_err(|_| AppError::Session("DeepSeek Harness session is not valid UTF-8".into()))?
+        (
+            String::from_utf8(bytes).map_err(|_| {
+                AppError::Session("DeepSeek Harness session is not valid UTF-8".into())
+            })?,
+            None,
+        )
     };
     let mut records = Vec::new();
     for (index, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
@@ -433,47 +476,140 @@ fn read_records(path: &Path) -> AppResult<Vec<Value>> {
         })?;
         records.push(record);
     }
-    Ok(records)
+    Ok((records, warning))
 }
 
-fn zstd_frame_offsets(bytes: &[u8]) -> AppResult<Vec<usize>> {
-    let mut offsets = Vec::new();
-    let mut cursor = 0;
-    while cursor + ZSTD_MAGIC.len() <= bytes.len() {
-        if bytes[cursor..].starts_with(&ZSTD_MAGIC) {
-            offsets.push(cursor);
-            cursor += ZSTD_MAGIC.len();
-        } else {
-            cursor += 1;
-        }
-    }
-    if offsets.first().copied() != Some(0) {
+#[derive(Debug)]
+struct DecodedFrames {
+    text: Vec<u8>,
+    /// Number of complete frames; asserted by unit tests.
+    #[allow(dead_code)]
+    frames: usize,
+    warning: Option<String>,
+}
+
+/// Decodes concatenated zstd frames by asking zstd itself where each frame ends.
+/// Scanning for the magic bytes inside the payload can split a valid frame because
+/// the four-byte magic may occur in compressed data.
+fn decode_zstd_frames(
+    bytes: &[u8],
+    max_frames: Option<usize>,
+    max_output: usize,
+) -> AppResult<DecodedFrames> {
+    if !bytes.starts_with(&ZSTD_MAGIC) {
         return Err(AppError::Session(
             "DeepSeek Harness session does not start with a zstd frame".into(),
         ));
     }
-    Ok(offsets)
-}
+    let mut text = Vec::new();
+    let mut remaining = bytes;
+    let mut frames = 0usize;
+    let mut warning = None;
 
-fn decompress_frames(bytes: &[u8]) -> AppResult<Vec<u8>> {
-    let offsets = zstd_frame_offsets(bytes)?;
-    let mut output = Vec::new();
-    for (index, start) in offsets.iter().enumerate() {
-        let end = offsets.get(index + 1).copied().unwrap_or(bytes.len());
-        let decoded = zstd::stream::decode_all(&bytes[*start..end]).map_err(|err| {
-            AppError::Session(format!(
-                "Cannot decompress DeepSeek Harness session frame {}: {err}",
-                index + 1
-            ))
-        })?;
-        if output.len().saturating_add(decoded.len()) > MAX_DECOMPRESSED_BYTES {
+    while !remaining.is_empty() {
+        if max_frames.is_some_and(|limit| frames >= limit) {
+            break;
+        }
+        if !remaining.starts_with(&ZSTD_MAGIC) {
+            warning = Some(incomplete_tail_warning(frames, remaining.len()));
+            break;
+        }
+        let budget = max_output.saturating_sub(text.len());
+        if budget == 0 {
+            if max_frames.is_some() && frames > 0 {
+                warning = Some(format!(
+                    "stopped after {frames} complete zstd frame(s) at the decompressed prefix limit of {max_output} byte(s)"
+                ));
+                break;
+            }
             return Err(AppError::Session(
                 "DeepSeek Harness session exceeds the decompressed size limit".into(),
             ));
         }
-        output.extend_from_slice(&decoded);
+        let mut decoder = match zstd::stream::read::Decoder::with_buffer(remaining) {
+            Ok(decoder) => decoder.single_frame(),
+            Err(err) => {
+                if frames == 0 {
+                    return Err(frame_error(frames, err));
+                }
+                warning = Some(incomplete_tail_warning(frames, remaining.len()));
+                break;
+            }
+        };
+        if let Err(err) = decoder.set_parameter(zstd::zstd_safe::DParameter::WindowLogMax(
+            MAX_DECODER_WINDOW_LOG,
+        )) {
+            if frames == 0 {
+                return Err(frame_error(frames, err));
+            }
+            warning = Some(incomplete_tail_warning(frames, remaining.len()));
+            break;
+        }
+        let mut frame = Vec::new();
+        let read = (&mut decoder)
+            .take(budget as u64 + 1)
+            .read_to_end(&mut frame);
+        let after = decoder.into_inner();
+        let consumed = remaining.len().saturating_sub(after.len());
+        match read {
+            Ok(_) if frame.len() > budget => {
+                if max_frames.is_some() && frames > 0 {
+                    warning = Some(format!(
+                        "stopped after {frames} complete zstd frame(s) at the decompressed prefix limit of {max_output} byte(s)"
+                    ));
+                    break;
+                }
+                return Err(AppError::Session(
+                    "DeepSeek Harness session exceeds the decompressed size limit".into(),
+                ));
+            }
+            Ok(_) if consumed == 0 => {
+                if frames == 0 {
+                    return Err(AppError::Session(
+                        "DeepSeek Harness session contains an empty zstd frame".into(),
+                    ));
+                }
+                warning = Some(incomplete_tail_warning(frames, remaining.len()));
+                break;
+            }
+            Ok(_) => {
+                text.extend_from_slice(&frame);
+                remaining = after;
+                frames += 1;
+            }
+            Err(err) => {
+                if frames == 0 {
+                    return Err(frame_error(frames, err));
+                }
+                warning = Some(incomplete_tail_warning(frames, remaining.len()));
+                break;
+            }
+        }
     }
-    Ok(output)
+
+    Ok(DecodedFrames {
+        text,
+        frames,
+        warning,
+    })
+}
+
+fn frame_error(index: usize, err: std::io::Error) -> AppError {
+    AppError::Session(format!(
+        "Cannot decompress DeepSeek Harness session frame {}: {err}",
+        index + 1
+    ))
+}
+
+fn incomplete_tail_warning(frames: usize, tail_bytes: usize) -> String {
+    format!(
+        "recovered {frames} complete zstd frame(s); skipped an incomplete tail of {tail_bytes} byte(s). The session was still appended or was interrupted while writing."
+    )
+}
+
+fn decompress_frames(bytes: &[u8]) -> AppResult<(Vec<u8>, Option<String>)> {
+    let decoded = decode_zstd_frames(bytes, None, MAX_DECOMPRESSED_BYTES)?;
+    Ok((decoded.text, decoded.warning))
 }
 
 fn is_visible_user(record: &Value) -> bool {
@@ -516,8 +652,8 @@ fn has_assistant_content(record: &Value) -> bool {
         })
 }
 
-fn load_file(path: &Path) -> AppResult<ParsedSession> {
-    let records = read_records(path)?;
+fn load_file(path: &Path) -> AppResult<(ParsedSession, Option<String>)> {
+    let (records, warning) = read_records(path)?;
     let header_value = records
         .iter()
         .find(|record| record["type"].as_str() == Some("session"))
@@ -688,11 +824,14 @@ fn load_file(path: &Path) -> AppResult<ParsedSession> {
     } else {
         "DeepSeek Harness session".to_string()
     };
-    Ok(ParsedSession {
-        title,
-        cwd,
-        entries: builder.finish(),
-    })
+    Ok((
+        ParsedSession {
+            title,
+            cwd,
+            entries: builder.finish(),
+        },
+        warning,
+    ))
 }
 
 fn user_content(record: &Value) -> Vec<UserContentPart> {
@@ -892,7 +1031,8 @@ mod tests {
         assert_eq!(summary.preview, "hi from DSH");
         assert_eq!(summary.message_count, 2);
 
-        let parsed = load_file(&file).unwrap();
+        let (parsed, warnings) = load_file(&file).unwrap();
+        assert!(warnings.is_none());
         assert_eq!(parsed.title, "DSH demo");
         let values: Vec<_> = parsed
             .entries
@@ -951,7 +1091,8 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let sessions = scan_root(&home.join("sessions"), 10).unwrap();
+        let (sessions, warnings) = scan_root(&home.join("sessions"), 10).unwrap();
+        assert!(warnings.is_empty());
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].id, "session-test-1");
         assert_eq!(sessions[0].title, "cached title");
@@ -959,5 +1100,86 @@ mod tests {
         assert_eq!(sessions[0].cwd, r"D:\cached");
         assert_eq!(sessions[0].message_count, 0);
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn decode_uses_real_zstd_frame_boundaries_not_payload_magic() {
+        // Random bytes plus injected magic sequences are incompressible enough that
+        // zstd stores them in raw blocks, so the frame payload itself contains the
+        // four-byte magic. A naive magic scan would split the frame there.
+        fn payload(seed: u64) -> Vec<u8> {
+            let mut state = seed;
+            let mut data = Vec::new();
+            while data.len() < 64 * 1024 {
+                // splitmix64: fully avalanched output is incompressible, so zstd stores
+                // it in raw blocks together with the injected magic bytes.
+                state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                let mut z = state;
+                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                data.extend_from_slice(&(z ^ (z >> 31)).to_le_bytes());
+                if data.len() % 4096 < 8 {
+                    data.extend_from_slice(&ZSTD_MAGIC);
+                }
+            }
+            data
+        }
+
+        let mut found = None;
+        for seed in 1..200 {
+            let data = payload(seed);
+            let compressed = zstd::stream::encode_all(data.as_slice(), 1).unwrap();
+            if compressed
+                .windows(ZSTD_MAGIC.len())
+                .skip(1)
+                .any(|window| window == ZSTD_MAGIC)
+            {
+                found = Some((data, compressed));
+                break;
+            }
+        }
+        let (data, compressed) = found.expect("no zstd frame payload contained magic bytes");
+        let decoded = decode_zstd_frames(&compressed, None, MAX_DECOMPRESSED_BYTES).unwrap();
+        assert_eq!(decoded.frames, 1);
+        assert_eq!(decoded.text, data);
+        assert!(decoded.warning.is_none());
+    }
+
+    #[test]
+    fn decode_recovers_complete_frames_before_a_truncated_tail() {
+        let first_text = "{\"type\":\"session\"}\n";
+        let second_text = "{\"type\":\"user/message\"}\n";
+        let first = zstd::stream::encode_all(first_text.as_bytes(), 3).unwrap();
+        let second = zstd::stream::encode_all(second_text.as_bytes(), 3).unwrap();
+        let mut bytes = first;
+        bytes.extend_from_slice(&second[..second.len() / 2]);
+
+        let decoded = decode_zstd_frames(&bytes, None, MAX_DECOMPRESSED_BYTES).unwrap();
+        assert_eq!(decoded.frames, 1);
+        assert_eq!(decoded.text, first_text.as_bytes());
+        let warning = decoded.warning.expect("truncated tail must be reported");
+        assert!(warning.contains("skipped an incomplete tail"), "{warning}");
+    }
+
+    #[test]
+    fn decode_stops_at_the_decompressed_size_limit() {
+        let text = "x".repeat(4096);
+        let compressed = zstd::stream::encode_all(text.as_bytes(), 3).unwrap();
+        let err = decode_zstd_frames(&compressed, None, 128).unwrap_err();
+        assert!(err.to_string().contains("decompressed size limit"), "{err}");
+    }
+
+    #[test]
+    fn load_file_survives_a_truncated_final_frame_and_warns() {
+        let (dir, file) = fixture();
+        let mut bytes = std::fs::read(&file).unwrap();
+        let tail = zstd::stream::encode_all(&b"{\"type\":\"session/title\"}\n"[..], 3).unwrap();
+        bytes.extend_from_slice(&tail[..tail.len() / 2]);
+        std::fs::write(&file, bytes).unwrap();
+
+        let (parsed, warning) = load_file(&file).unwrap();
+        assert!(warning.is_some());
+        assert_eq!(parsed.title, "DSH demo");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

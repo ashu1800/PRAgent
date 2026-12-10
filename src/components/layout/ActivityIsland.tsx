@@ -141,7 +141,7 @@ export const ActivityIsland: React.FC = () => {
         <div
           role="dialog"
           aria-label={t("titlebar.islandTitle")}
-          className="pragent-animate-popover absolute left-1/2 top-full z-50 mt-1.5 w-[min(24rem,calc(100vw-2rem))] -translate-x-1/2 rounded-xl border-[0.5px] border-bd-strong bg-elevated p-3 text-xs text-tx-primary dsw-shadow-popover"
+          className="absolute right-0 top-full z-50 mt-1.5 w-[min(24rem,calc(100vw-2rem))] rounded-xl border-[0.5px] border-bd-strong bg-elevated p-3 text-xs text-tx-primary dsw-shadow-popover"
         >
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="font-semibold">{t("titlebar.islandTitle")}</span>

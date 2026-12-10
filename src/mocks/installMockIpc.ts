@@ -595,6 +595,8 @@ export function installMockIpc() {
     ]);
   }
   const mockJobs = new Map<string, { root: string; startedAt: number; job: BashJobSnapshot }>();
+  /** Inline shell commands aborted through the stop button. */
+  const mockInlineAborts = new Set<string>();
 
   if (new URLSearchParams(window.location.search).get("jobs") === "sample") {
     mockJobs.set("bash-demo-running", { root: session.sessionId, startedAt: Date.now(), job: {
@@ -624,6 +626,28 @@ export function installMockIpc() {
       record.job = { ...record.job, status: "succeeded", exitCode: 0, elapsedMs: Date.now() - record.startedAt,
         output: `${record.job.output}build finished\n` };
     }, 1200);
+  } else if (new URLSearchParams(window.location.search).get("jobs") === "promote") {
+    // An auto-promoted job: it finishes with notifyOnComplete=false and is upgraded later
+    // when the owning run ends early. The callback must wait for the upgrade, not forget it.
+    const startedAt = Date.now();
+    mockJobs.set("bash-promote-job", { root: session.sessionId, startedAt, job: {
+      jobId: "bash-promote-job", runId: "mock-promote-run", sessionId: session.sessionId,
+      agentName: null, command: "pnpm run build:promoted", cwd: session.cwd,
+      status: "running", elapsedMs: 0, exitCode: null,
+      output: "compiling promoted assets\n", outputTruncated: false, error: null,
+      notifyOnComplete: false,
+    } });
+    setTimeout(() => {
+      const record = mockJobs.get("bash-promote-job");
+      if (!record) return;
+      record.job = { ...record.job, status: "succeeded", exitCode: 0, elapsedMs: Date.now() - record.startedAt,
+        output: `${record.job.output}promoted build finished\n` };
+    }, 1200);
+    setTimeout(() => {
+      const record = mockJobs.get("bash-promote-job");
+      if (!record) return;
+      record.job = { ...record.job, notifyOnComplete: true };
+    }, 2600);
   } else if (new URLSearchParams(window.location.search).get("jobs") === "wake") {
     const baseEntries = session.linearEntries;
     const now = Date.now();
@@ -853,15 +877,27 @@ export function installMockIpc() {
           return mockConfig;
         case "config_get_startup_options":
           return { cwd: MOCK_CWD, continueLatest: false, planMode: false };
-        case "config_save_settings":
-          if (p.settings && typeof p.settings === "object") {
+        case "config_save_settings": {
+          const isObject = (value: unknown): value is Record<string, unknown> =>
+            !!value && typeof value === "object" && !Array.isArray(value);
+          const merge = (target: unknown, patch: unknown): unknown => {
+            if (!isObject(patch)) return patch;
+            const fields = new Map(Object.entries(isObject(target) ? target : {}));
+            for (const [key, value] of Object.entries(patch)) {
+              if (value === null) fields.delete(key);
+              else fields.set(key, merge(fields.get(key), value));
+            }
+            return Object.fromEntries(fields);
+          };
+          if (isObject(p.settings)) {
             mockConfig = {
               ...mockConfig,
-              globalSettings: { ...p.settings },
-              effectiveSettings: { ...mockConfig.effectiveSettings, ...p.settings },
+              globalSettings: merge(mockConfig.globalSettings, p.settings) as typeof mockConfig.globalSettings,
+              effectiveSettings: merge(mockConfig.effectiveSettings, p.settings) as typeof mockConfig.effectiveSettings,
             };
           }
           return null;
+        }
         case "config_save_models": {
           const modelsConfig = p.models as typeof mockConfig.modelsConfig;
           const prevById = new Map(mockConfig.resolvedProviders.map((rp) => [rp.id, rp]));
@@ -1522,44 +1558,65 @@ export function installMockIpc() {
         case "session_import_scan": {
           const source = String(p.source || "zcode");
           const isZcode = source === "zcode";
-          return {
+          const params = new URLSearchParams(window.location.search);
+          const sessions = [
+            {
+              id: isZcode ? "zcode-mock-1" : "session-mock-1",
+              title: isZcode ? "ZCode 历史会话" : "DeepSeek Harness 历史会话",
+              cwd: MOCK_CWD,
+              updatedAt: new Date().toISOString(),
+              messageCount: 6,
+              preview: isZcode ? "来自 ZCode 的示例消息" : "来自 DeepSeek Harness 的示例消息",
+              isChild: false,
+              alreadyImported: false,
+            },
+            {
+              id: isZcode ? "zcode-mock-2" : "session-mock-2",
+              title: isZcode ? "已导入的会话" : "已导入的 DSH 会话",
+              cwd: MOCK_CWD,
+              updatedAt: new Date().toISOString(),
+              messageCount: 2,
+              preview: "这条会话已经导入过",
+              isChild: false,
+              alreadyImported: true,
+            },
+            {
+              id: isZcode ? "zcode-mock-3" : "session-mock-3",
+              title: isZcode ? "另一个项目的会话" : "另一个项目的 DSH 会话",
+              cwd: "C:/Users/mock/other-project",
+              updatedAt: new Date(Date.now() - 86_400_000).toISOString(),
+              messageCount: 3,
+              preview: "来自另一个文件夹的示例消息",
+              isChild: false,
+              alreadyImported: false,
+            },
+          ];
+          if (params.has("importBulk")) {
+            for (let i = 0; i < 60; i += 1) {
+              sessions.push({
+                id: `bulk-${i}`,
+                title: `批量导入会话 ${i + 1}`,
+                cwd: MOCK_CWD,
+                updatedAt: new Date(Date.now() - (i + 1) * 60_000).toISOString(),
+                messageCount: 1,
+                preview: `批量导入示例 ${i + 1}`,
+                isChild: false,
+                alreadyImported: false,
+              });
+            }
+          }
+          const scan = {
             source,
             available: true,
             root: isZcode ? "C:/Users/mock/.zcode/cli/db/db.sqlite" : "C:/Users/mock/.dsh/sessions",
             error: null,
-            sessions: [
-              {
-                id: isZcode ? "zcode-mock-1" : "session-mock-1",
-                title: isZcode ? "ZCode 历史会话" : "DeepSeek Harness 历史会话",
-                cwd: MOCK_CWD,
-                updatedAt: new Date().toISOString(),
-                messageCount: 6,
-                preview: isZcode ? "来自 ZCode 的示例消息" : "来自 DeepSeek Harness 的示例消息",
-                isChild: false,
-                alreadyImported: false,
-              },
-              {
-                id: isZcode ? "zcode-mock-2" : "session-mock-2",
-                title: isZcode ? "已导入的会话" : "已导入的 DSH 会话",
-                cwd: MOCK_CWD,
-                updatedAt: new Date().toISOString(),
-                messageCount: 2,
-                preview: "这条会话已经导入过",
-                isChild: false,
-                alreadyImported: true,
-              },
-              {
-                id: isZcode ? "zcode-mock-3" : "session-mock-3",
-                title: isZcode ? "另一个项目的会话" : "另一个项目的 DSH 会话",
-                cwd: "C:/Users/mock/other-project",
-                updatedAt: new Date(Date.now() - 86_400_000).toISOString(),
-                messageCount: 3,
-                preview: "来自另一个文件夹的示例消息",
-                isChild: false,
-                alreadyImported: false,
-              },
-            ],
+            warnings: params.has("importWarn")
+              ? ["DSH 会话尾部不完整，已恢复有效前缀"]
+              : [],
+            sessions,
           };
+          // `importDelay=dsh` lets the test switch sources while a scan is still in flight.
+          return params.get("importDelay") === source ? sleep(1200).then(() => scan) : scan;
         }
         case "session_import_apply": {
           const ids = Array.isArray(p.ids) ? p.ids.map(String) : [];
@@ -1571,6 +1628,9 @@ export function installMockIpc() {
               cwd: String(p.cwd || MOCK_CWD),
             })),
             failed: [],
+            warnings: new URLSearchParams(window.location.search).has("importWarn")
+              ? ["导入时仅保留了有效前缀"]
+              : [],
           };
         }
         case "session_create": {
@@ -1753,6 +1813,35 @@ export function installMockIpc() {
 
         // Agent
         case "agent_run_report": return mockRunReports.get(p.sessionId) ?? null;
+        case "agent_run_inline_bash": {
+          const sessionId = String(p.sessionId);
+          const command = String(p.command);
+          const excludeFromContext = Boolean(p.excludeFromContext);
+          const out = channelSender(p.onEvent as ChannelRef);
+          mockInlineAborts.delete(sessionId);
+          return (async () => {
+            out.send({ type: "inlineBashStart", command, excludeFromContext });
+            let output = "";
+            for (let i = 0; i < 4; i += 1) {
+              await sleep(600);
+              if (mockInlineAborts.has(sessionId)) throw new Error("Inline command cancelled");
+              output += `mock line ${i + 1}\n`;
+              out.send({ type: "inlineBashDelta", delta: `mock line ${i + 1}\n` });
+            }
+            const timestamp = Date.now();
+            return {
+              kind: "bashExecution" as const,
+              id: `inline-${++runSeq}`,
+              timestamp: new Date(timestamp).toISOString(),
+              command,
+              output,
+              exitCode: 0,
+              cancelled: false,
+              truncated: false,
+              excludeFromContext,
+            };
+          })();
+        }
         case "agent_prompt": {
           const run = mockRuns.get(p.sessionId);
           const promptText = String(p.text ?? "");
@@ -1876,10 +1965,18 @@ export function installMockIpc() {
           return "medium";
         case "agent_set_plan_mode":
           return Boolean(p.enabled);
-        case "agent_abort":
+        case "agent_abort": {
+          if (p.queuedInput) {
+            const run = mockRuns.get(p.sessionId);
+            if (!run || run.runId !== p.queuedInput.runId || !run.items.some((item) => item.id === p.queuedInput.itemId)) {
+              throw new Error("The message is no longer queued in this run");
+            }
+          }
+          mockInlineAborts.add(String(p.sessionId));
           pendingQuestions.get(p.sessionId)?.respond("aborted");
           pendingQuestions.delete(p.sessionId);
           return null;
+        }
         case "agent_set_thinking":
         case "agent_resolve_plan_review":
           return null;
@@ -1916,6 +2013,9 @@ export function installMockIpc() {
           } satisfies NavigationResult;
         }
         case "workspace_git_status_and_diff": {
+          if (gitScenario === "clean") {
+            return { isGitRepo: true, branch: "fix/format-duration", files: [], staged: [], unstaged: [] };
+          }
           const isolated = Array.from(addedSessions.values()).find((item) => item.worktree && item.cwd === p.cwd);
           if (isolated) {
             const change = { path: "isolated-only.txt", status: "??", addedLines: 1, removedLines: 0, hunks: [] };

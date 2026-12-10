@@ -3,8 +3,6 @@ import {
   ChevronDown,
   ChevronRight,
   HelpCircle,
-  LogIn,
-  LogOut,
   Plus,
 } from "lucide-react";
 import { useConfigStore } from "@/stores/useConfigStore";
@@ -34,7 +32,6 @@ const PROTOCOL_OPTIONS: { value: ApiProtocol; label: string }[] = [
 
 export const ModelsSettings: React.FC = () => {
   const bundle = useConfigStore((s) => s.bundle);
-  const refreshConfig = useConfigStore((s) => s.refreshConfig);
   const saveAuthKey = useConfigStore((s) => s.saveAuthKey);
   const saveModels = useConfigStore((s) => s.saveModels);
   const cwd = useWorkspaceStore((s) => s.cwd);
@@ -229,10 +226,8 @@ export const ModelsSettings: React.FC = () => {
               provider={p}
               customCfg={customCfg}
               authConfigured={Boolean(authStatus?.configured)}
-              authType={authStatus?.authType}
               maskedPreview={authStatus?.maskedPreview}
               authSource={authStatus?.source}
-              onRefreshConfig={() => refreshConfig(cwd || undefined).then(() => undefined)}
               expanded={isExpanded}
               onToggleExpand={() => {
                 setShowAddForm(false);
@@ -432,7 +427,6 @@ interface ProviderAccordionCardProps {
   provider: ResolvedProvider;
   customCfg?: ProviderConfig;
   authConfigured: boolean;
-  authType?: string;
   maskedPreview?: string;
   authSource?: string;
   expanded: boolean;
@@ -440,7 +434,6 @@ interface ProviderAccordionCardProps {
   onDelete: () => void;
   onSaveProvider: (patch: Partial<ProviderConfig>) => Promise<void>;
   onSaveKey: (apiKey: string | null) => Promise<void>;
-  onRefreshConfig: () => Promise<void>;
   onDirtyChange: (dirty: boolean) => void;
 }
 
@@ -448,7 +441,6 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
   provider,
   customCfg,
   authConfigured,
-  authType,
   maskedPreview,
   authSource,
   expanded,
@@ -456,19 +448,10 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
   onDelete,
   onSaveProvider,
   onSaveKey,
-  onRefreshConfig,
   onDirtyChange,
 }) => {
   const { t } = useI18n();
   const [customOpen, setCustomOpen] = useState(true);
-  const [oauthOpen, setOauthOpen] = useState(false);
-  const [oauthAuthUrl, setOauthAuthUrl] = useState("");
-  const [oauthTokenUrl, setOauthTokenUrl] = useState("");
-  const [oauthClientId, setOauthClientId] = useState("");
-  const [oauthClientSecret, setOauthClientSecret] = useState("");
-  const [oauthScopes, setOauthScopes] = useState("");
-  const [oauthBusy, setOauthBusy] = useState(false);
-  const [oauthStatus, setOauthStatus] = useState<{ ok: boolean; message: string } | null>(null);
   const [keyDraft, setKeyDraft] = useState("");
   const [nameDraft, setNameDraft] = useState(customCfg?.name || provider.name);
   const [urlDraft, setUrlDraft] = useState(customCfg?.baseUrl || provider.baseUrl);
@@ -514,7 +497,6 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
     setRetryDraft(customCfg?.retryPolicy || provider.retryPolicy || "default");
     setCatalogDraft(customCfg?.models || []);
     setDirty(false);
-    setOauthStatus(null);
     setCardError(null);
   }, [provider.id]);
 
@@ -575,7 +557,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
   }, []);
 
   const handleSaveKeyOnly = async (nextKey: string | null) => {
-    if (saving || oauthBusy) return;
+    if (saving) return;
     setSaving(true);
     setCardError(null);
     try {
@@ -591,7 +573,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
   };
 
   const handleSaveAll = async () => {
-    if (saving || oauthBusy || draftCompactionInvalid) return;
+    if (saving || draftCompactionInvalid) return;
     if (!validProviderBaseUrl(urlDraft.trim() || provider.baseUrl)) {
       setCardError(t("models.invalidBaseUrl"));
       return;
@@ -671,7 +653,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
           </button>
           <button
             type="button"
-            disabled={saving || oauthBusy}
+            disabled={saving}
             onClick={onDelete}
             className="px-1.5 py-1 text-[12px] text-danger hover:opacity-80 disabled:opacity-45 disabled:cursor-not-allowed transition-opacity cursor-pointer"
           >
@@ -712,7 +694,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
                   setCardError(null);
                 }}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && keyDraft.trim() && !saving && !oauthBusy) {
+                  if (e.key === "Enter" && keyDraft.trim() && !saving) {
                     e.preventDefault();
                     void handleSaveKeyOnly(keyDraft.trim());
                   }
@@ -745,168 +727,8 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
               ) : null}
             </div>
             {authConfigured && (
-              <div className="flex items-center justify-between gap-2 text-[11px] text-success">
-                <span>
-                  {authType === "oauth" ? t("models.oauthConnected") : t("models.apiKeySavedHint")}
-                </span>
-                {authType === "oauth" && (
-                  <button
-                    type="button"
-                    disabled={oauthBusy}
-                    onClick={async () => {
-                      setOauthBusy(true);
-                      setOauthStatus(null);
-                      try {
-                        await api.authLogout(provider.id);
-                        await onRefreshConfig();
-                        setAuthRevision((revision) => revision + 1);
-                      } catch (err) {
-                        setCardError(err instanceof Error ? err.message : String(err));
-                      } finally {
-                        setOauthBusy(false);
-                      }
-                    }}
-                    className="inline-flex items-center gap-1 text-danger hover:opacity-80 cursor-pointer"
-                  >
-                    <LogOut className="w-3 h-3" />
-                    <span>{t("models.oauthLogout")}</span>
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Collapsible OAuth 2.0 PKCE Login */}
-          <div className="space-y-2.5">
-            <button
-              type="button"
-              aria-expanded={oauthOpen}
-              onClick={() => setOauthOpen((v) => !v)}
-              className="inline-flex items-center gap-1.5 text-[12px] font-medium text-tx-primary hover:opacity-80 cursor-pointer"
-            >
-              {oauthOpen ? (
-                <ChevronDown className="w-3.5 h-3.5 text-tx-tertiary" />
-              ) : (
-                <ChevronRight className="w-3.5 h-3.5 text-tx-tertiary" />
-              )}
-              <span>{t("models.oauthSection")}</span>
-            </button>
-
-            {oauthOpen && (
-              <div className="rounded-xl border-[0.5px] border-bd-subtle bg-surface/40 p-3 space-y-2.5 text-[12px]">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-[11px] text-tx-secondary mb-1">
-                      {t("models.oauthAuthUrl")}
-                    </label>
-                    <input
-                      type="text"
-                      aria-label={t("models.oauthAuthUrl")}
-                      value={oauthAuthUrl}
-                      onChange={(e) => setOauthAuthUrl(e.target.value)}
-                      placeholder="https://auth.example.com/oauth/authorize"
-                      className="w-full rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 font-mono text-[11.5px] text-tx-primary focus:outline-none focus:border-bd-focus"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-tx-secondary mb-1">
-                      {t("models.oauthTokenUrl")}
-                    </label>
-                    <input
-                      type="text"
-                      aria-label={t("models.oauthTokenUrl")}
-                      value={oauthTokenUrl}
-                      onChange={(e) => setOauthTokenUrl(e.target.value)}
-                      placeholder="https://auth.example.com/oauth/token"
-                      className="w-full rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 font-mono text-[11.5px] text-tx-primary focus:outline-none focus:border-bd-focus"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-tx-secondary mb-1">
-                      {t("models.oauthClientId")}
-                    </label>
-                    <input
-                      type="text"
-                      aria-label={t("models.oauthClientId")}
-                      value={oauthClientId}
-                      onChange={(e) => setOauthClientId(e.target.value)}
-                      className="w-full rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 font-mono text-[11.5px] text-tx-primary focus:outline-none focus:border-bd-focus"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-tx-secondary mb-1">
-                      {t("models.oauthClientSecret")}
-                    </label>
-                    <input
-                      type="password"
-                      aria-label={t("models.oauthClientSecret")}
-                      value={oauthClientSecret}
-                      onChange={(e) => setOauthClientSecret(e.target.value)}
-                      className="w-full rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 font-mono text-[11.5px] text-tx-primary focus:outline-none focus:border-bd-focus"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-[11px] text-tx-secondary mb-1">
-                    {t("models.oauthScopes")}
-                  </label>
-                  <input
-                    type="text"
-                    aria-label={t("models.oauthScopes")}
-                    value={oauthScopes}
-                    onChange={(e) => setOauthScopes(e.target.value)}
-                    placeholder="openid profile offline_access"
-                    className="w-full rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 font-mono text-[11.5px] text-tx-primary focus:outline-none focus:border-bd-focus"
-                  />
-                </div>
-                <div className="flex items-center justify-between gap-2 pt-1">
-                  <div className="text-[11px] min-w-0 flex-1">
-                    {oauthStatus && (
-                      <span className={oauthStatus.ok ? "text-success" : "text-danger"}>
-                        {oauthStatus.message}
-                      </span>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    disabled={
-                      oauthBusy ||
-                      !oauthAuthUrl.trim() ||
-                      !oauthTokenUrl.trim() ||
-                      !oauthClientId.trim()
-                    }
-                    onClick={async () => {
-                      setOauthBusy(true);
-                      setOauthStatus(null);
-                      try {
-                        await api.authOauthLogin({
-                          providerId: provider.id,
-                          authUrl: oauthAuthUrl.trim(),
-                          tokenUrl: oauthTokenUrl.trim(),
-                          clientId: oauthClientId.trim(),
-                          clientSecret: oauthClientSecret.trim() || undefined,
-                          scopes: oauthScopes.trim() || undefined,
-                        });
-                        await onRefreshConfig();
-                        setAuthRevision((revision) => revision + 1);
-                        setOauthStatus({ ok: true, message: t("models.oauthSuccess") });
-                      } catch (err) {
-                        setOauthStatus({
-                          ok: false,
-                          message: err instanceof Error ? err.message : String(err),
-                        });
-                      } finally {
-                        setOauthBusy(false);
-                      }
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-brand text-brand-fg px-3 py-1.5 text-[11.5px] font-medium hover:opacity-90 disabled:opacity-40 cursor-pointer shrink-0"
-                  >
-                    <LogIn className="w-3.5 h-3.5" />
-                    <span>
-                      {oauthBusy ? t("models.oauthLoggingIn") : t("models.oauthSignIn")}
-                    </span>
-                  </button>
-                </div>
+              <div className="flex items-center gap-2 text-[11px] text-success">
+                <span>{t("models.apiKeySavedHint")}</span>
               </div>
             )}
           </div>
@@ -1027,7 +849,7 @@ const ProviderAccordionCard: React.FC<ProviderAccordionCardProps> = ({
           {provider.models.length > 0 && (
             <div className="border-t border-bd-subtle pt-3">
               {dirty || keyDraft.trim() ? <p className="text-[12px] text-tx-muted">{t("models.probeSaveFirst")}</p> : (
-                <ModelGenerationCheck key={`${provider.id}:${authRevision}`} saved enabled={!saving && !oauthBusy} models={provider.models} probe={(id) => api.configProbeModel(provider.id, id)} />
+                <ModelGenerationCheck key={`${provider.id}:${authRevision}`} saved enabled={!saving} models={provider.models} probe={(id) => api.configProbeModel(provider.id, id)} />
               )}
             </div>
           )}

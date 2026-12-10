@@ -7,8 +7,7 @@ use crate::agent::state::AppRuntimeState;
 use crate::config::paths::PiPaths;
 use crate::config::project_trust::ProjectTrust;
 use crate::config::settings::{
-    load_settings, save_settings, CustomRulesSettings, RuleEditorMode, SessionRulesState,
-    WorkspaceRulePolicy,
+    load_settings, update_global_settings, RuleEditorMode, SessionRulesState, WorkspaceRulePolicy,
 };
 use crate::error::{AppError, AppResult};
 use crate::resources::rules::{
@@ -161,8 +160,6 @@ pub async fn rules_update_settings(
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
         {
-            let mut settings = load_settings(&paths.global_settings_path()).unwrap_or_default();
-            let mut cfg: CustomRulesSettings = settings.custom_rules.take().unwrap_or_default();
             let key = normalize_workspace_key(&dir);
             let mut normalized: Vec<String> = selected_paths
                 .into_iter()
@@ -171,13 +168,14 @@ pub async fn rules_update_settings(
                 .collect();
             normalized.sort();
             normalized.dedup();
-            if normalized.is_empty() {
-                cfg.selected_workspace_files.remove(&key);
-            } else {
-                cfg.selected_workspace_files.insert(key, normalized);
-            }
-            settings.custom_rules = Some(cfg);
-            save_settings(&paths.global_settings_path(), &settings)?;
+            update_global_settings(&paths.global_settings_path(), |_| {
+                let selection = if normalized.is_empty() {
+                    serde_json::Value::Null
+                } else {
+                    serde_json::json!(normalized)
+                };
+                serde_json::json!({ "customRules": { "selectedWorkspaceFiles": { (key): selection } } })
+            })?;
         }
     }
 

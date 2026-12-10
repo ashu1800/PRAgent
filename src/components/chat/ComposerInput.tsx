@@ -50,7 +50,7 @@ export function ComposerInput({
   const wrapperRef = useRef<HTMLDivElement>(null);
   const [scrollFade, setScrollFade] = useState<ScrollFadeEdge>("none");
   const smoothCaretEnabled = useAppStore((s) => s.experience.smoothCaretEnabled);
-  const caret = useSmoothCaret(editorRef, wrapperRef, smoothCaretEnabled && !disabled);
+  const { caret, measureCaret } = useSmoothCaret(editorRef, wrapperRef, smoothCaretEnabled && !disabled);
 
   const syncScrollFade = useCallback(() => {
     const el = editorRef.current;
@@ -62,9 +62,13 @@ export function ComposerInput({
   useLayoutEffect(() => {
     const editor = editorRef.current;
     // 输入由 WebView 管理；只在恢复或从外部更新草稿时重建节点，避免打断输入法和撤销。
-    if (editor && readComposerEditor(editor) !== value) replaceComposerEditor(editor, value);
+    if (editor && readComposerEditor(editor) !== value) {
+      replaceComposerEditor(editor, value);
+      // 程序更新不一定触发 selectionchange，重建后立即同步光标。
+      measureCaret(false);
+    }
     syncScrollFade();
-  }, [editorRef, value, expanded, syncScrollFade]);
+  }, [editorRef, value, expanded, measureCaret, syncScrollFade]);
 
   useEffect(() => {
     const editor = editorRef.current;

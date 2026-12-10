@@ -1136,6 +1136,8 @@ export interface SessionImportScan {
   available: boolean;
   root: string | null;
   error: string | null;
+  /** Non-fatal issues (e.g. a DSH session recovered from a truncated tail). */
+  warnings: string[];
   sessions: SessionImportSummary[];
 }
 
@@ -1155,6 +1157,8 @@ export interface SessionImportFailure {
 export interface SessionImportResult {
   imported: ImportedSession[];
   failed: SessionImportFailure[];
+  /** Non-fatal issues (e.g. only a valid prefix of a truncated DSH session was imported). */
+  warnings: string[];
 }
 
 export type GoalPhase = "active" | "paused" | "blocked" | "complete";

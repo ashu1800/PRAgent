@@ -781,9 +781,8 @@ export const TitleBar: React.FC = () => {
         );
       })()}
 
-      {/* Live background activity sits in the empty titlebar space, island-style.
-          The spacer keeps the window controls away from the title. */}
-      <div className="flex h-full min-w-0 flex-1 items-center justify-center px-2">
+      {/* 留出标题栏拖动空间，灵动岛贴近右侧控件。 */}
+      <div className="flex h-full min-w-0 flex-1 items-center justify-end px-2">
         <ActivityIsland />
       </div>
 

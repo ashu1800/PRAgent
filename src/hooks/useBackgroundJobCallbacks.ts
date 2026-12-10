@@ -17,6 +17,8 @@ const attempts = new Map<string, number>();
 const seeded = new Set<string>();
 /** Guards against delivering twice while the snapshot fetch is in flight. */
 const delivering = new Set<string>();
+/** Jobs already waiting in the per-session delivery queue; prevents duplicate enqueues. */
+const queued = new Set<string>();
 /** Serializes delivery per session so multiple completing jobs cannot race into duplicate newTurns. */
 const sessionQueues = new Map<string, Promise<void>>();
 
@@ -40,7 +42,7 @@ function remember(key: string): void {
 
 async function deliver(sessionId: string, job: BashJobSummary): Promise<void> {
   const key = keyOf(sessionId, job.jobId);
-  if (delivering.has(key)) return;
+  if (handled.has(key) || delivering.has(key)) return;
   delivering.add(key);
   try {
     // A live run must be woken *inside* the run: queueing a follow-up message would surface
@@ -104,6 +106,11 @@ async function deliver(sessionId: string, job: BashJobSummary): Promise<void> {
 }
 
 async function enqueueDeliver(sessionId: string, job: BashJobSummary): Promise<void> {
+  const key = keyOf(sessionId, job.jobId);
+  // Polling re-renders can enqueue the same job several times before the first delivery
+  // starts. `delivering` alone cannot catch that because the duplicates sit in the chain.
+  if (handled.has(key) || delivering.has(key) || queued.has(key)) return;
+  queued.add(key);
   const prev = sessionQueues.get(sessionId) ?? Promise.resolve();
   const next = prev.then(() => deliver(sessionId, job));
   const tracked = next.catch(() => {});
@@ -111,6 +118,7 @@ async function enqueueDeliver(sessionId: string, job: BashJobSummary): Promise<v
   try {
     await next;
   } finally {
+    queued.delete(key);
     if (sessionQueues.get(sessionId) === tracked) {
       sessionQueues.delete(sessionId);
     }
@@ -141,15 +149,15 @@ export function useBackgroundJobCallbacks(): void {
         if (!isTerminalJobStatus(job.status)) continue;
         const key = keyOf(ownedSessionId, job.jobId);
         if (handled.has(key)) continue;
-        if (job.notifyOnComplete !== true) {
-          // Never call back for opted-out daemons or auto-promoted jobs (those resume
-          // inside their own turn, so a second wake would duplicate the result).
-          remember(key);
-          continue;
-        }
         if (isBaseline) {
           // Already finished before we started watching: do not replay history.
           remember(key);
+          continue;
+        }
+        if (job.notifyOnComplete !== true) {
+          // Opted-out daemons stay silent. Auto-promoted jobs may be upgraded to `true`
+          // after their run failed early, so this skip must stay reversible: remembering
+          // them here would permanently lose the completion callback.
           continue;
         }
         void enqueueDeliver(ownedSessionId, job);

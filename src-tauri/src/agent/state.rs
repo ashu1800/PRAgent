@@ -11,7 +11,7 @@ use crate::agent::runner::{AgentStreamEvent, EventSink};
 use crate::agent::user_question::PendingUserQuestion;
 use crate::llm::{AgentMessage, ImageAttachment, UserContentPart};
 use crate::session::goal::{pause_goal_on_abort, GoalState};
-use crate::session::manager::SessionManager;
+use crate::session::manager::{SessionManager, SessionRunLease};
 use crate::session::schema::{MessageSource, SessionPayload};
 use crate::tools::jobs::{JobWakeInbox, JobWakeNotice};
 
@@ -108,6 +108,7 @@ pub struct ActiveRunHandle {
     pub run_id: String,
     pub cancel: CancellationToken,
     pub accepts_queued_inputs: bool,
+    run_lease: Arc<Mutex<Option<SessionRunLease>>>,
     has_queued_inputs: Arc<AtomicBool>,
     pub subagent_inbox: Arc<Mutex<VecDeque<PendingSubagentInput>>>,
     pub job_wake_inbox: Arc<JobWakeInbox>,
@@ -131,6 +132,7 @@ impl ActiveRunHandle {
             run_id,
             cancel: CancellationToken::new(),
             accepts_queued_inputs: true,
+            run_lease: Arc::new(Mutex::new(None)),
             has_queued_inputs: Arc::new(AtomicBool::new(false)),
             subagent_inbox: Arc::new(Mutex::new(VecDeque::new())),
             job_wake_inbox,
@@ -142,6 +144,18 @@ impl ActiveRunHandle {
             event_sink: Arc::new(Mutex::new(None)),
             closed: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    // 恢复输入等入口在写入前已持有运行锁，由运行器接手，避免重新加锁留下空窗。
+    pub(crate) fn set_run_lease(&self, lease: Option<SessionRunLease>) {
+        *self.run_lease.lock().unwrap_or_else(|e| e.into_inner()) = lease;
+    }
+
+    pub(crate) fn take_run_lease(&self) -> Option<SessionRunLease> {
+        self.run_lease
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
     }
 
     pub fn push_subagent_input(&self, item: PendingSubagentInput) {

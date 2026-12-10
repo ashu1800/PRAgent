@@ -76,6 +76,8 @@ pub struct SessionImportScan {
     available: bool,
     root: Option<String>,
     error: Option<String>,
+    /// Non-fatal issues, e.g. a DSH session imported from a valid frame prefix.
+    warnings: Vec<String>,
     sessions: Vec<SessionImportSummary>,
 }
 
@@ -101,6 +103,8 @@ pub struct ImportFailure {
 pub struct SessionImportResult {
     imported: Vec<ImportedSession>,
     failed: Vec<ImportFailure>,
+    /// Non-fatal issues, e.g. only a valid prefix of a truncated DSH session was imported.
+    warnings: Vec<String>,
 }
 
 /// 适配器扫描出的中间结构；`id` 只需在来源内稳定。
@@ -131,10 +135,13 @@ pub(crate) fn scan(source: &str, limit: Option<usize>) -> AppResult<SessionImpor
     let limit = limit
         .unwrap_or(MAX_SCAN_SESSIONS)
         .clamp(1, MAX_SCAN_SESSIONS);
-    let raw = match source {
-        Source::Zcode => zcode::scan(limit),
-        Source::Dsh => dsh::scan(limit),
-    }?;
+    let (raw, warnings) = match source {
+        Source::Zcode => (zcode::scan(limit)?, Vec::new()),
+        Source::Dsh => {
+            let outcome = dsh::scan(limit)?;
+            (outcome.source, outcome.warnings)
+        }
+    };
     let markers = imported_markers();
     let source_name = source.as_str().to_string();
     let sessions = raw
@@ -160,6 +167,7 @@ pub(crate) fn scan(source: &str, limit: Option<usize>) -> AppResult<SessionImpor
         available: raw.root.is_some(),
         root: raw.root.map(|path| display_path(&path)),
         error: raw.error,
+        warnings,
         sessions,
     })
 }
@@ -202,13 +210,14 @@ pub(crate) fn import(
 
     let mut imported = Vec::new();
     let mut failed = Vec::new();
+    let mut warnings = Vec::new();
     for id in unique {
-        let result = match source {
-            Source::Zcode => zcode::load(&id),
-            Source::Dsh => dsh::load(&id),
+        let loaded = match source {
+            Source::Zcode => zcode::load(&id).map(|parsed| (parsed, Vec::new())),
+            Source::Dsh => dsh::load(&id).map(|outcome| (outcome.parsed, outcome.warnings)),
         };
-        let parsed = match result {
-            Ok(parsed) => parsed,
+        let (parsed, session_warnings) = match loaded {
+            Ok(loaded) => loaded,
             Err(err) => {
                 let title = id.clone();
                 failed.push(ImportFailure {
@@ -219,6 +228,7 @@ pub(crate) fn import(
                 continue;
             }
         };
+        warnings.extend(session_warnings);
         let destination = match target {
             Some(cwd) => Some(cwd.to_path_buf()),
             None => Some(PathBuf::from(&parsed.cwd)),
@@ -242,7 +252,11 @@ pub(crate) fn import(
             }
         }
     }
-    Ok(SessionImportResult { imported, failed })
+    Ok(SessionImportResult {
+        imported,
+        failed,
+        warnings,
+    })
 }
 
 fn write_imported(

@@ -54,7 +54,7 @@ export function useSmoothCaret(
   editorRef: React.RefObject<HTMLDivElement | null>,
   wrapperRef: React.RefObject<HTMLDivElement | null>,
   enabled: boolean
-): SmoothCaretState {
+) {
   const [caret, setCaret] = useState<SmoothCaretState>({
     visible: false,
     typing: false,
@@ -322,5 +322,5 @@ export function useSmoothCaret(
     };
   }, [editorRef, enabled, measureCaret, hideCaret, scheduleRemeasure, wrapperRef]);
 
-  return caret;
+  return { caret, measureCaret };
 }

@@ -163,8 +163,7 @@ export const InstructionsSettings: React.FC = () => {
       setSavingPrefs(true);
       setError(null);
       try {
-        const latest = useConfigStore.getState().bundle?.globalSettings || {};
-        await saveSettings({ ...latest, ...patch }, "global", activeCwd);
+        await saveSettings(patch, "global", activeCwd);
         await loadOverview();
       } catch (err) {
         const latest = useConfigStore.getState().bundle?.globalSettings || {};

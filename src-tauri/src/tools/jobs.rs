@@ -251,7 +251,7 @@ impl JobContext {
             output,
             full_log_path,
             wake_owner,
-            notify_on_complete: notify_on_complete && !wake_owner,
+            notify_on_complete: AtomicBool::new(notify_on_complete && !wake_owner),
             wake_suppressed: AtomicBool::new(false),
             notice_claimed: AtomicBool::new(false),
             notice_delivered: AtomicBool::new(false),
@@ -700,7 +700,9 @@ pub(super) struct BackgroundJob {
     full_log_path: Option<PathBuf>,
     wake_owner: bool,
     /// Detached job whose completion should start a fresh turn instead of blocking this one.
-    notify_on_complete: bool,
+    /// Auto-promoted jobs start with this unset because their owning run consumes the notice;
+    /// if that run ends early the flag is raised so the completion still reaches the user.
+    notify_on_complete: AtomicBool,
     wake_suppressed: AtomicBool,
     wake_inbox: Option<Arc<JobWakeInbox>>,
     /// Set once a finished job's notice has been handed out, so two open windows (or a retry)
@@ -717,6 +719,14 @@ impl BackgroundJob {
         if let Some(inbox) = &self.wake_inbox {
             inbox.remove_job(&self.id);
         }
+    }
+
+    /// Raises cross-run delivery for a completion whose owning run ended early.
+    ///
+    /// The job keeps draining into the dead run's inbox (harmless: nothing reads it), but it
+    /// now also accepts `jobs.wake`, so the UI can start a fresh turn with the result.
+    pub(super) fn enable_cross_run_notice(&self) {
+        self.notify_on_complete.store(true, Ordering::Release);
     }
 
     fn output_tail_snapshot(&self) -> (String, bool) {
@@ -851,7 +861,7 @@ impl BackgroundJob {
                 },
                 |done| done.status,
             ),
-            notify_on_complete: self.notify_on_complete,
+            notify_on_complete: self.notify_on_complete.load(Ordering::Acquire),
             elapsed_ms: completion
                 .map_or_else(
                     || self.started_at.elapsed(),
@@ -982,7 +992,9 @@ impl JobRegistry {
         let Some(job) = registry.jobs.get(id) else {
             return WakeClaim::Unavailable;
         };
-        if job.owner.root_session_id != root_session_id || !job.notify_on_complete {
+        if job.owner.root_session_id != root_session_id
+            || !job.notify_on_complete.load(Ordering::Acquire)
+        {
             return WakeClaim::Unavailable;
         }
         let Some(completion) = job.completion.borrow().clone() else {
@@ -1036,6 +1048,30 @@ impl JobRegistry {
             job.owner.root_session_id == root_session_id
                 && job.notice_delivered.load(Ordering::Acquire)
         })
+    }
+
+    /// Hands unfinished auto-promoted completions to the cross-run delivery path.
+    ///
+    /// Called when their owning run ends before it can drain the notice (an error, not a user
+    /// abort). Finished-but-undelivered notices are included: the completion may have landed
+    /// while the failing run was already unwinding.
+    pub fn escalate_orphaned_wake_jobs(&self, session_id: &str, run_id: &str) -> usize {
+        let mut registry = self.lock();
+        registry.prune();
+        let mut escalated = 0;
+        for job in registry.jobs.values() {
+            if job.wake_owner
+                && job.owner.session_id == session_id
+                && job.owner.run_id == run_id
+                && !job.notice_delivered.load(Ordering::Acquire)
+                && !job.wake_suppressed.load(Ordering::Acquire)
+                && !job.notify_on_complete.load(Ordering::Acquire)
+            {
+                job.enable_cross_run_notice();
+                escalated += 1;
+            }
+        }
+        escalated
     }
 
     pub fn live_ids(&self, root_session_id: &str) -> HashSet<String> {
@@ -1174,6 +1210,111 @@ mod tests {
         remove_receipts(&directory, "root").unwrap();
         assert!(load_receipts(&directory, "root").unwrap().is_empty());
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn early_error_escalates_undelivered_auto_promoted_jobs() {
+        let registry = Arc::new(JobRegistry::default());
+        let context = JobContext::new(
+            Arc::clone(&registry),
+            "sess".into(),
+            PathBuf::new(),
+            "run-a".into(),
+            None,
+        );
+        let make_job = || {
+            context
+                .launch_auto_promoted(
+                    "sleep 30",
+                    Path::new("."),
+                    Instant::now(),
+                    Arc::new(Mutex::new(JobOutput::default())),
+                    None,
+                    CancellationToken::new(),
+                    || Ok(()),
+                )
+                .unwrap()
+                .0
+        };
+
+        let running = make_job();
+        assert!(!running.notify_on_complete.load(Ordering::Acquire));
+        // Only the owning run escalates, never a sibling run.
+        assert_eq!(registry.escalate_orphaned_wake_jobs("sess", "run-b"), 0);
+        assert_eq!(registry.escalate_orphaned_wake_jobs("sess", "run-a"), 1);
+        assert!(running.notify_on_complete.load(Ordering::Acquire));
+
+        // A notice the run already consumed must stay silent after a later failure.
+        registry.mark_notice_delivered("sess", &running.id);
+        running.notify_on_complete.store(false, Ordering::Release);
+        assert_eq!(registry.escalate_orphaned_wake_jobs("sess", "run-a"), 0);
+
+        // A job the user stopped/suppressed must not call the model back.
+        running.notify_on_complete.store(false, Ordering::Release);
+        running.suppress_wake();
+        assert_eq!(registry.escalate_orphaned_wake_jobs("sess", "run-a"), 0);
+
+        // A completion that landed while the failing run was unwinding is still undelivered.
+        let finished = make_job();
+        finished
+            .finish(JobCompletion {
+                finished_at: Instant::now(),
+                status: JobStatus::Succeeded,
+                exit_code: Some(0),
+                signal: None,
+                error: None,
+            })
+            .await;
+        assert_eq!(registry.escalate_orphaned_wake_jobs("sess", "run-a"), 1);
+        assert!(finished.notify_on_complete.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn subagent_auto_promoted_jobs_escalate_through_the_owner_chain() {
+        let registry = Arc::new(JobRegistry::default());
+        let child = JobContext::new(
+            Arc::clone(&registry),
+            "child".into(),
+            PathBuf::new(),
+            "run-child".into(),
+            Some(("root", "worker")),
+        );
+        let (job, ()) = child
+            .launch_auto_promoted(
+                "sleep 30",
+                Path::new("."),
+                Instant::now(),
+                Arc::new(Mutex::new(JobOutput::default())),
+                None,
+                CancellationToken::new(),
+                || Ok(()),
+            )
+            .unwrap();
+        assert!(!job.notify_on_complete.load(Ordering::Acquire));
+
+        // The child run owns the job, so only the child session can escalate it...
+        assert_eq!(registry.escalate_orphaned_wake_jobs("root", "run-child"), 0);
+        assert_eq!(
+            registry.escalate_orphaned_wake_jobs("child", "run-child"),
+            1
+        );
+        // ...while the UI still discovers and claims it under the root session.
+        let listed = registry.list("root");
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].notify_on_complete);
+
+        job.finish(JobCompletion {
+            finished_at: Instant::now(),
+            status: JobStatus::Succeeded,
+            exit_code: Some(0),
+            signal: None,
+            error: None,
+        })
+        .await;
+        assert!(matches!(
+            registry.claim_completed_notice("root", &job.id),
+            WakeClaim::Claimed(_)
+        ));
     }
 
     #[test]

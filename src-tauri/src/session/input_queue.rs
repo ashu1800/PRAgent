@@ -125,27 +125,58 @@ impl SessionManager {
         Ok(())
     }
 
-    pub(crate) fn enqueue_input(&mut self, run_id: &str, input: QueuedInput) -> AppResult<()> {
-        if !matches!(input.mode.as_str(), "steer" | "followUp")
-            || self.index_by_id.contains_key(&input.id)
-            || self
-                .input_queue
-                .items
-                .iter()
-                .any(|item| item.input.id == input.id)
-        {
-            return Err(AppError::InvalidArg("Invalid queued input".into()));
+    /// Re-reads the queue file so a mutation never overwrites items written by another
+    /// desktop/CLI process. Callers must hold the session file lock (`mutate_queue`).
+    pub(crate) fn reload_input_queue(&mut self) -> AppResult<()> {
+        if !self.persist || self.file_path.as_os_str().is_empty() {
+            return Ok(());
         }
-        let mut next = self.input_queue.items.clone();
-        next.push(PendingInput {
-            run_id: run_id.into(),
-            anchor: self.active_leaf_id.clone(),
-            input,
-        });
-        self.sync_session_log()?;
-        self.save_input_queue(&next)?;
-        self.input_queue.items = next;
+        if self.input_queue.unreadable {
+            return Err(AppError::Session(
+                "The saved input queue could not be read".into(),
+            ));
+        }
+        let items = match std::fs::File::open(queue_path(&self.file_path)) {
+            Ok(file) => SessionInputQueue::read(file, &self.header.id, &self.index_by_id)?,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(err) => return Err(err.into()),
+        };
+        self.input_queue.items = items;
         Ok(())
+    }
+
+    /// Runs a queue read-modify-write while holding the session file lock, reloading the
+    /// queue from disk first. This keeps two writers from losing each other's items.
+    fn mutate_queue<T>(&mut self, f: impl FnOnce(&mut Self) -> AppResult<T>) -> AppResult<T> {
+        self.with_session_file_lock(|mgr, _locked| {
+            mgr.reload_input_queue()?;
+            f(mgr)
+        })
+    }
+
+    pub(crate) fn enqueue_input(&mut self, run_id: &str, input: QueuedInput) -> AppResult<()> {
+        self.sync_session_log()?;
+        self.mutate_queue(|mgr| {
+            if !matches!(input.mode.as_str(), "steer" | "followUp")
+                || mgr.index_by_id.contains_key(&input.id)
+                || mgr
+                    .input_queue
+                    .items
+                    .iter()
+                    .any(|item| item.input.id == input.id)
+            {
+                return Err(AppError::InvalidArg("Invalid queued input".into()));
+            }
+            let mut next = mgr.input_queue.items.clone();
+            next.push(PendingInput {
+                run_id: run_id.into(),
+                anchor: mgr.active_leaf_id.clone(),
+                input,
+            });
+            mgr.save_input_queue(&next)?;
+            mgr.input_queue.items = next;
+            Ok(())
+        })
     }
 
     fn visible_inputs(&self) -> impl Iterator<Item = (usize, &PendingInput)> {
@@ -197,6 +228,15 @@ impl SessionManager {
         self.find_input(Some(run_id), Some(mode), None).is_some()
     }
 
+    pub(crate) fn has_queued_input_for_run(
+        &mut self,
+        run_id: &str,
+        item_id: &str,
+    ) -> AppResult<bool> {
+        self.sync_session_log()?;
+        self.mutate_queue(|mgr| Ok(mgr.find_input(Some(run_id), None, Some(item_id)).is_some()))
+    }
+
     fn find_input(
         &self,
         run_id: Option<&str>,
@@ -217,33 +257,69 @@ impl SessionManager {
         run_id: &str,
         mode: &str,
     ) -> AppResult<Option<SessionLine>> {
-        self.find_input(Some(run_id), Some(mode), None)
-            .map(|index| self.consume_input(index))
-            .transpose()
+        let Some(index) = self.find_input(Some(run_id), Some(mode), None) else {
+            return Ok(None);
+        };
+        let item_id = self.input_queue.items[index].input.id.clone();
+        self.consume_input(&item_id)
     }
 
     pub(crate) fn consume_recovered_input(
         &mut self,
         item_id: &str,
     ) -> AppResult<Option<SessionLine>> {
-        self.find_input(None, None, Some(item_id))
-            .map(|index| self.consume_input(index))
-            .transpose()
+        // No precheck against the in-memory snapshot: `consume_input` re-reads the queue
+        // under the session lock, so a removed or edited item is handled authoritatively.
+        self.consume_input(item_id)
     }
 
-    fn consume_input(&mut self, index: usize) -> AppResult<SessionLine> {
-        let input = self.input_queue.items[index].input.clone();
-        let saved = self.append_durable_payload(
-            input.id.clone(),
-            SessionPayload::Message {
-                message: input.into_message(),
-            },
-        )?;
-        self.input_queue.items.remove(index);
-        if let Err(err) = self.save_input_queue(&self.input_queue.items) {
-            tracing::warn!("Could not compact the consumed input queue: {err}");
-        }
-        Ok(saved)
+    fn entry_by_id(&self, id: &str) -> Option<SessionLine> {
+        self.index_by_id
+            .get(id)
+            .and_then(|&index| self.entries.get(index))
+            .cloned()
+    }
+
+    /// Consumes a queued input in one locked transaction: reload the queue, persist the
+    /// message from the latest item, then remove it from the same snapshot.
+    fn consume_input(&mut self, item_id: &str) -> AppResult<Option<SessionLine>> {
+        let was_pending = self.find_input(None, None, Some(item_id)).is_some();
+        self.with_session_file_lock(|mgr, mut locked| {
+            // 以同一把锁下的最新分支和输入内容为准，不能把其他分支的输入写入当前分支。
+            if let Some(file) = locked.as_deref_mut() {
+                mgr.reload_transcript_locked(file)?;
+            }
+            mgr.reload_input_queue()?;
+            let Some(index) = mgr.find_input(None, None, Some(item_id)) else {
+                // 只有曾经处于可恢复状态的输入才可能复用已落盘的条目。
+                return Ok(was_pending.then(|| mgr.entry_by_id(item_id)).flatten());
+            };
+            let input = mgr.input_queue.items[index].input.clone();
+            let saved = mgr.append_durable_payload_locked(
+                locked,
+                item_id.to_string(),
+                SessionPayload::Message {
+                    message: input.into_message(),
+                },
+            )?;
+            // Remove from the same reloaded snapshot, still under the lock.
+            if let Some(index) = mgr
+                .input_queue
+                .items
+                .iter()
+                .position(|item| item.input.id == item_id)
+            {
+                let mut next = mgr.input_queue.items.clone();
+                next.remove(index);
+                if let Err(err) = mgr.save_input_queue(&next) {
+                    // The transcript is already durable and readers filter its ID from the
+                    // queue. Report success so the caller actually sends the committed turn.
+                    tracing::warn!("Could not compact the consumed input queue: {err}");
+                }
+                mgr.input_queue.items = next;
+            }
+            Ok(Some(saved))
+        })
     }
 
     pub(crate) fn remove_input(
@@ -251,14 +327,20 @@ impl SessionManager {
         mode: &str,
         item_id: &str,
     ) -> AppResult<Option<QueuedInput>> {
-        let Some(index) = self.find_input(None, Some(mode), Some(item_id)) else {
-            return Ok(None);
-        };
-        let mut next = self.input_queue.items.clone();
-        let removed = next.remove(index);
-        self.save_input_queue(&next)?;
-        self.input_queue.items = next;
-        Ok(Some(removed.input))
+        self.mutate_queue(|mgr| {
+            let Some(index) = mgr
+                .visible_inputs()
+                .find(|(_, item)| item.input.mode == mode && item.input.id == item_id)
+                .map(|(index, _)| index)
+            else {
+                return Ok(None);
+            };
+            let mut next = mgr.input_queue.items.clone();
+            let removed = next.remove(index);
+            mgr.save_input_queue(&next)?;
+            mgr.input_queue.items = next;
+            Ok(Some(removed.input))
+        })
     }
 
     pub(crate) fn edit_input(
@@ -267,30 +349,36 @@ impl SessionManager {
         item_id: &str,
         text: &str,
     ) -> AppResult<Option<QueuedInput>> {
-        let Some(index) = self.find_input(None, Some(mode), Some(item_id)) else {
-            return Ok(None);
-        };
-        let mut next = self.input_queue.items.clone();
-        let item = &mut next[index].input;
-        let attached_files = item
-            .text
-            .split_once("\n\n<attached_files>\n")
-            .filter(|(_, tail)| tail.ends_with("\n</attached_files>"))
-            .map(|(_, tail)| tail);
-        let text = text.trim();
-        if text.is_empty() && item.images.is_empty() && attached_files.is_none() {
-            return Err(AppError::InvalidArg(
-                "Queued message cannot be empty".into(),
-            ));
-        }
-        item.text = match attached_files {
-            Some(files) => format!("{text}\n\n<attached_files>\n{files}"),
-            None => text.into(),
-        };
-        let updated = item.clone();
-        self.save_input_queue(&next)?;
-        self.input_queue.items = next;
-        Ok(Some(updated))
+        self.mutate_queue(|mgr| {
+            let Some(index) = mgr
+                .visible_inputs()
+                .find(|(_, item)| item.input.mode == mode && item.input.id == item_id)
+                .map(|(index, _)| index)
+            else {
+                return Ok(None);
+            };
+            let mut next = mgr.input_queue.items.clone();
+            let item = &mut next[index].input;
+            let attached_files = item
+                .text
+                .split_once("\n\n<attached_files>\n")
+                .filter(|(_, tail)| tail.ends_with("\n</attached_files>"))
+                .map(|(_, tail)| tail);
+            let text = text.trim();
+            if text.is_empty() && item.images.is_empty() && attached_files.is_none() {
+                return Err(AppError::InvalidArg(
+                    "Queued message cannot be empty".into(),
+                ));
+            }
+            item.text = match attached_files {
+                Some(files) => format!("{text}\n\n<attached_files>\n{files}"),
+                None => text.into(),
+            };
+            let updated = item.clone();
+            mgr.save_input_queue(&next)?;
+            mgr.input_queue.items = next;
+            Ok(Some(updated))
+        })
     }
 }
 
@@ -298,7 +386,7 @@ impl SessionManager {
 mod tests {
     use super::*;
     use crate::config::settings::{PiSettings, ThinkingLevel};
-    use crate::llm::ImageAttachment;
+    use crate::llm::{AgentMessage, ImageAttachment, UserContentPart};
 
     struct Fixture(PathBuf);
 
@@ -437,6 +525,104 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn two_processes_consuming_the_same_queued_input_write_one_message() {
+        let fixture = Fixture::new();
+        let mut desktop = fixture.session();
+        let input = QueuedInput::new("run once".into(), Vec::new(), "steer");
+        desktop.enqueue_input("run", input.clone()).unwrap();
+        // The CLI opened the session (and its queue) before the desktop consumed the item.
+        let mut cli = SessionManager::open(&desktop.file_path).unwrap();
+
+        let from_desktop = desktop
+            .consume_recovered_input(&input.id)
+            .unwrap()
+            .expect("desktop consumes the queued input");
+        let from_cli = cli
+            .consume_recovered_input(&input.id)
+            .unwrap()
+            .expect("CLI sees the same logical entry and does not duplicate it");
+
+        assert_eq!(from_cli.id, from_desktop.id);
+        let reopened = SessionManager::open(&desktop.file_path).unwrap();
+        assert_eq!(
+            reopened
+                .entries
+                .iter()
+                .filter(|entry| entry.id == input.id)
+                .count(),
+            1,
+            "the queued input must be persisted exactly once"
+        );
+        assert!(!reopened.has_pending_inputs());
+        let mut reopened = reopened;
+        assert!(reopened
+            .consume_recovered_input(&input.id)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn stale_consumer_does_not_resurrect_a_removed_input() {
+        let fixture = Fixture::new();
+        let mut desktop = fixture.session();
+        let input = QueuedInput::new("removed elsewhere".into(), Vec::new(), "steer");
+        desktop.enqueue_input("run", input.clone()).unwrap();
+        // The CLI keeps a queue snapshot from before the desktop removes the item.
+        let mut cli = SessionManager::open(&desktop.file_path).unwrap();
+
+        assert!(desktop.remove_input("steer", &input.id).unwrap().is_some());
+        assert!(
+            cli.consume_recovered_input(&input.id).unwrap().is_none(),
+            "the stale snapshot must not append a removed queued input"
+        );
+
+        let reopened = SessionManager::open(&desktop.file_path).unwrap();
+        assert!(
+            !reopened.entries.iter().any(|entry| entry.id == input.id),
+            "a removed input must not be resurrected as a message"
+        );
+        assert!(!reopened.has_pending_inputs());
+    }
+
+    #[test]
+    fn stale_consumer_persists_the_latest_edited_text() {
+        let fixture = Fixture::new();
+        let mut desktop = fixture.session();
+        let input = QueuedInput::new("original text".into(), Vec::new(), "steer");
+        desktop.enqueue_input("run", input.clone()).unwrap();
+        let mut cli = SessionManager::open(&desktop.file_path).unwrap();
+
+        assert!(desktop
+            .edit_input("steer", &input.id, "edited text")
+            .unwrap()
+            .is_some());
+        let saved = cli
+            .consume_recovered_input(&input.id)
+            .unwrap()
+            .expect("the item still exists on disk");
+        let SessionPayload::Message { message } = saved.payload else {
+            panic!("expected a user message");
+        };
+        let AgentMessage::User { content, .. } = message else {
+            panic!("expected a user message");
+        };
+        let text = content
+            .iter()
+            .find_map(|part| match part {
+                UserContentPart::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .expect("a text user message");
+        assert_eq!(
+            text, "edited text",
+            "the consumer must persist the latest edit, not its stale snapshot"
+        );
+        assert!(!SessionManager::open(&desktop.file_path)
+            .unwrap()
+            .has_pending_inputs());
     }
 
     #[test]

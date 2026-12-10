@@ -7,8 +7,8 @@ use crate::config::models::ResolvedModel;
 use crate::config::settings::{PiSettings, ThinkingBudgets, ThinkingLevel};
 use crate::error::{AppError, AppResult};
 use crate::llm::{
-    AgentMessage, AssistantContentPart, LlmProvider, LlmRequest, LlmStreamEvent,
-    ToolResultContentPart, UserContentPart,
+    is_context_overflow_error, AgentMessage, AssistantContentPart, LlmProvider, LlmRequest,
+    LlmStreamEvent, ToolResultContentPart, UserContentPart,
 };
 use crate::session::manager::{bash_execution_to_user_message, estimate_msg_chars, SessionManager};
 use crate::session::schema::{CompactionDetails, SessionLine, SessionPayload};
@@ -282,52 +282,33 @@ pub async fn execute_compaction_job(
 ) -> AppResult<ComputedCompactionSummary> {
     // The history and split-turn summaries are independent LLM calls; run them
     // together so a compaction waits for one generation instead of two.
-    let history_future = async {
-        if job.history_transcript.trim().is_empty() {
-            return Ok::<Option<String>, AppError>(None);
-        }
-        let safe_hist = job
-            .history_transcript
-            .replace("</conversation>", "</_conversation>");
-        let mut prompt_text =
-            format!("{COMPACTION_PROMPT}\n\n<conversation>\n{safe_hist}\n</conversation>");
-        if let Some(extra) = custom_instructions {
-            if !extra.trim().is_empty() {
-                prompt_text.push_str(&format!("\n\nAdditional focus instructions: {extra}"));
-            }
-        }
-        Ok(Some(
-            call_summarizer(
-                provider,
-                model,
-                api_key.clone(),
-                prompt_text,
-                cancel.clone(),
-            )
-            .await?,
-        ))
-    };
+    let mut history_prompt = COMPACTION_PROMPT.to_owned();
+    if let Some(extra) = custom_instructions.filter(|extra| !extra.trim().is_empty()) {
+        history_prompt.push_str(
+            "
 
-    let prefix_future = async {
-        if job.prefix_transcript.trim().is_empty() {
-            return Ok::<Option<String>, AppError>(None);
-        }
-        let safe_prefix = job
-            .prefix_transcript
-            .replace("</turn_prefix>", "</_turn_prefix>");
-        let prompt_text =
-            format!("{SPLIT_TURN_PREFIX_PROMPT}\n\n<turn_prefix>\n{safe_prefix}\n</turn_prefix>");
-        Ok(Some(
-            call_summarizer(
-                provider,
-                model,
-                api_key.clone(),
-                prompt_text,
-                cancel.clone(),
-            )
-            .await?,
-        ))
-    };
+Additional focus instructions: ",
+        );
+        history_prompt.push_str(extra);
+    }
+    let history_future = summarize_transcript(
+        provider,
+        model,
+        api_key.clone(),
+        &history_prompt,
+        "conversation",
+        &job.history_transcript,
+        cancel.clone(),
+    );
+    let prefix_future = summarize_transcript(
+        provider,
+        model,
+        api_key,
+        SPLIT_TURN_PREFIX_PROMPT,
+        "turn_prefix",
+        &job.prefix_transcript,
+        cancel,
+    );
 
     let (history_summary, prefix_summary) = tokio::join!(history_future, prefix_future);
     let history_summary = history_summary?;
@@ -410,7 +391,7 @@ pub async fn run_branch_summary(
     let prompt_text = format!(
         "Summarize what was explored, decided, and changed in this abandoned conversation branch so the active branch stays informed:\n\n{COMPACTION_PROMPT}\n\n<abandoned_branch>\n{safe_branch}\n</abandoned_branch>"
     );
-    let summary = call_summarizer(provider, model, api_key, prompt_text, cancel).await?;
+    let summary = call_summarizer(provider, model, api_key, prompt_text, 4096, cancel).await?;
     Ok((summary, details))
 }
 
@@ -457,11 +438,107 @@ pub async fn complete_text_once(
     Ok(output)
 }
 
+/// 长历史不一定符合供应商实际的上下文限制；逐段折叠为一份摘要，保留原会话记录。
+async fn summarize_transcript(
+    provider: &dyn LlmProvider,
+    model: &ResolvedModel,
+    api_key: Option<String>,
+    instructions: &str,
+    tag: &str,
+    transcript: &str,
+    cancel: CancellationToken,
+) -> AppResult<Option<String>> {
+    const MIN_CHUNK_BYTES: usize = 1024;
+    const MAX_CHUNK_BYTES: usize = 64 * 1024;
+    const MAX_REQUESTS: usize = 128;
+
+    let transcript = transcript.trim();
+    if transcript.is_empty() {
+        return Ok(None);
+    }
+    let closing_tag = format!("</{tag}>");
+    let escaped_closing_tag = format!("</_{tag}>");
+    let mut remaining = transcript;
+    let mut summary: Option<String> = None;
+    let mut limit = (model.context_window as usize).clamp(MIN_CHUNK_BYTES, MAX_CHUNK_BYTES);
+
+    for _ in 0..MAX_REQUESTS {
+        if cancel.is_cancelled() {
+            return Err(AppError::Aborted);
+        }
+        let mut end = remaining.len().min(limit);
+        while !remaining.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end < remaining.len() {
+            if let Some(line_end) = remaining[..end].rfind('\n') {
+                if line_end >= end / 2 {
+                    end = line_end + 1;
+                }
+            }
+        }
+        let chunk = remaining[..end].replace(&closing_tag, &escaped_closing_tag);
+        let rolling = summary.is_some() || end < remaining.len();
+        let prompt = if let Some(previous) = &summary {
+            let previous = previous.replace(&closing_tag, &escaped_closing_tag);
+            format!(
+                "{instructions}
+Integrate the previous summary with the next segment. Return one concise, updated summary.
+
+<{tag}>
+[Previous Summary]
+{previous}
+
+[Next Segment]
+{chunk}
+{closing_tag}"
+            )
+        } else {
+            format!(
+                "{instructions}
+
+<{tag}>
+{chunk}
+{closing_tag}"
+            )
+        };
+        match call_summarizer(
+            provider,
+            model,
+            api_key.clone(),
+            prompt,
+            if rolling { 1024 } else { 4096 },
+            cancel.clone(),
+        )
+        .await
+        {
+            Ok(next) => {
+                summary = Some(next);
+                remaining = &remaining[end..];
+                if remaining.trim().is_empty() {
+                    return Ok(summary);
+                }
+            }
+            Err(AppError::Llm(message))
+                if end > MIN_CHUNK_BYTES && is_context_overflow_error(&message) =>
+            {
+                // 同一段重试，不推进游标，避免丢掉未总结的历史。
+                limit = (end / 2).max(MIN_CHUNK_BYTES);
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(AppError::Llm(
+        "Conversation history exceeded the compaction request budget".into(),
+    ))
+}
+
 async fn call_summarizer(
     provider: &dyn LlmProvider,
     model: &ResolvedModel,
     api_key: Option<String>,
     prompt_text: String,
+    max_tokens: u32,
     cancel: CancellationToken,
 ) -> AppResult<String> {
     complete_text_once(
@@ -470,7 +547,7 @@ async fn call_summarizer(
         api_key,
         "You are a precise technical summarizer for a coding agent.",
         prompt_text,
-        4096,
+        max_tokens.min(model.max_tokens).max(1),
         cancel,
     )
     .await

@@ -117,11 +117,15 @@ pub enum AuthCredential {
     ApiKey {
         key: String,
     },
-    /// 保留结构以兼容原生 Pi 已有的 auth.json 文件，不破坏读取与写回
-    Oauth {
+    /// 仅用于兼容旧 auth.json：原样读写，但绝不参与认证。
+    #[serde(rename = "oauth")]
+    LegacyOauth {
         access_token: Option<String>,
         refresh_token: Option<String>,
         expires_at: Option<i64>,
+        token_url: Option<String>,
+        client_id: Option<String>,
+        client_secret: Option<String>,
         #[serde(flatten)]
         extra: HashMap<String, serde_json::Value>,
     },
@@ -129,9 +133,11 @@ pub enum AuthCredential {
 ```
 **API Key 解析优先级（与 Pi 一致）**：
 1. 请求级临时覆盖（若有）
-2. `auth.json` 中对应 `provider_id` 的 `key`（或兼容读取 OAuth `access_token`）
+2. `auth.json` 中对应 `provider_id` 的 `api_key`
 3. 标准环境变量（`ANTHROPIC_API_KEY`、`OPENAI_API_KEY`、`GEMINI_API_KEY`、`DEEPSEEK_API_KEY`、`OPENROUTER_API_KEY`）
 4. `models.json` 中对应 Provider 的 `apiKey`（若以 `$` 开头则查环境变量，否则取字面量）
+
+旧 `auth.json` 中的 `oauth` 条目会被保留用于兼容读取与写回，但不会作为 Bearer Token 解析，也不会被迁移成 API Key。MCP OAuth 使用独立的 `mcp/oauth.rs` 与令牌存储。
 
 ---
 

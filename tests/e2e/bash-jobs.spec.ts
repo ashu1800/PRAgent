@@ -65,9 +65,29 @@ test("titlebar activity island lists live jobs and subagents on hover", async ({
   await expect(island).toContainText(/子智能体|Subagents/);
   await expect(island).toContainText(/后台进程|Background processes/);
 
+  const workbench = page.getByRole("button", { name: /右侧工作台|Right Workbench/i });
+  const islandBox = (await island.boundingBox())!;
+  const workbenchBox = (await workbench.boundingBox())!;
+  const rightEdge = islandBox.x + islandBox.width;
+  const gap = workbenchBox.x - rightEdge;
+  expect(gap).toBeGreaterThanOrEqual(0);
+  expect(gap).toBeLessThanOrEqual(12);
+
+  const titlebar = page.locator('[data-titlebar-chrome="true"]');
+  await page.evaluate(() => document.documentElement.setAttribute("data-window-blur", "true"));
+  await expect(titlebar).toHaveCSS("opacity", "0.74");
+
   await island.hover();
   const popover = page.getByRole("dialog", { name: /后台活动|Background activity/ });
   await expect(popover).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("data-window-blur", "true");
+  await expect(titlebar).toHaveCSS("opacity", "1");
+  await expect(popover).toHaveCSS("opacity", "1");
+  await expect(popover).toHaveCSS("background-color", /^rgb\(/);
+  await expect.poll(async () => {
+    const box = (await popover.boundingBox())!;
+    return Math.abs(box.x + box.width - rightEdge);
+  }).toBeLessThanOrEqual(1);
   await expect(popover).toContainText("worker-1");
   await expect(popover).toContainText("pnpm test --watch");
   await expect(popover).toContainText("build-worker");
@@ -109,6 +129,52 @@ test("a detached job that finishes calls the model back with a hidden completion
   await expect(
     page.getByRole("button", { name: /后台活动|Background activity/ })
   ).toHaveCount(0);
+
+  // React StrictMode runs the snapshot effect twice; the completion must still be delivered once.
+  await page.waitForTimeout(1_000);
+  const wakeCalls = await page.evaluate(
+    () => window.__PRAGENT_MOCK__?.calls.filter((call) => call === "jobs_wake").length ?? 0
+  );
+  expect(wakeCalls).toBe(1);
+});
+
+test("delivers an auto-promoted job after its notify flag is upgraded", async ({ page }) => {
+  await page.goto("/?scenario=session&jobs=promote");
+  // The job is terminal but opted out first: it must not wake the model yet.
+  await page.waitForTimeout(1_800);
+  expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls ?? [])).not.toContain(
+    "jobs_wake"
+  );
+
+  // Once the backend upgrades notifyOnComplete, the same job becomes deliverable.
+  await expect(page.getByText(/浏览器 mock 的流式回复/).last()).toBeVisible({ timeout: 20_000 });
+  expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls ?? [])).toContain("jobs_wake");
+});
+
+test("inline shell keeps stop available and refuses queued input", async ({ page }) => {
+  await page.goto("/?scenario=session&inline=slow");
+  const input = page.locator("[data-composer-input]");
+  await input.fill("!pnpm test --watch");
+  await input.press("Enter");
+
+  const stop = page.getByRole("button", { name: "停止生成", exact: true });
+  await expect(stop).toBeVisible();
+
+  // Typing while the inline command runs must not turn the stop control into a queue action.
+  await input.fill("这条消息不该被排队");
+  await expect(stop).toBeVisible();
+  await expect(page.getByRole("radiogroup", { name: "发送消息" })).toHaveCount(0);
+  await input.press("Enter");
+
+  expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls ?? [])).not.toContain(
+    "agent_prompt"
+  );
+  expect(await input.textContent()).toContain("这条消息不该被排队");
+
+  await stop.click();
+  await expect
+    .poll(async () => page.evaluate(() => window.__PRAGENT_MOCK__?.calls ?? []))
+    .toContain("agent_abort");
 });
 
 test("a job finishing mid-run wakes the model silently instead of queueing a visible prompt", async ({

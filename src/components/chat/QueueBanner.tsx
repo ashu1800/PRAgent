@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ChevronDown, ChevronUp, CornerDownRight, FastForward, Pencil, X } from "lucide-react";
+import { ArrowUp, ChevronDown, ChevronUp, CornerDownRight, FastForward, Pencil, X } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { stripAttachedFilesXml } from "@/lib/agentHelpers";
 import { useI18n } from "@/lib/i18n";
@@ -19,7 +19,8 @@ function SessionQueue() {
   const steeringQueue = useSessionStore((s) => s.steeringQueue);
   const followUpQueue = useSessionStore((s) => s.followUpQueue);
   const recovered = useSessionStore((s) => s.current?.recoveredInputs ?? EMPTY_QUEUE);
-  const canSend = useSessionStore((s) => !s.isRunning && !s.current?.worktreeUnavailable);
+  const isRunning = useSessionStore((s) => s.isRunning);
+  const workspaceAvailable = useSessionStore((s) => !s.current?.worktreeUnavailable);
   const sendRecovered = useSessionStore((s) => s.sendRecovered);
   const discardRecovered = useSessionStore((s) => s.discardRecovered);
   const restoreQueued = useSessionStore((s) => s.restoreQueued);
@@ -102,11 +103,24 @@ function SessionQueue() {
           {isRecovered && (
             <button
               type="button"
-              disabled={!canSend || pending || edit !== null}
+              disabled={isRunning || !workspaceAvailable || pending || edit !== null}
               onClick={() => void submit(() => sendRecovered(item.id))}
               className="queue-send-recovered"
             >
               {t("queue.sendRecovered")}
+            </button>
+          )}
+          {!isRecovered && (
+            <button
+              type="button"
+              disabled={!isRunning || !workspaceAvailable || pending || edit !== null}
+              onClick={() => void submit(() => sendRecovered(item.id, true))}
+              data-action="send"
+              className="queue-action enabled:cursor-pointer focus-visible:outline-1 focus-visible:outline-accent"
+              aria-label={t("queue.interruptAndSend")}
+              title={t("queue.interruptAndSend")}
+            >
+              <ArrowUp className="size-3.5" aria-hidden="true" />
             </button>
           )}
           <button

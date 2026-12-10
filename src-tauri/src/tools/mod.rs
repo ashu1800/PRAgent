@@ -103,6 +103,10 @@ pub struct ToolContext {
     /// `full` permission mode: the user has granted unrestricted access, so built-in tools
     /// skip the workspace boundary exactly like `bash` already does.
     pub allow_outside_workspace: bool,
+    /// Remote workspace sessions are strictly read-only: every read path must canonicalize
+    /// inside `cwd`, even when `allow_outside_workspace` was set. This is a defensive
+    /// override for workspace RPC, not a user-facing permission mode.
+    pub strict_workspace_reads: bool,
     pub file_rewind: Option<crate::session::file_rewind::FileRewindRecorder>,
     pub jobs: Option<jobs::JobContext>,
     pub web_search: Option<web::WebSearchRuntimeConfig>,
@@ -915,6 +919,11 @@ pub fn resolve_tool_path(cwd: &Path, raw_path: &str) -> PathBuf {
 pub fn resolve_workspace_read_path(ctx: &ToolContext, raw_path: &str) -> AppResult<PathBuf> {
     let cwd = &ctx.cwd;
     let candidate = resolve_tool_path(cwd, raw_path);
+    if ctx.strict_workspace_reads {
+        // Workspace RPC must stay inside the remote workspace even if the permission
+        // mode is `full` or a caller passes an absolute path. No skills/log exceptions.
+        return crate::workspace::ensure_within_workspace(cwd, &candidate);
+    }
     if ctx.allow_outside_workspace {
         return std::fs::canonicalize(&candidate).map_err(|_| {
             AppError::NotFound(format!(
@@ -956,6 +965,11 @@ pub fn resolve_workspace_read_path(ctx: &ToolContext, raw_path: &str) -> AppResu
 /// Resolves a write/edit target path (even if not created yet). In `full` permission mode
 /// any path is accepted; otherwise it must resolve strictly inside canonical `cwd`.
 pub fn resolve_workspace_write_path(ctx: &ToolContext, raw_path: &str) -> AppResult<PathBuf> {
+    if ctx.strict_workspace_reads {
+        return Err(AppError::InvalidArg(
+            "Access denied: this workspace session is read-only".to_string(),
+        ));
+    }
     let candidate = resolve_tool_path(&ctx.cwd, raw_path);
     if ctx.allow_outside_workspace {
         return Ok(candidate);
@@ -1078,4 +1092,80 @@ pub fn truncate_utf8_suffix(s: &str, max_bytes: usize) -> &str {
         start += 1;
     }
     &s[start..]
+}
+
+#[cfg(test)]
+mod strict_workspace_read_tests {
+    use super::*;
+
+    /// A workspace plus a sibling file outside it, removed on drop.
+    struct Fixture {
+        root: PathBuf,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let root =
+                std::env::temp_dir().join(format!("pragent-strict-read-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(root.join("workspace")).unwrap();
+            std::fs::write(root.join("outside.txt"), "outside").unwrap();
+            std::fs::write(root.join("workspace/inside.txt"), "inside").unwrap();
+            Self { root }
+        }
+
+        fn workspace(&self) -> PathBuf {
+            self.root.join("workspace")
+        }
+
+        fn outside(&self) -> PathBuf {
+            self.root.join("outside.txt")
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn strict_reads_override_full_access_and_skip_skill_log_exceptions() {
+        let fixture = Fixture::new();
+        let ctx = ToolContext {
+            cwd: fixture.workspace(),
+            allow_outside_workspace: true,
+            strict_workspace_reads: true,
+            ..Default::default()
+        };
+        let outside = fixture.outside();
+        let outside_arg = outside.to_string_lossy().into_owned();
+        assert!(resolve_workspace_read_path(&ctx, &outside_arg).is_err());
+        assert!(resolve_workspace_read_path(&ctx, "../outside.txt").is_err());
+        assert!(resolve_workspace_read_path(&ctx, "inside.txt").is_ok());
+    }
+
+    #[test]
+    fn strict_reads_reject_writes_even_inside_the_workspace() {
+        let fixture = Fixture::new();
+        let ctx = ToolContext {
+            cwd: fixture.workspace(),
+            allow_outside_workspace: true,
+            strict_workspace_reads: true,
+            ..Default::default()
+        };
+        assert!(resolve_workspace_write_path(&ctx, "new.txt").is_err());
+        assert!(resolve_workspace_write_path(&ctx, "../outside.txt").is_err());
+    }
+
+    #[test]
+    fn full_access_without_strict_mode_keeps_previous_behavior() {
+        let fixture = Fixture::new();
+        let ctx = ToolContext {
+            cwd: fixture.workspace(),
+            allow_outside_workspace: true,
+            ..Default::default()
+        };
+        let outside_arg = fixture.outside().to_string_lossy().into_owned();
+        assert!(resolve_workspace_read_path(&ctx, &outside_arg).is_ok());
+    }
 }

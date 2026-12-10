@@ -426,6 +426,10 @@ impl RemoteWorkspaceManager {
         };
         if !connected {
             self.disconnect(id).await;
+            return Err(connection_lost());
+        }
+        if cancel.is_cancelled() {
+            return Err(connection_lost());
         }
         result
     }

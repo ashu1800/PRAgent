@@ -13,9 +13,7 @@ import type {
 
 interface WebSearchSettingsProps {
   saving: boolean;
-  updateGlobal: (
-    patch: Partial<PiSettings> | ((latest: PiSettings) => Partial<PiSettings>)
-  ) => Promise<void>;
+  updateGlobal: (patch: Partial<PiSettings>) => Promise<void>;
   onDirtyChange?: (dirty: boolean) => void;
 }
 
@@ -108,12 +106,7 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
   const patchWebSearch = (
     patch: Partial<NonNullable<PiSettings["webSearch"]>>
   ) =>
-    updateGlobal((latest) => ({
-      webSearch: {
-        ...(latest.webSearch ?? {}),
-        ...patch,
-      },
-    }));
+    updateGlobal({ webSearch: patch });
 
   const handleSaveKey = async () => {
     const trimmed = apiKeyDraft.trim();

@@ -18,6 +18,8 @@ interface WorkspaceStoreState {
   loadingTree: boolean;
   loadingPreview: boolean;
   gitDiff: GitWorkspaceDiff | null;
+  /** Workspace path the current `gitDiff` snapshot belongs to (preserved across refetches). */
+  gitDiffCwd: string | null;
   loadingGitDiff: boolean;
   gitDiffError: string | null;
 
@@ -50,6 +52,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
   loadingTree: false,
   loadingPreview: false,
   gitDiff: null,
+  gitDiffCwd: null,
   loadingGitDiff: false,
   gitDiffError: null,
 
@@ -77,6 +80,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
       loadingTree: Boolean(cwd),
       loadingPreview: false,
       gitDiff: null,
+      gitDiffCwd: null,
       loadingGitDiff: Boolean(cwd),
       gitDiffError: null,
     });
@@ -168,7 +172,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
     try {
       const gitDiff = await api.workspaceGitStatusAndDiff(cwd);
       if (seq !== diffSeq || activeCwdSeq !== cwdSeq || get().cwd !== cwd) return;
-      set({ gitDiff, loadingGitDiff: false, gitDiffError: null });
+      set({ gitDiff, gitDiffCwd: cwd, loadingGitDiff: false, gitDiffError: null });
     } catch (err) {
       if (seq === diffSeq && activeCwdSeq === cwdSeq && get().cwd === cwd) {
         set({

@@ -69,7 +69,11 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => ({
 
   async saveSettings(settings, scope, cwd) {
     const targetCwd = effectiveConfigCwd(cwd);
-    await api.configSaveSettings(settings, scope, cwd);
+    // IPC 会省略 undefined；补丁中显式的 undefined 表示删除该字段、恢复默认值。
+    const patch: PiSettings = scope === "global"
+      ? JSON.parse(JSON.stringify(settings, (_key, value) => value === undefined ? null : value))
+      : settings;
+    await api.configSaveSettings(patch, scope, cwd);
     if (effectiveConfigCwd() === targetCwd) {
       await get().refreshConfig(targetCwd);
     }

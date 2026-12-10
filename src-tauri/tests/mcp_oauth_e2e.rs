@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use pragent_lib::config::oauth::compute_s256_challenge;
+use pragent_lib::config::pkce::compute_s256_challenge;
 use pragent_lib::mcp::{McpManager, McpToolExposure};
 use reqwest::Url;
 use serde_json::{json, Value};

@@ -62,18 +62,7 @@ export const ProgressRulesSettings: React.FC = () => {
       setSaving(true);
       setError(null);
       try {
-        const fresh = useConfigStore.getState().bundle?.globalSettings ?? {};
-        await saveSettings(
-          {
-            ...fresh,
-            progressRules: {
-              ...(fresh.progressRules ?? {}),
-              ...next,
-            },
-          },
-          "global",
-          cwd || undefined
-        );
+        await saveSettings({ progressRules: next }, "global", cwd || undefined);
       } catch (err) {
         setError(String(err));
       } finally {

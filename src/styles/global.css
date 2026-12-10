@@ -562,7 +562,8 @@ html[data-window="tray-menu"] #root {
   color: #000000 !important;
 }
 
-[data-window-blur="true"] [data-titlebar-chrome="true"] {
+/* 标题栏失焦时仍保持展开的浮层不透明。 */
+[data-window-blur="true"] [data-titlebar-chrome="true"]:not(:has([role="menu"], [role="dialog"])) {
   opacity: 0.74;
   transition: opacity 180ms ease;
 }
@@ -2081,6 +2082,10 @@ a.pragent-file-chip code.pragent-file-chip > svg {
     color 140ms ease,
     background-color 140ms ease,
     transform 140ms var(--ui-ease-out);
+}
+
+.queue-action[data-action="send"] {
+  color: var(--queue-accent);
 }
 
 .queue-action:hover:not(:disabled) {

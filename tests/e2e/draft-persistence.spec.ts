@@ -66,6 +66,32 @@ test("saves multiple drafts, swaps existing input, and hides the empty shelf", a
   await expect(shelf).toHaveCount(0);
 });
 
+test("returns the caret to the start after saving input as a draft", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  await expect(page.getByRole("button", { name: "修复 formatDuration", exact: true })).toBeVisible();
+  const input = page.locator("[data-composer-input]");
+  const caret = page.locator(".dsh-smooth-caret");
+  const caretPosition = () => caret.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const editorRect = el.previousElementSibling!.getBoundingClientRect();
+    return [Math.round(rect.left - editorRect.left), Math.round(rect.top - editorRect.top)];
+  });
+
+  await input.focus();
+  await expect(caret).toBeVisible();
+  const origin = await caretPosition();
+  await page.keyboard.insertText("保存之前，光标停在这里。");
+  await expect.poll(caretPosition).not.toEqual(origin);
+
+  await page.getByRole("button", { name: /快捷输入与模式|Actions & modes/ }).click();
+  await page.getByRole("menuitem", { name: /保存为草稿|Save as draft/ }).click();
+  await expect(input).toHaveText("");
+  await expect(input).toBeFocused();
+  await expect.poll(caretPosition).toEqual(origin);
+  await page.keyboard.insertText("新输入");
+  await expect(input).toHaveText("新输入");
+});
+
 test("does not clear input when saving a draft fails", async ({ page }) => {
   await page.goto("/?scenario=session");
   const input = page.locator("[data-composer-input]");

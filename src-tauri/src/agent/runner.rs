@@ -34,7 +34,6 @@ use crate::config::models::{
     build_resolved_providers, load_models_config, resolve_provider_retry, resolve_session_model,
     ModelsConfig, ResolvedModel, ResolvedProvider,
 };
-use crate::config::oauth::refresh_oauth_if_expired;
 use crate::config::paths::PiPaths;
 use crate::config::project_trust::ProjectTrust;
 use crate::config::settings::{
@@ -435,7 +434,21 @@ pub async fn start_agent_run_with_sink(
         run_id: run_id.clone(),
     });
 
-    let is_root = options.subagent_meta.is_none();
+    let lease = async {
+        let mut mgr = session_arc.lock().await;
+        let lease = match handle.take_run_lease() {
+            Some(lease) => Some(lease),
+            None => mgr.try_acquire_run_lease()?,
+        };
+        mgr.refresh_from_disk()?;
+        Ok::<_, AppError>(lease)
+    }
+    .await;
+    let (lease, startup_error) = match lease {
+        Ok(lease) => (lease, None),
+        Err(error) => (None, Some(error)),
+    };
+    let is_root = startup_error.is_none() && options.subagent_meta.is_none();
     if is_root {
         let (session_path, provider, model_id) = {
             let mgr = session_arc.lock().await;
@@ -465,21 +478,25 @@ pub async fn start_agent_run_with_sink(
 
     // A panic inside run_loop must not skip the cleanup below (active_runs removal,
     // descendant drain), otherwise the session stays stuck in the Occupied branch forever.
-    let result = match futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(run_loop(
-        &state,
-        &session_arc,
-        &session_id,
-        initial_user_msg.into(),
-        &handle,
-        &options,
-        &sink,
-    )))
-    .await
-    {
-        Ok(result) => result,
-        Err(_) => {
-            tracing::error!("Agent run {run_id} for session {session_id} panicked");
-            Err(AppError::Internal("agent run panicked".to_string()))
+    let result = if let Some(error) = startup_error {
+        Err(error)
+    } else {
+        match futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(run_loop(
+            &state,
+            &session_arc,
+            &session_id,
+            initial_user_msg.into(),
+            &handle,
+            &options,
+            &sink,
+        )))
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => {
+                tracing::error!("Agent run {run_id} for session {session_id} panicked");
+                Err(AppError::Internal("agent run panicked".to_string()))
+            }
         }
     };
 
@@ -532,11 +549,31 @@ pub async fn start_agent_run_with_sink(
         for notice in handle.job_wake_inbox.drain() {
             state.jobs.release_notice(&session_id, &notice.job_id);
         }
+        drop(lease);
         state
             .active_runs
             .remove_if(&session_id, |_, existing| existing.run_id == run_id);
         mgr.recovered_inputs(None)
     };
+    if !handle.cancel.is_cancelled()
+        && matches!(&result, Err(err) if !matches!(err, AppError::Aborted))
+    {
+        // Escalate only after the run is marked closed and unregistered: while it was still
+        // reachable, `jobs.wake` could inject the notice into a run that already failed and
+        // will never drain its inbox. This also covers subagent-owned auto-promoted jobs — they
+        // are listed under the root session, so the owner chain can still deliver them.
+        let escalated = state
+            .jobs
+            .escalate_orphaned_wake_jobs(&session_id, &handle.run_id);
+        if escalated > 0 {
+            tracing::info!(
+                run_id = %handle.run_id,
+                session_id = %session_id,
+                escalated,
+                "auto-promoted background jobs switched to cross-run completion delivery"
+            );
+        }
+    }
     sink.send(AgentStreamEvent::QueueUpdated {
         steering: Vec::new(),
         follow_up: Vec::new(),
@@ -736,9 +773,9 @@ async fn resolve_turn_llm_setup(
     let proj_settings = cache.load_project_settings(&paths, &cwd, project_trust.as_ref())?;
     let settings = merge_settings(&global_settings, proj_settings.as_ref());
     let (models_cfg, resolved_providers) = cache.load_models(&paths.models_path())?;
-    let mut auth_store = Some(cache.load_auth(&paths.auth_path())?);
+    let auth_store = Some(cache.load_auth(&paths.auth_path())?);
 
-    let (context_build, mut api_key, model) = {
+    let (context_build, api_key, model) = {
         let mgr = session_arc.lock().await;
         let built = mgr.build_llm_context(&settings);
         let resolved_model = resolve_session_model(
@@ -772,15 +809,6 @@ async fn resolve_turn_llm_setup(
             });
         (built, key, resolved_model)
     };
-    if options.api_key_override.is_none() {
-        if let Some(fresh_oauth) =
-            refresh_oauth_if_expired(&paths.auth_path(), &model.provider).await
-        {
-            cache.auth = None;
-            auth_store = cache.load_auth(&paths.auth_path()).ok();
-            api_key = Some(fresh_oauth);
-        }
-    }
 
     Ok(TurnLlmSetup {
         paths,
@@ -1705,9 +1733,9 @@ async fn run_loop(
             stream_cancel.cancel();
             // A JoinError means the provider task panicked or was aborted mid-stream; the partial
             // assistant message already streamed to the UI must still be persisted below.
-            let (task_res, stream_task_failed) = match stream_task.await {
-                Ok(res) => (res, false),
-                Err(join_err) => (Err(AppError::Llm(join_err.to_string())), true),
+            let task_res = match stream_task.await {
+                Ok(res) => res,
+                Err(join_err) => Err(AppError::Llm(join_err.to_string())),
             };
 
             let outcome = match raw_outcome {
@@ -1723,42 +1751,21 @@ async fn run_loop(
                             retryable: true,
                             retry_after_ms: None,
                             emitted_output,
+                            partial: Some(msg),
                         }
                     }
                     Err(other) => {
                         // Mirror the Aborted branch: persist what the UI already rendered
-                        // before surfacing the provider failure. Nothing rendered → nothing to save.
-                        let has_partial = match &msg {
-                            crate::llm::AgentMessage::Assistant { content, .. } => {
-                                !content.is_empty()
-                            }
-                            _ => false,
-                        };
-                        if stream_task_failed && has_partial {
-                            let mut mgr = session_arc.lock().await;
-                            let (api, provider, model_id) = match &msg {
-                                crate::llm::AgentMessage::Assistant {
-                                    api,
-                                    provider,
-                                    model,
-                                    ..
-                                } => (*api, provider.clone(), model.clone()),
-                                _ => (
-                                    crate::config::models::ApiProtocol::OpenaiCompletions,
-                                    String::new(),
-                                    String::new(),
-                                ),
-                            };
-                            let saved =
-                                mgr.append_payload(SessionPayload::Message { message: msg })?;
-                            channel.send(AgentStreamEvent::MessageEnd {
-                                entry_id: saved.id,
-                                usage: None,
-                                stop_reason: StopReason::Aborted,
-                                api,
-                                provider,
-                                model_id,
-                            });
+                        // before surfacing the provider failure, minus unexecutable tool calls.
+                        if !handle.cancel.is_cancelled() {
+                            persist_failed_assistant_partial(
+                                session_arc,
+                                channel,
+                                msg,
+                                StopReason::Error,
+                                Some(other.to_string()),
+                            )
+                            .await?;
                         }
                         return Err(other);
                     }
@@ -1769,6 +1776,7 @@ async fn run_loop(
                     retryable,
                     retry_after_ms,
                     emitted_output,
+                    partial,
                 } => {
                     if handle.cancel.is_cancelled() {
                         return Ok(true);
@@ -1778,6 +1786,7 @@ async fn run_loop(
                         retryable,
                         retry_after_ms,
                         emitted_output,
+                        partial,
                     }
                 }
             };
@@ -1804,6 +1813,7 @@ async fn run_loop(
                             retryable: true,
                             retry_after_ms: None,
                             emitted_output: false,
+                            partial: None,
                         }
                     } else {
                         StreamCollectOutcome::Success(msg)
@@ -1823,31 +1833,14 @@ async fn run_loop(
                     );
                 }
                 StreamCollectOutcome::Aborted(partial_msg) => {
-                    let mut mgr = session_arc.lock().await;
-                    let (api, provider, model_id) = match &partial_msg {
-                        crate::llm::AgentMessage::Assistant {
-                            api,
-                            provider,
-                            model,
-                            ..
-                        } => (*api, provider.clone(), model.clone()),
-                        _ => (
-                            crate::config::models::ApiProtocol::OpenaiCompletions,
-                            String::new(),
-                            String::new(),
-                        ),
-                    };
-                    let saved = mgr.append_payload(SessionPayload::Message {
-                        message: partial_msg,
-                    })?;
-                    channel.send(AgentStreamEvent::MessageEnd {
-                        entry_id: saved.id,
-                        usage: None,
-                        stop_reason: StopReason::Aborted,
-                        api,
-                        provider,
-                        model_id,
-                    });
+                    persist_failed_assistant_partial(
+                        session_arc,
+                        channel,
+                        partial_msg,
+                        StopReason::Aborted,
+                        None,
+                    )
+                    .await?;
                     return Ok(true);
                 }
                 StreamCollectOutcome::Error {
@@ -1855,6 +1848,7 @@ async fn run_loop(
                     retryable,
                     retry_after_ms,
                     emitted_output,
+                    partial,
                 } => {
                     if !overflow_recovered && !emitted_output && is_context_overflow_error(&message)
                     {
@@ -1942,6 +1936,19 @@ async fn run_loop(
                         }
                         continue;
                     }
+                    // The run gives up here. Persist whatever the UI already rendered (without
+                    // tool calls that never ran) and close the streaming entry, so the partial
+                    // answer survives the error instead of vanishing on reload.
+                    if let Some(partial) = partial {
+                        persist_failed_assistant_partial(
+                            session_arc,
+                            channel,
+                            partial,
+                            StopReason::Error,
+                            Some(message.clone()),
+                        )
+                        .await?;
+                    }
                     return Err(AppError::Llm(message));
                 }
             }
@@ -1988,6 +1995,19 @@ async fn run_loop(
                 String::new(),
             ),
         };
+        if stop_reason == StopReason::Error {
+            // A provider can close the turn with an error after emitting content. Persist only
+            // the visible text/thinking: its tool calls never ran, so keeping them would dangle.
+            persist_failed_assistant_partial(
+                session_arc,
+                channel,
+                assistant_msg,
+                StopReason::Error,
+                Some("Model ended the turn with an error".into()),
+            )
+            .await?;
+            return Err(AppError::Llm("Model ended the turn with an error".into()));
+        }
         let saved_assistant = {
             let mut mgr = session_arc.lock().await;
             let saved = mgr.append_payload(SessionPayload::Message {
@@ -2006,9 +2026,6 @@ async fn run_loop(
             provider: assistant_provider,
             model_id: assistant_model_id,
         });
-        if stop_reason == StopReason::Error {
-            return Err(AppError::Llm("Model ended the turn with an error".into()));
-        }
 
         // Progress discipline: every step is recorded so a narration that ends the
         // turn also resets the counter (goal continuation and queued follow-ups
@@ -2277,7 +2294,8 @@ async fn run_loop(
                         supports_image: model.supports_image,
                         shell_path_override: settings.shell_path.clone(),
                         output_tx: Some(out_tx),
-                        allow_outside_workspace,
+                        allow_outside_workspace: allow_outside_workspace && !workspace_read_only,
+                        strict_workspace_reads: workspace_read_only,
                         file_rewind: file_rewind_dir
                             .as_ref()
                             .filter(|_| is_parallel_file_write_tool(tc_name))
@@ -2406,7 +2424,8 @@ async fn run_loop(
                 supports_image: model.supports_image,
                 shell_path_override: settings.shell_path.clone(),
                 output_tx: Some(out_tx),
-                allow_outside_workspace,
+                allow_outside_workspace: allow_outside_workspace && !workspace_read_only,
+                strict_workspace_reads: workspace_read_only,
                 web_search: Some(web_search_runtime.clone()),
                 jobs: (tc_name == "bash").then(|| {
                     let context = crate::tools::jobs::JobContext::new(
@@ -2751,17 +2770,32 @@ async fn run_loop(
             };
 
             drop(ctx);
-            let _ = fwd_handle.await;
 
             let duration_ms = started.elapsed().as_millis() as u64;
             let mut tool_out = match exec_res {
                 Ok(o) => o,
                 Err(AppError::Aborted) => {
+                    fwd_handle.abort();
                     persist_aborted_tool_results(session_arc, channel, &tool_calls[tc_idx..]).await;
                     return Ok(true);
                 }
                 Err(e) => error_tool_output(format!("Tool execution failed: {e}")),
             };
+            let continued_in_background = tool_out
+                .details
+                .as_ref()
+                .and_then(|details| details.get("autoPromoted"))
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            if continued_in_background {
+                // An auto-promoted command keeps writing into this tool call's output
+                // channel until the job ends. Awaiting the forwarder would block the turn
+                // for the whole job, so the tool result must be emitted now; the job's
+                // output remains available through its snapshot and full log.
+                fwd_handle.abort();
+            } else {
+                let _ = fwd_handle.await;
+            }
             intercept_repeated_tool_failure(&mut last_failed_call, tc_name, tc_args, &mut tool_out);
 
             persist_and_emit_tool_result(
@@ -2814,6 +2848,11 @@ enum StreamCollectOutcome {
         /// channel. A retry would re-emit that content and the UI would append it to the
         /// already-rendered partial entry, so such errors must surface instead of retrying.
         emitted_output: bool,
+        /// Assistant blocks assembled before the stream failed. It is persisted only when the
+        /// run gives up on the error, and unfinished tool calls are removed first: none of
+        /// them produced a tool result, so keeping them would leave a dangling call in the
+        /// next model context and imply an execution that never happened.
+        partial: Option<AgentMessage>,
     },
 }
 
@@ -2969,6 +3008,57 @@ async fn persist_aborted_tool_results(
             tracing::warn!("Failed to persist aborted tool result for `{tc_name}`: {e}");
         }
     }
+}
+
+async fn persist_failed_assistant_partial(
+    session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
+    channel: &EventSink,
+    message: AgentMessage,
+    stop_reason: StopReason,
+    error_message: Option<String>,
+) -> AppResult<Option<String>> {
+    let AgentMessage::Assistant {
+        mut content,
+        api,
+        provider,
+        model,
+        usage,
+        timestamp,
+        ..
+    } = message
+    else {
+        return Ok(None);
+    };
+    // No tool result will ever be persisted for these calls, so keeping them would make the
+    // next request carry an assistant tool call without its matching result (rejected by
+    // strict providers) and imply an execution that never happened.
+    content.retain(|part| !matches!(part, AssistantContentPart::ToolCall { .. }));
+    if content.is_empty() {
+        return Ok(None);
+    }
+    let message = AgentMessage::Assistant {
+        content,
+        api,
+        provider: provider.clone(),
+        model: model.clone(),
+        usage: usage.clone(),
+        stop_reason: Some(stop_reason.clone()),
+        error_message,
+        timestamp,
+    };
+    let saved = session_arc
+        .lock()
+        .await
+        .append_payload(SessionPayload::Message { message })?;
+    channel.send(AgentStreamEvent::MessageEnd {
+        entry_id: saved.id.clone(),
+        usage,
+        stop_reason,
+        api,
+        provider,
+        model_id: model,
+    });
+    Ok(Some(saved.id))
 }
 
 fn append_transient_user_reminder(messages: &mut Vec<AgentMessage>, reminder: String) {
@@ -3485,6 +3575,10 @@ async fn collect_stream_events(
     let mut stop_reason = StopReason::Stop;
     let mut saw_any_event = false;
     let mut emitted_visible_output = false;
+    let mut saw_done = false;
+    // A tool call only becomes executable once its arguments finished streaming. Blocks that
+    // never see `ToolCallEnd` are incomplete and must not be dispatched.
+    let mut completed_tool_calls: HashSet<usize> = HashSet::new();
 
     loop {
         let idle_limit = if saw_any_event {
@@ -3508,6 +3602,9 @@ async fn collect_stream_events(
             }
             _ = tokio::time::sleep(idle_limit) => {
                 let secs = idle_limit.as_secs();
+                let mut u = usage.take().unwrap_or_default();
+                u.duration_ms = Some(stream_started.elapsed().as_millis() as u64);
+                u.ttft_ms = first_token_ms;
                 return StreamCollectOutcome::Error {
                     message: if saw_any_event {
                         format!("Model stream stalled with no events for {secs}s")
@@ -3517,6 +3614,13 @@ async fn collect_stream_events(
                     retryable: true,
                     retry_after_ms: None,
                     emitted_output: emitted_visible_output,
+                    partial: Some(finalize_assistant_msg(
+                        model,
+                        blocks,
+                        max_idx,
+                        Some(u),
+                        StopReason::Error,
+                    )),
                 };
             }
             item = rx.recv() => item,
@@ -3653,6 +3757,7 @@ async fn collect_stream_events(
                 emitted_visible_output = true;
             }
             LlmStreamEvent::ToolCallEnd { content_index } => {
+                completed_tool_calls.insert(content_index);
                 if let Some(PartialBlock::ToolCall { id, name, json_buf }) =
                     blocks.get(&content_index)
                 {
@@ -3669,6 +3774,31 @@ async fn collect_stream_events(
             }
             LlmStreamEvent::Done { stop_reason: sr } => {
                 stop_reason = sr;
+                saw_done = true;
+                let unfinished = blocks.iter().any(|(idx, block)| {
+                    matches!(block, PartialBlock::ToolCall { .. })
+                        && !completed_tool_calls.contains(idx)
+                });
+                if unfinished {
+                    let mut u = usage.take().unwrap_or_default();
+                    u.duration_ms = Some(stream_started.elapsed().as_millis() as u64);
+                    u.ttft_ms = first_token_ms;
+                    return StreamCollectOutcome::Error {
+                        message:
+                            "Model stream ended before a tool call finished streaming arguments"
+                                .to_string(),
+                        retryable: true,
+                        retry_after_ms: None,
+                        emitted_output: emitted_visible_output,
+                        partial: Some(finalize_assistant_msg(
+                            model,
+                            blocks,
+                            max_idx,
+                            Some(u),
+                            StopReason::Error,
+                        )),
+                    };
+                }
                 break;
             }
             LlmStreamEvent::Error {
@@ -3676,11 +3806,21 @@ async fn collect_stream_events(
                 retryable,
                 retry_after_ms,
             } => {
+                let mut u = usage.take().unwrap_or_default();
+                u.duration_ms = Some(stream_started.elapsed().as_millis() as u64);
+                u.ttft_ms = first_token_ms;
                 return StreamCollectOutcome::Error {
                     message,
                     retryable,
                     retry_after_ms,
                     emitted_output: emitted_visible_output,
+                    partial: Some(finalize_assistant_msg(
+                        model,
+                        blocks,
+                        max_idx,
+                        Some(u),
+                        StopReason::Error,
+                    )),
                 };
             }
         }
@@ -3698,6 +3838,24 @@ async fn collect_stream_events(
             Some(final_usage),
             StopReason::Aborted,
         ));
+    }
+
+    if !saw_done {
+        // The channel closed without a terminal event: treat this as a failed stream instead
+        // of a successful turn, so partially streamed tool calls are never dispatched.
+        return StreamCollectOutcome::Error {
+            message: "Model stream ended before completion".to_string(),
+            retryable: true,
+            retry_after_ms: None,
+            emitted_output: emitted_visible_output,
+            partial: Some(finalize_assistant_msg(
+                model,
+                blocks,
+                max_idx,
+                Some(final_usage),
+                StopReason::Error,
+            )),
+        };
     }
 
     StreamCollectOutcome::Success(finalize_assistant_msg(
@@ -4306,6 +4464,65 @@ mod tests {
         match outcome {
             StreamCollectOutcome::Error { emitted_output, .. } => assert!(!emitted_output),
             other => panic!("expected Error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_without_done_never_reports_success() {
+        // The provider channel closed after a partial text and a half-streamed tool call.
+        // Treating this as success would dispatch a tool call whose arguments never finished.
+        let outcome = collect(vec![
+            LlmStreamEvent::TextDelta {
+                content_index: 0,
+                delta: "partial".to_string(),
+            },
+            LlmStreamEvent::ToolCallStart {
+                content_index: 1,
+                id: "tc_unfinished".to_string(),
+                name: "bash".to_string(),
+            },
+            LlmStreamEvent::ToolCallArgsDelta {
+                content_index: 1,
+                partial_json: "{\"command\":\"echo hi\"}".to_string(),
+            },
+        ])
+        .await;
+        match outcome {
+            StreamCollectOutcome::Error {
+                partial: Some(AgentMessage::Assistant { content, .. }),
+                ..
+            } => assert!(
+                content.iter().any(
+                    |part| matches!(part, AssistantContentPart::Text { text } if text == "partial")
+                ),
+                "partial text must survive for persistence"
+            ),
+            other => panic!("channel close without Done must be an Error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn done_with_unfinished_tool_call_is_error_not_success() {
+        let outcome = collect(vec![
+            LlmStreamEvent::ToolCallStart {
+                content_index: 0,
+                id: "tc_unfinished".to_string(),
+                name: "bash".to_string(),
+            },
+            LlmStreamEvent::ToolCallArgsDelta {
+                content_index: 0,
+                partial_json: "{\"command\":".to_string(),
+            },
+            LlmStreamEvent::Done {
+                stop_reason: StopReason::ToolUse,
+            },
+        ])
+        .await;
+        match outcome {
+            StreamCollectOutcome::Error { message, .. } => {
+                assert!(message.contains("tool call finished"));
+            }
+            other => panic!("unfinished tool call must not be executable, got {other:?}"),
         }
     }
 

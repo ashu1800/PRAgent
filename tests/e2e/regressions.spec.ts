@@ -417,9 +417,23 @@ test("Ctrl+Shift+M/I/E open menus and number keys select options", async ({ page
   await page.keyboard.press("Control+Shift+M");
   const permMenu = page.getByRole("menu").last();
   await expect(permMenu).toBeVisible();
+  await page.evaluate(() => {
+    const app = window as unknown as {
+      __TAURI_INTERNALS__: { invoke: (cmd: string, args?: { settings?: unknown }) => Promise<unknown> };
+      permissionPatch?: unknown;
+    };
+    const ipc = app.__TAURI_INTERNALS__;
+    const invoke = ipc.invoke.bind(ipc);
+    ipc.invoke = (cmd, args) => {
+      if (cmd === "config_save_settings") app.permissionPatch = args?.settings;
+      return invoke(cmd, args);
+    };
+  });
   await page.keyboard.press("1");
   await expect(permMenu).toBeHidden();
   expect(await callCount(page, "config_save_settings")).toBe(1);
+  expect(await page.evaluate(() => (window as unknown as { permissionPatch?: unknown }).permissionPatch))
+    .toEqual({ permissionMode: "readOnly" });
 
   await page.keyboard.press("Control+Shift+I");
   const modelMenu = page.getByRole("menu").last();

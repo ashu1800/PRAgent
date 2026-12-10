@@ -506,17 +506,87 @@ impl PiSettings {
 }
 
 pub fn load_settings(path: &Path) -> AppResult<PiSettings> {
-    let content = match std::fs::read_to_string(path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(PiSettings::default());
-        }
-        Err(error) => return Err(error.into()),
-    };
-    if content.trim().is_empty() {
-        return Ok(PiSettings::default());
+    let content = read_settings_text(path)?;
+    Ok(serde_json::from_str(settings_json(&content))?)
+}
+
+fn read_settings_text(path: &Path) -> AppResult<String> {
+    match std::fs::read_to_string(path) {
+        Ok(content) => Ok(content),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(error.into()),
     }
-    Ok(serde_json::from_str(&content)?)
+}
+
+fn settings_json(content: &str) -> &str {
+    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
+    if content.trim().is_empty() {
+        "{}"
+    } else {
+        content
+    }
+}
+
+/// 在跨进程锁内合并全局设置。锁文件独立于会被原子替换的设置文件。
+pub(crate) fn update_global_settings(
+    path: &Path,
+    make_patch: impl FnOnce(&PiSettings) -> serde_json::Value,
+) -> AppResult<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let lock_file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(parent.join(".settings.lock"))?;
+    lock_file.lock()?;
+
+    let content = read_settings_text(path)?;
+    let json = settings_json(&content);
+    let current: PiSettings = serde_json::from_str(json)?;
+    let mut document: serde_json::Value = serde_json::from_str(json)?;
+    if !document.is_object() {
+        return Err(crate::error::AppError::Config(
+            "Global settings must be a JSON object".into(),
+        ));
+    }
+    let patch = make_patch(&current);
+    let fields = patch.as_object().ok_or_else(|| {
+        crate::error::AppError::InvalidArg("Settings patch must be a JSON object".into())
+    })?;
+    if fields.is_empty() {
+        return Ok(());
+    }
+    merge_settings_patch(&mut document, patch);
+    // 校验结果，同时保留其他客户端或更新版本写入的未知字段。
+    PiSettings::deserialize(&document)?;
+    let json = serde_json::to_vec_pretty(&document)?;
+    crate::config::write_file_atomic(path, &json)
+}
+
+fn merge_settings_patch(target: &mut serde_json::Value, patch: serde_json::Value) {
+    use serde_json::Value;
+    let Value::Object(fields) = patch else {
+        *target = patch;
+        return;
+    };
+    if !target.is_object() {
+        *target = Value::Object(Default::default());
+    }
+    let target = target
+        .as_object_mut()
+        .expect("target was initialized as an object");
+    for (key, value) in fields {
+        if value.is_null() {
+            target.remove(&key);
+        } else {
+            merge_settings_patch(target.entry(key).or_insert(Value::Null), value);
+        }
+    }
 }
 
 pub fn load_project_settings(
@@ -629,4 +699,72 @@ pub fn merge_settings(global: &PiSettings, project: Option<&PiSettings>) -> PiSe
         merged.retry = Some(base);
     }
     merged
+}
+
+#[cfg(test)]
+mod patch_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn global_patches_preserve_unrelated_settings_and_bom_files() {
+        let dir = std::env::temp_dir().join(format!("pragent-settings-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let initial = json!({
+            "permissionMode": "readOnly",
+            "shellPath": "example-shell",
+            "timeline": {"enabled": true, "progressDecimals": 2, "futureFlag": true},
+            "extensions": ["example"],
+            "customRules": {"selectedWorkspaceFiles": {"other": ["rules.md"]}}
+        });
+        std::fs::write(&path, format!("\u{feff}{initial}")).unwrap();
+        assert_eq!(
+            load_settings(&path).unwrap().permission_mode.as_deref(),
+            Some("readOnly")
+        );
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                update_global_settings(&path, |_| {
+                    json!({
+                        "customRules": {"selectedWorkspaceFiles": {"this": ["AGENTS.md"]}}
+                    })
+                })
+                .unwrap();
+            });
+            scope.spawn(|| {
+                update_global_settings(&path, |_| {
+                    json!({
+                        "timeline": {"progressDecimals": 3}, "shellPath": null
+                    })
+                })
+                .unwrap();
+            });
+        });
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved,
+            json!({
+                "permissionMode": "readOnly",
+                "timeline": {"enabled": true, "progressDecimals": 3, "futureFlag": true},
+                "extensions": ["example"],
+                "customRules": {"selectedWorkspaceFiles": {"other": ["rules.md"], "this": ["AGENTS.md"]}}
+            })
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn global_patch_leaves_unreadable_settings_unchanged() {
+        let dir = std::env::temp_dir().join(format!("pragent-settings-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let malformed = br#"{"permissionMode":"readOnly","timeline": "#;
+        std::fs::write(&path, malformed).unwrap();
+        assert!(update_global_settings(&path, |_| json!({"customRules": {}})).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), malformed);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

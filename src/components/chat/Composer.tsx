@@ -94,6 +94,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const rulesOverview = useRulesStore((s) => s.overview);
   const { model: activeModelObj, contextStats } = useSessionModelContext();
   const isRunning = useSessionStore((s) => s.isRunning);
+  const liveInlineBash = useSessionStore((s) => Boolean(s.liveInlineBash));
   const text = useSessionStore((s) => s.composerDraft);
   const setText = useSessionStore((s) => s.setComposerDraft);
   const abortRun = useSessionStore((s) => s.abortRun);
@@ -181,7 +182,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const selectPermissionMode = async (nextPerm: PermissionPolicy) => {
     try {
       await saveSettings(
-        { ...(bundle?.globalSettings || {}), permissionMode: nextPerm },
+        { permissionMode: nextPerm },
         "global",
         useWorkspaceStore.getState().projectCwd || undefined
       );
@@ -347,6 +348,7 @@ export const Composer: React.FC<ComposerProps> = ({
   );
 
   const trimmedLeft = text.trimStart();
+  const inlineBashRunning = isRunning && liveInlineBash;
   const inlineBashMode: "excluded" | "context" | null = !isRunning
     ? trimmedLeft.startsWith("!!")
       ? "excluded"
@@ -381,7 +383,7 @@ export const Composer: React.FC<ComposerProps> = ({
       );
     }
   };
-  const showStopButton = isRunning && !hasDraft;
+  const showStopButton = isRunning && (!hasDraft || inlineBashRunning);
   const heroFallbackModel = !hasSession
     ? (lastProvider && lastModelId
         ? allModels.find((m) => m.provider === lastProvider && m.id === lastModelId)
@@ -692,7 +694,7 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const actionControls = (
     <div className="flex items-center gap-1.5 shrink-0">
-      {isRunning && hasDraft && (
+      {isRunning && hasDraft && !inlineBashRunning && (
         <div role="radiogroup" aria-label={t("composer.sendTip")} className="inline-flex h-7 items-center rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-surface p-0.5 text-[11px]">
           <Tooltip content={t("composer.steerTip")}>
             <button

@@ -68,6 +68,39 @@ test("collapses extra queued prompts and toggles the full preview", async ({ pag
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
 });
 
+test("interrupts the current run and immediately sends only the selected queued message", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const composer = page.locator("[data-composer-input]");
+  const question = page.getByRole("form", { name: /Agent 提问/ });
+  const dock = page.getByTestId("queue-dock");
+  const unsent = page.getByRole("region", { name: "未发送的消息" });
+  const first = "保留第一条排队消息";
+  const selected = "立即发送第二条排队消息";
+
+  await composer.fill("测试问答");
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await expect(question).toBeVisible();
+  await composer.fill(first);
+  await composer.press("Enter");
+  await expect(dock.getByText(first, { exact: true })).toBeVisible();
+  await composer.fill(selected);
+  await composer.press("Alt+Enter");
+  await dock.getByTestId("queue-preview-toggle").click();
+  await composer.fill("独立草稿");
+
+  const row = dock.locator(".queue-item").filter({ hasText: selected });
+  await row.getByRole("button", { name: "中断并立即发送" }).click();
+  await expect(question).toHaveCount(0);
+  await expect(unsent.getByText(first, { exact: true })).toBeVisible();
+  await expect(dock.getByText(selected, { exact: true })).toHaveCount(0);
+  await expect(page.getByText(selected, { exact: true })).toHaveCount(1);
+  await expect(page.getByText(first, { exact: true })).toHaveCount(1);
+  await expect(composer).toHaveText("独立草稿");
+  expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls.filter((cmd) =>
+    cmd === "agent_abort" || cmd === "agent_send_recovered"
+  ))).toEqual(["agent_abort", "agent_send_recovered"]);
+});
+
 test("stopping an active run keeps both queue modes without adding conversation messages", async ({ page }) => {
   await page.goto("/?scenario=session");
   const composer = page.locator("[data-composer-input]");

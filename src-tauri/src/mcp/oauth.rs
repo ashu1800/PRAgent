@@ -15,7 +15,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use crate::config::auth::{protect_local_secret, read_local_secret};
-use crate::config::oauth::{compute_s256_challenge, generate_pkce_verifier};
+use crate::config::pkce::{compute_s256_challenge, generate_pkce_verifier};
 use crate::config::write_file_atomic_private;
 use crate::error::{AppError, AppResult};
 

@@ -126,8 +126,8 @@ export const api = {
     );
   },
 
-  agentAbort(sessionId: string): Promise<void> {
-    return invoke("agent_abort", { sessionId });
+  agentAbort(sessionId: string, queuedInput?: { runId: string; itemId: string }): Promise<void> {
+    return invoke("agent_abort", { sessionId, queuedInput });
   },
 
   /**
@@ -468,17 +468,6 @@ export const api = {
 
   configSaveAuthKey(provider: string, apiKey: string | null): Promise<void> {
     return invoke("config_save_auth_key", { provider, apiKey });
-  },
-
-  authOauthLogin(params: {
-    providerId: string;
-    authUrl: string;
-    tokenUrl: string;
-    clientId: string;
-    clientSecret?: string;
-    scopes?: string;
-  }): Promise<{ provider: string; expiresAt?: number; hasRefreshToken: boolean }> {
-    return invoke("auth_oauth_login", { params });
   },
 
   authLogout(provider: string): Promise<void> {

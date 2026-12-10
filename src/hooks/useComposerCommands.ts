@@ -63,6 +63,7 @@ export function useComposerCommands({
   const locale = useAppStore((s) => s.locale);
   const sessions = useSessionStore((s) => s.sessions);
   const isRunning = useSessionStore((s) => s.isRunning);
+  const liveInlineBash = useSessionStore((s) => Boolean(s.liveInlineBash));
   const sendPrompt = useSessionStore((s) => s.sendPrompt);
   const runInlineBash = useSessionStore((s) => s.runInlineBash);
   const setPlanMode = useSessionStore((s) => s.setPlanMode);
@@ -129,6 +130,13 @@ export function useComposerCommands({
     const raw = text.trim();
     if (!raw && images.length === 0) return;
     if (submittingRef.current) return;
+    // Inline shell runs own the session slot with `accepts_queued_inputs = false`; offering
+    // steer/follow-up here would clear the draft and then fail on the backend. Keep the
+    // stop control as the only action until the command finishes.
+    if (liveInlineBash) {
+      flashNotice(t("bash.running"), true);
+      return;
+    }
     submittingRef.current = true;
 
     const originSessionId = current?.sessionId;

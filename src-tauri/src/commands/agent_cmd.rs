@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chrono::Utc;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tauri::ipc::Channel;
 use tauri::State;
@@ -18,7 +18,7 @@ use crate::agent::user_question::{self, UserQuestionReply};
 use crate::config::models::{build_resolved_providers, find_resolved_model, load_models_config};
 use crate::config::paths::PiPaths;
 use crate::config::settings::{
-    load_project_settings, load_settings, merge_settings, save_settings, ThinkingLevel,
+    load_project_settings, load_settings, merge_settings, update_global_settings, ThinkingLevel,
 };
 use crate::error::{AppError, AppResult};
 use crate::llm::{AgentMessage, ImageAttachment, ToolResultContentPart, UserContentPart};
@@ -225,11 +225,14 @@ pub async fn agent_send_recovered(
             "Send recovered messages after the current run finishes".into(),
         ));
     };
+    let lease = mgr.try_acquire_run_lease()?;
+    mgr.refresh_from_disk()?;
     let saved = mgr.consume_recovered_input(&item_id)?.ok_or_else(|| {
         AppError::NotFound("This saved input is no longer available on the current branch".into())
     })?;
     let run_id = uuid::Uuid::new_v4().to_string();
     let handle = ActiveRunHandle::new(run_id.clone());
+    handle.set_run_lease(lease);
     handle.set_sink(EventSink::Tauri(on_event.clone()));
     entry.insert(handle.clone());
     let run_id_ret = run_id.clone();
@@ -250,15 +253,57 @@ pub async fn agent_send_recovered(
     })
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedInterrupt {
+    run_id: String,
+    item_id: String,
+}
+
+fn cancel_for_queued_input(
+    mgr: &mut crate::session::manager::SessionManager,
+    handle: &ActiveRunHandle,
+    target: &QueuedInterrupt,
+) -> AppResult<()> {
+    if handle.run_id != target.run_id || handle.cancel.is_cancelled() {
+        return Err(AppError::Session(
+            "The queued message's run is no longer active".into(),
+        ));
+    }
+    if !mgr.has_queued_input_for_run(&target.run_id, &target.item_id)? {
+        return Err(AppError::NotFound(
+            "The message is no longer queued in this run".into(),
+        ));
+    }
+    // 与运行器消费队列使用同一把会话锁，取消后旧运行不能取走这条消息。
+    handle.cancel.cancel();
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn agent_abort(
     state: State<'_, Arc<AppRuntimeState>>,
     session_id: String,
+    queued_input: Option<QueuedInterrupt>,
 ) -> AppResult<()> {
-    let handle = state
-        .active_runs
-        .get(&session_id)
-        .map(|entry| entry.value().clone());
+    let handle = if let Some(target) = queued_input {
+        let session = loaded_session(&state, &session_id)?;
+        let mut mgr = session.lock().await;
+        let handle = state
+            .active_runs
+            .get(&session_id)
+            .map(|entry| entry.value().clone())
+            .ok_or_else(|| {
+                AppError::Session("The queued message's run is no longer active".into())
+            })?;
+        cancel_for_queued_input(&mut mgr, &handle, &target)?;
+        Some(handle)
+    } else {
+        state
+            .active_runs
+            .get(&session_id)
+            .map(|entry| entry.value().clone())
+    };
     let Some(handle) = handle else {
         // The root run may have already failed while children kept running. Those
         // children have no stop button in the UI, so abort them here as well.
@@ -382,7 +427,7 @@ pub async fn agent_set_thinking(
         .ok_or_else(|| AppError::NotFound(format!("Session not loaded: {session_id}")))?;
 
     let paths = PiPaths::resolve();
-    let mut global = load_settings(&paths.global_settings_path())?;
+    let global = load_settings(&paths.global_settings_path())?;
     let models_cfg = load_models_config(&paths.models_path()).unwrap_or_default();
     let resolved_providers = build_resolved_providers(&models_cfg);
 
@@ -412,8 +457,10 @@ pub async fn agent_set_thinking(
 
     if !active_provider.is_empty() && !active_model_id.is_empty() {
         let key = format!("{active_provider}/{active_model_id}");
-        global.model_thinking_levels.insert(key, level);
-        save_settings(&paths.global_settings_path(), &global)?;
+        update_global_settings(
+            &paths.global_settings_path(),
+            |_| serde_json::json!({ "modelThinkingLevels": { (key): level } }),
+        )?;
     }
 
     Ok(())
@@ -609,6 +656,12 @@ pub async fn agent_run_inline_bash(
         ));
     }
 
+    let _lease = {
+        let mut mgr = session_arc.lock().await;
+        let lease = mgr.try_acquire_run_lease()?;
+        mgr.refresh_from_disk()?;
+        lease
+    };
     let run_id = uuid::Uuid::new_v4().to_string();
     let mut handle = ActiveRunHandle::new(run_id.clone());
     handle.accepts_queued_inputs = false;
@@ -642,6 +695,7 @@ pub async fn agent_run_inline_bash(
         shell_path_override: effective.shell_path,
         output_tx: Some(out_tx),
         allow_outside_workspace: false,
+        strict_workspace_reads: false,
         file_rewind: None,
         jobs: None,
         web_search: None,
@@ -913,4 +967,40 @@ pub(crate) fn is_read_only_permission(mode: Option<&str>) -> bool {
         mode.map(|m| m.trim().to_ascii_lowercase()).as_deref(),
         Some("readonly" | "read_only" | "read-only")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::manager::SessionManager;
+
+    #[test]
+    fn interrupt_checks_the_run_and_item_without_consuming_the_queue() {
+        let mut mgr = SessionManager::create_in_memory(
+            Path::new("."),
+            "test",
+            "model",
+            ThinkingLevel::Off,
+            None,
+        )
+        .unwrap();
+        let handle = ActiveRunHandle::new("current".into());
+        let item = QueuedInput::new("selected".into(), vec![], "followUp");
+        mgr.enqueue_input(&handle.run_id, item.clone()).unwrap();
+        let mut target = QueuedInterrupt {
+            run_id: "stale".into(),
+            item_id: item.id.clone(),
+        };
+        assert!(cancel_for_queued_input(&mut mgr, &handle, &target).is_err());
+        target.run_id = handle.run_id.clone();
+        target.item_id = "missing".into();
+        assert!(cancel_for_queued_input(&mut mgr, &handle, &target).is_err());
+        assert!(!handle.cancel.is_cancelled());
+
+        target.item_id = item.id.clone();
+        cancel_for_queued_input(&mut mgr, &handle, &target).unwrap();
+        assert!(handle.cancel.is_cancelled());
+        assert_eq!(mgr.recovered_inputs(None)[0].id, item.id);
+        assert!(cancel_for_queued_input(&mut mgr, &handle, &target).is_err());
+    }
 }

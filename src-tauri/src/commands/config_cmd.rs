@@ -13,7 +13,7 @@ use crate::config::models::{
 };
 use crate::config::paths::PiPaths;
 use crate::config::project_trust::ProjectTrust;
-use crate::config::settings::{load_settings, save_settings, PiSettings};
+use crate::config::settings::{load_settings, save_settings, update_global_settings, PiSettings};
 use crate::config::ui_prefs::{save_ui_prefs, UiPreferences};
 use crate::config::{load_config_bundle, ConfigBundle};
 use crate::error::{AppError, AppResult};
@@ -35,44 +35,45 @@ pub async fn config_get_startup_options(
 
 #[tauri::command]
 pub async fn config_save_settings(
-    settings: PiSettings,
+    settings: serde_json::Map<String, serde_json::Value>,
     scope: String,
     cwd: Option<String>,
 ) -> AppResult<()> {
     let paths = PiPaths::resolve();
-    let target = if scope == "project" {
-        let dir = cwd
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| AppError::InvalidArg("cwd required for project scope".to_string()))?;
-        let cwd = PathBuf::from(dir);
-        let trust = ProjectTrust::inspect(&paths, &cwd)?;
-        let root = trust.trusted_root().ok_or_else(|| {
-            AppError::Config("Trust this workspace before saving project settings".into())
-        })?;
-        crate::workspace::ensure_write_path_within_workspace(
-            root,
-            &paths.project_settings_path(&cwd),
-        )?
-    } else {
-        paths.global_settings_path()
-    };
-    let mut settings = settings;
-    if scope == "project" {
-        // Keep the on-disk project file honest with `merge_settings`, which ignores these
-        // privileged fields for all projects; storing them would only mislead readers.
-        settings.permission_mode = None;
-        settings.shell_path = None;
-        settings.bash_auto_background_secs = None;
-        settings.default_tools = None;
-        settings.subagent = None;
-        settings.web_search = None;
-        settings.default_max_goal_rounds = None;
-        settings.project_doc_max_bytes = None;
-        settings.project_doc_fallback_filenames = None;
-        settings.enable_codex_global_guidance = None;
-        settings.custom_rules = None;
-        settings.progress_rules = None;
+    if scope == "global" {
+        return update_global_settings(&paths.global_settings_path(), |_| {
+            serde_json::Value::Object(settings)
+        });
     }
+    if scope != "project" {
+        return Err(AppError::InvalidArg("Unknown settings scope".into()));
+    }
+    let cwd = cwd
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| AppError::InvalidArg("cwd required for project scope".to_string()))?;
+    let trust = ProjectTrust::inspect(&paths, &cwd)?;
+    let root = trust.trusted_root().ok_or_else(|| {
+        AppError::Config("Trust this workspace before saving project settings".into())
+    })?;
+    let target = crate::workspace::ensure_write_path_within_workspace(
+        root,
+        &paths.project_settings_path(&cwd),
+    )?;
+    let mut settings: PiSettings = serde_json::from_value(serde_json::Value::Object(settings))?;
+    // 与 merge_settings 保持一致：项目配置不能写入这些全局字段。
+    settings.permission_mode = None;
+    settings.shell_path = None;
+    settings.bash_auto_background_secs = None;
+    settings.default_tools = None;
+    settings.subagent = None;
+    settings.web_search = None;
+    settings.default_max_goal_rounds = None;
+    settings.project_doc_max_bytes = None;
+    settings.project_doc_fallback_filenames = None;
+    settings.enable_codex_global_guidance = None;
+    settings.custom_rules = None;
+    settings.progress_rules = None;
     save_settings(&target, &settings)
 }
 
@@ -991,19 +992,6 @@ pub(crate) fn collect_doctor_report(cwd: Option<&str>) -> DoctorReport {
 #[tauri::command]
 pub async fn resources_list(cwd: String) -> AppResult<ResourcesBundle> {
     Ok(load_resources(&PathBuf::from(cwd)))
-}
-
-#[tauri::command]
-pub async fn auth_oauth_login(
-    app: tauri::AppHandle,
-    params: crate::config::oauth::OAuthLoginParams,
-) -> AppResult<crate::config::oauth::OAuthLoginResult> {
-    use tauri_plugin_opener::OpenerExt;
-    let paths = PiPaths::resolve();
-    crate::config::oauth::run_oauth_pkce_login(&paths.auth_path(), &params, |auth_url| {
-        let _ = app.opener().open_url(auth_url, None::<&str>);
-    })
-    .await
 }
 
 #[tauri::command]

@@ -22,7 +22,7 @@
 ### 1.2 明确排除（Out of Scope）
 - 不复刻 Pi 的 `extensions/` 动态 TypeScript/JS 插件加载器、`packages` npm/git 插件安装器、Extension UI 协议。
 - 不复刻 DSH 的 Cordis 插件内核与插件市场。
-- 不复刻 OAuth 浏览器 PKCE 订阅登录（一期聚焦 API Key + 环境变量 + `auth.json` 的 `api_key` 类型，预留 `oauth` 类型兼容反序列化避免报错）。
+- 模型提供商不提供 OAuth 浏览器 PKCE 订阅登录：仅支持 API Key、环境变量与 `auth.json` 的 `api_key` 类型。旧 `auth.json` 中已有的 `oauth` 条目仍可反序列化并原样写回，但不会用于认证，也不会迁移令牌；MCP OAuth 不受影响。
 - 工具执行不弹窗阻塞审批（保持 Pi 默认直通执行）。
 
 ---
