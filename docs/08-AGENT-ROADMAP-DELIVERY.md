@@ -22,3 +22,13 @@
 - [x] **正式发布**。完整门禁通过后推送 `v0.4.11`；[跨平台发布 CI](https://github.com/ashu1800/PRAgent/actions/runs/46556049124) 全绿，[GitHub Latest](https://github.com/ashu1800/PRAgent/releases/tag/v0.4.11) 已核验。Windows、macOS 双架构和 Linux 的安装包与更新包齐全，`latest.json` 的 11 个条目均匹配已上传的更新包及签名。发布范围不含 MCP Apps 互动功能。
 
 报告明确暂缓的插件热插拔、插件市场、Web／手机远控、生成式 UI、自动长期记忆和自动 PR 写操作，不作为本轮交付项。仅在有可验证需求时评估报告中提到的其他 OAuth 兼容方式、全量索引和逐块暂存，不把评估写成已实现。
+
+## 下一阶段：本地编码与交付
+
+| 优先级 | 待办 | 验收标准 |
+| --- | --- | --- |
+| P0 | Agent 语义导航（已通过定向验收） | 用真实 `gopls` 通过 `code_navigate` 检查 `A.Run`、`B.Run`：各自的定义和引用均精确到文件、行、列。信任、坐标、缺服务与只读权限回归通过。复测：`cargo test --manifest-path src-tauri/Cargo.toml --lib agent_entry_resolves_same_name_go_symbols_without_revision -- --ignored`（需要 Go 和 gopls）。 |
+| P0 | 按任务验收（已实现） | Agent 用 `record_verification` 在收据中记录复现输入、修前/修后结果与状态；面板按通过／未通过／未验证展示。记录是 Agent 自述，不会自动重跑命令。覆盖：收据采集单测、工具参数单测。 |
+
+| P1 | 可靠接手长任务（已实现首版） | 本地后台 Shell 作业写入会话级日志；重启后未正常结束的作业显示「结果未知」并可查看日志尾部，不接管进程、不自动重放。范围仅限本机后台 Shell 作业；临时日志可能超过 24 小时被清理，Agent 会话本身仍不跨重启续跑。 |
+| P1 | 从本地改动到团队审查 | 按已审查的提交和测试证据形成交付草稿；推送与创建 Draft PR 需显式确认。 |
