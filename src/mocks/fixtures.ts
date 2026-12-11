@@ -219,6 +219,7 @@ export function buildConfig(theme: MockTheme): ConfigBundle {
     modelsConfig: {
       providers: {
         [MOCK_PROVIDER]: {
+          name: "Mock",
           baseUrl: "https://example.invalid",
           api: "anthropic-messages",
           models: [{

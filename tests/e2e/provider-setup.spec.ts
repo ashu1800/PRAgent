@@ -1,52 +1,282 @@
 import { expect, test } from "@playwright/test";
 
-test("provider setup keeps connections and draft generation results separate", async ({ page }) => {
+test("manual provider setup supports model catalog import and creation", async ({ page }) => {
   await page.goto("/?scenario=session");
   await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "设置" });
   await settings.getByRole("button", { name: "模型", exact: true }).click();
   await settings.getByRole("button", { name: /添加.*服务商|添加.*提供商/ }).click();
-  const template = settings.getByRole("combobox", { name: /配置模板/ });
-  const address = settings.getByRole("textbox", { name: /API.*地址/ });
-  const key = settings.getByLabel("API 密钥", { exact: true });
-  const catalog = settings.getByRole("button", { name: "测试连接" });
-  const generate = settings.getByRole("button", { name: "测试生成" });
+  const providerDialog = page.getByRole("dialog", { name: "添加自定义提供商", exact: true });
+  const modelFetch = providerDialog.getByRole("button", { name: "获取可用模型" });
   const calls = () => page.evaluate(() => window.__PRAGENT_MOCK__?.calls ?? []);
 
-  await template.selectOption("openai");
-  await expect(settings.getByRole("textbox", { name: "Provider ID" })).toHaveValue("openai-api");
-  await expect(address).toHaveValue("https://api.openai.com/v1");
-  await key.fill("bad-key");
-  await catalog.click();
-  await expect(settings.getByRole("status")).toContainText("拒绝访问模型列表（HTTP 401）");
-
-  await template.selectOption("ollama");
-  await expect(key).toHaveValue("");
-  await expect(settings.getByRole("status")).toHaveCount(0);
-  await expect(address).toHaveValue("http://127.0.0.1:11434/v1");
-  expect((await calls()).filter((call) => call === "config_test_provider")).toHaveLength(1);
-
-  await address.fill("http://127.0.0.1:11435/v1");
-  await catalog.click();
-  await expect(settings.getByRole("status")).toContainText("尚不能据此判断模型可用");
-  await settings.getByRole("button", { name: "添加模型", exact: true }).click();
-  const model = settings.getByPlaceholder("模型 ID，如 gpt-4o");
-  await model.fill("denied-model");
-  await generate.click();
-  await expect(settings.getByText("生成探测失败，请检查模型与凭据配置。")).toBeVisible();
-  await expect(settings.getByRole("status").filter({ hasText: "模型列表可访问：" })).toBeVisible();
-
-  await settings.getByRole("button", { name: "获取可用模型" }).click();
+  await expect(providerDialog.getByText(/连接中转站、自部署服务/)).toHaveCount(0);
+  await expect(providerDialog.getByRole("combobox", { name: "配置模板" })).toHaveCount(0);
+  await providerDialog.getByRole("textbox", { name: "Provider ID", exact: true }).fill("ollama-api");
+  await providerDialog.getByRole("textbox", { name: "显示名称", exact: true }).fill("Ollama");
+  await providerDialog.getByRole("textbox", { name: "API 地址", exact: true }).fill("http://127.0.0.1:11434/v1");
+  await expect(providerDialog.getByRole("combobox", { name: "API 协议", exact: true })).toHaveValue("openai-completions");
+  await expect(providerDialog.getByRole("button", { name: "测试连接" })).toHaveCount(0);
+  await expect(providerDialog.getByRole("button", { name: "测试生成" })).toHaveCount(0);
+  await modelFetch.click();
   const importDialog = page.getByRole("dialog", { name: "选择要导入的模型" });
   await expect(importDialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(importDialog).toHaveCount(0);
+  await expect(modelFetch).toBeFocused();
+  await modelFetch.click();
   await importDialog.getByRole("button", { name: /导入所选/ }).click();
   await expect(importDialog).toHaveCount(0);
-  await settings.getByRole("combobox", { name: "选择要验证的草稿模型" }).selectOption("mock-sonnet");
-  await generate.click();
-  await expect(settings.getByText("收到模型文本（42 ms）")).toBeVisible();
-  await address.fill("http://127.0.0.1:11435/invalid-catalog");
-  await expect(settings.getByText("收到模型文本（42 ms）")).toHaveCount(0);
-  await catalog.click();
-  await expect(settings.getByText(/端点已响应，但未返回此协议的有效模型列表/)).toBeVisible();
-  expect((await calls()).some((call) => call === "config_save_models" || call === "config_save_auth_key")).toBe(false);
+  await expect(providerDialog.getByRole("textbox", { name: "模型 ID" })).toHaveCount(3);
+  await expect(providerDialog.getByRole("textbox", { name: "模型 ID" }).first()).toHaveValue("mock-sonnet");
+  const ipcCalls = await calls();
+  expect(ipcCalls).toContain("config_fetch_models");
+  expect(ipcCalls).not.toContain("config_save_models");
+  expect(ipcCalls).not.toContain("config_save_auth_key");
+
+  await providerDialog.getByRole("button", { name: "创建提供商" }).click();
+  await expect(providerDialog).toHaveCount(0);
+  await expect(settings.getByRole("switch", { name: "启用 Ollama" })).toBeChecked();
+  const editor = page.getByRole("dialog", { name: "编辑提供商 Ollama", exact: true });
+  await expect(editor.getByRole("button", { name: "Mock Sonnet", exact: true })).toBeVisible();
+  await expect(editor.getByRole("textbox", { name: "Provider ID" })).toHaveValue("ollama-api");
+  expect(await calls()).toContain("config_save_models");
+});
+
+for (const theme of ["light", "dark"] as const) {
+  test(`add provider dialog requires explicit dismissal in ${theme} theme`, async ({ page }) => {
+    await page.setViewportSize({ width: 800, height: 500 });
+    await page.goto(`/?scenario=session&theme=${theme}`);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "设置", exact: true });
+    await settings.getByRole("button", { name: "模型", exact: true }).click();
+    const addButton = settings.getByRole("button", { name: "添加自定义提供商", exact: true });
+    await addButton.click();
+
+    const dialog = page.getByRole("dialog", { name: "添加自定义提供商", exact: true });
+    const providerId = dialog.getByRole("textbox", { name: "Provider ID", exact: true });
+    const close = dialog.getByRole("button", { name: "关闭", exact: true });
+    const cancel = dialog.getByRole("button", { name: "取消", exact: true });
+    await expect(settings.getByRole("textbox", { name: "Provider ID" })).toHaveCount(0);
+    await expect(dialog).toHaveCSS("background-color", await settings.evaluate((el) => getComputedStyle(el).backgroundColor));
+    await expect(providerId).toBeFocused();
+    await providerId.fill("remember-draft");
+    await page.mouse.click(5, 5);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("ControlOrMeta+,");
+    await expect(providerId).toHaveValue("remember-draft");
+    await expect(providerId).toBeFocused();
+    await expect(settings).toBeVisible();
+
+    await close.focus();
+    await page.keyboard.press("Shift+Tab");
+    await expect(cancel).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(dialog).toHaveCount(0);
+    await expect(addButton).toBeFocused();
+
+    await addButton.click();
+    await expect(providerId).toHaveValue("");
+    await close.click();
+    await expect(dialog).toHaveCount(0);
+    await expect(settings).toBeVisible();
+  });
+}
+
+test("edit provider keeps its draft until it is saved or explicitly discarded", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 500 });
+  await page.goto("/?scenario=session&theme=light");
+  await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "设置", exact: true });
+  await settings.getByRole("button", { name: "模型", exact: true }).click();
+  const edit = settings.getByRole("button", { name: "编辑", exact: true });
+  const editor = page.getByRole("dialog", { name: /^编辑提供商 / });
+  const name = editor.getByRole("textbox", { name: "显示名称", exact: true }).and(editor.locator("[data-dialog-autofocus]"));
+  const done = editor.getByRole("button", { name: "完成", exact: true });
+  await edit.click();
+  await expect(settings.getByRole("textbox", { name: "显示名称", exact: true })).toHaveCount(0);
+  await expect(editor).toHaveCSS("background-color", await settings.evaluate((el) => getComputedStyle(el).backgroundColor));
+  await expect(name).toBeFocused();
+  await name.fill("未保存的名称");
+  const key = editor.getByLabel("API 密钥 (auth.json)", { exact: true });
+  await key.fill("mock-key");
+  await editor.getByRole("button", { name: "保存密钥", exact: true }).click();
+  await expect(key).toHaveValue("");
+  await expect(name).toHaveValue("未保存的名称");
+  const calls = await page.evaluate(() => window.__PRAGENT_MOCK__?.calls ?? []);
+  expect(calls).toContain("config_save_auth_key");
+  expect(calls).not.toContain("config_save_models");
+  await page.mouse.click(5, 5);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("ControlOrMeta+,");
+  await expect(name).toHaveValue("未保存的名称");
+
+  await editor.getByRole("button", { name: "关闭", exact: true }).click();
+  const discard = page.getByRole("alertdialog", { name: "放弃未保存的修改？" });
+  await discard.getByRole("button", { name: "继续编辑" }).click();
+  await expect(name).toHaveValue("未保存的名称");
+  await done.click();
+  await discard.getByRole("button", { name: "放弃修改" }).click();
+  await expect(editor).toHaveCount(0);
+  await expect(edit).toBeFocused();
+
+  await edit.click();
+  await expect(name).toHaveValue("Mock");
+  await name.fill("已保存的名称");
+  await editor.getByRole("button", { name: "保存更改" }).click();
+  await expect(editor.getByRole("status")).toHaveText("✓ 已保存");
+  await expect(settings.getByRole("switch", { name: "启用 已保存的名称" })).toBeChecked();
+  await done.click();
+  await expect(editor).toHaveCount(0);
+  await expect(edit).toBeFocused();
+});
+
+test("provider switch saves independently of edits and updates the model picker", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  await expect(page.locator("[data-turn-id]").first()).toBeVisible();
+  const openSettings = () => page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
+  await openSettings();
+  const settings = page.getByRole("dialog", { name: "设置" });
+  await settings.getByRole("button", { name: "模型", exact: true }).click();
+  const toggle = settings.getByRole("switch", { name: "启用 Mock" });
+  const edit = settings.getByRole("button", { name: "编辑", exact: true });
+  const remove = settings.getByRole("button", { name: "删除提供商 Mock" });
+  await expect(edit).toHaveText("");
+  await expect(remove).toHaveText("");
+  await expect(toggle).toBeChecked();
+  await toggle.press("Space");
+  await expect(toggle).not.toBeChecked();
+  await expect(toggle).toBeEnabled();
+  await edit.click();
+  const editor = page.getByRole("dialog", { name: "编辑提供商 Mock", exact: true });
+  await expect(editor.getByRole("button", { name: "获取可用模型" })).toBeEnabled();
+  await expect(editor.getByRole("button", { name: "Mock Sonnet", exact: true })).toBeVisible();
+  await editor.getByRole("button", { name: "完成", exact: true }).click();
+  await expect(editor).toHaveCount(0);
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
+
+  const unavailable = page.getByText("模型 mock/mock-sonnet 不可用，请重新选择。", { exact: true });
+  await expect(unavailable).toBeVisible();
+  await page.getByRole("button", { name: "未配置模型", exact: true }).click();
+  await expect(page.getByRole("menu").getByRole("menuitemradio", { name: /Mock Sonnet/ })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  await openSettings();
+  await settings.getByRole("button", { name: "模型", exact: true }).click();
+  await expect(toggle).not.toBeChecked();
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  await expect(toggle).toBeEnabled();
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(unavailable).toHaveCount(0);
+  await page.getByRole("button", { name: /Mock Sonnet/ }).click();
+  await expect(page.getByRole("menu").getByRole("menuitemradio", { name: /Mock Sonnet/ })).toBeVisible();
+});
+
+
+test("provider ID validation updates inline before submission", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "设置", exact: true });
+  await settings.getByRole("button", { name: "模型", exact: true }).click();
+  await settings.getByRole("button", { name: /添加.*提供商/ }).click();
+  const dialog = page.getByRole("dialog", { name: "添加自定义提供商", exact: true });
+  const id = dialog.getByRole("textbox", { name: "Provider ID", exact: true });
+  const create = dialog.getByRole("button", { name: "创建提供商" });
+  await dialog.getByRole("textbox", { name: "API 地址", exact: true }).fill("https://gateway.example/v1");
+  await expect(create).toBeDisabled();
+  await id.fill("invalid id");
+  await expect(id).toHaveAttribute("aria-invalid", "true");
+  await expect(id).toHaveAccessibleDescription(/必须以字母或数字开头/);
+  await expect(create).toBeDisabled();
+  await id.fill("mock");
+  await expect(id).toHaveAccessibleDescription("供应商 mock 已存在");
+  await expect(create).toBeDisabled();
+  await id.fill("new-provider");
+  await expect(id).toHaveAttribute("aria-invalid", "false");
+  await expect(create).toBeEnabled();
+});
+
+test("advanced provider options save headers and protocol compatibility", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "设置", exact: true });
+  await settings.getByRole("button", { name: "模型", exact: true }).click();
+  await settings.getByRole("button", { name: /添加.*提供商/ }).click();
+  const dialog = page.getByRole("dialog", { name: "添加自定义提供商", exact: true });
+  await dialog.getByRole("textbox", { name: "Provider ID", exact: true }).fill("advanced-gw");
+  await dialog.getByRole("textbox", { name: "API 地址", exact: true }).fill("https://gateway.example/v1");
+  const advanced = dialog.getByRole("button", { name: "高级设置" });
+  await expect(advanced).toHaveAttribute("aria-expanded", "false");
+  await advanced.press("Enter");
+  await expect(advanced).toHaveAttribute("aria-expanded", "true");
+  await expect(dialog.getByText(/明文保存在 models\.json/)).toBeVisible();
+  await dialog.getByRole("button", { name: "添加请求头" }).click();
+  const headerName = dialog.getByRole("textbox", { name: "请求头名称 1" });
+  const headerValue = dialog.getByRole("textbox", { name: "请求头值 1" });
+  await headerValue.fill("tenant-a");
+  await headerName.fill("Invalid Header");
+  await expect(dialog.getByRole("alert")).toContainText("有效且不重复的请求头名称");
+  await expect(dialog.getByRole("button", { name: "创建提供商" })).toBeDisabled();
+  await headerName.clear();
+  await expect(headerValue).toHaveValue("tenant-a");
+  await headerName.fill("X-Gateway");
+  await dialog.getByRole("combobox", { name: "发送 API 密钥认证头" }).selectOption("off");
+  await dialog.getByRole("combobox", { name: "输出 token 参数字段" }).selectOption("max_completion_tokens");
+  await dialog.getByRole("button", { name: "创建提供商" }).click();
+  const editor = page.getByRole("dialog", { name: "编辑提供商 advanced-gw", exact: true });
+  await expect(editor).toBeVisible();
+  await expect(editor.getByRole("button", { name: "高级设置" })).toBeVisible();
+  await editor.getByRole("button", { name: "高级设置" }).click();
+  await editor.getByRole("button", { name: "添加请求头" }).click();
+  await expect(editor.getByRole("button", { name: "保存更改" })).toBeDisabled();
+  await editor.getByRole("textbox", { name: "请求头名称 2" }).fill("X-Region");
+  await editor.getByRole("textbox", { name: "请求头值 2" }).fill("west");
+  await editor.getByRole("button", { name: "关闭", exact: true }).click();
+  const discard = page.getByRole("alertdialog", { name: "放弃未保存的修改？" });
+  await expect(discard).toBeVisible();
+  await discard.getByRole("button", { name: "继续编辑" }).click();
+  await editor.getByRole("button", { name: "保存更改" }).click();
+  await expect(editor.getByRole("status")).toHaveText("✓ 已保存");
+  const saved = await page.evaluate(async () => {
+    const ipc = (window as unknown as { __TAURI_INTERNALS__: { invoke(command: string): Promise<import("../../src/types/ipc").ConfigBundle> } }).__TAURI_INTERNALS__;
+    return (await ipc.invoke("config_get_state")).modelsConfig.providers["advanced-gw"];
+  });
+  expect(saved.headers).toEqual({ "X-Gateway": "tenant-a", "X-Region": "west" });
+  expect(saved.authHeader).toBe(false);
+  expect(saved.compat?.maxTokensField).toBe("max_completion_tokens");
+});
+
+test("key storage failure can be retried without recreating provider settings", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "设置", exact: true });
+  await settings.getByRole("button", { name: "模型", exact: true }).click();
+  await settings.getByRole("button", { name: /添加.*提供商/ }).click();
+  const dialog = page.getByRole("dialog", { name: "添加自定义提供商", exact: true });
+  await dialog.getByRole("textbox", { name: "Provider ID", exact: true }).fill("recover-key");
+  await dialog.getByRole("textbox", { name: "API 地址", exact: true }).fill("https://gateway.example/v1");
+  await dialog.getByLabel("API 密钥", { exact: true }).fill("secret-key");
+  await page.evaluate(() => { window.__PRAGENT_MOCK__!.failAuthSaveOnce = true; });
+  await dialog.getByRole("button", { name: "创建提供商" }).click();
+  await expect(dialog.getByRole("status")).toContainText("配置已创建");
+  await expect(dialog.getByRole("textbox", { name: "Provider ID", exact: true })).toHaveCount(0);
+  await expect(dialog.getByRole("textbox", { name: "API 地址", exact: true })).toHaveCount(0);
+  await expect(dialog.getByLabel("API 密钥", { exact: true })).toHaveValue("secret-key");
+  const configSaves = await page.evaluate(() => window.__PRAGENT_MOCK__!.calls.filter((call) => call === "config_save_models").length);
+  await page.evaluate(() => { window.__PRAGENT_MOCK__!.failAuthSaveOnce = true; });
+  await dialog.getByRole("button", { name: "重试保存密钥" }).click();
+  await expect(dialog.getByRole("status")).toContainText("配置已创建");
+  await expect(dialog.getByRole("alert")).toContainText("模拟密钥存储失败");
+  await expect(dialog.getByLabel("API 密钥", { exact: true })).toHaveValue("secret-key");
+  const editor = page.getByRole("dialog", { name: "编辑提供商 recover-key", exact: true });
+  await dialog.getByRole("button", { name: "继续编辑" }).click();
+  await expect(editor).toBeVisible();
+  await expect(editor.getByLabel("API 密钥 (auth.json)", { exact: true })).toHaveValue("secret-key");
+  await editor.getByRole("button", { name: "保存密钥", exact: true }).click();
+  await expect(editor.getByLabel("API 密钥 (auth.json)", { exact: true })).toHaveValue("");
+  const calls = await page.evaluate(() => window.__PRAGENT_MOCK__!.calls);
+  expect(calls.filter((call) => call === "config_save_models")).toHaveLength(configSaves);
+  expect(calls.filter((call) => call === "config_save_auth_key")).toHaveLength(3);
 });

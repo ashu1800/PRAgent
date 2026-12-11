@@ -17,11 +17,10 @@ import type {
   McpState,
   McpToolExposure,
   QueuedInput,
-  RulesOverview,
-  RulesSettingsPatch,
-  RuleSetEntry,
+  PurgeOverview,
+  PurgeSettingsPatch,
   SessionLoadedState,
-  SessionRulesState,
+  SessionPurgeState,
   TerminalEvent,
   UiPreferences,
   UserQuestion,
@@ -54,6 +53,7 @@ interface MockProbe {
   updateDownloadedVersion?: string;
   updateInstalledVersion?: string;
   downloadFailureVersion?: string;
+  failAuthSaveOnce?: boolean;
 }
 
 declare global {
@@ -102,58 +102,21 @@ const mockRuns = new Map<string, {
 const mockRecovered = new Map<string, QueuedInput[]>();
 
 /**
- * Rule sets and checked workspace files are shared; rules themselves live on the session
- * object, mirroring the backend where enabling rules never affects another conversation.
+ * Prompt purge mirrors the backend: the switch lives on the session object, so enabling
+ * it in one conversation never affects another. The prompt itself is always the built-in
+ * full persona, hence a fixed character count.
  */
-const mockRulesState: {
-  selectedByWs: Record<string, string[]>;
-  ruleSets: RuleSetEntry[];
-} = {
-  selectedByWs: {},
-  ruleSets: [
-    {
-      id: "engineering-strict",
-      name: "严谨工程规范",
-      description: "先阅读再修改、最小变更、改后验证全部测试",
-      content: "# Engineering Standards\n\n- Read target files and callers before editing.\n- Run lint and tests after edits and report exact outcomes.",
-      bytes: 122,
-      updatedAt: new Date().toISOString(),
-    },
-  ],
-};
+const MOCK_PURGE_PERSONA_CHARS = 20969;
 
-function buildMockRulesOverview(
-  cwd?: string,
-  session?: { sessionId: string; rules?: SessionRulesState } | null
-): RulesOverview {
-  const cleanCwd = typeof cwd === "string" && cwd.trim() ? cwd.trim().replace(/\\/g, "/").replace(/\/+$/, "") : null;
-  const selected = cleanCwd ? (mockRulesState.selectedByWs[cleanCwd] ?? []) : [];
-  const candidates = cleanCwd
-    ? [
-        {
-          path: `${cleanCwd}/AGENTS.md`,
-          relPath: "AGENTS.md",
-          filename: "AGENTS.md",
-          bytes: 42,
-          selected: selected.includes("AGENTS.md"),
-        },
-        {
-          path: `${cleanCwd}/CLAUDE.md`,
-          relPath: "CLAUDE.md",
-          filename: "CLAUDE.md",
-          bytes: 28,
-          selected: selected.includes("CLAUDE.md"),
-        },
-      ]
-    : [];
+function buildMockPurgeOverview(
+  session?: { sessionId: string; purge?: SessionPurgeState } | null
+): PurgeOverview {
   return {
-    rulesDir: "C:/Users/demo/.pragent/rules",
     sessionId: session?.sessionId ?? null,
-    rules: session ? session.rules ?? { enabled: false, mode: "normal" } : null,
-    workspaceKey: cleanCwd,
-    selectedWorkspaceRelPaths: selected,
-    ruleSets: [...mockRulesState.ruleSets],
-    workspaceCandidates: candidates,
+    // Copy: callers compare identity (zustand selectors), and the live session object is
+    // mutated in place, so handing out its reference would hide the change.
+    purge: session ? { ...(session.purge ?? { enabled: false, mode: "strict" }) } : null,
+    personaChars: MOCK_PURGE_PERSONA_CHARS,
   };
 }
 
@@ -701,16 +664,15 @@ export function installMockIpc() {
   const mockJobSummary = ({ output: _output, outputTruncated: _truncated, error: _error, ...summary }: BashJobSnapshot) => summary;
   const addedSessions = new Map<string, SessionLoadedState>();
   /**
-   * Rules for sessions that are not materialised as loaded objects, keyed by session id.
-   * Mirrors the backend: each conversation owns its switch, switching sessions never
-   * inherits another conversation's enabled rules.
+   * Purge state for sessions that are not materialised as loaded objects, keyed by id.
+   * Mirrors the backend: each conversation owns its switch and never inherits another's.
    */
-  const mockSessionRules = new Map<string, SessionRulesState>();
-  const offRules = (): SessionRulesState => ({ enabled: false, mode: "normal" });
-  /** Resolves the rules owner for a session id (base, forked/added, or a sidebar summary). */
-  const resolveMockRules = (
+  const mockSessionPurge = new Map<string, SessionPurgeState>();
+  const offPurge = (): SessionPurgeState => ({ enabled: false, mode: "strict" });
+  /** Resolves the purge owner for a session id (base, forked/added, or a sidebar summary). */
+  const resolveMockPurge = (
     sessionId: unknown
-  ): { sessionId: string; rules: SessionRulesState } | undefined => {
+  ): { sessionId: string; purge: SessionPurgeState } | undefined => {
     const id = typeof sessionId === "string" ? sessionId.trim() : "";
     if (!id) return undefined;
     const loaded =
@@ -718,17 +680,17 @@ export function installMockIpc() {
         ? session
         : Array.from(addedSessions.values()).find((item) => item.sessionId === id);
     if (loaded) {
-      if (!loaded.rules) loaded.rules = offRules();
-      return { sessionId: id, rules: loaded.rules };
+      if (!loaded.purge) loaded.purge = offPurge();
+      return { sessionId: id, purge: loaded.purge };
     }
     const summary = buildSessionList(scenario).find((item) => item.sessionId === id);
     if (!summary) return undefined;
-    let rules = mockSessionRules.get(id);
-    if (!rules) {
-      rules = offRules();
-      mockSessionRules.set(id, rules);
+    let purge = mockSessionPurge.get(id);
+    if (!purge) {
+      purge = offPurge();
+      mockSessionPurge.set(id, purge);
     }
-    return { sessionId: id, rules };
+    return { sessionId: id, purge };
   };
   const questionEntries = new Map<string, DisplayEntry[]>();
   const withQuestions = (loaded: SessionLoadedState): SessionLoadedState => {
@@ -889,7 +851,12 @@ export function installMockIpc() {
         }
         // Config / startup
         case "config_get_state":
-          return mockConfig;
+          return {
+            ...mockConfig,
+            resolvedProviders: mockConfig.resolvedProviders.filter(
+              (provider) => !mockConfig.modelsConfig.providers[provider.id]?.disabled,
+            ),
+          };
         case "config_get_startup_options":
           return { cwd: MOCK_CWD, continueLatest: false, planMode: false };
         case "config_save_settings": {
@@ -921,7 +888,7 @@ export function installMockIpc() {
             const prevModelById = new Map((prevProv?.models ?? []).map((m) => [m.id, m]));
             return {
               id: pid,
-              name: prevProv?.name ?? pid,
+              name: prov.name?.trim() || prevProv?.name || pid,
               baseUrl: prov.baseUrl ?? prevProv?.baseUrl ?? "",
               api: prov.api ?? prevProv?.api ?? "openai-completions",
               isBuiltin: prevProv?.isBuiltin ?? true,
@@ -947,6 +914,11 @@ export function installMockIpc() {
           return null;
         }
         case "config_save_auth_key":
+          if (probe.failAuthSaveOnce) {
+            probe.failAuthSaveOnce = false;
+            throw new Error("模拟密钥存储失败");
+          }
+          return null;
         case "auth_logout":
           return null;
         case "config_save_ui_prefs": {
@@ -1007,10 +979,6 @@ export function installMockIpc() {
               maxTokens: 64_000,
             },
           ];
-        case "config_test_provider": {
-          const outcome = String(p.baseUrl).includes("invalid-catalog") ? "invalidCatalog" : p.apiKey === "bad-key" ? "authRejected" : "catalogAvailable";
-          return { outcome, ok: outcome === "catalogAvailable", statusCode: outcome === "authRejected" ? 401 : 200, latencyMs: 21, modelCount: outcome === "catalogAvailable" ? 1 : null };
-        }
         case "config_test_web_search": {
           const eng = String(p.engine || "auto");
           if (p.apiKey === "bad-key") {
@@ -1019,10 +987,6 @@ export function installMockIpc() {
           const used = eng === "auto" ? "bing" : eng;
           return { ok: true, usedEngine: used, latencyMs: 32, resultCount: 3, sampleTitle: "Mock Web Search Result" };
         }
-        case "config_probe_draft_model":
-          return { outcome: p.modelId === MOCK_MODEL ? "passed" : "requestFailed", latencyMs: 42 };
-        case "config_probe_model":
-          return { outcome: p.providerId === MOCK_PROVIDER && p.modelId === MOCK_MODEL ? "passed" : "requestFailed", latencyMs: 42 };
         case "system_list_shells":
           return [
             {
@@ -1257,77 +1221,16 @@ export function installMockIpc() {
           return `C:/Users/demo/.${String(p.target ?? "pragent")}/${p.kind === "override" ? "AGENTS.override.md" : "AGENTS.md"}`;
         case "instructions_delete_global_file":
           return null;
-        case "rules_get_state": {
-          const cwdStr = typeof p.cwd === "string" ? p.cwd : undefined;
-          return buildMockRulesOverview(cwdStr, resolveMockRules(p.sessionId) ?? null);
-        }
-        case "rules_update_settings": {
-          const patch = (p.patch ?? {}) as RulesSettingsPatch;
-          const cwdStr = typeof p.cwd === "string" ? p.cwd.trim().replace(/\\/g, "/").replace(/\/+$/, "") : undefined;
-          if (Array.isArray(patch.selectedWorkspaceRelPaths) && cwdStr) {
-            mockRulesState.selectedByWs[cwdStr] = [...patch.selectedWorkspaceRelPaths];
-          }
-          const touchesSession =
-            typeof patch.enabled === "boolean" ||
-            patch.mode !== undefined ||
-            patch.activeRuleId !== undefined ||
-            patch.workspacePolicy !== undefined ||
-            typeof patch.capabilityProtocol === "boolean";
-          const target = resolveMockRules(p.sessionId);
-          if (touchesSession) {
-            if (!target) throw new Error("Open a session before changing its rules");
-            // Mutate in place: the object is owned by the session (or the pending-rules map).
-            const next: SessionRulesState = { ...target.rules };
-            if (typeof patch.enabled === "boolean") next.enabled = patch.enabled;
-            if (patch.mode) next.mode = patch.mode;
-            if (patch.activeRuleId !== undefined) {
-              next.activeRuleId = patch.activeRuleId.trim() || null;
-            }
-            if (patch.workspacePolicy) next.workspacePolicy = patch.workspacePolicy;
-            if (typeof patch.capabilityProtocol === "boolean") {
-              next.capabilityProtocol = patch.capabilityProtocol;
-            }
-            Object.assign(target.rules, next);
-          }
-          return buildMockRulesOverview(cwdStr, target);
-        }
-        case "rules_save_ruleset": {
-          const id = String(p.id ?? "").trim();
-          const name = String(p.name ?? id).trim() || id;
-          const description = String(p.description ?? "").trim();
-          const content = String(p.content ?? "");
-          const entry: RuleSetEntry = {
-            id,
-            name,
-            description,
-            content,
-            bytes: content.length,
-            updatedAt: new Date().toISOString(),
-          };
-          const idx = mockRulesState.ruleSets.findIndex((r) => r.id === id);
-          if (idx >= 0) mockRulesState.ruleSets[idx] = entry;
-          else mockRulesState.ruleSets.push(entry);
-          return buildMockRulesOverview(
-            typeof p.cwd === "string" ? p.cwd : undefined,
-            resolveMockRules(p.sessionId)
-          );
-        }
-        case "rules_delete_ruleset": {
-          const id = String(p.id ?? "").trim();
-          mockRulesState.ruleSets = mockRulesState.ruleSets.filter((r) => r.id !== id);
-          // Each session keeps its own rules; only clear the deleted rule where it was active.
-          for (const each of [session, ...addedSessions.values()]) {
-            if (each.rules?.activeRuleId === id) {
-              each.rules = { ...each.rules, activeRuleId: null };
-            }
-          }
-          for (const each of mockSessionRules.values()) {
-            if (each.activeRuleId === id) each.activeRuleId = null;
-          }
-          return buildMockRulesOverview(
-            typeof p.cwd === "string" ? p.cwd : undefined,
-            resolveMockRules(p.sessionId)
-          );
+        case "purge_get_state":
+          return buildMockPurgeOverview(resolveMockPurge(p.sessionId) ?? null);
+        case "purge_update_settings": {
+          const patch = (p.patch ?? {}) as PurgeSettingsPatch;
+          const target = resolveMockPurge(p.sessionId);
+          if (!target) throw new Error("Open a session before changing its purge switch");
+          // Mutate in place: the object is owned by the session (or the pending map).
+          if (typeof patch.enabled === "boolean") target.purge.enabled = patch.enabled;
+          if (patch.mode) target.purge.mode = patch.mode;
+          return buildMockPurgeOverview(target);
         }
         case "skills_list_all":
           return currentSkillsOverview(p.cwd);
@@ -1613,8 +1516,8 @@ export function installMockIpc() {
             linearEntries: otherEntries,
             totalEntries: otherEntries.length,
             activeLeafId: otherAssistantId,
-            // Never inherit the previously open conversation's rules.
-            rules: resolveMockRules(summary.sessionId)?.rules ?? offRules(),
+            // Never inherit the previously open conversation's purge switch.
+            purge: resolveMockPurge(summary.sessionId)?.purge ?? offPurge(),
           });
         }
         case "session_switch_branch":
@@ -1725,11 +1628,11 @@ export function installMockIpc() {
           const sessionId = isolated
             ? `mock-worktree-${addedSessions.size + 1}`
             : `mock-new-${addedSessions.size + 1}`;
-          const createdRules = offRules();
-          mockSessionRules.set(sessionId, createdRules);
+          const createdPurge = offPurge();
+          mockSessionPurge.set(sessionId, createdPurge);
           const created = {
             ...base,
-            rules: createdRules,
+            purge: createdPurge,
             cwd,
             ...(isolated || {}),
             sessionId,

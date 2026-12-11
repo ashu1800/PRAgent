@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-use crate::config::settings::{SessionRulesState, ThinkingLevel};
+use crate::agent::purge::SessionPurgeState;
+use crate::config::settings::ThinkingLevel;
 use crate::llm::{AgentMessage, UserContentPart};
 use crate::session::goal::GoalState;
 use crate::session::team::TeamTaskSnapshot;
@@ -273,10 +274,10 @@ pub enum SessionPayload {
         #[serde(rename = "planMode")]
         plan_mode: bool,
     },
-    /// Per-session custom-rules state. Replayed along the active branch, so forks keep
-    /// the rules that were on when the branch was taken.
-    RulesChange {
-        rules: SessionRulesState,
+    /// Per-session prompt-purge state. Replayed along the active branch, so forks keep
+    /// the switch that was on when the branch was taken.
+    PurgeChange {
+        purge: SessionPurgeState,
     },
     GoalUpdate {
         goal: Option<GoalState>,
@@ -528,6 +529,35 @@ mod tests {
             let json = serde_json::to_value(&parsed).unwrap();
             assert_eq!(json[field], value);
         }
+    }
+
+    #[test]
+    fn purge_payload_round_trips_and_legacy_rules_entries_stay_loadable() {
+        use crate::agent::purge::PurgeMode;
+
+        let entry = line_with(SessionPayload::PurgeChange {
+            purge: SessionPurgeState {
+                enabled: true,
+                mode: PurgeMode::Replace,
+            },
+        });
+        let json = serde_json::to_string(&entry).unwrap();
+        let parsed = SessionLine::from_jsonl(&json).unwrap();
+        match parsed.payload {
+            SessionPayload::PurgeChange { purge } => {
+                assert!(purge.enabled);
+                assert_eq!(purge.mode, PurgeMode::Replace);
+            }
+            other => panic!("expected a purge payload, got {other:?}"),
+        }
+
+        // Sessions written before the port carry `rules_change` entries; they must load as
+        // unknown payloads instead of failing the whole session.
+        let legacy = SessionLine::from_jsonl(
+            r#"{"id":"entry-2","timestamp":"2026-01-01T00:00:00Z","type":"rules_change","rules":{"enabled":true,"mode":"normal"}}"#,
+        )
+        .unwrap();
+        assert!(matches!(legacy.payload, SessionPayload::Unknown));
     }
 
     #[test]

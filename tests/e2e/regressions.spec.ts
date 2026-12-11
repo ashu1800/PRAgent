@@ -706,12 +706,13 @@ test("settings groups keep secondary options folded by default", async ({ page }
 
 test("reasoning levels hide redundant API values and save explicit mappings", async ({ page }) => {
   await open(page, "scenario=session&theme=light");
-  await page.keyboard.press("Control+Comma");
-  const settings = page.getByRole("dialog", { name: "设置" });
+  await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "设置", exact: true });
+  const editor = page.getByRole("dialog", { name: "编辑提供商 Mock", exact: true });
+  await settings.getByRole("button", { name: "模型", exact: true }).click();
   const openModel = async () => {
-    await settings.getByRole("button", { name: "模型", exact: true }).click();
     await settings.getByRole("button", { name: "编辑", exact: true }).click();
-    await settings.getByRole("button", { name: "Mock Sonnet", exact: true }).click();
+    await editor.getByRole("button", { name: "Mock Sonnet", exact: true }).click();
   };
   const savedLevels = () => page.evaluate(async () => {
     const ipc = (window as unknown as {
@@ -721,12 +722,12 @@ test("reasoning levels hide redundant API values and save explicit mappings", as
   });
   await openModel();
 
-  const lowApi = settings.getByRole("button", { name: "low 的 API 参数值" });
+  const lowApi = editor.getByRole("button", { name: "low 的 API 参数值" });
   await expect(lowApi).toContainText("→ minimal");
-  await expect(settings.getByRole("button", { name: "high 的 API 参数值" })).toHaveText("API");
-  await expect(settings.getByRole("textbox", { name: /API 参数值/ })).toHaveCount(0);
+  await expect(editor.getByRole("button", { name: "high 的 API 参数值" })).toHaveText("API");
+  await expect(editor.getByRole("textbox", { name: /API 参数值/ })).toHaveCount(0);
 
-  const low = settings.getByRole("combobox", { name: "档位 1" });
+  const low = editor.getByRole("combobox", { name: "档位 1" });
   await low.click();
   const lowMenu = page.getByRole("listbox", { name: "档位 1" });
   await expect(lowMenu.getByRole("option", { name: "medium", exact: true })).toBeVisible();
@@ -735,35 +736,34 @@ test("reasoning levels hide redundant API values and save explicit mappings", as
   await page.keyboard.press("Escape");
   await expect(lowMenu).toHaveCount(0);
   await lowApi.press("Enter");
-  const apiValue = settings.getByRole("textbox", { name: /low 的 API 参数值/ });
+  const apiValue = editor.getByRole("textbox", { name: /low 的 API 参数值/ });
   await expect(apiValue).toHaveValue("minimal");
   await apiValue.fill("balanced");
   await lowApi.click();
 
-  await settings.getByRole("combobox", { name: "档位 2" }).click();
+  await editor.getByRole("combobox", { name: "档位 2" }).click();
   await page
     .getByRole("listbox", { name: "档位 2" })
     .getByRole("option", { name: "medium", exact: true })
     .click();
-  await settings.getByRole("button", { name: "保存更改" }).click();
-  await expect(settings.getByText("✓ 已保存")).toBeVisible();
+  await editor.getByRole("button", { name: "保存更改" }).click();
+  await expect(editor.getByText("✓ 已保存")).toBeVisible();
   expect(await savedLevels()).toEqual([
     { level: "low", apiValue: "balanced" },
     { level: "medium", apiValue: "medium" },
   ]);
 
-  await page.keyboard.press("Escape");
-  await expect(settings).toBeHidden();
-  await page.keyboard.press("Control+Comma");
+  await editor.getByRole("button", { name: "完成", exact: true }).click();
+  await expect(editor).toBeHidden();
   await openModel();
   await expect(lowApi).toContainText("→ balanced");
-  await expect(settings.getByRole("button", { name: "medium 的 API 参数值" })).toHaveText("API");
+  await expect(editor.getByRole("button", { name: "medium 的 API 参数值" })).toHaveText("API");
   await lowApi.click();
   await apiValue.fill("");
   await lowApi.click();
   await expect(lowApi).toHaveText("API");
-  await settings.getByRole("button", { name: "保存更改" }).click();
-  await expect(settings.getByText("✓ 已保存")).toBeVisible();
+  await editor.getByRole("button", { name: "保存更改" }).click();
+  await expect(editor.getByText("✓ 已保存")).toBeVisible();
   expect((await savedLevels())?.[0]).toEqual({ level: "low", apiValue: "low" });
 });
 
@@ -1224,16 +1224,19 @@ test("reasoning slider keeps xhigh and max as distinct selectable stops when bot
   const settings = page.getByRole("dialog", { name: "设置" });
   await settings.getByRole("button", { name: "模型", exact: true }).click();
   await settings.getByRole("button", { name: "编辑", exact: true }).click();
-  await settings.getByRole("button", { name: "Mock Sonnet", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "编辑提供商 Mock", exact: true });
+  await editor.getByRole("button", { name: "Mock Sonnet", exact: true }).click();
 
-  await settings.getByRole("button", { name: /添加下一档（xhigh）/ }).click();
-  await expect(settings.getByRole("combobox", { name: "档位 3" })).toHaveAttribute("data-value", "xhigh");
-  await settings.getByRole("button", { name: /添加下一档（max）/ }).click();
-  await expect(settings.getByRole("combobox", { name: "档位 4" })).toHaveAttribute("data-value", "max");
+  await editor.getByRole("button", { name: /添加下一档（xhigh）/ }).click();
+  await expect(editor.getByRole("combobox", { name: "档位 3" })).toHaveAttribute("data-value", "xhigh");
+  await editor.getByRole("button", { name: /添加下一档（max）/ }).click();
+  await expect(editor.getByRole("combobox", { name: "档位 4" })).toHaveAttribute("data-value", "max");
 
-  await settings.getByRole("button", { name: "保存更改" }).click();
-  await expect(settings.getByText("✓ 已保存")).toBeVisible();
-  await page.keyboard.press("Escape");
+  await editor.getByRole("button", { name: "保存更改" }).click();
+  await expect(editor.getByText("✓ 已保存")).toBeVisible();
+  await editor.getByRole("button", { name: "完成", exact: true }).click();
+  await expect(editor).toBeHidden();
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
   await expect(settings).toBeHidden();
 
   const trigger = page.getByRole("button", { name: /Mock Sonnet/ });

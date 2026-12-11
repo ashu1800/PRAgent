@@ -196,7 +196,10 @@ pub fn load_config_bundle(cwd: Option<&std::path::Path>) -> AppResult<ConfigBund
         .flatten();
     let effective_settings = settings::merge_settings(&global_settings, project_settings.as_ref());
     let models_config = models::load_models_config(&paths.models_path())?;
-    let mut resolved_providers = models::build_resolved_providers(&models_config);
+    let mut resolved_providers = models::build_configured_providers(&models_config);
+    let auth_store = AuthStore::load(&paths.auth_path())?;
+    let auth_statuses = auth_store.list_statuses(&resolved_providers, &models_config);
+    resolved_providers.retain(|provider| !models_config.providers[&provider.id].disabled);
     if let Some(scope) = effective_settings.enabled_models.as_deref() {
         for provider in &mut resolved_providers {
             provider
@@ -205,8 +208,6 @@ pub fn load_config_bundle(cwd: Option<&std::path::Path>) -> AppResult<ConfigBund
         }
         resolved_providers.retain(|provider| !provider.models.is_empty());
     }
-    let auth_store = AuthStore::load(&paths.auth_path())?;
-    let auth_statuses = auth_store.list_statuses(&resolved_providers, &models_config);
     let web_search_statuses = auth_store.list_web_search_statuses();
     let ui_prefs = ui_prefs::load_ui_prefs(&paths.ui_prefs_path())?;
 

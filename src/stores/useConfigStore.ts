@@ -16,12 +16,13 @@ interface ConfigStoreState {
   refreshConfig: (cwd?: string) => Promise<ConfigBundle>;
   refreshResources: (cwd: string) => Promise<void>;
   saveSettings: (settings: PiSettings, scope: "global" | "project", cwd?: string) => Promise<void>;
-  saveModels: (models: ModelsConfig, cwd?: string) => Promise<void>;
+  saveModels: (update: (models: ModelsConfig) => void) => Promise<void>;
   saveAuthKey: (provider: string, apiKey: string | null, cwd?: string) => Promise<void>;
 }
 
 let refreshSeq = 0;
 let resourcesSeq = 0;
+let modelsSaveQueue = Promise.resolve();
 const EMPTY_RESOURCES: ResourcesBundle = { skills: [], promptTemplates: [], agentsMdFiles: [] };
 
 function effectiveConfigCwd(cwd?: string): string | undefined {
@@ -79,12 +80,17 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => ({
     }
   },
 
-  async saveModels(models, cwd) {
-    const targetCwd = effectiveConfigCwd(cwd);
-    await api.configSaveModels(models);
-    if (effectiveConfigCwd() === targetCwd) {
-      await get().refreshConfig(targetCwd);
-    }
+  saveModels(update) {
+    const save = modelsSaveQueue.then(async () => {
+      const bundle = get().bundle ?? await get().refreshConfig(effectiveConfigCwd());
+      const models = structuredClone(bundle.modelsConfig);
+      update(models);
+      await api.configSaveModels(models);
+      set((state) => ({ bundle: { ...(state.bundle ?? bundle), modelsConfig: models } }));
+      await get().refreshConfig(effectiveConfigCwd());
+    });
+    modelsSaveQueue = save.catch(() => {});
+    return save;
   },
 
   async saveAuthKey(provider, apiKey, cwd) {

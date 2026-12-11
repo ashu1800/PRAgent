@@ -2,15 +2,8 @@ use std::path::Path;
 
 use chrono::Local;
 
-use crate::config::{
-    paths::PiPaths,
-    project_trust::ProjectTrust,
-    settings::{load_settings, CustomRulesSettings, SessionRulesState, WorkspaceRulePolicy},
-};
+use crate::config::{paths::PiPaths, project_trust::ProjectTrust};
 use crate::resources::agents_md::{discover_agents_md_for_trust, load_global_system_override};
-use crate::resources::rules::{
-    load_active_ruleset_text, load_selected_workspace_rules, normalize_workspace_key,
-};
 use crate::resources::skills::{discover_skills_for_trust, format_skills_xml};
 use crate::session::goal::{GoalPhase, GoalState};
 use crate::tools::bash::detect_shell;
@@ -80,10 +73,6 @@ pub struct SystemPromptOptions<'a> {
     pub selected_tools: Option<&'a [String]>,
     pub custom_system_prompt: Option<&'a str>,
     pub append_system_prompt: Option<&'a str>,
-    /// Session-scoped rules state: whether custom rules apply to THIS conversation.
-    pub session_rules: Option<&'a SessionRulesState>,
-    /// Workspace-scoped selection of instruction files (belongs to the project, not the session).
-    pub custom_rules: Option<&'a CustomRulesSettings>,
 }
 
 pub fn build_system_prompt(cwd: &Path, shell_override: Option<&str>) -> String {
@@ -101,15 +90,6 @@ pub fn build_system_prompt_with_options(cwd: &Path, opts: SystemPromptOptions<'_
     let trust = ProjectTrust::inspect(&paths, cwd).ok();
     build_system_prompt_for_trust(&paths, cwd, trust.as_ref(), opts)
 }
-
-pub const CAPABILITY_PROTOCOL_GUIDANCE: &str = r#"## Capability selection by task (mandatory)
-
-1. **Read first**: Inspect the skill catalog and installed MCP / built-in tools for this session before acting.
-2. **Match the task**: Pick the specific skill(s) and MCP/CLI tool(s) that fit the current request—do not blindly load everything or skip relevant tools.
-3. **Call what matches**:
-   - Matching **Skill** -> inspect its `SKILL.md` with `read` first, then follow its workflow and checks.
-   - Matching **MCP / tool** -> invoke it with its declared schema before falling back to ad-hoc shell steps.
-4. **Subagents inherit this rule**: When delegating work via `subagent` or `subagent_fork`, ensure child agents also inspect relevant skills/MCP tools rather than freelancing raw shell commands."#;
 
 fn push_discovered_agents_md(
     parts: &mut Vec<String>,
@@ -157,56 +137,9 @@ pub(crate) fn build_system_prompt_for_trust(
         parts.push(cli_append.to_string());
     }
 
-    // Rules are per session: only this conversation's own switch may inject them.
-    let active_rules = opts.session_rules.filter(|rules| rules.enabled);
-    if let Some(rules) = active_rules {
-        let global_settings = load_settings(&paths.global_settings_path()).unwrap_or_default();
-        let max_bytes = global_settings.effective_project_doc_max_bytes();
-        let ws_key = normalize_workspace_key(cwd);
-        let selected_rels = opts
-            .custom_rules
-            .and_then(|cfg| cfg.selected_workspace_files.get(&ws_key))
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let (checked_ws_files, ws_truncated) =
-            load_selected_workspace_rules(cwd, trust, selected_rels, max_bytes);
-        let active_ruleset = load_active_ruleset_text(paths, rules);
-        let policy = rules.effective_workspace_policy();
-        let has_user_rules = active_ruleset.is_some() || !checked_ws_files.is_empty();
-
-        match policy {
-            WorkspaceRulePolicy::Always => {
-                push_discovered_agents_md(&mut parts, paths, cwd, trust);
-            }
-            WorkspaceRulePolicy::Fallback => {
-                if !has_user_rules {
-                    push_discovered_agents_md(&mut parts, paths, cwd, trust);
-                }
-            }
-            WorkspaceRulePolicy::Strict => {
-                // Skip automatic AGENTS.md discovery; rely strictly on checked workspace files + active ruleset.
-            }
-        }
-
-        if !checked_ws_files.is_empty() && policy != WorkspaceRulePolicy::Always {
-            let mut ws_buf = String::from("# Selected Workspace Rules\n");
-            for (path, body) in &checked_ws_files {
-                ws_buf.push_str(&format!("\n## {path}\n{body}\n"));
-            }
-            if ws_truncated {
-                ws_buf.push_str(&format!(
-                    "\n[Note: Selected workspace rules reached the {max_bytes} byte limit.]\n"
-                ));
-            }
-            parts.push(ws_buf);
-        }
-
-        if let Some((rule_name, rule_text)) = active_ruleset {
-            parts.push(format!("# Custom Rule Set ({rule_name})\n{rule_text}"));
-        }
-    } else {
-        push_discovered_agents_md(&mut parts, paths, cwd, trust);
-    }
+    // Session-scoped prompt purge is applied last, at request time (see `agent::purge`),
+    // so the host prompt here always stays the native one.
+    push_discovered_agents_md(&mut parts, paths, cwd, trust);
 
     let skills = discover_skills_for_trust(paths, cwd, trust);
     if !skills.is_empty() {
@@ -214,10 +147,6 @@ pub(crate) fn build_system_prompt_for_trust(
         parts.push(format!(
             "The following skills provide specialized instructions for specific tasks. Use the `read` tool to load a skill's SKILL.md when relevant:\n\n{xml}"
         ));
-    }
-
-    if active_rules.is_some_and(SessionRulesState::is_capability_protocol_enabled) {
-        parts.push(CAPABILITY_PROTOCOL_GUIDANCE.to_string());
     }
 
     let shell = detect_shell(opts.shell_override);
@@ -466,157 +395,12 @@ pub fn apply_plan_mode_guidance(base_prompt: &str, plan_mode: bool) -> String {
 }
 
 #[cfg(test)]
-mod hot_rules_tests {
+mod prompt_tests {
     use super::*;
-    use crate::resources::rules::{normalize_workspace_key, save_ruleset};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct TestDir(PathBuf);
-
-    impl TestDir {
-        fn new() -> Self {
-            static COUNTER: AtomicUsize = AtomicUsize::new(0);
-            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "pragent_sysprompt_rules_{}_{}",
-                std::process::id(),
-                n
-            ));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    use std::path::PathBuf;
 
     #[test]
-    fn prompts_identify_the_pragent_application() {
-        let base = build_default_base_prompt(None);
-        assert!(base.starts_with("You are PRAgent"));
-        assert!(base.contains("answer that you are PRAgent"));
-
-        let root = TestDir::new();
-        let agent_dir = root.0.join("agent");
-        let ws = root.0.join("workspace");
-        std::fs::create_dir_all(&agent_dir).unwrap();
-        std::fs::create_dir_all(&ws).unwrap();
-        let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
-        let prompt =
-            build_system_prompt_for_trust(&paths, &ws, None, SystemPromptOptions::default());
-        assert!(prompt.contains(&format!(
-            "Agent: PRAgent v{} (local desktop coding agent)",
-            env!("CARGO_PKG_VERSION")
-        )));
-
-        // 自定义系统提示词会替换基础提示词，但环境块仍应保留应用身份。
-        let custom = build_system_prompt_for_trust(
-            &paths,
-            &ws,
-            None,
-            SystemPromptOptions {
-                custom_system_prompt: Some("Custom instructions"),
-                ..Default::default()
-            },
-        );
-        assert!(custom.starts_with("Custom instructions"));
-        assert!(!custom.contains("You are PRAgent"));
-        assert!(custom.contains("Agent: PRAgent"));
-    }
-
-    #[test]
-    fn custom_rules_respect_hot_toggle_and_workspace_policies() {
-        let root = TestDir::new();
-        let agent_dir = root.0.join("agent");
-        let ws = root.0.join("workspace");
-        std::fs::create_dir_all(&agent_dir).unwrap();
-        std::fs::create_dir_all(&ws).unwrap();
-        std::fs::write(ws.join("AGENTS.md"), "Workspace base rule").unwrap();
-        std::fs::write(ws.join("CLAUDE.local.md"), "Checked local rule").unwrap();
-
-        let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
-        let candidate = ProjectTrust::inspect(&paths, &ws).unwrap();
-        crate::config::project_trust::set_project_trust(
-            &paths,
-            &ws,
-            &candidate.status().revision,
-            true,
-        )
-        .unwrap();
-        let trust = ProjectTrust::inspect(&paths, &ws).unwrap();
-        save_ruleset(
-            &paths,
-            "focus",
-            "Focus Mode",
-            "Focused audit",
-            "Run targeted verification only.",
-        )
-        .unwrap();
-
-        // Off -> behaves identically to default AGENTS.md discovery without capability protocol.
-        let mut cfg = CustomRulesSettings::default();
-        let mut rules = SessionRulesState {
-            enabled: false,
-            active_rule_id: Some("focus".into()),
-            workspace_policy: Some(WorkspaceRulePolicy::Strict),
-            capability_protocol: Some(true),
-            ..Default::default()
-        };
-        let off_prompt = build_system_prompt_for_trust(
-            &paths,
-            &ws,
-            Some(&trust),
-            SystemPromptOptions {
-                session_rules: Some(&rules),
-                custom_rules: Some(&cfg),
-                ..Default::default()
-            },
-        );
-        assert!(off_prompt.contains("Workspace base rule"));
-        assert!(!off_prompt.contains("# Custom Rule Set (Focus Mode)"));
-        assert!(!off_prompt.contains("Capability selection by task"));
-
-        // Strict + enabled -> suppresses automatic AGENTS.md, uses checked files + active rule + protocol.
-        rules.enabled = true;
-        cfg.selected_workspace_files
-            .insert(normalize_workspace_key(&ws), vec!["CLAUDE.local.md".into()]);
-        let strict_prompt = build_system_prompt_for_trust(
-            &paths,
-            &ws,
-            Some(&trust),
-            SystemPromptOptions {
-                session_rules: Some(&rules),
-                custom_rules: Some(&cfg),
-                ..Default::default()
-            },
-        );
-        assert!(!strict_prompt.contains("Workspace base rule"));
-        assert!(strict_prompt.contains("Checked local rule"));
-        assert!(strict_prompt.contains("# Custom Rule Set (Focus Mode)"));
-        assert!(strict_prompt.contains("Run targeted verification only."));
-        assert!(strict_prompt.contains("Capability selection by task"));
-
-        // Always + protocol off -> keeps automatic AGENTS.md and active rule without capability block.
-        rules.workspace_policy = Some(WorkspaceRulePolicy::Always);
-        rules.capability_protocol = Some(false);
-        let always_prompt = build_system_prompt_for_trust(
-            &paths,
-            &ws,
-            Some(&trust),
-            SystemPromptOptions {
-                session_rules: Some(&rules),
-                custom_rules: Some(&cfg),
-                ..Default::default()
-            },
-        );
-        assert!(always_prompt.contains("Workspace base rule"));
-        assert!(always_prompt.contains("# Custom Rule Set (Focus Mode)"));
-        assert!(!always_prompt.contains("Capability selection by task"));
+    fn base_prompt_starts_with_the_host_identity_line() {
+        let prompt = build_default_base_prompt(None);
+        assert!(prompt.starts_with("You are PRAgent, an expert coding assistant"));
     }
 }

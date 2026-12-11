@@ -21,7 +21,7 @@ import { ChangesDiffTab } from "@/components/workbench/ChangesDiffTab";
 import { PlanPaneTab } from "@/components/workbench/PlanPaneTab";
 import { TasksPaneTab } from "@/components/workbench/TasksPaneTab";
 import { ContextStatsTab } from "@/components/workbench/ContextStatsTab";
-import { RulesPaneTab } from "@/components/workbench/RulesPaneTab";
+import { PurgePaneTab } from "@/components/workbench/PurgePaneTab";
 import { PluginsTab } from "@/components/plugins/PluginsTab";
 
 // xterm + addons (~290 KB) only matter once a terminal is opened; most sessions never do.
@@ -38,7 +38,7 @@ const PANE_TABS: ReadonlyArray<{
     | "wb.tab.plan"
     | "wb.tab.tasks"
     | "wb.tab.context"
-    | "wb.tab.rules"
+    | "wb.tab.purge"
     | "wb.tab.plugins";
   Icon: React.FC<{ className?: string; strokeWidth?: number }>;
 }> = [
@@ -48,7 +48,7 @@ const PANE_TABS: ReadonlyArray<{
   { id: "plan", labelKey: "wb.tab.plan", Icon: Compass },
   { id: "tasks", labelKey: "wb.tab.tasks", Icon: ListTodo },
   { id: "context", labelKey: "wb.tab.context", Icon: PieChart },
-  { id: "rules", labelKey: "wb.tab.rules", Icon: ShieldCheck },
+  { id: "purge", labelKey: "wb.tab.purge", Icon: ShieldCheck },
   { id: "plugins", labelKey: "wb.tab.plugins", Icon: Puzzle },
 ];
 
@@ -61,7 +61,7 @@ export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
   const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
   const changesCount = useWorkspaceStore((s) => s.gitDiff?.files.length ?? 0);
   const liveTerminalCount = useTerminalStore((s) => s.tabs.filter((tab) => !tab.exited).length);
-  const rulesEnabled = useSessionStore((s) => Boolean(s.current?.rules?.enabled));
+  const purgeEnabled = useSessionStore((s) => Boolean(s.current?.purge?.enabled));
   const planMode = useSessionStore((s) => Boolean(s.current?.planMode));
   const { t } = useI18n();
 
@@ -186,7 +186,7 @@ export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
             const badgeCount = id === "changes" && changesCount > 0 ? changesCount : 0;
             const showDot =
               (id === "terminal" && liveTerminalCount > 0) ||
-              (id === "rules" && rulesEnabled) ||
+              (id === "purge" && purgeEnabled) ||
               (id === "plan" && planMode);
             return (
               <button
@@ -289,9 +289,9 @@ export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
             <ContextStatsTab />
           </div>
         )}
-        {activeWorkbenchTab === "rules" && (
-          <div id="wb-panel-rules" role="tabpanel" aria-labelledby="wb-tab-rules" className="h-full">
-            <RulesPaneTab />
+        {activeWorkbenchTab === "purge" && (
+          <div id="wb-panel-purge" role="tabpanel" aria-labelledby="wb-tab-purge" className="h-full">
+            <PurgePaneTab />
           </div>
         )}
         {activeWorkbenchTab === "plugins" && (

@@ -27,7 +27,7 @@ import type {
   QueuedInput,
   SessionLoadedState,
   SessionSummary,
-  SessionRulesState,
+  SessionPurgeState,
   SubagentTreeSnapshot,
   TeamView,
   ThinkingLevel,
@@ -309,8 +309,8 @@ interface SessionStoreState {
   switchBranch: (targetEntryId: string, summarizeAbandoned: boolean, requiredEntryId?: string) => Promise<SessionLoadedState | undefined>;
   forkFrom: (entryId: string, draft?: DraftState, worktreeRevision?: string) => Promise<void>;
   setLabel: (targetId: string, label: string | null) => Promise<void>;
-  /** Mirrors a per-session rules change made through the rules panel or `/rules`. */
-  setSessionRules: (sessionId: string, rules: SessionRulesState) => void;
+  /** Mirrors a per-session purge change made through the purge panel or `/purge`. */
+  setSessionPurge: (sessionId: string, purge: SessionPurgeState) => void;
   sendPrompt: (
     text: string,
     images: ImageAttachment[],
@@ -1176,10 +1176,10 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     await get().loadSessionList();
   },
 
-  setSessionRules(sessionId, rules) {
+  setSessionPurge(sessionId, purge) {
     set((s) =>
       s.current && s.current.sessionId === sessionId
-        ? { current: { ...s.current, rules } }
+        ? { current: { ...s.current, purge } }
         : {}
     );
   },

@@ -220,49 +220,53 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     expect(layout.hasJumpButton).toBe(false);
   });
 
-  test("enables rules per session in normal mode and isolates them from other sessions", async ({
+  test("enables the prompt purge per session and isolates it from other sessions", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/?scenario=session");
 
-    // Open the workbench, then switch to the Rules tab.
+    // Open the workbench, then switch to the Prompt Purge tab.
     await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
-    const rulesBtn = page.getByRole("tab", { name: /^规则$|^Rules$/ }).first();
-    await expect(rulesBtn).toBeVisible();
-    await rulesBtn.click();
+    const purgeTab = page.getByRole("tab", { name: /^破限$|^Purge$/ }).first();
+    await expect(purgeTab).toBeVisible();
+    await purgeTab.click();
 
-    await expect(page.getByText(/规则与策略（可热开关）|Rules & Policy \(Hot Toggle\)/)).toBeVisible();
-    // Normal mode is the default and shows only ready-made packs.
-    await expect(page.getByRole("button", { name: /^普通模式$|^Normal$/ })).toHaveAttribute(
+    await expect(page.getByText(/破限开关（提示词重写）|Prompt Purge \(Hot Toggle\)/)).toBeVisible();
+    // Strict is the upstream default mode; only the full built-in prompt is offered.
+    await expect(page.getByRole("button", { name: /^严格$|^Strict$/ })).toHaveAttribute(
       "aria-pressed",
       "true"
     );
-    await expect(page.getByText(/^内置规则包$|^Built-in rule packs$/)).toBeVisible();
+    await expect(page.getByText(/^内置完整提示词$|^Built-in full prompt$/)).toBeVisible();
 
-    // One-click pack enables the master switch for this session only.
-    await page
-      .getByRole("button", { name: /^启用 严谨工程规范$|^Enable Strict Engineering$/ })
-      .click();
-    await expect(page.getByText(/已启用 · 热生效|Active · Live/)).toBeVisible();
-    await expect(page.getByRole("button", { name: /^严谨工程规范$|^Rules Active$/ })).toBeVisible();
+    // The master switch is per session and the composer pill mirrors it.
+    const purgeSwitch = page.getByRole("switch", {
+      name: /为此会话启用完整提示词|Enable the full prompt for this session/,
+    });
+    await purgeSwitch.click();
+    await expect(page.getByText(/已开启 · 热生效|On · Live/)).toBeVisible();
+    await expect(page.getByRole("button", { name: /破限已开|Purge On/ })).toBeVisible();
 
-    // Advanced mode reveals the workspace policy controls.
-    await page.getByRole("button", { name: /^高级模式$|^Advanced$/ }).click();
-    await page.getByRole("button", { name: /Strict/i }).click();
+    // Switching the composition mode keeps the switch on.
+    await page.getByRole("button", { name: /^替换$|^Replace$/ }).click();
+    await expect(page.getByRole("button", { name: /^替换$|^Replace$/ })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
 
-    // `/rules off` affects only this session, never a global switch.
+    // `/purge off` affects only this session, never a global switch.
     const editor = page.locator("[data-composer-input]");
     await editor.click();
-    await editor.fill("/rules off");
+    await editor.fill("/purge off");
     await editor.press("Enter");
-    await expect(page.getByText(/已关闭 · 原生模式|Off · Native/)).toBeVisible();
-    await expect(page.getByRole("button", { name: /^严谨工程规范$|^Rules Active$/ })).toHaveCount(0);
+    await expect(page.getByText(/已关闭 · 原生提示词|Off · Native prompt/)).toBeVisible();
+    await expect(page.getByRole("button", { name: /破限已开|Purge On/ })).toHaveCount(0);
 
-    // Re-enable, then switch sessions: the other conversation must start with rules off.
-    await editor.fill("/rules on");
+    // Re-enable, then switch sessions: the other conversation must start with purge off.
+    await editor.fill("/purge on");
     await editor.press("Enter");
-    await expect(page.getByText(/已启用 · 热生效|Active · Live/)).toBeVisible();
+    await expect(page.getByText(/已开启 · 热生效|On · Live/)).toBeVisible();
 
     await page
       .locator("aside")
@@ -270,16 +274,12 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
       .first()
       .click();
     // The drawer may have been toggled by the session switch; make sure it is open.
-    if ((await rulesBtn.getAttribute("aria-pressed")) !== "true") {
-      await rulesBtn.click();
+    if ((await purgeTab.getAttribute("aria-pressed")) !== "true") {
+      await purgeTab.click();
     }
-    await expect(page.getByRole("button", { name: /^普通模式$|^Normal$/ })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
-    // The other conversation never inherited the switch: rules are off for it.
-    await expect(page.getByText(/已关闭 · 原生模式|Off · Native/)).toBeVisible();
-    await expect(page.getByRole("button", { name: /^严谨工程规范$|^Rules Active$/ })).toHaveCount(0);
+    // The other conversation never inherited the switch: purge is off for it.
+    await expect(page.getByText(/已关闭 · 原生提示词|Off · Native prompt/)).toBeVisible();
+    await expect(page.getByRole("button", { name: /破限已开|Purge On/ })).toHaveCount(0);
   });
 
   test("unifies GoalBanner and TaskDock in one tray with a centered compact StickyRunningStatus pill", async ({

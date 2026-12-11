@@ -29,7 +29,6 @@ import { useSessionStore } from "@/stores/useSessionStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
-import { useRulesStore } from "@/stores/useRulesStore";
 import {
   filterScopedModels,
   normalizePermissionPolicy,
@@ -91,7 +90,6 @@ export const Composer: React.FC<ComposerProps> = ({
   const currentPlanMode = useSessionStore((s) => s.current?.planMode);
   const thinkingLevel = useSessionStore((s) => s.current?.thinkingLevel);
   const goalState = useSessionStore((s) => s.current?.goalState);
-  const rulesOverview = useRulesStore((s) => s.overview);
   const { model: activeModelObj, contextStats } = useSessionModelContext();
   const isRunning = useSessionStore((s) => s.isRunning);
   const liveInlineBash = useSessionStore((s) => Boolean(s.liveInlineBash));
@@ -113,19 +111,12 @@ export const Composer: React.FC<ComposerProps> = ({
   const cwd = useWorkspaceStore((s) => s.cwd);
   const projectCwd = useWorkspaceStore((s) => s.projectCwd);
   const { t } = useI18n();
-  // Rules belong to one session: the pill must not reflect another conversation's switch.
-  const sessionRules = useSessionStore((s) => s.current?.rules);
-  const activeCustomRuleName = useMemo(() => {
-    if (!sessionRules?.enabled) return null;
-    const activeId = sessionRules.activeRuleId;
-    if (!activeId) return t("rules.pillActive");
-    const match = rulesOverview?.ruleSets.find((r) => r.id === activeId);
-    if (match) return match.name;
-    // The rule-set library is global, so a missing id means the set was deleted: the
-    // switch is on but nothing is injected, and a "rules active" pill would be a lie.
-    // Only fall back to the generic label while the library has not loaded yet.
-    return rulesOverview ? null : t("rules.pillActive");
-  }, [sessionRules, rulesOverview, t]);
+  // The purge switch belongs to one session: the pill must not reflect another one.
+  const sessionPurge = useSessionStore((s) => s.current?.purge);
+  const purgeActiveLabel = useMemo(
+    () => (sessionPurge?.enabled ? t("purge.pillActive") : null),
+    [sessionPurge, t]
+  );
 
   const [notice, setNotice] = useState<{ text: string; isError: boolean } | null>(null);
   const [permMenuOpen, setPermMenuOpen] = useState(false);
@@ -579,20 +570,20 @@ export const Composer: React.FC<ComposerProps> = ({
               role="menuitem"
               onClick={() => {
                 setPlusMenuOpen(false);
-                useAppStore.getState().setActiveWorkbenchTab("rules");
+                useAppStore.getState().setActiveWorkbenchTab("purge");
               }}
               className="dsw-composer-menu-item cursor-pointer"
-              data-tone={activeCustomRuleName ? "success" : undefined}
+              data-tone={purgeActiveLabel ? "success" : undefined}
             >
               <span className="dsw-composer-menu-main">
                 <span className="dsw-composer-menu-icon">
                   <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.6} />
                 </span>
-                <span className="truncate">{t("composer.rulesMenu")}</span>
+                <span className="truncate">{t("composer.purgeMenu")}</span>
               </span>
-              {activeCustomRuleName && (
+              {purgeActiveLabel && (
                 <span className="shrink-0 rounded bg-success-bg px-1.5 py-0.5 text-[10px] font-medium text-success">
-                  {t("composer.rulesActiveTag")}
+                  {t("composer.purgeActiveTag")}
                 </span>
               )}
             </button>
@@ -1107,18 +1098,18 @@ export const Composer: React.FC<ComposerProps> = ({
                 </Tooltip>
               )}
 
-              {activeCustomRuleName && (
-                <Tooltip content={t("rules.pillTip")}>
+              {purgeActiveLabel && (
+                <Tooltip content={t("purge.pillTip")}>
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      useAppStore.getState().setActiveWorkbenchTab("rules");
+                      useAppStore.getState().setActiveWorkbenchTab("purge");
                     }}
                     className="inline-flex h-7 items-center gap-1 rounded-[var(--ui-radius-pill)] border-[0.5px] border-success/30 bg-success-bg/75 px-2 text-[11.5px] font-medium text-success transition-colors hover:bg-success-bg cursor-pointer"
                   >
                     <ShieldCheck className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
-                    <span className="max-w-[110px] truncate">{activeCustomRuleName}</span>
+                    <span className="max-w-[110px] truncate">{purgeActiveLabel}</span>
                   </button>
                 </Tooltip>
               )}

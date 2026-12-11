@@ -289,20 +289,21 @@ test("adding a model auto-configures its supported reasoning levels based on mod
   const settings = page.getByRole("dialog", { name: "设置" });
   await settings.getByRole("button", { name: "模型", exact: true }).click();
   await settings.getByRole("button", { name: "编辑", exact: true }).first().click();
-  await settings.getByRole("button", { name: "添加模型", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "编辑提供商 Mock", exact: true });
+  await editor.getByRole("button", { name: "添加模型", exact: true }).click();
 
-  const idInput = settings.getByPlaceholder("模型 ID，如 gpt-4o").last();
-  const reasoningToggle = settings.getByRole("switch", { name: "推理等级" }).last();
+  const idInput = editor.getByPlaceholder("模型 ID，如 gpt-4o").last();
+  const reasoningToggle = editor.getByRole("switch", { name: "推理等级" }).last();
 
   await idInput.fill("glm-5.3-flash");
   await expect(reasoningToggle).toBeChecked();
-  await expect(settings.getByRole("combobox", { name: "档位 1" })).toHaveAttribute("data-value", "low");
-  await expect(settings.getByRole("combobox", { name: "档位 2" })).toHaveAttribute("data-value", "medium");
-  await expect(settings.getByRole("combobox", { name: "档位 3" })).toHaveAttribute("data-value", "high");
+  await expect(editor.getByRole("combobox", { name: "档位 1" })).toHaveAttribute("data-value", "low");
+  await expect(editor.getByRole("combobox", { name: "档位 2" })).toHaveAttribute("data-value", "medium");
+  await expect(editor.getByRole("combobox", { name: "档位 3" })).toHaveAttribute("data-value", "high");
 
   await idInput.fill("claude-opus-4-6");
   await expect(reasoningToggle).toBeChecked();
-  await expect(settings.getByRole("combobox", { name: "档位 4" })).toHaveAttribute("data-value", "max");
+  await expect(editor.getByRole("combobox", { name: "档位 4" })).toHaveAttribute("data-value", "max");
 
   await idInput.fill("gpt-4o-mini");
   await expect(reasoningToggle).not.toBeChecked();

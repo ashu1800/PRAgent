@@ -1,5 +1,6 @@
 pub mod diagnostics;
 pub mod progress_rules;
+pub mod purge;
 pub mod runner;
 pub mod state;
 pub mod system_prompt;

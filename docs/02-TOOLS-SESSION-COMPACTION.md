@@ -65,10 +65,25 @@ Pi 的核心约束：**所有工具返回给模型的文本上限为 `2000 行` 
     "type": "object",
     "properties": {
       "path": { "type": "string", "description": "Path to the file to edit (relative or absolute)" },
-      "oldText": { "type": "string", "description": "Exact text to find and replace (must match uniquely)" },
-      "newText": { "type": "string", "description": "New text to replace the matched text with" }
+      "oldText": { "type": "string", "description": "Exact text to find and replace" },
+      "newText": { "type": "string", "description": "Replacement text" },
+      "startLine": { "type": "integer", "minimum": 1, "description": "Require a unique exact match starting on this line" },
+      "replaceAll": { "type": "boolean", "default": false },
+      "edits": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "oldText": { "type": "string" },
+            "newText": { "type": "string" },
+            "startLine": { "type": "integer", "minimum": 1 },
+            "replaceAll": { "type": "boolean", "default": false }
+          },
+          "required": ["oldText", "newText"]
+        }
+      }
     },
-    "required": ["path", "oldText", "newText"]
+    "required": ["path"]
   }
   ```
 - **核心匹配与容错逻辑（对齐 Pi）**：
@@ -80,10 +95,14 @@ Pi 的核心约束：**所有工具返回给模型的文本上限为 `2000 行` 
      - 匹配 0 次 -> 返回 `is_error = true`：`"Could not find the exact text in {path}. The old text must match exactly including all whitespace and newlines."`
      - 匹配 >1 次 -> 返回 `is_error = true`：`"Found {count} occurrences of the text in {path}. The text must be unique. Please provide more context to make it unique."`
      - 替换后与原内容完全一致 -> 返回 `is_error = true`：`"No changes made to {path}. The replacement produced identical content."`
-  4. **还原换行符与 BOM 写回**：若原文件为 CRLF，将替换结果重新转回 CRLF（如有 BOM 则补回）写回磁盘。
+     - `startLine` 从 1 开始。指定该参数时，只接受从该行开始的唯一精确匹配，匹配可从行内开始并跨行。`startLine` 与 `replaceAll: true` 互斥。
+     - 包含 `startLine` 的 `edits` 批次按顺序计算行号，每项以应用前面各项后的文本为准。任一项失败，整批不写入文件。
+  4. 写回时保留 UTF-8 BOM 和未编辑片段的换行符，替换文本采用编辑位置的换行风格。
   5. **返回结果与 Diff**：
      - 用 `similar::TextDiff` 生成带上下文的 Unified Diff 及结构化 hunks（含 `firstChangedLine`），存入 `ToolResult.details`。
      - 返回给模型的文本：`Successfully replaced text in {path}.`（或附带简短 diff）。
+
+  例如，`{"path":"src/App.tsx","oldText":"  return (","newText":"  return null;","startLine":42}` 只替换从第 42 行开始的唯一精确匹配。
 
 ---
 

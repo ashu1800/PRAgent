@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Local, TimeZone};
 use serde::Serialize;
 
-use crate::config::models::{build_resolved_providers, load_models_config, ModelCost};
+use crate::config::models::{build_configured_providers, load_models_config, ModelCost};
 use crate::config::paths::PiPaths;
 use crate::config::pricing::{
     calculate_cost_usd, has_positive_model_cost, lookup_builtin_model_cost,
@@ -190,7 +190,7 @@ pub fn collect_usage_stats() -> AppResult<UsageStatsReport> {
     let mut model_names: HashMap<String, String> = HashMap::new();
     let mut model_costs: HashMap<String, ModelCost> = HashMap::new();
     if let Ok(cfg) = load_models_config(&paths.models_path()) {
-        for p in build_resolved_providers(&cfg) {
+        for p in build_configured_providers(&cfg) {
             for m in p.models {
                 let key = format!(
                     "{}/{}",

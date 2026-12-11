@@ -1484,7 +1484,7 @@ export const SettingsModal: React.FC = () => {
             )}
 
             {section === "models" && (
-              <div className="max-w-[720px]">
+              <div className="w-full">
                 <ModelsSettings />
               </div>
             )}

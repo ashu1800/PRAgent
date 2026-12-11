@@ -18,6 +18,22 @@ struct EditSpec<'a> {
     old_text: &'a str,
     new_text: &'a str,
     replace_all: bool,
+    start_line: Option<usize>,
+}
+
+fn parse_start_line(args: &serde_json::Value, replace_all: bool) -> Result<Option<usize>, String> {
+    let Some(value) = args.get("startLine") else {
+        return Ok(None);
+    };
+    if replace_all {
+        return Err("`startLine` cannot be combined with `replaceAll: true`.".into());
+    }
+    value
+        .as_u64()
+        .and_then(|line| usize::try_from(line).ok())
+        .filter(|&line| line > 0)
+        .map(Some)
+        .ok_or_else(|| "`startLine` must be a positive integer.".into())
 }
 
 fn parse_edit_specs(args: &serde_json::Value) -> Result<Vec<EditSpec<'_>>, String> {
@@ -26,6 +42,9 @@ fn parse_edit_specs(args: &serde_json::Value) -> Result<Vec<EditSpec<'_>>, Strin
             return Err(
                 "Pass either top-level `oldText`/`newText` or `edits` array, not both.".to_string(),
             );
+        }
+        if args.get("startLine").is_some() {
+            return Err("Set `startLine` inside each `edits` item that needs it.".into());
         }
         let arr = edits_val
             .as_array()
@@ -54,10 +73,13 @@ fn parse_edit_specs(args: &serde_json::Value) -> Result<Vec<EditSpec<'_>>, Strin
                 .or_else(|| item.get("replace_all"))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
+            let start_line = parse_start_line(item, replace_all)
+                .map_err(|msg| format!("Edit #{step} failed: {msg}"))?;
             specs.push(EditSpec {
                 old_text,
                 new_text,
                 replace_all,
+                start_line,
             });
         }
         return Ok(specs);
@@ -83,6 +105,7 @@ fn parse_edit_specs(args: &serde_json::Value) -> Result<Vec<EditSpec<'_>>, Strin
         old_text,
         new_text,
         replace_all,
+        start_line: parse_start_line(args, replace_all)?,
     }])
 }
 
@@ -90,18 +113,43 @@ fn locate_matches(
     raw_path: &str,
     content_lf: &str,
     old_lf: &str,
-    replace_all: bool,
+    spec: &EditSpec<'_>,
 ) -> Result<Vec<(usize, usize)>, String> {
+    if let Some(line) = spec.start_line {
+        let line_start = if line == 1 {
+            Some(0)
+        } else {
+            content_lf
+                .match_indices('\n')
+                .nth(line - 2)
+                .map(|(i, _)| i + 1)
+        };
+        if let Some(start) = line_start {
+            let tail = &content_lf[start..];
+            let line_len = tail.find('\n').map_or(tail.len(), |i| i + 1);
+            let mut matches = tail
+                .match_indices(old_lf)
+                .take_while(|&(i, _)| i < line_len);
+            if let Some((offset, matched)) = matches.next() {
+                if matches.next().is_some() {
+                    return Err(format!("Multiple exact matches start on line {line} in {raw_path}. Include more surrounding text in `oldText`."));
+                }
+                return Ok(vec![(start + offset, start + offset + matched.len())]);
+            }
+        }
+        return Err(format!("No exact match starts on line {line} in {raw_path}. Read the current text and check `startLine` and `oldText`."));
+    }
+
     let exact_matches: Vec<(usize, usize)> = content_lf
         .match_indices(old_lf)
         .map(|(start, m)| (start, start + m.len()))
         .collect();
 
     if !exact_matches.is_empty() {
-        if exact_matches.len() > 1 && !replace_all {
+        if exact_matches.len() > 1 && !spec.replace_all {
             let line_list = format_match_line_numbers(content_lf, &exact_matches);
             return Err(format!(
-                "Found {} occurrences of the text in {raw_path} (at {line_list}). Provide more surrounding context or set replaceAll=true.",
+                "Found {} occurrences of the text in {raw_path} (at {line_list}). Include more surrounding text, set `startLine` to select a line, or set `replaceAll: true` to edit every occurrence.",
                 exact_matches.len()
             ));
         }
@@ -112,10 +160,10 @@ fn locate_matches(
     if fuzzy.is_empty() {
         return Err(build_not_found_diagnostic(raw_path, content_lf, old_lf));
     }
-    if fuzzy.len() > 1 && !replace_all {
+    if fuzzy.len() > 1 && !spec.replace_all {
         let line_list = format_match_line_numbers(content_lf, &fuzzy);
         return Err(format!(
-            "Found {} fuzzy occurrences of the text in {raw_path} (at {line_list}). Provide more surrounding context or set replaceAll=true.",
+            "Found {} fuzzy occurrences of the text in {raw_path} (at {line_list}). Read the exact text and use `startLine`, include more surrounding text, or set `replaceAll: true` to edit every occurrence.",
             fuzzy.len()
         ));
     }
@@ -127,13 +175,14 @@ impl AgentTool for EditTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "edit".to_string(),
-            description: "Edit a file by replacing exact text (omit `<line>| ` prefixes from `read`). Supports single replacement (`oldText`/`newText`) or multiple atomic replacements in one call (`edits: [{oldText, newText, replaceAll?}]`). Fails unless each `oldText` matches uniquely or `replaceAll=true`. Preserves BOM and CRLF/LF line endings. Prefer `edit` over `write` for modifying parts of an existing file.".to_string(),
+            description: "Edit a file by replacing exact text (omit `<line>| ` prefixes from `read`). Supports single replacement (`oldText`/`newText`) or multiple atomic replacements in one call (`edits: [{oldText, newText, startLine?, replaceAll?}]`). Set `startLine` to require a unique exact match on that 1-based line; within a batch it refers to text after preceding edits. Otherwise `oldText` must match uniquely or use `replaceAll=true`. Preserves BOM and CRLF/LF line endings. Prefer `edit` over `write` for modifying parts of an existing file.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Path to the file to edit (relative to workspace root, or absolute)" },
                     "oldText": { "type": "string", "description": "Exact text to find and replace (without line-number prefixes)" },
                     "newText": { "type": "string", "description": "New text to replace the matched text with" },
+                    "startLine": { "type": "integer", "minimum": 1, "description": "Require a unique exact match starting on this 1-based line. Incompatible with replaceAll." },
                     "replaceAll": { "type": "boolean", "description": "Replace all occurrences of oldText in the file instead of requiring a unique match (default: false)" },
                     "edits": {
                         "type": "array",
@@ -143,6 +192,7 @@ impl AgentTool for EditTool {
                             "properties": {
                                 "oldText": { "type": "string", "description": "Exact text to find and replace" },
                                 "newText": { "type": "string", "description": "Replacement text" },
+                                "startLine": { "type": "integer", "minimum": 1, "description": "Require a unique exact match starting on this 1-based line after earlier edits in the batch. Incompatible with replaceAll." },
                                 "replaceAll": { "type": "boolean", "description": "Replace all occurrences (default: false)" }
                             },
                             "required": ["oldText", "newText"]
@@ -232,12 +282,15 @@ impl AgentTool for EditTool {
         // 先尝试将所有替换直接映射到原始 content_lf 且校验互不重叠，
         // 这样可以精确保留混合换行符文件中未改动片段的原始换行风格。
         let mut disjoint_spans: Vec<(usize, usize, String)> = Vec::new();
-        let mut disjoint_ok = true;
+        // Anchored batches use line numbers from the text produced by preceding edits.
+        let needs_sequential =
+            specs.len() > 1 && specs.iter().any(|spec| spec.start_line.is_some());
+        let mut disjoint_ok = !needs_sequential;
         let mut total_replacements = 0usize;
-        for (idx, spec) in specs.iter().enumerate() {
+        for spec in specs.iter().filter(|_| !needs_sequential) {
             let old_lf = spec.old_text.replace("\r\n", "\n");
             let new_lf = spec.new_text.replace("\r\n", "\n");
-            match locate_matches(raw_path, &content_lf, &old_lf, spec.replace_all) {
+            match locate_matches(raw_path, &content_lf, &old_lf, spec) {
                 Ok(found) => {
                     total_replacements += found.len();
                     for (start, end) in found {
@@ -252,7 +305,6 @@ impl AgentTool for EditTool {
                     break;
                 }
             }
-            let _ = idx;
         }
 
         if disjoint_ok && specs.len() > 1 {
@@ -296,40 +348,49 @@ impl AgentTool for EditTool {
             final_text.push_str(&without_bom[cursor_raw..]);
             (updated_lf, final_text, total_replacements)
         } else {
-            // 若存在前后依赖/重叠编辑，在内存 LF 副本上按顺序逐步应用，全部成功后再一次性写盘。
-            let mut rolling_lf = content_lf.clone();
+            // Resolve each step against the previous step's text and keep its original line endings.
+            let mut rolling = without_bom.to_string();
             let mut seq_count = 0usize;
             for (idx, spec) in specs.iter().enumerate() {
                 let old_lf = spec.old_text.replace("\r\n", "\n");
                 let new_lf = spec.new_text.replace("\r\n", "\n");
-                let found = match locate_matches(raw_path, &rolling_lf, &old_lf, spec.replace_all) {
+                let (rolling_lf, rolling_map) = normalize_lf_with_map(&rolling);
+                let found = match locate_matches(raw_path, &rolling_lf, &old_lf, spec) {
                     Ok(m) => m,
                     Err(msg) => {
-                        return Ok(err_output(&format!("Edit #{} failed: {msg}", idx + 1)));
+                        let step = idx + 1;
+                        let count = specs.len();
+                        return Ok(err_output(&format!(
+                            "Edit #{step} of {count} failed. No edits were written. {msg}"
+                        )));
                     }
                 };
                 seq_count += found.len();
-                let mut next_lf =
-                    String::with_capacity(rolling_lf.len() + new_lf.len() * found.len());
-                let mut cursor = 0usize;
-                for (m_start, m_end) in found {
-                    next_lf.push_str(&rolling_lf[cursor..m_start]);
-                    next_lf.push_str(&new_lf);
-                    cursor = m_end;
+                let rolling_crlf = detect_crlf(&rolling);
+                let new_crlf = new_lf.replace('\n', "\r\n");
+                let mut next = String::with_capacity(rolling.len());
+                let mut cursor = 0;
+                for (start, end) in found {
+                    let raw_start = rolling_map[start];
+                    let raw_end = rolling_map[end];
+                    next.push_str(&rolling[cursor..raw_start]);
+                    next.push_str(
+                        if insert_uses_crlf(&rolling, raw_start, raw_end, rolling_crlf) {
+                            &new_crlf
+                        } else {
+                            &new_lf
+                        },
+                    );
+                    cursor = raw_end;
                 }
-                next_lf.push_str(&rolling_lf[cursor..]);
-                rolling_lf = next_lf;
+                next.push_str(&rolling[cursor..]);
+                rolling = next;
             }
-            let mut final_text = String::with_capacity(rolling_lf.len() + 16);
+            let updated_lf = rolling.replace("\r\n", "\n");
             if has_bom {
-                final_text.push('\u{FEFF}');
+                rolling.insert(0, '\u{FEFF}');
             }
-            if is_crlf {
-                final_text.push_str(&rolling_lf.replace('\n', "\r\n"));
-            } else {
-                final_text.push_str(&rolling_lf);
-            }
-            (rolling_lf, final_text, seq_count)
+            (updated_lf, rolling, seq_count)
         };
 
         if updated_lf == content_lf {
@@ -622,6 +683,68 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn start_line_requires_a_unique_exact_match_on_the_given_line() {
+        let args = json!({"oldText": "foo", "newText": "bar", "startLine": 2});
+        let specs = parse_edit_specs(&args).unwrap();
+        let spec = &specs[0];
+        assert_eq!(
+            locate_matches("f", "foo\nfoo\n", spec.old_text, spec).unwrap(),
+            [(4, 7)]
+        );
+        assert!(locate_matches("f", "foo\nfoo foo\n", spec.old_text, spec).is_err());
+        assert!(locate_matches("f", "foo\nother\n", spec.old_text, spec).is_err());
+        assert!(
+            parse_edit_specs(&json!({"oldText": "foo", "newText": "bar", "startLine": 0})).is_err()
+        );
+        assert!(parse_edit_specs(
+            &json!({"oldText": "foo", "newText": "bar", "startLine": 2, "replaceAll": true})
+        )
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn batch_start_lines_select_exact_matches_and_follow_earlier_edits() {
+        let dir = std::env::temp_dir().join(format!("pragent-edit-lines-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("batch.txt");
+        let original = "\u{FEFF}heading\r\n  return (\nseparator\r\n  return (\r\n";
+        std::fs::write(&file, original).unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+
+        let mut args = json!({
+            "path": "batch.txt",
+            "edits": [
+                { "oldText": "heading", "newText": "heading\nsubheading" },
+                { "oldText": "  return (", "newText": "  selected (", "startLine": 4 }
+            ]
+        });
+        let failure = EditTool
+            .execute(args.clone(), &ctx, CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(failure.is_error);
+        assert!(
+            matches!(&failure.content[0], ToolResultContentPart::Text { text } if text.contains("Edit #2 of 2 failed") && text.contains("line 4"))
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+
+        args["edits"][1]["startLine"] = json!(5);
+        let success = EditTool
+            .execute(args, &ctx, CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(!success.is_error);
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "\u{FEFF}heading\r\nsubheading\r\n  return (\nseparator\r\n  selected (\r\n"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn edit_applies_batch_edits_atomically_and_rolls_back_on_error() {
         let dir = std::env::temp_dir().join(format!("pragent-edit-batch-{}", uuid::Uuid::new_v4()));
@@ -650,6 +773,9 @@ mod tests {
             .await
             .unwrap();
         assert!(fail.is_error);
+        assert!(
+            matches!(&fail.content[0], ToolResultContentPart::Text { text } if text.contains("Edit #2 of 2 failed. No edits were written."))
+        );
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
             "line1\r\nline2\r\nline3\r\nline4\r\n"

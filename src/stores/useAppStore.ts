@@ -10,7 +10,7 @@ import {
 } from "@/lib/experiencePrefs";
 import type { AppLocale, ThinkingLevel, UiPreferences } from "@/types/ipc";
 
-export type WorkbenchTab = "files" | "changes" | "terminal" | "plan" | "tasks" | "context" | "rules" | "plugins";
+export type WorkbenchTab = "files" | "changes" | "terminal" | "plan" | "tasks" | "context" | "purge" | "plugins";
 export type SettingsSection =
   | "general"
   | "agent"
@@ -477,7 +477,11 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       sidebarWidth,
       workbenchOpen: prefs.workbenchOpen,
       workbenchWidth: Math.max(320, Math.min(900, prefs.workbenchWidth || 420)),
-      activeWorkbenchTab: prefs.activeWorkbenchTab || "files",
+      // The old per-session "rules" tab was replaced by the "purge" panel (pi-purge port).
+      activeWorkbenchTab:
+        ((prefs.activeWorkbenchTab as string | undefined) === "rules"
+          ? "purge"
+          : prefs.activeWorkbenchTab) || "files",
       groupToolCalls: prefs.groupToolCalls ?? true,
       lastCwd: prefs.lastCwd,
       recentCwds: prefs.recentCwds || [],

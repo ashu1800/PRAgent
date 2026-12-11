@@ -424,67 +424,36 @@ export interface PiSettings {
   projectDocMaxBytes?: number;
   projectDocFallbackFilenames?: string[];
   enableCodexGlobalGuidance?: boolean;
-  customRules?: CustomRulesSettings;
   [key: string]: unknown;
 }
 
-export type WorkspaceRulePolicy = "fallback" | "strict" | "always";
-
-/** Project-scoped rule configuration: checked workspace instruction files. */
-export interface CustomRulesSettings {
-  selectedWorkspaceFiles?: Record<string, string[]>;
-}
-
-/** Which rules surface a session exposes. */
-export type RuleEditorMode = "normal" | "advanced";
+/**
+ * How the built-in purge persona is composed with the host system prompt.
+ * Ported from pi-purge (ffafeb9): `strict` drops the host prompt, `replace` cuts its
+ * identity line, `append` only prepends the persona.
+ */
+export type PurgeMode = "strict" | "replace" | "append";
 
 /**
- * Per-session custom-rules state. Persisted in the session, so turning rules on in one
- * conversation never changes another one. Everything defaults to off / normal mode.
+ * Per-session prompt purge. Persisted on the session branch so switching it on in one
+ * conversation never changes another one; defaults to off in `strict` mode.
  */
-export interface SessionRulesState {
+export interface SessionPurgeState {
   enabled: boolean;
-  mode: RuleEditorMode;
-  activeRuleId?: string | null;
-  workspacePolicy?: WorkspaceRulePolicy;
-  capabilityProtocol?: boolean;
+  mode: PurgeMode;
 }
 
-export interface RuleSetEntry {
-  id: string;
-  name: string;
-  description: string;
-  content: string;
-  bytes: number;
-  updatedAt: string;
-}
-
-export interface WorkspaceRuleCandidate {
-  path: string;
-  relPath: string;
-  filename: string;
-  bytes: number;
-  selected: boolean;
-}
-
-export interface RulesOverview {
-  rulesDir: string;
+export interface PurgeOverview {
   sessionId?: string | null;
-  /** Per-session rules; `null` when no session is open. */
-  rules?: SessionRulesState | null;
-  workspaceKey?: string | null;
-  selectedWorkspaceRelPaths: string[];
-  ruleSets: RuleSetEntry[];
-  workspaceCandidates: WorkspaceRuleCandidate[];
+  /** Per-session purge; `null` when no session is open. */
+  purge?: SessionPurgeState | null;
+  /** Character count of the built-in persona (always the full prompt; no custom source). */
+  personaChars: number;
 }
 
-export interface RulesSettingsPatch {
+export interface PurgeSettingsPatch {
   enabled?: boolean;
-  mode?: RuleEditorMode;
-  activeRuleId?: string;
-  workspacePolicy?: WorkspaceRulePolicy;
-  capabilityProtocol?: boolean;
-  selectedWorkspaceRelPaths?: string[];
+  mode?: PurgeMode;
 }
 
 export type AgentsMdScope = "codexGlobal" | "global" | "project";
@@ -570,6 +539,7 @@ export interface ModelDefinition {
 
 export interface ProviderConfig {
   name?: string;
+  disabled?: boolean;
   baseUrl: string;
   api?: ApiProtocol;
   /** Never populated by `config_get_state` (redacted); set when the caller wants to store a new key. */
@@ -709,7 +679,7 @@ export interface UiPreferences {
     | "plan"
     | "tasks"
     | "context"
-    | "rules"
+    | "purge"
     | "plugins";
   preferLocalAnthropicFonts?: boolean;
   fontFamilySans?: string;
@@ -751,24 +721,6 @@ export interface ConfigBundle {
   authStatuses: AuthStatusEntry[];
   webSearchStatuses?: AuthStatusEntry[];
   uiPrefs: UiPreferences;
-}
-
-export interface ProviderTestReport {
-  provider: string;
-  baseUrl: string;
-  api: ApiProtocol;
-  ok: boolean;
-  outcome: "catalogAvailable" | "authRejected" | "invalidCatalog" | "httpError" | "unreachable";
-  statusCode?: number;
-  latencyMs: number;
-  modelCount?: number;
-  authSource: string;
-  message: string;
-}
-
-export interface ModelProbeReport {
-  outcome: "passed" | "timeout" | "noText" | "requestFailed";
-  latencyMs: number;
 }
 
 export interface DoctorReport {
@@ -1199,8 +1151,8 @@ export interface SessionLoadedState {
   activeModelId: string;
   thinkingLevel: ThinkingLevel;
   planMode: boolean;
-  /** Per-session custom rules; absent means off in normal mode. */
-  rules?: SessionRulesState;
+  /** Per-session prompt purge; absent means off in strict mode. */
+  purge?: SessionPurgeState;
   goalState?: GoalState | null;
   timelineView?: TimelineView;
   teamView?: TeamView;

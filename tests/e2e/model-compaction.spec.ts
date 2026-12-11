@@ -6,15 +6,16 @@ test("model compaction retention rejects invalid drafts and saves or clears the 
   const settings = page.getByRole("dialog", { name: "设置" });
   await settings.getByRole("button", { name: "模型", exact: true }).click();
   await settings.getByRole("button", { name: "编辑", exact: true }).click();
-  const modelToggle = () => settings.getByRole("button", { name: "Mock Sonnet", exact: true }).first();
+  const editor = page.getByRole("dialog", { name: "编辑提供商 Mock", exact: true });
+  const modelToggle = () => editor.getByRole("button", { name: "Mock Sonnet", exact: true }).first();
   const expandModel = async () => {
     const toggle = modelToggle();
     if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
   };
   await expandModel();
 
-  const budget = settings.getByRole("textbox", { name: "压缩时保留的近期 token 数" });
-  const save = settings.getByRole("button", { name: "保存更改", exact: true });
+  const budget = editor.getByRole("textbox", { name: "压缩时保留的近期 token 数" });
+  const save = editor.getByRole("button", { name: "保存更改", exact: true });
   const calls = () => page.evaluate(() => window.__PRAGENT_MOCK__?.calls.filter((call) => call === "config_save_models") ?? []);
   const savedBudget = () => page.evaluate(async () => {
     const ipc = (window as unknown as {

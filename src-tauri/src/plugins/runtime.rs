@@ -101,12 +101,16 @@ pub(crate) async fn invoke(
 
 #[cfg(windows)]
 fn path_for_node(path: &Path) -> PathBuf {
+    // `Path::strip_prefix` compares components, and a verbatim drive prefix (`\\?\C:`)
+    // is a single prefix component, so the verbatim marker must be stripped at string level.
     const VERBATIM_PREFIX: &str = r"\\?\";
-    if let Ok(rest) = path.strip_prefix(VERBATIM_PREFIX) {
-        if let Ok(unc_rest) = rest.strip_prefix("UNC") {
-            return PathBuf::from(r"\\").join(unc_rest);
-        }
-        return rest.to_path_buf();
+    const VERBATIM_UNC_PREFIX: &str = r"\\?\UNC\";
+    let raw = path.as_os_str().to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(VERBATIM_UNC_PREFIX) {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = raw.strip_prefix(VERBATIM_PREFIX) {
+        return PathBuf::from(rest);
     }
     path.to_path_buf()
 }

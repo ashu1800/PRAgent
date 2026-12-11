@@ -92,6 +92,8 @@ pub struct ProviderConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub base_url: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api: Option<ApiProtocol>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -286,9 +288,18 @@ pub fn save_models_config(path: &Path, config: &ModelsConfig) -> AppResult<()> {
 }
 
 pub fn build_resolved_providers(custom: &ModelsConfig) -> Vec<ResolvedProvider> {
+    resolve_providers(custom, false)
+}
+
+pub(crate) fn build_configured_providers(custom: &ModelsConfig) -> Vec<ResolvedProvider> {
+    resolve_providers(custom, true)
+}
+
+fn resolve_providers(custom: &ModelsConfig, include_disabled: bool) -> Vec<ResolvedProvider> {
     let mut list: Vec<ResolvedProvider> = custom
         .providers
         .iter()
+        .filter(|(_, cfg)| include_disabled || !cfg.disabled)
         .map(|(provider_id, cfg)| {
             let api = cfg.api.unwrap_or(ApiProtocol::OpenaiCompletions);
             let resolved_models = cfg
@@ -658,6 +669,38 @@ pub fn is_model_enabled(enabled_models: Option<&[String]>, provider: &str, model
 mod tests {
     use super::*;
     use crate::config::settings::ThinkingLevel;
+
+    #[test]
+    fn disabled_provider_is_persisted_and_cannot_resolve_session_models() {
+        let mut config: ModelsConfig = serde_json::from_value(serde_json::json!({
+            "providers": {
+                "existing": { "baseUrl": "https://existing.invalid", "models": [{ "id": "model" }] },
+                "paused": { "baseUrl": "https://paused.invalid", "disabled": true, "models": [{ "id": "model" }] }
+            }
+        })).unwrap();
+        let dir = std::env::temp_dir().join(format!("pragent-provider-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("models.json");
+        save_models_config(&path, &config).unwrap();
+        config = load_models_config(&path).unwrap();
+
+        assert!(!config.providers["existing"].disabled);
+        assert!(config.providers["paused"].disabled);
+        assert_eq!(build_configured_providers(&config).len(), 2);
+        let available = build_resolved_providers(&config);
+        assert_eq!(available.len(), 1);
+        assert_eq!(
+            resolve_session_model(&available, "", "").unwrap().provider,
+            "existing"
+        );
+        assert!(resolve_session_model(&available, "paused", "model").is_none());
+        assert!(resolve_session_model(&available, "paused", "unlisted").is_none());
+
+        config.providers.get_mut("paused").unwrap().disabled = false;
+        save_models_config(&path, &config).unwrap();
+        let available = build_resolved_providers(&load_models_config(&path).unwrap());
+        assert!(resolve_session_model(&available, "paused", "model").is_some());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn reasoning_model(levels: &[(&str, &str)]) -> ResolvedModel {
         let def = ModelDefinition {

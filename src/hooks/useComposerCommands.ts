@@ -5,7 +5,7 @@ import { useSessionStore } from "@/stores/useSessionStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
-import { useRulesStore } from "@/stores/useRulesStore";
+import { usePurgeStore } from "@/stores/usePurgeStore";
 import { api } from "@/lib/tauri";
 import { isPluginPromptInvocation } from "@/lib/plugins";
 import { usePluginStore } from "@/stores/usePluginStore";
@@ -18,7 +18,7 @@ import { safeCopyText } from "@/lib/clipboard";
 import { appPrompt } from "@/components/ui/AppDialog";
 import { appToast } from "@/lib/toast";
 import type { I18nKey } from "@/lib/i18n";
-import type { ImageAttachment, RulesOverview } from "@/types/ipc";
+import type { ImageAttachment, PurgeMode, PurgeOverview } from "@/types/ipc";
 import { getComposerOffsets, getComposerRange } from "@/lib/composerEditor";
 import { captureSendFlightSource } from "@/lib/sendFlight";
 import type { AutocompleteItem } from "./useComposerAutocomplete";
@@ -213,85 +213,70 @@ export function useComposerCommands({
         openSettings("instructions");
         return;
       }
-      if (raw === "/rules" || raw.startsWith("/rules ")) {
+      if (raw === "/purge" || raw.startsWith("/purge ")) {
         const arg = raw.slice(6).trim();
-        const activeCwd = useWorkspaceStore.getState().cwd || undefined;
         const sessionId = useSessionStore.getState().current?.sessionId;
-        const syncSessionRules = (ov: RulesOverview | null) => {
-          if (ov?.rules && sessionId && (!ov.sessionId || ov.sessionId === sessionId)) {
-            useSessionStore.getState().setSessionRules(sessionId, ov.rules);
+        const syncSessionPurge = (ov: PurgeOverview | null) => {
+          if (ov?.purge && sessionId && (!ov.sessionId || ov.sessionId === sessionId)) {
+            useSessionStore.getState().setSessionPurge(sessionId, ov.purge);
           }
         };
         clearDraftNow();
         if (!arg) {
-          setActiveWorkbenchTab("rules");
+          setActiveWorkbenchTab("purge");
           return;
         }
-        // Rules are per session: never touch another conversation's switch.
+        // The switch is per session: never touch another conversation's prompt.
         if (!sessionId) {
-          flashNotice(t("rules.noSessionHint"), true);
+          flashNotice(t("purge.noSessionHint"), true);
           return;
         }
-        if (arg === "on") {
-          const res = await useRulesStore.getState().updateSettings({ enabled: true }, activeCwd, sessionId);
+        if (arg === "on" || arg === "off") {
+          const res = await usePurgeStore
+            .getState()
+            .updateSettings({ enabled: arg === "on" }, sessionId);
           if (!res) {
-            flashNotice(useRulesStore.getState().error || t("rules.cmdFailed"), true);
+            flashNotice(usePurgeStore.getState().error || t("purge.cmdFailed"), true);
             return;
           }
-          syncSessionRules(res);
-          flashNotice(t("rules.cmdEnabled"));
-          return;
-        }
-        if (arg === "off") {
-          const res = await useRulesStore.getState().updateSettings({ enabled: false }, activeCwd, sessionId);
-          if (!res) {
-            flashNotice(useRulesStore.getState().error || t("rules.cmdFailed"), true);
-            return;
-          }
-          syncSessionRules(res);
-          flashNotice(t("rules.cmdDisabled"));
-          return;
-        }
-        if (arg === "clear") {
-          const res = await useRulesStore.getState().updateSettings({ activeRuleId: "" }, activeCwd, sessionId);
-          if (!res) {
-            flashNotice(useRulesStore.getState().error || t("rules.cmdFailed"), true);
-            return;
-          }
-          syncSessionRules(res);
-          flashNotice(t("rules.cmdCleared"));
+          syncSessionPurge(res);
+          flashNotice(arg === "on" ? t("purge.cmdEnabled") : t("purge.cmdDisabled"));
           return;
         }
         if (arg === "status") {
-          const ov = await useRulesStore.getState().refresh(activeCwd, sessionId);
+          const ov = await usePurgeStore.getState().refresh(sessionId);
           if (!ov) {
-            flashNotice(useRulesStore.getState().error || t("rules.statusFailed"), true);
+            flashNotice(usePurgeStore.getState().error || t("purge.statusFailed"), true);
             return;
           }
-          const rules = ov.rules;
+          const purge = ov.purge;
           flashNotice(
-            t("rules.cmdStatus", {
-              status: rules?.enabled ? t("rules.statusActive") : t("rules.statusOff"),
-              policy: rules?.workspacePolicy ?? "fallback",
-              rule: rules?.activeRuleId ?? "-",
+            t("purge.cmdStatus", {
+              status: purge?.enabled ? t("purge.statusActive") : t("purge.statusOff"),
+              mode: purge?.mode ?? "strict",
+              chars: String(ov.personaChars),
             })
           );
           return;
         }
-        if (arg.startsWith("use ")) {
-          const ruleId = arg.slice(4).trim();
-          const res = await useRulesStore
-            .getState()
-            .updateSettings({ enabled: true, activeRuleId: ruleId }, activeCwd, sessionId);
-          if (res) {
-            syncSessionRules(res);
-            flashNotice(t("rules.cmdActivated", { id: ruleId }));
-          } else {
-            flashNotice(useRulesStore.getState().error || t("rules.idRequired"), true);
+        if (arg.startsWith("mode ")) {
+          const wanted = arg.slice(5).trim().toLowerCase();
+          if (wanted !== "strict" && wanted !== "replace" && wanted !== "append") {
+            flashNotice(t("purge.cmdModeUsage"), true);
+            return;
           }
+          const res = await usePurgeStore
+            .getState()
+            .updateSettings({ mode: wanted as PurgeMode }, sessionId);
+          if (!res) {
+            flashNotice(usePurgeStore.getState().error || t("purge.cmdFailed"), true);
+            return;
+          }
+          syncSessionPurge(res);
+          flashNotice(t("purge.cmdModeChanged", { mode: wanted }));
           return;
         }
-        setActiveWorkbenchTab("rules");
+        setActiveWorkbenchTab("purge");
         return;
       }
       if (raw === "/settings") {

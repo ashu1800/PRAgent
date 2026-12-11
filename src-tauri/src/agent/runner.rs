@@ -1084,7 +1084,6 @@ async fn run_loop(
         Option<String>,
         Option<String>,
         String,
-        String,
     );
     let mut cached_system_key: Option<SystemPromptCacheKey> = None;
     let mut cached_system_prompt = String::new();
@@ -1385,14 +1384,7 @@ async fn run_loop(
             }
         }
 
-        let rules_fp = crate::resources::rules::active_rules_cache_fingerprint(
-            &paths,
-            &cwd,
-            project_trust.as_ref(),
-            Some(&context_build.rules),
-            settings.custom_rules.as_ref(),
-        );
-        // Keep base system prompt bytes stable across turns unless cwd, shell override, tool selection, CLI prompt overrides, or hot rules changed
+        // Keep base system prompt bytes stable across turns unless cwd, shell override, tool selection, or CLI prompt overrides changed
         let sys_key: SystemPromptCacheKey = (
             cwd.clone(),
             project_trust.clone(),
@@ -1400,7 +1392,6 @@ async fn run_loop(
             effective_tool_selection.clone(),
             options.custom_system_prompt.clone(),
             options.append_system_prompt.clone(),
-            rules_fp,
             progress_text.clone(),
         );
         if cached_system_key.as_ref() != Some(&sys_key) {
@@ -1423,8 +1414,6 @@ async fn run_loop(
                         selected_tools: effective_tool_selection.as_deref(),
                         custom_system_prompt: options.custom_system_prompt.as_deref(),
                         append_system_prompt: options.append_system_prompt.as_deref(),
-                        session_rules: Some(&context_build.rules),
-                        custom_rules: settings.custom_rules.as_ref(),
                     },
                 )
             };
@@ -1491,6 +1480,13 @@ async fn run_loop(
                 system_prompt.push_str(extra);
             }
         }
+
+        // pi-purge port: rewrite the fully assembled prompt at the last moment, exactly
+        // where pi's `before_agent_start` hook runs. `strict` therefore drops every host
+        // section (tool list, skills, project context, progress text) and keeps only the
+        // persona plus the working directory.
+        let system_prompt =
+            crate::agent::purge::apply_purge(&system_prompt, &cwd, &context_build.purge);
 
         // 2. Check Auto-Compaction before LLM call
         let keep_recent = keep_recent_tokens(&model, &settings);

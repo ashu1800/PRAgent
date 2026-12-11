@@ -28,13 +28,11 @@ import type {
   McpState,
   McpToolExposure,
   ModelDefinition,
-  ModelProbeReport,
   ModelsConfig,
   NavigationRequest,
   NavigationResult,
   PiSettings,
   ProjectMcpStatus,
-  ProviderTestReport,
   PullRequestLookup,
   QueuedInput,
   RemoteGitStatus,
@@ -486,15 +484,6 @@ export const api = {
     return invoke("config_fetch_models", { baseUrl, api, apiKey, providerId });
   },
 
-  configTestProvider(
-    providerId: string,
-    baseUrl?: string,
-    api?: ApiProtocol,
-    apiKey?: string
-  ): Promise<ProviderTestReport> {
-    return invoke("config_test_provider", { providerId, baseUrl, api, apiKey });
-  },
-
   configTestWebSearch(opts: {
     engine?: WebSearchEngine;
     searxngUrl?: string;
@@ -505,14 +494,6 @@ export const api = {
     query?: string;
   }): Promise<WebSearchTestReport> {
     return invoke("config_test_web_search", opts);
-  },
-
-  configProbeModel(providerId: string, modelId: string): Promise<ModelProbeReport> {
-    return invoke("config_probe_model", { providerId, modelId });
-  },
-
-  configProbeDraftModel(baseUrl: string, api: ApiProtocol, modelId: string, apiKey?: string): Promise<ModelProbeReport> {
-    return invoke("config_probe_draft_model", { baseUrl, api, modelId, apiKey });
   },
 
   systemDoctor(cwd?: string): Promise<DoctorReport> {
@@ -555,39 +536,16 @@ export const api = {
     return invoke("instructions_delete_global_file", { target, kind });
   },
 
-  // Hot-Toggle Rules & Workspace Instruction Policies
-  rulesGetState(
-    cwd?: string,
-    sessionId?: string
-  ): Promise<import("@/types/ipc").RulesOverview> {
-    return invoke("rules_get_state", { cwd, sessionId });
+  // Session-Scoped Prompt Purge (pi-purge port)
+  purgeGetState(sessionId?: string): Promise<import("@/types/ipc").PurgeOverview> {
+    return invoke("purge_get_state", { sessionId });
   },
 
-  rulesUpdateSettings(
-    patch: import("@/types/ipc").RulesSettingsPatch,
-    cwd?: string,
+  purgeUpdateSettings(
+    patch: import("@/types/ipc").PurgeSettingsPatch,
     sessionId?: string
-  ): Promise<import("@/types/ipc").RulesOverview> {
-    return invoke("rules_update_settings", { patch, cwd, sessionId });
-  },
-
-  rulesSaveRuleset(
-    id: string,
-    name: string,
-    description: string,
-    content: string,
-    cwd?: string,
-    sessionId?: string
-  ): Promise<import("@/types/ipc").RulesOverview> {
-    return invoke("rules_save_ruleset", { id, name, description, content, cwd, sessionId });
-  },
-
-  rulesDeleteRuleset(
-    id: string,
-    cwd?: string,
-    sessionId?: string
-  ): Promise<import("@/types/ipc").RulesOverview> {
-    return invoke("rules_delete_ruleset", { id, cwd, sessionId });
+  ): Promise<import("@/types/ipc").PurgeOverview> {
+    return invoke("purge_update_settings", { patch, sessionId });
   },
 
   // Skills Management
