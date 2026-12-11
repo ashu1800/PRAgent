@@ -2283,6 +2283,7 @@ export function installMockIpc() {
         case "plugin:notification|request_permission":
           return "granted";
         case "plugin:notification|register_listener":
+        case "plugin:notification|remove_listener":
           return null;
         case "plugin:notification|notify": {
           const opt = (p.options ?? p) as {
@@ -2301,29 +2302,6 @@ export function installMockIpc() {
           });
           return null;
         }
-        // Themed notification window IPC
-        case "desktop_notification_push": {
-          const notification = (p.notification ?? {}) as {
-            title?: unknown;
-            body?: unknown;
-            sessionPath?: unknown;
-          };
-          probe.notifications ??= [];
-          probe.notifications.push({
-            title: String(notification.title ?? ""),
-            body: typeof notification.body === "string" ? notification.body : undefined,
-            extra:
-              typeof notification.sessionPath === "string"
-                ? { sessionPath: notification.sessionPath }
-                : undefined,
-          });
-          return null;
-        }
-        case "desktop_notification_ready":
-          return [];
-        case "desktop_notification_dismiss":
-        case "desktop_notification_open":
-          return null;
       }
       if (cmd.startsWith("plugin:window|")) return null;
       console.warn(`[mock-ipc] unhandled command: ${cmd}`, payload);

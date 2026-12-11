@@ -1522,14 +1522,3 @@ export interface TrayUiState {
   theme: "system" | "light" | "dark" | string;
   labels: TrayMenuLabels;
 }
-
-export interface DesktopNotificationPayload {
-  id: number;
-  kind: "completed" | "error" | "question" | "approval" | "plan" | string;
-  title: string;
-  body: string;
-  sessionPath: string;
-  theme: "light" | "dark";
-  palette: string;
-  locale: string;
-}

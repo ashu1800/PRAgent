@@ -112,7 +112,6 @@ export const App: React.FC = () => {
 
     let unlistenTrayNewSession: (() => void) | undefined;
     let unlistenPrefsSync: (() => void) | undefined;
-    let unlistenDesktopNotification: (() => void) | undefined;
     if (
       typeof window !== "undefined" &&
       "__TAURI_INTERNALS__" in window &&
@@ -136,23 +135,12 @@ export const App: React.FC = () => {
             useAppStore.getState().hydrateFromPrefs(event.payload);
           }
         });
-        const u3 = await listen<string>("desktop-notification://open-session", (event) => {
-          if (!active || !event.payload) return;
-          void useSessionStore
-            .getState()
-            .openSession(event.payload)
-            .catch((err) => {
-              appToast.error(err instanceof Error ? err.message : String(err));
-            });
-        });
         if (!active) {
           u1();
           u2();
-          u3();
         } else {
           unlistenTrayNewSession = u1;
           unlistenPrefsSync = u2;
-          unlistenDesktopNotification = u3;
         }
       });
     }
@@ -162,7 +150,6 @@ export const App: React.FC = () => {
       dispose?.();
       unlistenTrayNewSession?.();
       unlistenPrefsSync?.();
-      unlistenDesktopNotification?.();
     };
   }, []);
 

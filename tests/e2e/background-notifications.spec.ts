@@ -23,6 +23,11 @@ test("shows sidebar badges and fires system notifications when background sessio
       page.evaluate(() => window.__PRAGENT_MOCK__?.notifications?.at(-1)?.title ?? "")
     )
     .toContain("等待你的回答");
+  await expect
+    .poll(async () =>
+      page.evaluate(() => window.__PRAGENT_MOCK__?.notifications?.at(-1)?.extra?.sessionPath ?? "")
+    )
+    .toBe("E:/demo/pragent-sample/.pragent/sessions/mock-session.jsonl");
 
   // 2. Collapse the workspace and verify the collapsed workspace badge stays visible.
   const wsKey = await source

@@ -6,7 +6,6 @@ import {
   sendNotification,
 } from "@tauri-apps/plugin-notification";
 import { translate } from "@/lib/i18n";
-import { api } from "@/lib/tauri";
 import {
   shouldSendSystemNotification,
   summarizeNotificationText,
@@ -90,7 +89,7 @@ export async function notifySessionAttention(
   req: SessionNotificationRequest
 ): Promise<void> {
   if (!hasTauriRuntime()) return;
-  const { systemNotifications, locale, resolvedTheme, experience } = useAppStore.getState();
+  const { systemNotifications, locale } = useAppStore.getState();
   const { focused, visible } = isWindowActiveNow();
   if (
     !shouldSendSystemNotification({
@@ -135,22 +134,6 @@ export async function notifySessionAttention(
       break;
   }
 
-  try {
-    await api.desktopNotificationPush({
-      id: 0,
-      kind: req.kind,
-      title,
-      body,
-      sessionPath: req.sessionPath,
-      theme: resolvedTheme,
-      palette: experience.palettePreset,
-      locale,
-    });
-    return;
-  } catch {
-    // Fall back to a native OS notification when the themed window is unavailable.
-  }
-
   const permitted = await ensureNotificationPermission();
   if (!permitted) return;
 
@@ -169,10 +152,8 @@ export async function notifySessionAttention(
   }
 }
 
-let actionListenerPromise: Promise<() => void> | null = null;
-
 /**
- * Registers the desktop notification click handler once to restore the main window
+ * Registers a native notification click handler to restore the main window
  * and focus the originating session.
  */
 export function initNotificationActionListener(
@@ -181,9 +162,8 @@ export function initNotificationActionListener(
   if (!hasTauriRuntime()) {
     return Promise.resolve(() => {});
   }
-  if (actionListenerPromise) return actionListenerPromise;
 
-  const registration = onAction(async (event) => {
+  return onAction(async (event) => {
     try {
       const win = getCurrentWindow();
       await win.unminimize().catch(() => {});
@@ -197,20 +177,7 @@ export function initNotificationActionListener(
     if (sessionPath) {
       onOpenSession(sessionPath);
     }
-  })
-    .then((listener) => () => {
-      if (actionListenerPromise === registration) {
-        actionListenerPromise = null;
-      }
-      listener.unregister().catch(() => {});
-    })
-    .catch(() => {
-      if (actionListenerPromise === registration) {
-        actionListenerPromise = null;
-      }
-      return () => {};
-    });
-
-  actionListenerPromise = registration;
-  return registration;
+  }).then((listener) => () => {
+    listener.unregister().catch(() => {});
+  }).catch(() => () => {});
 }

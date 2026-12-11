@@ -5,7 +5,6 @@ pub mod config;
 pub mod error;
 pub mod llm;
 pub mod mcp;
-pub mod notifications;
 mod plugins;
 pub mod resources;
 pub mod session;
@@ -54,17 +53,13 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED)
-                .with_denylist(&[
-                    tray::TRAY_MENU_LABEL,
-                    notifications::NOTIFICATION_WINDOW_LABEL,
-                ])
+                .with_denylist(&[tray::TRAY_MENU_LABEL])
                 .build(),
         )
         .manage(runtime_state)
         .manage(terminal_mgr)
         .manage(workspace::remote::RemoteWorkspaceManager::default())
         .manage(tray::TrayExitState(exit_requested))
-        .manage(notifications::DesktopNotificationState::default())
         .manage(commands::updater_cmd::PendingUpdateStore::default())
         .manage(Arc::new(plugins::PluginManager::new(
             config::paths::PiPaths::resolve().plugins_dir(),
@@ -78,12 +73,6 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
                 if window.label() == tray::TRAY_MENU_LABEL {
                     api.prevent_close();
                     let _ = window.hide();
-                    return;
-                }
-                if window.label() == notifications::NOTIFICATION_WINDOW_LABEL {
-                    api.prevent_close();
-                    let _ = window.hide();
-                    notifications::clear_pending(window.app_handle());
                     return;
                 }
                 if window.label() == "main" {
@@ -104,10 +93,6 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
-            commands::notification_cmd::desktop_notification_push,
-            commands::notification_cmd::desktop_notification_ready,
-            commands::notification_cmd::desktop_notification_dismiss,
-            commands::notification_cmd::desktop_notification_open,
             commands::session_import_cmd::session_import_scan,
             commands::session_import_cmd::session_import_apply,
             commands::remote_workspace_cmd::remote_workspace_connect_wsl,
