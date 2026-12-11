@@ -234,7 +234,7 @@ const StreamingTurnSection: React.FC<{
           resultContent: lt?.resultContent,
           details: lt?.details,
         });
-      } else if (part.type === "text" && part.text) {
+      } else if (part.type === "text" && typeof part.text === "string" && part.text.trim()) {
         flushTools(false);
         out.push(<StreamText key={`st-tx-${idx}`} text={part.text} idx={idx} />);
       }

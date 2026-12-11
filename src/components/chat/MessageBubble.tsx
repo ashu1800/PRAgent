@@ -1054,7 +1054,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
       } else {
         flush(false);
         if (part.type === "thinking") {
-          if (!hideThinking) {
+          if (!hideThinking && part.thinking.trim()) {
             nodes.push(
               <ThinkingBlock
                 key={`th-${idx}`}
@@ -1063,7 +1063,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
               />
             );
           }
-        } else if (part.type === "text") {
+        } else if (part.type === "text" && part.text.trim()) {
           nodes.push(<MarkdownRenderer key={`tx-${idx}`} content={part.text} />);
         }
       }
@@ -1075,6 +1075,16 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   const isAborted = message.stopReason === "aborted";
   const showAbortedBadge = isAborted && !suppressAbortedNote;
   const hasProse = message.content.some((part) => part.type === "text" && part.text.trim().length > 0);
+
+  if (
+    message.role === "assistant" &&
+    renderedParts.length === 0 &&
+    !showAbortedBadge &&
+    !label &&
+    !turnUsage
+  ) {
+    return null;
+  }
 
   if (
     isAborted &&
