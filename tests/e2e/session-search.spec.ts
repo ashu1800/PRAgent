@@ -7,7 +7,9 @@ test("sidebar searches message text explicitly and jumps to a hidden historical 
   await expect(firstTurn).toHaveCount(0);
 
   const sidebar = page.getByRole("complementary").first();
-  await sidebar.getByRole("button", { name: "搜索工作区或会话..." }).click();
+  const composer = page.locator("[data-composer-input]");
+  await composer.fill("/resume");
+  await composer.press("Control+Enter");
   const input = sidebar.getByRole("textbox", { name: "搜索工作区或会话..." });
   await expect(input).toBeFocused();
   await input.fill("长会话压力测试");
@@ -32,7 +34,9 @@ test("sidebar searches message text explicitly and jumps to a hidden historical 
 test("searches a short Chinese query in an old branch and switches only on confirmation", async ({ page }) => {
   await page.goto("/?scenario=session&searchBranch=1");
   const sidebar = page.getByRole("complementary").first();
-  await sidebar.getByRole("button", { name: "搜索工作区或会话..." }).click();
+  const composer = page.locator("[data-composer-input]");
+  await composer.fill("/resume");
+  await composer.press("Control+Enter");
   const input = sidebar.getByRole("textbox", { name: "搜索工作区或会话..." });
   await input.fill("旧");
   await sidebar.getByLabel("正文搜索项目").selectOption({ label: "E:/demo/pragent-sample" });

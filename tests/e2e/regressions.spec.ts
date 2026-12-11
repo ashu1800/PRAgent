@@ -685,20 +685,28 @@ test("settings pages render a single page-level heading", async ({ page }) => {
   }
 });
 
-test("settings groups keep secondary options folded by default", async ({ page }) => {
+test("settings keep palette presets visible while secondary options are folded", async ({ page }) => {
   await open(page, "scenario=session&theme=light");
   await page.keyboard.press("Control+Comma");
   const settings = page.getByRole("dialog", { name: /设置|Settings/i });
   await expect(settings).toBeVisible();
 
   const presets = settings.getByRole("button", { name: /外观预设与交互|Presets & Interaction/i });
+  const deepSeek = settings.getByRole("button", { name: /DeepSeek 澄蓝|DeepSeek Blue/i });
   await expect(presets).toHaveAttribute("aria-expanded", "false");
-  await expect(settings.getByText(/色彩主题预设|Color & Typography Preset/i)).toHaveCount(0);
+  await expect(settings.getByRole("heading", { name: /色彩主题预设|Color & Typography Preset/i })).toBeVisible();
+  await expect(deepSeek).toBeVisible();
+  await expect(settings.getByPlaceholder(/JetBrains Mono/i)).toHaveCount(0);
+
+  await deepSeek.click();
+  await expect(page.locator("html")).toHaveAttribute("data-palette", "deepseek");
 
   await presets.click();
   await expect(presets).toHaveAttribute("aria-expanded", "true");
-  await expect(settings.getByText(/色彩主题预设|Color & Typography Preset/i)).toBeVisible();
   await expect(settings.getByPlaceholder(/JetBrains Mono/i)).toBeVisible();
+  await presets.click();
+  await expect(presets).toHaveAttribute("aria-expanded", "false");
+  await expect(deepSeek).toBeVisible();
 
   const updates = settings.getByRole("button", { name: /关于与更新|About & Updates/i });
   await expect(updates).toHaveAttribute("aria-expanded", "false");
@@ -1155,17 +1163,50 @@ test("Settings Agent tab configures multi-engine Web Search and runs connectivit
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: "Agent", exact: true }).click();
 
-  const engineSelect = dialog.getByLabel(/默认搜索引擎|Default Search Engine/i);
-  await expect(engineSelect).toBeVisible();
+  const searchSwitch = dialog.getByRole("switch", { name: /联网搜索|Web Search & Fetch/i });
+  const expand = dialog.getByRole("button", { name: /展开联网搜索设置|Expand web search settings/i });
+  const collapse = dialog.getByRole("button", { name: /收起联网搜索设置|Collapse web search settings/i });
+  const engineSelect = dialog.getByRole("combobox", { name: /默认搜索引擎|Default Search Engine/i });
+  await expect(searchSwitch).toBeChecked();
+  await expect(expand).toHaveAttribute("aria-expanded", "false");
+  await expect(engineSelect).toBeHidden();
+
+  await searchSwitch.click();
+  await expect(searchSwitch).not.toBeChecked();
+  await expect(expand).toBeDisabled();
+  await searchSwitch.click();
+  await expect(searchSwitch).toBeChecked();
+  await expect(engineSelect).toBeHidden();
+
+  await searchSwitch.focus();
+  await page.keyboard.press("Tab");
+  await expect(expand).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(collapse).toHaveAttribute("aria-expanded", "true");
+  await expect(searchSwitch).toBeChecked();
   await engineSelect.selectOption("bocha");
   await expect(engineSelect).toHaveValue("bocha");
 
-  await dialog.getByRole("button", { name: /测试搜索|Test Search/i }).click();
+  const testSearch = dialog.getByRole("button", { name: /测试搜索|Test Search/i });
+  await testSearch.click();
   await expect(dialog.getByRole("status").filter({ hasText: /连接成功|Connected via/i })).toBeVisible();
 
-  await dialog.getByPlaceholder(/输入 API Key|Enter API key/i).fill("bad-key");
-  await dialog.getByRole("button", { name: /测试搜索|Test Search/i }).click();
-  await expect(dialog.getByRole("status").filter({ hasText: /401/ })).toBeVisible();
+  const keyDraft = dialog.getByPlaceholder(/输入 API Key|Enter API key/i);
+  await keyDraft.fill("bad-key");
+  await testSearch.click();
+  const failedReport = dialog.getByRole("status").filter({ hasText: /401/ });
+  await expect(failedReport).toBeVisible();
+
+  await collapse.click();
+  await expect(expand).toHaveAttribute("aria-expanded", "false");
+  await expect(searchSwitch).toBeChecked();
+  await expect(engineSelect).toBeHidden();
+  await expect(failedReport).toBeHidden();
+
+  await expand.click();
+  await expect(engineSelect).toHaveValue("bocha");
+  await expect(keyDraft).toHaveValue("bad-key");
+  await expect(failedReport).toBeVisible();
 });
 
 test("Settings Agent tab configures the auto-background threshold", async ({ page }) => {

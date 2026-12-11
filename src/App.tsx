@@ -50,6 +50,8 @@ const CommandPalette = lazy(() =>
   }))
 );
 
+const GIT_DIFF_REFRESH_INTERVAL_MS = 2_000;
+
 // Cache initial CLI startup flags across React StrictMode remounts & retries
 let cachedStartupPromise: Promise<CliStartupOptions | null> | null = null;
 function fetchStartupOptionsOnce(): Promise<CliStartupOptions | null> {
@@ -168,6 +170,25 @@ export const App: React.FC = () => {
     return () => {
       window.removeEventListener("focus", syncFocus);
       window.removeEventListener("blur", syncFocus);
+    };
+  }, []);
+
+  useEffect(() => {
+    const refreshVisibleGitDiff = () => {
+      if (document.visibilityState !== "visible") return;
+      const workspace = useWorkspaceStore.getState();
+      if (!workspace.cwd || workspace.loadingGitDiff) return;
+      void workspace.refreshGitDiff();
+    };
+
+    // 外部 Agent 和终端不会触发当前会话的 Git 刷新事件。
+    const timer = window.setInterval(refreshVisibleGitDiff, GIT_DIFF_REFRESH_INTERVAL_MS);
+    window.addEventListener("focus", refreshVisibleGitDiff);
+    document.addEventListener("visibilitychange", refreshVisibleGitDiff);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refreshVisibleGitDiff);
+      document.removeEventListener("visibilitychange", refreshVisibleGitDiff);
     };
   }, []);
 

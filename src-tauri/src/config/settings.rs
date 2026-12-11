@@ -62,6 +62,9 @@ pub struct CompactionSettings {
     /// Auto-compaction itself is always enabled.
     pub threshold_percent: Option<u32>,
     pub keep_recent_tokens: Option<u32>,
+    /// Optional dedicated model for manual, automatic, and overflow compaction.
+    pub model_provider: Option<String>,
+    pub model_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -605,6 +608,10 @@ pub fn merge_settings(global: &PiSettings, project: Option<&PiSettings>) -> PiSe
         if c.keep_recent_tokens.is_some() {
             base.keep_recent_tokens = c.keep_recent_tokens;
         }
+        if c.model_provider.is_some() || c.model_id.is_some() {
+            base.model_provider = c.model_provider.clone();
+            base.model_id = c.model_id.clone();
+        }
         merged.compaction = Some(base);
     }
     if let Some(ref r) = proj.retry {
@@ -679,6 +686,33 @@ mod patch_tests {
             })
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn project_compaction_model_overrides_global_route_as_a_pair() {
+        let global = PiSettings {
+            compaction: Some(CompactionSettings {
+                model_provider: Some("global-provider".into()),
+                model_id: Some("global-model".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let project = PiSettings {
+            compaction: Some(CompactionSettings {
+                model_provider: Some("project-provider".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        let merged = merge_settings(&global, Some(&project));
+        let compaction = merged.compaction.unwrap();
+        assert_eq!(
+            compaction.model_provider.as_deref(),
+            Some("project-provider")
+        );
+        assert_eq!(compaction.model_id, None);
     }
 
     #[test]

@@ -18,7 +18,10 @@ use crate::agent::state::{
 };
 use crate::commands::agent_cmd::prepare_user_prompt_parts;
 use crate::config::auth::{AuthCredential, AuthStore};
-use crate::config::models::{build_resolved_providers, load_models_config, ResolvedModel};
+use crate::config::models::{
+    build_resolved_providers, load_models_config, resolve_compaction_model, resolve_session_model,
+    ResolvedModel,
+};
 use crate::config::paths::PiPaths;
 use crate::config::settings::{load_settings, merge_settings, PiSettings, ThinkingLevel};
 use crate::error::{AppError, AppResult};
@@ -872,11 +875,21 @@ fn open_or_create_cli_session(
         args.tools.clone()
     };
 
+    let api_key_override_provider = args.api_key.as_ref().and_then(|_| {
+        let built = mgr.build_context(&effective);
+        resolve_session_model(
+            &resolved_providers,
+            &built.active_provider,
+            &built.active_model_id,
+        )
+        .map(|model| model.provider)
+    });
     let run_opts = AgentRunOptions {
         tools_override,
         custom_system_prompt: load_prompt_arg_or_file(args.system_prompt.as_deref()),
         append_system_prompt: load_prompt_arg_or_file(args.append_system_prompt.as_deref()),
         api_key_override: args.api_key.clone(),
+        api_key_override_provider,
         non_interactive: !matches!(args.effective_mode(), CliMode::Rpc | CliMode::Gui),
         agent_dir_override: agent_dir.map(Path::to_path_buf),
         mcp_manager: Some(Arc::new(crate::mcp::McpManager::new(
@@ -2071,7 +2084,7 @@ where
                 mgr.refresh_from_disk()?;
                 let settings = effective_cli_settings(&paths, Path::new(&mgr.header.cwd));
                 let built = mgr.build_context(&settings);
-                let model = crate::config::models::find_resolved_model(
+                let session_model = resolve_session_model(
                     &providers,
                     &built.active_provider,
                     &built.active_model_id,
@@ -2079,11 +2092,14 @@ where
                 .ok_or_else(|| {
                     AppError::Config("No active model found for compaction.".to_string())
                 })?;
-                let api_key = run_opts.api_key_override.clone().or_else(|| {
-                    auth_store
-                        .resolve_api_key(&model.provider, &models_cfg)
-                        .map(|(k, _)| k)
-                });
+                let model = resolve_compaction_model(&providers, &settings, &session_model)?;
+                let api_key = run_opts
+                    .api_key_override_for_provider(&model.provider)
+                    .or_else(|| {
+                        auth_store
+                            .resolve_api_key(&model.provider, &models_cfg)
+                            .map(|(k, _)| k)
+                    });
                 let registry = ProviderRegistry::new();
                 let llm = registry.get(model.api);
                 let out = run_compaction(
@@ -2091,7 +2107,7 @@ where
                     llm.as_ref(),
                     &model,
                     api_key,
-                    keep_recent_tokens(&model, &settings),
+                    keep_recent_tokens(&session_model, &settings),
                     custom_instructions.as_deref(),
                     CancellationToken::new(),
                 )

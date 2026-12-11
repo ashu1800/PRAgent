@@ -8,7 +8,10 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::runner::AgentStreamEvent;
 use crate::agent::state::{AppRuntimeState, BranchSwitchGuard};
 use crate::config::auth::AuthStore;
-use crate::config::models::{build_resolved_providers, find_resolved_model, load_models_config};
+use crate::config::models::{
+    build_resolved_providers, find_resolved_model, load_models_config, resolve_compaction_model,
+    resolve_session_model,
+};
 use crate::config::paths::PiPaths;
 use crate::config::settings::{
     load_project_settings, load_settings, merge_settings, PiSettings, ThinkingLevel,
@@ -678,22 +681,20 @@ pub async fn session_compact(
         let paths = PiPaths::resolve();
         let models_cfg = load_models_config(&paths.models_path())?;
         let providers = build_resolved_providers(&models_cfg);
-        let model = if !built.active_provider.is_empty() && !built.active_model_id.is_empty() {
-            find_resolved_model(&providers, &built.active_provider, &built.active_model_id)
-        } else {
-            providers.iter().find_map(|p| p.models.first().cloned())
-        }
-        .ok_or_else(|| {
-            AppError::Config(
+        let session_model =
+            resolve_session_model(&providers, &built.active_provider, &built.active_model_id)
+                .ok_or_else(|| {
+                    AppError::Config(
                 "No provider or model configured. Open Settings -> Models & Keys to add one."
                     .to_string(),
             )
-        })?;
+                })?;
+        let model = resolve_compaction_model(&providers, &settings, &session_model)?;
         let auth = AuthStore::load(&paths.auth_path())?;
         let api_key = auth
             .resolve_api_key(&model.provider, &models_cfg)
             .map(|(k, _)| k);
-        let job = prepare_compaction_job(&mgr, keep_recent_tokens(&model, &settings))?;
+        let job = prepare_compaction_job(&mgr, keep_recent_tokens(&session_model, &settings))?;
         (lease, job, model, api_key)
     };
     let _ = on_event.send(AgentStreamEvent::CompactionStart {

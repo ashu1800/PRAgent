@@ -15,3 +15,57 @@ test("a clean Git snapshot clears the titlebar line counts instead of replaying 
   await expect(branchPill).not.toContainText("+4");
   await expect(branchPill).not.toContainText("-2");
 });
+
+test("refreshes the titlebar after external edits and commits without reopening the session", async ({ page }) => {
+  await page.goto("/?scenario=session&git=clean");
+  const branchPill = page.getByRole("button", {
+    name: /点击查看当前分支变更|View branch changes in workbench/i,
+  });
+  await expect(branchPill).toContainText("fix/format-duration");
+
+  await page.evaluate(() => {
+    const file = { path: "external.txt", status: "M", addedLines: 8, removedLines: 3, hunks: [] };
+    window.__PRAGENT_MOCK__!.externalGitDiff = {
+      isGitRepo: true, branch: "fix/format-duration", files: [file], staged: [], unstaged: [file],
+    };
+  });
+  await expect(branchPill).toContainText("+8");
+  await expect(branchPill).toContainText("-3");
+
+  await page.evaluate(() => {
+    window.__PRAGENT_MOCK__!.externalGitDiff = {
+      isGitRepo: true, branch: "fix/format-duration", files: [], staged: [], unstaged: [],
+    };
+  });
+  await expect(branchPill).not.toContainText(/\+\d|−\d|-\d/);
+});
+
+test("pauses automatic Git reads while hidden and catches up when the window returns", async ({ page }) => {
+  await page.clock.install();
+  await page.goto("/?scenario=session&git=clean");
+  const branchPill = page.getByRole("button", {
+    name: /点击查看当前分支变更|View branch changes in workbench/i,
+  });
+  await expect(branchPill).toContainText("fix/format-duration");
+
+  const gitReads = () => page.evaluate(() =>
+    window.__PRAGENT_MOCK__!.calls.filter((call) => call === "workspace_git_status_and_diff").length
+  );
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  const readsWhileHidden = await gitReads();
+  await page.clock.runFor(6_000);
+  expect(await gitReads()).toBe(readsWhileHidden);
+
+  // Freeze the polling clock so only a window event can trigger the next read.
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 10));
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect.poll(gitReads).toBe(readsWhileHidden + 1);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect.poll(gitReads).toBe(readsWhileHidden + 2);
+});

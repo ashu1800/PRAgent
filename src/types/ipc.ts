@@ -32,6 +32,9 @@ export interface CompactionSettings {
   /** Share of the model context window that triggers automatic compaction. */
   thresholdPercent?: number;
   keepRecentTokens?: number;
+  /** Optional compaction model; omitted means use the active conversation model. */
+  modelProvider?: string;
+  modelId?: string;
 }
 
 export interface RetrySettings {

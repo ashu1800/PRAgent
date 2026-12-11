@@ -134,6 +134,7 @@ async fn start_discovery_mcp() -> (String, Arc<tokio::sync::Mutex<Vec<String>>>)
 struct MockServer {
     base_url: String,
     requests: Arc<tokio::sync::Mutex<Vec<Value>>>,
+    authorizations: Arc<tokio::sync::Mutex<Vec<Option<String>>>>,
 }
 
 impl MockServer {
@@ -142,7 +143,9 @@ impl MockServer {
         let port = listener.local_addr().expect("addr").port();
         let queue = Arc::new(tokio::sync::Mutex::new(VecDeque::from(replies)));
         let requests = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let authorizations = Arc::new(tokio::sync::Mutex::new(Vec::new()));
         let req_clone = Arc::clone(&requests);
+        let auth_clone = Arc::clone(&authorizations);
 
         tokio::spawn(async move {
             loop {
@@ -151,9 +154,11 @@ impl MockServer {
                 };
                 let queue_arc = Arc::clone(&queue);
                 let req_arc = Arc::clone(&req_clone);
+                let auth_arc = Arc::clone(&auth_clone);
                 tokio::spawn(async move {
-                    if let Some((body, _)) = read_http_request(&mut socket).await {
+                    if let Some((body, authorization)) = read_http_request(&mut socket).await {
                         req_arc.lock().await.push(body);
+                        auth_arc.lock().await.push(authorization);
                     }
                     let next_reply = queue_arc.lock().await.pop_front();
                     match next_reply {
@@ -198,6 +203,7 @@ impl MockServer {
         Self {
             base_url: format!("http://127.0.0.1:{port}/v1"),
             requests,
+            authorizations,
         }
     }
 }
@@ -1362,6 +1368,7 @@ async fn e2e_anthropic_responses_gemini_protocols() {
             handle,
             AgentRunOptions {
                 api_key_override: Some("k".to_string()),
+                api_key_override_provider: Some(pid.to_string()),
                 agent_dir_override: Some(agent_dir.clone()),
                 non_interactive: true,
                 ..Default::default()
@@ -2175,9 +2182,12 @@ async fn e2e_abort_and_overflow_compaction_recovery() {
             status: 400,
             body: "{\"error\":{\"message\":\"maximum context length exceeded\"}}".to_string(),
         },
+        openai_chat_text_sse("Recovered after compaction"),
+    ])
+    .await;
+    let emergency_summary_srv = MockServer::start(vec![
         openai_chat_text_sse("Emergency summary of history"),
         openai_chat_text_sse("Emergency summary of split turn"),
-        openai_chat_text_sse("Recovered after compaction"),
     ])
     .await;
     write_mock_provider_config(
@@ -2192,7 +2202,34 @@ async fn e2e_abort_and_overflow_compaction_recovery() {
     let mut models = load_models_config(&models_path).unwrap();
     models.providers.get_mut("oai").unwrap().models[0].compaction_keep_recent_tokens =
         std::num::NonZeroU32::new(14);
+    let mut summary_provider = models.providers.get("oai").unwrap().clone();
+    summary_provider.name = Some("Emergency summary".into());
+    summary_provider.base_url = emergency_summary_srv.base_url.clone();
+    summary_provider.models[0].id = "summary-m".into();
+    summary_provider.models[0].name = Some("summary-m".into());
+    models.providers.insert("summary".into(), summary_provider);
     save_models_config(&models_path, &models).unwrap();
+    let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
+    let mut auth = AuthStore::load(&paths.auth_path()).unwrap();
+    auth.entries.insert(
+        "summary".into(),
+        AuthCredential::ApiKey {
+            key: "emergency-summary-secret".into(),
+        },
+    );
+    auth.save(&paths.auth_path()).unwrap();
+    save_settings(
+        &paths.global_settings_path(),
+        &PiSettings {
+            compaction: Some(CompactionSettings {
+                model_provider: Some("summary".into()),
+                model_id: Some("summary-m".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
 
     let mut mgr2 =
         SessionManager::create_in_memory(&ws, "oai", "m", ThinkingLevel::Off, None).unwrap();
@@ -2244,7 +2281,9 @@ async fn e2e_abort_and_overflow_compaction_recovery() {
         },
         handle2,
         AgentRunOptions {
-            agent_dir_override: Some(agent_dir),
+            agent_dir_override: Some(agent_dir.clone()),
+            api_key_override: Some("session-only-override".into()),
+            api_key_override_provider: Some("oai".into()),
             non_interactive: true,
             ..Default::default()
         },
@@ -2269,6 +2308,26 @@ async fn e2e_abort_and_overflow_compaction_recovery() {
     }
     assert_eq!(retained_entry, Some(last_historical_reply));
     assert_eq!(final_text, "Recovered after compaction");
+    let chat_requests = ov_srv.requests.lock().await;
+    let chat_auth = ov_srv.authorizations.lock().await;
+    assert_eq!(chat_requests.len(), 2);
+    assert_eq!(chat_requests[0]["model"], "m");
+    assert_eq!(
+        chat_auth[0].as_deref(),
+        Some("Bearer session-only-override")
+    );
+    assert_eq!(chat_requests[1]["model"], "m");
+    assert_eq!(
+        chat_auth[1].as_deref(),
+        Some("Bearer session-only-override")
+    );
+    let summary_requests = emergency_summary_srv.requests.lock().await;
+    let summary_auth = emergency_summary_srv.authorizations.lock().await;
+    assert_eq!(summary_requests.len(), 2);
+    for (request, auth) in summary_requests.iter().zip(summary_auth.iter()) {
+        assert_eq!(request["model"], "summary-m");
+        assert_eq!(auth.as_deref(), Some("Bearer emergency-summary-secret"));
+    }
 
     let _ = std::fs::remove_dir_all(base);
 }
@@ -2277,24 +2336,39 @@ async fn e2e_abort_and_overflow_compaction_recovery() {
 async fn e2e_model_retention_controls_automatic_and_manual_rpc_compaction() {
     let (base, agent_dir, ws) = new_temp_env("model_compaction");
     let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
-    save_settings(
-        &paths.global_settings_path(),
-        &PiSettings {
-            compaction: Some(CompactionSettings {
-                threshold_percent: Some(1),
-                keep_recent_tokens: Some(1_600),
-            }),
-            ..Default::default()
-        },
-    )
-    .unwrap();
 
-    for mode in ["compact", "prompt"] {
-        let mut replies = vec![openai_chat_text_sse("History summary")];
-        if mode == "prompt" {
-            replies.push(openai_chat_text_sse("Work continued"));
-        }
-        let server = MockServer::start(replies).await;
+    for mode in ["compact", "prompt", "overflow"] {
+        save_settings(
+            &paths.global_settings_path(),
+            &PiSettings {
+                compaction: Some(CompactionSettings {
+                    threshold_percent: Some(if mode == "overflow" { 99 } else { 1 }),
+                    keep_recent_tokens: Some(1_600),
+                    model_provider: Some("summary".into()),
+                    model_id: Some("summary-m".into()),
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let chat_replies = match mode {
+            "prompt" => vec![openai_chat_text_sse("Work continued")],
+            "overflow" => vec![
+                MockHttpReply::Error {
+                    status: 400,
+                    body: "{\"error\":{\"message\":\"maximum context length exceeded\"}}"
+                        .to_string(),
+                },
+                openai_chat_text_sse("Recovered after emergency compaction"),
+            ],
+            _ => Vec::new(),
+        };
+        let server = MockServer::start(chat_replies).await;
+        let summary_server = MockServer::start(vec![
+            openai_chat_text_sse("History summary"),
+            openai_chat_text_sse("Split-turn summary"),
+        ])
+        .await;
         write_mock_provider_config(
             &agent_dir,
             "oai",
@@ -2306,7 +2380,23 @@ async fn e2e_model_retention_controls_automatic_and_manual_rpc_compaction() {
         let mut config = load_models_config(&paths.models_path()).unwrap();
         config.providers.get_mut("oai").unwrap().models[0].compaction_keep_recent_tokens =
             std::num::NonZeroU32::new(18);
+        let mut summary_provider = config.providers.get("oai").unwrap().clone();
+        summary_provider.name = Some("Summary".into());
+        summary_provider.base_url = summary_server.base_url.clone();
+        summary_provider.models[0].id = "summary-m".into();
+        summary_provider.models[0].name = Some("summary-m".into());
+        summary_provider.models[0].compaction_keep_recent_tokens = None;
+        config.providers.insert("summary".into(), summary_provider);
         save_models_config(&paths.models_path(), &config).unwrap();
+        let auth_path = paths.auth_path();
+        let mut auth = AuthStore::load(&auth_path).unwrap();
+        auth.entries.insert(
+            "summary".into(),
+            AuthCredential::ApiKey {
+                key: "summary-only-secret".into(),
+            },
+        );
+        auth.save(&auth_path).unwrap();
 
         let mut mgr =
             SessionManager::create_in_memory(&ws, "oai", "m", ThinkingLevel::Off, None).unwrap();
@@ -2330,14 +2420,22 @@ async fn e2e_model_retention_controls_automatic_and_manual_rpc_compaction() {
             server_rx,
             server_tx,
             mgr,
-            AgentRunOptions::default(),
+            AgentRunOptions {
+                api_key_override: Some("session-only-override".into()),
+                api_key_override_provider: Some("oai".into()),
+                ..Default::default()
+            },
             Some(agent_dir.clone()),
         ));
         writer
             .write_all(
                 format!(
                     "{}\n",
-                    json!({"type": mode, "id": mode, "message": "continue after trigger"})
+                    json!({
+                        "type": if mode == "overflow" { "prompt" } else { mode },
+                        "id": mode,
+                        "message": "continue after trigger",
+                    })
                 )
                 .as_bytes(),
             )
@@ -2369,12 +2467,53 @@ async fn e2e_model_retention_controls_automatic_and_manual_rpc_compaction() {
         })
         .await
         .unwrap();
+        writer
+            .write_all(b"{\"type\":\"get_state\",\"id\":\"state\"}\n")
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while let Some(line) = reader.next_line().await.unwrap() {
+                let event: Value = serde_json::from_str(&line).unwrap();
+                if event["id"] == "state" {
+                    assert_eq!(event["success"], true, "{event}");
+                    assert_eq!(event["data"]["model"]["provider"], "oai");
+                    assert_eq!(event["data"]["model"]["id"], "m");
+                    return;
+                }
+            }
+            panic!("RPC closed before confirming active model");
+        })
+        .await
+        .unwrap();
         drop(writer);
         rpc.await.unwrap().unwrap();
-        assert_eq!(
-            server.requests.lock().await.len(),
-            if mode == "prompt" { 2 } else { 1 }
+        let chat_requests = server.requests.lock().await;
+        let chat_authorizations = server.authorizations.lock().await;
+        let expected_chat_requests = match mode {
+            "prompt" => 1,
+            "overflow" => 2,
+            _ => 0,
+        };
+        assert_eq!(chat_requests.len(), expected_chat_requests);
+        assert_eq!(chat_authorizations.len(), expected_chat_requests);
+        for (request, authorization) in chat_requests.iter().zip(chat_authorizations.iter()) {
+            assert_eq!(request["model"], "m");
+            assert_eq!(
+                authorization.as_deref(),
+                Some("Bearer session-only-override")
+            );
+        }
+        let summary_requests = summary_server.requests.lock().await;
+        let summary_authorizations = summary_server.authorizations.lock().await;
+        assert!(
+            !summary_requests.is_empty(),
+            "no compaction request for {mode}"
         );
+        assert_eq!(summary_requests.len(), summary_authorizations.len());
+        for (request, authorization) in summary_requests.iter().zip(summary_authorizations.iter()) {
+            assert_eq!(request["model"], "summary-m");
+            assert_eq!(authorization.as_deref(), Some("Bearer summary-only-secret"));
+        }
     }
     let _ = std::fs::remove_dir_all(base);
 }
@@ -5839,5 +5978,200 @@ async fn cli_does_not_modify_a_session_owned_by_another_process() {
     let saved = std::fs::read_to_string(&mgr.file_path).unwrap();
     assert!(saved.contains("reply after release"));
     assert!(!saved.contains("must not be saved"));
+    let _ = std::fs::remove_dir_all(base);
+}
+
+/// A gateway between the client and the model reports its own hop failing ("Upstream HTTP/2
+/// stream failed") with neither `code` nor `type`, so the provider classifies it as
+/// non-retryable even though nothing about the request was rejected. Such a failure must be
+/// retried on its own, including when visible output already reached the UI; a request-level
+/// error after output must still surface immediately.
+///
+/// Retrying after visible output is only safe for sinks that can replace the partial, i.e. the
+/// Tauri UI. This test drives `EventSink::Channel` (what the CLI and the runner tests use), so
+/// each case below must NOT retry once output exists; `channel_sinks_cannot_replace_a_partial_retry`
+/// in the runner unit tests guards the sink-level decision.
+#[tokio::test]
+async fn e2e_upstream_stream_failure_after_output_does_not_retry_line_sinks() {
+    let (base, agent_dir, ws) = new_temp_env("upstream_retry");
+    let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
+    save_settings(
+        &paths.global_settings_path(),
+        &PiSettings {
+            retry: Some(RetrySettings {
+                enabled: Some(true),
+                max_retries: Some(2),
+                // Keep the backoff out of the test's wall clock.
+                base_delay_ms: Some(1),
+                max_delay_ms: Some(5),
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let half_answer =
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"half an answer\"}}]}\n\n";
+
+    // 1. Mid-stream gateway failure after visible output: retry, then finish on the next reply.
+    let gateway_srv = MockServer::start(vec![
+        MockHttpReply::Sse {
+            chunks: vec![
+                half_answer.to_string(),
+                "data: {\"error\":{\"message\":\"Upstream HTTP/2 stream failed\"}}\n\n".to_string(),
+            ],
+            delay_per_chunk_ms: 0,
+        },
+        openai_chat_text_sse("recovered answer"),
+    ])
+    .await;
+    write_mock_provider_config(
+        &agent_dir,
+        "p-upstream",
+        &gateway_srv.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m1",
+        128_000,
+    );
+    {
+        let mgr =
+            SessionManager::create_in_memory(&ws, "p-upstream", "m1", ThinkingLevel::Off, None)
+                .unwrap();
+        let sid = mgr.header.id.clone();
+        let state = Arc::new(AppRuntimeState::new());
+        let session_arc = Arc::new(tokio::sync::Mutex::new(mgr));
+        state.sessions.insert(sid.clone(), Arc::clone(&session_arc));
+        let handle = ActiveRunHandle::new("r_upstream".to_string());
+        state.active_runs.insert(sid.clone(), handle.clone());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        tokio::spawn(start_agent_run_with_sink(
+            Arc::clone(&state),
+            Arc::clone(&session_arc),
+            sid,
+            "r_upstream".to_string(),
+            AgentMessage::User {
+                content: vec![UserContentPart::Text {
+                    text: "trigger upstream failure".to_string(),
+                }],
+                timestamp: Utc::now().timestamp_millis(),
+            },
+            handle,
+            AgentRunOptions {
+                agent_dir_override: Some(agent_dir.clone()),
+                non_interactive: true,
+                ..Default::default()
+            },
+            EventSink::Channel(tx),
+        ));
+
+        let mut retry_reasons: Vec<String> = Vec::new();
+        let mut text_before_retry = String::new();
+        let mut text_after_retry = String::new();
+        let mut finished = None;
+        while let Some(ev) = recv_ev(&mut rx).await {
+            match ev {
+                AgentStreamEvent::Retrying { reason, .. } => retry_reasons.push(reason),
+                AgentStreamEvent::TextDelta { delta, .. } => {
+                    if retry_reasons.is_empty() {
+                        text_before_retry.push_str(&delta);
+                    } else {
+                        text_after_retry.push_str(&delta);
+                    }
+                }
+                AgentStreamEvent::RunFinished { status, error, .. } => {
+                    finished = Some((status, error));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let (status, error) = finished.expect("RunFinished");
+        // The CLI has already printed the partial, so a retry would append a second answer to
+        // stdout. The transport failure must surface instead of retrying.
+        assert_eq!(status, "error");
+        assert!(error
+            .unwrap_or_default()
+            .contains("Upstream HTTP/2 stream failed"));
+        assert_eq!(retry_reasons.len(), 0, "{retry_reasons:?}");
+        assert_eq!(text_before_retry, "half an answer");
+        assert!(text_after_retry.is_empty());
+        assert_eq!(gateway_srv.requests.lock().await.len(), 1);
+    }
+
+    // 2. A request-level error after output is not a transport failure: no retry, run fails.
+    let request_srv = MockServer::start(vec![MockHttpReply::Sse {
+        chunks: vec![
+            half_answer.to_string(),
+            "data: {\"error\":{\"message\":\"invalid_request_error: tool schema rejected\"}}\n\n"
+                .to_string(),
+        ],
+        delay_per_chunk_ms: 0,
+    }])
+    .await;
+    write_mock_provider_config(
+        &agent_dir,
+        "p-request-error",
+        &request_srv.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m1",
+        128_000,
+    );
+    {
+        let mgr = SessionManager::create_in_memory(
+            &ws,
+            "p-request-error",
+            "m1",
+            ThinkingLevel::Off,
+            None,
+        )
+        .unwrap();
+        let sid = mgr.header.id.clone();
+        let state = Arc::new(AppRuntimeState::new());
+        let session_arc = Arc::new(tokio::sync::Mutex::new(mgr));
+        state.sessions.insert(sid.clone(), Arc::clone(&session_arc));
+        let handle = ActiveRunHandle::new("r_request_error".to_string());
+        state.active_runs.insert(sid.clone(), handle.clone());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        tokio::spawn(start_agent_run_with_sink(
+            Arc::clone(&state),
+            Arc::clone(&session_arc),
+            sid,
+            "r_request_error".to_string(),
+            AgentMessage::User {
+                content: vec![UserContentPart::Text {
+                    text: "trigger request error".to_string(),
+                }],
+                timestamp: Utc::now().timestamp_millis(),
+            },
+            handle,
+            AgentRunOptions {
+                agent_dir_override: Some(agent_dir.clone()),
+                non_interactive: true,
+                ..Default::default()
+            },
+            EventSink::Channel(tx),
+        ));
+
+        let mut retries = 0;
+        let mut finished = None;
+        while let Some(ev) = recv_ev(&mut rx).await {
+            match ev {
+                AgentStreamEvent::Retrying { .. } => retries += 1,
+                AgentStreamEvent::RunFinished { status, error, .. } => {
+                    finished = Some((status, error));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let (status, error) = finished.expect("RunFinished");
+        assert_eq!(status, "error");
+        assert!(error
+            .unwrap_or_default()
+            .contains("invalid_request_error: tool schema rejected"));
+        assert_eq!(retries, 0, "a rejected request must not be retried");
+        assert_eq!(request_srv.requests.lock().await.len(), 1);
+    }
+
     let _ = std::fs::remove_dir_all(base);
 }

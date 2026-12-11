@@ -80,6 +80,98 @@ pub fn is_context_overflow_error(message: &str) -> bool {
     .any(|pat| m.contains(pat))
 }
 
+/// Detects stream errors that report the connection or an intermediate hop failing, rather than
+/// the request itself being rejected.
+///
+/// Providers decide retryability from their own `code`/`type` fields. A gateway sitting between
+/// the client and the model sends neither when its own hop fails ("Upstream HTTP/2 stream
+/// failed"), so the provider-level verdict is "not retryable" even though nothing about the
+/// request was rejected. Matching on wording keeps those failures retryable without turning
+/// request-level errors (auth, quota, invalid request, content policy, context overflow) into
+/// retries.
+pub fn is_transport_failure_message(message: &str) -> bool {
+    let m = message.to_ascii_lowercase();
+
+    // A gateway may echo "upstream" inside a rejection ("400 Bad Request: upstream provider
+    // rejected..."). Those are request-level errors: none of them become retryable, even if a
+    // transport marker also appears in the text. Context overflow is excluded separately by the
+    // caller because it has its own compaction path.
+    const REQUEST_LEVEL: &[&str] = &[
+        "invalid_request",
+        "invalid request",
+        "bad request",
+        "unauthorized",
+        "forbidden",
+        "authentication",
+        "permission",
+        "insufficient_quota",
+        "quota",
+        "billing",
+        "content policy",
+        "policy violation",
+        "model not found",
+        "not found",
+        "unprocessable",
+        "validation",
+        "rejected",
+        "unsupported",
+    ];
+    if REQUEST_LEVEL.iter().any(|marker| m.contains(marker)) {
+        return false;
+    }
+
+    const MARKERS: &[&str] = &[
+        // A hop between the client and the model failed.
+        "upstream",
+        "bad gateway",
+        "gateway timeout",
+        "gateway error",
+        "service unavailable",
+        "internal server error",
+        "overloaded",
+        "temporarily unavailable",
+        // The stream itself broke.
+        "http/2",
+        "http2",
+        "h2 stream",
+        "stream failed",
+        "stream error",
+        "stream reset",
+        "stream closed",
+        "stream aborted",
+        "stream stalled",
+        "stream ended before completion",
+        "terminated unexpectedly",
+        "ended unexpectedly",
+        "premature close",
+        "unexpected eof",
+        "sse parse error",
+        // The socket broke.
+        "connection reset",
+        "connection closed",
+        "connection refused",
+        "connection aborted",
+        "connection error",
+        "broken pipe",
+        "socket hang up",
+        "socket closed",
+        "econnreset",
+        "econnrefused",
+        "econnaborted",
+        "etimedout",
+        "epipe",
+        "network error",
+        "network failure",
+        "fetch failed",
+        "timed out",
+        "request timeout",
+        "read timeout",
+        // The runner's own wrapper for a reqwest failure raised by the stream task.
+        "http request error",
+    ];
+    MARKERS.iter().any(|marker| m.contains(marker))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageAttachment {
@@ -346,6 +438,66 @@ mod retry_after_tests {
         let mut headers = HeaderMap::new();
         headers.insert(RETRY_AFTER, HeaderValue::from_static("5"));
         assert_eq!(parse_retry_after_ms(&headers), Some(5000));
+    }
+}
+
+#[cfg(test)]
+mod transport_failure_tests {
+    use super::{is_context_overflow_error, is_transport_failure_message};
+
+    #[test]
+    fn recognises_gateway_and_socket_failures() {
+        for message in [
+            // The reported production failure: a gateway's own hop died, with no code or type.
+            "Upstream HTTP/2 stream failed",
+            "upstream overloaded",
+            "502 Bad Gateway",
+            "socket hang up",
+            "ECONNRESET",
+            "connection reset by peer",
+            "error decoding response body: unexpected eof",
+            "request timed out",
+            // The runner's and providers' own wording for a stream that broke mid-flight.
+            "Model stream ended before completion",
+            "Model stream stalled with no events for 600s",
+            "OpenAI-Compat stream terminated unexpectedly before completion",
+            "SSE parse error: stream closed",
+            "HTTP request error: connection closed before message completed",
+        ] {
+            assert!(is_transport_failure_message(message), "{message}");
+        }
+    }
+
+    #[test]
+    fn leaves_request_level_errors_alone() {
+        for message in [
+            "Invalid API key provided",
+            "You do not have access to this model",
+            "insufficient_quota: credit balance is too low",
+            "invalid_request_error: tool schema rejected",
+            "model not found",
+            "content policy violation",
+            // A timeout-shaped parameter error must not read as a transport failure.
+            "invalid_request_error: timeout parameter must be between 1 and 600",
+            // Gateways echo upstream wording inside request-level errors; the request was still
+            // rejected, so it must not be retried as a transport failure.
+            "400 Bad Request: upstream provider rejected the request: invalid tool schema",
+            "403 Forbidden: upstream returned authentication error",
+        ] {
+            assert!(!is_transport_failure_message(message), "{message}");
+        }
+    }
+
+    #[test]
+    fn never_reclassifies_a_context_overflow() {
+        for message in [
+            "context_length_exceeded",
+            "prompt is too long: 250000 tokens > 200000 maximum",
+            "request too large for model",
+        ] {
+            assert!(is_context_overflow_error(message), "{message}");
+            assert!(!is_transport_failure_message(message), "{message}");
+        }
     }
 }
 

@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum ApiProtocol {
@@ -490,6 +490,38 @@ pub fn resolve_session_model(
     find_resolved_model(providers, provider_id, model_id)
 }
 
+/// Resolves the optional dedicated compaction model, falling back to the session model when unset.
+pub fn resolve_compaction_model(
+    providers: &[ResolvedProvider],
+    settings: &crate::config::settings::PiSettings,
+    session_model: &ResolvedModel,
+) -> AppResult<ResolvedModel> {
+    let compaction = settings.compaction.as_ref();
+    let provider = compaction
+        .and_then(|config| config.model_provider.as_deref())
+        .unwrap_or_default()
+        .trim();
+    let model_id = compaction
+        .and_then(|config| config.model_id.as_deref())
+        .unwrap_or_default()
+        .trim();
+
+    if provider.is_empty() && model_id.is_empty() {
+        return Ok(session_model.clone());
+    }
+    if provider.is_empty() || model_id.is_empty() {
+        return Err(AppError::InvalidArg(
+            "Both compaction model provider and model id must be configured.".into(),
+        ));
+    }
+
+    find_resolved_model(providers, provider, model_id).ok_or_else(|| {
+        AppError::Config(format!(
+            "Configured compaction model is unavailable: {provider}/{model_id}"
+        ))
+    })
+}
+
 fn to_level_options(levels: &[&str]) -> Vec<ReasoningLevelOption> {
     levels
         .iter()
@@ -700,6 +732,54 @@ mod tests {
         let available = build_resolved_providers(&load_models_config(&path).unwrap());
         assert!(resolve_session_model(&available, "paused", "model").is_some());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn compaction_model_defaults_to_session_model_and_honors_explicit_route() {
+        let catalog: ModelsConfig = serde_json::from_value(serde_json::json!({
+            "providers": {
+                "chat": { "baseUrl": "https://chat.invalid", "models": [{ "id": "chat-model" }] },
+                "summary": { "baseUrl": "https://summary.invalid", "models": [{ "id": "summary-model" }] }
+            }
+        }))
+        .unwrap();
+        let providers = build_resolved_providers(&catalog);
+        let session_model = resolve_session_model(&providers, "chat", "chat-model").unwrap();
+
+        let inherited = crate::config::settings::PiSettings::default();
+        let resolved = resolve_compaction_model(&providers, &inherited, &session_model).unwrap();
+        assert_eq!(resolved.provider, "chat");
+        assert_eq!(resolved.id, "chat-model");
+
+        let specified = crate::config::settings::PiSettings {
+            compaction: Some(crate::config::settings::CompactionSettings {
+                model_provider: Some("summary".into()),
+                model_id: Some("summary-model".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let resolved = resolve_compaction_model(&providers, &specified, &session_model).unwrap();
+        assert_eq!(resolved.provider, "summary");
+        assert_eq!(resolved.id, "summary-model");
+
+        let incomplete = crate::config::settings::PiSettings {
+            compaction: Some(crate::config::settings::CompactionSettings {
+                model_provider: Some("summary".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(resolve_compaction_model(&providers, &incomplete, &session_model).is_err());
+
+        let mut custom = specified.clone();
+        custom.compaction.as_mut().unwrap().model_id = Some("unlisted-summary-model".into());
+        let resolved = resolve_compaction_model(&providers, &custom, &session_model).unwrap();
+        assert_eq!(resolved.provider, "summary");
+        assert_eq!(resolved.id, "unlisted-summary-model");
+
+        custom.compaction.as_mut().unwrap().model_provider = Some("removed".into());
+        assert!(resolve_compaction_model(&providers, &custom, &session_model).is_err());
     }
 
     fn reasoning_model(levels: &[(&str, &str)]) -> ResolvedModel {

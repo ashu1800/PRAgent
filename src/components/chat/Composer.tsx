@@ -15,7 +15,6 @@ import {
   Shield,
   ShieldAlert,
   ShieldCheck,
-  Sparkles,
   Target,
   Terminal,
   X,
@@ -44,6 +43,7 @@ import { useComposerCommands } from "@/hooks/useComposerCommands";
 import { ModelEffortSelector, type ThinkingOption } from "./ModelEffortSelector";
 import { ContextMeter } from "./ContextMeter";
 import { useDraftShelf, DraftShelfError, HERO_DRAFT_SCOPE } from "@/stores/useDraftShelf";
+import { ComposerCommandMenu } from "./ComposerCommandMenu";
 import { ComposerDraftShelf } from "./ComposerDraftShelf";
 import { ComposerInput } from "./ComposerInput";
 import { ComposerMetricsBar } from "./ComposerMetricsBar";
@@ -125,14 +125,14 @@ export const Composer: React.FC<ComposerProps> = ({
   const draftScope = cwd || sessionId || HERO_DRAFT_SCOPE;
   useEffect(() => {
     setDraftShelfOpen(false);
-    useDraftShelf.getState().refresh(draftScope);
-  }, [draftScope]);
+  }, [draftScope, sessionId]);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [editorExpanded, setEditorExpanded] = useState(false);
   const [hoverDismissTick, setHoverDismissTick] = useState(0);
 
   const editorRef = useRef<HTMLDivElement>(null);
   const composerRootRef = useRef<HTMLDivElement>(null);
+  const commandMenuRef = useRef<HTMLDivElement>(null);
   const plusMenuRef = useRef<HTMLDivElement>(null);
   const permMenuRef = useRef<HTMLDivElement>(null);
   const noticeTimerRef = useRef<number | null>(null);
@@ -276,13 +276,14 @@ export const Composer: React.FC<ComposerProps> = ({
 
   useEffect(() => {
     if (!acTrigger) return;
-    const onDown = (e: MouseEvent) => {
-      if (composerRootRef.current && !composerRootRef.current.contains(e.target as Node)) {
+    const onDown = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (!composerRootRef.current?.contains(target) && !commandMenuRef.current?.contains(target)) {
         setAcTrigger(null);
       }
     };
-    window.addEventListener("mousedown", onDown);
-    return () => window.removeEventListener("mousedown", onDown);
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
   }, [acTrigger, setAcTrigger]);
 
   const {
@@ -299,6 +300,7 @@ export const Composer: React.FC<ComposerProps> = ({
     onPickWorkspace,
     flashNotice,
     acTrigger,
+    acVisible: !draftShelfOpen,
     acItems,
     acIndex,
     setAcIndex,
@@ -364,14 +366,13 @@ export const Composer: React.FC<ComposerProps> = ({
       setPlusMenuOpen(false);
       setDraftShelfOpen(false);
       editorRef.current?.focus();
-      if (restored && (text || images.length)) flashNotice(t("composer.draftSwapped"));
+      if (restored && hasDraft) flashNotice(t("composer.draftSwapped"));
     } catch (cause) {
-      flashNotice(
-        cause instanceof DraftShelfError && cause.reason === "too-large"
-          ? t("composer.draftTooLarge")
-          : t("composer.draftStorageError"),
-        true,
-      );
+      const message = cause instanceof DraftShelfError && cause.reason === "too-large"
+        ? t("composer.draftTooLarge")
+        : t("composer.draftStorageError");
+      if (id) return message;
+      flashNotice(message, true);
     }
   };
   const showStopButton = isRunning && (!hasDraft || inlineBashRunning);
@@ -767,7 +768,7 @@ export const Composer: React.FC<ComposerProps> = ({
     </div>
   );
 
-  const acOpen = Boolean(acTrigger && acItems.length > 0);
+  const acOpen = !draftShelfOpen && Boolean(acTrigger && acItems.length > 0);
   const acListId = isInline ? "composer-ac-listbox-inline" : "composer-ac-listbox-card";
   const acOptionId = (id: string) => `${acListId}-${id}`;
   const showEditorTools =
@@ -821,7 +822,17 @@ export const Composer: React.FC<ComposerProps> = ({
   return (
     <div ref={composerRootRef} className="relative w-full">
       {/* Slash / File Autocomplete Popover */}
-      {acOpen && (
+      {acOpen && acTrigger === "slash" && (
+        <ComposerCommandMenu
+          anchor={composerRootRef}
+          panelRef={commandMenuRef}
+          listId={acListId}
+          items={acItems}
+          activeIndex={acIndex}
+          onSelect={applyAutocomplete}
+        />
+      )}
+      {acOpen && acTrigger === "at" && (
         <div
           id={acListId}
           role="listbox"
@@ -845,13 +856,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   : "text-tx-primary hover:bg-hover"
               }`}
             >
-              {it.kind === "file" ? (
-                <FileTypeIcon filename={it.label} size={14} />
-              ) : it.kind === "skill" ? (
-                <Sparkles className="w-3.5 h-3.5 shrink-0 text-accent" />
-              ) : (
-                <Terminal className="w-3.5 h-3.5 shrink-0 text-tx-tertiary" />
-              )}
+              <FileTypeIcon filename={it.label} size={14} />
               <span className="font-mono font-medium shrink-0">{it.label}</span>
               {it.description && (
                 <span className="truncate text-tx-tertiary text-[11px]">{it.description}</span>
@@ -1048,7 +1053,16 @@ export const Composer: React.FC<ComposerProps> = ({
               )}
               </div>
 
-              {!isWorkspaceTrigger && <ComposerDraftShelf scope={draftScope} open={draftShelfOpen} setOpen={setDraftShelfOpen} restore={moveDraft} />}
+              {!isWorkspaceTrigger && (
+                <ComposerDraftShelf
+                  scope={draftScope}
+                  open={draftShelfOpen}
+                  hasInput={hasDraft}
+                  composer={composerRootRef}
+                  setOpen={setDraftShelfOpen}
+                  restore={moveDraft}
+                />
+              )}
 
               {planMode && (
                 <Tooltip content={t("plan.toggleTip")}>

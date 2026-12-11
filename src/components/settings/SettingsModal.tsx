@@ -55,7 +55,7 @@ import { TimelineSettings } from "./TimelineSettings";
 import { ProgressRulesSettings } from "./ProgressRulesSettings";
 import { ProjectMcpSettings } from "./ProjectMcpSettings";
 import { WebSearchSettings } from "./WebSearchSettings";
-import { ExperienceSettingsSection } from "./ExperienceSettingsSection";
+import { ExperienceSettingsSection, PalettePresetGrid } from "./ExperienceSettingsSection";
 import { SettingsGroup } from "./SettingsGroup";
 import { SettingsPageHeader } from "./SettingsPageHeader";
 import type { PiSettings, ShellOption, ThinkingLevel } from "@/types/ipc";
@@ -321,6 +321,28 @@ export const SettingsModal: React.FC = () => {
   }, [capturingAction, setHotkey]);
 
   const globalSettings = bundle?.globalSettings || {};
+  const compactionModelOptions = (bundle?.resolvedProviders ?? []).flatMap((provider) =>
+    provider.models.map((model) => ({
+      value: JSON.stringify([provider.id, model.id]),
+      provider: provider.id,
+      modelId: model.id,
+      label: `${provider.name} / ${model.name}`,
+    }))
+  );
+  const configuredCompactionProvider = globalSettings.compaction?.modelProvider ?? "";
+  const configuredCompactionModelId = globalSettings.compaction?.modelId ?? "";
+  const hasConfiguredCompactionModel = Boolean(
+    configuredCompactionProvider || configuredCompactionModelId
+  );
+  const compactionModelValue = hasConfiguredCompactionModel
+    ? JSON.stringify([configuredCompactionProvider, configuredCompactionModelId])
+    : "";
+  const compactionModelIsAvailable = compactionModelOptions.some(
+    (option) => option.value === compactionModelValue
+  );
+  const compactionProviderIsAvailable = (bundle?.resolvedProviders ?? []).some(
+    (provider) => provider.id === configuredCompactionProvider
+  );
   const [compactionThresholdDraft, setCompactionThresholdDraft] = useState(
     String(globalSettings.compaction?.thresholdPercent ?? 90)
   );
@@ -746,6 +768,10 @@ export const SettingsModal: React.FC = () => {
                   </SettingRow>
                 </SettingsGroup>
 
+                <SettingsGroup title={t("settings.experience.palette")}>
+                  <PalettePresetGrid />
+                </SettingsGroup>
+
                 <SettingsGroup
                   title={t("settings.experience.title")}
                   collapsible
@@ -1026,6 +1052,49 @@ export const SettingsModal: React.FC = () => {
                         />
                         <span className="text-[12px] text-tx-muted">%</span>
                       </div>
+                    </SettingRow>
+
+                    <SettingRow
+                      title={t("settings.compactionModel")}
+                      status={t("settings.compactionModelDesc")}
+                    >
+                      <select
+                        aria-label={t("settings.compactionModel")}
+                        value={compactionModelValue}
+                        onChange={(event) => {
+                          const selected = compactionModelOptions.find(
+                            (option) => option.value === event.currentTarget.value
+                          );
+                          void updateGlobal({
+                            compaction: {
+                              modelProvider: selected?.provider,
+                              modelId: selected?.modelId,
+                            },
+                          });
+                        }}
+                        className="max-w-[320px] rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-3 py-1.5 text-[12px] text-tx-primary outline-none focus:border-accent"
+                      >
+                        <option value="">{t("settings.compactionModelInherit")}</option>
+                        {hasConfiguredCompactionModel && !compactionModelIsAvailable && (
+                          <option value={compactionModelValue}>
+                            {t(
+                              compactionProviderIsAvailable && configuredCompactionModelId
+                                ? "settings.compactionModelNotListed"
+                                : "settings.compactionModelUnavailable",
+                              {
+                                model: [configuredCompactionProvider, configuredCompactionModelId]
+                                  .filter(Boolean)
+                                  .join("/"),
+                              }
+                            )}
+                          </option>
+                        )}
+                        {compactionModelOptions.map((option) => (
+                          <option key={option.value} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </select>
                     </SettingRow>
 
                     <SettingRow title={t("settings.keepRecent")}>

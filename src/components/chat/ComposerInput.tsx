@@ -102,6 +102,7 @@ export function ComposerInput({
         aria-label={placeholder}
         aria-multiline="true"
         aria-expanded={ariaExpanded}
+        aria-autocomplete={ariaControls ? "list" : undefined}
         aria-controls={ariaControls}
         aria-activedescendant={ariaActiveDescendant}
         aria-disabled={disabled || undefined}

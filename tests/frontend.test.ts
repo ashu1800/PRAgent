@@ -98,7 +98,9 @@ import {
 } from "../src/lib/draftPersistence.ts";
 import {
   adjustBottomSpacerForAutoCollapse,
+  BOTTOM_SLACK_PX,
   bottomScrollTop,
+  hasHiddenTail,
   planScrollCorrection,
   trimBottomSpacerOnIdleScroll,
 } from "../src/lib/scrollAnchor.ts";
@@ -2241,6 +2243,32 @@ describe("chat scroll reconciliation", () => {
     const prev = snap({ scrollTop: 600, scrollHeight: 2000, anchorTop: null });
     const next = snap({ scrollTop: 600, scrollHeight: 2150, anchorTop: null });
     assert.deepEqual(planScrollCorrection(prev, next, { autoStick: false }), { kind: "hold" });
+  });
+
+  it("reports no hidden tail exactly at the bottom slack edge, and one past it", () => {
+    // floor = 1400. At the edge nothing below the viewport is hidden, so the hint stays off;
+    // one pixel further up the newest turn is out of sight.
+    assert.equal(BOTTOM_SLACK_PX, 64);
+    assert.equal(hasHiddenTail(snap({ scrollTop: 1400 })), false);
+    assert.equal(hasHiddenTail(snap({ scrollTop: 1400 - BOTTOM_SLACK_PX })), false);
+    assert.equal(hasHiddenTail(snap({ scrollTop: 1400 - BOTTOM_SLACK_PX - 1 })), true);
+  });
+
+  it("reports no hidden tail for a conversation that fits the viewport", () => {
+    assert.equal(hasHiddenTail(snap({ scrollTop: 0, scrollHeight: 600 })), false);
+    // A scroller clamped to 0 with no overflow has nothing below it either.
+    assert.equal(hasHiddenTail(snap({ scrollTop: 0, scrollHeight: 0 })), false);
+  });
+
+  it("reads the live position after a collapse clamps the reader to the bottom", () => {
+    // The reader parked 200px up; a collapse raised the floor past them and the browser clamped
+    // scrollTop down to it. The sticky "reader scrolled up" flag still says yes; the position does not.
+    assert.equal(hasHiddenTail(snap({ scrollTop: 1400, scrollHeight: 2000 })), false);
+    assert.equal(hasHiddenTail(snap({ scrollTop: 1200, scrollHeight: 2000 })), true);
+    // Same content, taller viewport: the floor drops to 1100 and the reader lands on it.
+    assert.equal(hasHiddenTail(snap({ scrollTop: 1100, scrollHeight: 2000, clientHeight: 900 })), false);
+    // A stale scrollTop above the new floor (clamped on the next frame) must not read as hidden.
+    assert.equal(hasHiddenTail(snap({ scrollTop: 1200, scrollHeight: 2000, clientHeight: 900 })), false);
   });
 });
 

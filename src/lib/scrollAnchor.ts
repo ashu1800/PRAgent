@@ -30,7 +30,7 @@ export interface ScrollSnapshot {
 export interface ScrollCorrectionOptions {
   /** True while the viewport should follow the newest content. */
   autoStick: boolean;
-  /** Distance from the bottom still considered "at the bottom" (default 64px). */
+  /** Distance from the bottom still considered "at the bottom" (default `BOTTOM_SLACK_PX`). */
   bottomSlack?: number;
 }
 
@@ -45,7 +45,19 @@ export type ScrollCorrection =
 const HOLD: ScrollCorrection = { kind: "hold" };
 const EPSILON = 0.5;
 
-function maxScrollTop(snapshot: ScrollSnapshot): number {
+/**
+ * Distance from the bottom that still counts as "at the bottom" for following the stream.
+ *
+ * One definition for every consumer (tail-following, `planScrollCorrection` and the
+ * "back to bottom" hint) so they cannot drift apart.
+ *
+ * It is a tolerance, not a guarantee that nothing is behind the docked composer: measured on a
+ * 892px-tall scroller, the last turn's bottom edge sits ~39px behind the composer at exactly
+ * this distance. Staying inside it still leaves the reader looking at the newest turn.
+ */
+export const BOTTOM_SLACK_PX = 64;
+
+function maxScrollTop(snapshot: Pick<ScrollSnapshot, "scrollHeight" | "clientHeight">): number {
   return Math.max(0, snapshot.scrollHeight - snapshot.clientHeight);
 }
 
@@ -68,7 +80,7 @@ export function planScrollCorrection(
   next: ScrollSnapshot,
   options: ScrollCorrectionOptions
 ): ScrollCorrection {
-  const slack = options.bottomSlack ?? 64;
+  const slack = options.bottomSlack ?? BOTTOM_SLACK_PX;
   const limit = maxScrollTop(next);
   const heightChanged = Math.abs(next.scrollHeight - prev.scrollHeight) >= EPSILON;
   const clientHeightChanged = Math.abs(next.clientHeight - prev.clientHeight) >= EPSILON;
@@ -100,7 +112,24 @@ export function planScrollCorrection(
 
 /** `scrollTop` that pins the viewport to the bottom for the given metrics. */
 export function bottomScrollTop(snapshot: Pick<ScrollSnapshot, "scrollHeight" | "clientHeight">): number {
-  return maxScrollTop({ ...snapshot, scrollTop: 0, anchorTop: null });
+  return maxScrollTop(snapshot);
+}
+
+/**
+ * Whether conversation is hidden below the reader, i.e. whether "back to bottom" has anything
+ * to scroll to.
+ *
+ * Purely positional on purpose. The auto-stick flag remembers that the reader once scrolled up
+ * and only clears on a deliberate gesture, so it cannot answer this: a jump that clamps at the
+ * floor, or a collapse that raises the floor past the reader, leaves them at the bottom with the
+ * flag still down. `slack` defaults to the tail-following tolerance so the two agree on what
+ * "at the bottom" means.
+ */
+export function hasHiddenTail(
+  snapshot: Pick<ScrollSnapshot, "scrollTop" | "scrollHeight" | "clientHeight">,
+  slack: number = BOTTOM_SLACK_PX
+): boolean {
+  return maxScrollTop(snapshot) - snapshot.scrollTop > slack;
 }
 
 export interface BottomSpacerAdjustment {

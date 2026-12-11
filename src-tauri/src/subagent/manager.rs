@@ -156,6 +156,7 @@ pub struct LiveAgentEntry {
 pub struct RunScope {
     pub tools_override: Option<Vec<String>>,
     pub api_key_override: Option<String>,
+    pub api_key_override_provider: Option<String>,
     pub mcp_manager: Option<Arc<crate::mcp::McpManager>>,
     pub permission_mode_override: Option<String>,
 }
@@ -165,6 +166,7 @@ impl RunScope {
         Self {
             tools_override: opts.tools_override.clone(),
             api_key_override: opts.api_key_override.clone(),
+            api_key_override_provider: opts.api_key_override_provider.clone(),
             mcp_manager: opts.mcp_manager.clone(),
             permission_mode_override: opts.permission_mode_override.clone(),
         }
@@ -713,6 +715,7 @@ impl SubagentRuntime {
             custom_system_prompt: None,
             append_system_prompt: None,
             api_key_override: spec.parent_run_options.api_key_override.clone(),
+            api_key_override_provider: spec.parent_run_options.api_key_override_provider.clone(),
             non_interactive: true,
             agent_dir_override: spec.parent_run_options.agent_dir_override.clone(),
             mcp_manager: spec.parent_run_options.mcp_manager.clone(),
@@ -1422,6 +1425,7 @@ impl SubagentRuntime {
             custom_system_prompt: None,
             append_system_prompt: None,
             api_key_override: resume_scope.api_key_override,
+            api_key_override_provider: resume_scope.api_key_override_provider,
             non_interactive: true,
             agent_dir_override: root_live.agent_dir_override.clone(),
             mcp_manager: resume_scope.mcp_manager,

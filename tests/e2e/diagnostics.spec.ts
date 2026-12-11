@@ -15,10 +15,16 @@ test("saved provider settings offer model catalog fetching without probes", asyn
 
 test("shows the metadata-only trace after a run completes", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "pragent-mock-ui-prefs",
+      JSON.stringify({ workbenchOpen: true, activeWorkbenchTab: "context" })
+    );
+  });
   await page.goto("/?scenario=session");
   await expect(page.locator("[data-turn-id]").first()).toBeVisible();
-  await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
-  await page.getByRole("tab", { name: "上下文", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "上下文", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "破限", exact: true })).toHaveCount(0);
   const composer = page.locator("[data-composer-input]");
   await composer.fill("这段测试请求不属于运行轨迹");
   await composer.press("Enter");

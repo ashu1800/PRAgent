@@ -187,14 +187,114 @@ function previewBackdropStyle(
   };
 }
 
-export const ExperienceSettingsSection: React.FC = () => {
-  const { locale, t } = useI18n();
+export const PalettePresetGrid: React.FC = () => {
+  const { locale } = useI18n();
   const isZh = locale === "zh-CN";
+  const palettePreset = useAppStore((s) => s.experience.palettePreset);
+  const isDark = useAppStore((s) => s.resolvedTheme === "dark");
+  const setExperiencePrefs = useAppStore((s) => s.setExperiencePrefs);
+
+  return (
+    <div className="grid grid-cols-2 gap-2.5 py-3.5 sm:grid-cols-3">
+      {PALETTE_PRESETS.map((p) => {
+        const active = palettePreset === p.id;
+        const canvas = isDark ? p.canvasDark : p.canvasLight;
+        const surface = isDark ? p.surfaceDark : p.surfaceLight;
+        const code = isDark ? p.codeDark : p.codeLight;
+        const ink = isDark ? p.inkDark : p.inkLight;
+        return (
+          <button
+            key={p.id}
+            type="button"
+            aria-pressed={active}
+            onClick={() => setExperiencePrefs({ palettePreset: p.id })}
+            className={`group flex flex-col overflow-hidden rounded-xl border text-left transition-[border-color,background-color,box-shadow] cursor-pointer ${
+              active
+                ? "border-accent bg-accent-subtle/35 ring-1 ring-accent/35"
+                : "border-bd-subtle bg-surface hover:border-bd-strong hover:bg-hover"
+            }`}
+          >
+            <div
+              className="relative flex h-12 w-full items-end justify-between gap-2 border-b px-2.5 py-2"
+              style={{
+                backgroundColor: canvas,
+                borderColor: isDark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.06)",
+                ...previewBackdropStyle(p.pattern, p.accent, isDark),
+              }}
+            >
+              <div
+                className="flex h-6 flex-1 items-center justify-between gap-1.5 border px-2"
+                style={{
+                  backgroundColor: surface,
+                  borderColor: isDark ? "rgba(255,255,255,0.14)" : "rgba(0,0,0,0.1)",
+                  borderRadius: `${p.radiusPx}px`,
+                  boxShadow:
+                    isDark && p.id === "dusk"
+                      ? "inset 0 1px 0 rgba(195,175,255,0.18)"
+                      : p.id === "parchment"
+                        ? `inset 2px 0 0 ${p.accent}`
+                        : undefined,
+                }}
+              >
+                <span
+                  className="text-[11px] font-semibold leading-none"
+                  style={{
+                    color: ink,
+                    fontFamily:
+                      p.proseFont === "serif"
+                        ? "var(--ui-font-serif)"
+                        : "var(--ui-font-sans)",
+                  }}
+                >
+                  Aa
+                </span>
+                <span
+                  className="h-2.5 flex-1 rounded-[3px] border"
+                  style={{
+                    backgroundColor: code,
+                    borderColor:
+                      p.id === "deepseek"
+                        ? `${p.accent}44`
+                        : isDark
+                          ? "rgba(255,255,255,0.08)"
+                          : "rgba(0,0,0,0.07)",
+                  }}
+                />
+                <span
+                  className="h-2.5 w-2.5 shrink-0"
+                  style={{
+                    backgroundColor: p.accent,
+                    borderRadius:
+                      p.id === "deepseek"
+                        ? "1.5px"
+                        : p.id === "forest" || p.id === "rose"
+                          ? "999px"
+                          : `${Math.max(2, Math.round(p.radiusPx / 2))}px`,
+                    transform: p.id === "deepseek" ? "rotate(45deg) scale(0.82)" : undefined,
+                  }}
+                />
+              </div>
+            </div>
+            <div className="min-w-0 px-2.5 py-2">
+              <div className="truncate text-[12px] font-medium text-tx-primary">
+                {isZh ? p.nameZh : p.nameEn}
+              </div>
+              <div className="truncate text-[10.5px] text-tx-muted">
+                {isZh ? p.tagZh : p.tagEn}
+              </div>
+            </div>
+          </button>
+        );
+      })}
+    </div>
+  );
+};
+
+export const ExperienceSettingsSection: React.FC = () => {
+  const { t } = useI18n();
   const exp = useAppStore((s) => s.experience);
   const fontSize = useAppStore((s) => s.fontSize);
-  const resolvedTheme = useAppStore((s) => s.resolvedTheme);
   const setExperiencePrefs = useAppStore((s) => s.setExperiencePrefs);
-  const isDark = resolvedTheme === "dark";
 
   const segmentedWrap =
     "inline-flex flex-wrap items-center rounded-[7px] border border-bd-subtle bg-composer p-0.5";
@@ -229,105 +329,6 @@ export const ExperienceSettingsSection: React.FC = () => {
           <div className="flex items-center gap-2 rounded-md border border-bd-subtle bg-code px-2 py-1 font-mono text-[12px] text-tx-secondary">
             <span>const check = (a, b) =&gt; a !== b &amp;&amp; a === c;</span>
           </div>
-        </div>
-      </div>
-
-      {/* 6 Color & Typography Presets Grid */}
-      <div className="border-b border-bd-subtle py-3.5">
-        <div className="text-[13px] font-medium text-tx-primary">
-          {t("settings.experience.palette")}
-        </div>
-        <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-          {PALETTE_PRESETS.map((p) => {
-            const active = exp.palettePreset === p.id;
-            const canvas = isDark ? p.canvasDark : p.canvasLight;
-            const surface = isDark ? p.surfaceDark : p.surfaceLight;
-            const code = isDark ? p.codeDark : p.codeLight;
-            const ink = isDark ? p.inkDark : p.inkLight;
-            return (
-              <button
-                key={p.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setExperiencePrefs({ palettePreset: p.id })}
-                className={`group flex flex-col overflow-hidden rounded-xl border text-left transition-[border-color,background-color,box-shadow] cursor-pointer ${
-                  active
-                    ? "border-accent bg-accent-subtle/35 ring-1 ring-accent/35"
-                    : "border-bd-subtle bg-surface hover:border-bd-strong hover:bg-hover"
-                }`}
-              >
-                <div
-                  className="relative flex h-12 w-full items-end justify-between gap-2 border-b px-2.5 py-2"
-                  style={{
-                    backgroundColor: canvas,
-                    borderColor: isDark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.06)",
-                    ...previewBackdropStyle(p.pattern, p.accent, isDark),
-                  }}
-                >
-                  <div
-                    className="flex h-6 flex-1 items-center justify-between gap-1.5 border px-2"
-                    style={{
-                      backgroundColor: surface,
-                      borderColor: isDark ? "rgba(255,255,255,0.14)" : "rgba(0,0,0,0.1)",
-                      borderRadius: `${p.radiusPx}px`,
-                      boxShadow:
-                        isDark && p.id === "dusk"
-                          ? "inset 0 1px 0 rgba(195,175,255,0.18)"
-                          : p.id === "parchment"
-                            ? `inset 2px 0 0 ${p.accent}`
-                            : undefined,
-                    }}
-                  >
-                    <span
-                      className="text-[11px] font-semibold leading-none"
-                      style={{
-                        color: ink,
-                        fontFamily:
-                          p.proseFont === "serif"
-                            ? "var(--ui-font-serif)"
-                            : "var(--ui-font-sans)",
-                      }}
-                    >
-                      Aa
-                    </span>
-                    <span
-                      className="h-2.5 flex-1 rounded-[3px] border"
-                      style={{
-                        backgroundColor: code,
-                        borderColor:
-                          p.id === "deepseek"
-                            ? `${p.accent}44`
-                            : isDark
-                              ? "rgba(255,255,255,0.08)"
-                              : "rgba(0,0,0,0.07)",
-                      }}
-                    />
-                    <span
-                      className="h-2.5 w-2.5 shrink-0"
-                      style={{
-                        backgroundColor: p.accent,
-                        borderRadius:
-                          p.id === "deepseek"
-                            ? "1.5px"
-                            : p.id === "forest" || p.id === "rose"
-                              ? "999px"
-                              : `${Math.max(2, Math.round(p.radiusPx / 2))}px`,
-                        transform: p.id === "deepseek" ? "rotate(45deg) scale(0.82)" : undefined,
-                      }}
-                    />
-                  </div>
-                </div>
-                <div className="min-w-0 px-2.5 py-2">
-                  <div className="truncate text-[12px] font-medium text-tx-primary">
-                    {isZh ? p.nameZh : p.nameEn}
-                  </div>
-                  <div className="truncate text-[10.5px] text-tx-muted">
-                    {isZh ? p.tagZh : p.tagEn}
-                  </div>
-                </div>
-              </button>
-            );
-          })}
         </div>
       </div>
 

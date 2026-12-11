@@ -4,9 +4,7 @@ import {
   FileDiff,
   FolderTree,
   ListTodo,
-  PieChart,
   Puzzle,
-  ShieldCheck,
   Terminal,
   X,
 } from "lucide-react";
@@ -37,8 +35,6 @@ const PANE_TABS: ReadonlyArray<{
     | "wb.tab.terminal"
     | "wb.tab.plan"
     | "wb.tab.tasks"
-    | "wb.tab.context"
-    | "wb.tab.purge"
     | "wb.tab.plugins";
   Icon: React.FC<{ className?: string; strokeWidth?: number }>;
 }> = [
@@ -47,8 +43,6 @@ const PANE_TABS: ReadonlyArray<{
   { id: "terminal", labelKey: "wb.tab.terminal", Icon: Terminal },
   { id: "plan", labelKey: "wb.tab.plan", Icon: Compass },
   { id: "tasks", labelKey: "wb.tab.tasks", Icon: ListTodo },
-  { id: "context", labelKey: "wb.tab.context", Icon: PieChart },
-  { id: "purge", labelKey: "wb.tab.purge", Icon: ShieldCheck },
   { id: "plugins", labelKey: "wb.tab.plugins", Icon: Puzzle },
 ];
 
@@ -285,12 +279,12 @@ export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
           </div>
         )}
         {activeWorkbenchTab === "context" && (
-          <div id="wb-panel-context" role="tabpanel" aria-labelledby="wb-tab-context" className="h-full">
+          <div id="wb-panel-context" role="region" aria-label={t("wb.tab.context")} className="h-full">
             <ContextStatsTab />
           </div>
         )}
         {activeWorkbenchTab === "purge" && (
-          <div id="wb-panel-purge" role="tabpanel" aria-labelledby="wb-tab-purge" className="h-full">
+          <div id="wb-panel-purge" role="region" aria-label={t("wb.tab.purge")} className="h-full">
             <PurgePaneTab />
           </div>
         )}

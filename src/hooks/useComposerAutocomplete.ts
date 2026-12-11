@@ -10,7 +10,10 @@ import type { ResourcesBundle } from "@/types/ipc";
 import { usePluginStore } from "@/stores/usePluginStore";
 import type { I18nKey } from "@/lib/i18n";
 
+export type CommandGroup = "goals" | "workflow" | "sessions" | "tools" | "plugins" | "skills" | "prompts";
+
 export interface AutocompleteItem {
+  group?: CommandGroup;
   id: string;
   label: string;
   description?: string;
@@ -109,46 +112,47 @@ export function useComposerAutocomplete({
       }
       const q = text.slice(1).toLowerCase();
       const builtins: AutocompleteItem[] = [
-        { id: "cmd-goal", label: "/goal", description: t("cmd.goalDesc"), insertText: "/goal ", kind: "command" },
-        { id: "cmd-goal-pause", label: "/goal pause", description: t("cmd.goalPauseDesc"), insertText: "/goal pause", kind: "command" },
-        { id: "cmd-goal-resume", label: "/goal resume", description: t("cmd.goalResumeDesc"), insertText: "/goal resume", kind: "command" },
-        { id: "cmd-goal-complete", label: "/goal complete", description: t("cmd.goalCompleteDesc"), insertText: "/goal complete", kind: "command" },
-        { id: "cmd-goal-clear", label: "/goal clear", description: t("cmd.goalClearDesc"), insertText: "/goal clear", kind: "command" },
-        { id: "cmd-plan", label: "/plan", description: t("cmd.planDesc"), insertText: "/plan", kind: "command" },
-        { id: "cmd-plan-off", label: "/plan off", description: t("cmd.planOffDesc"), insertText: "/plan off", kind: "command" },
-        { id: "cmd-timeline", label: "/timeline", description: t("cmd.timelineDesc"), insertText: "/timeline ", kind: "command" },
-        { id: "cmd-compact", label: "/compact", description: t("cmd.compactDesc"), insertText: "/compact ", kind: "command" },
-        { id: "cmd-tree", label: "/tree", description: t("cmd.treeDesc"), insertText: "/tree", kind: "command" },
-        { id: "cmd-fork", label: "/fork", description: t("cmd.forkDesc"), insertText: "/fork", kind: "command" },
-        { id: "cmd-new", label: "/new", description: t("cmd.newDesc"), insertText: "/new", kind: "command" },
-        { id: "cmd-export", label: "/export", description: t("cmd.exportDesc"), insertText: "/export", kind: "command" },
-        { id: "cmd-copy", label: "/copy", description: t("cmd.copyDesc"), insertText: "/copy", kind: "command" },
-        { id: "cmd-hotkeys", label: "/hotkeys", description: t("cmd.hotkeysDesc"), insertText: "/hotkeys", kind: "command" },
-        { id: "cmd-models", label: "/models", description: t("cmd.modelsDesc"), insertText: "/models", kind: "command" },
-        { id: "cmd-instructions", label: "/instructions", description: t("cmd.instructionsDesc"), insertText: "/instructions", kind: "command" },
-        { id: "cmd-purge", label: "/purge", description: t("cmd.purgeDesc"), insertText: "/purge", kind: "command" },
-        { id: "cmd-purge-on", label: "/purge on", description: t("cmd.purgeOnDesc"), insertText: "/purge on", kind: "command" },
-        { id: "cmd-purge-off", label: "/purge off", description: t("cmd.purgeOffDesc"), insertText: "/purge off", kind: "command" },
-        { id: "cmd-purge-mode", label: "/purge mode", description: t("cmd.purgeModeDesc"), insertText: "/purge mode ", kind: "command" },
-        { id: "cmd-purge-status", label: "/purge status", description: t("cmd.purgeStatusDesc"), insertText: "/purge status", kind: "command" },
-        { id: "cmd-settings", label: "/settings", description: t("cmd.settingsDesc"), insertText: "/settings", kind: "command" },
-        { id: "cmd-resume", label: "/resume", description: t("cmd.resumeDesc"), insertText: "/resume", kind: "command" },
-        { id: "cmd-name", label: "/name", description: t("cmd.nameDesc"), insertText: "/name ", kind: "command" },
-        { id: "cmd-session", label: "/session", description: t("cmd.sessionDesc"), insertText: "/session", kind: "command" },
-        { id: "cmd-login", label: "/login", description: t("cmd.loginDesc"), insertText: "/login", kind: "command" },
-        { id: "cmd-logout", label: "/logout", description: t("cmd.logoutDesc"), insertText: "/logout ", kind: "command" },
-        { id: "cmd-reload", label: "/reload", description: t("cmd.reloadDesc"), insertText: "/reload", kind: "command" },
-        { id: "cmd-doctor", label: "/doctor", description: t("cmd.doctorDesc"), insertText: "/doctor", kind: "command" },
-        { id: "cmd-quit", label: "/quit", description: t("cmd.quitDesc"), insertText: "/quit", kind: "command" },
+        { id: "cmd-goal", label: "/goal", description: t("cmd.goalDesc"), insertText: "/goal ", kind: "command", group: "goals" },
+        { id: "cmd-goal-pause", label: "/goal pause", description: t("cmd.goalPauseDesc"), insertText: "/goal pause", kind: "command", group: "goals" },
+        { id: "cmd-goal-resume", label: "/goal resume", description: t("cmd.goalResumeDesc"), insertText: "/goal resume", kind: "command", group: "goals" },
+        { id: "cmd-goal-complete", label: "/goal complete", description: t("cmd.goalCompleteDesc"), insertText: "/goal complete", kind: "command", group: "goals" },
+        { id: "cmd-goal-clear", label: "/goal clear", description: t("cmd.goalClearDesc"), insertText: "/goal clear", kind: "command", group: "goals" },
+        { id: "cmd-plan", label: "/plan", description: t("cmd.planDesc"), insertText: "/plan", kind: "command", group: "workflow" },
+        { id: "cmd-plan-off", label: "/plan off", description: t("cmd.planOffDesc"), insertText: "/plan off", kind: "command", group: "workflow" },
+        { id: "cmd-timeline", label: "/timeline", description: t("cmd.timelineDesc"), insertText: "/timeline ", kind: "command", group: "workflow" },
+        { id: "cmd-compact", label: "/compact", description: t("cmd.compactDesc"), insertText: "/compact ", kind: "command", group: "sessions" },
+        { id: "cmd-tree", label: "/tree", description: t("cmd.treeDesc"), insertText: "/tree", kind: "command", group: "sessions" },
+        { id: "cmd-fork", label: "/fork", description: t("cmd.forkDesc"), insertText: "/fork", kind: "command", group: "sessions" },
+        { id: "cmd-new", label: "/new", description: t("cmd.newDesc"), insertText: "/new", kind: "command", group: "sessions" },
+        { id: "cmd-export", label: "/export", description: t("cmd.exportDesc"), insertText: "/export", kind: "command", group: "sessions" },
+        { id: "cmd-copy", label: "/copy", description: t("cmd.copyDesc"), insertText: "/copy", kind: "command", group: "sessions" },
+        { id: "cmd-resume", label: "/resume", description: t("cmd.resumeDesc"), insertText: "/resume", kind: "command", group: "sessions" },
+        { id: "cmd-name", label: "/name", description: t("cmd.nameDesc"), insertText: "/name ", kind: "command", group: "sessions" },
+        { id: "cmd-session", label: "/session", description: t("cmd.sessionDesc"), insertText: "/session", kind: "command", group: "sessions" },
+        { id: "cmd-hotkeys", label: "/hotkeys", description: t("cmd.hotkeysDesc"), insertText: "/hotkeys", kind: "command", group: "tools" },
+        { id: "cmd-models", label: "/models", description: t("cmd.modelsDesc"), insertText: "/models", kind: "command", group: "tools" },
+        { id: "cmd-instructions", label: "/instructions", description: t("cmd.instructionsDesc"), insertText: "/instructions", kind: "command", group: "tools" },
+        { id: "cmd-purge", label: "/purge", description: t("cmd.purgeDesc"), insertText: "/purge", kind: "command", group: "tools" },
+        { id: "cmd-purge-on", label: "/purge on", description: t("cmd.purgeOnDesc"), insertText: "/purge on", kind: "command", group: "tools" },
+        { id: "cmd-purge-off", label: "/purge off", description: t("cmd.purgeOffDesc"), insertText: "/purge off", kind: "command", group: "tools" },
+        { id: "cmd-purge-mode", label: "/purge mode", description: t("cmd.purgeModeDesc"), insertText: "/purge mode ", kind: "command", group: "tools" },
+        { id: "cmd-purge-status", label: "/purge status", description: t("cmd.purgeStatusDesc"), insertText: "/purge status", kind: "command", group: "tools" },
+        { id: "cmd-settings", label: "/settings", description: t("cmd.settingsDesc"), insertText: "/settings", kind: "command", group: "tools" },
+        { id: "cmd-login", label: "/login", description: t("cmd.loginDesc"), insertText: "/login", kind: "command", group: "tools" },
+        { id: "cmd-logout", label: "/logout", description: t("cmd.logoutDesc"), insertText: "/logout ", kind: "command", group: "tools" },
+        { id: "cmd-reload", label: "/reload", description: t("cmd.reloadDesc"), insertText: "/reload", kind: "command", group: "tools" },
+        { id: "cmd-doctor", label: "/doctor", description: t("cmd.doctorDesc"), insertText: "/doctor", kind: "command", group: "tools" },
+        { id: "cmd-quit", label: "/quit", description: t("cmd.quitDesc"), insertText: "/quit", kind: "command", group: "tools" },
       ];
-      const pluginItems: AutocompleteItem[] = plugins.flatMap((plugin) =>
+      const pluginItems: AutocompleteItem[] = plugins.flatMap<AutocompleteItem>((plugin) =>
         plugin.enabled
           ? (plugin.commands ?? []).map((command) => ({
               id: `plugin-${plugin.id}-${command.id}`,
               label: `/plugin:${plugin.id}:${command.id}`,
               description: `${plugin.name} · ${command.title}`,
               insertText: `/plugin:${plugin.id}:${command.id} `,
-              kind: "command" as const,
+              kind: "command",
+              group: "plugins",
             }))
           : []
       );
@@ -158,6 +162,7 @@ export function useComposerAutocomplete({
         description: s.description,
         insertText: `/skill:${s.name} `,
         kind: "skill",
+        group: "skills",
       }));
       const promptItems: AutocompleteItem[] = resources.promptTemplates.map((p) => ({
         id: `prompt-${p.location}`,
@@ -165,10 +170,10 @@ export function useComposerAutocomplete({
         description: p.description || t("cmd.promptDefault"),
         insertText: `/${p.name} `,
         kind: "prompt",
+        group: "prompts",
       }));
       const filtered = [...builtins, ...pluginItems, ...skillItems, ...promptItems]
-        .filter((it) => it.label.toLowerCase().includes(q))
-        .slice(0, 30);
+        .filter((it) => it.label.toLowerCase().includes(q));
       const exactLeafMatch =
         filtered.length === 1 &&
         filtered[0].insertText === text &&
@@ -184,7 +189,7 @@ export function useComposerAutocomplete({
   }, [text, selectionTick, resources, cwd, editorRef, t, plugins]);
 
   useEffect(() => {
-    if (acTrigger && acItemRefs.current[acIndex]) {
+    if (acTrigger === "at" && acItemRefs.current[acIndex]) {
       acItemRefs.current[acIndex]?.scrollIntoView({ block: "nearest" });
     }
   }, [acTrigger, acIndex]);

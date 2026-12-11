@@ -18,10 +18,13 @@ export function computeAnchoredMenuStyle(
     align?: "left" | "right";
     preferAbove?: boolean;
     gap?: number;
+    topInset?: number;
+    minHeight?: number;
   }
 ): AnchoredMenuStyle {
   const gap = options.gap ?? 4;
   const margin = 8;
+  const minHeight = options.minHeight ?? 120;
   const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
   const vh = typeof window !== "undefined" ? window.innerHeight : 800;
 
@@ -32,7 +35,7 @@ export function computeAnchoredMenuStyle(
   const left = Math.max(margin, Math.min(vw - options.menuWidth - margin, rawLeft));
 
   const spaceBelow = Math.max(0, vh - anchorRect.bottom - gap - margin);
-  const spaceAbove = Math.max(0, anchorRect.top - gap - margin);
+  const spaceAbove = Math.max(0, anchorRect.top - gap - margin - (options.topInset ?? 0));
   const openAbove = options.preferAbove
     ? spaceAbove >= Math.min(options.estimatedHeight, 120) || spaceAbove > spaceBelow
     : spaceBelow < Math.min(options.estimatedHeight, 160) && spaceAbove > spaceBelow;
@@ -41,12 +44,12 @@ export function computeAnchoredMenuStyle(
     return {
       bottom: vh - anchorRect.top + gap,
       left,
-      maxHeight: Math.max(120, spaceAbove),
+      maxHeight: Math.max(minHeight, spaceAbove),
     };
   }
   return {
     top: anchorRect.bottom + gap,
     left,
-    maxHeight: Math.max(120, spaceBelow),
+    maxHeight: Math.max(minHeight, spaceBelow),
   };
 }

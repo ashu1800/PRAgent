@@ -26,7 +26,11 @@ export function ModelsSettings() {
 
   const providers = Object.entries(bundle?.modelsConfig.providers ?? {})
     .map(([id, config]) => ({ id, name: config.name?.trim() || id, config }))
-    .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.id.localeCompare(b.id));
+    .sort((a, b) =>
+      Number(Boolean(a.config.disabled)) - Number(Boolean(b.config.disabled)) ||
+      a.name.toLowerCase().localeCompare(b.name.toLowerCase()) ||
+      a.id.localeCompare(b.id),
+    );
   const authStatuses = bundle?.authStatuses || [];
 
   const [dialog, setDialog] = useState<ProviderDialogState>(null);

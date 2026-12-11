@@ -101,6 +101,12 @@ function persist(scope: string, drafts: SavedDraft[]): SavedDraft[] {
 }
 
 function snapshot(draft: DraftSnapshot): SavedDraft {
+  const imageSize = draft.images.reduce((total, image) => total + image.data.length, 0);
+  // Both saving and swapping put the new snapshot first. Reject it before writing
+  // anything if fitting the history would drop any part of the current input.
+  if (draft.text.length > MAX_DRAFT_TEXT_CHARS || imageSize > MAX_IMAGE_BASE64_CHARS) {
+    throw new DraftShelfError("too-large");
+  }
   return { ...draft, id: crypto.randomUUID() };
 }
 
@@ -131,15 +137,6 @@ export const useDraftShelf = create<DraftShelf>((set, get) => ({
     if (!current.text.trim() && !current.images.length) return;
     const snap = snapshot(current);
     const existing = readDrafts(target);
-    const fitted = fitDrafts([snap, ...existing]);
-    const savedCurrent = fitted.find((draft) => draft.id === snap.id);
-    if (
-      !savedCurrent
-      || (!current.text.trim() && !savedCurrent.images.length)
-      || savedCurrent.images.length < current.images.length
-    ) {
-      throw new DraftShelfError("too-large");
-    }
     const drafts = persist(target, [snap, ...existing]);
     set({ scope: target, drafts });
   },

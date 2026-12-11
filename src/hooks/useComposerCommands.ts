@@ -32,6 +32,8 @@ interface UseComposerCommandsOptions {
   onPickWorkspace?: () => void;
   flashNotice: (msg: string, isError?: boolean) => void;
   acTrigger: "slash" | "at" | null;
+  /** False while the suggestion list is rendered-but-hidden (e.g. the draft shelf covers it). */
+  acVisible: boolean;
   acItems: AutocompleteItem[];
   acIndex: number;
   setAcIndex: React.Dispatch<React.SetStateAction<number>>;
@@ -53,6 +55,7 @@ export function useComposerCommands({
   onPickWorkspace,
   flashNotice,
   acTrigger,
+  acVisible,
   acItems,
   acIndex,
   setAcIndex,
@@ -691,7 +694,7 @@ export function useComposerCommands({
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-    if (acTrigger && acItems.length > 0) {
+    if (acVisible && acTrigger && acItems.length > 0) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
         setAcIndex((i) => (i + 1) % acItems.length);

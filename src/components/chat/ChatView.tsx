@@ -23,7 +23,9 @@ import { groupEntriesIntoTurns, isUserTurnBoundary, lastRetryablePromptEntry, wi
 import { wheelTargetsNestedScroller } from "@/lib/scroll";
 import {
   adjustBottomSpacerForAutoCollapse,
+  BOTTOM_SLACK_PX,
   bottomScrollTop,
+  hasHiddenTail,
   planScrollCorrection,
   trimBottomSpacerOnIdleScroll,
   type ScrollSnapshot,
@@ -370,6 +372,12 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const wsMenuRef = useRef<HTMLDivElement>(null);
   const [autoStick, setAutoStick] = useState(true);
   const autoStickRef = useRef(true);
+  // The "back to bottom" hint answers "is there conversation below what I can see?", which is a
+  // question about the current position. It deliberately does not read `autoStick`: that flag
+  // remembers that the reader once scrolled up and only clears on a deliberate gesture, so it
+  // kept the hint on screen after a jump that clamped at the floor and while the reader was
+  // parked inside the bottom slack.
+  const [hasTailBelow, setHasTailBelow] = useState(false);
   const lastScrollTopRef = useRef(0);
   const lastFloorRef = useRef(0);
   // Layout metrics before the current DOM mutation, used to keep the viewport stable.
@@ -380,6 +388,19 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const smoothToBottomRef = useRef(false);
   const smoothToBottomTimerRef = useRef<number | null>(null);
   const suppressAutoStickUntilRef = useRef(0);
+  /**
+   * Re-derives the "back to bottom" hint from where the reader actually is.
+   *
+   * Skipped while the smooth animation owns the position: for its duration the reader is still
+   * outside the slack, and reporting that would make the button they just pressed reappear
+   * mid-flight. An interrupted animation clears the flag first, so a reader who scrolls back up
+   * gets the hint again.
+   */
+  const syncTailBelow = useCallback((el: HTMLDivElement) => {
+    if (smoothToBottomRef.current) return;
+    const hidden = hasHiddenTail(el);
+    setHasTailBelow((prev) => (prev === hidden ? prev : hidden));
+  }, []);
   // Streaming glide: the content is pushed back down by each pinned growth and
   // drawn back to rest on the compositor via WAAPI, so the text walks instead of jumping.
   const slideAnimRef = useRef<{
@@ -467,6 +488,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       jumpRafRef.current = null;
     }
     setAutoStick(true);
+    setHasTailBelow(false);
     setActiveTurnId(null);
     setWsMenuOpen(false);
     setShowAllEntries(false);
@@ -656,6 +678,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     if (wheelTargetsNestedScroller(e.target, el, e.deltaY)) return;
     if (e.deltaY > 0) {
       reclaimIdleBottomSpacer(el, true);
+      syncTailBelow(el);
       return;
     }
     // Only a real scroll-up counts; on short (non-scrollable) chats a wheel
@@ -828,7 +851,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
    * the answer-start hold keeps the answer's first line where the reader found it,
    * and reading history keeps the anchor pixel-stable when blocks above collapse.
    */
-  const reconcileScroll = useCallback(
+  const applyScrollReconciliation = useCallback(
     (mode: "auto" | "bottom" = "auto") => {
       const el = scrollRef.current;
       if (!el) return;
@@ -860,7 +883,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       // opens underneath it. Only automatic collapses are compensated.
       if (mode === "auto" && isUserLayoutIntent()) {
         const floor = Math.max(0, next.scrollHeight - next.clientHeight);
-        if (autoStickRef.current && floor - el.scrollTop >= 64) {
+        if (autoStickRef.current && floor - el.scrollTop >= BOTTOM_SLACK_PX) {
           releaseAutoStick();
         }
         scrollSnapshotRef.current = next;
@@ -1044,6 +1067,25 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     ]
   );
 
+  /**
+   * Corrects the scroll position, then re-derives the "back to bottom" hint from where the
+   * reader actually ended up.
+   *
+   * Layout changes that never fire a scroll event (growth, collapses, a resized viewport) move
+   * the floor, so the hint is refreshed on every pass. Reading it *after* the correction is
+   * deliberate: reading it before would report the pre-correction distance and flash the hint
+   * for a frame whenever content grew while the reader was following the stream.
+   */
+  const reconcileScroll = useCallback(
+    (mode: "auto" | "bottom" = "auto") => {
+      const el = scrollRef.current;
+      if (!el) return;
+      applyScrollReconciliation(mode);
+      syncTailBelow(el);
+    },
+    [applyScrollReconciliation, syncTailBelow]
+  );
+
   // The spacer exists to keep prose steady while thinking blocks collapse mid-run.
   // Once the run is over nothing grows into it, so it would just leave the last message
   // floating above a screen of dead air until the reader happens to scroll. Release it
@@ -1103,6 +1145,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       const distance = floor - el.scrollTop;
       lastScrollTopRef.current = el.scrollTop;
       lastFloorRef.current = floor;
+      syncTailBelow(el);
 
       // Shrink-clamping by the browser when content collapses near the bottom is not
       // a user scroll-up; any other upward scroll (wheel, scrollbar drag, touch, key) is.
@@ -1119,6 +1162,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
           clearTimeout(smoothToBottomTimerRef.current);
           smoothToBottomTimerRef.current = null;
         }
+        // Landed early: the position now decides whether the hint belongs on screen.
+        syncTailBelow(el);
       }
       // After a deliberate scroll-up, re-stick only when the reader genuinely
       // scrolled back to the bottom (not when a collapse brought the floor up to them).
@@ -1130,14 +1175,14 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
           ? false
           : userScrolledUpRef.current
             ? reachedBottomByReader
-            : distance < 64 || (autoStickRef.current && !movedUp);
+            : distance < BOTTOM_SLACK_PX || (autoStickRef.current && !movedUp);
       if (stick) userScrolledUpRef.current = false;
       autoStickRef.current = stick;
       setAutoStick(stick);
 
       // At the bottom, the latest turn is what the user is looking at even
       // though its top may be far below the viewport's top threshold.
-      if (!suppressed && distance < 64) {
+      if (!suppressed && distance < BOTTOM_SLACK_PX) {
         if (!wasProgrammatic && !shrankToClamp) {
           scrollSnapshotRef.current = captureScrollSnapshot();
         }
@@ -1265,6 +1310,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     autoStickRef.current = true;
     userScrolledUpRef.current = false;
     answerHoldRef.current = null;
+    // The hint goes away because the reader acted on it; the position only catches up later.
+    setHasTailBelow(false);
     if (!isCollapseBusy()) {
       resetBottomSpacer();
     }
@@ -1285,6 +1332,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       if (!smoothToBottomRef.current) return;
       smoothToBottomRef.current = false;
       if (autoStickRef.current) reconcileScroll("bottom");
+      // The animation is over: from here the hint follows the position again.
+      syncTailBelow(el);
     }, 450);
   };
 
@@ -1654,7 +1703,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         {/* Sticky Docked Composer */}
         <div ref={footerRef} className="sticky bottom-0 z-30 mt-auto min-w-0 dsw-composer-seat pt-9 pb-2.5">
           <div className="relative mx-auto w-full min-w-0 max-w-[var(--dsh-composer-card-max-width)]">
-            <ScrollToBottomPill visible={!autoStick} isRunning={isRunningInSession} onClick={scrollToBottom} />
+            <ScrollToBottomPill visible={hasTailBelow} isRunning={isRunningInSession} onClick={scrollToBottom} />
             <div className="pointer-events-none absolute bottom-full left-0 right-0 z-10 mb-1.5 flex justify-center">
               <StickyRunningStatus visible={isRunningInSession && autoStick} />
             </div>

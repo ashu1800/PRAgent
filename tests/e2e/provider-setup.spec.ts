@@ -1,5 +1,41 @@
 import { expect, test } from "@playwright/test";
 
+test("lists enabled providers first and reorders them after switching their status", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "设置", exact: true });
+  await settings.getByRole("button", { name: "模型", exact: true }).click();
+
+  for (const name of ["Zeta", "Alpha"]) {
+    await settings.getByRole("button", { name: "添加自定义提供商", exact: true }).click();
+    const form = page.getByRole("dialog", { name: "添加自定义提供商", exact: true });
+    await form.getByRole("textbox", { name: "Provider ID", exact: true }).fill(name.toLowerCase());
+    await form.getByRole("textbox", { name: "显示名称", exact: true }).fill(name);
+    await form.getByRole("textbox", { name: "API 地址", exact: true }).fill("https://example.invalid/v1");
+    await form.getByRole("button", { name: "创建提供商", exact: true }).click();
+    const editor = page.getByRole("dialog", { name: `编辑提供商 ${name}`, exact: true });
+    await editor.getByRole("button", { name: "完成", exact: true }).click();
+    await expect(editor).toHaveCount(0);
+  }
+
+  const toggle = (name: string) => settings.getByRole("switch", { name: `启用 ${name}`, exact: true });
+  const orderedProviders = () => settings.getByRole("switch", { name: /^启用 / }).evaluateAll((switches) =>
+    switches.map((el) => el.getAttribute("aria-label")),
+  );
+
+  await toggle("Alpha").click();
+  await expect(toggle("Alpha")).not.toBeChecked();
+  await expect.poll(orderedProviders).toEqual(["启用 Mock", "启用 Zeta", "启用 Alpha"]);
+
+  await toggle("Zeta").click();
+  await expect(toggle("Zeta")).not.toBeChecked();
+  await expect.poll(orderedProviders).toEqual(["启用 Mock", "启用 Alpha", "启用 Zeta"]);
+
+  await toggle("Alpha").click();
+  await expect(toggle("Alpha")).toBeChecked();
+  await expect.poll(orderedProviders).toEqual(["启用 Alpha", "启用 Mock", "启用 Zeta"]);
+});
+
 test("manual provider setup supports model catalog import and creation", async ({ page }) => {
   await page.goto("/?scenario=session");
   await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();

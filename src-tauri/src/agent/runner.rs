@@ -31,8 +31,8 @@ use crate::agent::timeline_reports::{
 use crate::agent::user_question::{self, UserQuestion};
 use crate::config::auth::AuthStore;
 use crate::config::models::{
-    build_resolved_providers, load_models_config, resolve_provider_retry, resolve_session_model,
-    ModelsConfig, ResolvedModel, ResolvedProvider,
+    build_resolved_providers, load_models_config, resolve_compaction_model, resolve_provider_retry,
+    resolve_session_model, ModelsConfig, ResolvedModel, ResolvedProvider,
 };
 use crate::config::paths::PiPaths;
 use crate::config::project_trust::ProjectTrust;
@@ -44,8 +44,8 @@ use crate::config::ui_prefs::load_ui_prefs;
 use crate::error::{AppError, AppResult};
 use crate::llm::registry::ProviderRegistry;
 use crate::llm::{
-    is_context_overflow_error, AgentMessage, AssistantContentPart, LlmRequest, LlmStreamEvent,
-    StopReason, TokenUsage, ToolResultContentPart, UserContentPart,
+    is_context_overflow_error, is_transport_failure_message, AgentMessage, AssistantContentPart,
+    LlmRequest, LlmStreamEvent, StopReason, TokenUsage, ToolResultContentPart, UserContentPart,
 };
 use crate::mcp::discovery::{self, Discovery};
 use crate::mcp::manager::McpCatalogTool;
@@ -323,6 +323,17 @@ impl EventSink {
             Self::Recorded(sink, _) => sink.is_tauri(),
         }
     }
+
+    /// Whether a retry after visible output replaces that output instead of appending to it.
+    ///
+    /// The Tauri UI drops the streaming partial when it receives `Retrying`, so the retried
+    /// answer takes its place. Line-oriented sinks (CLI print/JSON/RPC) have already written
+    /// those bytes to stdout and cannot take them back, so they keep the original rule of only
+    /// retrying before any visible output. A `Channel` sink is used by the CLI and by tests; it
+    /// is never the desktop UI.
+    fn replaces_partial_on_retry(&self) -> bool {
+        self.is_tauri()
+    }
 }
 
 #[derive(Clone)]
@@ -341,6 +352,7 @@ pub struct AgentRunOptions {
     pub custom_system_prompt: Option<String>,
     pub append_system_prompt: Option<String>,
     pub api_key_override: Option<String>,
+    pub api_key_override_provider: Option<String>,
     pub non_interactive: bool,
     pub agent_dir_override: Option<PathBuf>,
     pub mcp_manager: Option<Arc<crate::mcp::McpManager>>,
@@ -352,6 +364,19 @@ pub struct AgentRunOptions {
     pub initial_message_source: Option<MessageSource>,
 }
 
+impl AgentRunOptions {
+    pub fn api_key_override_for_provider(&self, provider: &str) -> Option<String> {
+        if self.api_key_override_provider.as_deref() != Some(provider) {
+            return None;
+        }
+        self.api_key_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .map(str::to_string)
+    }
+}
+
 impl Default for AgentRunOptions {
     fn default() -> Self {
         Self {
@@ -360,6 +385,7 @@ impl Default for AgentRunOptions {
             custom_system_prompt: None,
             append_system_prompt: None,
             api_key_override: None,
+            api_key_override_provider: None,
             non_interactive: false,
             agent_dir_override: None,
             mcp_manager: None,
@@ -742,6 +768,7 @@ struct TurnLlmSetup {
     cwd: PathBuf,
     project_trust: Option<ProjectTrust>,
     settings: PiSettings,
+    models_cfg: ModelsConfig,
     resolved_providers: Vec<ResolvedProvider>,
     auth_store: Option<AuthStore>,
     context_build: crate::session::manager::SessionContextBuild,
@@ -796,11 +823,7 @@ async fn resolve_turn_llm_setup(
             }
         })?;
         let key = options
-            .api_key_override
-            .as_deref()
-            .map(str::trim)
-            .filter(|k| !k.is_empty())
-            .map(|k| k.to_string())
+            .api_key_override_for_provider(&resolved_model.provider)
             .or_else(|| {
                 auth_store
                     .as_ref()?
@@ -815,6 +838,7 @@ async fn resolve_turn_llm_setup(
         cwd,
         project_trust,
         settings,
+        models_cfg,
         resolved_providers,
         auth_store,
         context_build,
@@ -1224,6 +1248,7 @@ async fn run_loop(
             cwd,
             project_trust,
             settings,
+            models_cfg,
             resolved_providers,
             auth_store,
             mut context_build,
@@ -1240,6 +1265,24 @@ async fn run_loop(
         };
 
         let provider = registry.get(model.api);
+        let compaction_setup = resolve_compaction_model(&resolved_providers, &settings, &model)
+            .map(|compaction_model| {
+                let compaction_api_key = if compaction_model.provider == model.provider {
+                    api_key.clone()
+                } else {
+                    options
+                        .api_key_override_for_provider(&compaction_model.provider)
+                        .or_else(|| {
+                            auth_store.as_ref().and_then(|store| {
+                                store
+                                    .resolve_api_key(&compaction_model.provider, &models_cfg)
+                                    .map(|(key, _)| key)
+                            })
+                        })
+                };
+                let compaction_provider = registry.get(compaction_model.api);
+                (compaction_model, compaction_api_key, compaction_provider)
+            });
 
         let raw_tool_selection = options
             .tools_override
@@ -1496,6 +1539,9 @@ async fn run_loop(
             && u64::from(est) * 100
                 >= u64::from(model.context_window) * u64::from(threshold_percent)
         {
+            if let Err(error) = &compaction_setup {
+                tracing::warn!("Unable to resolve configured compaction model: {error}");
+            }
             channel.send(AgentStreamEvent::CompactionStart {
                 reason: "auto".to_string(),
             });
@@ -1504,12 +1550,14 @@ async fn run_loop(
                 prepare_compaction_job(&mgr, keep_recent)
             };
             let mut completed_ev = None;
-            if let Ok(job) = job_res {
+            if let (Ok(job), Ok((compaction_model, compaction_api_key, compaction_provider))) =
+                (job_res, &compaction_setup)
+            {
                 match execute_compaction_job(
                     job,
-                    provider.as_ref(),
-                    &model,
-                    api_key.clone(),
+                    compaction_provider.as_ref(),
+                    compaction_model,
+                    compaction_api_key.clone(),
                     None,
                     handle.cancel.clone(),
                 )
@@ -1849,6 +1897,11 @@ async fn run_loop(
                     if !overflow_recovered && !emitted_output && is_context_overflow_error(&message)
                     {
                         overflow_recovered = true;
+                        if let Err(error) = &compaction_setup {
+                            tracing::warn!(
+                                "Unable to resolve configured compaction model: {error}"
+                            );
+                        }
                         let emergency_keep = overflow_keep_recent_tokens(&model, keep_recent);
                         channel.send(AgentStreamEvent::CompactionStart {
                             reason: "auto".to_string(),
@@ -1859,12 +1912,16 @@ async fn run_loop(
                         };
                         let mut compacted_ok = false;
                         let mut completed_ev = None;
-                        if let Ok(job) = job_res {
+                        if let (
+                            Ok(job),
+                            Ok((compaction_model, compaction_api_key, compaction_provider)),
+                        ) = (job_res, &compaction_setup)
+                        {
                             match execute_compaction_job(
                                 job,
-                                provider.as_ref(),
-                                &model,
-                                api_key.clone(),
+                                compaction_provider.as_ref(),
+                                compaction_model,
+                                compaction_api_key.clone(),
                                 Some("Emergency compaction after context window overflow error."),
                                 handle.cancel.clone(),
                             )
@@ -1908,7 +1965,23 @@ async fn run_loop(
                             continue;
                         }
                     }
-                    if retryable && !emitted_output && attempt < max_attempts {
+                    // A gateway or transport failure is worth another attempt. Retrying after
+                    // visible output is safe only where the consumer can replace the partial:
+                    // the Tauri UI drops it on `Retrying` and the retry re-streams from scratch.
+                    // Line-oriented sinks (CLI print/JSON/RPC) have already written those bytes
+                    // to stdout, so they keep the original "no output yet" rule. No tool call is
+                    // dispatched from a failed stream either way, so retrying cannot run tools
+                    // twice. Context overflow keeps its own path above: retrying the same
+                    // oversized request would only fail again.
+                    let transport_failure = !is_context_overflow_error(&message)
+                        && is_transport_failure_message(&message);
+                    let retryable = retryable || transport_failure;
+                    let can_replay_partial =
+                        transport_failure && channel.replaces_partial_on_retry();
+                    if retryable
+                        && attempt < max_attempts
+                        && (!emitted_output || can_replay_partial)
+                    {
                         let base = retry_policy.base_delay_ms;
                         let max_d = retry_policy.max_delay_ms;
                         let exp = 2u64.saturating_pow((attempt - 1).min(10));
@@ -2841,8 +2914,8 @@ enum StreamCollectOutcome {
         retryable: bool,
         retry_after_ms: Option<u64>,
         /// True once any TextDelta/ThinkingDelta/ToolCallStart/ToolCallArgsDelta reached the
-        /// channel. A retry would re-emit that content and the UI would append it to the
-        /// already-rendered partial entry, so such errors must surface instead of retrying.
+        /// channel. Ordinary errors must surface once output exists; a transport failure may still
+        /// retry, but only when the sink can replace the partial (see `replaces_partial_on_retry`).
         emitted_output: bool,
         /// Assistant blocks assembled before the stream failed. It is persisted only when the
         /// run gives up on the error, and unfinished tool calls are removed first: none of
@@ -4858,6 +4931,20 @@ mod tests {
         );
         assert!(!tracked_text(&out).contains("[Blocked]"));
         assert_eq!(tracker.as_ref().unwrap().0, "grep");
+    }
+
+    #[test]
+    fn channel_sinks_cannot_replace_a_partial_retry() {
+        // The desktop UI clears its streaming entry on `Retrying`; channel sinks (CLI
+        // print/JSON/RPC, tests) append to stdout and must keep the "no output yet" rule.
+        let (tx, _rx) = mpsc::unbounded_channel();
+        assert!(!EventSink::Channel(tx).replaces_partial_on_retry());
+        let (tx, _rx) = mpsc::unbounded_channel();
+        assert!(!EventSink::Recorded(
+            Box::new(EventSink::Channel(tx)),
+            Arc::new(RunRecorder::new("retry-policy"))
+        )
+        .replaces_partial_on_retry());
     }
 
     #[test]

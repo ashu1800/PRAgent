@@ -1,4 +1,12 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+
+const draftShelfTrigger = (page: Page) => page.getByRole("button", { name: /^(草稿|Drafts)$/ });
+const draftShelfPanel = (page: Page) => page.getByRole("dialog", { name: /^(草稿|Drafts)$/ });
+
+async function saveCurrentDraft(page: Page) {
+  await page.getByRole("button", { name: /快捷输入与模式|Actions & modes/ }).click();
+  await page.getByRole("menuitem", { name: /保存为草稿|Save as draft/ }).click();
+}
 
 test("keeps an unsent draft across a page reload", async ({ page }) => {
   await page.goto("/?scenario=empty");
@@ -40,17 +48,17 @@ test("keeps per-session drafts separate across reloads", async ({ page }) => {
 test("saves multiple drafts, swaps existing input, and hides the empty shelf", async ({ page }) => {
   await page.goto("/?scenario=session");
   const input = page.locator("[data-composer-input]");
-  const shelf = page.getByRole("button", { name: /^(草稿|Drafts)$/ });
+  const shelf = draftShelfTrigger(page);
   const save = async (text: string) => {
     await input.fill(text);
-    await page.getByRole("button", { name: /快捷输入与模式|Actions & modes/ }).click();
-    await page.getByRole("menuitem", { name: /保存为草稿|Save as draft/ }).click();
+    await saveCurrentDraft(page);
     await expect(input).toHaveText("");
   };
   const restore = async (text: string) => {
     await shelf.click();
-    await page.getByRole("dialog", { name: /^(草稿|Drafts)$/ }).getByRole("button", { name: text, exact: true }).click();
+    await draftShelfPanel(page).getByRole("button", { name: text }).click();
     await expect(input).toHaveText(text);
+    await expect(input).toBeFocused();
   };
   await expect(shelf).toHaveCount(0);
   await save("草稿一");
@@ -64,6 +72,78 @@ test("saves multiple drafts, swaps existing input, and hides the empty shelf", a
   await input.fill("");
   await restore("草稿二");
   await expect(shelf).toHaveCount(0);
+});
+
+test("navigates drafts by keyboard and closes without stealing the next focus target", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  await expect(page.getByRole("button", { name: "修复 formatDuration", exact: true })).toBeVisible();
+  const input = page.locator("[data-composer-input]");
+  const trigger = draftShelfTrigger(page);
+  const panel = draftShelfPanel(page);
+  for (const text of ["较早的草稿", "最近的草稿"]) {
+    await input.fill(text);
+    await saveCurrentDraft(page);
+  }
+
+  await input.fill("输入框原有内容");
+  await trigger.focus();
+  await page.keyboard.press("Enter");
+  await expect(panel.getByRole("button", { name: /最近的草稿/ })).toBeFocused();
+  await expect(panel.getByText(/原输入会另存为草稿|Current input will be saved as a draft/)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(panel).toBeHidden();
+  await expect(trigger).toBeFocused();
+
+  await trigger.click();
+  await panel.getByRole("button", { name: /关闭草稿列表|Close draft list/ }).click();
+  await expect(panel).toBeHidden();
+  await expect(trigger).toBeFocused();
+
+  await trigger.click();
+  await input.click();
+  await expect(panel).toBeHidden();
+  await expect(input).toBeFocused();
+  await expect(input).toHaveText("输入框原有内容");
+
+  await trigger.click();
+  await page.keyboard.press("ArrowDown");
+  await expect(panel.getByRole("button", { name: /较早的草稿/ })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(panel).toBeHidden();
+  await expect(input).toBeFocused();
+  await expect(input).toHaveText("较早的草稿");
+});
+
+test("keeps the draft panel inside a small window and scrolls the list independently", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  await expect(page.getByRole("button", { name: "修复 formatDuration", exact: true })).toBeVisible();
+  await page.locator("[data-composer-input]").fill("初始草稿");
+  await saveCurrentDraft(page);
+  await page.evaluate(() => {
+    const key = Object.keys(localStorage).find((name) => name.startsWith("pragent-saved-drafts-v1:"))!;
+    localStorage.setItem(key, JSON.stringify(Array.from({ length: 12 }, (_, index) => ({
+      id: `draft-${index}`,
+      text: `待处理任务 ${index + 1}
+${"very-long-file-name-without-spaces-".repeat(30)}`,
+      images: [],
+    }))));
+  });
+  await page.reload();
+  await draftShelfTrigger(page).click();
+  await page.setViewportSize({ width: 560, height: 300 });
+  const panel = draftShelfPanel(page);
+  const heading = panel.getByRole("heading", { name: /^(草稿|Drafts)$/ });
+  await expect(heading).toBeInViewport({ ratio: 1 });
+  const bounds = (await panel.boundingBox())!;
+  expect(bounds.x).toBeGreaterThanOrEqual(0);
+  expect(bounds.y).toBeGreaterThanOrEqual(0);
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(560);
+  expect(bounds.y + bounds.height).toBeLessThanOrEqual(300);
+  await page.keyboard.press("End");
+  const last = panel.getByRole("button", { name: /待处理任务 12/ });
+  await expect(last).toBeFocused();
+  await expect(last).toBeInViewport({ ratio: 1 });
+  await expect(heading).toBeInViewport({ ratio: 1 });
 });
 
 test("returns the caret to the start after saving input as a draft", async ({ page }) => {
@@ -109,6 +189,24 @@ test("does not clear input when saving a draft fails", async ({ page }) => {
   await expect(page.getByRole("button", { name: /^(草稿|Drafts)$/ })).toHaveCount(0);
 });
 
+test("does not replace the current input when it is too large to save during restore", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  await expect(page.getByRole("button", { name: "修复 formatDuration", exact: true })).toBeVisible();
+  const input = page.locator("[data-composer-input]");
+  await input.fill("先前保存的草稿");
+  await saveCurrentDraft(page);
+  const oversized = "x".repeat(400_001);
+  await input.fill(oversized);
+
+  await draftShelfTrigger(page).click();
+  const panel = draftShelfPanel(page);
+  const row = panel.getByRole("button", { name: /先前保存的草稿/ });
+  await row.click();
+  await expect(panel.getByRole("alert")).toContainText(/草稿过大|too large to save/);
+  await expect(row).toBeVisible();
+  expect(await input.textContent()).toBe(oversized);
+});
+
 test("restores an image-only draft after reload", async ({ page }) => {
   await page.goto("/?scenario=session");
   // 附件会绑定会话 ID；等 mock 会话加载完成再附加，避免被当成已过期的加载。
@@ -122,7 +220,11 @@ test("restores an image-only draft after reload", async ({ page }) => {
   await page.getByRole("menuitem", { name: /保存为草稿|Save as draft/ }).click();
   await expect(image).toHaveCount(0);
   await page.reload();
-  await page.getByRole("button", {name: /^(草稿|Drafts)$/}).click();
-  await page.getByRole("dialog", { name: /^(草稿|Drafts)$/ }).getByRole("button", {name: /1 张图片|Images: 1/}).click();
+  await draftShelfTrigger(page).click();
+  const imageDraft = draftShelfPanel(page).getByRole("button", { name: /1 张图片|Images: 1/ });
+  const thumbnail = imageDraft.locator("img");
+  await expect(thumbnail).toBeVisible();
+  await expect.poll(() => thumbnail.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
+  await imageDraft.click();
   await expect(image).toBeVisible();
 });

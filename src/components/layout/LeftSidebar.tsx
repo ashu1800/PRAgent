@@ -5,14 +5,11 @@ import {
   Plus,
   Folder,
   FolderOpen,
-  FolderPlus,
   GitBranch,
-  SlidersHorizontal,
   Sun,
   Moon,
   Monitor,
   Search,
-  ChevronsUpDown,
   ChevronRight,
   ChevronDown,
   Loader2,
@@ -499,7 +496,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<Record<string, boolean>>({});
   // Per-workspace "show all sessions" override; the preview folds everything past the newest few.
   const [expandedSessionLists, setExpandedSessionLists] = useState<Record<string, boolean>>({});
-  const [allExpanded, setAllExpanded] = useState(true);
   const [menuSessionPath, setMenuSessionPath] = useState<string | null>(null);
   const [menuWorkspaceKey, setMenuWorkspaceKey] = useState<string | null>(null);
   const [menuWorkspaceStyle, setMenuWorkspaceStyle] = useState<AnchoredMenuStyle | null>(null);
@@ -1110,16 +1106,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     [pinSession]
   );
 
-  const toggleAllWorkspaces = () => {
-    const next = !allExpanded;
-    setAllExpanded(next);
-    const updated: Record<string, boolean> = {};
-    for (const g of workspaceGroups) {
-      updated[g.wsKey] = !next;
-    }
-    setCollapsedWorkspaces(updated);
-  };
-
   const cycleTheme = () => {
     const next = theme === "system" ? "light" : theme === "light" ? "dark" : "system";
     setTheme(next);
@@ -1159,8 +1145,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         </Tooltip>
       )}
 
-      {/* Top Action Rows (Primary CTA + Aligned Secondary Actions) */}
-      <div className="pb-2 space-y-2 shrink-0">
+      {/* 侧栏主操作 */}
+      <div data-testid="sidebar-top-actions" className="pb-2 shrink-0">
         <button
           type="button"
           onClick={() => handleNewSession()}
@@ -1169,30 +1155,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           <Plus className="h-4 w-4 shrink-0" strokeWidth={2.25} />
           <span className="truncate">{t("sidebar.newSession")}</span>
         </button>
-        <div className="grid grid-cols-2 gap-1">
-          <button
-            type="button"
-            onClick={handleAddWorkspace}
-            className="group flex h-7 min-w-0 cursor-pointer items-center justify-center gap-1.5 rounded-[var(--ui-radius)] px-1.5 text-[12px] font-medium text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
-          >
-            <FolderPlus
-              className="h-3.5 w-3.5 shrink-0 text-tx-tertiary transition-colors group-hover:text-tx-secondary"
-              strokeWidth={1.7}
-            />
-            <span className="truncate">{t("sidebar.addWorkspace")}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => openSettings("agent")}
-            className="group flex h-7 min-w-0 cursor-pointer items-center justify-center gap-1.5 rounded-[var(--ui-radius)] px-1.5 text-[12px] font-medium text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
-          >
-            <SlidersHorizontal
-              className="h-3.5 w-3.5 shrink-0 text-tx-tertiary transition-colors group-hover:text-tx-secondary"
-              strokeWidth={1.7}
-            />
-            <span className="truncate">{t("sidebar.appSettings")}</span>
-          </button>
-        </div>
       </div>
 
       {/* Workspaces Section Header */}
@@ -1212,35 +1174,20 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               <ImportIcon className="w-3.5 h-3.5" strokeWidth={1.5} />
             </button>
           </Tooltip>
-          <Tooltip content={t("sidebar.searchPlaceholder")}>
+          <Tooltip content={t("sidebar.addWorkspace")}>
             <button
               type="button"
-              onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))}
-              aria-label={t("sidebar.searchPlaceholder")}
-              aria-expanded={searchOpen}
-              className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer ${
-                searchOpen
-                  ? "bg-hover-solid text-tx-primary"
-                  : "text-tx-tertiary hover:bg-hover hover:text-tx-primary"
-              }`}
+              onClick={handleAddWorkspace}
+              aria-label={t("sidebar.addWorkspace")}
+              className="flex h-6 w-6 items-center justify-center rounded-md text-tx-tertiary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
             >
-              <Search className="w-3.5 h-3.5" strokeWidth={1.5} />
-            </button>
-          </Tooltip>
-          <Tooltip content={allExpanded ? t("sidebar.collapseAll") : t("sidebar.expandAll")}>
-            <button
-              type="button"
-              onClick={toggleAllWorkspaces}
-              className="flex h-6 w-6 items-center justify-center rounded-md text-tx-tertiary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
-              aria-label={allExpanded ? t("sidebar.collapseAll") : t("sidebar.expandAll")}
-            >
-              <ChevronsUpDown className="w-3.5 h-3.5" strokeWidth={1.5} />
+              <Plus aria-hidden="true" className="w-3.5 h-3.5" strokeWidth={1.7} />
             </button>
           </Tooltip>
         </div>
       </div>
 
-      {/* Inline Search Filter (toggled from section header or shortcut) */}
+      {/* 通过 /resume 打开的侧栏搜索 */}
       {searchOpen && (
         <div className="mb-1.5 shrink-0 px-0.5">
           <div className="flex w-full items-center gap-1.5 rounded-lg border border-bd-subtle bg-canvas px-2 h-7 focus-within:border-bd-focus">
@@ -1731,12 +1678,13 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
       {/* Bottom User Row & Quick Tools */}
       <div className="border-t-[0.5px] border-bd-divider/70 bg-gradient-to-t from-sidebar via-sidebar/95 to-transparent pt-2.5 px-0.5 flex items-center justify-between gap-1 shrink-0">
-        <Tooltip content={activeProviderLabel}>
+        <Tooltip content={t("sidebar.appSettings")}>
           <button
             type="button"
             onClick={() => openSettings("general")}
             className="flex flex-1 items-center gap-2 rounded-[var(--ui-radius-pill)] px-1.5 py-1 text-[12.5px] font-medium text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors min-w-0 cursor-pointer"
-            aria-label={activeProviderLabel}
+            aria-label={t("sidebar.appSettings")}
+            aria-description={activeProviderLabel}
           >
             <BrandLogo variant="badge" size={22} className="rounded-[6px]" />
             <span className="truncate">{activeProviderLabel}</span>

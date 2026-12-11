@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from "react";
-import { CheckCircle2, Globe, Loader2, Trash2, XCircle } from "lucide-react";
+import React, { useEffect, useId, useState } from "react";
+import { CheckCircle2, ChevronDown, Globe, Loader2, Trash2, XCircle } from "lucide-react";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
@@ -42,6 +42,11 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
   const engine: WebSearchEngine = ws.engine ?? "auto";
   const fallbackEnabled = ws.fallbackEnabled ?? true;
   const statuses: AuthStatusEntry[] = bundle?.webSearchStatuses ?? [];
+
+  const [detailsExpanded, setDetailsExpanded] = useState(false);
+  const detailsId = useId();
+  const showDetails = enabled && detailsExpanded;
+  const detailsLabel = t(showDetails ? "settings.webSearchCollapse" : "settings.webSearchExpand");
 
   const [searxngDraft, setSearxngDraft] = useState(ws.searxngUrl ?? "");
   const [proxyDraft, setProxyDraft] = useState(ws.proxyUrl ?? "");
@@ -177,23 +182,39 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
   };
 
   return (
-    <section className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] p-4 space-y-3.5">
-      <div className="flex items-start justify-between gap-4">
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5 font-medium text-tx-primary">
-            <Globe className="h-4 w-4 text-accent shrink-0" />
-            <span>{t("settings.webSearch")}</span>
-          </div>
+    <section className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] p-4">
+      <div className="flex items-center justify-between gap-4">
+        <div className="flex min-w-0 items-center gap-1.5 font-medium text-tx-primary">
+          <Globe className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
+          <span>{t("settings.webSearch")}</span>
         </div>
-        <ToggleSwitch
-          checked={enabled}
-          disabled={saving}
-          onChange={(checked) => void patchWebSearch({ enabled: checked })}
-        />
+        <div className="flex shrink-0 items-center gap-2">
+          <ToggleSwitch
+            checked={enabled}
+            disabled={saving}
+            ariaLabel={t("settings.webSearch")}
+            onChange={(checked) => void patchWebSearch({ enabled: checked })}
+          />
+          <button
+            type="button"
+            aria-label={detailsLabel}
+            title={detailsLabel}
+            aria-expanded={showDetails}
+            aria-controls={detailsId}
+            disabled={!enabled}
+            onClick={() => setDetailsExpanded((expanded) => !expanded)}
+            className="flex size-8 cursor-pointer items-center justify-center rounded-lg text-tx-secondary enabled:hover:bg-hover enabled:hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <ChevronDown
+              aria-hidden="true"
+              className={`size-4 motion-safe:transition-transform motion-safe:duration-150 ${showDetails ? "rotate-180" : ""}`}
+            />
+          </button>
+        </div>
       </div>
 
-      {enabled && (
-        <div className="space-y-3 border-t border-bd-subtle pt-3">
+      <div id={detailsId} hidden={!showDetails}>
+        <div className="mt-3.5 space-y-3 border-t border-bd-subtle pt-3">
           {/* Primary Engine */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0">
@@ -431,7 +452,7 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
             </div>
           )}
         </div>
-      )}
+      </div>
     </section>
   );
 };

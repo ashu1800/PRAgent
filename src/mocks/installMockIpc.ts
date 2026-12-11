@@ -54,6 +54,7 @@ interface MockProbe {
   updateInstalledVersion?: string;
   downloadFailureVersion?: string;
   failAuthSaveOnce?: boolean;
+  externalGitDiff?: GitWorkspaceDiff;
 }
 
 declare global {
@@ -2001,6 +2002,9 @@ export function installMockIpc() {
           } satisfies NavigationResult;
         }
         case "workspace_git_status_and_diff": {
+          if (p.cwd === MOCK_CWD && probe.externalGitDiff) {
+            return structuredClone(probe.externalGitDiff);
+          }
           if (gitScenario === "clean") {
             return { isGitRepo: true, branch: "fix/format-duration", files: [], staged: [], unstaged: [] };
           }

@@ -13,10 +13,10 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     const dialog = page.getByRole("dialog", { name: /设置|Settings/i });
     await expect(dialog).toBeVisible();
 
-    await dialog.getByRole("button", { name: /外观预设与交互|Presets & Interaction/i }).click();
     await dialog.getByRole("button", { name: /DeepSeek/i }).click();
     await expect(page.locator("html")).toHaveAttribute("data-palette", "deepseek");
 
+    await dialog.getByRole("button", { name: /外观预设与交互|Presets & Interaction/i }).click();
     await dialog.getByRole("button", { name: /^工作台$|^Studio$/i }).click();
     await page.keyboard.press("Escape");
 
@@ -226,11 +226,13 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/?scenario=session");
 
-    // Open the workbench, then switch to the Prompt Purge tab.
-    await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
-    const purgeTab = page.getByRole("tab", { name: /^破限$|^Purge$/ }).first();
-    await expect(purgeTab).toBeVisible();
-    await purgeTab.click();
+    // The panel remains available from the composer actions menu, but is no longer a sidebar tab.
+    const openPurgePanel = async () => {
+      await page.getByRole("button", { name: "快捷输入与模式", exact: true }).click();
+      await page.getByRole("menuitem", { name: "破限开关", exact: true }).click();
+    };
+    await openPurgePanel();
+    await expect(page.getByRole("tab", { name: /^破限$|^Purge$/ })).toHaveCount(0);
 
     await expect(page.getByText(/破限开关（提示词重写）|Prompt Purge \(Hot Toggle\)/)).toBeVisible();
     // Strict is the upstream default mode; only the full built-in prompt is offered.
@@ -273,10 +275,8 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
       .getByText(/重构侧边栏分组|Refactor sidebar grouping/)
       .first()
       .click();
-    // The drawer may have been toggled by the session switch; make sure it is open.
-    if ((await purgeTab.getAttribute("aria-pressed")) !== "true") {
-      await purgeTab.click();
-    }
+    // Reopen through the composer entry so the selected session is reflected in the panel.
+    await openPurgePanel();
     // The other conversation never inherited the switch: purge is off for it.
     await expect(page.getByText(/已关闭 · 原生提示词|Off · Native prompt/)).toBeVisible();
     await expect(page.getByRole("button", { name: /破限已开|Purge On/ })).toHaveCount(0);
@@ -324,22 +324,33 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     expect(geometry!.trayHeight).toBeLessThanOrEqual(80);
   });
 
-  test("sidebar top actions expose the three renamed entries and no isolated-session shortcut", async ({ page }) => {
+  test("sidebar keeps new session at the top, opens projects from the workspace header and settings from the logo", async ({ page }) => {
+    await page.setViewportSize({ width: 800, height: 500 });
     await page.goto("/?scenario=session");
-    const sidebar = page.locator("aside").first();
+    const sidebar = page.getByRole("complementary").first();
+    const topActions = sidebar.getByTestId("sidebar-top-actions");
 
-    await expect(sidebar.getByRole("button", { name: "新建会话", exact: true })).toBeVisible();
-    await expect(sidebar.getByRole("button", { name: "打开项目", exact: true })).toBeVisible();
-    await expect(sidebar.getByRole("button", { name: "软件设置", exact: true })).toBeVisible();
+    await expect(topActions.getByRole("button")).toHaveCount(1);
+    await expect(topActions.getByRole("button", { name: "新建会话", exact: true })).toBeVisible();
     await expect(sidebar.getByRole("button", { name: "新建独立会话", exact: true })).toHaveCount(0);
+    await expect(sidebar.getByRole("button", { name: "导入会话", exact: true })).toBeVisible();
+    await expect(sidebar.getByRole("button", { name: "搜索工作区或会话...", exact: true })).toHaveCount(0);
+    await expect(sidebar.getByRole("button", { name: /^(全部展开|全部折叠)$/ })).toHaveCount(0);
 
     await sidebar.getByRole("button", { name: "软件设置", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: /设置|Settings/i });
-    await expect(dialog).toBeVisible();
-
+    const dialog = page.getByRole("dialog", { name: "设置", exact: true });
+    await expect(dialog.getByRole("button", { name: "通用", exact: true })).toHaveAttribute("aria-current", "page");
     await dialog.getByRole("button", { name: "模型", exact: true }).click();
     await expect(dialog.getByText("工作区模型预设", { exact: true })).toHaveCount(0);
     await expect(dialog.getByText("工作区备用模型", { exact: true })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+
+    await sidebar.getByRole("button", { name: "打开项目", exact: true }).click();
+    await expect.poll(() => page.evaluate(() =>
+      window.__PRAGENT_MOCK__?.calls.filter((call) =>
+        call === "workspace_pick_directory" || call === "session_create"
+      )
+    )).toEqual(["workspace_pick_directory", "session_create"]);
   });
 
   test("turn rail hides its scrollbar and previews one turn beside the hovered mark", async ({ page }) => {
