@@ -62,7 +62,7 @@ pub async fn agent_prompt(
         PathBuf::from(&mgr.header.cwd)
     };
     let text = if expand_resources == Some(true) {
-        crate::resources::expand_resource_prompt(&PiPaths::resolve(), &cwd, &text).unwrap_or(text)
+        crate::resources::resolve_resource_prompt(&PiPaths::resolve(), &cwd, text)?
     } else {
         text
     };

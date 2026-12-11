@@ -33,6 +33,19 @@ pub(crate) fn discover_prompt_templates_for_trust(
     cwd: &Path,
     trust: Option<&ProjectTrust>,
 ) -> Vec<PromptTemplateInfo> {
+    let mut templates = discover_file_prompt_templates_for_trust(paths, cwd, trust);
+    templates.extend(crate::plugins::enabled_prompt_templates(
+        &paths.plugins_dir(),
+    ));
+    templates.sort_by(|a, b| a.name.cmp(&b.name));
+    templates
+}
+
+pub(super) fn discover_file_prompt_templates_for_trust(
+    paths: &PiPaths,
+    cwd: &Path,
+    trust: Option<&ProjectTrust>,
+) -> Vec<PromptTemplateInfo> {
     let mut by_name: HashMap<String, PromptTemplateInfo> = HashMap::new();
 
     let mut dirs = vec![(paths.global_prompts_dir(), "global", None)];
@@ -53,6 +66,9 @@ pub(crate) fn discover_prompt_templates_for_trust(
             let path = entry.path();
             if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("md") {
                 if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    if stem.starts_with("plugin:") {
+                        continue;
+                    }
                     // Prompt templates are small by nature; cap the read so a stray huge file in
                     // a prompts dir cannot balloon memory and the system prompt.
                     const MAX_PROMPT_TEMPLATE_BYTES: u64 = 1024 * 1024;
@@ -94,9 +110,7 @@ pub(crate) fn discover_prompt_templates_for_trust(
         }
     }
 
-    let mut list: Vec<PromptTemplateInfo> = by_name.into_values().collect();
-    list.sort_by(|a, b| a.name.cmp(&b.name));
-    list
+    by_name.into_values().collect()
 }
 
 pub fn expand_prompt_template(template: &str, args_str: &str) -> String {

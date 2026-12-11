@@ -6,6 +6,7 @@ pub mod error;
 pub mod llm;
 pub mod mcp;
 pub mod notifications;
+mod plugins;
 pub mod resources;
 pub mod session;
 pub mod subagent;
@@ -65,6 +66,9 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
         .manage(tray::TrayExitState(exit_requested))
         .manage(notifications::DesktopNotificationState::default())
         .manage(commands::updater_cmd::PendingUpdateStore::default())
+        .manage(Arc::new(plugins::PluginManager::new(
+            config::paths::PiPaths::resolve().plugins_dir(),
+        )))
         .setup(|app| {
             tray::setup_tray(app.handle())?;
             Ok(())
@@ -173,6 +177,15 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::config_cmd::system_get_usage_stats,
             commands::config_cmd::system_doctor,
             commands::config_cmd::resources_list,
+            commands::plugins_cmd::plugin_link_development,
+            commands::plugins_cmd::plugin_list_development,
+            commands::plugins_cmd::plugin_refresh_development,
+            commands::plugins_cmd::plugin_inspect,
+            commands::plugins_cmd::plugin_install,
+            commands::plugins_cmd::plugin_list,
+            commands::plugins_cmd::plugin_set_enabled,
+            commands::plugins_cmd::plugin_uninstall,
+            commands::plugins_cmd::plugin_invoke,
             commands::instructions_cmd::instructions_get_overview,
             commands::instructions_cmd::instructions_save_global_file,
             commands::instructions_cmd::instructions_delete_global_file,

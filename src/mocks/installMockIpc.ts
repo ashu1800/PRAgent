@@ -470,8 +470,23 @@ function terminalSession(ch: ChannelRef, cwd: string) {
   return emit;
 }
 
+const MOCK_PLUGIN_SOURCE = "C:/plugins/test-fixture";
+
 export function installMockIpc() {
   const { scenario, theme } = readMockParams();
+  const pluginFixture = {
+    apiVersion: 1,
+    id: "test.fixture",
+    name: "测试夹具",
+    version: "1.0.0",
+    description: "插件生命周期测试",
+    commands: [{ id: "verify", title: "执行夹具命令" }],
+    prompts: [{ id: "template", title: "夹具提示词", text: "测试模板 $ARGUMENTS" }],
+    panels: [{ id: "fixture", title: "夹具面板", fields: [{ id: "value", label: "夹具参数" }], actions: [{ command: "verify", label: "运行夹具" }] }],
+  };
+  const pluginDigest = "0".repeat(64);
+  let installedPlugin: (typeof pluginFixture & { enabled: boolean; digest: string }) | null = null;
+  let developmentPlugin: (typeof pluginFixture & { enabled: boolean; developmentPath: string }) | null = null;
   const mockMcpServers: Record<string, McpServerConfig> = new URLSearchParams(window.location.search).has("mcp")
     ? { notes: { transport: "http", url: "http://localhost:4567/mcp", defaultToolExposure: "deferred" } }
     : {};
@@ -1101,12 +1116,62 @@ export function installMockIpc() {
             cwdExists: true,
             issues: [],
           };
-        case "resources_list":
+        case "plugin_list":
+          return [...(installedPlugin ? [installedPlugin] : []), ...(developmentPlugin ? [developmentPlugin] : [])];
+        case "plugin_list_development":
+          return developmentPlugin ? [developmentPlugin] : [];
+        case "plugin_inspect":
+          return { ...pluginFixture, digest: pluginDigest, enabled: false };
+        case "plugin_install":
+          if (p.expectedDigest !== pluginDigest) throw new Error("Plugin inspection expired");
+          if (installedPlugin) throw new Error("Plugin already installed");
+          installedPlugin = { ...pluginFixture, digest: pluginDigest, enabled: false };
+          return installedPlugin;
+        case "plugin_link_development":
+          if (p.expectedDigest !== pluginDigest) throw new Error("Plugin inspection expired");
+          developmentPlugin = { ...pluginFixture, enabled: false, developmentPath: MOCK_PLUGIN_SOURCE };
+          return developmentPlugin;
+        case "plugin_set_enabled":
+          if (developmentPlugin && p.id === developmentPlugin.id) {
+            developmentPlugin = { ...developmentPlugin, enabled: p.enabled === true };
+            return developmentPlugin;
+          }
+          if (!installedPlugin || p.id !== installedPlugin.id) throw new Error("Plugin not installed");
+          installedPlugin = { ...installedPlugin, enabled: p.enabled === true };
+          return installedPlugin;
+        case "plugin_uninstall":
+          if (developmentPlugin && p.id === developmentPlugin.id) developmentPlugin = null;
+          else installedPlugin = null;
+          return null;
+        case "plugin_invoke": {
+          const target = developmentPlugin?.id === p.id ? developmentPlugin : installedPlugin;
+          if (!target?.enabled || p.command !== "verify") {
+            throw new Error("Plugin command unavailable");
+          }
+          if (target === developmentPlugin && String(p.args).includes("fail")) {
+            throw new Error("dev stack trace: expected fixture failure");
+          }
+          const value = (p.inputs as Record<string, string> | undefined)?.value || String(p.args ?? "");
+          return {
+            message: `夹具返回 ${value}`,
+            prompt: `夹具草稿 ${value}`,
+            ...(target === developmentPlugin ? { debugLog: `开发输出 ${value}` } : {}),
+          };
+        }
+        case "resources_list": {
+          const enabledPlugin = developmentPlugin?.enabled ? developmentPlugin : installedPlugin?.enabled ? installedPlugin : null;
           return {
             skills: mockSkills.filter((s) => s.enabled).map(({ body: _b, ...rest }) => rest),
-            promptTemplates: [{ name: "project-review", content: "Project review", location: `${p.cwd}/.pi/prompts/project-review.md`, source: "project" }],
+            promptTemplates: [
+              { name: "project-review", content: "Project review", location: `${p.cwd}/.pi/prompts/project-review.md`, source: "project" },
+              ...(enabledPlugin?.prompts.map((prompt) => ({
+                name: `plugin:${enabledPlugin.id}:prompt:${prompt.id}`,
+                content: prompt.text, description: prompt.title, location: prompt.id, source: `plugin:${enabledPlugin.id}`,
+              })) ?? []),
+            ],
             agentsMdFiles: ["AGENTS.md"],
           };
+        }
         case "instructions_get_overview": {
           const basePath = `${MOCK_CWD}/AGENTS.md`;
           return {
@@ -2207,6 +2272,10 @@ export function installMockIpc() {
           return null;
         case "plugin:clipboard-manager|write_text":
           return navigator.clipboard?.writeText(String(p.text ?? "")).then(() => null);
+        case "plugin:dialog|open":
+          return new URLSearchParams(window.location.search).has("pluginFixture")
+            ? `${MOCK_CWD}/plugin-fixture`
+            : null;
         case "plugin:dialog|save":
           return null;
         case "plugin:notification|is_permission_granted":

@@ -6,6 +6,7 @@ import {
   MessageSquare,
   Moon,
   Plus,
+  Puzzle,
   Search,
   Settings,
   Sparkles,
@@ -16,6 +17,8 @@ import { DEFAULT_HOTKEYS, useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
+import { usePluginStore } from "@/stores/usePluginStore";
+import { pluginCommandSyntax } from "@/lib/plugins";
 import { useI18n } from "@/lib/i18n";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { filterScopedModels, normalizeWorkspacePathKey } from "@/lib/agentHelpers";
@@ -65,6 +68,11 @@ export const CommandPalette: React.FC = () => {
 
   const cwd = useWorkspaceStore((s) => s.projectCwd);
   const bundle = useConfigStore((s) => s.bundle);
+  const plugins = usePluginStore((s) => s.plugins);
+
+  useEffect(() => {
+    if (open) void usePluginStore.getState().ensureLoaded();
+  }, [open]);
 
   const { t } = useI18n();
   const [query, setQuery] = useState("");
@@ -218,6 +226,32 @@ export const CommandPalette: React.FC = () => {
       }
     );
 
+    for (const plugin of plugins) {
+      if (!plugin.enabled) continue;
+      for (const command of plugin.commands ?? []) {
+        const syntax = pluginCommandSyntax(plugin.id, command.id);
+        entries.push({
+          id: syntax,
+          category: "action",
+          title: command.title,
+          subtitle: plugin.name,
+          keywords: syntax,
+          icon: <Puzzle className="h-3.5 w-3.5 text-accent shrink-0" aria-hidden="true" />,
+          run: async () => {
+            const sessionId = useSessionStore.getState().current?.sessionId;
+            const invocation = await usePluginStore.getState().invoke(plugin.id, command.id, "", {}, sessionId);
+            if (!invocation || useSessionStore.getState().current?.sessionId !== sessionId) return;
+            setActiveWorkbenchTab("plugins");
+            if (invocation.result.debugError !== undefined) {
+              appToast.error(t("plugins.wb.invokeFailed"));
+              return;
+            }
+            appToast.success(t("plugins.cmdDone", { name: plugin.name, command: command.title }));
+          },
+        });
+      }
+    }
+
     const providers = bundle?.resolvedProviders ?? [];
     const scopedModels = filterScopedModels(
       providers.flatMap((p) => p.models),
@@ -279,6 +313,7 @@ export const CommandPalette: React.FC = () => {
     bundle?.effectiveSettings.enabledModels,
     recentCwds,
     workspaceAliases,
+    plugins,
     workbenchOpen,
     activeWorkbenchTab,
     theme,

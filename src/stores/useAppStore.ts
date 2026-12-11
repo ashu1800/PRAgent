@@ -10,7 +10,7 @@ import {
 } from "@/lib/experiencePrefs";
 import type { AppLocale, ThinkingLevel, UiPreferences } from "@/types/ipc";
 
-export type WorkbenchTab = "files" | "changes" | "terminal" | "plan" | "tasks" | "context" | "rules";
+export type WorkbenchTab = "files" | "changes" | "terminal" | "plan" | "tasks" | "context" | "rules" | "plugins";
 export type SettingsSection =
   | "general"
   | "agent"
@@ -22,6 +22,7 @@ export type SettingsSection =
   | "skills"
   | "hotkeys"
   | "mcp"
+  | "plugins"
   | "archived";
 
 export const SIDEBAR_WIDTH_DEFAULT = 288;

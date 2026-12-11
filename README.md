@@ -78,6 +78,12 @@ PRAgent 在应用数据目录的 `worktrees/` 创建 Git linked worktree 和独�
 
 在「设置 → 模型」展开服务商下的具体模型，填写「压缩时保留的近期 token 数」，或在 `models.json` 的模型条目中设置 `compactionKeepRecentTokens`（正整数）。清空后恢复继承：可信工作区的 `compaction.keepRecentTokens` 优先于全局设置，未配置时默认 `20,000`。该值用于自动压缩、桌面和 RPC 手动压缩及溢出恢复，不改变触发阈值。保留量是估算目标而非硬限制：切分优先保持工具调用与结果配对，溢出恢复仍会下调过大的保留量；历史不足目标时，沿用原有的切分策略，不会因此跳过压缩。
 
+### 插件系统
+
+在「设置 → 插件」选择本地插件包目录，查看清单后安装，再按需启用。启用的插件可以在工作台提供操作面板，也可以贡献斜杠命令和提示模板。
+
+运行可编程命令需要本机的 Node.js 20 或更高版本。插件代码使用当前操作系统用户的权限，请只启用可信来源的包。第三方开发者可以在独立项目编写、打包和测试插件，见[插件 SDK 文档](docs/11-PLUGIN-SDK.md)。
+
 ### MCP 工具暴露
 
 桌面、CLI 和 RPC 共用全局 `mcp.json`。旧配置未指定策略时保持 `direct`（始终提供）；桌面新建服务器默认 `deferred`（按需加载）。在某个 `mcpServers` 条目中可设置 `"defaultToolExposure": "deferred"` 和 `"toolExposure": { "tool_name": "hidden" }`，其中 `tool_name` 是服务器报告的原始工具名。

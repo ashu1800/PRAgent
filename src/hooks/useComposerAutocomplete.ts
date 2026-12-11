@@ -7,6 +7,7 @@ import {
   replaceComposerEditor,
 } from "@/lib/composerEditor";
 import type { ResourcesBundle } from "@/types/ipc";
+import { usePluginStore } from "@/stores/usePluginStore";
 import type { I18nKey } from "@/lib/i18n";
 
 export interface AutocompleteItem {
@@ -43,6 +44,12 @@ export function useComposerAutocomplete({
   const [selectionTick, setSelectionTick] = useState(0);
   const suppressSlashAcRef = useRef(false);
   const acItemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const plugins = usePluginStore((s) => s.plugins);
+
+  // Load the inventory once so `/plugin:` suggestions work even before Settings is opened.
+  useEffect(() => {
+    void usePluginStore.getState().ensureLoaded();
+  }, []);
 
   useEffect(() => {
     const editor = editorRef.current;
@@ -134,6 +141,17 @@ export function useComposerAutocomplete({
         { id: "cmd-doctor", label: "/doctor", description: t("cmd.doctorDesc"), insertText: "/doctor", kind: "command" },
         { id: "cmd-quit", label: "/quit", description: t("cmd.quitDesc"), insertText: "/quit", kind: "command" },
       ];
+      const pluginItems: AutocompleteItem[] = plugins.flatMap((plugin) =>
+        plugin.enabled
+          ? (plugin.commands ?? []).map((command) => ({
+              id: `plugin-${plugin.id}-${command.id}`,
+              label: `/plugin:${plugin.id}:${command.id}`,
+              description: `${plugin.name} · ${command.title}`,
+              insertText: `/plugin:${plugin.id}:${command.id} `,
+              kind: "command" as const,
+            }))
+          : []
+      );
       const skillItems: AutocompleteItem[] = resources.skills.map((s) => ({
         id: `skill-${s.location}`,
         label: `/skill:${s.name}`,
@@ -148,7 +166,7 @@ export function useComposerAutocomplete({
         insertText: `/${p.name} `,
         kind: "prompt",
       }));
-      const filtered = [...builtins, ...skillItems, ...promptItems]
+      const filtered = [...builtins, ...pluginItems, ...skillItems, ...promptItems]
         .filter((it) => it.label.toLowerCase().includes(q))
         .slice(0, 30);
       const exactLeafMatch =
@@ -163,7 +181,7 @@ export function useComposerAutocomplete({
 
     setAcTrigger(null);
     setAcItems([]);
-  }, [text, selectionTick, resources, cwd, editorRef, t]);
+  }, [text, selectionTick, resources, cwd, editorRef, t, plugins]);
 
   useEffect(() => {
     if (acTrigger && acItemRefs.current[acIndex]) {

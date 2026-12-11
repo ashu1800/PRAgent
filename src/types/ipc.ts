@@ -702,7 +702,15 @@ export interface UiPreferences {
   sidebarWidth?: number;
   workbenchOpen: boolean;
   workbenchWidth: number;
-  activeWorkbenchTab: "files" | "changes" | "terminal" | "plan" | "tasks" | "context" | "rules";
+  activeWorkbenchTab:
+    | "files"
+    | "changes"
+    | "terminal"
+    | "plan"
+    | "tasks"
+    | "context"
+    | "rules"
+    | "plugins";
   preferLocalAnthropicFonts?: boolean;
   fontFamilySans?: string;
   fontFamilyMono?: string;

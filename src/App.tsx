@@ -6,6 +6,7 @@ import { ToastHost } from "@/components/ui/ToastHost";
 import { appToast } from "@/lib/toast";
 import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
+import { usePluginStore } from "@/stores/usePluginStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useUpdateStore } from "@/stores/useUpdateStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
@@ -68,6 +69,7 @@ export const App: React.FC = () => {
   const openSession = useSessionStore((s) => s.openSession);
   const createNewSession = useSessionStore((s) => s.createNewSession);
   const setCwd = useWorkspaceStore((s) => s.setCwd);
+  const hasDevelopmentPlugins = usePluginStore((s) => s.plugins.some((plugin) => plugin.developmentPath));
   const settingsOpen = useAppStore((s) => s.settingsOpen);
   const shortcutsOpen = useAppStore((s) => s.shortcutsOpen);
   const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
@@ -77,6 +79,16 @@ export const App: React.FC = () => {
   const updateModalOpen = useUpdateStore((s) => s.modalOpen);
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
+
+  useEffect(() => {
+    void usePluginStore.getState().ensureLoaded();
+  }, []);
+
+  useEffect(() => {
+    if (!hasDevelopmentPlugins) return;
+    const timer = window.setInterval(() => void usePluginStore.getState().refreshDevelopment(), 2_000);
+    return () => window.clearInterval(timer);
+  }, [hasDevelopmentPlugins]);
 
   useEffect(() => {
     let active = true;

@@ -24,7 +24,7 @@ use crate::config::settings::{load_settings, merge_settings, PiSettings, Thinkin
 use crate::error::{AppError, AppResult};
 use crate::llm::registry::ProviderRegistry;
 use crate::llm::{AgentMessage, ImageAttachment, ToolResultContentPart, UserContentPart};
-use crate::resources::{expand_resource_prompt, load_resources_with_paths};
+use crate::resources::{load_resources_with_paths, resolve_resource_prompt};
 use crate::session::compaction::{keep_recent_tokens, run_compaction};
 use crate::session::export::export_session_to_html;
 use crate::session::goal::{human_goal_action, DEFAULT_MAX_GOAL_ROUNDS};
@@ -1214,10 +1214,12 @@ pub fn run_cli(args: CliArgs) -> AppResult<i32> {
         let (mgr, run_opts, lease) = open_or_create_cli_session(&args, &cwd, None)?;
         if !args.messages.is_empty() {
             let joined = args.messages.join(" ");
-            prompt_sections.push(
-                expand_resource_prompt(&PiPaths::resolve(), Path::new(&mgr.header.cwd), &joined)
-                    .unwrap_or(joined),
-            );
+            let paths = PiPaths::resolve_with_dir(run_opts.agent_dir_override.as_deref());
+            prompt_sections.push(resolve_resource_prompt(
+                &paths,
+                Path::new(&mgr.header.cwd),
+                joined,
+            )?);
         }
 
         let combined_prompt = prompt_sections.join("\n\n").trim().to_string();
@@ -2443,8 +2445,7 @@ async fn handle_rpc_prompt(
         (message.to_owned(), Vec::new())
     } else {
         let paths = PiPaths::resolve_with_dir(run_opts.agent_dir_override.as_deref());
-        let expanded =
-            expand_resource_prompt(&paths, &cwd, message).unwrap_or_else(|| message.to_string());
+        let expanded = resolve_resource_prompt(&paths, &cwd, message.to_owned())?;
         prepare_user_prompt_parts(&cwd, &expanded, images)
     };
     let mut mgr = session_arc.lock().await;

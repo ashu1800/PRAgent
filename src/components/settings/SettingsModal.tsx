@@ -24,6 +24,7 @@ import {
   GitBranch,
   ListChecks,
   Archive,
+  Puzzle,
 } from "lucide-react";
 import {
   DEFAULT_HOTKEYS,
@@ -47,6 +48,7 @@ import { ModelsSettings } from "./ModelsSettings";
 import { McpSettings } from "./McpSettings";
 import { InstructionsSettings } from "./InstructionsSettings";
 import { SkillsSettings } from "./SkillsSettings";
+import { PluginsSettings } from "./PluginsSettings";
 import { UsageSettings } from "./UsageSettings";
 import { ArchivedSessionsSettings } from "./ArchivedSessionsSettings";
 import { TimelineSettings } from "./TimelineSettings";
@@ -71,6 +73,7 @@ interface NavItem {
     | "settings.nav.skills"
     | "settings.nav.hotkeys"
     | "settings.nav.mcp"
+    | "settings.nav.plugins"
     | "settings.nav.archived";
   keywords: string;
 }
@@ -83,6 +86,7 @@ const SETTINGS_NAV_ICONS: Record<SettingsSection, React.FC<{ className?: string;
   instructions: FileText,
   skills: Sparkles,
   mcp: Plug,
+  plugins: Puzzle,
   hotkeys: Keyboard,
   timeline: GitBranch,
   progressRules: ListChecks,
@@ -140,6 +144,12 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
         id: "mcp",
         labelKey: "settings.nav.mcp",
         keywords: "mcp servers connectors 工具 服务",
+      },
+      {
+        id: "plugins",
+        labelKey: "settings.nav.plugins",
+        keywords:
+          "plugins local install enable disable uninstall commands panels prompts node 插件 本地 安装 启用 停用 卸载 命令 面板 提示模板",
       },
       {
         id: "hotkeys",
@@ -1492,6 +1502,11 @@ export const SettingsModal: React.FC = () => {
               <div className="max-w-[720px] space-y-4">
                 <McpSettings />
                 {cwd && <ProjectMcpSettings key={cwd} cwd={cwd} />}
+              </div>
+            )}
+            {section === "plugins" && (
+              <div className="max-w-[720px]">
+                <PluginsSettings />
               </div>
             )}
             {section === "archived" && (

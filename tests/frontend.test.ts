@@ -1198,12 +1198,11 @@ describe("contract checks", () => {
   });
 
   it("ensures every frontend invoke command is registered in Tauri generate_handler", () => {
-    const tauriTs = fs.readFileSync(path.join(ROOT, "src/lib/tauri.ts"), "utf8");
+    const invoked = ["src/lib/tauri.ts", "src/lib/plugins.ts"].flatMap((file) => {
+      const source = fs.readFileSync(path.join(ROOT, file), "utf8");
+      return [...source.matchAll(/invoke(?:<[^>]+>)?\(\s*"([a-zA-Z0-9_]+)"/g)].map((match) => match[1]);
+    });
     const libRs = fs.readFileSync(path.join(ROOT, "src-tauri/src/lib.rs"), "utf8");
-
-    const invoked = [...tauriTs.matchAll(/invoke(?:<[^>]+>)?\(\s*"([a-zA-Z0-9_]+)"/g)].map(
-      (m) => m[1]
-    );
     assert.ok(invoked.length >= 25, `Expected >=25 IPC invocations, found ${invoked.length}`);
 
     for (const cmd of invoked) {

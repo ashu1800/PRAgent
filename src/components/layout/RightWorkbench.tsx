@@ -5,6 +5,7 @@ import {
   FolderTree,
   ListTodo,
   PieChart,
+  Puzzle,
   ShieldCheck,
   Terminal,
   X,
@@ -21,6 +22,7 @@ import { PlanPaneTab } from "@/components/workbench/PlanPaneTab";
 import { TasksPaneTab } from "@/components/workbench/TasksPaneTab";
 import { ContextStatsTab } from "@/components/workbench/ContextStatsTab";
 import { RulesPaneTab } from "@/components/workbench/RulesPaneTab";
+import { PluginsTab } from "@/components/plugins/PluginsTab";
 
 // xterm + addons (~290 KB) only matter once a terminal is opened; most sessions never do.
 const TerminalTab = lazy(() =>
@@ -36,7 +38,8 @@ const PANE_TABS: ReadonlyArray<{
     | "wb.tab.plan"
     | "wb.tab.tasks"
     | "wb.tab.context"
-    | "wb.tab.rules";
+    | "wb.tab.rules"
+    | "wb.tab.plugins";
   Icon: React.FC<{ className?: string; strokeWidth?: number }>;
 }> = [
   { id: "files", labelKey: "wb.tab.files", Icon: FolderTree },
@@ -46,6 +49,7 @@ const PANE_TABS: ReadonlyArray<{
   { id: "tasks", labelKey: "wb.tab.tasks", Icon: ListTodo },
   { id: "context", labelKey: "wb.tab.context", Icon: PieChart },
   { id: "rules", labelKey: "wb.tab.rules", Icon: ShieldCheck },
+  { id: "plugins", labelKey: "wb.tab.plugins", Icon: Puzzle },
 ];
 
 export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
@@ -288,6 +292,11 @@ export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
         {activeWorkbenchTab === "rules" && (
           <div id="wb-panel-rules" role="tabpanel" aria-labelledby="wb-tab-rules" className="h-full">
             <RulesPaneTab />
+          </div>
+        )}
+        {activeWorkbenchTab === "plugins" && (
+          <div id="wb-panel-plugins" role="tabpanel" aria-labelledby="wb-tab-plugins" className="h-full">
+            <PluginsTab />
           </div>
         )}
       </div>

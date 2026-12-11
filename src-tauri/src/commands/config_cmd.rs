@@ -991,7 +991,9 @@ pub(crate) fn collect_doctor_report(cwd: Option<&str>) -> DoctorReport {
 
 #[tauri::command]
 pub async fn resources_list(cwd: String) -> AppResult<ResourcesBundle> {
-    Ok(load_resources(&PathBuf::from(cwd)))
+    tokio::task::spawn_blocking(move || load_resources(&PathBuf::from(cwd)))
+        .await
+        .map_err(|error| AppError::Internal(error.to_string()))
 }
 
 #[tauri::command]

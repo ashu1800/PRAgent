@@ -7,6 +7,8 @@ import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useRulesStore } from "@/stores/useRulesStore";
 import { api } from "@/lib/tauri";
+import { isPluginPromptInvocation } from "@/lib/plugins";
+import { usePluginStore } from "@/stores/usePluginStore";
 import {
   computeSessionMetrics,
   extractUserPromptText,
@@ -152,6 +154,55 @@ export function useComposerCommands({
     };
 
     try {
+      // Reserved plugin namespace: executable commands are handled locally and never fall
+      // through to the model. Prompt templates (`/plugin:<id>:prompt:<id>`) are deliberately
+      // not intercepted so the normal prompt-expansion path resolves them.
+      if (raw.startsWith("/plugin:") && !isPluginPromptInvocation(raw)) {
+        const match = /^\/plugin:([^:\s]+):([^:\s]+)(?:\s+([\s\S]*))?$/u.exec(raw);
+        if (!match) {
+          flashNotice(t("plugins.cmdMalformed"), true);
+          return;
+        }
+        const pluginId = match[1];
+        const commandId = match[2];
+        const args = (match[3] ?? "").trim();
+        await usePluginStore.getState().ensureLoaded();
+        const plugin = usePluginStore.getState().plugins.find((p) => p.id === pluginId);
+        if (!plugin) {
+          flashNotice(t("plugins.cmdUnknownPlugin", { id: pluginId }), true);
+          return;
+        }
+        if (!plugin.enabled) {
+          flashNotice(t("plugins.cmdDisabledPlugin", { name: plugin.name }), true);
+          return;
+        }
+        const command = plugin.commands?.find((entry) => entry.id === commandId);
+        if (!command) {
+          flashNotice(t("plugins.cmdUnknownCommand", { command: commandId }), true);
+          return;
+        }
+        if (useSessionStore.getState().current?.sessionId !== originSessionId) return;
+        const invocation = await usePluginStore
+          .getState()
+          .invoke(pluginId, commandId, args, {}, originSessionId);
+        const session = useSessionStore.getState();
+        if (session.current?.sessionId !== originSessionId) return;
+        if (!invocation) {
+          flashNotice(t("plugins.cmdStateChanged", { name: plugin.name }), true);
+          return;
+        }
+        setActiveWorkbenchTab("plugins");
+        if (invocation.result.debugError !== undefined) {
+          flashNotice(t("plugins.wb.invokeFailed"), true);
+          return;
+        }
+        if (session.composerDraft === savedDraft && session.composerImages === images) {
+          clearDraftNow();
+        }
+        flashNotice(t("plugins.cmdDone", { name: plugin.name, command: command.title }));
+        return;
+      }
+
       if (raw === "/models") {
         setText("");
         openSettings("models");
