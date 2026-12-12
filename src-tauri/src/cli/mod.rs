@@ -28,7 +28,7 @@ use crate::error::{AppError, AppResult};
 use crate::llm::registry::ProviderRegistry;
 use crate::llm::{AgentMessage, ImageAttachment, ToolResultContentPart, UserContentPart};
 use crate::resources::{load_resources_with_paths, resolve_resource_prompt};
-use crate::session::compaction::{keep_recent_tokens, run_compaction};
+use crate::session::compaction::{resolve_manual_compaction_keep_recent, run_compaction};
 use crate::session::export::export_session_to_html;
 use crate::session::goal::{human_goal_action, DEFAULT_MAX_GOAL_ROUNDS};
 use crate::session::manager::{SessionLoadedState, SessionManager, SessionRunLease};
@@ -2102,12 +2102,14 @@ where
                     });
                 let registry = ProviderRegistry::new();
                 let llm = registry.get(model.api);
+                let keep_recent =
+                    resolve_manual_compaction_keep_recent(&mgr, &built, &session_model, &settings);
                 let out = run_compaction(
                     &mut mgr,
                     llm.as_ref(),
                     &model,
                     api_key,
-                    keep_recent_tokens(&session_model, &settings),
+                    keep_recent,
                     custom_instructions.as_deref(),
                     CancellationToken::new(),
                 )

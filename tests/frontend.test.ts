@@ -49,6 +49,7 @@ import {
   planProcessSegments,
 } from "../src/lib/processSegments.ts";
 import { describeRunningCall, summarizeCompletedCalls } from "../src/lib/toolSummary.ts";
+import { resolveSummaryIconKind, resolveToolIconKind } from "../src/lib/processIcon.ts";
 import {
   countTextLines,
   diffLineCounts,
@@ -170,7 +171,11 @@ import { applyMarkdownFileLinksAst } from "../src/lib/markdownFileLinks.ts";
 import { calculateTokenCostUsd, formatUsd, lookupBuiltinModelCost } from "../src/lib/modelPricing.ts";
 import { summarizeComposerMetrics, summarizeSessionPanelMetrics } from "../src/lib/sessionMetrics.ts";
 import { mergeFileToolCalls } from "../src/lib/fileRowMerge.ts";
-import { DEFAULT_EXPERIENCE_PREFS, sanitizeExperiencePrefs } from "../src/lib/experiencePrefs.ts";
+import {
+  clampChatContentWidth,
+  DEFAULT_EXPERIENCE_PREFS,
+  sanitizeExperiencePrefs,
+} from "../src/lib/experiencePrefs.ts";
 import { getRevisionChain, isSupersededSessionPath, recordRevision } from "../src/lib/revisionHistory.ts";
 import {
   DEFAULT_PROGRESS_EVERY_STEPS,
@@ -3086,14 +3091,19 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
     );
     assert.equal(mergedCount, 1);
 
-    // Active streaming thinking block stays unmerged until a toolCall supersedes it.
+    // Active streaming thinking block merges directly into the trailing process row so
+    // "Analyzing request" replaces/hosts the top row without spawning a duplicate header.
     assert.equal(
       countMergedStreamProcessPrefix(persisted, [{ type: "thinking", thinking: "pondering" }], true, 0),
-      0
+      1
     );
-    // Newly started empty thinking block at the tail also stays unmerged so ThinkingBlock renders immediately.
     assert.equal(
       countMergedStreamProcessPrefix(persisted, [{ type: "thinking", thinking: "" }], true, 0),
+      1
+    );
+    // When thinking is hidden by settings, hidden thinking alone stays unmerged.
+    assert.equal(
+      countMergedStreamProcessPrefix(persisted, [{ type: "thinking", thinking: "pondering" }], false, 0),
       0
     );
 
@@ -3117,6 +3127,56 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
     assert.equal(plan.trailingSegmentKey, "seg-a1-0");
     assert.equal(plan.absorbed.has(LIVE_PROCESS_ENTRY_ID), true);
     assert.equal(plan.byEntry.get("a1")?.get(0)?.refs.length, 2);
+  });
+
+  it("maps semantic process icons for active stages and settled mixed rows", () => {
+    assert.equal(resolveToolIconKind("edit"), "edit");
+    assert.equal(resolveToolIconKind("write"), "write");
+    assert.equal(resolveToolIconKind("read"), "read");
+    assert.equal(resolveToolIconKind("bash"), "bash");
+    assert.equal(resolveToolIconKind("grep"), "grep");
+
+    // Live operation takes precedence over historical tool calls.
+    assert.equal(
+      resolveSummaryIconKind({
+        runningToolName: "edit",
+        liveThinking: false,
+        toolNames: ["read", "bash"],
+        hasThinking: true,
+      }),
+      "edit"
+    );
+    assert.equal(
+      resolveSummaryIconKind({
+        runningToolName: "read",
+        toolNames: ["edit"],
+      }),
+      "read"
+    );
+    assert.equal(
+      resolveSummaryIconKind({
+        liveThinking: true,
+        toolNames: ["bash", "edit"],
+        hasThinking: true,
+      }),
+      "thinking"
+    );
+
+    // Settled rows prioritize file edits/writes > commands > reads > thinking.
+    assert.equal(
+      resolveSummaryIconKind({ toolNames: ["read", "edit", "bash"], hasThinking: true }),
+      "edit"
+    );
+    assert.equal(
+      resolveSummaryIconKind({ toolNames: ["write", "bash"], hasThinking: true }),
+      "write"
+    );
+    assert.equal(
+      resolveSummaryIconKind({ toolNames: ["bash"], hasThinking: true }),
+      "bash"
+    );
+    assert.equal(resolveSummaryIconKind({ toolNames: [], hasThinking: true }), "thinking");
+    assert.equal(resolveSummaryIconKind({ errorCount: 1, toolNames: ["edit"] }), "error");
   });
 
   it("never triggers a downward slide when restoring clamped scrollTop after an auto-collapse spacer swap", () => {
@@ -3192,6 +3252,7 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
       collapseTiming: "immediate",
       turnNavPosition: "right-center",
       composerMarkdownEnabled: true,
+      chatContentWidth: 960,
     });
 
     assert.equal(sanitized.palettePreset, "deepseek");
@@ -3201,6 +3262,13 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
     assert.equal(sanitized.turnNavPosition, "right-center");
     assert.equal(sanitized.composerMarkdownEnabled, true);
     assert.equal(sanitized.sendFlightEnabled, DEFAULT_EXPERIENCE_PREFS.sendFlightEnabled);
+    assert.equal(sanitized.chatContentWidth, 960);
+
+    assert.equal(clampChatContentWidth(300), 520);
+    assert.equal(clampChatContentWidth(2400), 1600);
+    assert.equal(sanitizeExperiencePrefs({ chatContentWidth: 200 }).chatContentWidth, 520);
+    assert.equal(sanitizeExperiencePrefs({ chatContentWidth: "bad" }).chatContentWidth, null);
+    assert.equal(sanitizeExperiencePrefs({}).chatContentWidth, null);
   });
 
   it("tracks revision lineage chains across forked session paths in memory/storage", () => {

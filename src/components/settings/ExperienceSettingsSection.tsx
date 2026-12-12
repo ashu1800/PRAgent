@@ -2,13 +2,15 @@ import React from "react";
 import { useAppStore } from "@/stores/useAppStore";
 import { useI18n } from "@/lib/i18n";
 import { ToggleSwitch } from "@/components/ui/FormControls";
-import type {
-  CollapseTimingMode,
-  HomeLayoutMode,
-  PalettePreset,
-  ProcessLayoutMode,
-  ProseFontMode,
-  TurnNavPosition,
+import {
+  MAX_CHAT_CONTENT_WIDTH,
+  MIN_CHAT_CONTENT_WIDTH,
+  type CollapseTimingMode,
+  type HomeLayoutMode,
+  type PalettePreset,
+  type ProcessLayoutMode,
+  type ProseFontMode,
+  type TurnNavPosition,
 } from "@/lib/experiencePrefs";
 
 const PALETTE_PRESETS: ReadonlyArray<{
@@ -466,6 +468,41 @@ export const ExperienceSettingsSection: React.FC = () => {
               {opt.label}
             </button>
           ))}
+        </div>
+      </div>
+
+      {/* Chat Reading Column Width */}
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-bd-subtle py-3.5">
+        <div className="min-w-0 flex-1 pr-4">
+          <div className="text-[13px] font-medium text-tx-primary">
+            {t("settings.experience.chatWidth")}
+          </div>
+          <div className="text-[11.5px] text-tx-muted">
+            {t("settings.experience.chatWidthDesc")}
+          </div>
+        </div>
+        <div className="flex items-center gap-2.5 shrink-0">
+          <input
+            type="range"
+            min={MIN_CHAT_CONTENT_WIDTH}
+            max={MAX_CHAT_CONTENT_WIDTH}
+            step={8}
+            value={exp.chatContentWidth ?? 880}
+            aria-label={t("settings.experience.chatWidth")}
+            onChange={(e) => setExperiencePrefs({ chatContentWidth: Number(e.target.value) })}
+            className="w-32 accent-[var(--ui-accent)] cursor-pointer"
+          />
+          <span className="min-w-[54px] text-right font-mono text-[11.5px] text-tx-secondary tabular-nums">
+            {exp.chatContentWidth != null ? `${exp.chatContentWidth}px` : t("chat.widthAuto")}
+          </span>
+          <button
+            type="button"
+            disabled={exp.chatContentWidth == null}
+            onClick={() => setExperiencePrefs({ chatContentWidth: null })}
+            className="rounded-lg border border-bd-subtle bg-surface px-2 py-1 text-[11px] font-medium text-tx-secondary transition-colors cursor-pointer hover:bg-hover hover:text-tx-primary disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            {t("chat.widthAuto")}
+          </button>
         </div>
       </div>
 

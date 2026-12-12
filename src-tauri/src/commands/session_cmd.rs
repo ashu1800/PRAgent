@@ -19,8 +19,8 @@ use crate::config::settings::{
 use crate::error::{AppError, AppResult};
 use crate::llm::registry::ProviderRegistry;
 use crate::session::compaction::{
-    commit_compaction_summary, execute_compaction_job, keep_recent_tokens, prepare_compaction_job,
-    run_branch_summary,
+    commit_compaction_summary, execute_compaction_job, prepare_compaction_job,
+    resolve_manual_compaction_keep_recent, run_branch_summary,
 };
 use crate::session::manager::{SessionLoadedState, SessionManager};
 use crate::session::path::{list_sessions, SessionSummary};
@@ -694,7 +694,9 @@ pub async fn session_compact(
         let api_key = auth
             .resolve_api_key(&model.provider, &models_cfg)
             .map(|(k, _)| k);
-        let job = prepare_compaction_job(&mgr, keep_recent_tokens(&session_model, &settings))?;
+        let keep_recent =
+            resolve_manual_compaction_keep_recent(&mgr, &built, &session_model, &settings);
+        let job = prepare_compaction_job(&mgr, keep_recent)?;
         (lease, job, model, api_key)
     };
     let _ = on_event.send(AgentStreamEvent::CompactionStart {

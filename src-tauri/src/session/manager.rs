@@ -129,6 +129,53 @@ pub struct SessionContextBuild {
     pub post_compaction_msg_start: usize,
 }
 
+impl SessionContextBuild {
+    pub fn has_post_compaction_usage(&self) -> bool {
+        let start = self.post_compaction_msg_start.min(self.llm_messages.len());
+        self.llm_messages[start..].iter().any(|m| {
+            matches!(
+                m,
+                AgentMessage::Assistant {
+                    usage: Some(ref u),
+                    ..
+                } if usage_has_tokens(u)
+            )
+        })
+    }
+
+    /// Returns `(reported_prompt_tokens, raw_equiv_msg_tokens)` from the latest assistant
+    /// response after the compaction boundary so compaction can calibrate char-to-token ratios.
+    pub fn latest_post_compaction_usage_sample(&self) -> Option<(u32, u32)> {
+        let start = self.post_compaction_msg_start.min(self.llm_messages.len());
+        let rel = self.llm_messages[start..].iter().rposition(|m| {
+            matches!(
+                m,
+                AgentMessage::Assistant {
+                    usage: Some(ref u),
+                    ..
+                } if usage_has_tokens(u)
+            )
+        })?;
+        let idx = start + rel;
+        let AgentMessage::Assistant {
+            usage: Some(ref u), ..
+        } = self.llm_messages[idx]
+        else {
+            return None;
+        };
+        let reported_prompt = u
+            .input
+            .saturating_add(u.cache_read)
+            .saturating_add(u.cache_write)
+            .min(u32::MAX as u64) as u32;
+        let raw_chars: usize = self.llm_messages[..idx]
+            .iter()
+            .map(estimate_msg_chars)
+            .sum();
+        Some((reported_prompt, (raw_chars / 4) as u32))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SessionManager {
     pub header: SessionHeader,
@@ -2025,30 +2072,46 @@ pub fn estimate_messages_tokens_from(messages: &[AgentMessage], min_usage_idx: u
     (total_chars / 4) as u32
 }
 
+/// Converts text into 4-chars-per-token equivalent length, preserving exact byte lengths
+/// for ASCII while avoiding ~2x undercounting on CJK/non-ASCII text.
+pub fn estimate_text_equiv_chars(text: &str) -> usize {
+    if text.is_ascii() {
+        return text.len();
+    }
+    text.chars()
+        .map(|ch| if ch.is_ascii() { 1 } else { 5 })
+        .sum()
+}
+
 pub fn estimate_msg_chars(msg: &AgentMessage) -> usize {
     match msg {
         AgentMessage::User { content, .. } => content
             .iter()
             .map(|p| match p {
-                UserContentPart::Text { text } => text.len(),
-                UserContentPart::Image { .. } => 4000,
+                UserContentPart::Text { text } => estimate_text_equiv_chars(text),
+                UserContentPart::Image { .. } => 6400,
             })
             .sum(),
         AgentMessage::Assistant { content, .. } => content
             .iter()
             .map(|p| match p {
-                AssistantContentPart::Text { text } => text.len(),
-                AssistantContentPart::Thinking { thinking, .. } => thinking.len(),
+                AssistantContentPart::Text { text } => estimate_text_equiv_chars(text),
+                AssistantContentPart::Thinking { thinking, .. } => {
+                    estimate_text_equiv_chars(thinking)
+                }
                 AssistantContentPart::ToolCall {
                     name, arguments, ..
-                } => name.len() + arguments.to_string().len(),
+                } => {
+                    estimate_text_equiv_chars(name)
+                        + estimate_text_equiv_chars(&arguments.to_string())
+                }
             })
             .sum(),
         AgentMessage::ToolResult { content, .. } => content
             .iter()
             .map(|p| match p {
-                crate::llm::ToolResultContentPart::Text { text } => text.len(),
-                crate::llm::ToolResultContentPart::Image { .. } => 4000,
+                crate::llm::ToolResultContentPart::Text { text } => estimate_text_equiv_chars(text),
+                crate::llm::ToolResultContentPart::Image { .. } => 6400,
             })
             .sum(),
     }

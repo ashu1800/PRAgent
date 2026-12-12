@@ -141,6 +141,7 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const editorRef = useRef<HTMLDivElement>(null);
   const composerRootRef = useRef<HTMLDivElement>(null);
+  const composerShellRef = useRef<HTMLDivElement>(null);
   const commandMenuRef = useRef<HTMLDivElement>(null);
   const plusMenuRef = useRef<HTMLDivElement>(null);
   const permMenuRef = useRef<HTMLDivElement>(null);
@@ -414,6 +415,13 @@ export const Composer: React.FC<ComposerProps> = ({
   const setExperiencePrefs = useAppStore((s) => s.setExperiencePrefs);
   const effectiveVariant = isWorkspaceTrigger ? "card" : variant;
   const isInline = effectiveVariant === "inline";
+  const composerGlowEnabled = !isWorkspaceTrigger && !planMode;
+
+  useEffect(() => {
+    if (!composerGlowEnabled || isRunning) {
+      delete composerShellRef.current?.dataset.glowActive;
+    }
+  }, [composerGlowEnabled, isRunning]);
   const hasMarkdownSyntax =
     Boolean(text.trim()) &&
     (/(^|\n)(```|#{1,6}\s|>\s|[-*+]\s|\d+\.\s)/.test(text) || /\*\*[^*]+\*\*/.test(text));
@@ -869,6 +877,7 @@ export const Composer: React.FC<ComposerProps> = ({
         {isInline && markdownPreviewStrip}
         {statusFeedback}
         <div
+          ref={composerShellRef}
           role={isWorkspaceTrigger ? "button" : undefined}
           tabIndex={isWorkspaceTrigger ? 0 : undefined}
           aria-label={isWorkspaceTrigger ? t("composer.placeholderPickWs") : undefined}
@@ -884,12 +893,15 @@ export const Composer: React.FC<ComposerProps> = ({
               : undefined
           }
           data-plan-mode={planMode && !isWorkspaceTrigger ? "true" : undefined}
-          data-composer-glow={!isWorkspaceTrigger && !planMode ? "true" : undefined}
+          data-composer-glow={composerGlowEnabled ? "true" : undefined}
+          data-running={isRunning && !isWorkspaceTrigger ? "true" : undefined}
+          data-has-tray={!isInline && bottomTray ? "true" : undefined}
           onPointerMove={(event) => {
-            if (event.pointerType !== "mouse" || isWorkspaceTrigger || planMode || isMotionReduced()) return;
+            if (event.pointerType !== "mouse" || !composerGlowEnabled || isMotionReduced()) return;
             const bounds = event.currentTarget.getBoundingClientRect();
-            const x = ((event.clientX - bounds.left) / bounds.width) * 100;
-            const y = ((event.clientY - bounds.top) / bounds.height) * 100;
+            if (bounds.width <= 0 || bounds.height <= 0) return;
+            const x = Math.max(0, Math.min(100, ((event.clientX - bounds.left) / bounds.width) * 100));
+            const y = Math.max(0, Math.min(100, ((event.clientY - bounds.top) / bounds.height) * 100));
             event.currentTarget.style.setProperty("--composer-glow-x", `${x.toFixed(1)}%`);
             event.currentTarget.style.setProperty("--composer-glow-y", `${y.toFixed(1)}%`);
             event.currentTarget.dataset.glowActive = "true";

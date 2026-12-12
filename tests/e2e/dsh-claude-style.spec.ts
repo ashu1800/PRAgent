@@ -385,4 +385,74 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     const slider = page.getByRole("slider", { name: /推理|Reasoning/i });
     await expect(slider).toHaveAttribute("aria-valuetext", "XHigh");
   });
+
+  test("resizes chat reading column symmetrically by dragging left or right edge and persists across reload", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/?scenario=session");
+    await page.locator("[data-turn-id]").first().waitFor();
+
+    const measureContentWidth = () =>
+      page.evaluate(() => {
+        const content = document
+          .querySelector("[data-turn-id]")
+          ?.closest('[class*="--dsh-chat-content-width"]');
+        return content ? Math.round(content.getBoundingClientRect().width) : 0;
+      });
+    const measureComposerWidth = () =>
+      page.evaluate(() => {
+        const box = document
+          .querySelector('[data-composer-box="true"]')
+          ?.closest(".dsw-shadow-composer");
+        return box ? Math.round(box.getBoundingClientRect().width) : 0;
+      });
+
+    const initialContentW = await measureContentWidth();
+    const initialComposerW = await measureComposerWidth();
+    expect(initialContentW).toBeGreaterThan(900);
+
+    // Drag left edge inward (+90px right) -> narrows column symmetrically (~180px).
+    const leftHandle = page.locator('[data-chat-width-handle="left"]');
+    await expect(leftHandle).toBeVisible();
+    const leftBox = (await leftHandle.boundingBox())!;
+    const startX = leftBox.x + leftBox.width / 2;
+    const startY = leftBox.y + leftBox.height / 2;
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(startX + 90, startY, { steps: 6 });
+    await expect(page.locator("[data-chat-width-hud]")).toBeVisible();
+    await page.mouse.up();
+
+    const narrowedW = await measureContentWidth();
+    const narrowedComposerW = await measureComposerWidth();
+    expect(narrowedW).toBeLessThan(initialContentW - 120);
+    expect(narrowedComposerW).toBeLessThan(initialComposerW - 120);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-width-mode", "custom");
+
+    // Reload and verify width persists across sessions.
+    await page.reload();
+    await page.locator("[data-turn-id]").first().waitFor();
+    await expect(page.locator("html")).toHaveAttribute("data-chat-width-mode", "custom");
+    expect(Math.abs((await measureContentWidth()) - narrowedW)).toBeLessThanOrEqual(2);
+
+    // Drag right edge outward (+50px right) -> widens column symmetrically (~100px).
+    const rightHandle = page.locator('[data-chat-width-handle="right"]');
+    await expect(rightHandle).toBeVisible();
+    const rightBox = (await rightHandle.boundingBox())!;
+    const rStartX = rightBox.x + rightBox.width / 2;
+    const rStartY = rightBox.y + rightBox.height / 2;
+    await page.mouse.move(rStartX, rStartY);
+    await page.mouse.down();
+    await page.mouse.move(rStartX + 50, rStartY, { steps: 6 });
+    await page.mouse.up();
+
+    const widenedW = await measureContentWidth();
+    expect(widenedW).toBeGreaterThan(narrowedW + 60);
+
+    // Double-click either handle -> resets back to responsive auto width.
+    await leftHandle.dblclick();
+    await expect(page.locator("html")).toHaveAttribute("data-chat-width-mode", "auto");
+    await expect.poll(measureContentWidth).toBeGreaterThanOrEqual(initialContentW - 2);
+  });
 });

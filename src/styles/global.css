@@ -592,44 +592,61 @@ html[data-window="tray-menu"] #root {
   box-shadow: var(--dsw-shadow-composer-focus);
 }
 
-/* 柔雾沿输入框外缘呈现，内容区保持原有底色。 */
+@property --composer-beam-angle {
+  syntax: "<angle>";
+  initial-value: 325deg;
+  inherits: false;
+}
+
+@keyframes pragent-composer-beam-orbit {
+  from {
+    --composer-beam-angle: 0deg;
+  }
+  to {
+    --composer-beam-angle: 360deg;
+  }
+}
+
+/* 方案 A · 极光刃缘 (Specular Edge Blade)：高光严格锁在 1.5px 边框环与顶缘倒角，零外溢雾光。 */
 .pragent-composer-shell[data-composer-glow="true"] {
   --composer-glow-secondary: color-mix(in srgb, var(--ui-accent) 46%, #8bdcc1);
-  --composer-glow-x: 50%;
-  --composer-glow-y: 50%;
+  --composer-glow-x: 30%;
+  --composer-glow-y: 18%;
+  --composer-blade-core: color-mix(in srgb, var(--ui-accent) 94%, #ffffff 10%);
+  --composer-bevel-top: rgba(255, 255, 255, 0.85);
   isolation: isolate;
-  --composer-base-shadow: var(--dsw-shadow-composer);
-  --composer-rim-strength: 28%;
-  --composer-aura-strength: 10%;
-  border-color: color-mix(in srgb, var(--ui-accent) var(--composer-rim-strength), var(--ui-border-strong));
+  border-color: color-mix(in srgb, var(--ui-accent) 14%, var(--ui-border-strong));
   box-shadow:
-    var(--composer-base-shadow),
-    0 0 14px color-mix(in srgb, var(--ui-accent) var(--composer-aura-strength), transparent);
+    inset 0 1px 0 var(--composer-bevel-top),
+    var(--dsw-shadow-composer);
   transition-duration: var(--ui-dur-base);
 }
 
 [data-theme="dark"] .pragent-composer-shell[data-composer-glow="true"] {
-  --composer-base-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045), var(--dsw-shadow-composer);
+  --composer-blade-core: color-mix(in srgb, var(--ui-accent) 95%, #ffffff 28%);
+  --composer-bevel-top: rgba(255, 255, 255, 0.08);
 }
 
 .pragent-composer-shell[data-composer-glow="true"]:focus-within {
-  --composer-base-shadow: var(--dsw-shadow-composer-focus);
-  --composer-rim-strength: 62%;
-  --composer-aura-strength: 15%;
+  border-color: color-mix(in srgb, var(--ui-accent) 56%, var(--ui-border-strong));
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--ui-accent) 34%, transparent),
+    var(--dsw-shadow-composer-focus);
 }
 
 .pragent-composer-shell[data-composer-glow="true"]::after {
   position: absolute;
-  z-index: -1;
-  /* 渐变的绘制范围小于遮罩，让外沿也有空间自然淡出。 */
-  inset: -24px;
-  padding: 24px;
+  z-index: 2;
+  inset: -1px;
+  padding: 1.5px;
   border-radius: inherit;
-  background:
-    radial-gradient(ellipse 70% 100% at var(--composer-glow-x) var(--composer-glow-y), color-mix(in srgb, var(--ui-accent) 42%, transparent), transparent 74%) center / calc(100% - 28px) calc(100% - 28px) no-repeat,
-    radial-gradient(ellipse 64% 92% at calc(var(--composer-glow-x) - 9%) calc(var(--composer-glow-y) + 12%), color-mix(in srgb, var(--composer-glow-secondary) 38%, transparent), transparent 76%) center / calc(100% - 28px) calc(100% - 28px) no-repeat;
+  background: radial-gradient(
+    190px circle at var(--composer-glow-x) var(--composer-glow-y),
+    var(--composer-blade-core) 0%,
+    color-mix(in srgb, var(--composer-glow-secondary) 48%, transparent) 44%,
+    transparent 75%
+  );
   content: "";
-  filter: blur(10px);
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--ui-dur-base) ease-out;
@@ -639,8 +656,35 @@ html[data-window="tray-menu"] #root {
   mask-composite: exclude;
 }
 
+.pragent-composer-shell[data-composer-glow="true"][data-has-tray="true"]::after {
+  padding-bottom: 1px;
+}
+
 .pragent-composer-shell[data-composer-glow="true"][data-glow-active="true"]::after {
-  opacity: 0.9;
+  opacity: 1;
+}
+
+.pragent-composer-shell[data-composer-glow="true"]:focus-within:not([data-glow-active="true"]):not([data-running="true"])::after {
+  opacity: 0.78;
+  background: linear-gradient(
+    180deg,
+    var(--composer-blade-core) 0%,
+    color-mix(in srgb, var(--composer-glow-secondary) 38%, transparent) 44%,
+    transparent 95%
+  );
+}
+
+.pragent-composer-shell[data-composer-glow="true"][data-running="true"]:not([data-glow-active="true"])::after {
+  opacity: 1;
+  background: conic-gradient(
+    from var(--composer-beam-angle),
+    transparent 0deg,
+    transparent 275deg,
+    color-mix(in srgb, var(--composer-glow-secondary) 48%, transparent) 324deg,
+    var(--composer-blade-core) 356deg,
+    transparent 360deg
+  );
+  animation: pragent-composer-beam-orbit 2.8s linear infinite;
 }
 
 [data-palette="claude"] .pragent-composer-shell[data-composer-glow="true"] {
@@ -668,12 +712,14 @@ html[data-window="tray-menu"] #root {
 }
 
 [data-motion="reduced"] .pragent-composer-shell[data-composer-glow="true"]::after {
-  display: none;
+  display: none !important;
+  animation: none !important;
 }
 
 @media (forced-colors: active) {
   .pragent-composer-shell[data-composer-glow="true"]::after {
-    display: none;
+    display: none !important;
+    animation: none !important;
   }
 }
 
@@ -1344,6 +1390,12 @@ html:not([data-palette]) [data-turn-nav-landed="true"]::after {
 [data-motion="reduced"] .dsh-file-roll-in,
 [data-motion="reduced"] .dsh-swap-out,
 [data-motion="reduced"] .dsh-swap-in,
+[data-motion="reduced"] .dsh-process-icon-out,
+[data-motion="reduced"] .dsh-process-icon-in,
+[data-motion="reduced"] .dsh-icon-live-think,
+[data-motion="reduced"] .dsh-icon-live-edit,
+[data-motion="reduced"] .dsh-icon-live-pulse,
+[data-motion="reduced"] .dsh-icon-live-halo,
 [data-motion="reduced"] .dsh-bubble-enter-grow {
   animation: none !important;
 }
@@ -3340,4 +3392,210 @@ html:not([data-palette]) .pragent-turn-nav-index,
 }
 [data-palette="dusk"] .pragent-bookmark-pill {
   box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--ui-accent) 32%, transparent);
+}
+
+/* DeepSeek Harness (DSH) symmetric chat column resize handles */
+.dsh-chat-width-handle {
+  position: absolute;
+  z-index: 20;
+  width: 14px;
+  transform: translateX(-50%);
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dsh-chat-width-line {
+  position: absolute;
+  inset-block: 6px;
+  left: 50%;
+  width: 1.5px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  opacity: 0;
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    color-mix(in srgb, var(--ui-border-strong) 88%, transparent) 12%,
+    color-mix(in srgb, var(--ui-border-strong) 88%, transparent) 88%,
+    transparent 100%
+  );
+  transition: opacity 140ms var(--dsh-claude-ease-glide), background 140ms var(--dsh-claude-ease-glide), width 140ms var(--dsh-claude-ease-glide);
+}
+
+.dsh-chat-width-grip {
+  position: relative;
+  width: 3px;
+  height: 28px;
+  border-radius: 999px;
+  opacity: 0;
+  background: color-mix(in srgb, var(--dsh-text-muted) 65%, transparent);
+  transition: opacity 140ms var(--dsh-claude-ease-glide), height 140ms var(--dsh-claude-ease-glide), background 140ms var(--dsh-claude-ease-glide), box-shadow 140ms var(--dsh-claude-ease-glide);
+}
+
+.dsh-chat-width-handle:hover .dsh-chat-width-line,
+.dsh-chat-width-handle:focus-visible .dsh-chat-width-line,
+.dsh-chat-width-handle[data-resizing="true"] .dsh-chat-width-line {
+  opacity: 1;
+}
+
+.dsh-chat-width-handle:hover .dsh-chat-width-grip,
+.dsh-chat-width-handle:focus-visible .dsh-chat-width-grip {
+  opacity: 1;
+  background: var(--ui-border-strong);
+}
+
+.dsh-chat-width-handle[data-resizing="true"] .dsh-chat-width-line {
+  width: 2px;
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    color-mix(in srgb, var(--ui-accent) 85%, transparent) 10%,
+    color-mix(in srgb, var(--ui-accent) 85%, transparent) 90%,
+    transparent 100%
+  );
+}
+
+.dsh-chat-width-handle[data-resizing="true"] .dsh-chat-width-grip {
+  opacity: 1;
+  height: 44px;
+  background: var(--ui-accent);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--ui-accent) 42%, transparent);
+}
+
+.dsh-chat-width-hud {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  pointer-events: none;
+  padding: 4px 10px;
+  border-radius: var(--ui-radius-pill);
+  border: 0.5px solid var(--ui-border-strong);
+  background: color-mix(in srgb, var(--ui-bg-elevated) 92%, transparent);
+  color: var(--ui-text-primary);
+  font-size: 11px;
+  line-height: 1.3;
+  backdrop-filter: blur(10px);
+  box-shadow: var(--dsw-shadow-popover);
+}
+
+[data-palette="deepseek"] .dsh-chat-width-hud {
+  border-radius: 5px;
+  border-color: color-mix(in srgb, var(--ui-accent) 28%, var(--ui-border-strong));
+}
+
+html[data-chat-resizing="true"] *,
+html[data-chat-resizing="true"] *::before,
+html[data-chat-resizing="true"] *::after {
+  transition-property: none !important;
+}
+
+/* Process row semantic action icon transitions & subtle active motion */
+@keyframes dsh-process-icon-out {
+  from {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    filter: blur(1.5px);
+    transform: translateY(-3px) scale(0.76);
+  }
+}
+
+@keyframes dsh-process-icon-in {
+  0% {
+    opacity: 0;
+    filter: blur(1.5px);
+    transform: translateY(3px) scale(0.76);
+  }
+  68% {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateY(-0.5px) scale(1.04);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes dsh-icon-live-think {
+  0%, 100% {
+    transform: scale(1) rotate(0deg);
+    opacity: 0.88;
+  }
+  50% {
+    transform: scale(1.07) rotate(14deg);
+    opacity: 1;
+  }
+}
+
+@keyframes dsh-icon-live-edit {
+  0%, 100% {
+    transform: translate(0, 0) rotate(0deg);
+    opacity: 0.88;
+  }
+  45% {
+    transform: translate(0.6px, -0.6px) rotate(-6deg);
+    opacity: 1;
+  }
+}
+
+@keyframes dsh-icon-live-pulse {
+  0%, 100% {
+    transform: scale(0.97);
+    opacity: 0.78;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+}
+
+@keyframes dsh-icon-halo-breathe {
+  0%, 100% {
+    transform: scale(0.92);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.12);
+    opacity: 0.9;
+  }
+}
+
+.dsh-process-icon-out {
+  animation: dsh-process-icon-out 180ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.dsh-process-icon-in {
+  animation: dsh-process-icon-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.dsh-icon-live-think {
+  transform-origin: center;
+  animation: dsh-icon-live-think 2.4s ease-in-out infinite;
+}
+
+.dsh-icon-live-edit {
+  transform-origin: 35% 75%;
+  animation: dsh-icon-live-edit 1.35s ease-in-out infinite;
+}
+
+.dsh-icon-live-pulse {
+  transform-origin: center;
+  animation: dsh-icon-live-pulse 1.5s ease-in-out infinite;
+}
+
+.dsh-icon-live-halo {
+  animation: dsh-icon-halo-breathe 2.2s ease-in-out infinite;
 }

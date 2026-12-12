@@ -86,6 +86,17 @@ export function planProcessSegments(entries: DisplayEntry[], includeThinking: bo
     refs = [];
   };
 
+  const isVisibleThinking = (entry: DisplayEntry, partIdx: number, thinking: string): boolean => {
+    if (!includeThinking) return false;
+    if (thinking.trim().length > 0) return true;
+    return (
+      entry.id === LIVE_PROCESS_ENTRY_ID &&
+      entry.kind === "message" &&
+      entry.message.role === "assistant" &&
+      partIdx === entry.message.content.length - 1
+    );
+  };
+
   for (const entry of entries) {
     if (entry.kind !== "message") {
       flush();
@@ -101,7 +112,7 @@ export function planProcessSegments(entries: DisplayEntry[], includeThinking: bo
       if (part.type === "toolCall") {
         refs.push({ entryId: entry.id, partIdx, part });
       } else if (part.type === "thinking") {
-        if (includeThinking && part.thinking.trim()) {
+        if (isVisibleThinking(entry, partIdx, part.thinking)) {
           refs.push({ entryId: entry.id, partIdx, part });
         }
       } else if (part.type === "text" && part.text.trim()) {
@@ -119,11 +130,35 @@ export function planProcessSegments(entries: DisplayEntry[], includeThinking: bo
     const empty = entry.message.content.every((part, idx) =>
       byPart.get(idx) === null ||
       (part.type === "text" && !part.text.trim()) ||
-      (part.type === "thinking" && (!includeThinking || !part.thinking.trim()))
+      (part.type === "thinking" && !isVisibleThinking(entry, idx, part.thinking))
     );
     if (empty) absorbed.add(entry.id);
   }
   return { byEntry, absorbed, trailingSegmentKey };
+}
+
+/**
+ * Returns the index of the actively streaming thinking block at the tail of `parts`,
+ * or `-1` once non-empty answer prose or a tool call follows it.
+ */
+export function findActiveThinkingIndex(
+  parts: readonly (StreamProcessPartLike | null | undefined)[] | undefined
+): number {
+  if (!parts) return -1;
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    const p = parts[i];
+    if (!p) continue;
+    if (p.type === "thinking") {
+      if (p.thinking?.trim() || i === parts.length - 1) return i;
+      continue;
+    }
+    if (p.type === "text") {
+      if (p.text && p.text.length > 0) return -1;
+      continue;
+    }
+    return -1;
+  }
+  return -1;
 }
 
 /**
@@ -189,17 +224,11 @@ export function countMergedStreamProcessPrefix(
       continue;
     }
     if (part.type === "thinking") {
-      // Keep an actively streaming thinking block in StreamingTurnSection so its 260px
-      // preview streams smoothly and collapses gracefully when answer text starts.
-      if (
-        includeThinking &&
-        i === activeThinkingIdx &&
-        (part.thinking?.trim() || i === parts.length - 1)
-      ) {
-        break;
-      }
       mergeCount = i + 1;
-      if (includeThinking && part.thinking?.trim()) hasProcessContent = true;
+      const isTailActive = activeThinkingIdx >= 0 ? i === activeThinkingIdx : i === parts.length - 1;
+      if (includeThinking && (part.thinking?.trim() || isTailActive)) {
+        hasProcessContent = true;
+      }
       continue;
     }
     if (part.type === "text" && !part.text) {

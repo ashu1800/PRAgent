@@ -120,7 +120,7 @@ const SidebarSessionStatus: React.FC<{ sessionId: string }> = React.memo(({ sess
     return <span className="h-2 w-2 rounded-full bg-warning shrink-0" />;
   }
   if (badge === "running") {
-    return <Loader2 className="w-3 h-3 shrink-0 animate-spin text-accent" />;
+    return <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin text-accent" />;
   }
   if (badge === "error") {
     return <span className="h-2 w-2 rounded-full bg-danger shrink-0" />;
@@ -154,7 +154,7 @@ const SessionRowRightBadge: React.FC<{
     return (
       <span
         data-session-badge="question"
-        className={`shrink-0 rounded-[4px] bg-warning/15 px-1.5 py-[1px] text-[10px] leading-[14px] font-medium text-warning ${hideClass}`}
+        className={`shrink-0 rounded-[4px] bg-warning/15 px-1.5 py-[1px] text-[11px] leading-[15px] font-medium text-warning ${hideClass}`}
       >
         {t("sidebar.sessionQuestionHint")}
       </span>
@@ -164,7 +164,7 @@ const SessionRowRightBadge: React.FC<{
     return (
       <span
         data-session-badge="attention"
-        className={`shrink-0 rounded-[4px] bg-warning/15 px-1.5 py-[1px] text-[10px] leading-[14px] font-medium text-warning ${hideClass}`}
+        className={`shrink-0 rounded-[4px] bg-warning/15 px-1.5 py-[1px] text-[11px] leading-[15px] font-medium text-warning ${hideClass}`}
       >
         {t("sidebar.sessionAttentionHint")}
       </span>
@@ -174,7 +174,7 @@ const SessionRowRightBadge: React.FC<{
     return (
       <span
         data-session-badge="error"
-        className={`shrink-0 rounded-[4px] bg-danger-bg px-1.5 py-[1px] text-[10px] leading-[14px] font-medium text-danger ${hideClass}`}
+        className={`shrink-0 rounded-[4px] bg-danger-bg px-1.5 py-[1px] text-[11px] leading-[15px] font-medium text-danger ${hideClass}`}
       >
         {t("sidebar.sessionErrorHint")}
       </span>
@@ -184,7 +184,7 @@ const SessionRowRightBadge: React.FC<{
     return (
       <span
         data-session-badge="completed"
-        className={`shrink-0 rounded-[4px] bg-success/15 px-1.5 py-[1px] text-[10px] leading-[14px] font-medium text-success tabular-nums ${hideClass}`}
+        className={`shrink-0 rounded-[4px] bg-success/15 px-1.5 py-[1px] text-[11px] leading-[15px] font-medium text-success tabular-nums ${hideClass}`}
       >
         {t("sidebar.sessionCompletedHint")}
         {unread > 1 ? ` · ${unread}` : ""}
@@ -193,7 +193,7 @@ const SessionRowRightBadge: React.FC<{
   }
   if (unread > 0) {
     return (
-      <span className={`shrink-0 rounded-[4px] bg-selector px-1.5 py-[1px] text-[11px] leading-[14px] font-medium text-tx-secondary tabular-nums ${hideClass}`}>
+      <span className={`shrink-0 rounded-[4px] bg-selector px-1.5 py-[1px] text-[11.5px] leading-[15px] font-medium text-tx-secondary tabular-nums ${hideClass}`}>
         {unread}
       </span>
     );
@@ -201,7 +201,7 @@ const SessionRowRightBadge: React.FC<{
   if (relTime) {
     return (
       <span
-        className={`shrink-0 text-[11px] tabular-nums ${hideClass} ${
+        className={`shrink-0 text-[12px] tabular-nums ${hideClass} ${
           isActive ? "text-tx-secondary" : "text-tx-muted"
         }`}
       >
@@ -281,7 +281,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
       <div
         data-session-row={sessionPath}
         data-active={isActive ? "true" : undefined}
-        className={`pragent-session-row group relative flex h-7 items-center rounded-[var(--ui-radius-pill)] pl-3 pr-2 text-[12.5px] transition-colors ${
+        className={`pragent-session-row group relative flex h-[30px] items-center rounded-[var(--ui-radius-pill)] pl-3 pr-2 text-[13.5px] transition-colors ${
           isActive
             ? "bg-elevated text-tx-primary font-medium ring-1 ring-inset ring-bd-subtle shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_1px_2px_rgba(0,0,0,0.04)]"
             : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
@@ -291,7 +291,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
         {isActive && (
           <span
             aria-hidden="true"
-            className="pragent-sidebar-indicator pointer-events-none absolute left-1 top-1/2 h-3.5 w-[2.5px] -translate-y-1/2 rounded-full bg-accent"
+            className="pragent-sidebar-indicator pointer-events-none absolute left-1 top-1/2 h-4 w-[2.5px] -translate-y-1/2 rounded-full bg-accent"
           />
         )}
         <button
@@ -302,8 +302,8 @@ const SessionRow: React.FC<SessionRowProps> = memo(
             menuOpen ? "pr-12" : "group-hover:pr-12 group-focus-within:pr-12"
           }`}
         >
-          {isPinned && <Pin className="w-3 h-3 shrink-0 text-accent" strokeWidth={1.5} />}
-          {isolated && <GitBranch className="size-3 shrink-0 text-accent" role="img" aria-label={t("worktree.label")}><title>{cwd}</title></GitBranch>}
+          {isPinned && <Pin className="w-3.5 h-3.5 shrink-0 text-accent" strokeWidth={1.5} />}
+          {isolated && <GitBranch className="size-3.5 shrink-0 text-accent" role="img" aria-label={t("worktree.label")}><title>{cwd}</title></GitBranch>}
           <SidebarSessionStatus sessionId={sessionId} />
           <span className={`truncate min-w-0 flex-1 ${unread > 0 && !isActive ? "font-medium text-tx-primary" : ""}`}>{label}</span>
           <SessionRowRightBadge
@@ -368,7 +368,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
               left: menuStyle.left,
               maxHeight: menuStyle.maxHeight,
             }}
-            className="pragent-animate-popover fixed z-50 w-44 overflow-y-auto rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover p-1.5 text-[12px]"
+            className="pragent-animate-popover fixed z-50 w-44 overflow-y-auto rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover p-1.5 text-[13px]"
             onClick={(e) => e.stopPropagation()}
           >
             <button
@@ -1216,7 +1216,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         <button
           type="button"
           onClick={() => handleNewSession()}
-          className="group flex h-8 w-full cursor-pointer items-center justify-center gap-2 rounded-[var(--ui-radius)] bg-accent px-3 text-[13px] font-semibold text-brand-fg shadow-[0_1px_2px_rgba(0,0,0,0.10)] transition-[background-color,box-shadow] hover:bg-accent-hover hover:shadow-[0_2px_6px_rgba(0,0,0,0.12)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 active:bg-accent-hover"
+          className="group flex h-9 w-full cursor-pointer items-center justify-center gap-2 rounded-[var(--ui-radius)] bg-accent px-3 text-[14px] font-semibold text-brand-fg shadow-[0_1px_2px_rgba(0,0,0,0.10)] transition-[background-color,box-shadow] hover:bg-accent-hover hover:shadow-[0_2px_6px_rgba(0,0,0,0.12)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 active:bg-accent-hover"
         >
           <Plus className="h-4 w-4 shrink-0" strokeWidth={2.25} />
           <span className="truncate">{t("sidebar.newSession")}</span>
@@ -1225,7 +1225,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
       {/* Workspaces Section Header */}
       <div className="border-t border-bd-divider pt-2 pb-1 px-2 flex items-center justify-between gap-2 shrink-0">
-        <span className="text-[11px] font-medium text-tx-tertiary select-none">
+        <span className="text-[12.5px] font-medium text-tx-tertiary select-none">
           {t("sidebar.workspaces")}
         </span>
         <div className="flex items-center gap-0.5">
@@ -1237,7 +1237,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               aria-label={t("sidebar.importSession")}
               className="flex h-6 w-6 items-center justify-center rounded-md text-tx-tertiary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
             >
-              <ImportIcon className="w-3.5 h-3.5" strokeWidth={1.5} />
+              <ImportIcon className="w-4 h-4" strokeWidth={1.5} />
             </button>
           </Tooltip>
           <div
@@ -1262,7 +1262,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 aria-expanded={addWorkspaceMenuOpen}
                 className="flex h-6 w-6 items-center justify-center rounded-md text-tx-tertiary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
               >
-                <Plus aria-hidden="true" className="w-3.5 h-3.5" strokeWidth={1.7} />
+                <Plus aria-hidden="true" className="w-4 h-4" strokeWidth={1.7} />
               </button>
             </Tooltip>
             {addWorkspaceMenuOpen && (
@@ -1270,7 +1270,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 data-sidebar-menu="true"
                 role="menu"
                 aria-label={t("sidebar.addWorkspace")}
-                className="pragent-animate-popover absolute right-0 top-full z-50 mt-1.5 w-44 rounded-xl border-[0.5px] border-bd-strong bg-elevated p-1.5 text-xs dsw-shadow-popover"
+                className="pragent-animate-popover absolute right-0 top-full z-50 mt-1.5 w-44 rounded-xl border-[0.5px] border-bd-strong bg-elevated p-1.5 text-[13px] dsw-shadow-popover"
               >
                 <button
                   type="button"
@@ -1313,7 +1313,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       {/* 通过 /resume 打开的侧栏搜索 */}
       {searchOpen && (
         <div className="mb-1.5 shrink-0 px-0.5">
-          <div className="flex w-full items-center gap-1.5 rounded-lg border border-bd-subtle bg-canvas px-2 h-7 focus-within:border-bd-focus">
+          <div className="flex w-full items-center gap-1.5 rounded-lg border border-bd-subtle bg-canvas px-2 h-8 focus-within:border-bd-focus">
             <Search className="w-3.5 h-3.5 text-tx-muted shrink-0" strokeWidth={1.5} />
             <input
               ref={searchInputRef}
@@ -1334,7 +1334,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               }}
               aria-label={t("sidebar.searchPlaceholder")}
               placeholder={t("sidebar.searchPlaceholder")}
-              className="w-full bg-transparent text-xs text-tx-primary placeholder:text-tx-muted focus:outline-none"
+              className="w-full bg-transparent text-[13px] text-tx-primary placeholder:text-tx-muted focus:outline-none"
             />
             <button
               type="button"
@@ -1346,7 +1346,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             </button>
           </div>
           {searchQuery.trim() && (
-            <div className="mt-1.5 space-y-1.5 rounded-xl border border-bd-subtle bg-elevated/65 p-2 text-[11.5px] text-tx-secondary">
+            <div className="mt-1.5 space-y-1.5 rounded-xl border border-bd-subtle bg-elevated/65 p-2 text-[12.5px] text-tx-secondary">
               <div>
                 <Select
                   ariaLabel={t("sidebar.searchProject")}
@@ -1355,7 +1355,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     setSearchProject(value);
                     resetSearchResults();
                   }}
-                  className="h-7 w-full rounded-lg border border-bd-subtle bg-canvas pl-2 pr-2 text-[11.5px] text-tx-primary focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+                  className="h-7 w-full rounded-lg border border-bd-subtle bg-canvas pl-2 pr-2 text-[12.5px] text-tx-primary focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
                 >
                   <option value="">{t("sidebar.searchAllProjects")}</option>
                   {searchProjects.map(([key, path]) => (
@@ -1374,7 +1374,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       setSearchDays(Number(value));
                       resetSearchResults();
                     }}
-                    className="h-7 w-full rounded-lg border border-bd-subtle bg-canvas pl-2 pr-2 text-[11.5px] text-tx-primary focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+                    className="h-7 w-full rounded-lg border border-bd-subtle bg-canvas pl-2 pr-2 text-[12.5px] text-tx-primary focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
                   >
                     <option value="0">{t("sidebar.searchAnyTime")}</option>
                     {[7, 30, 90].map((days) => (
@@ -1392,7 +1392,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       setSearchArchive(value as SessionSearchFilters["archive"]);
                       resetSearchResults();
                     }}
-                    className="h-7 w-full rounded-lg border border-bd-subtle bg-canvas pl-2 pr-2 text-[11.5px] text-tx-primary focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+                    className="h-7 w-full rounded-lg border border-bd-subtle bg-canvas pl-2 pr-2 text-[12.5px] text-tx-primary focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
                   >
                     {(["active", "archived", "all"] as const).map((state) => (
                       <option key={state} value={state}>
@@ -1403,7 +1403,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 </div>
               </div>
               <div className="flex items-center justify-between gap-2 pt-0.5">
-                <label className="flex items-center gap-1.5 text-[11px] text-tx-secondary cursor-pointer select-none">
+                <label className="flex items-center gap-1.5 text-[12px] text-tx-secondary cursor-pointer select-none">
                   <input
                     type="checkbox"
                     checked={searchOldBranches}
@@ -1419,7 +1419,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   type="button"
                   disabled={messageSearch === "loading"}
                   onClick={() => void searchMessages()}
-                  className="h-6 rounded-md bg-accent-subtle px-2.5 text-[11px] font-medium text-accent-ink hover:bg-accent/20 focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-60 cursor-pointer transition-colors"
+                  className="h-6 rounded-md bg-accent-subtle px-2.5 text-[12px] font-medium text-accent-ink hover:bg-accent/20 focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-60 cursor-pointer transition-colors"
                 >
                   {t("sidebar.searchMessages")}
                 </button>
@@ -1434,16 +1434,16 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         {searchOpen && messageSearch !== null && (
           <section aria-label={t("sidebar.searchMessages")} className="mb-2 border-b border-bd-subtle pb-2">
             {messageSearch === "loading" || messageSearch === "error" ? (
-              <p role="status" className="px-2 py-1 text-xs text-tx-secondary">
+              <p role="status" className="px-2 py-1 text-[13px] text-tx-secondary">
                 {t(messageSearch === "loading" ? "sidebar.searchMessagesLoading" : "sidebar.searchMessagesFailed")}
               </p>
             ) : (
               <>
-                <p role="status" className="px-2 py-1 text-xs text-tx-secondary">
+                <p role="status" className="px-2 py-1 text-[13px] text-tx-secondary">
                   {messageSearch.hits.length === 0 ? t("sidebar.searchMessagesEmpty") : t("sidebar.searchMessages")}
                   {messageSearch.limited && <span className="block">{t("sidebar.searchMessagesLimited")}</span>}
                 </p>
-                <p className="px-2 pb-1 text-[11px] text-tx-muted">{t(searchOldBranches ? "sidebar.searchScopeAll" : "sidebar.searchScopeActive")}</p>
+                <p className="px-2 pb-1 text-[12px] text-tx-muted">{t(searchOldBranches ? "sidebar.searchScopeAll" : "sidebar.searchScopeActive")}</p>
                 {messageSearch.hits.map((hit) => (
                   <button
                     type="button"
@@ -1451,9 +1451,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     onClick={() => void openSearchHit(hit)}
                     className="block w-full min-w-0 rounded-lg px-2 py-1.5 text-left text-tx-primary hover:bg-hover"
                   >
-                    <span className="block truncate text-[11px] text-tx-secondary">{hit.sessionName || hit.cwd}</span>
-                    {hit.branchLeafId && <span className="text-[11px] text-accent">{t("sidebar.searchOldBranch")}</span>}
-                    <span className="block line-clamp-2 break-all text-xs">{hit.snippet}</span>
+                    <span className="block truncate text-[12px] text-tx-secondary">{hit.sessionName || hit.cwd}</span>
+                    {hit.branchLeafId && <span className="text-[12px] text-accent">{t("sidebar.searchOldBranch")}</span>}
+                    <span className="block line-clamp-2 break-all text-[13px]">{hit.snippet}</span>
                   </button>
                 ))}
               </>
@@ -1461,7 +1461,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           </section>
         )}
         {workspaceGroups.length === 0 ? (
-          <div className="px-3 py-6 text-center text-xs text-tx-muted">
+          <div className="px-3 py-6 text-center text-[13px] text-tx-muted">
             {t("sidebar.noWorkspaces")}
           </div>
         ) : (
@@ -1515,7 +1515,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 {/* Project Group Row */}
                 <div
                   onPointerDown={(e) => startWorkspaceDrag(e, group.wsKey)}
-                  className={`group relative flex h-7 items-center justify-between rounded-[var(--ui-radius-pill)] px-1.5 text-[12.5px] transition-colors ${
+                  className={`group relative flex h-8 items-center justify-between rounded-[var(--ui-radius-pill)] px-1.5 text-[14px] transition-colors ${
                     hasSearch ? "cursor-pointer" : "cursor-grab active:cursor-grabbing"
                   } ${dropEdge ? "bg-hover" : "hover:bg-hover"}`}
                   title={
@@ -1539,7 +1539,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     className="flex h-full flex-1 items-center gap-1.5 min-w-0 text-left rounded-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent"
                   >
                     <ChevronRight
-                      className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
+                      className={`w-4 h-4 shrink-0 transition-transform duration-150 ${
                         isActiveWs ? "text-tx-secondary" : "text-tx-muted group-hover:text-tx-secondary"
                       } ${isCollapsed ? "" : "rotate-90"}`}
                       strokeWidth={1.6}
@@ -1553,9 +1553,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       }`}
                     >
                       {isActiveWs ? (
-                        <FolderOpen className="w-3.5 h-3.5" strokeWidth={1.6} />
+                        <FolderOpen className="w-4 h-4" strokeWidth={1.6} />
                       ) : (
-                        <Folder className="w-3.5 h-3.5" strokeWidth={1.6} />
+                        <Folder className="w-4 h-4" strokeWidth={1.6} />
                       )}
                     </span>
                     <span
@@ -1571,7 +1571,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       <span
                         data-ws-badge="question"
                         title={t("sidebar.workspaceAttentionTitle", { count: wsNeedsActionCount })}
-                        className="inline-flex items-center gap-1 rounded-[4px] bg-warning/15 px-1.5 py-[1px] text-[10px] leading-[14px] font-medium text-warning tabular-nums shrink-0"
+                        className="inline-flex items-center gap-1 rounded-[4px] bg-warning/15 px-1.5 py-[1px] text-[11px] leading-[15px] font-medium text-warning tabular-nums shrink-0"
                       >
                         <span className="h-1.5 w-1.5 rounded-full bg-warning" />
                         {wsNeedsActionCount}
@@ -1581,7 +1581,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       <span
                         data-ws-badge="completed"
                         title={t("sidebar.workspaceUnreadTitle", { count: wsStatus.completedUnreadCount })}
-                        className="inline-flex items-center gap-1 rounded-[4px] bg-success/15 px-1.5 py-[1px] text-[10px] leading-[14px] font-medium text-success tabular-nums shrink-0"
+                        className="inline-flex items-center gap-1 rounded-[4px] bg-success/15 px-1.5 py-[1px] text-[11px] leading-[15px] font-medium text-success tabular-nums shrink-0"
                       >
                         <span className="h-1.5 w-1.5 rounded-full bg-success" />
                         {wsStatus.completedUnreadCount}
@@ -1658,7 +1658,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                           left: menuWorkspaceStyle.left,
                           maxHeight: menuWorkspaceStyle.maxHeight,
                         }}
-                        className="pragent-animate-popover fixed z-50 w-44 overflow-y-auto rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover p-1.5 text-[12px]"
+                        className="pragent-animate-popover fixed z-50 w-44 overflow-y-auto rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover p-1.5 text-[13px]"
                         onClick={(e) => e.stopPropagation()}
                       >
                         {group.wsKey !== "__default__" && (
@@ -1711,7 +1711,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     aria-hidden={isCollapsed}
                   >
                     <div className="pragent-sidebar-collapse-inner">
-                      <div className="pragent-sidebar-branch ml-[13px] border-l border-bd-divider pl-1.5 mt-0.5 mb-1.5 space-y-[2px]">
+                      <div className="pragent-sidebar-branch ml-[14px] border-l border-bd-divider pl-1.5 mt-0.5 mb-1.5 space-y-[2px]">
                         {sessionSlice.visible.map((s) => {
                           const isActiveSess = Boolean(
                             currentSessionId &&
@@ -1755,11 +1755,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                                 [group.wsKey]: !prev[group.wsKey],
                               }))
                             }
-                            className="flex w-full items-center gap-1.5 rounded-[var(--ui-radius-pill)] px-3 py-1 text-left text-[11px] text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-secondary cursor-pointer"
+                            className="flex w-full items-center gap-1.5 rounded-[var(--ui-radius-pill)] px-3 py-1.5 text-left text-[12.5px] text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-secondary cursor-pointer"
                           >
                             <ChevronDown
                               aria-hidden="true"
-                              className={`w-3 h-3 shrink-0 transition-transform duration-150 ${
+                              className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
                                 sessionsExpanded ? "rotate-180" : ""
                               }`}
                               strokeWidth={1.5}
@@ -1795,13 +1795,13 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           <button
             type="button"
             onClick={() => openSettings("general")}
-            className="flex flex-1 items-center gap-2 rounded-[var(--ui-radius-pill)] px-1.5 py-1 text-[12.5px] font-medium text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors min-w-0 cursor-pointer"
+            className="flex flex-1 items-center gap-2 rounded-[var(--ui-radius-pill)] px-1.5 py-1.5 text-[13.5px] font-medium text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors min-w-0 cursor-pointer"
             aria-label={t("sidebar.appSettings")}
             aria-description={activeProviderLabel}
           >
-            <BrandLogo variant="badge" size={22} className="rounded-[6px]" />
+            <BrandLogo variant="badge" size={23} className="rounded-[6px]" />
             <span className="truncate">{activeProviderLabel}</span>
-            <ChevronDown className="w-3 h-3 shrink-0 text-tx-tertiary" strokeWidth={1.5} />
+            <ChevronDown className="w-3.5 h-3.5 shrink-0 text-tx-tertiary" strokeWidth={1.5} />
           </button>
         </Tooltip>
 
@@ -1826,7 +1826,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             <button
               type="button"
               onClick={openUpdateModal}
-              className={`inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] font-medium transition-colors cursor-pointer ${
+              className={`inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[12px] font-medium transition-colors cursor-pointer ${
                 updateStatus === "ready" || updateStatus === "installing"
                   ? "bg-success-bg text-success hover:opacity-90"
                   : updateStatus === "error"
@@ -1875,7 +1875,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             <button
               type="button"
               onClick={cycleTheme}
-              className="flex h-7 w-7 items-center justify-center rounded-[var(--ui-radius-pill)] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
+              className="flex h-8 w-8 items-center justify-center rounded-[var(--ui-radius-pill)] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
               aria-label={`${t("settings.theme")}: ${
                 theme === "light"
                   ? t("settings.theme.light")
@@ -1884,7 +1884,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   : t("settings.theme.system")
               }`}
             >
-              <ThemeIcon className="w-3.5 h-3.5" strokeWidth={1.5} />
+              <ThemeIcon className="w-4 h-4" strokeWidth={1.5} />
             </button>
           </Tooltip>
         </div>

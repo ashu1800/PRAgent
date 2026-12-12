@@ -2,30 +2,9 @@ import React, { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronRight,
   ChevronDown,
-  FileText,
-  FilePlus2,
-  FileDiff,
   Terminal,
   Check,
-  XCircle,
-  Loader2,
-  Compass,
-  Target,
-  Search,
-  ShieldCheck,
-  FolderSearch,
-  FolderOpen,
-  Bot,
-  GitFork,
-  Cpu,
-  Users,
-  Send,
-  Clock,
-  OctagonX,
   ExternalLink,
-  Globe,
-  ListTree,
-  MessageCircleQuestion,
   Copy,
 } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -34,6 +13,8 @@ import { api } from "@/lib/tauri";
 import { appToast } from "@/lib/toast";
 import { useTerminalStore } from "@/stores/useTerminalStore";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
+import { resolveToolIconKind } from "@/lib/processIcon";
+import { ProcessActionIcon } from "./ProcessActionIcon";
 import type { ToolResultContentPart, ToolResultDetails } from "@/types/ipc";
 import { DiffView } from "./DiffView";
 import { TaskReceiptCard } from "@/components/timeline/TaskReceiptCard";
@@ -214,46 +195,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     ? subagentTree?.subagents.find((s) => s.childId === childId)
     : undefined;
 
-  const Icon =
-    toolName === "ask_user"
-      ? MessageCircleQuestion
-      : toolName === "read"
-      ? FileText
-      : toolName === "write"
-        ? FilePlus2
-        : toolName === "edit"
-          ? FileDiff
-          : toolName === "grep"
-            ? Search
-            : toolName === "find"
-              ? FolderSearch
-              : toolName === "ls"
-                ? FolderOpen
-                : toolName === "exit_plan_mode"
-                  ? Compass
-                  : toolName === "get_goal" || toolName === "create_goal" || toolName === "update_goal"
-                    ? Target
-                    : toolName === "subagent"
-                      ? Bot
-                      : toolName === "subagent_fork"
-                        ? GitFork
-                        : toolName === "list_subagent_models"
-                          ? Cpu
-                          : toolName === "list_agents"
-                            ? Users
-                            : toolName === "send_message"
-                              ? Send
-                              : toolName === "wait_agent"
-                                ? Clock
-                                : toolName === "interrupt_agent"
-                                  ? OctagonX
-                                  : toolName === "web_search" || toolName === "web_fetch"
-                                    ? Globe
-                                    : toolName === "record_verification"
-                                      ? ShieldCheck
-                                    : toolName.startsWith("timeline_")
-                                      ? ListTree
-                                      : Terminal;
+  const toolIconKind = resolveToolIconKind(toolName);
 
   const isDone = status === "done";
   const titleLabel = (() => {
@@ -567,17 +509,19 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
           }}
           className="absolute inset-0 rounded-lg cursor-pointer"
         />
-        {/* 16px leading status/tool glyph (hidden on settled rows in processColumn mode) */}
+        {/* 16px leading semantic status/tool icon (hidden on settled rows in processColumn mode) */}
         {(!processColumn || isRunning || effectiveAwaitingFollowup || isError) && (
-          <span className="pointer-events-none relative flex h-4 w-4 shrink-0 items-center justify-center mr-1.5">
-            {isRunning || effectiveAwaitingFollowup ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
-            ) : isError ? (
-              <XCircle className="w-3.5 h-3.5 text-danger" />
-            ) : (
-              <Icon className="w-3.5 h-3.5 text-tx-tertiary group-hover/row:text-tx-secondary" />
-            )}
-          </span>
+          <ProcessActionIcon
+            kind={
+              effectiveAwaitingFollowup && !isRunning
+                ? "thinking"
+                : isError
+                  ? "error"
+                  : toolIconKind
+            }
+            active={isRunning || effectiveAwaitingFollowup}
+            className="pointer-events-none mr-1.5"
+          />
         )}
 
         {/* Title (13px, SwappingText + TextShimmer on active state) */}

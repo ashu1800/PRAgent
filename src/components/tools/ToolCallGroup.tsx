@@ -1,17 +1,14 @@
 import React, { memo, useMemo, useState } from "react";
-import {
-  AlertCircle,
-  ChevronDown,
-  ChevronRight,
-  Loader2,
-} from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { formatToolDuration } from "@/lib/agentHelpers";
 import { describeRunningCall, summarizeCompletedCalls } from "@/lib/toolSummary";
+import { resolveSummaryIconKind } from "@/lib/processIcon";
 import { markUserLayoutIntent } from "@/lib/layoutIntent";
 import { mergeFileToolCalls } from "@/lib/fileRowMerge";
 import { isToolSummaryError } from "@/lib/processSegments";
 import { useAppStore } from "@/stores/useAppStore";
+import { ProcessActionIcon } from "./ProcessActionIcon";
 import { ToolCard, type ToolCardProps } from "./ToolCard";
 import { LiveFileProgress } from "./LiveFileProgress";
 import { Collapse } from "@/components/ui/Collapse";
@@ -120,6 +117,12 @@ const GroupedCallsInner: React.FC<{
   const totalDurationMs = calls.reduce((acc, c) => acc + (c.durationMs ?? 0), 0);
   const isRunning = Boolean(runningCall || awaitingFollowup);
   const diffStat = isRunning ? null : summarizeCallsDiff(calls);
+  const summaryIconKind = resolveSummaryIconKind({
+    runningToolName: runningCall?.toolName,
+    awaitingFollowup,
+    errorCount: isRunning ? 0 : errorCount,
+    toolNames: calls.map((c) => c.toolName),
+  });
 
   return (
     <div className="my-0.5 flex min-w-0 flex-col">
@@ -133,11 +136,7 @@ const GroupedCallsInner: React.FC<{
         }}
         className="group flex items-center gap-1.5 py-0.5 px-1 -mx-1 rounded-lg text-[13px] leading-[24px] text-tx-tertiary hover:bg-hover hover:text-tx-secondary transition-colors self-start max-w-full cursor-pointer"
       >
-        {runningCall || awaitingFollowup ? (
-          <Loader2 className="w-3.5 h-3.5 animate-spin text-accent shrink-0" />
-        ) : errorCount > 0 ? (
-          <AlertCircle className="w-3.5 h-3.5 text-danger shrink-0" />
-        ) : null}
+        <ProcessActionIcon kind={summaryIconKind} active={isRunning} />
         <span
           className={`truncate ${
             isRunning

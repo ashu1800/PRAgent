@@ -52,9 +52,10 @@ use crate::mcp::manager::McpCatalogTool;
 use crate::mcp::resources::{self as mcp_resources, ResourceAction};
 use crate::mcp::{load_mcp_config, McpManager, McpToolExposure};
 use crate::session::compaction::{
-    auto_compact_threshold_percent, commit_compaction_summary, complete_text_once,
-    execute_compaction_job, keep_recent_tokens, overflow_keep_recent_tokens,
-    prepare_compaction_job,
+    auto_compact_threshold_percent, calibrated_overflow_keep_recent_tokens,
+    commit_compaction_summary, complete_text_once, compute_calibrated_keep_recent_tokens,
+    estimate_empirical_scale, estimate_prompt_and_tools_tokens, execute_compaction_job,
+    keep_recent_tokens, prepare_compaction_job, DEFAULT_SUMMARY_RESERVE_TOKENS,
 };
 use crate::session::goal::{
     advance_continuation_round, agent_create_goal, agent_update_goal, AgentUpdateGoalArgs,
@@ -1233,6 +1234,7 @@ async fn run_loop(
         }
     }
     let _report_guard = AbortOnDrop(report_cancel.clone(), report_task);
+    let mut last_empirical_scale = 1.0_f64;
 
     loop {
         if handle.cancel.is_cancelled() {
@@ -1532,69 +1534,71 @@ async fn run_loop(
             crate::agent::purge::apply_purge(&system_prompt, &cwd, &context_build.purge);
 
         // 2. Check Auto-Compaction before LLM call
-        let keep_recent = keep_recent_tokens(&model, &settings);
+        let mcp_extra_tools: Vec<&crate::llm::ToolDefinition> =
+            if mcp_catalog.is_empty() || context_build.plan_mode {
+                Vec::new()
+            } else {
+                mcp_catalog
+                    .values()
+                    .filter(|tool| {
+                        matches!(
+                            tool.exposure,
+                            McpToolExposure::Direct | McpToolExposure::Deferred
+                        )
+                    })
+                    .map(|tool| tool.definition.as_ref())
+                    .collect()
+            };
+        let fixed_overhead_tokens =
+            estimate_prompt_and_tools_tokens(&system_prompt, &turn_tools, &mcp_extra_tools);
+        let has_post_usage = context_build.has_post_compaction_usage();
+        if has_post_usage {
+            last_empirical_scale = estimate_empirical_scale(&context_build, fixed_overhead_tokens);
+        }
+        let configured_keep_recent = keep_recent_tokens(&model, &settings);
         let threshold_percent = auto_compact_threshold_percent(&settings);
-        let est = context_build.estimated_tokens;
+        let keep_recent = compute_calibrated_keep_recent_tokens(
+            model.context_window,
+            threshold_percent,
+            configured_keep_recent,
+            fixed_overhead_tokens,
+            DEFAULT_SUMMARY_RESERVE_TOKENS,
+            last_empirical_scale,
+        );
+        let est = if has_post_usage {
+            context_build.estimated_tokens
+        } else {
+            let trigger_tokens =
+                ((u64::from(model.context_window) * u64::from(threshold_percent)) / 100) as u32;
+            let speculative_overhead = if context_build.estimated_tokens > 0 {
+                fixed_overhead_tokens.min(trigger_tokens / 2)
+            } else {
+                0
+            };
+            ((f64::from(context_build.estimated_tokens) * last_empirical_scale).round() as u32)
+                .saturating_add(speculative_overhead)
+        };
         if model.context_window > 0
             && u64::from(est) * 100
                 >= u64::from(model.context_window) * u64::from(threshold_percent)
         {
-            if let Err(error) = &compaction_setup {
-                tracing::warn!("Unable to resolve configured compaction model: {error}");
-            }
-            channel.send(AgentStreamEvent::CompactionStart {
-                reason: "auto".to_string(),
-            });
-            let job_res = {
-                let mgr = session_arc.lock().await;
-                prepare_compaction_job(&mgr, keep_recent)
-            };
-            let mut completed_ev = None;
-            if let (Ok(job), Ok((compaction_model, compaction_api_key, compaction_provider))) =
-                (job_res, &compaction_setup)
+            match run_runner_compaction(
+                session_arc,
+                channel,
+                &compaction_setup,
+                keep_recent,
+                None,
+                &settings,
+                &handle.cancel,
+            )
+            .await
             {
-                match execute_compaction_job(
-                    job,
-                    compaction_provider.as_ref(),
-                    compaction_model,
-                    compaction_api_key.clone(),
-                    None,
-                    handle.cancel.clone(),
-                )
-                .await
-                {
-                    Ok(computed) => {
-                        let mut mgr = session_arc.lock().await;
-                        if let Ok(out) = commit_compaction_summary(&mut mgr, computed) {
-                            context_build = mgr.build_llm_context(&settings);
-                            completed_ev = Some(AgentStreamEvent::CompactionEnd {
-                                entry_id: out.entry_id,
-                                summary: out.summary,
-                                tokens_before: out.tokens_before,
-                                first_kept_entry_id: out.first_kept_entry_id,
-                            });
-                        }
-                    }
-                    Err(AppError::Aborted) => {
-                        channel.send(AgentStreamEvent::CompactionEnd {
-                            entry_id: String::new(),
-                            summary: String::new(),
-                            tokens_before: 0,
-                            first_kept_entry_id: String::new(),
-                        });
-                        return Ok(true);
-                    }
-                    Err(_) => {}
+                RunnerCompactionOutcome::Aborted => return Ok(true),
+                RunnerCompactionOutcome::Compacted(updated_ctx) => {
+                    context_build = *updated_ctx;
                 }
+                RunnerCompactionOutcome::Skipped => {}
             }
-            channel.send(
-                completed_ev.unwrap_or_else(|| AgentStreamEvent::CompactionEnd {
-                    entry_id: String::new(),
-                    summary: String::new(),
-                    tokens_before: 0,
-                    first_kept_entry_id: String::new(),
-                }),
-            );
         }
 
         // Progress discipline: one reminder per silent run, injected as transient
@@ -1897,72 +1901,30 @@ async fn run_loop(
                     if !overflow_recovered && !emitted_output && is_context_overflow_error(&message)
                     {
                         overflow_recovered = true;
-                        if let Err(error) = &compaction_setup {
-                            tracing::warn!(
-                                "Unable to resolve configured compaction model: {error}"
-                            );
-                        }
-                        let emergency_keep = overflow_keep_recent_tokens(&model, keep_recent);
-                        channel.send(AgentStreamEvent::CompactionStart {
-                            reason: "auto".to_string(),
-                        });
-                        let job_res = {
-                            let mgr = session_arc.lock().await;
-                            prepare_compaction_job(&mgr, emergency_keep)
-                        };
-                        let mut compacted_ok = false;
-                        let mut completed_ev = None;
-                        if let (
-                            Ok(job),
-                            Ok((compaction_model, compaction_api_key, compaction_provider)),
-                        ) = (job_res, &compaction_setup)
+                        let emergency_keep = calibrated_overflow_keep_recent_tokens(
+                            &model,
+                            configured_keep_recent,
+                            fixed_overhead_tokens,
+                            last_empirical_scale,
+                        );
+                        match run_runner_compaction(
+                            session_arc,
+                            channel,
+                            &compaction_setup,
+                            emergency_keep,
+                            Some("Emergency compaction after context window overflow error."),
+                            &settings,
+                            &handle.cancel,
+                        )
+                        .await
                         {
-                            match execute_compaction_job(
-                                job,
-                                compaction_provider.as_ref(),
-                                compaction_model,
-                                compaction_api_key.clone(),
-                                Some("Emergency compaction after context window overflow error."),
-                                handle.cancel.clone(),
-                            )
-                            .await
-                            {
-                                Ok(computed) => {
-                                    let mut mgr = session_arc.lock().await;
-                                    if let Ok(out) = commit_compaction_summary(&mut mgr, computed) {
-                                        context_build = mgr.build_llm_context(&settings);
-                                        compacted_ok = true;
-                                        completed_ev = Some(AgentStreamEvent::CompactionEnd {
-                                            entry_id: out.entry_id,
-                                            summary: out.summary,
-                                            tokens_before: out.tokens_before,
-                                            first_kept_entry_id: out.first_kept_entry_id,
-                                        });
-                                    }
-                                }
-                                Err(AppError::Aborted) => {
-                                    channel.send(AgentStreamEvent::CompactionEnd {
-                                        entry_id: String::new(),
-                                        summary: String::new(),
-                                        tokens_before: 0,
-                                        first_kept_entry_id: String::new(),
-                                    });
-                                    return Ok(true);
-                                }
-                                Err(_) => {}
+                            RunnerCompactionOutcome::Aborted => return Ok(true),
+                            RunnerCompactionOutcome::Compacted(updated_ctx) => {
+                                context_build = *updated_ctx;
+                                attempt = 0;
+                                continue;
                             }
-                        }
-                        channel.send(completed_ev.unwrap_or_else(|| {
-                            AgentStreamEvent::CompactionEnd {
-                                entry_id: String::new(),
-                                summary: String::new(),
-                                tokens_before: 0,
-                                first_kept_entry_id: String::new(),
-                            }
-                        }));
-                        if compacted_ok {
-                            attempt = 0;
-                            continue;
+                            RunnerCompactionOutcome::Skipped => {}
                         }
                     }
                     // A gateway or transport failure is worth another attempt. Retrying after
@@ -4400,6 +4362,98 @@ fn emit_saved_user_message(channel: &EventSink, saved: crate::session::schema::S
             source: None,
         }),
     });
+}
+
+enum RunnerCompactionOutcome {
+    Aborted,
+    Compacted(Box<crate::session::manager::SessionContextBuild>),
+    Skipped,
+}
+
+async fn run_runner_compaction(
+    session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
+    channel: &EventSink,
+    compaction_setup: &AppResult<(
+        ResolvedModel,
+        Option<String>,
+        Arc<dyn crate::llm::LlmProvider>,
+    )>,
+    keep_recent: u32,
+    custom_instructions: Option<&str>,
+    settings: &PiSettings,
+    cancel: &CancellationToken,
+) -> RunnerCompactionOutcome {
+    if let Err(error) = compaction_setup {
+        tracing::warn!("Unable to resolve configured compaction model: {error}");
+    }
+    channel.send(AgentStreamEvent::CompactionStart {
+        reason: "auto".to_string(),
+    });
+    let job_res = {
+        let mgr = session_arc.lock().await;
+        prepare_compaction_job(&mgr, keep_recent)
+    };
+    let mut outcome = RunnerCompactionOutcome::Skipped;
+    let mut completed_ev = None;
+    match (job_res, compaction_setup) {
+        (Ok(job), Ok((compaction_model, compaction_api_key, compaction_provider))) => {
+            match execute_compaction_job(
+                job,
+                compaction_provider.as_ref(),
+                compaction_model,
+                compaction_api_key.clone(),
+                custom_instructions,
+                cancel.clone(),
+            )
+            .await
+            {
+                Ok(computed) => {
+                    let mut mgr = session_arc.lock().await;
+                    match commit_compaction_summary(&mut mgr, computed) {
+                        Ok(out) => {
+                            outcome = RunnerCompactionOutcome::Compacted(Box::new(
+                                mgr.build_llm_context(settings),
+                            ));
+                            completed_ev = Some(AgentStreamEvent::CompactionEnd {
+                                entry_id: out.entry_id,
+                                summary: out.summary,
+                                tokens_before: out.tokens_before,
+                                first_kept_entry_id: out.first_kept_entry_id,
+                            });
+                        }
+                        Err(err) => {
+                            tracing::warn!("Failed to commit compaction summary: {err}");
+                        }
+                    }
+                }
+                Err(AppError::Aborted) => {
+                    channel.send(AgentStreamEvent::CompactionEnd {
+                        entry_id: String::new(),
+                        summary: String::new(),
+                        tokens_before: 0,
+                        first_kept_entry_id: String::new(),
+                    });
+                    return RunnerCompactionOutcome::Aborted;
+                }
+                Err(err) => {
+                    tracing::warn!("Auto-compaction summarization failed: {err}");
+                }
+            }
+        }
+        (Err(err), _) => {
+            tracing::debug!("Skipped auto-compaction preparation: {err}");
+        }
+        (_, Err(_)) => {}
+    }
+    channel.send(
+        completed_ev.unwrap_or_else(|| AgentStreamEvent::CompactionEnd {
+            entry_id: String::new(),
+            summary: String::new(),
+            tokens_before: 0,
+            first_kept_entry_id: String::new(),
+        }),
+    );
+    outcome
 }
 
 async fn apply_queued_input(

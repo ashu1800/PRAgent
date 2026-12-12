@@ -44,6 +44,14 @@
               if (navPositions.indexOf(exp.turnNavPosition) !== -1) {
                 document.documentElement.setAttribute("data-turn-nav-position", exp.turnNavPosition);
               }
+              if (typeof exp.chatContentWidth === "number" && isFinite(exp.chatContentWidth)) {
+                var cw = Math.max(520, Math.min(1600, Math.round(exp.chatContentWidth)));
+                document.documentElement.style.setProperty("--dsh-chat-content-width", cw + "px");
+                document.documentElement.style.setProperty("--dsh-composer-card-max-width", (cw + 32) + "px");
+                document.documentElement.setAttribute("data-chat-width-mode", "custom");
+              } else {
+                document.documentElement.setAttribute("data-chat-width-mode", "auto");
+              }
             }
           }
         } catch (e) {}

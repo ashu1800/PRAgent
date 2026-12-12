@@ -1,14 +1,22 @@
 import { expect, test } from "@playwright/test";
 
-test("composer glow follows the mouse, respects themes, and stays off in plan mode", async ({ page }) => {
-  await page.goto("/?scenario=session&theme=dark");
+test("composer specular edge blade follows the mouse, highlights focus, orbits while running, respects themes, and stays off in plan mode", async ({ page }) => {
+  await page.goto("/?scenario=session&theme=dark&speed=slow");
   const shell = page.locator(".pragent-composer-shell").first();
   const editor = page.locator("[data-composer-input]");
   await expect(shell).toHaveAttribute("data-composer-glow", "true");
 
   const glowOpacity = () => shell.evaluate((element) => getComputedStyle(element, "::after").opacity);
-  await editor.focus();
+  const glowFilter = () => shell.evaluate((element) => getComputedStyle(element, "::after").filter);
+  const glowAnim = () => shell.evaluate((element) => getComputedStyle(element, "::after").animationName);
+
+  // Idle: edge specular blade stays hidden and blur-free.
   await expect.poll(glowOpacity).toBe("0");
+  await expect.poll(glowFilter).toBe("none");
+
+  // Focus-within: illuminates crisp top-edge specular rim without outer blur.
+  await editor.focus();
+  await expect.poll(glowOpacity).toBe("0.78");
 
   const moveOverComposer = async (x: number, y: number) => {
     const box = await shell.boundingBox();
@@ -21,13 +29,17 @@ test("composer glow follows the mouse, respects themes, and stays off in plan mo
     ),
   );
   await moveOverComposer(0.78, 0.34);
-  await expect.poll(glowOpacity).toBe("0.9");
+  await expect.poll(glowOpacity).toBe("1");
   await expect.poll(glowPosition).toEqual([78, 34]);
   await moveOverComposer(0.25, 0.55);
   await expect.poll(glowPosition).toEqual([25, 55]);
+
+  // Moving away restores focus-within rim (0.78), and blurring returns to idle (0).
   await page.mouse.move(0, 0);
-  await expect.poll(glowOpacity).toBe("0");
+  await expect.poll(glowOpacity).toBe("0.78");
   await expect(editor).toBeFocused();
+  await editor.evaluate((el) => el.blur());
+  await expect.poll(glowOpacity).toBe("0");
 
   const colors = () => shell.evaluate((element) => {
     const style = getComputedStyle(element);
@@ -51,6 +63,16 @@ test("composer glow follows the mouse, respects themes, and stays off in plan mo
   await expect(shell).not.toHaveAttribute("data-composer-glow", "true");
   await moveOverComposer(0.7, 0.45);
   await expect(shell).not.toHaveAttribute("data-glow-active", "true");
+
+  // Exit plan mode, move pointer outside, and verify running orbital sweep.
+  await page.keyboard.press("Shift+Tab");
+  await expect(shell).toHaveAttribute("data-composer-glow", "true");
+  await page.mouse.move(0, 0);
+  await editor.fill("测试极光刃缘运行态流光");
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await expect(shell).toHaveAttribute("data-running", "true");
+  await expect.poll(glowOpacity).toBe("1");
+  await expect.poll(glowAnim).toBe("pragent-composer-beam-orbit");
 });
 
 test("command palette opens with Ctrl+K, filters sessions, and switches on Enter", async ({ page }) => {
@@ -377,6 +399,9 @@ test("multi-step MCP tool calls merge live streaming step into one single row an
       baseLayoutTop: number | null;
       maxLayoutDrift: number;
       maxTransformSpike: number;
+      maxAnalyzingButtonsWhileThinking: number;
+      maxSeparateExecButtonsWhileThinking: number;
+      sawThinkingIconDuringThinking: boolean;
     }>((resolve) => {
       const prevTurn = Array.from(document.querySelectorAll<HTMLElement>(".prose-dsh p")).at(-1) ?? null;
       const content = document.querySelector<HTMLElement>('[data-bottom-spacer="true"]')?.previousElementSibling as HTMLElement | null;
@@ -384,10 +409,32 @@ test("multi-step MCP tool calls merge live streaming step into one single row an
       let baseLayoutTop: number | null = null;
       let maxLayoutDrift = 0;
       let maxTransformSpike = 0;
+      let maxAnalyzingButtonsWhileThinking = 0;
+      let maxSeparateExecButtonsWhileThinking = 0;
+      let sawThinkingIconDuringThinking = false;
       const start = performance.now();
       const tick = () => {
         const thinkingEl = document.querySelector(".dsh-thinking-scroll");
-        if (thinkingEl) sawThinking = true;
+        if (thinkingEl) {
+          sawThinking = true;
+          const buttons = Array.from(document.querySelectorAll("button"));
+          const analyzingBtns = buttons.filter((btn) => btn.textContent?.includes("正在分析请求"));
+          maxAnalyzingButtonsWhileThinking = Math.max(
+            maxAnalyzingButtonsWhileThinking,
+            analyzingBtns.length
+          );
+          if (
+            analyzingBtns.some((btn) =>
+              btn.querySelector('[data-process-icon="thinking"][data-process-icon-active="true"]')
+            )
+          ) {
+            sawThinkingIconDuringThinking = true;
+          }
+          maxSeparateExecButtonsWhileThinking = Math.max(
+            maxSeparateExecButtonsWhileThinking,
+            buttons.filter((btn) => /^\s*已执行 ssh/.test(btn.textContent ?? "")).length
+          );
+        }
         if (sawThinking && prevTurn) {
           const matrix = content ? getComputedStyle(content).transform : "none";
           const slideY = matrix && matrix !== "none" ? new DOMMatrixReadOnly(matrix).m42 : 0;
@@ -400,7 +447,14 @@ test("multi-step MCP tool calls merge live streaming step into one single row an
           }
         }
         if ((sawThinking && document.body.innerText.includes("服务进程正常运行中。")) || performance.now() - start > 15_000) {
-          resolve({ baseLayoutTop, maxLayoutDrift, maxTransformSpike });
+          resolve({
+            baseLayoutTop,
+            maxLayoutDrift,
+            maxTransformSpike,
+            maxAnalyzingButtonsWhileThinking,
+            maxSeparateExecButtonsWhileThinking,
+            sawThinkingIconDuringThinking,
+          });
           return;
         }
         requestAnimationFrame(tick);
@@ -416,16 +470,24 @@ test("multi-step MCP tool calls merge live streaming step into one single row an
     name: /正在执行 ssh · execute_command · ps -eo pid,etime,cmd \| grep docker/,
   });
   await expect(activeSummary).toBeVisible();
+  await expect(
+    activeSummary.locator('[data-process-icon="bash"][data-process-icon-active="true"]')
+  ).toBeVisible();
   await expect(page.getByText("已执行 mcp__ssh__execute_command")).toHaveCount(0);
   await expect(page.getByRole("button", { name: /已执行 ssh · execute_command/ })).toHaveCount(0);
 
   await expect(page.getByText("服务进程正常运行中。")).toBeVisible();
   const drift = await driftPromise;
   expect(drift.baseLayoutTop).not.toBeNull();
+  expect(drift.maxAnalyzingButtonsWhileThinking).toBe(1);
+  expect(drift.maxSeparateExecButtonsWhileThinking).toBe(0);
+  expect(drift.sawThinkingIconDuringThinking).toBe(true);
   expect(drift.maxLayoutDrift, JSON.stringify(drift)).toBeLessThanOrEqual(4);
   expect(drift.maxTransformSpike, JSON.stringify(drift)).toBeLessThanOrEqual(4);
 
   // Expand completed task turn and confirm concise deduplicated MCP summary ("等 3 项").
   await page.getByRole("button", { name: /^已完成/ }).last().click();
-  await expect(page.getByRole("button", { name: /已执行 ssh · execute_command 等 3 项/ })).toBeVisible();
+  const completedSummary = page.getByRole("button", { name: /已执行 ssh · execute_command 等 3 项/ });
+  await expect(completedSummary).toBeVisible();
+  await expect(completedSummary.locator('[data-process-icon="bash"]')).toBeVisible();
 });

@@ -8,7 +8,6 @@ import {
   RotateCcw,
   Search,
   Upload,
-  Loader2,
   X,
 } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -46,6 +45,7 @@ import { useShallow } from "zustand/react/shallow";
 import { taskReminderKey } from "@/lib/taskReminders";
 import {
   countMergedStreamProcessPrefix,
+  findActiveThinkingIndex,
   hasTrailingProcessToolCall,
 } from "@/lib/processSegments";
 import type { PairedToolResult } from "./MessageBubble";
@@ -53,9 +53,11 @@ import { TaskTurn, type TurnUsage } from "./TaskTurn";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ToolCallGroup } from "@/components/tools/ToolCallGroup";
+import { ProcessActionIcon } from "@/components/tools/ProcessActionIcon";
 import { Composer } from "./Composer";
 import { QueueBanner } from "./QueueBanner";
 import { TurnNavigator } from "./TurnNavigator";
+import { ChatWidthResizeHandles } from "./ChatWidthResizeHandles";
 import { HeroView } from "./HeroView";
 import { StickyRunningStatus } from "./StickyRunningStatus";
 import { PlanReviewCard } from "./PlanReviewCard";
@@ -96,26 +98,6 @@ interface ChatViewProps {
 }
 
 const EMPTY_STREAM_PARTS: readonly ({ type: string; thinking?: string; text?: string; id?: string; name?: string; arguments?: Record<string, unknown> } | undefined)[] = [];
-
-function findActiveThinkingIndex(
-  parts: readonly ({ type: string; thinking?: string; text?: string } | null | undefined)[] | undefined
-): number {
-  if (!parts) return -1;
-  for (let i = parts.length - 1; i >= 0; i -= 1) {
-    const p = parts[i];
-    if (!p) continue;
-    if (p.type === "thinking") {
-      if (p.thinking?.trim() || i === parts.length - 1) return i;
-      continue;
-    }
-    if (p.type === "text") {
-      if (p.text && p.text.length > 0) return -1;
-      continue;
-    }
-    return -1;
-  }
-  return -1;
-}
 
 // Isolated so a per-frame smoothed-text update re-renders only this leaf, not StreamingTurnSection.
 const StreamText = memo<{ text: string; idx: number }>(({ text, idx }) => (
@@ -252,7 +234,7 @@ const StreamingTurnSection: React.FC<{
           data-streaming-wait-row="true"
           className="my-0.5 flex min-h-[24px] items-center gap-1.5 py-0.5 text-[13px] leading-[24px] text-tx-primary"
         >
-          <Loader2 className="w-3.5 h-3.5 animate-spin text-accent shrink-0" />
+          <ProcessActionIcon kind="thinking" active />
           <span>{t("session.status.waitingModel")}</span>
           {runStartedAt !== null && <StreamingWaitElapsed startedAt={runStartedAt} />}
         </div>
@@ -356,6 +338,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const streamingEntryId = useSessionStore((s) => s.streaming?.entryId ?? null);
   const { t } = useI18n();
 
+  const chatRootRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   useChatReveal(contentRef, chatRevealEnabled, isRunningInSession);
@@ -657,6 +640,26 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         activeIdx
       );
       return count > 0 ? streamParts.slice(0, count) : EMPTY_STREAM_PARTS;
+    })
+  );
+  const liveMergedThinkingMeta = useSessionStore(
+    useShallow((s) => {
+      if (!lastTurnEntries || hideThinking || !s.streaming?.parts?.length) {
+        return { active: false, startedAt: undefined as number | undefined };
+      }
+      const streamParts = s.streaming.parts;
+      const activeIdx = findActiveThinkingIndex(streamParts);
+      const count = countMergedStreamProcessPrefix(
+        lastTurnEntries,
+        streamParts,
+        true,
+        activeIdx
+      );
+      const active = activeIdx >= 0 && activeIdx < count;
+      return {
+        active,
+        startedAt: active ? s.streaming.thinkingStartedAt?.[activeIdx] : undefined,
+      };
     })
   );
 
@@ -1528,7 +1531,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   }
 
   return (
-    <div {...dropZoneHandlers} className="relative flex-1 min-h-0 min-w-0 flex flex-col">
+    <div ref={chatRootRef} {...dropZoneHandlers} className="relative flex-1 min-h-0 min-w-0 flex flex-col">
       {dragOverlay}
       {findOpen && (
         <div
@@ -1621,6 +1624,12 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
           onSelectTurn={handleJumpTurn}
         />
       )}
+      <ChatWidthResizeHandles
+        containerRef={chatRootRef}
+        scrollRef={scrollRef}
+        contentRef={contentRef}
+        footerRef={footerRef}
+      />
       <div
         ref={scrollRef}
         onScroll={handleScroll}
@@ -1675,6 +1684,14 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
                 running={isRunningInSession && isLast}
                 isLatestTurn={isLast}
                 liveProcessParts={isLast && isRunningInSession ? mergedLiveProcessParts : undefined}
+                liveHasActiveThinking={
+                  isLast && isRunningInSession ? liveMergedThinkingMeta.active : false
+                }
+                liveThinkingStartedAt={
+                  isLast && isRunningInSession
+                    ? liveMergedThinkingMeta.startedAt
+                    : undefined
+                }
               />
             );
           })}

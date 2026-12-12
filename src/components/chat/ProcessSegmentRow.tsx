@@ -1,18 +1,18 @@
 import React, { useMemo, useState } from "react";
-import {
-  AlertCircle,
-  Atom,
-  ChevronDown,
-  ChevronRight,
-  Loader2,
-} from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { formatToolDuration } from "@/lib/agentHelpers";
 import { markUserLayoutIntent } from "@/lib/layoutIntent";
 import { mergeFileToolCalls } from "@/lib/fileRowMerge";
+import { resolveSummaryIconKind } from "@/lib/processIcon";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore, type LiveToolExec } from "@/stores/useSessionStore";
-import { isToolSummaryError, type ProcessSegment } from "@/lib/processSegments";
+import {
+  isToolSummaryError,
+  LIVE_PROCESS_ENTRY_ID,
+  type ProcessSegment,
+} from "@/lib/processSegments";
+import { ProcessActionIcon } from "@/components/tools/ProcessActionIcon";
 import { ToolCard, type ToolCardProps } from "@/components/tools/ToolCard";
 import { Collapse } from "@/components/ui/Collapse";
 import { LiveFileProgress } from "@/components/tools/LiveFileProgress";
@@ -80,6 +80,9 @@ interface ProcessSegmentRowProps {
   runActiveOverride?: boolean;
   /** True when this trailing process row is waiting for the model's next turn. */
   awaitingFollowup?: boolean;
+  /** True when a live thinking block at the tail is actively streaming inside this process row. */
+  liveThinkingActive?: boolean;
+  liveThinkingStartedAt?: number;
 }
 
 /** One collapsible row for all thinking and tool calls between two pieces of text. */
@@ -89,8 +92,31 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
   latestAssistantId,
   runActiveOverride,
   awaitingFollowup = false,
+  liveThinkingActive = false,
+  liveThinkingStartedAt,
 }) => {
   const [open, setOpen] = useState(false);
+  const [showLiveSolo, setShowLiveSolo] = useState(() => liveThinkingActive);
+  const [closingLiveItem, setClosingLiveItem] = useState<{
+    key: string;
+    thinking: string;
+    startedAt?: number;
+    durationMs?: number;
+  } | null>(null);
+
+  const soloSupersededByTool = !liveThinkingActive && segment.refs.some(
+    (r) => r.entryId === LIVE_PROCESS_ENTRY_ID && r.part.type === "toolCall"
+  );
+
+  if (liveThinkingActive && !open && !showLiveSolo) {
+    setShowLiveSolo(true);
+  } else if ((open || soloSupersededByTool) && showLiveSolo) {
+    setShowLiveSolo(false);
+    if (closingLiveItem) {
+      setClosingLiveItem(null);
+    }
+  }
+
   const { locale, t } = useI18n();
   const processLayout = useAppStore((s) => s.experience.processLayout);
   const hasUnpaired = segment.refs.some(
@@ -110,17 +136,56 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
   const thinkingDurationsByEntryId = useSessionStore((s) => s.thinkingDurationsByEntryId);
   const activeRun = runActiveOverride ?? mainRunActive;
 
-  const { calls, thinkingChars, items } = useMemo(() => {
+  const { calls, thinkingChars, items, activeLiveItem } = useMemo(() => {
+    let liveThinkingRefKey: string | null = null;
+    if (liveThinkingActive) {
+      for (let i = segment.refs.length - 1; i >= 0; i -= 1) {
+        const candidate = segment.refs[i];
+        if (candidate.entryId === LIVE_PROCESS_ENTRY_ID && candidate.part.type === "thinking") {
+          liveThinkingRefKey = `${candidate.entryId}-${candidate.partIdx}`;
+          break;
+        }
+      }
+    }
     const nextCalls: ToolCardProps[] = [];
     let nextThinkingChars = 0;
-    const nextItems = segment.refs.map((ref) => {
+    let foundLiveItem: {
+      key: string;
+      thinking: string;
+      startedAt?: number;
+      durationMs?: number;
+    } | null = null;
+    const nextItems: Array<{
+      key: string;
+      call?: ToolCardProps;
+      thinking?: string;
+      isStreaming?: boolean;
+      startedAt?: number;
+      durationMs?: number;
+    }> = [];
+    for (const ref of segment.refs) {
+      const refKey = `${ref.entryId}-${ref.partIdx}`;
       if (ref.part.type === "thinking") {
         nextThinkingChars += ref.part.thinking.length;
-        return {
-          key: `${ref.entryId}-${ref.partIdx}`,
+        const isLiveItem = liveThinkingRefKey === refKey;
+        const durationMs = thinkingDurationsByEntryId[ref.entryId]?.[ref.partIdx];
+        const entryItem = {
+          key: refKey,
           thinking: ref.part.thinking,
-          durationMs: thinkingDurationsByEntryId[ref.entryId]?.[ref.partIdx],
+          isStreaming: isLiveItem,
+          startedAt: isLiveItem ? liveThinkingStartedAt : undefined,
+          durationMs,
         };
+        if (isLiveItem) {
+          foundLiveItem = {
+            key: refKey,
+            thinking: ref.part.thinking,
+            startedAt: liveThinkingStartedAt,
+            durationMs,
+          };
+        }
+        nextItems.push(entryItem);
+        continue;
       }
       const call = toolCardPropsFor(
         ref.part,
@@ -131,10 +196,35 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
         t("tool.interrupted")
       );
       nextCalls.push(call);
-      return { key: ref.part.id, call };
-    });
-    return { calls: nextCalls, thinkingChars: nextThinkingChars, items: nextItems };
-  }, [segment.refs, toolResultMap, liveTools, activeRun, latestAssistantId, thinkingDurationsByEntryId, t]);
+      nextItems.push({ key: ref.part.id, call });
+    }
+    return {
+      calls: nextCalls,
+      thinkingChars: nextThinkingChars,
+      items: nextItems,
+      activeLiveItem: foundLiveItem,
+    };
+  }, [
+    segment.refs,
+    liveThinkingActive,
+    liveThinkingStartedAt,
+    toolResultMap,
+    liveTools,
+    activeRun,
+    latestAssistantId,
+    thinkingDurationsByEntryId,
+    t,
+  ]);
+
+  if (
+    activeLiveItem &&
+    (closingLiveItem?.key !== activeLiveItem.key ||
+      closingLiveItem?.thinking !== activeLiveItem.thinking ||
+      closingLiveItem?.startedAt !== activeLiveItem.startedAt)
+  ) {
+    setClosingLiveItem(activeLiveItem);
+  }
+  const soloLiveItem = activeLiveItem ?? closingLiveItem;
 
   const mergedCallEntries = useMemo(() => mergeFileToolCalls(calls), [calls]);
   const mergedCallMap = useMemo(() => {
@@ -160,6 +250,8 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
       call?: ToolCardProps;
       mergedFileCalls?: ToolCardProps[];
       thinking?: string;
+      isStreaming?: boolean;
+      startedAt?: number;
       durationMs?: number;
     }> = [];
     for (const item of items) {
@@ -187,12 +279,20 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
   const runningCall = calls.find((c) => c.status === "running" || c.status === "streamingArgs");
   const errorCount = calls.filter(isToolSummaryError).length;
   const totalDurationMs = calls.reduce((acc, c) => acc + (c.durationMs ?? 0), 0);
-  const diffStat = runningCall || awaitingFollowup ? null : summarizeCallsDiff(calls);
-  const isActive = Boolean(runningCall || awaitingFollowup);
+  const diffStat = runningCall || awaitingFollowup || liveThinkingActive ? null : summarizeCallsDiff(calls);
+  const isActive = Boolean(runningCall || awaitingFollowup || liveThinkingActive);
+  const summaryIconKind = resolveSummaryIconKind({
+    runningToolName: runningCall?.toolName,
+    liveThinking: liveThinkingActive,
+    awaitingFollowup,
+    errorCount: isActive ? 0 : errorCount,
+    toolNames: calls.map((c) => c.toolName),
+    hasThinking: thinkingChars > 0,
+  });
   // Live rows describe only the current operation; aggregated summaries and counters are for completed rows.
   const summary = runningCall
     ? describeRunningCall(runningCall, t)
-    : awaitingFollowup
+    : liveThinkingActive || awaitingFollowup
       ? t("thinking.analyzing")
       : calls.length > 0
         ? thinkingChars > 0
@@ -211,13 +311,7 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
         aria-expanded={open}
         className="group flex items-center gap-1.5 py-0.5 px-1 -mx-1 rounded-lg text-[13px] leading-[24px] text-tx-tertiary hover:bg-hover hover:text-tx-secondary transition-colors self-start max-w-full cursor-pointer"
       >
-        {runningCall || awaitingFollowup ? (
-          <Loader2 className="w-3.5 h-3.5 animate-spin text-accent shrink-0" />
-        ) : errorCount > 0 ? (
-          <AlertCircle className="w-3.5 h-3.5 text-danger shrink-0" />
-        ) : calls.length === 0 ? (
-          <Atom className="w-3.5 h-3.5 text-accent/80 shrink-0" />
-        ) : null}
+        <ProcessActionIcon kind={summaryIconKind} active={isActive} />
         <span
           className={`truncate ${
             isActive
@@ -240,7 +334,7 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
           <span className="inline-flex items-center rounded-full bg-accent-subtle px-1.5 py-0 text-[10px] leading-4 font-medium text-accent shrink-0">
             {t("tool.status.preparing")}
           </span>
-        ) : !runningCall && !awaitingFollowup && calls.length > 0 ? (
+        ) : !runningCall && !awaitingFollowup && !liveThinkingActive && calls.length > 0 ? (
           errorCount > 0 ? (
             <span className="text-[11px] text-danger shrink-0">
               {t("tool.failedCount", { count: errorCount })}
@@ -266,11 +360,41 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
           ))}
       </button>
 
+      {showLiveSolo && soloLiveItem && !open && (
+        <Collapse
+          open={liveThinkingActive}
+          durationMs={soloSupersededByTool || open ? 0 : 160}
+          onExited={() => {
+            setShowLiveSolo(false);
+            setClosingLiveItem(null);
+          }}
+        >
+          <div
+            className={
+              processLayout === "column"
+                ? "mt-0.5"
+                : "mt-1 ml-[10px] pl-3 border-l-[0.5px] border-bd-strong"
+            }
+          >
+            <ThinkingBlock
+              key={`solo-${soloLiveItem.key}`}
+              thinking={soloLiveItem.thinking}
+              isStreaming={liveThinkingActive}
+              startedAt={soloLiveItem.startedAt}
+              durationMs={soloLiveItem.durationMs}
+              inProcessColumn={false}
+              suppressHeader
+              holdExpanded
+            />
+          </div>
+        </Collapse>
+      )}
+
       <Collapse open={open}>
         <ProcessColumnContainer
           layout={processLayout}
           open={open}
-          running={Boolean(runningCall)}
+          running={Boolean(runningCall || liveThinkingActive)}
           itemCount={displayItems.length}
         >
           {displayItems.map((item) => {
@@ -285,12 +409,18 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
               <ThinkingBlock
                 key={item.key}
                 thinking={item.thinking ?? ""}
+                isStreaming={Boolean(item.isStreaming)}
+                startedAt={item.startedAt}
                 durationMs={item.durationMs}
                 inProcessColumn={processLayout === "column"}
+                suppressHeader={Boolean(item.isStreaming)}
               />
             );
             return processLayout === "column" ? (
-              <div key={item.key} className="dsh-process-column-item">
+              <div
+                key={item.key}
+                className={`dsh-process-column-item ${item.isStreaming ? "py-2" : ""}`}
+              >
                 {node}
               </div>
             ) : (

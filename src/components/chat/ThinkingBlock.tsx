@@ -20,6 +20,10 @@ interface ThinkingBlockProps {
   durationMs?: number;
   /** Render inside a process-column card row. */
   inProcessColumn?: boolean;
+  /** Hide the thinking block's own header when a parent ProcessSegmentRow already hosts its live label. */
+  suppressHeader?: boolean;
+  /** Keep content expanded during parent Collapse exit so only one height transition runs. */
+  holdExpanded?: boolean;
 }
 
 /**
@@ -109,7 +113,15 @@ const PaletteThinkingGlyph: React.FC<{
 };
 
 export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
-  ({ thinking, isStreaming = false, startedAt, durationMs, inProcessColumn = false }) => {
+  ({
+    thinking,
+    isStreaming = false,
+    startedAt,
+    durationMs,
+    inProcessColumn = false,
+    suppressHeader = false,
+    holdExpanded = false,
+  }) => {
     // Default expanded while streaming; automatically collapsed once completed.
     const [expanded, setExpanded] = useState(isStreaming);
     // Keep the collapsed summary hidden until the close animation finishes so the
@@ -175,6 +187,8 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
       }
       wasStreaming.current = isStreaming;
     }, [isStreaming]);
+
+    const effectiveExpanded = expanded || holdExpanded;
 
     useEffect(() => {
       if (!isStreaming) return;
@@ -306,8 +320,8 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
 
     // Prefer the latest completed paragraph heading while streaming/collapsed.
     const previewText = useMemo(
-      () => (expanded ? "" : latestCompletedParagraphFirstLine(thinking)),
-      [thinking, expanded]
+      () => (expanded || holdExpanded ? "" : latestCompletedParagraphFirstLine(thinking)),
+      [thinking, expanded, holdExpanded]
     );
 
     if (!thinking.trim() && !isStreaming) return null;
@@ -341,8 +355,8 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
     };
 
     // Expanded flat rows show a single header above the content; the collapsed row
-    // keeps the summary + preview. Process-column rows always keep the outer header.
-    const showSummaryHeader = inProcessColumn || (!expanded && contentSettled);
+    // keeps the summary + preview. Process-column rows keep the outer header unless suppressed.
+    const showSummaryHeader = !suppressHeader && (inProcessColumn || (!expanded && contentSettled));
 
     return (
       <div className={inProcessColumn ? "flex flex-col" : "my-0.5 flex flex-col"}>
@@ -380,15 +394,15 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
           </button>
         )}
 
-        <Collapse open={expanded} onExited={() => setContentSettled(true)}>
-          <div className="mt-0.5 flex flex-col">
-            {!inProcessColumn && (
-              <div className="flex items-center justify-between gap-2 pl-5 pr-2">
+        <Collapse open={effectiveExpanded} onExited={() => setContentSettled(true)}>
+          <div className={suppressHeader ? "flex flex-col" : "mt-0.5 flex flex-col"}>
+            {!inProcessColumn && !suppressHeader && (
+              <div className="flex items-center justify-between gap-2 pr-2">
                 <button
                   type="button"
                   onClick={toggleExpanded}
                   aria-expanded={expanded}
-                  className={`flex items-center gap-1.5 py-0.5 text-[13px] leading-[22px] transition-colors cursor-pointer ${
+                  className={`flex items-center gap-1.5 py-0.5 px-1 -mx-1 rounded-lg text-[13px] leading-[22px] hover:bg-hover transition-colors cursor-pointer ${
                     isStreaming
                       ? "text-tx-primary"
                       : "text-tx-tertiary hover:text-tx-secondary"
@@ -425,24 +439,47 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
               </div>
             )}
 
-            <div
-              ref={scrollRef}
-              onWheel={handleWheel}
-              onScroll={handleScroll}
-              data-scrolled-top={scrolledFromTop ? "true" : "false"}
-              data-capped={inProcessColumn ? "true" : undefined}
-              data-thinking-streaming={isStreaming ? "true" : undefined}
-              className={`dsh-thinking-scroll max-h-[260px] overflow-y-auto overscroll-contain border-l-2 border-accent/25 rounded-r-xl bg-surface/35 py-1.5 ${
-                inProcessColumn ? "ml-1 pl-2.5 pr-2" : "ml-5 pl-3 pr-2"
-              } mt-0.5 text-[13px] leading-[1.65] text-tx-secondary whitespace-pre-wrap break-words [overflow-anchor:none]`}
-            >
-              {visibleText || "..."}
-              {isStreaming && visibleText.length > 0 && (
-                <span
-                  aria-hidden="true"
-                  className="inline-block w-1.5 h-3.5 ml-0.5 -mb-0.5 rounded-[1px] bg-accent/65 animate-pulse"
-                />
+            <div className={suppressHeader ? "relative group/thinking-body" : undefined}>
+              {suppressHeader && thinking.trim() && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void safeCopyText(thinking).then((ok) => {
+                      if (!ok) return;
+                      setCopiedThinking(true);
+                      window.setTimeout(() => setCopiedThinking(false), 1500);
+                    });
+                  }}
+                  aria-label={t("thinking.copy")}
+                  className="absolute right-2 top-1.5 z-10 inline-flex items-center gap-1 rounded-md border border-bd-subtle/80 bg-elevated/90 px-1.5 py-0.5 text-[11px] text-tx-muted opacity-0 transition-opacity group-hover/thinking-body:opacity-100 focus:opacity-100 hover:text-tx-primary cursor-pointer backdrop-blur-xs"
+                >
+                  {copiedThinking ? (
+                    <Check className="h-3 w-3 text-success" />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                  <span>{t(copiedThinking ? "code.copied" : "thinking.copy")}</span>
+                </button>
               )}
+              <div
+                ref={scrollRef}
+                onWheel={handleWheel}
+                onScroll={handleScroll}
+                data-scrolled-top={scrolledFromTop ? "true" : "false"}
+                data-capped={inProcessColumn ? "true" : undefined}
+                data-thinking-streaming={isStreaming ? "true" : undefined}
+                className={`dsh-thinking-scroll max-h-[260px] overflow-y-auto overscroll-contain border-l-2 border-accent/25 rounded-r-xl bg-surface/35 py-1.5 ${
+                  inProcessColumn || suppressHeader ? "ml-1 pl-2.5 pr-2" : "ml-5 pl-3 pr-2"
+                } ${suppressHeader ? "mt-0" : "mt-0.5"} text-[13px] leading-[1.65] text-tx-secondary whitespace-pre-wrap break-words [overflow-anchor:none]`}
+              >
+                {visibleText || "..."}
+                {isStreaming && visibleText.length > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="inline-block w-1.5 h-3.5 ml-0.5 -mb-0.5 rounded-[1px] bg-accent/65 animate-pulse"
+                  />
+                )}
+              </div>
             </div>
           </div>
         </Collapse>

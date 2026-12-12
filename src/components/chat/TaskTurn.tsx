@@ -35,6 +35,8 @@ interface TaskTurnProps {
   isLatestTurn?: boolean;
   /** Leading streaming process parts merged directly into the active turn's trailing process row. */
   liveProcessParts?: readonly (StreamProcessPartLike | undefined)[];
+  liveHasActiveThinking?: boolean;
+  liveThinkingStartedAt?: number;
 }
 
 function entryTime(entry: DisplayEntry): number | null {
@@ -103,6 +105,8 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
   running,
   isLatestTurn = false,
   liveProcessParts,
+  liveHasActiveThinking = false,
+  liveThinkingStartedAt,
 }) => {
   const { t } = useI18n();
   const hasAssistant = entries.some(isAssistantEntry);
@@ -200,7 +204,8 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
   const liveEntry = useMemo<DisplayEntry | null>(() => {
     if (!running || !liveProcessParts || liveProcessParts.length === 0) return null;
     const content: AssistantContentPart[] = [];
-    for (const part of liveProcessParts) {
+    for (let i = 0; i < liveProcessParts.length; i += 1) {
+      const part = liveProcessParts[i];
       if (!part) continue;
       if (part.type === "toolCall" && part.id && part.name) {
         content.push({
@@ -209,10 +214,13 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
           name: part.name,
           arguments: part.arguments ?? {},
         });
-      } else if (part.type === "thinking" && part.thinking?.trim()) {
+      } else if (
+        part.type === "thinking" &&
+        (part.thinking?.trim() || (liveHasActiveThinking && i === liveProcessParts.length - 1))
+      ) {
         content.push({
           type: "thinking",
-          thinking: part.thinking,
+          thinking: part.thinking ?? "",
         });
       }
     }
@@ -230,7 +238,7 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
         timestamp: 0,
       },
     };
-  }, [running, liveProcessParts]);
+  }, [running, liveProcessParts, liveHasActiveThinking]);
 
   const effectiveEntries = useMemo(
     () => (liveEntry ? [...entries, liveEntry] : entries),
@@ -277,6 +285,8 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
         showRetry={showRetry && isUserEntry(entry)}
         processPlan={isFinalFooter ? undefined : processPlan.byEntry.get(entry.id)}
         trailingProcessSegmentKey={isFinalFooter ? null : processPlan.trailingSegmentKey}
+        liveThinkingActive={!isFinalFooter && !completed && liveHasActiveThinking}
+        liveThinkingStartedAt={!isFinalFooter && !completed ? liveThinkingStartedAt : undefined}
         latestAssistantId={effectiveLatestAssistantId}
         turnUsage={isFinalFooter && completed ? turnFullUsage : undefined}
         turnUserEntryId={isFinalFooter && completed ? turnPromptPayload?.entryId : undefined}
@@ -409,6 +419,8 @@ function areTaskTurnPropsEqual(prev: TaskTurnProps, next: TaskTurnProps): boolea
   if (
     prev.running !== next.running ||
     prev.isLatestTurn !== next.isLatestTurn ||
+    Boolean(prev.liveHasActiveThinking) !== Boolean(next.liveHasActiveThinking) ||
+    prev.liveThinkingStartedAt !== next.liveThinkingStartedAt ||
     (next.isLatestTurn && prev.latestAssistantId !== next.latestAssistantId) ||
     !sameLiveProcessParts(prev.liveProcessParts, next.liveProcessParts) ||
     prev.entries.length !== next.entries.length

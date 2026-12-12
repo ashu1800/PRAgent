@@ -81,6 +81,8 @@ interface MessageBubbleProps {
   processPlan?: EntryProcessPlan;
   /** Segment key of the active trailing process row when the turn ends on a merged segment. */
   trailingProcessSegmentKey?: string | null;
+  liveThinkingActive?: boolean;
+  liveThinkingStartedAt?: number;
   latestAssistantId?: string;
   /** Hide actions that act on the main session (label/fork/jump); copy stays. */
   readOnly?: boolean;
@@ -247,6 +249,8 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   showRetry = false,
   processPlan,
   trailingProcessSegmentKey = null,
+  liveThinkingActive = false,
+  liveThinkingStartedAt,
   latestAssistantId,
   readOnly = false,
   runActiveOverride,
@@ -1028,6 +1032,8 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
               latestAssistantId={latestAssistantId}
               runActiveOverride={runActiveOverride}
               awaitingFollowup={canAwaitFollowupStream && segmentHostsLatest && isTrailingMergedSegment}
+              liveThinkingActive={liveThinkingActive && isTrailingMergedSegment}
+              liveThinkingStartedAt={isTrailingMergedSegment ? liveThinkingStartedAt : undefined}
             />
           );
         }
