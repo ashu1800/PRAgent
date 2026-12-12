@@ -1,5 +1,58 @@
 import { expect, test } from "@playwright/test";
 
+test("composer glow follows the mouse, respects themes, and stays off in plan mode", async ({ page }) => {
+  await page.goto("/?scenario=session&theme=dark");
+  const shell = page.locator(".pragent-composer-shell").first();
+  const editor = page.locator("[data-composer-input]");
+  await expect(shell).toHaveAttribute("data-composer-glow", "true");
+
+  const glowOpacity = () => shell.evaluate((element) => getComputedStyle(element, "::after").opacity);
+  await editor.focus();
+  await expect.poll(glowOpacity).toBe("0");
+
+  const moveOverComposer = async (x: number, y: number) => {
+    const box = await shell.boundingBox();
+    if (!box) throw new Error("找不到聊天输入框");
+    await page.mouse.move(box.x + box.width * x, box.y + box.height * y);
+  };
+  const glowPosition = () => shell.evaluate((element) =>
+    ["--composer-glow-x", "--composer-glow-y"].map((property) =>
+      Math.round(parseFloat(element.style.getPropertyValue(property))),
+    ),
+  );
+  await moveOverComposer(0.78, 0.34);
+  await expect.poll(glowOpacity).toBe("0.9");
+  await expect.poll(glowPosition).toEqual([78, 34]);
+  await moveOverComposer(0.25, 0.55);
+  await expect.poll(glowPosition).toEqual([25, 55]);
+  await page.mouse.move(0, 0);
+  await expect.poll(glowOpacity).toBe("0");
+  await expect(editor).toBeFocused();
+
+  const colors = () => shell.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return [style.borderColor, style.getPropertyValue("--composer-glow-secondary").trim()];
+  });
+  const [initialBorder, initialSecondary] = await colors();
+  await page.evaluate(() => { document.documentElement.dataset.palette = "dusk"; });
+  await expect.poll(async () => (await colors())[1]).not.toBe(initialSecondary);
+  await expect.poll(async () => (await colors())[0]).not.toBe(initialBorder);
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(page.locator("html")).toHaveAttribute("data-motion", "reduced");
+  await moveOverComposer(0.6, 0.4);
+  await expect(shell).not.toHaveAttribute("data-glow-active", "true");
+  await expect.poll(() => shell.evaluate((element) => getComputedStyle(element, "::after").display)).toBe("none");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await expect(page.locator("html")).toHaveAttribute("data-motion", "full");
+
+  await page.keyboard.press("Shift+Tab");
+  await expect(shell).toHaveAttribute("data-plan-mode", "true");
+  await expect(shell).not.toHaveAttribute("data-composer-glow", "true");
+  await moveOverComposer(0.7, 0.45);
+  await expect(shell).not.toHaveAttribute("data-glow-active", "true");
+});
+
 test("command palette opens with Ctrl+K, filters sessions, and switches on Enter", async ({ page }) => {
   await page.goto("/?scenario=session");
   await expect(page.locator("[data-composer-input]")).toBeVisible();

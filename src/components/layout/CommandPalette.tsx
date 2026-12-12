@@ -24,6 +24,7 @@ import { useFocusTrap } from "@/lib/useFocusTrap";
 import { filterScopedModels, normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import { filterAndRankPaletteItems, type PaletteCategory, type PaletteMatchItem } from "@/lib/commandPalette";
 import { appToast } from "@/lib/toast";
+import { getProviderDisplayName } from "@/components/settings/providerConfig";
 
 interface CommandPaletteEntry extends PaletteMatchItem {
   badge?: string;
@@ -257,14 +258,18 @@ export const CommandPalette: React.FC = () => {
       providers.flatMap((p) => p.models),
       bundle?.effectiveSettings.enabledModels
     );
-    const providerNameMap = new Map(providers.map((p) => [p.id, p.name]));
+    const providerNameMap = new Map(providers.map((provider) => [
+      provider.id,
+      getProviderDisplayName(provider, bundle?.modelsConfig.providers[provider.id]?.name),
+    ]));
     for (const m of scopedModels) {
+      const providerName = providerNameMap.get(m.provider) ?? m.provider;
       entries.push({
         id: `model:${m.provider}/${m.id}`,
         category: "model",
         title: m.name || m.id,
-        subtitle: `${m.provider}/${m.id}`,
-        keywords: `${providerNameMap.get(m.provider) ?? ""} ${m.provider} ${m.id}`,
+        subtitle: `${providerName}/${m.id}`,
+        keywords: `${providerName} ${m.provider} ${m.id}`,
         icon: <Cpu className="h-3.5 w-3.5 text-tx-tertiary shrink-0" />,
         run: async () => {
           if (!currentSession && cwd) {

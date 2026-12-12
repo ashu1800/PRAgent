@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useI18n } from "@/lib/i18n";
 import { Select } from "@/components/ui/Select";
 import type { ApiProtocol, ModelDefinition, ProviderConfig } from "@/types/ipc";
@@ -8,8 +8,8 @@ import { DEFAULT_PROVIDER_PROTOCOL, PROTOCOL_OPTIONS, validProviderBaseUrl } fro
 import { ProviderAdvancedFields, providerHeadersObject, validProviderHeaders, type ProviderAdvancedConfig } from "./ProviderAdvancedFields";
 
 interface AddProviderDialogProps {
-  providers?: Record<string, ProviderConfig>;
-  onCreate: (id: string, config: ProviderConfig) => Promise<void>;
+  configReady: boolean;
+  onCreate: (config: ProviderConfig) => Promise<string>;
   onSaveKey: (id: string, apiKey: string) => Promise<void>;
   onCreated: (id: string, unsavedApiKey?: string) => void;
   onClose: () => void;
@@ -18,9 +18,8 @@ interface AddProviderDialogProps {
 const FIELD_CLASS = "block w-full min-w-0 rounded-[10px] border-[0.5px] border-bd-strong bg-canvas px-3 py-2 text-[12.5px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus";
 const LABEL_CLASS = "block space-y-1.5 text-[12px] font-medium text-tx-primary";
 
-export function AddProviderDialog({ providers, onCreate, onSaveKey, onCreated, onClose }: AddProviderDialogProps) {
+export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated, onClose }: AddProviderDialogProps) {
   const { t } = useI18n();
-  const [providerId, setProviderId] = useState("");
   const [name, setName] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
   const [protocol, setProtocol] = useState<ApiProtocol>(DEFAULT_PROVIDER_PROTOCOL);
@@ -28,35 +27,31 @@ export function AddProviderDialog({ providers, onCreate, onSaveKey, onCreated, o
   const [models, setModels] = useState<ModelDefinition[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
-  const [keyError, setKeyError] = useState<string | null>(null);
+  const [keyRecovery, setKeyRecovery] = useState<{ providerId: string; error: string } | null>(null);
   const [advanced, setAdvanced] = useState<ProviderAdvancedConfig>({ headers: [] });
-  const idLabel = useId();
-  const idDescription = useId();
   const recoveryKeyInput = useRef<HTMLInputElement>(null);
 
-  const recovering = keyError !== null;
-  const cleanId = providerId.trim();
+  const recovering = keyRecovery !== null;
+  const cleanName = name.trim();
   const cleanUrl = baseUrl.trim();
   const cleanKey = apiKey.trim();
   const invalidCompaction = models.some((model) => !validModelCompactionBudget(model.compactionKeepRecentTokens));
-  const idFormatValid = /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(cleanId);
-  const duplicateId = Boolean(cleanId && providers && Object.prototype.hasOwnProperty.call(providers, cleanId));
-  const idError = cleanId ? !idFormatValid ? t("models.invalidProviderId") : duplicateId ? t("models.providerExists", { id: cleanId }) : null : null;
   const invalidHeaders = !validProviderHeaders(advanced.headers);
-  const canCreate = Boolean(providers && cleanId && idFormatValid && !duplicateId && cleanUrl && !invalidCompaction && !invalidHeaders && !creating && !recovering);
+  const canCreate = Boolean(configReady && cleanUrl && !invalidCompaction && !invalidHeaders && !creating && !recovering);
 
   useEffect(() => {
     if (recovering && !creating) recoveryKeyInput.current?.focus();
   }, [recovering, creating]);
 
   const retrySaveKey = async () => {
-    if (!cleanKey || creating) return;
+    if (!cleanKey || !keyRecovery || creating) return;
+    const { providerId } = keyRecovery;
     setCreating(true);
     try {
-      await onSaveKey(cleanId, cleanKey);
-      onCreated(cleanId);
+      await onSaveKey(providerId, cleanKey);
+      onCreated(providerId);
     } catch (err) {
-      setKeyError(err instanceof Error ? err.message : String(err));
+      setKeyRecovery({ providerId, error: err instanceof Error ? err.message : String(err) });
     } finally {
       setCreating(false);
     }
@@ -84,8 +79,8 @@ export function AddProviderDialog({ providers, onCreate, onSaveKey, onCreated, o
     setError(null);
     try {
       const headers = providerHeadersObject(advanced.headers);
-      await onCreate(cleanId, {
-        name: name.trim() || cleanId,
+      const providerId = await onCreate({
+        name: cleanName || new URL(cleanUrl).hostname,
         baseUrl: cleanUrl,
         api: protocol,
         models: [...catalog.values()],
@@ -95,13 +90,13 @@ export function AddProviderDialog({ providers, onCreate, onSaveKey, onCreated, o
       });
       if (cleanKey) {
         try {
-          await onSaveKey(cleanId, cleanKey);
+          await onSaveKey(providerId, cleanKey);
         } catch (err) {
-          setKeyError(err instanceof Error ? err.message : String(err));
+          setKeyRecovery({ providerId, error: err instanceof Error ? err.message : String(err) });
           return;
         }
       }
-      onCreated(cleanId);
+      onCreated(providerId);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -109,7 +104,9 @@ export function AddProviderDialog({ providers, onCreate, onSaveKey, onCreated, o
     }
   };
 
-  const continueToEditor = () => onCreated(cleanId, cleanKey);
+  const continueToEditor = () => {
+    if (keyRecovery) onCreated(keyRecovery.providerId, cleanKey);
+  };
 
   return (
     <ProviderDialog
@@ -126,7 +123,7 @@ export function AddProviderDialog({ providers, onCreate, onSaveKey, onCreated, o
           )}
           {recovering ? (
             <>
-              {keyError && <p role="alert" className="mr-auto basis-full text-[12px] text-danger">{keyError}</p>}
+              {keyRecovery.error && <p role="alert" className="mr-auto basis-full text-[12px] text-danger">{keyRecovery.error}</p>}
               <button type="button" disabled={creating} onClick={continueToEditor} className={PROVIDER_DIALOG_SECONDARY}>
                 {t("models.continueToEdit")}
               </button>
@@ -158,31 +155,11 @@ export function AddProviderDialog({ providers, onCreate, onSaveKey, onCreated, o
       ) : (
       <>
       <div className="grid gap-3 sm:grid-cols-2">
-        <label className={LABEL_CLASS}>
-          <span id={idLabel}>{t("models.providerId")}</span>
-          <input
-            type="text"
-            required
-            data-dialog-autofocus="true"
-            value={providerId}
-            aria-labelledby={idLabel}
-            onChange={(event) => {
-              setError(null);
-              setProviderId(event.target.value);
-            }}
-            placeholder={t("models.providerIdPlaceholder")}
-            aria-invalid={Boolean(idError)}
-            aria-describedby={idDescription}
-            className={`${FIELD_CLASS} font-mono aria-invalid:border-danger`}
-          />
-          <span id={idDescription} aria-live="polite" className={`text-[10.5px] font-normal ${idError ? "text-danger" : "text-tx-muted"}`}>
-            {idError || t("models.providerIdHint")}
-          </span>
-        </label>
-        <label className={LABEL_CLASS}>
+        <label className={`${LABEL_CLASS} sm:col-span-2`}>
           <span>{t("models.displayName")}</span>
           <input
             type="text"
+            data-dialog-autofocus="true"
             value={name}
             onChange={(event) => setName(event.target.value)}
             placeholder={t("models.displayNamePlaceholder")}

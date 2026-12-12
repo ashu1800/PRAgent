@@ -84,7 +84,7 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
       setError(t("models.invalidBaseUrl"));
       return;
     }
-    const savedName = name.trim() || providerId;
+    const savedName = name.trim() || new URL(savedUrl).hostname;
     const savedModels = models.map((model) => ({
       ...model,
       id: model.id.trim(),
@@ -146,11 +146,7 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
       )}
     >
       <div className="grid gap-3 sm:grid-cols-2">
-        <label className={LABEL_CLASS}>
-          <span>{t("models.providerId")}</span>
-          <input type="text" readOnly value={providerId} className={`${FIELD_CLASS} font-mono text-tx-secondary`} />
-        </label>
-        <label className={LABEL_CLASS}>
+        <label className={`${LABEL_CLASS} sm:col-span-2`}>
           <span>{t("models.displayName")}</span>
           <input
             type="text"

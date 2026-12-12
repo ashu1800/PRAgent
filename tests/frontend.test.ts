@@ -88,6 +88,7 @@ import {
 } from "../src/lib/waitSignal.ts";
 import { splitStreamingMarkdownBlocks } from "../src/lib/markdownBlocks.ts";
 import { resolveProviderIconKey } from "../src/lib/providerBrand.ts";
+import { generateProviderId, getProviderDisplayName } from "../src/components/settings/providerConfig.ts";
 import { wheelTargetsNestedScroller } from "../src/lib/scroll.ts";
 import { bytesToBase64, parseImageDataUrl } from "../src/lib/imageData.ts";
 import {
@@ -1319,6 +1320,23 @@ describe("markdownBlocks", () => {
     const res = splitStreamingMarkdownBlocks(doc);
     assert.equal(res.settled.length, 0);
     assert.equal(res.tail, doc);
+  });
+});
+
+describe("custom provider IDs", () => {
+  it("generates timestamp-based IDs and avoids collisions", () => {
+    assert.equal(generateProviderId({}, 1234), "custom-1234");
+    assert.equal(generateProviderId({ "custom-1234": {} }, 1234), "custom-1234-1");
+    assert.equal(
+      generateProviderId({ "custom-1234": {}, "custom-1234-1": {} }, 1234),
+      "custom-1234-2",
+    );
+  });
+
+  it("uses configured names or the API host instead of legacy IDs", () => {
+    assert.equal(getProviderDisplayName({ id: "legacy-key", name: "legacy-key", baseUrl: "https://api.example.com/v1" }), "api.example.com");
+    assert.equal(getProviderDisplayName({ id: "new-key", name: "Visible Name", baseUrl: "https://api.example.com/v1" }), "Visible Name");
+    assert.equal(getProviderDisplayName({ id: "legacy-key", name: "legacy-key", baseUrl: "invalid" }), "legacy-key");
   });
 });
 

@@ -10,7 +10,7 @@ import { Tooltip } from "@/components/ui/Tooltip";
 import { AddProviderDialog } from "./AddProviderDialog";
 import { EditProviderDialog } from "./EditProviderDialog";
 import { SettingsPageHeader } from "./SettingsPageHeader";
-import { DEFAULT_PROVIDER_PROTOCOL } from "./providerConfig";
+import { DEFAULT_PROVIDER_PROTOCOL, generateProviderId, getProviderDisplayName } from "./providerConfig";
 import type { AuthStatusEntry, ProviderConfig } from "@/types/ipc";
 
 type ProviderDialogState = { kind: "add" } | { kind: "edit"; id: string; initialApiKey?: string } | null;
@@ -25,7 +25,11 @@ export function ModelsSettings() {
   const { t } = useI18n();
 
   const providers = Object.entries(bundle?.modelsConfig.providers ?? {})
-    .map(([id, config]) => ({ id, name: config.name?.trim() || id, config }))
+    .map(([id, config]) => ({
+      id,
+      name: getProviderDisplayName({ id, name: id, baseUrl: config.baseUrl }, config.name),
+      config,
+    }))
     .sort((a, b) =>
       Number(Boolean(a.config.disabled)) - Number(Boolean(b.config.disabled)) ||
       a.name.toLowerCase().localeCompare(b.name.toLowerCase()) ||
@@ -38,13 +42,13 @@ export function ModelsSettings() {
   const editing = dialog?.kind === "edit" ? providers.find((provider) => provider.id === dialog.id) : undefined;
   const closeDialog = () => setDialog(null);
 
-  const createProvider = async (id: string, config: ProviderConfig) => {
+  const createProvider = async (config: ProviderConfig) => {
     setActionError(null);
-    await saveModels((next) => {
-      if (Object.prototype.hasOwnProperty.call(next.providers, id)) {
-        throw new Error(t("models.providerExists", { id }));
-      }
+    const timestamp = Date.now();
+    return saveModels((next) => {
+      const id = generateProviderId(next.providers, timestamp);
       next.providers[id] = config;
+      return id;
     });
   };
 
@@ -136,7 +140,7 @@ export function ModelsSettings() {
 
       {dialog?.kind === "add" && (
         <AddProviderDialog
-          providers={bundle?.modelsConfig.providers}
+          configReady={Boolean(bundle)}
           onCreate={createProvider}
           onSaveKey={(id, key) => saveAuthKey(id, key, cwd || undefined)}
           onCreated={finishCreateProvider}

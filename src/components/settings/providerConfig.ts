@@ -1,4 +1,4 @@
-import type { ApiProtocol } from "@/types/ipc";
+import type { ApiProtocol, ResolvedProvider } from "@/types/ipc";
 
 export const DEFAULT_PROVIDER_PROTOCOL: ApiProtocol = "openai-completions";
 
@@ -8,6 +8,32 @@ export const PROTOCOL_OPTIONS: { value: ApiProtocol; label: string }[] = [
   { value: "anthropic-messages", label: "Anthropic Messages" },
   { value: "google-generative-ai", label: "Google Gemini" },
 ];
+
+export function generateProviderId(
+  providers: Record<string, unknown>,
+  timestamp: number,
+): string {
+  const base = `custom-${timestamp}`;
+  let candidate = base;
+  let suffix = 1;
+  while (Object.prototype.hasOwnProperty.call(providers, candidate)) {
+    candidate = `${base}-${suffix++}`;
+  }
+  return candidate;
+}
+
+export function getProviderDisplayName(
+  provider: Pick<ResolvedProvider, "id" | "name" | "baseUrl">,
+  configuredName?: string,
+): string {
+  const name = configuredName?.trim() || provider.name.trim();
+  if (name && (configuredName?.trim() || name !== provider.id)) return name;
+  try {
+    return new URL(provider.baseUrl).hostname || provider.id;
+  } catch {
+    return provider.id;
+  }
+}
 
 export function validProviderBaseUrl(value: string) {
   try {

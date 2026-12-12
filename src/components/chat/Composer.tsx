@@ -36,8 +36,10 @@ import {
   type PermissionPolicy,
 } from "@/lib/agentHelpers";
 import { useI18n } from "@/lib/i18n";
+import { getProviderDisplayName } from "@/components/settings/providerConfig";
 import { clampThinkingLevel, modelThinkingLevels } from "@/lib/modelPresets";
 import { replaceComposerEditor } from "@/lib/composerEditor";
+import { isMotionReduced } from "@/lib/motion";
 import { useComposerAutocomplete } from "@/hooks/useComposerAutocomplete";
 import { useComposerAttachments } from "@/hooks/useComposerAttachments";
 import { useSessionModelContext } from "@/hooks/useSessionModelContext";
@@ -333,6 +335,13 @@ export const Composer: React.FC<ComposerProps> = ({
   const hasMultipleProviders = useMemo(
     () => new Set(allModels.map((model) => model.provider)).size > 1,
     [allModels]
+  );
+  const providerNames = useMemo(
+    () => new Map((bundle?.resolvedProviders ?? []).map((provider) => [
+      provider.id,
+      getProviderDisplayName(provider, bundle?.modelsConfig.providers[provider.id]?.name),
+    ])),
+    [bundle?.resolvedProviders, bundle?.modelsConfig.providers]
   );
 
   useEffect(() => {
@@ -875,6 +884,19 @@ export const Composer: React.FC<ComposerProps> = ({
               : undefined
           }
           data-plan-mode={planMode && !isWorkspaceTrigger ? "true" : undefined}
+          data-composer-glow={!isWorkspaceTrigger && !planMode ? "true" : undefined}
+          onPointerMove={(event) => {
+            if (event.pointerType !== "mouse" || isWorkspaceTrigger || planMode || isMotionReduced()) return;
+            const bounds = event.currentTarget.getBoundingClientRect();
+            const x = ((event.clientX - bounds.left) / bounds.width) * 100;
+            const y = ((event.clientY - bounds.top) / bounds.height) * 100;
+            event.currentTarget.style.setProperty("--composer-glow-x", `${x.toFixed(1)}%`);
+            event.currentTarget.style.setProperty("--composer-glow-y", `${y.toFixed(1)}%`);
+            event.currentTarget.dataset.glowActive = "true";
+          }}
+          onPointerLeave={(event) => {
+            delete event.currentTarget.dataset.glowActive;
+          }}
           className={`pragent-composer-shell group/composer dsw-shadow-composer relative flex flex-col bg-composer transition-[border-color,box-shadow] ${
             isInline
               ? "rounded-[var(--ui-radius-composer)]"
@@ -1151,6 +1173,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   selected={displayModelObj}
                   unlistedModelId={hasSelectedProvider ? activeModelId?.trim() || undefined : undefined}
                   hasMultipleProviders={hasMultipleProviders}
+                  providerNames={providerNames}
                   isScoped={isScoped}
                   thinkingLevel={displayedThinkingLevel}
                   thinkingOptions={visibleThinkingOptions}

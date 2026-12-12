@@ -592,6 +592,91 @@ html[data-window="tray-menu"] #root {
   box-shadow: var(--dsw-shadow-composer-focus);
 }
 
+/* 柔雾沿输入框外缘呈现，内容区保持原有底色。 */
+.pragent-composer-shell[data-composer-glow="true"] {
+  --composer-glow-secondary: color-mix(in srgb, var(--ui-accent) 46%, #8bdcc1);
+  --composer-glow-x: 50%;
+  --composer-glow-y: 50%;
+  isolation: isolate;
+  --composer-base-shadow: var(--dsw-shadow-composer);
+  --composer-rim-strength: 28%;
+  --composer-aura-strength: 10%;
+  border-color: color-mix(in srgb, var(--ui-accent) var(--composer-rim-strength), var(--ui-border-strong));
+  box-shadow:
+    var(--composer-base-shadow),
+    0 0 14px color-mix(in srgb, var(--ui-accent) var(--composer-aura-strength), transparent);
+  transition-duration: var(--ui-dur-base);
+}
+
+[data-theme="dark"] .pragent-composer-shell[data-composer-glow="true"] {
+  --composer-base-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045), var(--dsw-shadow-composer);
+}
+
+.pragent-composer-shell[data-composer-glow="true"]:focus-within {
+  --composer-base-shadow: var(--dsw-shadow-composer-focus);
+  --composer-rim-strength: 62%;
+  --composer-aura-strength: 15%;
+}
+
+.pragent-composer-shell[data-composer-glow="true"]::after {
+  position: absolute;
+  z-index: -1;
+  /* 渐变的绘制范围小于遮罩，让外沿也有空间自然淡出。 */
+  inset: -24px;
+  padding: 24px;
+  border-radius: inherit;
+  background:
+    radial-gradient(ellipse 70% 100% at var(--composer-glow-x) var(--composer-glow-y), color-mix(in srgb, var(--ui-accent) 42%, transparent), transparent 74%) center / calc(100% - 28px) calc(100% - 28px) no-repeat,
+    radial-gradient(ellipse 64% 92% at calc(var(--composer-glow-x) - 9%) calc(var(--composer-glow-y) + 12%), color-mix(in srgb, var(--composer-glow-secondary) 38%, transparent), transparent 76%) center / calc(100% - 28px) calc(100% - 28px) no-repeat;
+  content: "";
+  filter: blur(10px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--ui-dur-base) ease-out;
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+}
+
+.pragent-composer-shell[data-composer-glow="true"][data-glow-active="true"]::after {
+  opacity: 0.9;
+}
+
+[data-palette="claude"] .pragent-composer-shell[data-composer-glow="true"] {
+  --composer-glow-secondary: #e8b36f;
+}
+
+[data-palette="deepseek"] .pragent-composer-shell[data-composer-glow="true"] {
+  --composer-glow-secondary: #54d6d2;
+}
+
+[data-palette="parchment"] .pragent-composer-shell[data-composer-glow="true"] {
+  --composer-glow-secondary: #d39a55;
+}
+
+[data-palette="forest"] .pragent-composer-shell[data-composer-glow="true"] {
+  --composer-glow-secondary: #9be7bd;
+}
+
+[data-palette="dusk"] .pragent-composer-shell[data-composer-glow="true"] {
+  --composer-glow-secondary: #b5a0ff;
+}
+
+[data-palette="rose"] .pragent-composer-shell[data-composer-glow="true"] {
+  --composer-glow-secondary: #f2a5c0;
+}
+
+[data-motion="reduced"] .pragent-composer-shell[data-composer-glow="true"]::after {
+  display: none;
+}
+
+@media (forced-colors: active) {
+  .pragent-composer-shell[data-composer-glow="true"]::after {
+    display: none;
+  }
+}
+
 .dsw-shadow-card {
   box-shadow: var(--dsw-shadow-composer);
 }

@@ -16,7 +16,7 @@ interface ConfigStoreState {
   refreshConfig: (cwd?: string) => Promise<ConfigBundle>;
   refreshResources: (cwd: string) => Promise<void>;
   saveSettings: (settings: PiSettings, scope: "global" | "project", cwd?: string) => Promise<void>;
-  saveModels: (update: (models: ModelsConfig) => void) => Promise<void>;
+  saveModels: <T>(update: (models: ModelsConfig) => T) => Promise<T>;
   saveAuthKey: (provider: string, apiKey: string | null, cwd?: string) => Promise<void>;
 }
 
@@ -84,12 +84,13 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => ({
     const save = modelsSaveQueue.then(async () => {
       const bundle = get().bundle ?? await get().refreshConfig(effectiveConfigCwd());
       const models = structuredClone(bundle.modelsConfig);
-      update(models);
+      const result = update(models);
       await api.configSaveModels(models);
       set((state) => ({ bundle: { ...(state.bundle ?? bundle), modelsConfig: models } }));
       await get().refreshConfig(effectiveConfigCwd());
+      return result;
     });
-    modelsSaveQueue = save.catch(() => {});
+    modelsSaveQueue = save.then(() => {}, () => {});
     return save;
   },
 

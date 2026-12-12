@@ -17,6 +17,7 @@ interface ModelEffortSelectorProps {
   selected: ResolvedModel | null;
   unlistedModelId?: string;
   hasMultipleProviders: boolean;
+  providerNames: ReadonlyMap<string, string>;
   isScoped: boolean;
   thinkingLevel: ThinkingLevel;
   thinkingOptions: ThinkingOption[];
@@ -37,6 +38,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   selected,
   unlistedModelId,
   hasMultipleProviders,
+  providerNames,
   isScoped,
   thinkingLevel,
   thinkingOptions,
@@ -302,6 +304,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                 const isSelectedModel =
                   selected?.provider === model.provider && selected.id === model.id;
                 const contextLabel = formatContextTokens(model.contextWindow);
+                const providerName = providerNames.get(model.provider) || model.provider;
 
                 return (
                   <button
@@ -314,7 +317,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                     onClick={() => void select(() => onSelectModel(model), true)}
                     title={
                       hasMultipleProviders
-                        ? `${model.provider} / ${model.id} · ${contextLabel}`
+                        ? `${providerName} / ${model.id} · ${contextLabel}`
                         : `${model.id} · ${contextLabel}`
                     }
                     className={`pragent-model-row group/row flex w-full items-center gap-2 rounded-[10px] px-2 py-1.5 text-left transition-colors cursor-pointer ${
@@ -344,9 +347,9 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                         </span>
                       )}
 
-                      <span className="pragent-model-cap shrink-0 rounded-[5px] border border-bd-subtle bg-surface/75 px-1.5 py-[1px] text-[10.5px] leading-4 text-tx-tertiary tabular-nums">
+                      <span className="pragent-model-cap min-w-0 max-w-[50%] shrink-0 truncate rounded-[5px] border border-bd-subtle bg-surface/75 px-1.5 py-[1px] text-[10.5px] leading-4 text-tx-tertiary tabular-nums">
                         {hasMultipleProviders
-                          ? `${model.provider} · ${contextLabel}`
+                          ? `${providerName} · ${contextLabel}`
                           : contextLabel}
                       </span>
                     </div>
