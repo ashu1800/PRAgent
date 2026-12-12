@@ -12,6 +12,9 @@ fn attach_parent_console_if_available() {
 }
 
 fn main() {
+    if pragent_lib::workspace::remote::is_ssh_askpass_helper() {
+        std::process::exit(pragent_lib::workspace::remote::run_ssh_askpass_helper());
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
         pragent_lib::run();

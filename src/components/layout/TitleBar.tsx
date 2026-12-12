@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
@@ -6,19 +6,12 @@ import {
   PanelRight,
   ArrowLeft,
   ArrowRight,
-  Menu,
   Minus,
   Square,
   Copy,
   X,
   FolderOpen,
-  Settings,
   SquarePen,
-  Sun,
-  Moon,
-  Monitor,
-  Languages,
-  Terminal,
   ChevronDown,
   ChevronRight,
   ExternalLink,
@@ -30,7 +23,7 @@ import {
   History,
   GitBranch,
 } from "lucide-react";
-import { DEFAULT_HOTKEYS, useAppStore } from "@/stores/useAppStore";
+import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useUpdateStore } from "@/stores/useUpdateStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
@@ -43,24 +36,17 @@ import { appToast } from "@/lib/toast";
 import { useI18n } from "@/lib/i18n";
 import { ActivityIsland } from "./ActivityIsland";
 
-const RemoteWorkspaceDialog = lazy(() => import("@/components/workbench/RemoteWorkspaceDialog"));
-const supportsWsl = /Windows/i.test(navigator.userAgent);
-
 export const TitleBar: React.FC = () => {
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
   const toggleSidebar = useAppStore((s) => s.toggleSidebar);
   const mobileDrawerOpen = useAppStore((s) => s.mobileDrawerOpen);
   const setMobileDrawerOpen = useAppStore((s) => s.setMobileDrawerOpen);
-  const hotkeys = useAppStore((s) => s.hotkeys);
-  const theme = useAppStore((s) => s.theme);
-  const setTheme = useAppStore((s) => s.setTheme);
-  const openSettings = useAppStore((s) => s.openSettings);
   const workbenchOpen = useAppStore((s) => s.workbenchOpen);
   const setWorkbenchOpen = useAppStore((s) => s.setWorkbenchOpen);
   const sessionHistoryLen = useAppStore((s) => s.sessionHistory.length);
   const sessionHistoryIndex = useAppStore((s) => s.sessionHistoryIndex);
   const navigateSessionHistory = useAppStore((s) => s.navigateSessionHistory);
-  const { locale, setLocale, t } = useI18n();
+  const { t } = useI18n();
   const createNewSession = useSessionStore((s) => s.createNewSession);
   const openSession = useSessionStore((s) => s.openSession);
   const hasSession = useSessionStore((s) => Boolean(s.current));
@@ -85,15 +71,12 @@ export const TitleBar: React.FC = () => {
 
   const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
   const [maximized, setMaximized] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
   const [recentMenuOpen, setRecentMenuOpen] = useState(false);
-  const [remoteWorkspace, setRemoteWorkspace] = useState<"wsl" | "ssh" | undefined>();
   const [titleMenuOpen, setTitleMenuOpen] = useState(false);
   const [openInOpen, setOpenInOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const renameInputRef = useRef<HTMLInputElement>(null);
-  const appMenuRef = useRef<HTMLDivElement>(null);
   const recentMenuRef = useRef<HTMLDivElement>(null);
   const titleMenuRef = useRef<HTMLDivElement>(null);
 
@@ -102,19 +85,15 @@ export const TitleBar: React.FC = () => {
 
   useEffect(() => {
     if (!commandPaletteOpen) return;
-    setMenuOpen(false);
     setRecentMenuOpen(false);
     setTitleMenuOpen(false);
     setOpenInOpen(false);
   }, [commandPaletteOpen]);
 
   useEffect(() => {
-    if (!menuOpen && !titleMenuOpen && !recentMenuOpen) return;
+    if (!titleMenuOpen && !recentMenuOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
-      if (menuOpen && appMenuRef.current && !appMenuRef.current.contains(target)) {
-        setMenuOpen(false);
-      }
       if (recentMenuOpen && recentMenuRef.current && !recentMenuRef.current.contains(target)) {
         setRecentMenuOpen(false);
       }
@@ -125,7 +104,7 @@ export const TitleBar: React.FC = () => {
     };
     document.addEventListener("pointerdown", onPointerDown);
     return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [menuOpen, titleMenuOpen, recentMenuOpen]);
+  }, [titleMenuOpen, recentMenuOpen]);
 
   useEffect(() => {
     if (!renaming) return;
@@ -148,7 +127,6 @@ export const TitleBar: React.FC = () => {
   const appWin = getCurrentWindow();
 
   const handleOpenFolder = async () => {
-    setMenuOpen(false);
     try {
       const picked = await api.workspacePickDirectory();
       if (!picked) return;
@@ -159,7 +137,6 @@ export const TitleBar: React.FC = () => {
   };
 
   const handleNewSession = async () => {
-    setMenuOpen(false);
     try {
       if (!cwd) {
         await handleOpenFolder();
@@ -170,18 +147,6 @@ export const TitleBar: React.FC = () => {
       appToast.error(err instanceof Error ? err.message : String(err));
     }
   };
-
-  const cycleTheme = () => {
-    const next = theme === "system" ? "light" : theme === "light" ? "dark" : "system";
-    setTheme(next);
-  };
-
-  const themeLabel =
-    theme === "light"
-      ? t("settings.theme.light")
-      : theme === "dark"
-      ? t("settings.theme.dark")
-      : t("settings.theme.system");
 
   const closeTitleMenu = () => {
     setTitleMenuOpen(false);
@@ -279,7 +244,7 @@ export const TitleBar: React.FC = () => {
   };
 
   useEffect(() => {
-    if (!menuOpen && !titleMenuOpen && !recentMenuOpen) return;
+    if (!titleMenuOpen && !recentMenuOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
@@ -292,7 +257,6 @@ export const TitleBar: React.FC = () => {
         }
         e.preventDefault();
         e.stopPropagation();
-        setMenuOpen(false);
         setRecentMenuOpen(false);
         setTitleMenuOpen(false);
         setOpenInOpen(false);
@@ -300,16 +264,7 @@ export const TitleBar: React.FC = () => {
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [menuOpen, titleMenuOpen, recentMenuOpen]);
-
-  const isMac =
-    typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform ?? "");
-  const formatHotkeyText = (combo: string) =>
-    combo.replace(/\bMod\b/gi, isMac ? "⌘" : "Ctrl");
-  const toggleWorkbenchLabel = formatHotkeyText(
-    hotkeys.toggleWorkbench || DEFAULT_HOTKEYS.toggleWorkbench
-  );
-  const cheatsheetLabel = formatHotkeyText("Mod+/");
+  }, [titleMenuOpen, recentMenuOpen]);
 
   const iconButton =
     "flex h-7 w-7 items-center justify-center rounded-[var(--ui-radius-pill)] text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary disabled:opacity-35 disabled:pointer-events-none";
@@ -320,160 +275,12 @@ export const TitleBar: React.FC = () => {
       data-titlebar-chrome="true"
       className="relative flex h-[var(--ui-titlebar-h)] shrink-0 items-center bg-sidebar select-none z-[45]"
     >
-      {remoteWorkspace && <Suspense fallback={null}><RemoteWorkspaceDialog key={remoteWorkspace} mode={remoteWorkspace} onClose={() => setRemoteWorkspace(undefined)} /></Suspense>}
       {/* Left segment matches sidebar width & the app backdrop */}
       <div
         className={`flex h-full shrink-0 items-center gap-0.5 bg-sidebar pl-3 pr-2 ${
           sidebarCollapsed ? "" : "md:w-[var(--ui-sidebar-w)]"
         }`}
       >
-        <div ref={appMenuRef} className="relative">
-          <Tooltip content={t("menu.app")} side="bottom" disabled={menuOpen}>
-            <button
-              type="button"
-              onClick={() => {
-                setRecentMenuOpen(false);
-                setTitleMenuOpen(false);
-                setMenuOpen((open) => !open);
-              }}
-              className={`${iconButton} ${menuOpen ? "bg-hover text-tx-primary" : ""}`}
-              aria-label={t("menu.app")}
-              aria-haspopup="menu"
-              aria-expanded={menuOpen}
-            >
-              <Menu className="h-[17px] w-[17px]" strokeWidth={1.5} />
-            </button>
-          </Tooltip>
-
-          {menuOpen && (
-              <div
-                data-tauri-drag-region="false"
-                role="menu"
-                className="pragent-animate-popover absolute left-0 top-full z-50 mt-1 w-56 rounded-xl border-[0.5px] border-bd-strong bg-elevated p-1.5 text-xs text-tx-primary dsw-shadow-popover"
-              >
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={handleNewSession}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
-                >
-                  <SquarePen className="h-3.5 w-3.5 text-tx-tertiary" />
-                  <span>{t("menu.newSession")}</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={handleOpenFolder}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
-                >
-                  <FolderOpen className="h-3.5 w-3.5 text-tx-tertiary" />
-                  <span>{t("menu.openWorkspace")}</span>
-                </button>
-                {supportsWsl && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => { setMenuOpen(false); setRemoteWorkspace("wsl"); }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
-                  >
-                    <Terminal className="h-3.5 w-3.5 text-tx-tertiary" />
-                    <span>{t("remote.wsl.title")}</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => { setMenuOpen(false); setRemoteWorkspace("ssh"); }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
-                >
-                  <Terminal className="h-3.5 w-3.5 text-tx-tertiary" />
-                  <span>{t("remote.ssh.title")}</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    openSettings("models");
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
-                >
-                  <Settings className="h-3.5 w-3.5 text-tx-tertiary" />
-                  <span>{t("menu.modelsAndKeys")}</span>
-                </button>
-                <div className="my-1 border-t-[0.5px] border-bd-subtle" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    cycleTheme();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
-                >
-                  {theme === "light" ? (
-                    <Sun className="h-3.5 w-3.5 text-tx-tertiary" />
-                  ) : theme === "dark" ? (
-                    <Moon className="h-3.5 w-3.5 text-tx-tertiary" />
-                  ) : (
-                    <Monitor className="h-3.5 w-3.5 text-tx-tertiary" />
-                  )}
-                  <span>{t("menu.switchTheme")} ({themeLabel})</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    setLocale(locale === "zh-CN" ? "en" : "zh-CN");
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
-                >
-                  <Languages className="h-3.5 w-3.5 text-tx-tertiary" />
-                  <span>{t("menu.switchLang")}</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    useAppStore
-                      .getState()
-                      .setWorkbenchOpen(!useAppStore.getState().workbenchOpen);
-                  }}
-                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
-                >
-                  <span>{t("menu.toggleWorkbench")}</span>
-                  <span className="font-mono text-[10px] text-tx-muted">{toggleWorkbenchLabel}</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    useAppStore.getState().setShortcutsOpen(true);
-                  }}
-                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
-                >
-                  <span>{t("cheatsheet.title")}</span>
-                  <span className="font-mono text-[10px] text-tx-muted">{cheatsheetLabel}</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    openSettings("general");
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
-                >
-                  <Settings className="h-3.5 w-3.5 text-tx-tertiary" />
-                  <span>{t("sidebar.settings")}</span>
-                </button>
-              </div>
-          )}
-        </div>
-
         <Tooltip
           content={t("win.expandSidebar")}
           side="bottom"
@@ -558,7 +365,6 @@ export const TitleBar: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  setMenuOpen(false);
                   setTitleMenuOpen(false);
                   setRecentMenuOpen((open) => !open);
                 }}

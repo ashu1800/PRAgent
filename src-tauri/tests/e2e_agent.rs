@@ -5940,6 +5940,7 @@ async fn zcode_session_recovers_when_anthropic_rejects_the_compaction_request() 
         text_reply("first segment summary"),
         text_reply("combined history summary"),
         text_reply("continued after compaction"),
+        text_reply("final answer after compaction"),
     ])
     .await;
     write_mock_provider_config(
@@ -6000,16 +6001,35 @@ async fn zcode_session_recovers_when_anthropic_rejects_the_compaction_request() 
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(stdout.contains("continued after compaction"), "{stdout}");
+    assert!(stdout.contains("final answer after compaction"), "{stdout}");
 
     let requests = server.requests.lock().await;
-    assert_eq!(requests.len(), 5);
+    assert_eq!(requests.len(), 6);
     assert!(requests[1].to_string().contains(&original));
-    assert!(requests[2].to_string().contains("历史"));
-    assert!(requests[3].to_string().contains("结尾"));
-    assert!(requests[3].to_string().contains("first segment summary"));
-    let retry = requests[4].to_string();
-    assert!(retry.contains("combined history summary"));
-    assert!(retry.contains(prompt));
+    let compaction_requests = requests[2..5]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        );
+    assert!(compaction_requests.contains("历史"));
+    assert!(compaction_requests.contains("结尾"));
+    let merge_request = requests
+        .iter()
+        .map(Value::to_string)
+        .find(|request| {
+            request.contains("first segment summary")
+                && request.contains("combined history summary")
+        })
+        .expect("chunk summaries must be merged");
+    assert!(!merge_request.contains(&original));
+    let retry = requests
+        .iter()
+        .map(Value::to_string)
+        .find(|request| request.contains("continued after compaction") && request.contains(prompt))
+        .expect("compacted history and latest prompt must be retried");
     assert!(!retry.contains(&original));
 
     let reopened = SessionManager::open(&session.file_path).unwrap();
@@ -6018,7 +6038,7 @@ async fn zcode_session_recovers_when_anthropic_rejects_the_compaction_request() 
         .iter()
         .any(|entry| entry.id == original_entry.id));
     assert!(reopened.entries.iter().any(|entry| matches!(
-        &entry.payload, SessionPayload::Compaction { summary, .. } if summary == "combined history summary"
+        &entry.payload, SessionPayload::Compaction { summary, .. } if summary == "continued after compaction"
     )));
     let _ = std::fs::remove_dir_all(base);
 }

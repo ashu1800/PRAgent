@@ -25,6 +25,7 @@ import {
   RefreshCw,
   AlertCircle,
   Import as ImportIcon,
+  Terminal,
 } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
@@ -60,7 +61,11 @@ import type { SessionSearchFilters, SessionSearchHit, SessionSearchResult, Sessi
 interface LeftSidebarProps {
   forceExpanded?: boolean;
   onCloseDrawer?: () => void;
+  onOpenRemoteWorkspace: (mode: "ssh" | "wsl") => void;
 }
+
+const addWorkspaceItemClass =
+  "flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-tx-secondary hover:bg-hover hover:text-tx-primary focus-visible:bg-hover focus-visible:text-tx-primary focus-visible:outline-none";
 
 function useSidebarSessionBadge(
   sessionId: string,
@@ -405,6 +410,7 @@ SessionRow.displayName = "SessionRow";
 export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   forceExpanded = false,
   onCloseDrawer,
+  onOpenRemoteWorkspace,
 }) => {
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
   const sidebarWidth = useAppStore((s) => s.sidebarWidth);
@@ -426,11 +432,16 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const { t } = useI18n();
 
   const collapsed = forceExpanded ? false : sidebarCollapsed;
+  const supportsWsl = /Windows/i.test(navigator.userAgent);
+  const [addWorkspaceMenuOpen, setAddWorkspaceMenuOpen] = useState(false);
+  const addWorkspaceMenuRef = useRef<HTMLDivElement>(null);
+  const addWorkspaceButtonRef = useRef<HTMLButtonElement>(null);
   const [collapseAnimating, setCollapseAnimating] = useState(false);
   const prevCollapsedRef = useRef(collapsed);
   useEffect(() => {
     if (prevCollapsedRef.current !== collapsed) {
       prevCollapsedRef.current = collapsed;
+      setAddWorkspaceMenuOpen(false);
       setCollapseAnimating(true);
       const timer = window.setTimeout(() => setCollapseAnimating(false), 200);
       return () => window.clearTimeout(timer);
@@ -528,6 +539,19 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       searchRequest.current += 1;
     };
   }, []);
+
+  useEffect(() => {
+    if (!addWorkspaceMenuOpen) return;
+    const menu = addWorkspaceMenuRef.current;
+    menu?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && !menu?.contains(event.target)) {
+        setAddWorkspaceMenuOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [addWorkspaceMenuOpen]);
 
   useEffect(() => {
     if (!menuSessionPath && !menuWorkspaceKey) return;
@@ -901,7 +925,43 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     }
   };
 
+  const closeAddWorkspaceMenu = () => {
+    setAddWorkspaceMenuOpen(false);
+    addWorkspaceButtonRef.current?.focus();
+  };
+
+  const handleAddWorkspaceMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing) return;
+    const { key } = event;
+    if (!addWorkspaceMenuOpen) {
+      if (key === "ArrowDown" && event.target === addWorkspaceButtonRef.current) {
+        event.preventDefault();
+        setAddWorkspaceMenuOpen(true);
+      }
+      return;
+    }
+    if (key === "Escape" || key === "Tab") {
+      if (key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      closeAddWorkspaceMenu();
+      return;
+    }
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(key)) return;
+    const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    if (!items.length) return;
+    event.preventDefault();
+    const current = items.findIndex((item) => item === document.activeElement);
+    const last = items.length - 1;
+    if (key === "Home") items[0]?.focus();
+    if (key === "End") items[last]?.focus();
+    if (key === "ArrowDown") items[(current + 1) % items.length]?.focus();
+    if (key === "ArrowUp") items[current <= 0 ? last : current - 1]?.focus();
+  };
+
   const handleAddWorkspace = async () => {
+    closeAddWorkspaceMenu();
     try {
       const picked = await api.workspacePickDirectory();
       if (!picked) return;
@@ -910,6 +970,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     } catch (err) {
       appToast.error(err instanceof Error ? err.message : String(err));
     }
+  };
+
+  const handleOpenRemoteWorkspace = (mode: "ssh" | "wsl") => {
+    closeAddWorkspaceMenu();
+    onCloseDrawer?.();
+    onOpenRemoteWorkspace(mode);
   };
 
   const handleNewWorktree = async (project: string) => {
@@ -1174,16 +1240,73 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               <ImportIcon className="w-3.5 h-3.5" strokeWidth={1.5} />
             </button>
           </Tooltip>
-          <Tooltip content={t("sidebar.addWorkspace")}>
-            <button
-              type="button"
-              onClick={handleAddWorkspace}
-              aria-label={t("sidebar.addWorkspace")}
-              className="flex h-6 w-6 items-center justify-center rounded-md text-tx-tertiary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
-            >
-              <Plus aria-hidden="true" className="w-3.5 h-3.5" strokeWidth={1.7} />
-            </button>
-          </Tooltip>
+          <div
+            ref={addWorkspaceMenuRef}
+            className="relative"
+            onKeyDown={handleAddWorkspaceMenuKeyDown}
+            onBlur={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget)) setAddWorkspaceMenuOpen(false);
+            }}
+          >
+            <Tooltip content={t("sidebar.addWorkspace")} disabled={addWorkspaceMenuOpen}>
+              <button
+                ref={addWorkspaceButtonRef}
+                type="button"
+                onClick={() => {
+                  setMenuSessionPath(null);
+                  setMenuWorkspaceKey(null);
+                  setAddWorkspaceMenuOpen((open) => !open);
+                }}
+                aria-label={t("sidebar.addWorkspace")}
+                aria-haspopup="menu"
+                aria-expanded={addWorkspaceMenuOpen}
+                className="flex h-6 w-6 items-center justify-center rounded-md text-tx-tertiary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
+              >
+                <Plus aria-hidden="true" className="w-3.5 h-3.5" strokeWidth={1.7} />
+              </button>
+            </Tooltip>
+            {addWorkspaceMenuOpen && (
+              <div
+                data-sidebar-menu="true"
+                role="menu"
+                aria-label={t("sidebar.addWorkspace")}
+                className="pragent-animate-popover absolute right-0 top-full z-50 mt-1.5 w-44 rounded-xl border-[0.5px] border-bd-strong bg-elevated p-1.5 text-xs dsw-shadow-popover"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabIndex={-1}
+                  onClick={() => void handleAddWorkspace()}
+                  className={addWorkspaceItemClass}
+                >
+                  <FolderOpen aria-hidden="true" className="h-3.5 w-3.5 text-tx-tertiary" />
+                  <span>{t("sidebar.addWorkspaceLocal")}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabIndex={-1}
+                  onClick={() => handleOpenRemoteWorkspace("ssh")}
+                  className={addWorkspaceItemClass}
+                >
+                  <Terminal aria-hidden="true" className="h-3.5 w-3.5 text-tx-tertiary" />
+                  <span>{t("remote.ssh.title")}</span>
+                </button>
+                {supportsWsl && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    tabIndex={-1}
+                    onClick={() => handleOpenRemoteWorkspace("wsl")}
+                    className={addWorkspaceItemClass}
+                  >
+                    <Terminal aria-hidden="true" className="h-3.5 w-3.5 text-tx-tertiary" />
+                    <span>{t("sidebar.addWorkspaceWsl")}</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 

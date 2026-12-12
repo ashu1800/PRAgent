@@ -6,7 +6,8 @@ for (const mode of ["wsl", "ssh"] as const) {
 test(`${mode.toUpperCase()} preview stays bound to the remote connection and clears stale content`, async ({ page }) => {
   const name = mode === "wsl" ? "WSL 工作区预览" : "SSH 工作区";
   await page.goto("/");
-  await page.getByRole("button", { name: "应用", exact: true }).waitFor();
+  const addWorkspace = page.getByRole("button", { name: "添加工作区", exact: true });
+  await expect(addWorkspace).toBeVisible();
   const calls = await page.evaluateHandle((mode) => {
     const ipc = (window as unknown as {
       __TAURI_INTERNALS__: {
@@ -54,8 +55,9 @@ test(`${mode.toUpperCase()} preview stays bound to the remote connection and cle
     };
     return received;
   }, mode);
-  await page.getByRole("button", { name: "应用", exact: true }).click();
-  await page.getByRole("menuitem", { name }).click();
+  await addWorkspace.click();
+  const menu = page.getByRole("menu", { name: "添加工作区" });
+  await menu.getByRole("menuitem", { name: `${mode.toUpperCase()} 工作区`, exact: true }).click();
   const dialog = page.getByRole("dialog", { name });
   if (mode === "wsl") await dialog.getByLabel("发行版名称").fill("Debian-13");
   else {
@@ -104,3 +106,70 @@ test(`${mode.toUpperCase()} preview stays bound to the remote connection and cle
   expect(recorded.at(-1)?.command).toBe("remote_workspace_disconnect");
 });
 }
+
+test("SSH preview stays open after the mobile workspace drawer closes", async ({ page }) => {
+  await page.setViewportSize({ width: 420, height: 820 });
+  await page.goto("/");
+  const drawerToggle = page.getByRole("button", { name: /展开侧边栏/ });
+  await drawerToggle.click();
+  const addWorkspace = page.getByRole("button", { name: "添加工作区", exact: true });
+  await addWorkspace.click();
+  await page.getByRole("menuitem", { name: "SSH 工作区", exact: true }).click();
+
+  const dialog = page.getByRole("dialog", { name: "SSH 工作区" });
+  await expect(dialog).toBeVisible();
+  await expect(drawerToggle).toHaveAttribute("aria-expanded", "false");
+  await expect(addWorkspace).toHaveCount(0);
+  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+});
+
+test.describe("non-Windows workspace entry", () => {
+  test.use({ userAgent: "Mozilla/5.0 (X11; Linux x86_64)" });
+
+  test("opens a local workspace with the existing picker and hides WSL", async ({ page }) => {
+    await page.goto("/");
+    const addWorkspace = page.getByRole("button", { name: "添加工作区", exact: true });
+    await expect(addWorkspace).toBeVisible();
+    await expect(page.getByRole("button", { name: "应用", exact: true })).toHaveCount(0);
+    const calls = await page.evaluateHandle(() => {
+      const ipc = (window as unknown as {
+        __TAURI_INTERNALS__: { invoke(command: string, args?: Record<string, unknown>): Promise<unknown> };
+      }).__TAURI_INTERNALS__;
+      const invoke = ipc.invoke.bind(ipc);
+      const calls: Array<[string, unknown?]> = [];
+      ipc.invoke = (command, args) => {
+        if (command === "workspace_pick_directory") {
+          calls.push([command]);
+          return Promise.resolve("/home/fixture/local-project");
+        }
+        if (command === "session_create") calls.push([command, args?.cwd]);
+        return invoke(command, args);
+      };
+      return calls;
+    });
+
+    await addWorkspace.focus();
+    await addWorkspace.press("ArrowDown");
+    const menu = page.getByRole("menu", { name: "添加工作区" });
+    const local = menu.getByRole("menuitem", { name: "本地工作区…" });
+    const ssh = menu.getByRole("menuitem", { name: "SSH 工作区" });
+    await expect(local).toBeFocused();
+    await expect(menu.getByRole("menuitem", { name: "WSL 工作区" })).toHaveCount(0);
+    await page.keyboard.press("ArrowDown");
+    await expect(ssh).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await expect(addWorkspace).toBeFocused();
+    await expect.poll(() => calls.jsonValue()).toEqual([]);
+
+    await addWorkspace.press("Enter");
+    await expect(local).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(menu).toHaveCount(0);
+    await expect.poll(() => calls.jsonValue()).toEqual([
+      ["workspace_pick_directory"],
+      ["session_create", "/home/fixture/local-project"],
+    ]);
+  });
+});

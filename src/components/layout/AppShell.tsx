@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { lazy, Suspense, useEffect, useState } from "react";
 import { DEFAULT_HOTKEYS, type HotkeyAction, useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -11,6 +11,8 @@ import { RightWorkbench } from "./RightWorkbench";
 import { ChatView } from "@/components/chat/ChatView";
 import { useBackgroundJobCallbacks } from "@/hooks/useBackgroundJobCallbacks";
 import { useFullscreenHotkey } from "@/hooks/useFullscreenHotkey";
+
+const RemoteWorkspaceDialog = lazy(() => import("@/components/workbench/RemoteWorkspaceDialog"));
 
 function matchesHotkey(e: KeyboardEvent, combo: string): boolean {
   if (!combo) return false;
@@ -35,6 +37,7 @@ function matchesHotkey(e: KeyboardEvent, combo: string): boolean {
 }
 
 export const AppShell: React.FC = () => {
+  const [remoteWorkspace, setRemoteWorkspace] = useState<"ssh" | "wsl">();
   // Detached background jobs call the model back from here, regardless of which
   // conversation is on screen (the run updates its own session and unread badge).
   useBackgroundJobCallbacks();
@@ -288,12 +291,21 @@ export const AppShell: React.FC = () => {
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-sidebar text-tx-primary">
       {/* Frameless Custom Titlebar (40px) */}
       <TitleBar />
+      {remoteWorkspace && (
+        <Suspense fallback={null}>
+          <RemoteWorkspaceDialog
+            key={remoteWorkspace}
+            mode={remoteWorkspace}
+            onClose={() => setRemoteWorkspace(undefined)}
+          />
+        </Suspense>
+      )}
 
       {/* Main Body */}
       <div className="relative flex flex-1 min-h-0 overflow-hidden">
         {/* Desktop Left Sidebar */}
         <div className="pragent-desktop-sidebar relative z-10 hidden md:flex shrink-0">
-          <LeftSidebar />
+          <LeftSidebar onOpenRemoteWorkspace={setRemoteWorkspace} />
         </div>
 
         {/* Mobile Drawer Sidebar (<768px) */}
@@ -304,7 +316,11 @@ export const AppShell: React.FC = () => {
               onClick={() => setMobileDrawerOpen(false)}
             />
             <div className="pragent-animate-drawer relative z-10 flex h-full">
-              <LeftSidebar forceExpanded onCloseDrawer={() => setMobileDrawerOpen(false)} />
+              <LeftSidebar
+                forceExpanded
+                onCloseDrawer={() => setMobileDrawerOpen(false)}
+                onOpenRemoteWorkspace={setRemoteWorkspace}
+              />
             </div>
           </div>
         )}

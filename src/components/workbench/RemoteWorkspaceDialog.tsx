@@ -9,7 +9,7 @@ import RemoteAgentSession from "./RemoteAgentSession";
 
 const inputClass = "w-full rounded-lg border border-bd-strong bg-composer px-3 py-2 text-sm text-tx-primary focus-visible:outline focus-visible:outline-bd-focus";
 const buttonClass = "rounded-lg border border-bd-subtle px-3 py-2 text-xs text-tx-primary hover:bg-hover disabled:opacity-50";
-const initialTarget = { distribution: "", host: "", user: "", port: "22", hostKey: "", cwd: "", executable: "/usr/local/bin/pragent-cli" };
+const initialTarget = { distribution: "", host: "", user: "", port: "22", hostKey: "", os: "linux" as "linux" | "windows", authMethod: "key" as "key" | "password", password: "", cwd: "", executable: "/usr/local/bin/pragent-cli" };
 const wslFields = ["distribution", "cwd", "executable"] as const;
 const sshFields = ["host", "user", "port", "hostKey", "cwd", "executable"] as const;
 const fieldLabel = {
@@ -93,9 +93,22 @@ export default function RemoteWorkspaceDialog({ mode, onClose }: { mode: "wsl" |
       if (mode === "ssh" && (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535)) {
         throw new Error(t("remote.ssh.port"));
       }
-      const next = mode === "wsl"
-        ? await api.remoteWorkspaceConnectWsl({ distribution: distribution.trim(), cwd: cwd.trim(), executable: executable.trim() } satisfies WslWorkspaceTarget)
-        : await api.remoteWorkspaceConnectSsh({ host: host.trim(), user: user.trim(), port: parsedPort, hostKey: hostKey.trim(), cwd: cwd.trim(), executable: executable.trim() } satisfies SshWorkspaceTarget);
+      let next: RemoteWorkspaceConnection;
+      if (mode === "wsl") {
+        next = await api.remoteWorkspaceConnectWsl({ distribution: distribution.trim(), cwd: cwd.trim(), executable: executable.trim() } satisfies WslWorkspaceTarget);
+      } else {
+        const sshTarget: SshWorkspaceTarget = {
+          host: host.trim(), user: user.trim(), port: parsedPort, hostKey: hostKey.trim(),
+          os: target.os, authMethod: target.authMethod,
+          ...(target.authMethod === "password" ? { password: target.password } : {}),
+          cwd: cwd.trim(), executable: executable.trim(),
+        };
+        try {
+          next = await api.remoteWorkspaceConnectSsh(sshTarget);
+        } finally {
+          setTarget((old) => ({ ...old, password: "" }));
+        }
+      }
       if (closed.current) {
         await api.remoteWorkspaceDisconnect(next.connectionId);
         return;
@@ -196,6 +209,24 @@ export default function RemoteWorkspaceDialog({ mode, onClose }: { mode: "wsl" |
         </header>
         <div className="space-y-4 p-4">
           <form onSubmit={(event) => void connect(event)} className="space-y-3">
+            {mode === "ssh" && (
+              <fieldset disabled={busy || Boolean(connection)} className="grid gap-3 sm:grid-cols-2">
+                <label className="space-y-1 text-xs text-tx-secondary">
+                  <span>{t("remote.ssh.remoteOs")}</span>
+                  <select className={inputClass} value={target.os}
+                    onChange={(event) => setTarget((old) => ({ ...old, os: event.target.value as "linux" | "windows", cwd: "", executable: event.target.value === "windows" ? "C:\\Program Files\\PRAgent\\pragent-cli.exe" : "/usr/local/bin/pragent-cli" }))}>
+                    <option value="linux">Linux</option><option value="windows">Windows</option>
+                  </select>
+                </label>
+                <label className="space-y-1 text-xs text-tx-secondary">
+                  <span>{t("remote.ssh.authentication")}</span>
+                  <select className={inputClass} value={target.authMethod}
+                    onChange={(event) => setTarget((old) => ({ ...old, authMethod: event.target.value as "key" | "password", password: "" }))}>
+                    <option value="key">{t("remote.ssh.keyAuth")}</option><option value="password">{t("remote.ssh.passwordAuth")}</option>
+                  </select>
+                </label>
+              </fieldset>
+            )}
             <fieldset disabled={busy || Boolean(connection)} className="grid gap-3 sm:grid-cols-2">
               {(mode === "wsl" ? wslFields : sshFields).map((field) => (
                 <label key={field} className="space-y-1 text-xs text-tx-secondary">
@@ -208,7 +239,15 @@ export default function RemoteWorkspaceDialog({ mode, onClose }: { mode: "wsl" |
                     onChange={(event) => setTarget((old) => ({ ...old, [field]: event.target.value }))} />
                 </label>
               ))}
+              {mode === "ssh" && target.authMethod === "password" && (
+                <label className="space-y-1 text-xs text-tx-secondary">
+                  <span>{t("remote.ssh.password")}</span>
+                  <input className={inputClass} value={target.password} required type="password" autoComplete="new-password" maxLength={1023}
+                    onChange={(event) => setTarget((old) => ({ ...old, password: event.target.value }))} />
+                </label>
+              )}
             </fieldset>
+            {mode === "ssh" && <p className="text-xs text-tx-tertiary">{t(target.os === "windows" ? "remote.ssh.windowsPathHelp" : "remote.ssh.linuxPathHelp")}</p>}
             <div className="flex items-center gap-2">
               <button className={buttonClass} type="submit" disabled={busy}>{t(hasConnected ? "remote.wsl.reconnect" : "remote.wsl.connect")}</button>
               {connection && <button className={buttonClass} type="button" disabled={busy} onClick={() => void disconnect()}>{t("remote.wsl.disconnect")}</button>}

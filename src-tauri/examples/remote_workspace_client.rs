@@ -45,7 +45,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             assert!(first.identity().is_err());
             let second = pinned.connect().await?;
             assert_eq!(second.identity()?.cwd, before);
-            let command = pinned.terminal();
+            let (command, _, _askpass) = pinned.terminal().await?;
             let _keep_pin = pinned;
             let mut second = second;
             verify(&mut second, command, cwd, file).await?;

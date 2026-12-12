@@ -1263,6 +1263,9 @@ export interface SshWorkspaceTarget {
   user: string;
   port: number;
   hostKey: string;
+  os: "linux" | "windows";
+  authMethod: "key" | "password";
+  password?: string;
   cwd: string;
   executable: string;
 }
