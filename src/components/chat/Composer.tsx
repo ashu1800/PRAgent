@@ -3,6 +3,7 @@ import {
   ArrowUp,
   AtSign,
   Check,
+  ChevronRight,
   Compass,
   Eye,
   EyeOff,
@@ -12,6 +13,7 @@ import {
   Minimize2,
   Plus,
   NotebookPen,
+  Paperclip,
   Shield,
   ShieldAlert,
   ShieldCheck,
@@ -122,10 +124,15 @@ export const Composer: React.FC<ComposerProps> = ({
   const [permMenuOpen, setPermMenuOpen] = useState(false);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [draftShelfOpen, setDraftShelfOpen] = useState(false);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const draftScope = cwd || sessionId || HERO_DRAFT_SCOPE;
   useEffect(() => {
     setDraftShelfOpen(false);
   }, [draftScope, sessionId]);
+  useEffect(() => {
+    // The submenu belongs to one menu session: collapse it whenever the menu closes.
+    if (!plusMenuOpen) setAttachMenuOpen(false);
+  }, [plusMenuOpen]);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [editorExpanded, setEditorExpanded] = useState(false);
   const [hoverDismissTick, setHoverDismissTick] = useState(0);
@@ -456,81 +463,84 @@ export const Composer: React.FC<ComposerProps> = ({
             onClick={(e) => e.stopPropagation()}
             className="dsw-composer-menu pragent-animate-popover absolute bottom-full left-0 z-40 mb-2 w-[244px] max-w-[calc(100vw-2rem)] text-xs"
           >
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setPlusMenuOpen(false);
-                fileInputRef.current?.click();
-              }}
-              className="dsw-composer-menu-item cursor-pointer"
-            >
-              <span className="dsw-composer-menu-main">
-                <span className="dsw-composer-menu-icon">
-                  <ImageIcon className="h-3.5 w-3.5" strokeWidth={1.6} />
+            {/* The submenu sits next to its menuitem, so the pair needs a presentational wrapper:
+                a `menu` may only own menuitem / group / separator elements. */}
+            <div role="none">
+              <button
+                type="button"
+                role="menuitem"
+                aria-haspopup="menu"
+                aria-expanded={attachMenuOpen}
+                data-selected={attachMenuOpen ? "true" : undefined}
+                onClick={() => setAttachMenuOpen((open) => !open)}
+                className="dsw-composer-menu-item cursor-pointer"
+              >
+                <span className="dsw-composer-menu-main">
+                  <span className="dsw-composer-menu-icon">
+                    <Paperclip className="h-3.5 w-3.5" strokeWidth={1.6} />
+                  </span>
+                  <span className="truncate">{t("composer.attach")}</span>
                 </span>
-                <span className="truncate">{t("composer.attachImage")}</span>
-              </span>
-            </button>
+                <ChevronRight
+                  className={`h-3.5 w-3.5 shrink-0 text-tx-muted transition-transform duration-150 ${
+                    attachMenuOpen ? "rotate-90" : ""
+                  }`}
+                  aria-hidden="true"
+                />
+              </button>
 
-            <button
-              type="button"
-              role="menuitem"
-              disabled={!cwd}
-              onClick={() => {
-                setPlusMenuOpen(false);
-                const next = !text
-                  ? "@"
-                  : /\s$/.test(text)
-                    ? `${text}@`
-                    : `${text} @`;
-                setText(next);
-                requestAnimationFrame(() => {
-                  const ed = editorRef.current;
-                  if (ed) {
-                    ed.focus();
-                    replaceComposerEditor(ed, next, next.length);
-                  }
-                });
-              }}
-              className="dsw-composer-menu-item cursor-pointer"
-            >
-              <span className="dsw-composer-menu-main">
-                <span className="dsw-composer-menu-icon">
-                  <AtSign className="h-3.5 w-3.5" strokeWidth={1.6} />
-                </span>
-                <span className="truncate">{t("composer.insertMention")}</span>
-              </span>
-              <kbd className="dsw-composer-menu-kbd">@</kbd>
-            </button>
+              {attachMenuOpen && (
+                <div role="menu" className="ml-3 border-l-[0.5px] border-bd-subtle pl-1">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={!cwd}
+                    onClick={() => {
+                      setPlusMenuOpen(false);
+                      const next = !text
+                        ? "@"
+                        : /\s$/.test(text)
+                          ? `${text}@`
+                          : `${text} @`;
+                      setText(next);
+                      requestAnimationFrame(() => {
+                        const ed = editorRef.current;
+                        if (ed) {
+                          ed.focus();
+                          replaceComposerEditor(ed, next, next.length);
+                        }
+                      });
+                    }}
+                    className="dsw-composer-menu-item cursor-pointer"
+                  >
+                    <span className="dsw-composer-menu-main">
+                      <span className="dsw-composer-menu-icon">
+                        <AtSign className="h-3.5 w-3.5" strokeWidth={1.6} />
+                      </span>
+                      <span className="truncate">{t("composer.insertMention")}</span>
+                    </span>
+                    <kbd className="dsw-composer-menu-kbd">@</kbd>
+                  </button>
 
-            <button
-              type="button"
-              role="menuitem"
-              disabled={Boolean(text.trim()) && !text.startsWith("/")}
-              onClick={() => {
-                setPlusMenuOpen(false);
-                suppressSlashAcRef.current = false;
-                const next = text.startsWith("/") && !text.includes("\n") ? text : "/";
-                setText(next);
-                requestAnimationFrame(() => {
-                  const ed = editorRef.current;
-                  if (ed) {
-                    ed.focus();
-                    replaceComposerEditor(ed, next, next.length);
-                  }
-                });
-              }}
-              className="dsw-composer-menu-item cursor-pointer"
-            >
-              <span className="dsw-composer-menu-main">
-                <span className="dsw-composer-menu-icon">
-                  <Terminal className="h-3.5 w-3.5" strokeWidth={1.6} />
-                </span>
-                <span className="truncate">{t("composer.insertCommand")}</span>
-              </span>
-              <kbd className="dsw-composer-menu-kbd">/</kbd>
-            </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setPlusMenuOpen(false);
+                      fileInputRef.current?.click();
+                    }}
+                    className="dsw-composer-menu-item cursor-pointer"
+                  >
+                    <span className="dsw-composer-menu-main">
+                      <span className="dsw-composer-menu-icon">
+                        <ImageIcon className="h-3.5 w-3.5" strokeWidth={1.6} />
+                      </span>
+                      <span className="truncate">{t("composer.attachImage")}</span>
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
 
             <button type="button" role="menuitem" disabled={!hasDraft} onClick={() => moveDraft()}
               className="dsw-composer-menu-item cursor-pointer disabled:opacity-40">
@@ -566,28 +576,6 @@ export const Composer: React.FC<ComposerProps> = ({
               </span>
             </button>
 
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setPlusMenuOpen(false);
-                useAppStore.getState().setActiveWorkbenchTab("purge");
-              }}
-              className="dsw-composer-menu-item cursor-pointer"
-              data-tone={purgeActiveLabel ? "success" : undefined}
-            >
-              <span className="dsw-composer-menu-main">
-                <span className="dsw-composer-menu-icon">
-                  <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.6} />
-                </span>
-                <span className="truncate">{t("composer.purgeMenu")}</span>
-              </span>
-              {purgeActiveLabel && (
-                <span className="shrink-0 rounded bg-success-bg px-1.5 py-0.5 text-[10px] font-medium text-success">
-                  {t("composer.purgeActiveTag")}
-                </span>
-              )}
-            </button>
           </div>
       )}
     </div>

@@ -318,15 +318,13 @@ export const TitleBar: React.FC = () => {
     <div
       data-tauri-drag-region="deep"
       data-titlebar-chrome="true"
-      className="relative flex h-[var(--ui-titlebar-h)] shrink-0 items-center bg-canvas select-none z-[45]"
+      className="relative flex h-[var(--ui-titlebar-h)] shrink-0 items-center bg-sidebar select-none z-[45]"
     >
       {remoteWorkspace && <Suspense fallback={null}><RemoteWorkspaceDialog key={remoteWorkspace} mode={remoteWorkspace} onClose={() => setRemoteWorkspace(undefined)} /></Suspense>}
-      {/* Left segment matches sidebar width & surface */}
+      {/* Left segment matches sidebar width & the app backdrop */}
       <div
-        className={`flex h-full shrink-0 items-center gap-0.5 pl-3 pr-2 ${
-          sidebarCollapsed
-            ? "bg-canvas"
-            : "max-md:bg-canvas md:bg-sidebar md:w-[var(--ui-sidebar-w)] md:dsw-shadow-sidebar-md z-10"
+        className={`flex h-full shrink-0 items-center gap-0.5 bg-sidebar pl-3 pr-2 ${
+          sidebarCollapsed ? "" : "md:w-[var(--ui-sidebar-w)]"
         }`}
       >
         <div ref={appMenuRef} className="relative">
@@ -623,8 +621,8 @@ export const TitleBar: React.FC = () => {
         </div>
       </div>
 
-      {/* Right segment matches main canvas surface */}
-      <div className="flex h-full min-w-0 flex-1 items-center justify-between bg-canvas pl-3 pr-0">
+      {/* Right segment sits on the app backdrop, outside the content card */}
+      <div className="flex h-full min-w-0 flex-1 items-center justify-between bg-sidebar pl-3 pr-0">
       {hasSession && (
         <div ref={titleMenuRef} className="relative min-w-0">
           {renaming ? (

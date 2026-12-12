@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useI18n } from "@/lib/i18n";
+import { Select } from "@/components/ui/Select";
 import type { ApiProtocol, ModelDefinition, ProviderConfig } from "@/types/ipc";
 import { ProviderDialog, PROVIDER_DIALOG_PRIMARY, PROVIDER_DIALOG_SECONDARY } from "./ProviderDialog";
 import { ModelCatalogEditor, validModelCompactionBudget } from "./ModelCatalogEditor";
@@ -204,9 +205,9 @@ export function AddProviderDialog({ providers, onCreate, onSaveKey, onCreated, o
         </label>
         <label className={LABEL_CLASS}>
           <span>{t("models.apiProtocol")}</span>
-          <select value={protocol} onChange={(event) => setProtocol(event.target.value as ApiProtocol)} className={FIELD_CLASS}>
+          <Select value={protocol} ariaLabel={t("models.apiProtocol")} onChange={(value) => setProtocol(value as ApiProtocol)} className={FIELD_CLASS}>
             {PROTOCOL_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-          </select>
+          </Select>
         </label>
         <label className={LABEL_CLASS}>
           <span>{t("models.apiKeyOptional")}</span>

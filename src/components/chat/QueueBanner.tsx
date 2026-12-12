@@ -22,7 +22,6 @@ function SessionQueue() {
   const isRunning = useSessionStore((s) => s.isRunning);
   const workspaceAvailable = useSessionStore((s) => !s.current?.worktreeUnavailable);
   const sendRecovered = useSessionStore((s) => s.sendRecovered);
-  const discardRecovered = useSessionStore((s) => s.discardRecovered);
   const restoreQueued = useSessionStore((s) => s.restoreQueued);
   const updateQueued = useSessionStore((s) => s.updateQueued);
   const { t } = useI18n();
@@ -138,12 +137,12 @@ function SessionQueue() {
           </button>
           <button
             type="button"
-            onClick={() => void submit(() => isRecovered ? discardRecovered(mode, item.id) : restoreQueued(mode, item.id))}
+            onClick={() => void submit(() => restoreQueued(mode, item.id))}
             disabled={pending || editing}
-            data-action={isRecovered ? "danger" : "accent"}
+            data-action="accent"
             className="queue-action"
-            aria-label={t(isRecovered ? "queue.discardRecovered" : "queue.cancelRestore")}
-            title={t(isRecovered ? "queue.discardRecovered" : "queue.cancelRestore")}
+            aria-label={t("queue.cancelRestore")}
+            title={t("queue.cancelRestore")}
           >
             <X className="size-3.5" />
           </button>

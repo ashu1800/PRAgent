@@ -4,6 +4,7 @@ import { useConfigStore } from "@/stores/useConfigStore";
 import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
 import { ToggleSwitch } from "@/components/ui/FormControls";
+import { Select } from "@/components/ui/Select";
 import type {
   AuthStatusEntry,
   PiSettings,
@@ -222,15 +223,15 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
                 {t("settings.webSearchEngine")}
               </div>
             </div>
-            <select
-              aria-label={t("settings.webSearchEngine")}
+            <Select
+              ariaLabel={t("settings.webSearchEngine")}
               disabled={saving}
               value={engine}
-              onChange={(e) => {
+              onChange={(value) => {
                 setTestReport(null);
-                void patchWebSearch({ engine: e.target.value as WebSearchEngine });
+                void patchWebSearch({ engine: value as WebSearchEngine });
               }}
-              className="w-64 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-[12px] text-tx-primary outline-none focus:border-accent"
+              className="w-64 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-[12px] text-tx-primary outline-none focus:border-accent disabled:opacity-60"
             >
               <option value="auto">{t("settings.webSearchEngine.auto")}</option>
               <option value="bing">{t("settings.webSearchEngine.bing")}</option>
@@ -241,7 +242,7 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
               <option value="serper">{t("settings.webSearchEngine.serper")}</option>
               <option value="exa">{t("settings.webSearchEngine.exa")}</option>
               <option value="searxng">{t("settings.webSearchEngine.searxng")}</option>
-            </select>
+            </Select>
           </div>
 
           {/* Fallback toggle */}

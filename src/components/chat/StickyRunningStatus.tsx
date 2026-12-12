@@ -5,6 +5,7 @@ import { useI18n } from "@/lib/i18n";
 import { useBashJobs } from "@/hooks/useBashJobs";
 import { isMotionReduced } from "@/lib/motion";
 import { bashCommandTitle } from "@/lib/agentHelpers";
+import { subagentToolLabel } from "@/lib/toolSummary";
 import { extractFileName } from "@/lib/filePresentation";
 import { extractToolFilePath } from "@/lib/fileRowMerge";
 import {
@@ -360,6 +361,13 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visibl
           target: desc || t("chat.status.commandFallback"),
         });
       }
+      if (name === "wait_agent") {
+        // Say what the wait is actually for instead of the raw tool name.
+        if (runningJobCount > 0) return t("chat.wait.backgroundJobs", { count: runningJobCount });
+        if (runningSubagents > 0) return t("chat.wait.subagents", { count: runningSubagents });
+      }
+      const subagentLabel = subagentToolLabel(name, t);
+      if (subagentLabel) return subagentLabel;
       return t("chat.status.runningTool", { target: runningTool.toolName });
     }
 

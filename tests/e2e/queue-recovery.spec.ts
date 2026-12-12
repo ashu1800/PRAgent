@@ -30,8 +30,10 @@ test("saved queue stays in its session and sends only the selected item", async 
   await expect(page.getByText("审阅后手动发送", { exact: true })).toBeVisible();
   await expect(queue.getByText("之前保存的追问", { exact: true })).toBeVisible();
   await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns)).toBe(0);
-  await queue.getByRole("button", { name: "丢弃未发送消息" }).click();
+  // Closing an unsent message retracts it into the composer instead of discarding it.
+  await queue.getByRole("button", { name: "取消并恢复到输入框" }).click();
   await expect(queue).toHaveCount(0);
+  await expect(page.locator("[data-composer-input]")).toHaveText("之前保存的追问");
   await other.click();
   await original.click();
   await expect(queue).toHaveCount(0);

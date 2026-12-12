@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { pickOption } from "./select-helpers";
 
 async function openChanges(page: Page, git: "review" | "stale" | "hunks") {
   await page.goto(`/?scenario=session&git=${git}`);
@@ -61,7 +62,7 @@ test("locates a selected hunk and adds only its reference to the unsent chat dra
   const composer = page.locator("[data-composer-input]");
   await composer.fill("原有草稿");
   await expect(page.getByText("notes from the worktree")).toBeVisible();
-  await page.getByLabel("差异块", { exact: true }).selectOption("1");
+  await pickOption(page, page.getByRole("combobox", { name: "差异块", exact: true }), "1");
   await expect(page.getByText("second section of notes")).toBeVisible();
   await expect(page.getByText("notes from the worktree")).toHaveCount(0);
   await page.getByRole("button", { name: "引用到草稿" }).click();

@@ -290,7 +290,7 @@ export const AppShell: React.FC = () => {
       {/* Main Body */}
       <div className="relative flex flex-1 min-h-0 overflow-hidden">
         {/* Desktop Left Sidebar */}
-        <div className="relative z-10 hidden md:flex shrink-0">
+        <div className="pragent-desktop-sidebar relative z-10 hidden md:flex shrink-0">
           <LeftSidebar />
         </div>
 
@@ -307,10 +307,12 @@ export const AppShell: React.FC = () => {
           </div>
         )}
 
-        {/* Center Canvas (borderless against sidebar; background contrast only) */}
-        <div className="relative flex flex-1 min-w-0 flex-col bg-canvas overflow-hidden">
-          <div className="flex min-h-0 min-w-0 flex-1">
-            <ChatView isHeroPhase={isHeroPhase} />
+        {/* Center Canvas: inset card floating on the app backdrop (gutter + rounded corners + hairline border) */}
+        <div className="relative flex flex-1 min-w-0 flex-col p-2">
+          <div className="relative flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden rounded-[var(--ui-radius-canvas)] border border-bd-strong bg-canvas">
+            <div className="flex min-h-0 min-w-0 flex-1">
+              <ChatView isHeroPhase={isHeroPhase} />
+            </div>
           </div>
         </div>
 

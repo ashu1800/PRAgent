@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { pickOption } from "./select-helpers";
 
 async function openTasks(page: Page) {
   const tab = page.getByRole("tab", { name: "任务", exact: true });
@@ -96,7 +97,7 @@ test("task artifacts are explicit, scoped to the task, and open via the workbenc
   const timeline = page.locator("article").getByRole("region", { name: "任务收据" });
   await timeline.getByRole("button", { name: "任务收据" }).click();
   await timeline.getByRole("button", { name: "关联产物" }).click();
-  await timeline.getByLabel("类型").selectOption("link");
+  await pickOption(page, timeline.getByRole("combobox", { name: "类型", exact: true }), "link");
   await timeline.getByLabel("产物名称").fill("审查记录");
   await timeline.getByLabel("链接地址").fill("https://example.invalid/review#summary");
   await timeline.getByRole("button", { name: "保存关联" }).click();

@@ -12,6 +12,7 @@ import { useSessionStore } from "@/stores/useSessionStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { appToast } from "@/lib/toast";
 import type { PluginInfo } from "@/lib/plugins";
+import { Select } from "@/components/ui/Select";
 
 const DATA_RENDER_LIMIT = 20_000;
 
@@ -286,13 +287,13 @@ export const PluginsTab: React.FC = () => {
                       {t("plugins.wb.commands")}
                     </p>
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <select
+                      <Select
                         value={selectedCommand}
-                        aria-label={t("plugins.wb.selectCommand")}
-                        onChange={(e) =>
+                        ariaLabel={t("plugins.wb.selectCommand")}
+                        onChange={(value) =>
                           setCommandSelection((prev) => ({
                             ...prev,
-                            [plugin.id]: e.target.value,
+                            [plugin.id]: value,
                           }))
                         }
                         className="min-w-0 max-w-[220px] flex-1 rounded-lg border border-bd-subtle bg-composer px-2 py-1 text-[11.5px] text-tx-primary outline-none focus:border-accent"
@@ -302,7 +303,7 @@ export const PluginsTab: React.FC = () => {
                             {command.title} ({command.id})
                           </option>
                         ))}
-                      </select>
+                      </Select>
                       <input
                         type="text"
                         value={args}

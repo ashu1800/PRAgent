@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { Checkbox } from "@/components/ui/FormControls";
+import { Select } from "@/components/ui/Select";
 import { appToast } from "@/lib/toast";
 import { useI18n } from "@/lib/i18n";
 import { useFocusTrap } from "@/lib/useFocusTrap";
@@ -277,18 +278,17 @@ export const SessionImportModal: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2">
             <label className="inline-flex items-center gap-1.5 text-[11.5px] text-tx-secondary">
               <span>{t("sessionImport.target")}</span>
-              <select
+              <Select
                 value={target}
-                onChange={(event) =>
-                  setTarget(event.target.value === "current" ? "current" : "original")
-                }
+                ariaLabel={t("sessionImport.target")}
+                onChange={(value) => setTarget(value === "current" ? "current" : "original")}
                 className="rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2 py-1 text-[11.5px] text-tx-primary"
               >
                 <option value="original">{t("sessionImport.targetOriginal")}</option>
                 {currentCwd ? (
                   <option value="current">{t("sessionImport.targetCurrent")}</option>
                 ) : null}
-              </select>
+              </Select>
             </label>
             <button
               type="button"

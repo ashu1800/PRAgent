@@ -4,7 +4,9 @@ use serde_json::{json, Value};
 
 use crate::agent::runner::AgentRunOptions;
 use crate::agent::state::{ActiveRunHandle, AppRuntimeState};
-use crate::subagent::{SubagentMode, SubagentStartSpec};
+use crate::subagent::{
+    SubagentMode, SubagentStartSpec, WaitAgentOutcome, WAIT_AGENT_DEFAULT_TIMEOUT_MS,
+};
 use crate::tools::ToolExecutionOutput;
 
 fn ok_text(text: impl Into<String>, details: Option<Value>) -> ToolExecutionOutput {
@@ -167,7 +169,7 @@ pub async fn execute_subagent_tool(
         }
         "wait_agent" => {
             let timeout_ms = match args.get("timeout_ms") {
-                None | Some(Value::Null) => 60_000u64,
+                None | Some(Value::Null) => WAIT_AGENT_DEFAULT_TIMEOUT_MS,
                 Some(Value::Number(n)) => match n.as_u64() {
                     Some(v) if (10_000..=3_600_000).contains(&v) => v,
                     _ => {
@@ -182,18 +184,26 @@ pub async fn execute_subagent_tool(
                     );
                 }
             };
+            // Nothing running can ever notify this caller (no live subagents, no background
+            // jobs that report back), so waiting would only stall the run until the timeout.
+            let may_be_woken = state.subagents.has_active_children(session_id)
+                || state.jobs.has_active_wake_jobs(session_id, &handle.run_id);
             match state
                 .subagents
-                .wait_agent(session_id, timeout_ms, handle.cancel.clone())
+                .wait_agent(session_id, timeout_ms, handle.cancel.clone(), may_be_woken)
                 .await
             {
-                Ok(true) => ok_text(
+                Ok(WaitAgentOutcome::InputReady) => ok_text(
+                    "subagent update ready",
+                    Some(json!({ "timedOut": false, "timeoutMs": timeout_ms })),
+                ),
+                Ok(WaitAgentOutcome::TimedOut) => ok_text(
                     format!("timed out after {timeout_ms}ms"),
                     Some(json!({ "timedOut": true, "timeoutMs": timeout_ms })),
                 ),
-                Ok(false) => ok_text(
-                    "subagent update ready",
-                    Some(json!({ "timedOut": false, "timeoutMs": timeout_ms })),
+                Ok(WaitAgentOutcome::NothingToWaitFor) => ok_text(
+                    "nothing to wait for: no running subagents or background jobs",
+                    Some(json!({ "nothingToWaitFor": true, "timeoutMs": timeout_ms })),
                 ),
                 Err(e) => err_text(e),
             }

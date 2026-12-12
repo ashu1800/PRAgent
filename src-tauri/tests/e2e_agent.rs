@@ -4742,6 +4742,121 @@ async fn e2e_subagent_parallel_spawn_settlement_wait_and_cold_resume() {
     let _ = std::fs::remove_dir_all(base);
 }
 
+/// `wait_agent` must not sleep to its 60s default timeout when nothing is running that could
+/// ever wake the caller (no live subagents, no background jobs that report back).
+#[tokio::test]
+async fn e2e_wait_agent_returns_immediately_when_nothing_can_wake_the_caller() {
+    use pragent_lib::config::settings::SubagentSettings;
+
+    let (base, agent_dir, ws) = new_temp_env("wait_agent_idle");
+    let server = MockServer::start(vec![
+        openai_chat_tool_sse(vec![("tc_wait", "wait_agent", json!({}))]),
+        openai_chat_text_sse("Nothing was running, so I did not wait."),
+    ])
+    .await;
+
+    write_mock_provider_config(
+        &agent_dir,
+        "mock-oai",
+        &server.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "gpt-mock",
+        128_000,
+    );
+
+    let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
+    std::fs::create_dir_all(paths.sessions_dir()).unwrap();
+    save_settings(
+        &paths.global_settings_path(),
+        &PiSettings {
+            subagent: Some(SubagentSettings {
+                enabled: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let sess_dir = paths.sessions_dir();
+    let mgr = SessionManager::create_with_options(
+        &ws,
+        Some(&sess_dir),
+        true,
+        "mock-oai",
+        "gpt-mock",
+        ThinkingLevel::Off,
+        None,
+    )
+    .unwrap();
+    let sid = mgr.header.id.clone();
+    let state = Arc::new(AppRuntimeState::new());
+    let session_arc = Arc::new(tokio::sync::Mutex::new(mgr));
+    state.sessions.insert(sid.clone(), Arc::clone(&session_arc));
+    let handle = ActiveRunHandle::new("r_wait_idle".to_string());
+    state.active_runs.insert(sid.clone(), handle.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    tokio::spawn(start_agent_run_with_sink(
+        Arc::clone(&state),
+        Arc::clone(&session_arc),
+        sid.clone(),
+        "r_wait_idle".to_string(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "Wait for anything".to_string(),
+            }],
+            timestamp: Utc::now().timestamp_millis(),
+        },
+        handle,
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir),
+            non_interactive: true,
+            ..Default::default()
+        },
+        EventSink::Channel(tx),
+    ));
+
+    let mut finished_status = String::new();
+    let mut tool_errors = 0usize;
+    let started = std::time::Instant::now();
+    // A guard-less wait would block for the 60s default and blow this 20s budget.
+    let events = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while let Some(ev) = recv_ev(&mut rx).await {
+            match ev {
+                AgentStreamEvent::ToolExecEnd { is_error, .. } => {
+                    if is_error {
+                        tool_errors += 1;
+                    }
+                }
+                AgentStreamEvent::RunFinished { status, .. } => {
+                    finished_status = status;
+                    break;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await;
+    assert!(
+        events.is_ok(),
+        "wait_agent must not sleep to its 60s default timeout when nothing can wake the caller"
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    assert_eq!(finished_status, "completed");
+    assert_eq!(tool_errors, 0);
+
+    let recorded = server.requests.lock().await;
+    assert_eq!(recorded.len(), 2);
+    assert!(
+        recorded[1].to_string().contains("nothing to wait for"),
+        "second request must carry the nothing-to-wait-for tool result: {}",
+        recorded[1]
+    );
+
+    let _ = std::fs::remove_dir_all(base);
+}
+
 #[tokio::test]
 async fn e2e_subagent_fork_prefix_isolation_depth_cap_and_permissions() {
     use pragent_lib::config::settings::SubagentSettings;

@@ -14,6 +14,7 @@ import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
 import { useAppStore } from "@/stores/useAppStore";
 import { Checkbox } from "@/components/ui/FormControls";
+import { Select } from "@/components/ui/Select";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { McpAppPreviews } from "./McpAppPreviews";
@@ -493,16 +494,15 @@ export const McpSettings: React.FC = () => {
             </label>
             <label className="block text-[11px] text-tx-secondary">
               <span className="mb-1 block">{t("mcp.transport")}</span>
-              <select
+              <Select
                 value={draft.transport}
-                onChange={(event) =>
-                  setDraft({ ...draft, transport: event.target.value as Transport })
-                }
+                ariaLabel={t("mcp.transport")}
+                onChange={(value) => setDraft({ ...draft, transport: value as Transport })}
                 className="w-full rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 text-xs focus:border-bd-focus focus:outline-none"
               >
                 <option value="stdio">stdio</option>
                 <option value="http">Streamable HTTP</option>
-              </select>
+              </Select>
             </label>
           </div>
 
@@ -578,9 +578,9 @@ export const McpSettings: React.FC = () => {
                     <p className="text-[12px] text-tx-muted">{t("mcp.oauthHelp")}</p>
                     <label className="block space-y-1 text-[12px] text-tx-secondary">
                       <span className="block">{t("mcp.oauthClientMethod")}</span>
-                      <select value={draft.oauthMethod} onChange={(event) => setDraft({ ...draft, oauthMethod: event.currentTarget.value as McpClientAuthMethod })} className={OAUTH_INPUT}>
+                      <Select value={draft.oauthMethod} ariaLabel={t("mcp.oauthClientMethod")} onChange={(value) => setDraft({ ...draft, oauthMethod: value as McpClientAuthMethod })} className={OAUTH_INPUT} optionClassName="font-mono">
                         {CLIENT_AUTH_METHODS.map((method) => <option key={method} value={method}>{method === "none" ? t("mcp.oauthPublicClient") : method}</option>)}
-                      </select>
+                      </Select>
                     </label>
                     <div className="grid gap-2 sm:grid-cols-2">
                       <label className="space-y-1 text-[12px] text-tx-secondary">
@@ -636,13 +636,14 @@ export const McpSettings: React.FC = () => {
           </div>
           <label className="block text-[12px] text-tx-secondary">
             <span className="mb-1 block">{t("mcp.defaultToolExposure")}</span>
-            <select
+            <Select
               value={draft.defaultToolExposure}
-              onChange={(event) => setDraft({ ...draft, defaultToolExposure: event.currentTarget.value as McpToolExposure })}
+              ariaLabel={t("mcp.defaultToolExposure")}
+              onChange={(value) => setDraft({ ...draft, defaultToolExposure: value as McpToolExposure })}
               className="rounded-lg border border-bd-subtle bg-canvas px-2 py-1.5 text-tx-primary focus-visible:ring-2 focus-visible:ring-accent"
             >
               {EXPOSURES.map((mode) => <option key={mode} value={mode}>{t(`mcp.exposure.${mode}`)}</option>)}
-            </select>
+            </Select>
             <span className="mt-1 block text-tx-muted">{t("mcp.exposureHelp")}</span>
           </label>
 
@@ -821,19 +822,18 @@ export const McpSettings: React.FC = () => {
                           <span className="min-w-0 flex-1 basis-36 break-all font-mono text-[12px] text-tx-primary" title={tool.description}>
                             {tool.name}
                           </span>
-                          <select
-                            aria-label={t("mcp.toolExposure", { name: tool.name })}
+                          <Select
+                            ariaLabel={t("mcp.toolExposure", { name: tool.name })}
                             disabled={busyId !== null || draft !== null}
                             value={state.config.mcpServers[server.id]?.toolExposure?.[tool.name] ?? "default"}
-                            onChange={(event) => {
-                              const value = event.currentTarget.value;
+                            onChange={(value) => {
                               void setExposure(server.id, tool.name, value === "default" ? null : value as McpToolExposure);
                             }}
                             className="max-w-full rounded-lg border border-bd-subtle bg-canvas px-2 py-1.5 text-[12px] text-tx-primary focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
                           >
                             <option value="default">{t("mcp.exposure.inherit", { mode: t(`mcp.exposure.${state.config.mcpServers[server.id]?.defaultToolExposure ?? "direct"}`) })}</option>
                             {EXPOSURES.map((mode) => <option key={mode} value={mode}>{t(`mcp.exposure.${mode}`)}</option>)}
-                          </select>
+                          </Select>
                         </li>
                       ))}
                     </ul>

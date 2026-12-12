@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { FileText, Link2, Plus, X } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useI18n } from "@/lib/i18n";
+import { Select } from "@/components/ui/Select";
 import { api } from "@/lib/tauri";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import { useAppStore } from "@/stores/useAppStore";
@@ -146,13 +147,13 @@ export function TaskArtifacts({ sessionId, target }: { sessionId: string; target
           <fieldset disabled={busy || running} className="space-y-2">
             <label htmlFor={`${id}-kind`} className="block space-y-1">
               <span className="text-tx-secondary">{t("taskArtifacts.kind")}</span>
-              <select id={`${id}-kind`} value={kind} className={input} onChange={(event) => {
-                setKind(event.target.value === "link" ? "link" : "file");
+              <Select id={`${id}-kind`} value={kind} ariaLabel={t("taskArtifacts.kind")} className={input} onChange={(value) => {
+                setKind(value === "link" ? "link" : "file");
                 setAddress("");
               }}>
                 <option value="file">{t("taskArtifacts.file")}</option>
                 <option value="link">{t("taskArtifacts.link")}</option>
-              </select>
+              </Select>
             </label>
             <label htmlFor={`${id}-label`} className="block space-y-1">
               <span className="text-tx-secondary">{t("taskArtifacts.label")}</span>

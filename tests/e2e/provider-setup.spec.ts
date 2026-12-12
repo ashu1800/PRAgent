@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { pickOption } from "./select-helpers";
 
 test("lists enabled providers first and reorders them after switching their status", async ({ page }) => {
   await page.goto("/?scenario=session");
@@ -51,7 +52,7 @@ test("manual provider setup supports model catalog import and creation", async (
   await providerDialog.getByRole("textbox", { name: "Provider ID", exact: true }).fill("ollama-api");
   await providerDialog.getByRole("textbox", { name: "显示名称", exact: true }).fill("Ollama");
   await providerDialog.getByRole("textbox", { name: "API 地址", exact: true }).fill("http://127.0.0.1:11434/v1");
-  await expect(providerDialog.getByRole("combobox", { name: "API 协议", exact: true })).toHaveValue("openai-completions");
+  await expect(providerDialog.getByRole("combobox", { name: "API 协议", exact: true })).toHaveAttribute("data-value", "openai-completions");
   await expect(providerDialog.getByRole("button", { name: "测试连接" })).toHaveCount(0);
   await expect(providerDialog.getByRole("button", { name: "测试生成" })).toHaveCount(0);
   await modelFetch.click();
@@ -258,8 +259,8 @@ test("advanced provider options save headers and protocol compatibility", async 
   await headerName.clear();
   await expect(headerValue).toHaveValue("tenant-a");
   await headerName.fill("X-Gateway");
-  await dialog.getByRole("combobox", { name: "发送 API 密钥认证头" }).selectOption("off");
-  await dialog.getByRole("combobox", { name: "输出 token 参数字段" }).selectOption("max_completion_tokens");
+  await pickOption(page, dialog.getByRole("combobox", { name: "发送 API 密钥认证头" }), "off");
+  await pickOption(page, dialog.getByRole("combobox", { name: "输出 token 参数字段" }), "max_completion_tokens");
   await dialog.getByRole("button", { name: "创建提供商" }).click();
   const editor = page.getByRole("dialog", { name: "编辑提供商 advanced-gw", exact: true });
   await expect(editor).toBeVisible();

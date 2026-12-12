@@ -629,6 +629,11 @@ html[data-window="tray-menu"] #root {
   z-index: 15;
 }
 
+/* 正文区已是带描边的卡片，桌面侧栏不再向画布投影（移动端抽屉仍需要这道边缘）。 */
+.pragent-desktop-sidebar .dsw-shadow-sidebar::after {
+  display: none;
+}
+
 @media (min-width: 768px) {
   .dsw-shadow-sidebar-md {
     position: relative;

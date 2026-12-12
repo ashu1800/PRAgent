@@ -2953,6 +2953,71 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
     assert.equal(flatRunningBash, "正在运行命令 · cd /tmp node - <<'EOF' console.log(1) EOF");
   });
 
+  it("labels subagent control tools instead of falling back to raw tool names", () => {
+    const dict: Record<string, string> = {
+      "tool.subagent.spawn": "委派子智能体",
+      "tool.subagent.sendMessage": "发送智能体消息",
+      "tool.subagent.waitAgent": "等待后台任务或消息",
+      "tool.running.other": "正在执行 {name}",
+      "tool.verb.other": "已执行 {name}",
+    };
+    const t = (key: string, vars?: Record<string, string | number>) => {
+      let out = dict[key] ?? key;
+      if (vars) {
+        for (const [k, v] of Object.entries(vars)) out = out.replace(`{${k}}`, String(v));
+      }
+      return out;
+    };
+
+    // `wait_agent` waits for any new input (background jobs and user steering included),
+    // so it must not be labelled as a subagent-only wait.
+    assert.equal(
+      describeRunningCall(
+        { toolName: "wait_agent", argumentsObj: { timeout_ms: 60000 }, status: "running" },
+        t as never
+      ),
+      "等待后台任务或消息"
+    );
+    assert.equal(
+      describeRunningCall(
+        {
+          toolName: "send_message",
+          argumentsObj: { agent: "alpha", message: "hi" },
+          status: "running",
+        },
+        t as never
+      ),
+      "发送智能体消息 · alpha"
+    );
+    assert.equal(
+      describeRunningCall(
+        {
+          toolName: "subagent",
+          argumentsObj: { description: "Verify edge case X" },
+          status: "running",
+        },
+        t as never
+      ),
+      "委派子智能体 · Verify edge case X"
+    );
+    assert.equal(
+      summarizeCompletedCalls(
+        [{ toolName: "wait_agent", argumentsObj: {}, status: "done" }],
+        t as never,
+        "zh-CN"
+      ),
+      "等待后台任务或消息"
+    );
+    // Unknown tools keep the raw-name fallback.
+    assert.equal(
+      describeRunningCall(
+        { toolName: "mcp__ssh__execute_command", argumentsObj: {}, status: "running" },
+        t as never
+      ),
+      "正在执行 ssh · execute_command"
+    );
+  });
+
   it("folds leading live streaming tool calls into the trailing persisted process segment", () => {
     const persisted = [
       {

@@ -226,10 +226,13 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/?scenario=session");
 
-    // The panel remains available from the composer actions menu, but is no longer a sidebar tab.
+    // The panel remains available from the composer's /purge command, but is no longer a sidebar tab.
     const openPurgePanel = async () => {
-      await page.getByRole("button", { name: "快捷输入与模式", exact: true }).click();
-      await page.getByRole("menuitem", { name: "破限开关", exact: true }).click();
+      const editor = page.locator("[data-composer-input]");
+      await editor.click();
+      await editor.fill("/purge");
+      // Control+Enter sends; a bare Enter would pick the highlighted slash-command suggestion instead.
+      await editor.press("Control+Enter");
     };
     await openPurgePanel();
     await expect(page.getByRole("tab", { name: /^破限$|^Purge$/ })).toHaveCount(0);

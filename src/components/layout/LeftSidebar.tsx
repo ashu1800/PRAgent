@@ -54,6 +54,7 @@ import { appAlert, appConfirm, appPrompt } from "@/components/ui/AppDialog";
 import { appToast } from "@/lib/toast";
 import { BrandLogo } from "@/components/ui/BrandLogo";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { Select } from "@/components/ui/Select";
 import { useWorktreeAction } from "@/components/layout/useWorktreeAction";
 import type { SessionSearchFilters, SessionSearchHit, SessionSearchResult, SessionSummary } from "@/types/ipc";
 
@@ -1124,7 +1125,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       } ${
         collapsed
           ? "pointer-events-none invisible overflow-hidden px-0 pt-0 pb-0 opacity-0"
-          : "px-2.5 pt-1.5 pb-2 opacity-100 dsw-shadow-sidebar"
+          : "px-2.5 pt-2 pb-2 opacity-100 dsw-shadow-sidebar"
       }`}
     >
       {!forceExpanded && !collapsed && (
@@ -1224,15 +1225,15 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           </div>
           {searchQuery.trim() && (
             <div className="mt-1.5 space-y-1.5 rounded-xl border border-bd-subtle bg-elevated/65 p-2 text-[11.5px] text-tx-secondary">
-              <div className="relative">
-                <select
-                  aria-label={t("sidebar.searchProject")}
+              <div>
+                <Select
+                  ariaLabel={t("sidebar.searchProject")}
                   value={searchProject}
-                  onChange={(event) => {
-                    setSearchProject(event.currentTarget.value);
+                  onChange={(value) => {
+                    setSearchProject(value);
                     resetSearchResults();
                   }}
-                  className="h-7 w-full appearance-none rounded-lg border border-bd-subtle bg-canvas pl-2 pr-6 text-[11.5px] text-tx-primary focus:outline-none focus-visible:ring-1 focus-visible:ring-accent cursor-pointer"
+                  className="h-7 w-full rounded-lg border border-bd-subtle bg-canvas pl-2 pr-2 text-[11.5px] text-tx-primary focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
                 >
                   <option value="">{t("sidebar.searchAllProjects")}</option>
                   {searchProjects.map(([key, path]) => (
@@ -1240,19 +1241,18 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       {workspaceAliases[key] || path}
                     </option>
                   ))}
-                </select>
-                <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3 w-3 -translate-y-1/2 text-tx-muted" />
+                </Select>
               </div>
               <div className="flex gap-1.5">
-                <div className="relative flex-1 min-w-0">
-                  <select
-                    aria-label={t("sidebar.searchTime")}
-                    value={searchDays}
-                    onChange={(event) => {
-                      setSearchDays(Number(event.currentTarget.value));
+                <div className="flex-1 min-w-0">
+                  <Select
+                    ariaLabel={t("sidebar.searchTime")}
+                    value={String(searchDays)}
+                    onChange={(value) => {
+                      setSearchDays(Number(value));
                       resetSearchResults();
                     }}
-                    className="h-7 w-full appearance-none rounded-lg border border-bd-subtle bg-canvas pl-2 pr-5 text-[11.5px] text-tx-primary focus:outline-none focus-visible:ring-1 focus-visible:ring-accent cursor-pointer"
+                    className="h-7 w-full rounded-lg border border-bd-subtle bg-canvas pl-2 pr-2 text-[11.5px] text-tx-primary focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
                   >
                     <option value="0">{t("sidebar.searchAnyTime")}</option>
                     {[7, 30, 90].map((days) => (
@@ -1260,26 +1260,24 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                         {t("sidebar.searchRecentDays", { days })}
                       </option>
                     ))}
-                  </select>
-                  <ChevronDown className="pointer-events-none absolute right-1.5 top-1/2 h-3 w-3 -translate-y-1/2 text-tx-muted" />
+                  </Select>
                 </div>
-                <div className="relative flex-1 min-w-0">
-                  <select
-                    aria-label={t("sidebar.searchArchive")}
+                <div className="flex-1 min-w-0">
+                  <Select
+                    ariaLabel={t("sidebar.searchArchive")}
                     value={searchArchive}
-                    onChange={(event) => {
-                      setSearchArchive(event.currentTarget.value as SessionSearchFilters["archive"]);
+                    onChange={(value) => {
+                      setSearchArchive(value as SessionSearchFilters["archive"]);
                       resetSearchResults();
                     }}
-                    className="h-7 w-full appearance-none rounded-lg border border-bd-subtle bg-canvas pl-2 pr-5 text-[11.5px] text-tx-primary focus:outline-none focus-visible:ring-1 focus-visible:ring-accent cursor-pointer"
+                    className="h-7 w-full rounded-lg border border-bd-subtle bg-canvas pl-2 pr-2 text-[11.5px] text-tx-primary focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
                   >
                     {(["active", "archived", "all"] as const).map((state) => (
                       <option key={state} value={state}>
                         {t(`sidebar.searchArchive.${state}`)}
                       </option>
                     ))}
-                  </select>
-                  <ChevronDown className="pointer-events-none absolute right-1.5 top-1/2 h-3 w-3 -translate-y-1/2 text-tx-muted" />
+                  </Select>
                 </div>
               </div>
               <div className="flex items-center justify-between gap-2 pt-0.5">

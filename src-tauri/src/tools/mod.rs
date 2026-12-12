@@ -21,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 use crate::config::paths::expand_tilde;
 use crate::error::{AppError, AppResult};
 use crate::llm::{ToolDefinition, ToolResultContentPart};
+use crate::subagent::WAIT_AGENT_DEFAULT_TIMEOUT_MS;
 pub use crate::workspace::format_display_path;
 
 pub const MAX_TOOL_LINES: usize = 2000;
@@ -379,7 +380,7 @@ pub fn subagent_tool_definitions_scoped(
         },
         ToolDefinition {
             name: "wait_agent".to_string(),
-            description: "Wait for input at your next step, including agent messages, completion notifications, and user steering. Returns immediately if new input is pending. `timedOut: false` means new input is pending.".to_string(),
+            description: "Wait for input at your next step, including agent messages, completion notifications, and user steering. Returns immediately if new input is pending (`timedOut: false`), or if nothing is running that could wake you (`nothingToWaitFor: true`).".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -387,7 +388,7 @@ pub fn subagent_tool_definitions_scoped(
                         "type": "integer",
                         "minimum": 10000,
                         "maximum": 3600000,
-                        "description": "Wait duration in milliseconds, from 10000 through 3600000. Defaults to 30000."
+                        "description": format!("Wait duration in milliseconds, from 10000 through 3600000. Defaults to {WAIT_AGENT_DEFAULT_TIMEOUT_MS}.")
                     }
                 }
             }),

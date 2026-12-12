@@ -21,6 +21,7 @@ import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { Checkbox, ToggleSwitch } from "@/components/ui/FormControls";
+import { Select } from "@/components/ui/Select";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { SettingsPageHeader } from "./SettingsPageHeader";
@@ -574,13 +575,14 @@ export const SkillsSettings: React.FC = () => {
               <span className="block text-[11.5px] font-medium text-tx-secondary">
                 {t("skills.form.scope")}
               </span>
-              <select
+              <Select
                 value={draft.scope}
+                ariaLabel={t("skills.form.scope")}
                 disabled={Boolean(draft.originalLocation)}
-                onChange={(e) =>
+                onChange={(value) =>
                   setDraft((d) => ({
                     ...d,
-                    scope: e.target.value === "project" ? "project" : "global",
+                    scope: value === "project" ? "project" : "global",
                   }))
                 }
                 className="w-full rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-[12px] text-tx-primary outline-none focus:border-accent disabled:opacity-60"
@@ -589,7 +591,7 @@ export const SkillsSettings: React.FC = () => {
                 {cwd && (
                   <option value="project">{t("skills.scope.project")} (.pi/skills)</option>
                 )}
-              </select>
+              </Select>
             </label>
           </div>
 
@@ -698,16 +700,15 @@ export const SkillsSettings: React.FC = () => {
             <div className="flex flex-wrap items-center gap-3">
               <label className="inline-flex items-center gap-1.5 text-[11.5px] text-tx-secondary">
                 <span>{t("skills.importModal.targetScope")}</span>
-                <select
+                <Select
                   value={importScope}
-                  onChange={(e) =>
-                    setImportScope(e.target.value === "project" ? "project" : "global")
-                  }
+                  ariaLabel={t("skills.importModal.targetScope")}
+                  onChange={(value) => setImportScope(value === "project" ? "project" : "global")}
                   className="rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2 py-1 text-[11.5px] text-tx-primary"
                 >
                   <option value="global">{t("skills.scope.global")}</option>
                   {cwd && <option value="project">{t("skills.scope.project")}</option>}
-                </select>
+                </Select>
               </label>
 
               <label className="inline-flex items-center gap-1.5 text-[11.5px] text-tx-secondary cursor-pointer">

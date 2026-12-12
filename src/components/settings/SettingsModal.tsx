@@ -40,6 +40,7 @@ import { useI18n } from "@/lib/i18n";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { ToggleSwitch } from "@/components/ui/FormControls";
+import { Select } from "@/components/ui/Select";
 import { ReleaseNotes } from "@/components/ui/ReleaseNotes";
 import { BrandLogo } from "@/components/ui/BrandLogo";
 import { api } from "@/lib/tauri";
@@ -1058,12 +1059,12 @@ export const SettingsModal: React.FC = () => {
                       title={t("settings.compactionModel")}
                       status={t("settings.compactionModelDesc")}
                     >
-                      <select
-                        aria-label={t("settings.compactionModel")}
+                      <Select
+                        ariaLabel={t("settings.compactionModel")}
                         value={compactionModelValue}
-                        onChange={(event) => {
+                        onChange={(value) => {
                           const selected = compactionModelOptions.find(
-                            (option) => option.value === event.currentTarget.value
+                            (option) => option.value === value
                           );
                           void updateGlobal({
                             compaction: {
@@ -1094,7 +1095,7 @@ export const SettingsModal: React.FC = () => {
                             {option.label}
                           </option>
                         ))}
-                      </select>
+                      </Select>
                     </SettingRow>
 
                     <SettingRow title={t("settings.keepRecent")}>
@@ -1145,8 +1146,8 @@ export const SettingsModal: React.FC = () => {
                         <div className="text-[13px] font-medium text-tx-primary">
                           {t("settings.shellPath")}
                         </div>
-                        <select
-                          aria-label={t("settings.shellPath")}
+                        <Select
+                          ariaLabel={t("settings.shellPath")}
                           value={
                             customShellMode
                               ? "__custom__"
@@ -1155,8 +1156,7 @@ export const SettingsModal: React.FC = () => {
                                 ? ""
                                 : (globalSettings.shellPath || "").trim().toLowerCase()
                           }
-                          onChange={(e) => {
-                            const val = e.target.value;
+                          onChange={(val) => {
                             if (val === "__custom__") {
                               customShellSelectedRef.current = true;
                               setCustomShellMode(true);
@@ -1194,7 +1194,7 @@ export const SettingsModal: React.FC = () => {
                             </option>
                           ))}
                           <option value="__custom__">{t("settings.shellCustomOption")}</option>
-                        </select>
+                        </Select>
                       </div>
 
                       {customShellMode && (
@@ -1278,15 +1278,15 @@ export const SettingsModal: React.FC = () => {
                     })}
                   </div>
                   <SettingRow asLabel title={t("settings.bashAutoBackground")}>
-                    <select
-                      aria-label={t("settings.bashAutoBackground")}
+                    <Select
+                      ariaLabel={t("settings.bashAutoBackground")}
                       disabled={saving}
                       value={String(globalSettings.bashAutoBackgroundSecs ?? 60)}
-                      onChange={(event) => {
-                        const next = Number(event.target.value);
+                      onChange={(value) => {
+                        const next = Number(value);
                         if (Number.isFinite(next)) void updateGlobal({ bashAutoBackgroundSecs: next });
                       }}
-                      className="min-w-0 max-w-full rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-xs text-tx-primary outline-none focus-visible:border-accent"
+                      className="min-w-0 max-w-full rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-xs text-tx-primary outline-none focus-visible:border-accent disabled:opacity-60"
                     >
                       <option value="5">{t("settings.bashAutoBackground5")}</option>
                       <option value="10">{t("settings.bashAutoBackground10")}</option>
@@ -1295,7 +1295,7 @@ export const SettingsModal: React.FC = () => {
                       <option value="60">{t("settings.bashAutoBackground60")}</option>
                       <option value="120">{t("settings.bashAutoBackground120")}</option>
                       <option value="0">{t("settings.bashAutoBackgroundOff")}</option>
-                    </select>
+                    </Select>
                   </SettingRow>
                 </section>
 
@@ -1352,12 +1352,11 @@ export const SettingsModal: React.FC = () => {
                           p.models.some((m) => m.provider === curP && m.id === curM)
                         );
                       return (
-                        <select
-                          aria-label={t("settings.subagentDefaultModel")}
+                        <Select
+                          ariaLabel={t("settings.subagentDefaultModel")}
                           disabled={saving}
                           value={curVal}
-                          onChange={(e) => {
-                            const raw = e.target.value;
+                          onChange={(raw) => {
                             if (!raw) {
                               void updateGlobal({
                                 subagent: {
@@ -1378,7 +1377,7 @@ export const SettingsModal: React.FC = () => {
                               },
                             });
                           }}
-                          className="w-60 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-[12px] text-tx-primary outline-none focus:border-accent"
+                          className="w-60 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-[12px] text-tx-primary outline-none focus:border-accent disabled:opacity-60"
                         >
                           <option value="">{t("settings.subagentInheritModel")}</option>
                           {!hasMatch && curVal && (
@@ -1398,7 +1397,7 @@ export const SettingsModal: React.FC = () => {
                               ))}
                             </optgroup>
                           ))}
-                        </select>
+                        </Select>
                       );
                     })()}
                   </SettingRow>
@@ -1406,19 +1405,18 @@ export const SettingsModal: React.FC = () => {
                   <SettingRow
                     title={t("settings.subagentDefaultThinking")}
                   >
-                    <select
-                      aria-label={t("settings.subagentDefaultThinking")}
+                    <Select
+                      ariaLabel={t("settings.subagentDefaultThinking")}
                       disabled={saving}
                       value={globalSettings.subagent?.defaultThinkingLevel ?? ""}
-                      onChange={(e) => {
-                        const raw = e.target.value;
+                      onChange={(raw) => {
                         void updateGlobal({
                           subagent: {
                             defaultThinkingLevel: raw ? (raw as ThinkingLevel) : undefined,
                           },
                         });
                       }}
-                      className="w-60 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-[12px] text-tx-primary outline-none focus:border-accent"
+                      className="w-60 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-[12px] text-tx-primary outline-none focus:border-accent disabled:opacity-60"
                     >
                       <option value="">{t("settings.subagentInheritThinking")}</option>
                       <option value="off">{t("settings.thinkingLevel.off")}</option>
@@ -1428,7 +1426,7 @@ export const SettingsModal: React.FC = () => {
                       <option value="high">{t("settings.thinkingLevel.high")}</option>
                       <option value="xhigh">{t("settings.thinkingLevel.xhigh")}</option>
                       <option value="max">{t("settings.thinkingLevel.max")}</option>
-                    </select>
+                    </Select>
                   </SettingRow>
 
                   <SettingRow asLabel title={t("settings.subagentModelSelection")}>

@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { Select } from "@/components/ui/Select";
 import { computeAnchoredMenuStyle, type AnchoredMenuStyle } from "@/lib/floatingMenu";
 import {
   TIMELINE_MINUTE_MS,
@@ -284,10 +285,10 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
                 </button>
               </Tooltip>
             )}
-            <select
-              aria-label={t("tl.taskTreeChoice")}
+            <Select
+              ariaLabel={t("tl.taskTreeChoice")}
               value={tree?.id ?? ""}
-              onChange={(e) => onSelectTree(e.target.value || null)}
+              onChange={(value) => onSelectTree(value || null)}
               className="min-w-0 flex-1 truncate rounded-lg border border-bd-subtle bg-surface px-2 py-1 text-[11.5px] font-medium text-tx-primary focus:border-accent focus:outline-none"
             >
               {view.trees.map((item) => (
@@ -295,7 +296,7 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
                   {item.title}
                 </option>
               ))}
-            </select>
+            </Select>
             {!single && (
               <>
                 <span className="shrink-0 font-mono text-[10.5px] text-tx-muted tabular-nums">

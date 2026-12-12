@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import type { OpenAiCompat, ProviderConfig } from "@/types/ipc";
 import { useI18n } from "@/lib/i18n";
+import { Select } from "@/components/ui/Select";
 
 const FIELD_CLASS = "block w-full min-w-0 rounded-[10px] border-[0.5px] border-bd-strong bg-canvas px-3 py-2 text-[12px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus";
 const LABEL_CLASS = "block space-y-1.5 text-[11.5px] font-medium text-tx-secondary";
@@ -102,27 +103,26 @@ export function ProviderAdvancedFields({ value, onChange }: {
         <section className="space-y-3 border-t border-bd-subtle pt-3">
           <label className="flex items-center justify-between gap-3 text-[11.5px] text-tx-primary">
             <span>{t("models.authHeader")}</span>
-            <select className={`${FIELD_CLASS} max-w-[220px]`} value={value.authHeader === undefined ? "default" : value.authHeader ? "on" : "off"} onChange={(event) => {
-              const next = event.target.value === "default" ? undefined : event.target.value === "on";
-              onChange({ ...value, authHeader: next });
+            <Select className={`${FIELD_CLASS} max-w-[220px]`} ariaLabel={t("models.authHeader")} value={value.authHeader === undefined ? "default" : value.authHeader ? "on" : "off"} onChange={(next) => {
+              onChange({ ...value, authHeader: next === "default" ? undefined : next === "on" });
             }}>
               <option value="default">{t("models.authHeaderDefault")}</option>
               <option value="on">{t("models.authHeaderEnabled")}</option>
               <option value="off">{t("models.authHeaderDisabled")}</option>
-            </select>
+            </Select>
           </label>
           {([
             ["maxTokensField", "models.maxTokensField", "max_tokens", "max_completion_tokens"],
           ] as const).map(([key, labelKey, firstValue, secondValue]) => (
             <label key={key} className="flex items-center justify-between gap-3 text-[11.5px] text-tx-primary">
               <span>{t(labelKey)}</span>
-              <select className={`${FIELD_CLASS} max-w-[220px]`} value={compat[key] ?? "default"} onChange={(event) => {
-                setCompat({ [key]: event.target.value === "default" ? undefined : event.target.value });
+              <Select className={`${FIELD_CLASS} max-w-[220px]`} ariaLabel={t(labelKey)} value={compat[key] ?? "default"} onChange={(next) => {
+                setCompat({ [key]: next === "default" ? undefined : next });
               }}>
                 <option value="default">{t("models.compatDefault")}</option>
                 <option value={firstValue}>{firstValue}</option>
                 <option value={secondValue}>{secondValue}</option>
-              </select>
+              </Select>
             </label>
           ))}
           <div className="grid gap-2 sm:grid-cols-2">
@@ -134,14 +134,14 @@ export function ProviderAdvancedFields({ value, onChange }: {
               ["requiresToolResultName", "models.requiresToolResultName"],
             ] as const).map(([key, labelKey]) => (
               <label key={key} className="flex min-w-0 items-center gap-2 text-[11px] text-tx-secondary">
-                <select className={`${FIELD_CLASS} max-w-[112px]`} aria-label={t(labelKey)} value={compat[key] === undefined ? "default" : compat[key] ? "on" : "off"} onChange={(event) => {
-                  const next = event.target.value === "default" ? undefined : event.target.value === "on";
+                <Select className={`${FIELD_CLASS} max-w-[112px]`} ariaLabel={t(labelKey)} value={compat[key] === undefined ? "default" : compat[key] ? "on" : "off"} onChange={(value) => {
+                  const next = value === "default" ? undefined : value === "on";
                   setCompat({ [key]: next });
                 }}>
                   <option value="default">{t("models.compatDefault")}</option>
                   <option value="on">{t("models.compatEnabled")}</option>
                   <option value="off">{t("models.compatDisabled")}</option>
-                </select>
+                </Select>
                 <span>{t(labelKey)}</span>
               </label>
             ))}

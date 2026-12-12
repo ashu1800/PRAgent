@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { pickOption } from "./select-helpers";
 
 // Behaviour regressions from docs/06 §5.3, run against the browser IPC mock.
 // They guard fixes from the 2026-11-27 review so the view-layer rewrite can't silently undo them.
@@ -1079,12 +1080,12 @@ test("Settings Agent shell selector prioritizes PowerShell 7 and supports preset
 
   const shellSelect = dialog.getByRole("combobox", { name: /命令执行工具|Command Execution Shell/i });
   await expect(shellSelect).toBeVisible();
-  await expect(shellSelect.locator("option[value='']")).toContainText(/PowerShell 7 \(pwsh\)/);
+  await expect(shellSelect).toContainText(/PowerShell 7 \(pwsh\)/);
 
-  await shellSelect.selectOption("git-bash");
-  await expect(shellSelect).toHaveValue("git-bash");
+  await pickOption(page, shellSelect, "git-bash");
+  await expect(shellSelect).toHaveAttribute("data-value", "git-bash");
 
-  await shellSelect.selectOption("__custom__");
+  await pickOption(page, shellSelect, "__custom__");
   const customInput = dialog.getByRole("textbox", { name: /自定义工具路径|Custom executable path/i });
   await expect(customInput).toBeVisible();
   await customInput.fill("D:\\tools\\nu.exe");
@@ -1184,8 +1185,8 @@ test("Settings Agent tab configures multi-engine Web Search and runs connectivit
   await page.keyboard.press("Enter");
   await expect(collapse).toHaveAttribute("aria-expanded", "true");
   await expect(searchSwitch).toBeChecked();
-  await engineSelect.selectOption("bocha");
-  await expect(engineSelect).toHaveValue("bocha");
+  await pickOption(page, engineSelect, "bocha");
+  await expect(engineSelect).toHaveAttribute("data-value", "bocha");
 
   const testSearch = dialog.getByRole("button", { name: /测试搜索|Test Search/i });
   await testSearch.click();
@@ -1204,7 +1205,7 @@ test("Settings Agent tab configures multi-engine Web Search and runs connectivit
   await expect(failedReport).toBeHidden();
 
   await expand.click();
-  await expect(engineSelect).toHaveValue("bocha");
+  await expect(engineSelect).toHaveAttribute("data-value", "bocha");
   await expect(keyDraft).toHaveValue("bad-key");
   await expect(failedReport).toBeVisible();
 });
@@ -1216,11 +1217,11 @@ test("Settings Agent tab configures the auto-background threshold", async ({ pag
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: "Agent", exact: true }).click();
 
-  const autoBgSelect = dialog.getByLabel(/短前台命令自动转后台阈值|Auto-background long foreground commands/i);
+  const autoBgSelect = dialog.getByRole("combobox", { name: /短前台命令自动转后台阈值|Auto-background long foreground commands/i });
   await expect(autoBgSelect).toBeVisible();
-  await expect(autoBgSelect).toHaveValue("60");
-  await autoBgSelect.selectOption("5");
-  await expect(autoBgSelect).toHaveValue("5");
+  await expect(autoBgSelect).toHaveAttribute("data-value", "60");
+  await pickOption(page, autoBgSelect, "5");
+  await expect(autoBgSelect).toHaveAttribute("data-value", "5");
 });
 
 test("Agent settings use a percentage auto-compaction threshold without a toggle", async ({ page }) => {

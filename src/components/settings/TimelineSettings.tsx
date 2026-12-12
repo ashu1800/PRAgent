@@ -6,6 +6,7 @@ import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
 import { SettingsPageHeader } from "./SettingsPageHeader";
 import { ToggleSwitch } from "@/components/ui/FormControls";
+import { Select } from "@/components/ui/Select";
 import { Tooltip } from "@/components/ui/Tooltip";
 import {
   DEFAULT_REPORT_CADENCE,
@@ -235,21 +236,19 @@ export const TimelineSettings: React.FC = () => {
           <div>
             <div className="font-medium text-tx-primary">{t("tl.language")}</div>
           </div>
-          <select
+          <Select
             disabled={saving}
-            aria-label={t("tl.language")}
+            ariaLabel={t("tl.language")}
             value={saved.language ?? "ui"}
-            onChange={(e) =>
-              void patchTimeline({ language: e.target.value as TimelineLanguage })
-            }
-            className="rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-[12px] text-tx-primary focus:border-accent focus:outline-none"
+            onChange={(value) => void patchTimeline({ language: value as TimelineLanguage })}
+            className="rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-[12px] text-tx-primary focus:border-accent focus:outline-none disabled:opacity-60"
           >
             {LANGUAGE_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
                 {opt.labelKey ? t(opt.labelKey) : opt.fixedLabel}
               </option>
             ))}
-          </select>
+          </Select>
         </div>
       </section>
 

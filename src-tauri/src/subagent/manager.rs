@@ -50,6 +50,17 @@ impl SubagentMode {
     }
 }
 
+/// How a `wait_agent` call ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitAgentOutcome {
+    /// New input (subagent result, background job notice, or user steering) is ready.
+    InputReady,
+    /// Nothing arrived before the timeout elapsed.
+    TimedOut,
+    /// Nothing was running that could ever wake the caller, so no wait happened.
+    NothingToWaitFor,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubagentInfo {
@@ -1682,12 +1693,19 @@ impl SubagentRuntime {
         ))
     }
 
+    /// Waits until the caller has new input, the timeout elapses, or nothing can wake it.
+    ///
+    /// `may_be_woken` says whether anything is running that could notify the caller (live
+    /// subagents or background jobs that report back). When it is `false` the call returns
+    /// `NothingToWaitFor` at once instead of sleeping to the timeout. Pending input is ruled
+    /// out first, so input that is already ready is never reported as "nothing to wait for".
     pub async fn wait_agent(
         &self,
         caller_id: &str,
         timeout_ms: u64,
         cancel: CancellationToken,
-    ) -> Result<bool, String> {
+        may_be_woken: bool,
+    ) -> Result<WaitAgentOutcome, String> {
         if !(10_000..=3_600_000).contains(&timeout_ms) {
             return Err(
                 "WAIT_INVALID_TIMEOUT: timeout_ms must be an integer from 10000 through 3600000"
@@ -1701,13 +1719,17 @@ impl SubagentRuntime {
             .ok_or_else(|| "WAIT_UNAVAILABLE: wait_agent requires a calling agent".to_string())?;
 
         if caller.handle.has_pending_subagent_or_steer() {
-            return Ok(false);
+            return Ok(WaitAgentOutcome::InputReady);
+        }
+
+        if !may_be_woken {
+            return Ok(WaitAgentOutcome::NothingToWaitFor);
         }
 
         let notified = caller.handle.inbox_notify.notified();
         tokio::pin!(notified);
         if caller.handle.has_pending_subagent_or_steer() {
-            return Ok(false);
+            return Ok(WaitAgentOutcome::InputReady);
         }
 
         let sleep = tokio::time::sleep(Duration::from_millis(timeout_ms));
@@ -1715,8 +1737,8 @@ impl SubagentRuntime {
 
         tokio::select! {
             _ = cancel.cancelled() => Err("CANCELLED: wait_agent cancelled".to_string()),
-            _ = &mut notified => Ok(false),
-            _ = &mut sleep => Ok(true),
+            _ = &mut notified => Ok(WaitAgentOutcome::InputReady),
+            _ = &mut sleep => Ok(WaitAgentOutcome::TimedOut),
         }
     }
 

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { pickOptionByName } from "./select-helpers";
 
 test("model compaction retention rejects invalid drafts and saves or clears the override", async ({ page }) => {
   await page.goto("/?scenario=session");
@@ -63,21 +64,21 @@ test("dedicated compaction model can be set and reset without changing other set
   });
   const model = settings.getByRole("combobox", { name: "压缩模型", exact: true });
   const threshold = settings.getByRole("spinbutton", { name: "自动压缩阈值", exact: true });
-  await expect(model).toHaveValue("");
+  await expect(model).toHaveAttribute("data-value", "");
   await threshold.fill("81");
   await threshold.blur();
   await expect.poll(async () => (await savedSettings()).compaction?.thresholdPercent).toBe(81);
 
   const before = await savedSettings();
   const route = { modelProvider: "mock", modelId: "mock-sonnet" };
-  await model.selectOption({ label: "Mock / Mock Sonnet" });
+  await pickOptionByName(page, model, "Mock / Mock Sonnet");
   await expect.poll(savedSettings).toEqual({
     ...before,
     compaction: { ...before.compaction, ...route },
   });
-  await expect(model).toHaveValue(JSON.stringify([route.modelProvider, route.modelId]));
+  await expect(model).toHaveAttribute("data-value", JSON.stringify([route.modelProvider, route.modelId]));
 
-  await model.selectOption({ label: "沿用当前对话模型" });
+  await pickOptionByName(page, model, "沿用当前对话模型");
   await expect.poll(savedSettings).toEqual(before);
-  await expect(model).toHaveValue("");
+  await expect(model).toHaveAttribute("data-value", "");
 });

@@ -152,7 +152,7 @@ export const RightWorkbench: React.FC<{ visible: boolean }> = ({ visible }) => {
       ref={asideRef}
       style={{ width: workbenchWidth }}
       aria-hidden={!visible}
-      className={`relative h-full shrink-0 flex-col border-l-[0.5px] border-bd-divider bg-canvas max-md:fixed max-md:right-0 max-md:top-[var(--ui-titlebar-h)] max-md:bottom-0 max-md:z-40 max-md:max-w-full max-md:shadow-2xl ${
+      className={`relative shrink-0 flex-col bg-canvas max-md:fixed max-md:right-0 max-md:top-[var(--ui-titlebar-h)] max-md:bottom-0 max-md:z-40 max-md:max-w-full max-md:border-l-[0.5px] max-md:border-bd-divider max-md:shadow-2xl md:mt-2 md:mr-2 md:mb-2 md:rounded-[var(--ui-radius-canvas)] md:border md:border-bd-strong ${
         visible ? "flex pragent-animate-popover" : "hidden"
       }`}
     >

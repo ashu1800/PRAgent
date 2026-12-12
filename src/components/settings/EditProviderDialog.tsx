@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { useI18n } from "@/lib/i18n";
+import { Select } from "@/components/ui/Select";
 import type { ApiProtocol, AuthStatusEntry, ProviderConfig } from "@/types/ipc";
 import { ModelCatalogEditor, validModelCompactionBudget } from "./ModelCatalogEditor";
 import { ProviderAdvancedFields, providerHeadersObject, readProviderAdvancedConfig, validProviderHeaders, type ProviderAdvancedConfig } from "./ProviderAdvancedFields";
@@ -170,17 +171,17 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
         </label>
         <label className={LABEL_CLASS}>
           <span>{t("models.apiProtocol")}</span>
-          <select className={FIELD_CLASS} value={protocol} onChange={(event) => { setProtocol(event.target.value as ApiProtocol); markDirty(); }}>
+          <Select className={FIELD_CLASS} ariaLabel={t("models.apiProtocol")} value={protocol} onChange={(value) => { setProtocol(value as ApiProtocol); markDirty(); }}>
             {PROTOCOL_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-          </select>
+          </Select>
         </label>
         <label className={LABEL_CLASS}>
           <span>{t("models.retryPolicy")}</span>
-          <select className={FIELD_CLASS} value={retryPolicy} onChange={(event) => { setRetryPolicy(event.target.value); markDirty(); }}>
+          <Select className={FIELD_CLASS} ariaLabel={t("models.retryPolicy")} value={retryPolicy} onChange={(value) => { setRetryPolicy(value); markDirty(); }}>
             <option value="default">{t("models.retryDefault")}</option>
             <option value="none">{t("models.retryNone")}</option>
             <option value="aggressive">{t("models.retryAggressive")}</option>
-          </select>
+          </Select>
         </label>
       </div>
 

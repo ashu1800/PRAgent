@@ -22,6 +22,8 @@
   --ui-radius-dialog: 16px;
   --ui-radius-popover: 12px;
   --ui-radius-pill: 8px;
+  /* Main content / workbench panels floating on the app backdrop. */
+  --ui-radius-canvas: 12px;
 
   --ui-dur-fast: 60ms;
   --ui-dur-snap: 120ms;
@@ -1125,6 +1127,7 @@
   --ui-radius-dialog: 10px;
   --ui-radius-popover: 8px;
   --ui-radius-pill: 5px;
+  --ui-radius-canvas: 8px;
   --ui-logo-leg-start: #60a5fa;
   --ui-logo-leg-end: #4d6bfe;
   --ui-logo-badge-bg-start: #1a2133;
@@ -1151,6 +1154,7 @@
   --ui-radius-dialog: 10px;
   --ui-radius-popover: 8px;
   --ui-radius-pill: 5px;
+  --ui-radius-canvas: 8px;
   --ui-logo-leg-start: #c97b49;
   --ui-logo-leg-end: #9a5029;
   --ui-logo-badge-bg-start: #292017;
@@ -1177,6 +1181,7 @@
   --ui-radius-dialog: 18px;
   --ui-radius-popover: 14px;
   --ui-radius-pill: 9px;
+  --ui-radius-canvas: 14px;
   --ui-logo-leg-start: #52b08a;
   --ui-logo-leg-end: #2e7357;
   --ui-logo-badge-bg-start: #18271f;
@@ -1203,6 +1208,7 @@
   --ui-radius-dialog: 16px;
   --ui-radius-popover: 14px;
   --ui-radius-pill: 8px;
+  --ui-radius-canvas: 12px;
   --ui-logo-leg-start: #a98eff;
   --ui-logo-leg-end: #6d52d4;
   --ui-logo-badge-bg-start: #211a33;
@@ -1230,6 +1236,7 @@
   --ui-radius-dialog: 20px;
   --ui-radius-popover: 16px;
   --ui-radius-pill: 10px;
+  --ui-radius-canvas: 16px;
   --ui-logo-leg-start: #e57294;
   --ui-logo-leg-end: #b83c63;
   --ui-logo-badge-bg-start: #2a1920;

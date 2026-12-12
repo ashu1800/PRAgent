@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { pickOption, pickOptionByName } from "./select-helpers";
 
 test("sidebar searches message text explicitly and jumps to a hidden historical turn", async ({ page }) => {
   await page.goto("/?scenario=long&theme=dark");
@@ -39,17 +40,17 @@ test("searches a short Chinese query in an old branch and switches only on confi
   await composer.press("Control+Enter");
   const input = sidebar.getByRole("textbox", { name: "搜索工作区或会话..." });
   await input.fill("旧");
-  await sidebar.getByLabel("正文搜索项目").selectOption({ label: "E:/demo/pragent-sample" });
-  await sidebar.getByLabel("会话更新时间").selectOption("7");
-  await sidebar.getByLabel("归档范围").selectOption("all");
+  await pickOptionByName(page, sidebar.getByRole("combobox", { name: "正文搜索项目" }), "E:/demo/pragent-sample");
+  await pickOption(page, sidebar.getByRole("combobox", { name: "会话更新时间" }), "7");
+  await pickOption(page, sidebar.getByRole("combobox", { name: "归档范围" }), "all");
   await input.press("Enter");
   const results = sidebar.getByRole("region", { name: "搜索消息正文" });
   await expect(results.getByRole("status")).toContainText("未找到匹配的消息");
   await sidebar.getByLabel("包含旧分支").check();
-  await sidebar.getByLabel("归档范围").selectOption("archived");
+  await pickOption(page, sidebar.getByRole("combobox", { name: "归档范围" }), "archived");
   await input.press("Enter");
   await expect(results.getByRole("status")).toContainText("未找到匹配的消息");
-  await sidebar.getByLabel("归档范围").selectOption("all");
+  await pickOption(page, sidebar.getByRole("combobox", { name: "归档范围" }), "all");
   await input.press("Enter");
   const hit = results.getByRole("button", { name: /旧分支.*旧版路由记录/ });
   await hit.click();

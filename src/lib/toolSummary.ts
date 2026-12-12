@@ -63,6 +63,30 @@ function formatOtherToolsSummary(
   });
 }
 
+/** Labels for subagent delegation/control tools, which otherwise fall back to the raw tool name. */
+export function subagentToolLabel(toolName: string, t: ToolSummaryTranslateFn): string | null {
+  switch (toolName) {
+    case "subagent":
+      return t("tool.subagent.spawn");
+    case "subagent_fork":
+      return t("tool.subagent.fork");
+    case "list_subagent_models":
+      return t("tool.subagent.listModels");
+    case "list_agents":
+      return t("tool.subagent.listAgents");
+    case "send_message":
+      return t("tool.subagent.sendMessage");
+    case "wait_agent":
+      // `wait_agent` waits for any new input (background jobs and user steering included),
+      // so its label must not promise a subagent update.
+      return t("tool.subagent.waitAgent");
+    case "interrupt_agent":
+      return t("tool.subagent.interrupt");
+    default:
+      return null;
+  }
+}
+
 /** Summarizes completed tool calls into a compact single-line action label. */
 export function summarizeCompletedCalls(
   calls: readonly ToolCallSummaryInput[],
@@ -135,11 +159,17 @@ export function summarizeCompletedCalls(
       case "timeline_reply":
         pushUnique(t("tl.tool.verb.reply"));
         break;
-      default:
+      default: {
+        const subagentLabel = subagentToolLabel(c.toolName, t);
+        if (subagentLabel) {
+          pushUnique(subagentLabel);
+          break;
+        }
         if (!otherToolNames.includes(c.toolName)) {
           otherToolNames.push(c.toolName);
         }
         pushUnique(OTHER_TOOLS_SENTINEL);
+      }
     }
   }
   return actions
@@ -229,7 +259,10 @@ export function describeRunningCall(
       case "timeline_reply":
         return t("tl.tool.running.reply");
       default:
-        return t("tool.running.other", { name: formatCompactToolName(c.toolName) });
+        return (
+          subagentToolLabel(c.toolName, t) ??
+          t("tool.running.other", { name: formatCompactToolName(c.toolName) })
+        );
     }
   })();
   return arg ? `${verb} · ${arg}` : verb;

@@ -4,6 +4,7 @@ import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { Select } from "@/components/ui/Select";
 import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
 import { DiffView } from "@/components/tools/DiffView";
 import { appPrompt } from "@/components/ui/AppDialog";
@@ -337,11 +338,12 @@ function GitHunkReview({ cwd, group, file }: { cwd: string; group: DiffGroup; fi
       <div className="flex flex-wrap items-center gap-2 border-b border-bd-subtle px-3 py-1.5 text-xs">
         <label className="flex min-w-0 flex-1 items-center gap-2 text-tx-secondary">
           <span className="shrink-0">{t("changes.hunk")}</span>
-          <select value={index} onChange={(event) => { setSelected(Number(event.currentTarget.value)); setNotice(""); }}
-            aria-label={t("changes.hunk")}
+          <Select value={String(index)} onChange={(value) => { setSelected(Number(value)); setNotice(""); }}
+            ariaLabel={t("changes.hunk")}
+            optionClassName="font-mono"
             className="min-h-8 min-w-0 flex-1 rounded border border-bd-subtle bg-surface px-1 font-mono focus-visible:ring-1 focus-visible:ring-accent">
             {file.hunks.map((item, position) => <option key={position} value={position}>{position + 1}/{file.hunks.length} · @@ {hunkRange(item)} @@</option>)}
-          </select>
+          </Select>
         </label>
         <button type="button" disabled={!canQuote} onClick={quote}
           className="min-h-8 rounded border border-bd-subtle px-2 text-tx-secondary hover:bg-hover focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-50">

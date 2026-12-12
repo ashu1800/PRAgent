@@ -5,7 +5,7 @@ const draftShelfPanel = (page: Page) => page.getByRole("dialog", { name: /^(草�
 
 async function saveCurrentDraft(page: Page) {
   await page.getByRole("button", { name: /快捷输入与模式|Actions & modes/ }).click();
-  await page.getByRole("menuitem", { name: /保存为草稿|Save as draft/ }).click();
+  await page.getByRole("menuitem", { name: /保存草稿|Save draft/ }).click();
 }
 
 test("keeps an unsent draft across a page reload", async ({ page }) => {
@@ -164,7 +164,7 @@ test("returns the caret to the start after saving input as a draft", async ({ pa
   await expect.poll(caretPosition).not.toEqual(origin);
 
   await page.getByRole("button", { name: /快捷输入与模式|Actions & modes/ }).click();
-  await page.getByRole("menuitem", { name: /保存为草稿|Save as draft/ }).click();
+  await page.getByRole("menuitem", { name: /保存草稿|Save draft/ }).click();
   await expect(input).toHaveText("");
   await expect(input).toBeFocused();
   await expect.poll(caretPosition).toEqual(origin);
@@ -184,7 +184,7 @@ test("does not clear input when saving a draft fails", async ({ page }) => {
     };
   });
   await page.getByRole("button", { name: /快捷输入与模式|Actions & modes/ }).click();
-  await page.getByRole("menuitem", { name: /保存为草稿|Save as draft/ }).click();
+  await page.getByRole("menuitem", { name: /保存草稿|Save draft/ }).click();
   await expect(input).toHaveText("保留原文");
   await expect(page.getByRole("button", { name: /^(草稿|Drafts)$/ })).toHaveCount(0);
 });
@@ -217,7 +217,7 @@ test("restores an image-only draft after reload", async ({ page }) => {
   const image = page.getByAltText("draft.png", { exact: true });
   await expect(image).toBeVisible();
   await page.getByRole("button", { name: /快捷输入与模式|Actions & modes/ }).click();
-  await page.getByRole("menuitem", { name: /保存为草稿|Save as draft/ }).click();
+  await page.getByRole("menuitem", { name: /保存草稿|Save draft/ }).click();
   await expect(image).toHaveCount(0);
   await page.reload();
   await draftShelfTrigger(page).click();
