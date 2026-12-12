@@ -216,11 +216,6 @@ pub async fn handle_team_tool(
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
             let unowned_filter = tc_args.get("unowned").and_then(|v| v.as_bool());
-            if owner_filter.is_some() && unowned_filter.is_some() {
-                return Ok(err_text(
-                    "TEAM_INVALID_ARGUMENT: owner and unowned filters cannot be combined",
-                ));
-            }
             let ready_filter = tc_args.get("ready").and_then(|v| v.as_bool());
             let cursor = tc_args.get("cursor").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
             let limit = tc_args

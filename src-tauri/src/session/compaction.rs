@@ -1,5 +1,7 @@
 use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use futures::stream::{self, StreamExt, TryStreamExt};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -8,7 +10,7 @@ use crate::config::settings::{PiSettings, ThinkingBudgets, ThinkingLevel};
 use crate::error::{AppError, AppResult};
 use crate::llm::{
     is_context_overflow_error, AgentMessage, AssistantContentPart, LlmProvider, LlmRequest,
-    LlmStreamEvent, ToolResultContentPart, UserContentPart,
+    LlmStreamEvent, StopReason, ToolResultContentPart, UserContentPart,
 };
 use crate::session::manager::{bash_execution_to_user_message, estimate_msg_chars, SessionManager};
 use crate::session::schema::{CompactionDetails, SessionLine, SessionPayload};
@@ -55,32 +57,39 @@ Provide a concise handoff of what was already tried, discovered, and decided in 
 - [What remains or what the kept assistant/tool messages are continuing from]
 "#;
 
-const COMPACTION_PROMPT: &str = r#"You are performing a context compaction for an ongoing software engineering session.
-Summarize the conversation segment below into a concise, high-signal handoff document using this exact structure:
+const COMPACTION_PROMPT: &str = r#"You are creating a durable handoff checkpoint for an ongoing software-engineering session.
+Summarize the supplied conversation faithfully and concisely. The checkpoint must let another coding agent continue the user's latest request without repeating completed work.
 
-## Goal
-[What the user is trying to accomplish]
+Use this structure (keep every section; write "(none)" when empty):
+
+## Primary Request and Intent
+- [The user's original and evolving goals; preserve exact wording when it matters]
 
 ## Constraints & Preferences
-- [Constraints, preferences, rules mentioned by the user]
+- [User requirements, language/style preferences, safety constraints, and explicit corrections]
 
-## Progress
-### Done
-- [x] [Completed tasks and verified changes]
-### In Progress
-- [ ] [Current task]
-### Blocked
-- [Issues or blockers, if any]
+## Key Technical Context
+- [Architecture, technologies, relevant behavior, and decisions with rationale]
 
-## Key Decisions
-- **[Decision]**: [Rationale]
+## Files and Changes
+- [Exact paths and symbols; what changed or was inspected; distinguish planned from completed]
 
-## Next Steps
-1. [Immediate next action]
+## Progress and Verification
+- [Completed work and exact checks/results; never claim an unrun check passed]
 
-## Critical Context
-- [Exact file paths, symbol names, error messages, or commands needed to continue smoothly]
-"#;
+## Open Issues and Next Step
+- [Unresolved blockers/questions, unfinished requests, then the single most useful next action]
+
+## Critical Details
+- [Commands, errors, configuration values, identifiers, and other facts required to continue]
+
+Rules:
+- Write in the dominant language of the conversation. Preserve exact paths, commands, identifiers, error strings, and numeric values verbatim.
+- Prefer concrete facts over generic descriptions. Retain failures and negative results as well as successes.
+- Do not mark work complete unless the transcript verifies it; keep pending work explicit.
+- Merge prior summaries with newer facts, correcting stale state instead of copying it forward.
+- Do not invent facts, omit user corrections, or include hidden reasoning.
+- Output only the checkpoint text."#;
 
 pub struct CompactionOutput {
     pub entry_id: String,
@@ -424,12 +433,37 @@ pub async fn complete_text_once(
     provider.stream(req, tx, cancel).await?;
 
     let mut output = String::new();
+    let mut stop_reason = None;
     while let Some(ev) = rx.recv().await {
         match ev {
             LlmStreamEvent::TextDelta { delta, .. } => output.push_str(&delta),
             LlmStreamEvent::Error { message, .. } => return Err(AppError::Llm(message)),
-            LlmStreamEvent::Done { .. } => break,
+            LlmStreamEvent::Done {
+                stop_reason: reason,
+            } => {
+                stop_reason = Some(reason);
+                break;
+            }
             _ => {}
+        }
+    }
+    if stop_reason.is_none() {
+        return Err(AppError::Llm(
+            "Summarizer stream ended before completion".to_string(),
+        ));
+    }
+    match stop_reason {
+        Some(StopReason::Stop | StopReason::ToolUse) => {}
+        Some(StopReason::Length) => {
+            return Err(AppError::Llm(
+                "Summarizer output was truncated at the token limit".to_string(),
+            ));
+        }
+        Some(StopReason::Aborted) => return Err(AppError::Aborted),
+        Some(StopReason::Error) | None => {
+            return Err(AppError::Llm(
+                "Summarizer ended without a successful completion".to_string(),
+            ));
         }
     }
     if output.trim().is_empty() {
@@ -438,7 +472,7 @@ pub async fn complete_text_once(
     Ok(output)
 }
 
-/// 长历史不一定符合供应商实际的上下文限制；逐段折叠为一份摘要，保留原会话记录。
+/// 长历史按消息行拆分后并发提炼，再分层归并；单个超限分片会自适应细分重试。
 async fn summarize_transcript(
     provider: &dyn LlmProvider,
     model: &ResolvedModel,
@@ -449,88 +483,202 @@ async fn summarize_transcript(
     cancel: CancellationToken,
 ) -> AppResult<Option<String>> {
     const MIN_CHUNK_BYTES: usize = 1024;
-    const MAX_CHUNK_BYTES: usize = 64 * 1024;
     const MAX_REQUESTS: usize = 128;
+    const MAX_CONCURRENT_REQUESTS: usize = 4;
 
     let transcript = transcript.trim();
     if transcript.is_empty() {
         return Ok(None);
     }
-    let closing_tag = format!("</{tag}>");
-    let escaped_closing_tag = format!("</_{tag}>");
-    let mut remaining = transcript;
-    let mut summary: Option<String> = None;
-    let mut limit = (model.context_window as usize).clamp(MIN_CHUNK_BYTES, MAX_CHUNK_BYTES);
+    // Prefer one high-fidelity request; split only after the provider confirms overflow.
+    let mut summaries: Vec<(Vec<usize>, String)> = vec![(vec![0], transcript.to_string())];
+    let request_count = AtomicUsize::new(0);
+    let mut directive = String::new();
+    let mut output_limit = if summaries.len() == 1 { 4096 } else { 1024 };
 
-    for _ in 0..MAX_REQUESTS {
+    loop {
         if cancel.is_cancelled() {
             return Err(AppError::Aborted);
         }
-        let mut end = remaining.len().min(limit);
-        while !remaining.is_char_boundary(end) {
-            end -= 1;
-        }
-        if end < remaining.len() {
-            if let Some(line_end) = remaining[..end].rfind('\n') {
-                if line_end >= end / 2 {
-                    end = line_end + 1;
-                }
-            }
-        }
-        let chunk = remaining[..end].replace(&closing_tag, &escaped_closing_tag);
-        let rolling = summary.is_some() || end < remaining.len();
-        let prompt = if let Some(previous) = &summary {
-            let previous = previous.replace(&closing_tag, &escaped_closing_tag);
-            format!(
-                "{instructions}
-Integrate the previous summary with the next segment. Return one concise, updated summary.
-
-<{tag}>
-[Previous Summary]
-{previous}
-
-[Next Segment]
-{chunk}
-{closing_tag}"
-            )
-        } else {
-            format!(
-                "{instructions}
-
-<{tag}>
-{chunk}
-{closing_tag}"
-            )
-        };
-        match call_summarizer(
+        let work = summaries
+            .into_iter()
+            .map(|(order, text)| SummaryChunk { order, text })
+            .collect();
+        summaries = summarize_chunks(
             provider,
             model,
             api_key.clone(),
-            prompt,
-            if rolling { 1024 } else { 4096 },
+            instructions,
+            tag,
+            &directive,
+            work,
+            output_limit,
+            MIN_CHUNK_BYTES,
+            MAX_REQUESTS,
+            MAX_CONCURRENT_REQUESTS,
+            &request_count,
             cancel.clone(),
         )
-        .await
-        {
-            Ok(next) => {
-                summary = Some(next);
-                remaining = &remaining[end..];
-                if remaining.trim().is_empty() {
-                    return Ok(summary);
+        .await?;
+        summaries.sort_by(|left, right| left.0.cmp(&right.0));
+        if summaries.len() == 1 {
+            return Ok(summaries.pop().map(|(_, summary)| summary));
+        }
+
+        // 合并小组，避免每次请求都重复携带不断增长的滚动摘要。
+        summaries = summaries
+            .chunks(4)
+            .enumerate()
+            .map(|(group_idx, group)| {
+                let text = group
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, (_, summary))| {
+                        format!(
+                            "[Chronological checkpoint {}]\n{summary}",
+                            group_idx * 4 + idx + 1
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                (vec![group_idx], text)
+            })
+            .collect();
+        directive = "Merge these chronological checkpoints into one concise, internally consistent handoff. Newer facts override stale ones; preserve unresolved tasks, exact technical details, and verified versus unverified status.".to_string();
+        output_limit = if summaries.len() == 1 { 4096 } else { 1024 };
+    }
+}
+
+#[derive(Clone)]
+struct SummaryChunk {
+    /// Lexicographic position keeps split chunks and parallel results in source order.
+    order: Vec<usize>,
+    text: String,
+}
+
+/// Summarizes independent chunks with bounded concurrency and retries only oversized chunks.
+#[allow(clippy::too_many_arguments)]
+async fn summarize_chunks(
+    provider: &dyn LlmProvider,
+    model: &ResolvedModel,
+    api_key: Option<String>,
+    instructions: &str,
+    tag: &str,
+    directive: &str,
+    chunks: Vec<SummaryChunk>,
+    max_tokens: u32,
+    min_chunk_bytes: usize,
+    max_requests: usize,
+    concurrency: usize,
+    request_count: &AtomicUsize,
+    cancel: CancellationToken,
+) -> AppResult<Vec<(Vec<usize>, String)>> {
+    let mut pending = chunks;
+    let mut completed = Vec::new();
+    let closing_tag = format!("</{tag}>");
+    let escaped_closing_tag = format!("</_{tag}>");
+
+    while !pending.is_empty() {
+        if cancel.is_cancelled() {
+            return Err(AppError::Aborted);
+        }
+        let batch = std::mem::take(&mut pending);
+        let results = stream::iter(batch.into_iter().map(|chunk| {
+            let api_key = api_key.clone();
+            let cancel = cancel.clone();
+            let closing_tag = closing_tag.clone();
+            let escaped_closing_tag = escaped_closing_tag.clone();
+            async move {
+                if cancel.is_cancelled() {
+                    return Err(AppError::Aborted);
+                }
+                if request_count
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                        (count < max_requests).then_some(count + 1)
+                    })
+                    .is_err()
+                {
+                    return Err(AppError::Llm(
+                        "Conversation history exceeded the compaction request budget".into(),
+                    ));
+                }
+                let safe_text = chunk.text.replace(&closing_tag, &escaped_closing_tag);
+                let prompt = if directive.is_empty() {
+                    format!("{instructions}\n\n<{tag}>\n{safe_text}\n{closing_tag}")
+                } else {
+                    format!("{instructions}\n\n{directive}\n\n<{tag}>\n{safe_text}\n{closing_tag}")
+                };
+                match call_summarizer(provider, model, api_key, prompt, max_tokens, cancel).await {
+                    Ok(summary) => Ok(ChunkAttempt::Complete(chunk.order, summary)),
+                    Err(AppError::Llm(message))
+                        if chunk.text.len() > min_chunk_bytes
+                            && is_context_overflow_error(&message) =>
+                    {
+                        let (left, right) = split_chunk(&chunk.text);
+                        if left.is_empty() || right.is_empty() {
+                            return Err(AppError::Llm(message));
+                        }
+                        let mut left_order = chunk.order.clone();
+                        left_order.push(0);
+                        let mut right_order = chunk.order;
+                        right_order.push(1);
+                        Ok(ChunkAttempt::Split(
+                            SummaryChunk {
+                                order: left_order,
+                                text: left.to_string(),
+                            },
+                            SummaryChunk {
+                                order: right_order,
+                                text: right.to_string(),
+                            },
+                        ))
+                    }
+                    Err(error) => Err(error),
                 }
             }
-            Err(AppError::Llm(message))
-                if end > MIN_CHUNK_BYTES && is_context_overflow_error(&message) =>
-            {
-                // 同一段重试，不推进游标，避免丢掉未总结的历史。
-                limit = (end / 2).max(MIN_CHUNK_BYTES);
+        }))
+        .buffer_unordered(concurrency.max(1))
+        .try_collect::<Vec<_>>()
+        .await?;
+
+        for result in results {
+            match result {
+                ChunkAttempt::Complete(order, summary) => completed.push((order, summary)),
+                ChunkAttempt::Split(left, right) => {
+                    pending.push(left);
+                    pending.push(right);
+                }
             }
-            Err(err) => return Err(err),
         }
     }
-    Err(AppError::Llm(
-        "Conversation history exceeded the compaction request budget".into(),
-    ))
+    Ok(completed)
+}
+
+enum ChunkAttempt {
+    Complete(Vec<usize>, String),
+    Split(SummaryChunk, SummaryChunk),
+}
+
+/// Splits an oversized UTF-8 string into two nonempty, adjacent pieces.
+fn split_chunk(text: &str) -> (&str, &str) {
+    let midpoint = text.len() / 2;
+    let mut split = midpoint;
+    while !text.is_char_boundary(split) {
+        split -= 1;
+    }
+    if let Some(line_end) = text[..split].rfind('\n') {
+        if line_end >= split / 2 {
+            split = line_end + 1;
+        }
+    }
+    if split == 0 || split >= text.len() {
+        split = text
+            .char_indices()
+            .nth(1)
+            .map(|(idx, _)| idx)
+            .unwrap_or(text.len());
+    }
+    text.split_at(split)
 }
 
 async fn call_summarizer(
@@ -733,7 +881,7 @@ fn serialize_segment_for_summary(entries: &[SessionLine]) -> (String, Compaction
                                     }
                                     out.push_str(&format!(
                                         "[ToolCall {name}]: {}\n",
-                                        truncate_str(&arguments.to_string(), 300)
+                                        truncate_head_tail(&arguments.to_string(), 300)
                                     ));
                                 }
                                 _ => {}
@@ -770,7 +918,7 @@ fn serialize_segment_for_summary(entries: &[SessionLine]) -> (String, Compaction
                         let status = if *is_error { "ERROR" } else { "OK" };
                         out.push_str(&format!(
                             "[ToolResult {tool_name} ({status})]: {}\n\n",
-                            truncate_str(&txt, 600)
+                            truncate_head_tail(&txt, 600)
                         ));
                     }
                 }
@@ -788,7 +936,7 @@ fn serialize_segment_for_summary(entries: &[SessionLine]) -> (String, Compaction
                 out.push_str(&format!(
                     "[User Bash ! {command} (exit {:?})]: {}\n\n",
                     exit_code,
-                    truncate_str(output, 600)
+                    truncate_head_tail(output, 600)
                 ));
             }
             SessionPayload::BranchSummary {
@@ -817,13 +965,301 @@ fn serialize_segment_for_summary(entries: &[SessionLine]) -> (String, Compaction
     (out, details, (total_chars / 4) as u32)
 }
 
-fn truncate_str(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let mut t: String = s.chars().take(max).collect();
-        t.push_str("...");
-        t
+fn truncate_head_tail(s: &str, max: usize) -> String {
+    let mut chars = s.chars();
+    let head: String = chars.by_ref().take(max).collect();
+    if chars.next().is_none() {
+        return head;
+    }
+    const MARKER: &str = " …[省略]… ";
+    let available = max.saturating_sub(MARKER.chars().count());
+    let head_count = available * 2 / 3;
+    let head: String = s.chars().take(head_count).collect();
+    let tail_count = available - head_count;
+    let tail: String = s
+        .chars()
+        .rev()
+        .take(tail_count)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    if available == 0 {
+        return s.chars().take(max).collect();
+    }
+    format!("{head}{MARKER}{tail}")
+}
+
+#[cfg(test)]
+mod summary_pipeline_tests {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use async_trait::async_trait;
+    use tokio::sync::mpsc;
+    use tokio_util::sync::CancellationToken;
+
+    use super::{summarize_chunks, summarize_transcript, truncate_head_tail, SummaryChunk};
+    use crate::config::models::{ApiProtocol, ResolvedModel};
+    use crate::error::AppResult;
+    use crate::llm::{
+        AgentMessage, LlmProvider, LlmRequest, LlmStreamEvent, StopReason, UserContentPart,
+    };
+
+    struct DelayedProvider {
+        active: AtomicUsize,
+        max_active: AtomicUsize,
+        calls: AtomicUsize,
+        reject_over_bytes: Option<usize>,
+    }
+
+    #[async_trait]
+    impl LlmProvider for DelayedProvider {
+        async fn stream(
+            &self,
+            request: LlmRequest,
+            tx: mpsc::UnboundedSender<LlmStreamEvent>,
+            _cancel: CancellationToken,
+        ) -> AppResult<()> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let now_active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_active.fetch_max(now_active, Ordering::SeqCst);
+            let prompt = match &request.messages[0] {
+                AgentMessage::User { content, .. } => content
+                    .iter()
+                    .filter_map(|part| match part {
+                        UserContentPart::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<String>(),
+                _ => String::new(),
+            };
+            let marker = prompt
+                .split_once("<segment>\n")
+                .and_then(|(_, tail)| tail.split_once("\n</segment>"))
+                .map(|(chunk, _)| chunk.to_string())
+                .unwrap_or_default();
+            if self
+                .reject_over_bytes
+                .is_some_and(|limit| marker.len() > limit)
+            {
+                self.active.fetch_sub(1, Ordering::SeqCst);
+                let _ = tx.send(LlmStreamEvent::Error {
+                    message: "request too large for model context".to_string(),
+                    retryable: false,
+                    retry_after_ms: None,
+                });
+                return Ok(());
+            }
+            let delay = marker
+                .split_whitespace()
+                .last()
+                .and_then(|value| value.parse::<u64>().ok())
+                .map(|value| 30_u64.saturating_sub(value * 3))
+                .unwrap_or(1);
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            self.active.fetch_sub(1, Ordering::SeqCst);
+            let _ = tx.send(LlmStreamEvent::TextDelta {
+                content_index: 0,
+                delta: marker,
+            });
+            let _ = tx.send(LlmStreamEvent::Done {
+                stop_reason: StopReason::Stop,
+            });
+            Ok(())
+        }
+    }
+
+    fn model() -> ResolvedModel {
+        ResolvedModel {
+            id: "test-model".into(),
+            name: "test-model".into(),
+            provider: "test-provider".into(),
+            api: ApiProtocol::OpenaiCompletions,
+            base_url: String::new(),
+            reasoning: false,
+            reasoning_levels: Vec::new(),
+            supports_image: false,
+            context_window: 8192,
+            max_tokens: 512,
+            compaction_keep_recent_tokens: None,
+            headers: HashMap::new(),
+            cost: None,
+            auth_header: None,
+            compat: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn transcript_is_summarized_in_one_request_before_overflow_fallback() {
+        let provider = DelayedProvider {
+            active: AtomicUsize::new(0),
+            max_active: AtomicUsize::new(0),
+            calls: AtomicUsize::new(0),
+            reject_over_bytes: None,
+        };
+        let transcript = format!(
+            "完整历史包含中文、代码和最终错误信息。
+END_OF_HISTORY
+{}",
+            "large-context-record ".repeat(4_000)
+        );
+        assert!(transcript.len() > 64 * 1024);
+        let mut large_context_model = model();
+        large_context_model.context_window = 128_000;
+        let summary = summarize_transcript(
+            &provider,
+            &large_context_model,
+            None,
+            "instructions",
+            "segment",
+            &transcript,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(summary.as_deref(), Some(transcript.trim()));
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn truncated_tool_output_preserves_head_and_tail() {
+        let output = format!("BEGIN{}TAIL_SENTINEL", "x".repeat(100));
+        let compact = truncate_head_tail(&output, 48);
+
+        assert!(compact.starts_with("BEGIN"));
+        assert!(compact.contains("省略"));
+        assert!(compact.ends_with("TAIL_SENTINEL"));
+        assert_eq!(compact.chars().count(), 48);
+    }
+
+    #[tokio::test]
+    async fn independent_chunks_run_concurrently_and_keep_explicit_order_keys() {
+        let provider = DelayedProvider {
+            active: AtomicUsize::new(0),
+            max_active: AtomicUsize::new(0),
+            calls: AtomicUsize::new(0),
+            reject_over_bytes: None,
+        };
+        let request_count = AtomicUsize::new(0);
+        let chunks = (0..8)
+            .map(|index| SummaryChunk {
+                order: vec![index],
+                text: format!("chunk {index}"),
+            })
+            .collect();
+        let mut summaries = summarize_chunks(
+            &provider,
+            &model(),
+            None,
+            "instructions",
+            "segment",
+            "",
+            chunks,
+            64,
+            1024,
+            128,
+            4,
+            &request_count,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+        assert!(provider.max_active.load(Ordering::SeqCst) > 1);
+        assert!(provider.max_active.load(Ordering::SeqCst) <= 4);
+        assert_eq!(request_count.load(Ordering::SeqCst), 8);
+        summaries.sort_by(|left, right| left.0.cmp(&right.0));
+        assert_eq!(
+            summaries
+                .iter()
+                .map(|(_, text)| text.clone())
+                .collect::<Vec<_>>(),
+            (0..8)
+                .map(|index| format!("chunk {index}"))
+                .collect::<Vec<_>>(),
+        );
+    }
+
+    #[tokio::test]
+    async fn oversized_chunk_is_split_and_retried_without_losing_text() {
+        let provider = DelayedProvider {
+            active: AtomicUsize::new(0),
+            max_active: AtomicUsize::new(0),
+            calls: AtomicUsize::new(0),
+            reject_over_bytes: Some(1200),
+        };
+        let request_count = AtomicUsize::new(0);
+        let source = "界🙂abc
+"
+        .repeat(500);
+        let summaries = summarize_chunks(
+            &provider,
+            &model(),
+            None,
+            "instructions",
+            "segment",
+            "",
+            vec![SummaryChunk {
+                order: vec![0],
+                text: source.clone(),
+            }],
+            64,
+            1024,
+            128,
+            4,
+            &request_count,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let reconstructed = summaries
+            .into_iter()
+            .map(|(_, summary)| summary)
+            .collect::<String>();
+
+        assert!(request_count.load(Ordering::SeqCst) > 1);
+        assert_eq!(reconstructed, source);
+        assert!(provider.max_active.load(Ordering::SeqCst) <= 4);
+    }
+
+    #[tokio::test]
+    async fn request_budget_is_enforced_before_excess_summarization() {
+        let provider = DelayedProvider {
+            active: AtomicUsize::new(0),
+            max_active: AtomicUsize::new(0),
+            calls: AtomicUsize::new(0),
+            reject_over_bytes: None,
+        };
+        let request_count = AtomicUsize::new(0);
+        let chunks = (0..5)
+            .map(|index| SummaryChunk {
+                order: vec![index],
+                text: format!("chunk {index}"),
+            })
+            .collect();
+        let result = summarize_chunks(
+            &provider,
+            &model(),
+            None,
+            "instructions",
+            "segment",
+            "",
+            chunks,
+            64,
+            1024,
+            4,
+            2,
+            &request_count,
+            CancellationToken::new(),
+        )
+        .await;
+
+        assert!(result.is_err());
+        assert!(request_count.load(Ordering::SeqCst) <= 4);
+        assert!(provider.max_active.load(Ordering::SeqCst) <= 2);
     }
 }
 

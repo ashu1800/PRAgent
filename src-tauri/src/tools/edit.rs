@@ -175,31 +175,29 @@ impl AgentTool for EditTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "edit".to_string(),
-            description: "Edit a file by replacing exact text (omit `<line>| ` prefixes from `read`). Supports single replacement (`oldText`/`newText`) or multiple atomic replacements in one call (`edits: [{oldText, newText, startLine?, replaceAll?}]`). Set `startLine` to require a unique exact match on that 1-based line; within a batch it refers to text after preceding edits. Otherwise `oldText` must match uniquely or use `replaceAll=true`. Preserves BOM and CRLF/LF line endings. Prefer `edit` over `write` for modifying parts of an existing file.".to_string(),
+            description: "Edit a file by replacing exact text. Always provide `edits` as an array, even for a single replacement; do not put `oldText`, `newText`, `startLine`, or `replaceAll` at the top level. Omit `<line>| ` prefixes from `read` output. Each edit requires `oldText` and `newText`; set `startLine` to require a unique exact match on that 1-based line (in a batch, it refers to text after preceding edits), or `replaceAll=true` to replace every match. Edits are applied atomically. Preserves BOM and CRLF/LF line endings. Prefer `edit` over `write` for modifying parts of an existing file.".to_string(),
             parameters: json!({
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "path": { "type": "string", "description": "Path to the file to edit (relative to workspace root, or absolute)" },
-                    "oldText": { "type": "string", "description": "Exact text to find and replace (without line-number prefixes)" },
-                    "newText": { "type": "string", "description": "New text to replace the matched text with" },
-                    "startLine": { "type": "integer", "minimum": 1, "description": "Require a unique exact match starting on this 1-based line. Incompatible with replaceAll." },
-                    "replaceAll": { "type": "boolean", "description": "Replace all occurrences of oldText in the file instead of requiring a unique match (default: false)" },
                     "edits": {
                         "type": "array",
-                        "description": "Optional batch of non-overlapping or sequential edits to apply atomically to this file instead of top-level oldText/newText",
+                        "description": "Required array of atomic replacements; use a one-item array for one replacement",
                         "items": {
                             "type": "object",
+                            "additionalProperties": false,
                             "properties": {
-                                "oldText": { "type": "string", "description": "Exact text to find and replace" },
+                                "oldText": { "type": "string", "description": "Exact text to find and replace (without line-number prefixes)" },
                                 "newText": { "type": "string", "description": "Replacement text" },
-                                "startLine": { "type": "integer", "minimum": 1, "description": "Require a unique exact match starting on this 1-based line after earlier edits in the batch. Incompatible with replaceAll." },
-                                "replaceAll": { "type": "boolean", "description": "Replace all occurrences (default: false)" }
+                                "startLine": { "type": "integer", "minimum": 1, "description": "Require a unique exact match starting on this 1-based line; in a batch it refers to text after preceding edits. Incompatible with replaceAll." },
+                                "replaceAll": { "type": "boolean", "description": "Replace all occurrences of oldText (default: false)" }
                             },
                             "required": ["oldText", "newText"]
                         }
                     }
                 },
-                "required": ["path"]
+                "required": ["path", "edits"]
             }),
         }
     }
@@ -681,6 +679,24 @@ mod tests {
         assert!(!out.is_error);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "a\r\nnew\ncc\r\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edit_definition_exposes_one_unambiguous_array_shape() {
+        let definition = EditTool.definition();
+        let schema = definition.parameters;
+        assert_eq!(schema["required"], json!(["path", "edits"]));
+        assert_eq!(schema["additionalProperties"], json!(false));
+        let properties = schema["properties"].as_object().unwrap();
+        assert!(properties.contains_key("edits"));
+        assert!(!properties.contains_key("oldText"));
+        assert!(!properties.contains_key("newText"));
+        assert!(!properties.contains_key("startLine"));
+        assert!(!properties.contains_key("replaceAll"));
+        assert_eq!(
+            properties["edits"]["items"]["required"],
+            json!(["oldText", "newText"])
+        );
     }
 
     #[test]

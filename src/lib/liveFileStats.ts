@@ -121,17 +121,25 @@ export function getLiveFileStats(
     return lines > 0 ? { kind: "write", lines } : null;
   }
   if (toolName === "edit") {
-    const oldText = args.oldText;
-    const newText = args.newText;
-    // Streamed arguments arrive in key order: showing "-N" before `newText` starts
-    // streaming would look like a deletion that never happened, and an empty `oldText`
-    // (rejected by the tool) means the field is still being generated.
-    if (typeof oldText !== "string" || typeof newText !== "string" || oldText.length === 0) {
-      return null;
+    // 兼容旧会话和仍在传输中的旧格式调用。
+    const edits = Array.isArray(args.edits)
+      ? args.edits
+      : [{ oldText: args.oldText, newText: args.newText }];
+    let addedLines = 0;
+    let removedLines = 0;
+    for (const edit of edits) {
+      if (!edit || typeof edit !== "object") continue;
+      const { oldText, newText } = edit as Record<string, unknown>;
+      // 参数逐字段流入：newText 尚未开始时不提前显示删除，空 oldText 也无效。
+      if (typeof oldText !== "string" || typeof newText !== "string" || oldText.length === 0) {
+        continue;
+      }
+      const diff = diffLineCounts(oldText, newText);
+      addedLines += diff.addedLines;
+      removedLines += diff.removedLines;
     }
-    const diff = diffLineCounts(oldText, newText);
-    if (diff.addedLines === 0 && diff.removedLines === 0) return null;
-    return { kind: "edit", ...diff };
+    if (addedLines === 0 && removedLines === 0) return null;
+    return { kind: "edit", addedLines, removedLines };
   }
   return null;
 }

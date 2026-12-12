@@ -4077,31 +4077,50 @@ fn deterministic_validation_failure(tool_name: &str, args: &serde_json::Value) -
                 || !is_nonempty_str(args.get("path"))
         }
         "edit" => {
-            // Deterministic on: blank path, mixing both edit styles, missing/blank or
-            // non-string oldText, missing or non-string newText, non-array or empty
-            // `edits`, and per-item type errors. Empty newText is valid.
+            // Mirrors edit's pure argument parsing, including legacy single-edit calls.
             if !is_nonempty_str(args.get("path")) {
                 return true;
             }
+            let valid_start_line = |value: Option<&serde_json::Value>| {
+                value.is_none_or(|line| line.as_u64().is_some_and(|line| line > 0))
+            };
+            let valid_edit = |item: &serde_json::Value| {
+                let old = item.get("oldText");
+                let new = item.get("newText");
+                let replace_all = item
+                    .get("replaceAll")
+                    .or_else(|| item.get("replace_all"))
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false);
+                old.is_some_and(|value| {
+                    value.is_string() && !value.as_str().unwrap_or_default().is_empty()
+                }) && new.is_some_and(|value| value.is_string())
+                    && valid_start_line(item.get("startLine"))
+                    && !(replace_all && item.get("startLine").is_some())
+            };
             let top_old = args.get("oldText");
             let top_new = args.get("newText");
-            let edits = args.get("edits");
-            match (top_old, top_new, edits) {
-                (Some(_), _, Some(_)) | (_, Some(_), Some(_)) => true, // both styles passed
-                (Some(o), Some(n), None) => {
-                    !(o.is_string() && !o.as_str().unwrap_or_default().is_empty() && n.is_string())
+            match args.get("edits") {
+                Some(edits) => {
+                    top_old.is_some()
+                        || top_new.is_some()
+                        || args.get("startLine").is_some()
+                        || edits
+                            .as_array()
+                            .is_none_or(|items| items.is_empty() || !items.iter().all(valid_edit))
                 }
-                (Some(_), None, None) | (None, Some(_), None) | (None, None, None) => true,
-                (None, None, Some(v)) => match v.as_array() {
-                    None => true, // `edits` must be an array
-                    Some(items) if items.is_empty() => true,
-                    Some(items) => !items.iter().all(|item| {
-                        let old = item.get("oldText");
-                        old.is_some_and(|v| {
-                            v.is_string() && !v.as_str().unwrap_or_default().is_empty()
-                        }) && item.get("newText").is_some_and(|v| v.is_string())
-                    }),
-                },
+                None => {
+                    let replace_all = args
+                        .get("replaceAll")
+                        .or_else(|| args.get("replace_all"))
+                        .and_then(|value| value.as_bool())
+                        .unwrap_or(false);
+                    !top_old.is_some_and(|value| {
+                        value.is_string() && !value.as_str().unwrap_or_default().is_empty()
+                    }) || !top_new.is_some_and(|value| value.is_string())
+                        || !valid_start_line(args.get("startLine"))
+                        || (replace_all && args.get("startLine").is_some())
+                }
             }
         }
         "grep" => {
@@ -5019,6 +5038,26 @@ mod tests {
                 "edit",
                 serde_json::json!({ "path": "a", "edits": [{ "oldText": "o", "newText": "n" }] }),
                 false,
+            ),
+            (
+                "edit",
+                serde_json::json!({ "path": "a", "edits": [{ "oldText": "o", "newText": "n", "startLine": 0 }] }),
+                true,
+            ),
+            (
+                "edit",
+                serde_json::json!({ "path": "a", "edits": [{ "oldText": "o", "newText": "n", "startLine": 2, "replaceAll": true }] }),
+                true,
+            ),
+            (
+                "edit",
+                serde_json::json!({ "path": "a", "edits": [{ "oldText": "o", "newText": "n", "startLine": 2 }] }),
+                false,
+            ),
+            (
+                "edit",
+                serde_json::json!({ "path": "a", "startLine": 2, "edits": [{ "oldText": "o", "newText": "n" }] }),
+                true,
             ),
             ("grep", serde_json::json!({}), true),
             ("grep", serde_json::json!({ "pattern": "" }), true),

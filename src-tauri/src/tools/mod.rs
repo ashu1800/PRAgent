@@ -318,7 +318,14 @@ pub fn subagent_tool_definitions_scoped(
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": spawn_props,
-                "required": ["description", "prompt"]
+                "required": ["description", "prompt"],
+                "oneOf": [
+                    { "required": ["provider", "model"] },
+                    { "not": { "anyOf": [
+                        { "required": ["provider"] },
+                        { "required": ["model"] }
+                    ] } }
+                ]
             }),
         });
         defs.push(ToolDefinition {
@@ -345,7 +352,11 @@ pub fn subagent_tool_definitions_scoped(
                             "type": "string",
                             "description": "Exact model id; requires provider."
                         }
-                    }
+                    },
+                    "anyOf": [
+                        { "not": { "required": ["model"] } },
+                        { "required": ["provider", "model"] }
+                    ]
                 }),
             });
         }
@@ -477,7 +488,7 @@ pub fn team_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "team_task_list".to_string(),
-            description: "List shared Agent Team tasks with readiness, owner, revision, blockers, and write-scope overlap warnings.".to_string(),
+            description: "List shared Agent Team tasks with readiness, owner, revision, blockers, and write-scope overlap warnings. `owner` and `unowned` can be combined; the intersection is empty and returns no tasks.".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -488,11 +499,11 @@ pub fn team_tool_definitions() -> Vec<ToolDefinition> {
                     },
                     "owner": {
                         "type": "string",
-                        "description": "Optional owner agent name filter; cannot be combined with unowned."
+                        "description": "Optional owner agent name filter. Can be combined with unowned; the intersection is empty."
                     },
                     "unowned": {
                         "type": "boolean",
-                        "description": "Filter tasks by whether they have no owner; cannot be combined with owner."
+                        "description": "Filter tasks by whether they have no owner. Can be combined with owner; the intersection is empty."
                     },
                     "ready": {
                         "type": "boolean",
@@ -569,7 +580,17 @@ pub fn team_tool_definitions() -> Vec<ToolDefinition> {
                         "description": "Agent name (e.g. 'lead', 'backend', 'reviewer/checker') for root-only reassign; omit to unassign."
                     }
                 },
-                "required": ["task_id", "expected_revision", "action"]
+                "required": ["task_id", "expected_revision", "action"],
+                "oneOf": [
+                    {
+                        "properties": { "action": { "const": "set_dependencies" } },
+                        "required": ["action", "blocked_by"]
+                    },
+                    {
+                        "properties": { "action": { "enum": ["claim", "release", "edit", "complete", "reopen", "reassign", "delete"] } },
+                        "required": ["action"]
+                    }
+                ]
             }),
         },
     ]
@@ -616,7 +637,22 @@ pub fn timeline_tool_definitions(task_prompt: &str, max_tasks: usize) -> Vec<Too
                         "description": "For start only. Optional purpose, at most 320 characters."
                     }
                 },
-                "required": ["action"]
+                "required": ["action"],
+                "oneOf": [
+                    {
+                        "properties": { "action": { "const": "start" } },
+                        "required": ["action", "title"],
+                        "not": { "required": ["id"] }
+                    },
+                    {
+                        "properties": { "action": { "const": "select" } },
+                        "required": ["action", "id"],
+                        "not": { "anyOf": [
+                            { "required": ["title"] },
+                            { "required": ["description"] }
+                        ] }
+                    }
+                ]
             }),
         },
         ToolDefinition {
@@ -779,7 +815,57 @@ pub fn timeline_tool_definitions(task_prompt: &str, max_tasks: usize) -> Vec<Too
                         "type": "integer",
                         "description": "Maximum leaves in a status query, 1–50. Default 12. Used alone, filters to unfinished leaves."
                     }
-                }
+                },
+                "oneOf": [
+                    {
+                        "required": ["report"],
+                        "not": { "anyOf": [
+                            { "required": ["annotation"] },
+                            { "required": ["task"] },
+                            { "required": ["status"] },
+                            { "required": ["limit"] },
+                            { "required": ["tree"] }
+                        ] }
+                    },
+                    {
+                        "required": ["annotation"],
+                        "not": { "anyOf": [
+                            { "required": ["report"] },
+                            { "required": ["task"] },
+                            { "required": ["status"] },
+                            { "required": ["limit"] },
+                            { "required": ["tree"] }
+                        ] }
+                    },
+                    {
+                        "allOf": [
+                            { "anyOf": [{ "required": ["status"] }, { "required": ["limit"] }] },
+                            { "not": { "anyOf": [
+                                { "required": ["task"] },
+                                { "required": ["report"] },
+                                { "required": ["annotation"] }
+                            ] } }
+                        ]
+                    },
+                    {
+                        "required": ["task"],
+                        "not": { "anyOf": [
+                            { "required": ["report"] },
+                            { "required": ["annotation"] },
+                            { "required": ["status"] },
+                            { "required": ["limit"] }
+                        ] }
+                    },
+                    {
+                        "not": { "anyOf": [
+                            { "required": ["report"] },
+                            { "required": ["annotation"] },
+                            { "required": ["task"] },
+                            { "required": ["status"] },
+                            { "required": ["limit"] }
+                        ] }
+                    }
+                ]
             }),
         },
         ToolDefinition {
@@ -849,10 +935,20 @@ pub fn goal_tool_definitions() -> Vec<ToolDefinition> {
                     },
                     "objective": { "type": "string", "description": "Updated objective (used with `edit`)" },
                     "max_goal_rounds": { "type": "integer", "minimum": 1, "maximum": 2000, "description": "Updated round limit (used with `edit` or `resume`)" },
-                    "blocked_reason": { "type": "string", "description": "Human-readable explanation required when action is `blocked`" },
+                    "blocked_reason": { "type": "string", "minLength": 1, "pattern": "\\S", "description": "Non-empty human-readable explanation required when action is `blocked`" },
                     "summary": { "type": "string", "description": "Optional completion summary when action is `complete`" }
                 },
-                "required": ["goal_id", "revision", "action"]
+                "required": ["goal_id", "revision", "action"],
+                "oneOf": [
+                    {
+                        "properties": { "action": { "const": "blocked" } },
+                        "required": ["action", "blocked_reason"]
+                    },
+                    {
+                        "properties": { "action": { "enum": ["edit", "pause", "resume", "complete"] } },
+                        "required": ["action"]
+                    }
+                ]
             }),
         },
     ]
@@ -1168,5 +1264,131 @@ mod strict_workspace_read_tests {
         };
         let outside_arg = fixture.outside().to_string_lossy().into_owned();
         assert!(resolve_workspace_read_path(&ctx, &outside_arg).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod argument_schema_contract_tests {
+    use super::*;
+
+    fn find_tool(tools: Vec<ToolDefinition>, name: &str) -> ToolDefinition {
+        tools.into_iter().find(|tool| tool.name == name).unwrap()
+    }
+
+    #[test]
+    fn team_task_list_documents_owner_filter_intersection() {
+        let tool = find_tool(team_tool_definitions(), "team_task_list");
+        assert!(tool.parameters["properties"]["owner"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("intersection is empty"));
+        assert!(tool.parameters["properties"]["unowned"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("intersection is empty"));
+    }
+
+    #[test]
+    fn team_task_update_requires_blockers_for_dependency_action() {
+        let tool = find_tool(team_tool_definitions(), "team_task_update");
+        assert_eq!(
+            tool.parameters["oneOf"][0]["properties"]["action"]["const"],
+            "set_dependencies"
+        );
+        assert_eq!(
+            tool.parameters["oneOf"][0]["required"],
+            serde_json::json!(["action", "blocked_by"])
+        );
+    }
+
+    #[test]
+    fn timeline_tree_schema_requires_action_specific_fields() {
+        let tool = find_tool(timeline_tool_definitions("", 100), "timeline_tree");
+        assert_eq!(
+            tool.parameters["oneOf"][0]["properties"]["action"]["const"],
+            "start"
+        );
+        assert_eq!(
+            tool.parameters["oneOf"][0]["required"],
+            serde_json::json!(["action", "title"])
+        );
+        assert_eq!(
+            tool.parameters["oneOf"][0]["not"]["required"],
+            serde_json::json!(["id"])
+        );
+        assert_eq!(
+            tool.parameters["oneOf"][1]["properties"]["action"]["const"],
+            "select"
+        );
+        assert_eq!(
+            tool.parameters["oneOf"][1]["required"],
+            serde_json::json!(["action", "id"])
+        );
+    }
+
+    #[test]
+    fn timeline_read_schema_expresses_exclusive_query_modes() {
+        let tool = find_tool(timeline_tool_definitions("", 100), "timeline_read");
+        assert_eq!(tool.parameters["oneOf"].as_array().unwrap().len(), 5);
+        assert_eq!(
+            tool.parameters["oneOf"][0]["required"],
+            serde_json::json!(["report"])
+        );
+        assert_eq!(
+            tool.parameters["oneOf"][1]["required"],
+            serde_json::json!(["annotation"])
+        );
+        assert!(tool.parameters["oneOf"][2]["allOf"][0]["anyOf"].is_array());
+        assert_eq!(
+            tool.parameters["oneOf"][3]["required"],
+            serde_json::json!(["task"])
+        );
+        assert!(tool.parameters["oneOf"][4]["not"]["anyOf"].is_array());
+    }
+
+    #[test]
+    fn subagent_model_override_requires_provider_and_model_together() {
+        let tool = find_tool(subagent_tool_definitions_scoped(true, true), "subagent");
+        assert_eq!(
+            tool.parameters["oneOf"][0]["required"],
+            serde_json::json!(["provider", "model"])
+        );
+        assert_eq!(
+            tool.parameters["oneOf"][1]["not"]["anyOf"][0]["required"],
+            serde_json::json!(["provider"])
+        );
+    }
+
+    #[test]
+    fn subagent_model_listing_allows_provider_only_and_provider_with_model() {
+        let tool = find_tool(
+            subagent_tool_definitions_scoped(true, true),
+            "list_subagent_models",
+        );
+        assert_eq!(
+            tool.parameters["anyOf"][1]["required"],
+            serde_json::json!(["provider", "model"])
+        );
+        assert_eq!(
+            tool.parameters["anyOf"][0]["not"]["required"],
+            serde_json::json!(["model"])
+        );
+    }
+
+    #[test]
+    fn goal_update_schema_requires_nonblank_reason_for_blocked_action() {
+        let tool = find_tool(goal_tool_definitions(), "update_goal");
+        assert_eq!(
+            tool.parameters["oneOf"][0]["properties"]["action"]["const"],
+            "blocked"
+        );
+        assert_eq!(
+            tool.parameters["oneOf"][0]["required"],
+            serde_json::json!(["action", "blocked_reason"])
+        );
+        assert_eq!(
+            tool.parameters["properties"]["blocked_reason"]["pattern"],
+            "\\S"
+        );
     }
 }

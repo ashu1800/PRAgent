@@ -487,17 +487,26 @@ impl AgentTool for BashTool {
                 "type": "object",
                 "properties": {
                     "description": { "type": "string", "description": "Short, human-readable title/summary of what this command does (e.g., \"Check git status\", \"Run unit tests\"). Displayed in the UI instead of the raw command until the details are expanded." },
-                    "command": { "type": "string", "description": "Shell command to execute. Omit `job_id` when passing `command`." },
+                    "command": { "type": "string", "minLength": 1, "pattern": "\\S", "description": "Non-empty shell command to execute. Omit `job_id` when passing `command`." },
                     "timeout": { "type": "integer", "minimum": 1, "maximum": 86400, "description": "Optional timeout in seconds (defaults to 300). Applies to both foreground commands and background jobs." },
                     "cwd": { "type": "string", "description": "Optional working directory for this command (absolute, or relative to the workspace root). Defaults to the workspace root." },
                     "max_line_chars": { "type": "integer", "minimum": 100, "maximum": 20000, "description": "Fold any output line longer than this many characters (default 2000). The middle of the line is replaced with an ellipsis marker." },
                     "run_in_background": { "type": "boolean", "description": "Start the command detached from the call's lifetime and return its `job_id` immediately without blocking. Use this (not `&`/`nohup`) for servers, watchers, and long builds. By default the completion wakes you with a fresh turn so you can react to the result." },
                     "notify_on_complete": { "type": "boolean", "description": "Only with `run_in_background`: whether to be called back when the job finishes (default true). Set false for servers/watchers that run until you stop them, so a later shutdown does not wake the conversation." },
-                    "job_id": { "type": "string", "description": "Optional background job ID to inspect/stop (omit completely unless querying an existing job; do not pass alongside `command`)." },
+                    "job_id": { "type": "string", "minLength": 1, "pattern": "\\S", "description": "Non-empty background job ID to inspect/stop (omit completely unless querying an existing job; do not pass alongside `command`)." },
                     "kill": { "type": "boolean", "description": "With `job_id`: terminate a running background job (and its entire process tree) and return its final status and output tail. Idempotent if the job has already finished." },
                     "wait_secs": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "With `job_id` (and without `kill`): wait up to this many seconds for the job to finish before returning its current status and output tail. 0 (default) returns immediately." }
                 },
-                "required": []
+                "oneOf": [
+                    {
+                        "required": ["command"],
+                        "not": { "required": ["job_id"] }
+                    },
+                    {
+                        "required": ["job_id"],
+                        "not": { "required": ["command"] }
+                    }
+                ]
             }),
         }
     }
@@ -1950,6 +1959,20 @@ mod tests {
         );
         assert!(out.is_error);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn bash_definition_requires_one_execution_mode() {
+        let schema = BashTool.definition().parameters;
+        assert_eq!(
+            schema["oneOf"],
+            json!([
+                { "required": ["command"], "not": { "required": ["job_id"] } },
+                { "required": ["job_id"], "not": { "required": ["command"] } }
+            ])
+        );
+        assert_eq!(schema["properties"]["command"]["pattern"], "\\S");
+        assert_eq!(schema["properties"]["job_id"]["pattern"], "\\S");
     }
 
     #[test]

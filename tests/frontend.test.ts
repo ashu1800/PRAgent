@@ -3325,6 +3325,16 @@ describe("liveFileStats", () => {
       getLiveFileStats("edit", { path: "a.ts", oldText: "one", newText: "one\ntwo" }),
       { kind: "edit", addedLines: 1, removedLines: 0 }
     );
+    assert.deepEqual(
+      getLiveFileStats("edit", {
+        path: "a.ts",
+        edits: [
+          { oldText: "one", newText: "one\ntwo" },
+          { oldText: "remove\nthis", newText: "remove" },
+        ],
+      }),
+      { kind: "edit", addedLines: 1, removedLines: 1 }
+    );
     assert.equal(getLiveFileStats("write", { path: "a.ts" }), null);
     assert.equal(getLiveFileStats("read", { path: "a.ts" }), null);
     // `newText` still streaming: do not advertise deletions that have not happened yet.
