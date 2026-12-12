@@ -60,6 +60,7 @@ const zhCN = {
   "win.minimize": "最小化",
   "win.restore": "还原",
   "win.maximize": "最大化",
+  "win.fullscreen": "全屏",
   "win.close": "关闭",
 
   // LeftSidebar
@@ -2050,6 +2051,7 @@ const en: Record<I18nKey, string> = {
   "win.minimize": "Minimize",
   "win.restore": "Restore",
   "win.maximize": "Maximize",
+  "win.fullscreen": "Fullscreen",
   "win.close": "Close",
 
   "sidebar.newSession": "New session",

@@ -35,6 +35,7 @@ export const ShortcutCheatsheetModal: React.FC = () => {
         { label: t("hotkeys.action.newSession"), combo: comboFor("newSession") },
         { label: t("hotkeys.action.openTree"), combo: comboFor("openTree") },
         { label: t("hotkeys.action.openSettings"), combo: comboFor("openSettings") },
+        { label: t("win.fullscreen"), combo: "F11" },
         { label: t("cheatsheet.title"), combo: formatComboDisplay("Mod+/") },
       ],
     },

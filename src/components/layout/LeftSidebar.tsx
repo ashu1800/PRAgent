@@ -15,7 +15,6 @@ import {
   Loader2,
   X,
   MoreHorizontal,
-  GripVertical,
   Pin,
   PinOff,
   Pencil,
@@ -1477,13 +1476,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   </button>
 
                   <div className="flex items-center gap-0.5">
-                    {!hasSearch && (
-                      <GripVertical
-                        aria-hidden="true"
-                        className="w-3 h-3 shrink-0 text-tx-muted opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none"
-                        strokeWidth={1.5}
-                      />
-                    )}
                     <Tooltip content={t("sidebar.workspaceMore")} disabled={menuWorkspaceKey === group.wsKey}>
                       <button
                         type="button"

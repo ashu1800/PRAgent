@@ -574,6 +574,8 @@ export function installMockIpc() {
     ]);
   }
   const mockJobs = new Map<string, { root: string; startedAt: number; job: BashJobSnapshot }>();
+  /** Window fullscreen state, so the mock toggles on F11 the way the desktop shell does. */
+  let mockFullscreen = false;
   /** Inline shell commands aborted through the stop button. */
   const mockInlineAborts = new Set<string>();
 
@@ -2174,6 +2176,13 @@ export function installMockIpc() {
         // Plugins
         case "plugin:window|is_maximized":
           return false;
+        case "plugin:window|is_fullscreen":
+          return mockFullscreen;
+        case "plugin:window|set_fullscreen": {
+          mockFullscreen = Boolean(p.value);
+          probe.calls.push(`fullscreen:${mockFullscreen}`);
+          return null;
+        }
         case "plugin:opener|open_url":
           window.open(String(p.url ?? ""), "_blank", "noopener");
           return null;

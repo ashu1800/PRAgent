@@ -10,6 +10,7 @@ import { LeftSidebar } from "./LeftSidebar";
 import { RightWorkbench } from "./RightWorkbench";
 import { ChatView } from "@/components/chat/ChatView";
 import { useBackgroundJobCallbacks } from "@/hooks/useBackgroundJobCallbacks";
+import { useFullscreenHotkey } from "@/hooks/useFullscreenHotkey";
 
 function matchesHotkey(e: KeyboardEvent, combo: string): boolean {
   if (!combo) return false;
@@ -37,6 +38,7 @@ export const AppShell: React.FC = () => {
   // Detached background jobs call the model back from here, regardless of which
   // conversation is on screen (the run updates its own session and unread badge).
   useBackgroundJobCallbacks();
+  useFullscreenHotkey();
   const mobileDrawerOpen = useAppStore((s) => s.mobileDrawerOpen);
   const setMobileDrawerOpen = useAppStore((s) => s.setMobileDrawerOpen);
   const workbenchOpen = useAppStore((s) => s.workbenchOpen);
