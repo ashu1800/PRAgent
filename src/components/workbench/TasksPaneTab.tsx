@@ -7,7 +7,7 @@ import { bashCommandTitle } from "@/lib/agentHelpers";
 import { GoalBanner } from "@/components/chat/GoalBanner";
 import { TimelinePanel } from "@/components/timeline/TimelinePanel";
 import { TeamBoard } from "./TeamBoard";
-import { BashJobsPanel } from "./BashJobsPanel";
+import { RecoveredBashJobsPanel } from "./BashJobsPanel";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { LiveElapsedDuration } from "@/components/ui/LiveElapsedDuration";
 
@@ -52,7 +52,7 @@ export const TasksPaneTab: React.FC<{ visible: boolean }> = ({ visible }) => {
   return (
     <div className="flex h-full flex-col overflow-y-auto p-3 space-y-3 text-xs">
       <GoalBanner />
-      {visible && sessionId && <BashJobsPanel key={sessionId} sessionId={sessionId} />}
+      {visible && sessionId && <RecoveredBashJobsPanel key={sessionId} sessionId={sessionId} />}
       <TimelinePanel />
       <TeamBoard />
 

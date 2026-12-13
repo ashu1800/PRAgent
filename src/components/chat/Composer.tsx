@@ -98,6 +98,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const isRunning = useSessionStore((s) => s.isRunning);
   const liveInlineBash = useSessionStore((s) => Boolean(s.liveInlineBash));
   const text = useSessionStore((s) => s.composerDraft);
+  const draftAutoSaveFailed = useSessionStore((s) => s.draftAutoSaveFailed);
   const setText = useSessionStore((s) => s.setComposerDraft);
   const abortRun = useSessionStore((s) => s.abortRun);
   const setModel = useSessionStore((s) => s.setModel);
@@ -136,6 +137,7 @@ export const Composer: React.FC<ComposerProps> = ({
     if (!plusMenuOpen) setAttachMenuOpen(false);
   }, [plusMenuOpen]);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [contextMeterOpen, setContextMeterOpen] = useState(false);
   const [editorExpanded, setEditorExpanded] = useState(false);
   const [hoverDismissTick, setHoverDismissTick] = useState(0);
 
@@ -652,8 +654,13 @@ export const Composer: React.FC<ComposerProps> = ({
     </div>
   );
 
-  const statusFeedback = (unavailableModel || notice || inlineBashMode) && (
+  const statusFeedback = (unavailableModel || notice || inlineBashMode || draftAutoSaveFailed) && (
     <div className="flex flex-col gap-1 px-1 pb-1">
+      {draftAutoSaveFailed && (
+        <p role="status" className="break-words text-[11px] text-warning">
+          {t("composer.draftAutoSaveFailed")}
+        </p>
+      )}
       {unavailableModel && (
         <div role="status" className="break-words text-[11px] text-warning">
           {t("composer.unavailableModel", {
@@ -910,6 +917,8 @@ export const Composer: React.FC<ComposerProps> = ({
             delete event.currentTarget.dataset.glowActive;
           }}
           className={`pragent-composer-shell group/composer dsw-shadow-composer relative flex flex-col bg-composer transition-[border-color,box-shadow] ${
+            contextMeterOpen ? "z-20" : ""
+          } ${
             isInline
               ? "rounded-[var(--ui-radius-composer)]"
               : bottomTray
@@ -1171,6 +1180,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   suppressed={anyMenuOpen}
                   dismissSignal={hoverDismissTick}
                   onOpenChange={(open) => {
+                    setContextMeterOpen(open);
                     if (open) {
                       setPlusMenuOpen(false);
                       setPermMenuOpen(false);

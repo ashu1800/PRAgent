@@ -292,60 +292,83 @@ describe("draft persistence", () => {
     assert.deepEqual(Object.keys(JSON.parse(raw).drafts).sort(), ["b", "c"]);
   });
 
-  it("skips drafts whose text exceeds the per-draft cap", () => {
+  it("skips an oversized draft without blocking other sessions", () => {
     const raw = serializeDrafts(
       { big: { text: "x".repeat(11), images: [] }, small: { text: "ok", images: [] } },
-      {},
+      { big: 2, small: 1 },
       1,
       { maxTextChars: 10 }
     );
     assert.deepEqual(Object.keys(JSON.parse(raw).drafts), ["small"]);
   });
 
-  it("sheds images once the shared budget is spent but keeps the text", () => {
+  it("sheds over-budget images while preserving newest and older draft text", () => {
     const raw = serializeDrafts(
       {
-        a: { text: "first", images: [image("AAAA")] },
-        b: { text: "second", images: [image("BBBB")] },
+        newest: { text: "first", images: [image("AAAA")] },
+        older: { text: "second", images: [image("BBBB")] },
       },
-      { a: 2, b: 1 },
+      { newest: 2, older: 1 },
       1,
       { maxImageChars: 4 }
     );
-    const drafts = JSON.parse(raw).drafts;
-    assert.equal(drafts.a.text, "first");
-    assert.equal(drafts.a.images.length, 1);
-    assert.equal(drafts.b.text, "second");
-    assert.equal(drafts.b.images.length, 0);
+    assert.deepEqual(JSON.parse(raw).drafts, {
+      newest: { text: "first", images: [image("AAAA")], updatedAt: 2 },
+      older: { text: "second", images: [], updatedAt: 1 },
+    });
   });
 
   it("does not persist an empty hero draft", () => {
     const raw = serializeDrafts({ [HERO_DRAFT_KEY]: { text: "", images: [] } }, {}, 1);
+    assert.ok(raw);
     assert.deepEqual(JSON.parse(raw).drafts, {});
   });
 
-  it("falls back to text-only when the storage quota rejects the full snapshot", () => {
+  it("does not replace the previous snapshot when storage quota is exceeded", () => {
+    const previous = "previous-snapshot";
     const writes: string[] = [];
-    let failedOnce = false;
     const fakeStorage = {
-      getItem: () => null,
-      removeItem: () => {},
+      getItem: () => previous,
+      removeItem: () => assert.fail("must not delete existing persisted drafts"),
       setItem: (_key: string, value: string) => {
-        if (!failedOnce && value.includes("base64-ish")) {
-          failedOnce = true;
-          throw new Error("QuotaExceededError");
-        }
         writes.push(value);
+        if (Object.keys(JSON.parse(value).drafts).length > 1) throw new Error("QuotaExceededError");
       },
     };
     (globalThis as Record<string, unknown>).window = { localStorage: fakeStorage };
     try {
-      const drafts = { s1: { text: "keep me", images: [image("base64-ish")] } };
-      const ok = writePersistedDrafts(drafts, { s1: 1 }, 1);
-      assert.equal(ok, true);
-      const stored = JSON.parse(writes[writes.length - 1]).drafts;
-      assert.equal(stored.s1.text, "keep me");
-      assert.deepEqual(stored.s1.images, []);
+      const ok = writePersistedDrafts({
+        newest: { text: "keep newest", images: [image("image-new")] },
+        older: { text: "older", images: [image("image-old")] },
+      }, { newest: 2, older: 1 }, 3);
+      assert.equal(ok, false);
+      assert.equal(writes.length, 3);
+      assert.equal(Object.keys(JSON.parse(writes[0]).drafts).length, 2);
+      assert.equal(Object.keys(JSON.parse(writes[2]).drafts).length, 2);
+    } finally {
+      delete (globalThis as Record<string, unknown>).window;
+    }
+  });
+
+  it("saves eligible text when an image exceeds the budget and reports degradation", () => {
+    let stored = "";
+    const fakeStorage = {
+      getItem: () => null,
+      removeItem: () => assert.fail("must not delete persisted drafts"),
+      setItem: (_key: string, value: string) => { stored = value; },
+    };
+    (globalThis as Record<string, unknown>).window = { localStorage: fakeStorage };
+    try {
+      const ok = writePersistedDrafts(
+        { newest: { text: "keep me", images: [image("x".repeat(2_000_001))] }, other: { text: "other session", images: [] } },
+        { newest: 2, other: 1 },
+        3,
+      );
+      assert.equal(ok, false);
+      assert.deepEqual(parsePersistedDrafts(stored), {
+        newest: { text: "keep me", images: [] },
+        other: { text: "other session", images: [] },
+      });
     } finally {
       delete (globalThis as Record<string, unknown>).window;
     }

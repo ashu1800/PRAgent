@@ -25,6 +25,7 @@ import { appToast } from "@/lib/toast";
 import type { FileLineRange } from "@/lib/filePresentation";
 import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer";
 import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
+import { ImagePreviewModal, type PreviewImageData } from "@/components/ui/ImagePreviewModal";
 import { Tooltip } from "@/components/ui/Tooltip";
 import type { FileTreeNode } from "@/types/ipc";
 import { SourceNavigation } from "./SourceNavigation";
@@ -76,6 +77,7 @@ export const FileTreeTab: React.FC = () => {
   const [highlightState, setHighlightState] = useState<{ key: string; html: string } | null>(null);
   const [renderMarkdown, setRenderMarkdown] = useState(true);
   const [navigationKey, setNavigationKey] = useState<string>();
+  const [previewImage, setPreviewImage] = useState<PreviewImageData | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const splitCleanupRef = useRef<(() => void) | null>(null);
   const { t } = useI18n();
@@ -100,6 +102,10 @@ export const FileTreeTab: React.FC = () => {
       setRenderMarkdown(true);
     }
   }, [fileKey, isMarkdown]);
+
+  useEffect(() => {
+    setPreviewImage(null);
+  }, [fileKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -327,15 +333,29 @@ export const FileTreeTab: React.FC = () => {
                 content={selectedFile.content ?? ""} initialLine={range?.start}
                 onOpen={({ path, line }) => { setNavigationKey(undefined); void openFilePreview(path, { start: line, end: line }); }} />
             ) : selectedFile.kind === "image" && selectedFile.content ? (
-              <img
-                src={toImageDataUrl({
-                  data: selectedFile.content ?? "",
+              <button
+                type="button"
+                aria-label={t("files.previewImage", { name: selectedFile.relPath })}
+                onClick={() => setPreviewImage({
+                  data: selectedFile.content!,
                   mimeType: selectedFile.mimeType ?? "image/png",
+                  name: selectedFile.relPath,
                 })}
-                alt={selectedFile.relPath}
-                onContextMenu={copyImageOnContextMenu}
-                className="max-w-full rounded-xl border-[0.5px] border-bd-strong/80 shadow-[0_2px_10px_rgba(0,0,0,0.06)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_3px_12px_rgba(0,0,0,0.28)]"
-              />
+                className="group/image relative mx-auto block max-w-full cursor-zoom-in rounded-xl focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2"
+              >
+                <img
+                  src={toImageDataUrl({
+                    data: selectedFile.content,
+                    mimeType: selectedFile.mimeType ?? "image/png",
+                  })}
+                  alt={selectedFile.relPath}
+                  onContextMenu={copyImageOnContextMenu}
+                  className="block max-h-[min(70vh,720px)] max-w-full rounded-xl border-[0.5px] border-bd-strong/80 object-contain shadow-[0_2px_10px_rgba(0,0,0,0.06)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_3px_12px_rgba(0,0,0,0.28)]"
+                />
+                <span className="pointer-events-none absolute inset-0 grid place-items-center rounded-xl bg-black/0 text-white opacity-0 transition-[background-color,opacity] duration-150 group-hover/image:bg-black/20 group-hover/image:opacity-100 group-focus-visible/image:bg-black/20 group-focus-visible/image:opacity-100">
+                  <span className="rounded-full bg-black/60 px-3 py-1.5 text-xs font-medium shadow-lg">{t("files.previewImageAction")}</span>
+                </span>
+              </button>
             ) : selectedFile.kind === "binary" ? (
               <div className="text-xs text-tx-muted">
                 {t("files.binary", { size: selectedFile.size })}
@@ -371,6 +391,7 @@ export const FileTreeTab: React.FC = () => {
           </div>
         </div>
       )}
+      <ImagePreviewModal image={previewImage} onClose={() => setPreviewImage(null)} />
     </div>
   );
 };

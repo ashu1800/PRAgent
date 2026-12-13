@@ -8,6 +8,27 @@ async function openFiles(page: Page) {
   await tab.click();
 }
 
+test("workspace image previews open in a dedicated dialog and close accessibly", async ({ page }) => {
+  await page.goto("/?scenario=session&imagePreview");
+  await openFiles(page);
+  await page.getByRole("button", { name: "preview.png", exact: true }).click();
+
+  const previewButton = page.getByRole("button", { name: "预览图片：preview.png", exact: true });
+  await expect(previewButton).toBeVisible();
+  await previewButton.click();
+
+  let dialog = page.getByRole("dialog", { name: "预览图片", exact: true });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("img", { name: "preview.png", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  await previewButton.click();
+  dialog = page.getByRole("dialog", { name: "预览图片", exact: true });
+  await dialog.getByRole("button", { name: "关闭预览", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+});
+
 async function openSource(page: Page, scenario: "enabled" | "missing" | "go") {
   await page.goto(`/?scenario=session&navigation=${scenario}`);
   await openFiles(page);

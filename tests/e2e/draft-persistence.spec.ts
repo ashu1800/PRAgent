@@ -175,6 +175,9 @@ test("returns the caret to the start after saving input as a draft", async ({ pa
 test("does not clear input when saving a draft fails", async ({ page }) => {
   await page.goto("/?scenario=session");
   const input = page.locator("[data-composer-input]");
+  await input.fill("既有草稿");
+  await saveCurrentDraft(page);
+  await expect(input).toHaveText("");
   await input.fill("保留原文");
   await page.evaluate(() => {
     const write = Storage.prototype.setItem;
@@ -186,7 +189,32 @@ test("does not clear input when saving a draft fails", async ({ page }) => {
   await page.getByRole("button", { name: /快捷输入与模式|Actions & modes/ }).click();
   await page.getByRole("menuitem", { name: /保存草稿|Save draft/ }).click();
   await expect(input).toHaveText("保留原文");
-  await expect(page.getByRole("button", { name: /^(草稿|Drafts)$/ })).toHaveCount(0);
+  const shelf = draftShelfTrigger(page);
+  await expect(shelf).toBeVisible();
+  await shelf.click();
+  await expect(draftShelfPanel(page).getByRole("button", { name: "既有草稿" })).toBeVisible();
+});
+
+test("shows a warning when auto-saving a draft exceeds localStorage quota", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const input = page.locator("[data-composer-input]");
+  await page.evaluate(() => {
+    const original = Storage.prototype.setItem;
+    Object.defineProperty(Storage.prototype, "__originalSetItem", { value: original, configurable: true });
+    Storage.prototype.setItem = function(key, value) {
+      if (key === "pragent-drafts-v1") throw new Error("quota");
+      return original.call(this, key, value);
+    };
+  });
+  await input.fill("自动保存失败的草稿");
+  await expect(page.getByRole("status").filter({ hasText: /未能自动保存|could not be saved automatically/ })).toBeVisible();
+  await page.evaluate(() => {
+    const original = (Storage.prototype as Storage & { __originalSetItem: Storage["setItem"] }).__originalSetItem;
+    Storage.prototype.setItem = original;
+    delete (Storage.prototype as Storage & { __originalSetItem?: Storage["setItem"] }).__originalSetItem;
+  });
+  await input.fill("恢复正常后的草稿");
+  await expect(page.getByRole("status").filter({ hasText: /未能自动保存|could not be saved automatically/ })).toHaveCount(0);
 });
 
 test("does not replace the current input when it is too large to save during restore", async ({ page }) => {
@@ -206,6 +234,41 @@ test("does not replace the current input when it is too large to save during res
   await expect(row).toBeVisible();
   expect(await input.textContent()).toBe(oversized);
 });
+
+test("preserves a large attached image across draft save and reload", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  await expect(page.getByRole("button", { name: "修复 formatDuration", exact: true })).toBeVisible();
+  const input = page.locator('input[type=file][accept*="image/png"]');
+  await input.setInputFiles({
+    name: "large-draft.png",
+    mimeType: "image/png",
+    buffer: Buffer.concat([
+      Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgQIAF6JXvgAAAABJRU5ErkJggg==", "base64"),
+      Buffer.alloc(1_200_000, 0x41),
+    ]),
+  });
+  const image = page.getByAltText("large-draft.png", { exact: true });
+  await expect(image).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => {
+      const payload = JSON.parse(localStorage.getItem("pragent-drafts-v1") ?? "{}");
+      return Object.values(payload.drafts ?? {}).reduce((max: number, draft: any) =>
+        Math.max(max, draft.images?.[0]?.data.length ?? 0), 0);
+    }))
+    .toBeGreaterThan(1_500_000);
+
+  await saveCurrentDraft(page);
+  await expect(image).toHaveCount(0);
+  await page.reload();
+  await draftShelfTrigger(page).click();
+  const imageDraft = draftShelfPanel(page).getByRole("button", { name: /1 张图片|Images: 1/ });
+  await expect(imageDraft).toBeVisible();
+  await imageDraft.click();
+  const restoredImage = page.getByAltText("large-draft.png", { exact: true });
+  await expect(restoredImage).toBeVisible();
+  await expect.poll(() => restoredImage.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
+});
+
 
 test("restores an image-only draft after reload", async ({ page }) => {
   await page.goto("/?scenario=session");

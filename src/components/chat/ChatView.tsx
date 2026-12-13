@@ -313,6 +313,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const worktreeBranch = useSessionStore((s) => s.current?.worktree?.branch);
   const createNewSession = useSessionStore((s) => s.createNewSession);
   const sessionCwd = useSessionStore((s) => s.current?.cwd);
+  const pendingUserQuestion = useSessionStore((s) => s.pendingUserQuestion);
   const isRunningInSession = useSessionStore((s) =>
     Boolean(s.isRunning && s.runningSessionId === s.current?.sessionId)
   );
@@ -1733,7 +1734,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
             </div>
             <QueueBanner />
             <UserQuestionCard />
-            {!worktreeUnavailable && <Composer variant="inline" />}
+            {!pendingUserQuestion && !worktreeUnavailable && <Composer variant="inline" />}
           </div>
         </div>
       </div>

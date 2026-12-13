@@ -46,6 +46,38 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     expect(wide).toBeGreaterThanOrEqual(1100);
   });
 
+  test("context meter popover stays above the sticky running status", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/?scenario=session&speed=slow");
+    const composer = page.locator("[data-composer-input]");
+    await composer.fill("检查上下文浮层层级");
+    await composer.press("Enter");
+
+    const runningStatus = page.locator('[role="status"][aria-live="polite"]');
+    await expect(runningStatus).toBeVisible();
+    const meter = page.locator('button[aria-label^="上下文已用"]');
+    await meter.hover();
+    const popover = page.getByRole("tooltip").filter({ hasText: "上下文窗口" });
+    await expect(popover).toBeVisible();
+
+    const hitTarget = await page.evaluate(() => {
+      const status = document.querySelector<HTMLElement>('[role="status"][aria-live="polite"]');
+      const popover = Array.from(document.querySelectorAll<HTMLElement>('[role="tooltip"]'))
+        .find((element) => element.textContent?.includes("上下文窗口"));
+      if (!status || !popover) return null;
+      const statusRect = status.getBoundingClientRect();
+      const popoverRect = popover.getBoundingClientRect();
+      const left = Math.max(statusRect.left, popoverRect.left);
+      const right = Math.min(statusRect.right, popoverRect.right);
+      const top = Math.max(statusRect.top, popoverRect.top);
+      const bottom = Math.min(statusRect.bottom, popoverRect.bottom);
+      if (left >= right || top >= bottom) return null;
+      const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+      return Boolean(hit && popover.contains(hit));
+    });
+    expect(hitTarget).toBe(true);
+  });
+
   test("context meter sits to the left of the model selector", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/?scenario=session&theme=light");

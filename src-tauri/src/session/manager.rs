@@ -132,47 +132,32 @@ pub struct SessionContextBuild {
 impl SessionContextBuild {
     pub fn has_post_compaction_usage(&self) -> bool {
         let start = self.post_compaction_msg_start.min(self.llm_messages.len());
-        self.llm_messages[start..].iter().any(|m| {
-            matches!(
-                m,
-                AgentMessage::Assistant {
-                    usage: Some(ref u),
-                    ..
-                } if usage_has_tokens(u)
-            )
-        })
+        self.llm_messages[start..]
+            .iter()
+            .any(|m| context_usage(m).is_some())
     }
 
-    /// Returns `(reported_prompt_tokens, raw_equiv_msg_tokens)` from the latest assistant
-    /// response after the compaction boundary so compaction can calibrate char-to-token ratios.
-    pub fn latest_post_compaction_usage_sample(&self) -> Option<(u32, u32)> {
-        let start = self.post_compaction_msg_start.min(self.llm_messages.len());
-        let rel = self.llm_messages[start..].iter().rposition(|m| {
-            matches!(
-                m,
-                AgentMessage::Assistant {
-                    usage: Some(ref u),
-                    ..
-                } if usage_has_tokens(u)
-            )
-        })?;
-        let idx = start + rel;
-        let AgentMessage::Assistant {
-            usage: Some(ref u), ..
-        } = self.llm_messages[idx]
-        else {
-            return None;
-        };
-        let reported_prompt = u
-            .input
-            .saturating_add(u.cache_read)
-            .saturating_add(u.cache_write)
-            .min(u32::MAX as u64) as u32;
-        let raw_chars: usize = self.llm_messages[..idx]
-            .iter()
-            .map(estimate_msg_chars)
-            .sum();
-        Some((reported_prompt, (raw_chars / 4) as u32))
+    pub(crate) fn context_tokens_with_prompt(
+        &self,
+        system_prompt: &str,
+        tools: &[crate::llm::ToolDefinition],
+    ) -> u32 {
+        if self.has_post_compaction_usage() {
+            return self.estimated_tokens;
+        }
+        let (system, tools) = estimate_prompt_and_tools(system_prompt, tools);
+        self.estimated_tokens
+            .saturating_add(system)
+            .saturating_add(tools)
+    }
+
+    /// 有效的服务端用量已经包含系统提示和工具声明，仅在完全估算时补上。
+    pub(crate) fn context_tokens(&self, overhead: u32) -> u32 {
+        if self.has_post_compaction_usage() {
+            self.estimated_tokens
+        } else {
+            self.estimated_tokens.saturating_add(overhead)
+        }
     }
 }
 
@@ -1208,24 +1193,19 @@ impl SessionManager {
         );
         let tool_defs =
             crate::tools::tool_definitions_for_selection(settings.default_tools.as_deref(), true);
-        let tools_json_bytes = serde_json::to_string(&tool_defs)
-            .map(|s| s.len())
-            .unwrap_or(2800);
-        let system_prompt_tokens = (sys_prompt.len() / 4) as u32;
-        let tools_tokens = (tools_json_bytes / 4) as u32;
+        let (system_prompt_tokens, tools_tokens) =
+            estimate_prompt_and_tools(&sys_prompt, &tool_defs);
         let system_tokens = system_prompt_tokens.saturating_add(tools_tokens);
 
         let mut uncached_input_tokens = 0u64;
         let mut cache_read_tokens = 0u64;
         let mut cache_write_tokens = 0u64;
         let mut output_tokens = 0u64;
-        let mut has_usage = false;
         // Only messages after the compaction boundary count: `estimated_tokens` is
         // computed from the same slice, so mixing in pre-compaction usage would
         // under-report the context right after a compaction.
         for msg in &built.llm_messages[built.post_compaction_msg_start..] {
             if let AgentMessage::Assistant { usage: Some(u), .. } = msg {
-                has_usage |= usage_has_tokens(u);
                 uncached_input_tokens = uncached_input_tokens.saturating_add(u.input);
                 cache_read_tokens = cache_read_tokens.saturating_add(u.cache_read);
                 cache_write_tokens = cache_write_tokens.saturating_add(u.cache_write);
@@ -1233,11 +1213,7 @@ impl SessionManager {
             }
         }
 
-        let estimated_tokens = if has_usage {
-            built.estimated_tokens
-        } else {
-            built.estimated_tokens.saturating_add(system_tokens)
-        };
+        let estimated_tokens = built.context_tokens(system_tokens);
         let system_prompt_tokens = system_prompt_tokens.min(estimated_tokens);
         let tools_tokens = tools_tokens.min(estimated_tokens - system_prompt_tokens);
         let system_tokens = system_prompt_tokens + tools_tokens;
@@ -2030,8 +2006,41 @@ fn compaction_to_user_message(summary: &str, details: Option<&CompactionDetails>
     }
 }
 
-fn usage_has_tokens(u: &crate::llm::TokenUsage) -> bool {
-    u.input > 0 || u.cache_read > 0 || u.cache_write > 0 || u.output > 0
+fn estimate_prompt_and_tools(prompt: &str, tools: &[crate::llm::ToolDefinition]) -> (u32, u32) {
+    let tool_bytes = serde_json::to_string(tools)
+        .map(|s| s.len())
+        .unwrap_or(2800);
+    (
+        estimate_text_equiv_chars(prompt).div_ceil(4) as u32,
+        tool_bytes.div_ceil(3) as u32,
+    )
+}
+
+fn context_usage(message: &AgentMessage) -> Option<u32> {
+    let AgentMessage::Assistant {
+        usage: Some(usage),
+        stop_reason,
+        ..
+    } = message
+    else {
+        return None;
+    };
+    if matches!(
+        stop_reason,
+        Some(crate::llm::StopReason::Error | crate::llm::StopReason::Aborted)
+    ) {
+        return None;
+    }
+    let total = if usage.total_tokens > 0 {
+        usage.total_tokens
+    } else {
+        usage
+            .input
+            .saturating_add(usage.cache_read)
+            .saturating_add(usage.cache_write)
+            .saturating_add(usage.output)
+    };
+    (total > 0).then_some(total.min(u64::from(u32::MAX)) as u32)
 }
 
 pub fn estimate_messages_tokens(messages: &[AgentMessage]) -> u32 {
@@ -2040,36 +2049,16 @@ pub fn estimate_messages_tokens(messages: &[AgentMessage]) -> u32 {
 
 pub fn estimate_messages_tokens_from(messages: &[AgentMessage], min_usage_idx: usize) -> u32 {
     let start = min_usage_idx.min(messages.len());
-    // Use last non-empty assistant usage (at or after compaction boundary) + trailing chars/4 when available
-    let last_usage_rel = messages[start..].iter().rposition(|m| {
-        matches!(
-            m,
-            AgentMessage::Assistant {
-                usage: Some(ref u),
-                ..
-            } if usage_has_tokens(u)
-        )
-    });
-
-    if let Some(rel) = last_usage_rel {
-        let idx = start + rel;
-        if let AgentMessage::Assistant {
-            usage: Some(ref u), ..
-        } = messages[idx]
-        {
-            let base = u
-                .input
-                .saturating_add(u.cache_read)
-                .saturating_add(u.cache_write)
-                .saturating_add(u.output)
-                .min(u32::MAX as u64) as u32;
-            let trailing_chars: usize = messages[idx + 1..].iter().map(estimate_msg_chars).sum();
-            return base.saturating_add((trailing_chars / 4) as u32);
-        }
-    }
-
-    let total_chars: usize = messages.iter().map(estimate_msg_chars).sum();
-    (total_chars / 4) as u32
+    // 压缩前的 usage 属于旧上下文。保留原文仍参与估算，但不能复用旧用量。
+    let (base, tail) = messages[start..]
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, message)| context_usage(message).map(|n| (n, &messages[start + i + 1..])))
+        .unwrap_or((0, messages));
+    tail.iter().fold(base, |tokens, msg| {
+        tokens.saturating_add(estimate_msg_chars(msg).div_ceil(4).min(u32::MAX as usize) as u32)
+    })
 }
 
 /// Converts text into 4-chars-per-token equivalent length, preserving exact byte lengths
@@ -2452,6 +2441,36 @@ mod tests {
             total_tokens: input,
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn context_usage_skips_invalid_samples_and_counts_only_trailing_content() {
+        use crate::llm::StopReason;
+        let mut sample = usage(100).unwrap();
+        sample.total_tokens = 126;
+        let mut messages = vec![user("old"), assistant(vec![], Some(sample))];
+        for reason in [StopReason::Error, StopReason::Aborted] {
+            let mut failed = assistant(vec![], usage(500_000));
+            if let AgentMessage::Assistant { stop_reason, .. } = &mut failed {
+                *stop_reason = Some(reason);
+            }
+            messages.push(failed);
+        }
+        messages.push(assistant(vec![], usage(0)));
+        messages.push(user("abcde"));
+        assert_eq!(estimate_messages_tokens(&messages), 128);
+        assert_eq!(estimate_messages_tokens_from(&messages, 2), 3);
+        let parts = TokenUsage {
+            input: 40,
+            output: 6,
+            cache_read: 3,
+            cache_write: 2,
+            ..Default::default()
+        };
+        assert_eq!(
+            estimate_messages_tokens(&[assistant(vec![], Some(parts))]),
+            51
+        );
     }
 
     #[test]

@@ -132,12 +132,42 @@ fn locate_matches(
                 .take_while(|&(i, _)| i < line_len);
             if let Some((offset, matched)) = matches.next() {
                 if matches.next().is_some() {
-                    return Err(format!("Multiple exact matches start on line {line} in {raw_path}. Include more surrounding text in `oldText`."));
+                    let matches = content_lf
+                        .match_indices(old_lf)
+                        .map(|(start, matched)| (start, start + matched.len()))
+                        .collect::<Vec<_>>();
+                    return Err(format_location_diagnostic(
+                        content_lf,
+                        &matches,
+                        format!(
+                            "Multiple exact matches start on requested line {line} in {raw_path}"
+                        ),
+                    ));
                 }
                 return Ok(vec![(start + offset, start + offset + matched.len())]);
             }
         }
-        return Err(format!("No exact match starts on line {line} in {raw_path}. Read the current text and check `startLine` and `oldText`."));
+
+        // Line numbers can become stale after earlier edits. Recover only when the exact
+        // text occurs once in the entire current buffer; ambiguity is never guessed.
+        let exact_matches: Vec<(usize, usize)> = content_lf
+            .match_indices(old_lf)
+            .map(|(start, matched)| (start, start + matched.len()))
+            .collect();
+        if exact_matches.len() == 1 {
+            return Ok(exact_matches);
+        }
+        if exact_matches.len() > 1 {
+            return Err(format_location_diagnostic(
+                content_lf,
+                &exact_matches,
+                format!(
+                    "No exact match starts on requested line {line} in {raw_path}; the text occurs {} times",
+                    exact_matches.len()
+                ),
+            ));
+        }
+        return Err(format!("No exact match starts on line {line} in {raw_path}, and the text has no unique exact match elsewhere. Read the current file and update `oldText`/`startLine`."));
     }
 
     let exact_matches: Vec<(usize, usize)> = content_lf
@@ -175,7 +205,7 @@ impl AgentTool for EditTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "edit".to_string(),
-            description: "Edit a file by replacing exact text. Always provide `edits` as an array, even for a single replacement; do not put `oldText`, `newText`, `startLine`, or `replaceAll` at the top level. Omit `<line>| ` prefixes from `read` output. Each edit requires `oldText` and `newText`; set `startLine` to require a unique exact match on that 1-based line (in a batch, it refers to text after preceding edits), or `replaceAll=true` to replace every match. Edits are applied atomically. Preserves BOM and CRLF/LF line endings. Prefer `edit` over `write` for modifying parts of an existing file.".to_string(),
+            description: "Edit a file with exact text replacements. Always pass an `edits` array, even for one change; omit `<line>| ` prefixes from `read` output. Each item requires `oldText` and `newText`. Prefer a distinctive, sufficiently long `oldText`; use `startLine` only as a preferred 1-based hint because earlier edits may shift line numbers. If the requested line misses, the tool falls back only when the exact text has one unique match in the current file; ambiguous matches are never guessed. In a batch, each step sees earlier steps' changes; any failure leaves the entire file unchanged. Preserve BOM and CRLF/LF line endings. Prefer `edit` over `write` for modifying parts of an existing file.".to_string(),
             parameters: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -190,7 +220,7 @@ impl AgentTool for EditTool {
                             "properties": {
                                 "oldText": { "type": "string", "description": "Exact text to find and replace (without line-number prefixes)" },
                                 "newText": { "type": "string", "description": "Replacement text" },
-                                "startLine": { "type": "integer", "minimum": 1, "description": "Require a unique exact match starting on this 1-based line; in a batch it refers to text after preceding edits. Incompatible with replaceAll." },
+                                "startLine": { "type": "integer", "minimum": 1, "description": "Preferred match line; the tool falls back only to a unique exact match elsewhere. In a batch, earlier edits may shift lines. Never used to guess between multiple matches." },
                                 "replaceAll": { "type": "boolean", "description": "Replace all occurrences of oldText (default: false)" }
                             },
                             "required": ["oldText", "newText"]
@@ -297,7 +327,7 @@ impl AgentTool for EditTool {
                 }
                 Err(msg) => {
                     if specs.len() == 1 {
-                        return Ok(err_output(&msg));
+                        return Ok(location_err_output(raw_path, &msg));
                     }
                     disjoint_ok = false;
                     break;
@@ -358,9 +388,12 @@ impl AgentTool for EditTool {
                     Err(msg) => {
                         let step = idx + 1;
                         let count = specs.len();
-                        return Ok(err_output(&format!(
-                            "Edit #{step} of {count} failed. No edits were written. {msg}"
-                        )));
+                        return Ok(location_err_output(
+                            raw_path,
+                            &format!(
+                                "Edit #{step} of {count} failed. No edits were written. {msg}"
+                            ),
+                        ));
                     }
                 };
                 seq_count += found.len();
@@ -549,6 +582,28 @@ fn format_match_line_numbers(content_lf: &str, matches: &[(usize, usize)]) -> St
     parts.join(", ")
 }
 
+fn format_location_diagnostic(
+    content_lf: &str,
+    matches: &[(usize, usize)],
+    summary: String,
+) -> String {
+    let line_numbers = format_match_line_numbers(content_lf, matches);
+    let snippets = matches
+        .iter()
+        .take(3)
+        .map(|&(start, end)| {
+            let line = content_lf[..start].bytes().filter(|&b| b == b'\n').count() + 1;
+            let line_start = content_lf[..start].rfind('\n').map_or(0, |idx| idx + 1);
+            let line_end = content_lf[end..]
+                .find('\n')
+                .map_or(content_lf.len(), |offset| end + offset);
+            format!("line {line}: {}", content_lf[line_start..line_end].trim())
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("{summary} (candidates: {line_numbers}). Include more surrounding text in `oldText` or refresh the file before retrying.\n{snippets}")
+}
+
 fn looks_like_read_line_prefix(line: &str) -> bool {
     let trimmed = line.trim_start();
     let mut digits = 0usize;
@@ -604,6 +659,16 @@ fn build_not_found_diagnostic(raw_path: &str, content_lf: &str, old_lf: &str) ->
 
 fn err_output(msg: &str) -> ToolExecutionOutput {
     ToolExecutionOutput::error(msg)
+}
+
+fn location_err_output(path: &str, msg: &str) -> ToolExecutionOutput {
+    ToolExecutionOutput {
+        content: vec![ToolResultContentPart::Text {
+            text: msg.to_string(),
+        }],
+        is_error: true,
+        details: Some(json!({ "editLocationFailure": true, "path": path })),
+    }
 }
 
 #[cfg(test)]
@@ -700,6 +765,103 @@ mod tests {
     }
 
     #[test]
+    fn stale_start_line_falls_back_only_to_one_exact_match() {
+        let args = json!({"oldText": "unique target", "newText": "updated", "startLine": 1});
+        let specs = parse_edit_specs(&args).unwrap();
+        let spec = &specs[0];
+        assert_eq!(
+            locate_matches("f", "prefix\nunique target\nsuffix\n", spec.old_text, spec).unwrap(),
+            [(7, 20)]
+        );
+
+        let ambiguous_args =
+            json!({"oldText": "unique target", "newText": "updated", "startLine": 2});
+        let ambiguous_specs = parse_edit_specs(&ambiguous_args).unwrap();
+        let ambiguous_spec = &ambiguous_specs[0];
+        let ambiguous = locate_matches(
+            "f",
+            "unique target\nother\nunique target\n",
+            ambiguous_spec.old_text,
+            ambiguous_spec,
+        )
+        .unwrap_err();
+        assert!(ambiguous.contains("candidates: line 1, line 3"));
+        assert!(ambiguous.contains("line 1: unique target"));
+        assert!(ambiguous.contains("line 3: unique target"));
+
+        let missing = locate_matches("f", "different text\n", spec.old_text, spec).unwrap_err();
+        assert!(missing.contains("no unique exact match elsewhere"));
+    }
+
+    #[tokio::test]
+    async fn batch_stale_line_falls_back_without_partial_write() {
+        let dir =
+            std::env::temp_dir().join(format!("pragent-edit-fallback-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("batch.txt");
+        let original = "heading\nunique target\ntail\n";
+        std::fs::write(&file, original).unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let out = EditTool
+            .execute(
+                json!({
+                    "path": "batch.txt",
+                    "edits": [
+                        { "oldText": "heading", "newText": "heading\ninserted" },
+                        { "oldText": "unique target", "newText": "updated", "startLine": 2 }
+                    ]
+                }),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error);
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "heading\ninserted\nupdated\ntail\n"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn ambiguous_line_fallback_reports_candidates_and_keeps_batch_atomic() {
+        let dir =
+            std::env::temp_dir().join(format!("pragent-edit-ambiguous-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("batch.txt");
+        let original = "heading\nrepeat\nrepeat\n";
+        std::fs::write(&file, original).unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let out = EditTool
+            .execute(
+                json!({
+                    "path": "batch.txt",
+                    "edits": [
+                        { "oldText": "heading", "newText": "changed" },
+                        { "oldText": "repeat", "newText": "done", "startLine": 9 }
+                    ]
+                }),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(out.is_error);
+        assert!(
+            matches!(&out.content[0], ToolResultContentPart::Text { text } if text.contains("candidates: line 2, line 3"))
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn start_line_requires_a_unique_exact_match_on_the_given_line() {
         let args = json!({"oldText": "foo", "newText": "bar", "startLine": 2});
         let specs = parse_edit_specs(&args).unwrap();
@@ -709,7 +871,10 @@ mod tests {
             [(4, 7)]
         );
         assert!(locate_matches("f", "foo\nfoo foo\n", spec.old_text, spec).is_err());
-        assert!(locate_matches("f", "foo\nother\n", spec.old_text, spec).is_err());
+        assert_eq!(
+            locate_matches("f", "foo\nother\n", spec.old_text, spec).unwrap(),
+            [(0, 3)]
+        );
         assert!(
             parse_edit_specs(&json!({"oldText": "foo", "newText": "bar", "startLine": 0})).is_err()
         );

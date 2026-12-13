@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  CheckCircle2,
-  Download,
+  AlertCircle,
   ExternalLink,
   Loader2,
   Minus,
@@ -41,7 +40,6 @@ import { appConfirm } from "@/components/ui/AppDialog";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { ToggleSwitch } from "@/components/ui/FormControls";
 import { Select } from "@/components/ui/Select";
-import { ReleaseNotes } from "@/components/ui/ReleaseNotes";
 import { BrandLogo } from "@/components/ui/BrandLogo";
 import { api } from "@/lib/tauri";
 import { ensureNotificationPermission } from "@/lib/notifications";
@@ -260,7 +258,6 @@ export const SettingsModal: React.FC = () => {
   const systemNotifications = useAppStore((s) => s.systemNotifications);
   const setSystemNotifications = useAppStore((s) => s.setSystemNotifications);
 
-  const updateStatus = useUpdateStore((s) => s.status);
   const currentVersion = useUpdateStore((s) => s.currentVersion);
   const releaseUrl = useUpdateStore((s) => s.releaseUrl);
   const availableUpdate = useUpdateStore((s) => s.availableUpdate);
@@ -269,13 +266,41 @@ export const SettingsModal: React.FC = () => {
   const downloadedVersion = useUpdateStore((s) => s.downloadedVersion);
   const downloadingVersion = useUpdateStore((s) => s.downloadingVersion);
   const checkForUpdates = useUpdateStore((s) => s.checkForUpdates);
-  const downloadUpdate = useUpdateStore((s) => s.downloadUpdate);
-  const confirmUpdate = useUpdateStore((s) => s.confirmUpdate);
+  const openUpdateModal = useUpdateStore((s) => s.openUpdateModal);
+
+
+  const updateStatus = useUpdateStore((s) => s.status);
+
 
   const bundle = useConfigStore((s) => s.bundle);
   const saveSettings = useConfigStore((s) => s.saveSettings);
   const cwd = useWorkspaceStore((s) => s.cwd);
   const { locale, setLocale, t } = useI18n();
+
+  const updateStatusLabel =
+    updateStatus === "checking"
+      ? t("settings.updates.checking")
+      : updateStatus === "up_to_date"
+        ? t("settings.updates.upToDate")
+        : updateStatus === "available" && availableUpdate
+          ? t("settings.updates.available", { version: availableUpdate.version })
+          : updateStatus === "downloading"
+            ? t("settings.updates.downloading", { pct: updateProgressPct })
+            : updateStatus === "ready"
+              ? updateError || t("settings.updates.installed")
+              : updateStatus === "installing"
+                ? t("settings.updates.installing")
+                : updateStatus === "error"
+                  ? updateError || t("titlebar.updateFailed")
+                  : t("settings.updates.currentVersion");
+  const updateStatusClass =
+    updateStatus === "up_to_date" || updateStatus === "ready"
+      ? "text-success"
+      : updateStatus === "available" || updateStatus === "downloading" || updateStatus === "installing"
+        ? "text-accent"
+        : updateStatus === "error"
+          ? "text-danger"
+          : "text-tx-muted";
 
   const [navSearch, setNavSearch] = useState("");
   const [saving, setSaving] = useState(false);
@@ -591,26 +616,67 @@ export const SettingsModal: React.FC = () => {
             ))}
           </nav>
 
-          <div className="mt-4 border-t border-bd-subtle px-1 pt-3.5">
-            <div className="flex items-center gap-2.5">
+          <div className="mt-3 rounded-xl border border-bd-subtle bg-surface/70 px-2.5 py-2.5">
+            <button
+              type="button"
+              data-testid="settings-about-update-card"
+              onClick={openUpdateModal}
+              className="flex w-full min-w-0 items-center gap-2.5 rounded-lg text-left transition-colors hover:bg-hover/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+              aria-label={`${t("settings.section.updates")} v${currentVersion}`}
+            >
               <BrandLogo variant="badge" size={28} className="rounded-[7px]" />
-              <div className="min-w-0">
-                <div className="truncate text-[12.5px] font-medium leading-4 text-tx-primary">
-                  PRAgent
-                </div>
-                <div className="truncate font-mono text-[10.5px] leading-4 text-tx-muted">
-                  v{__APP_VERSION__}
-                </div>
-              </div>
-            </div>
+              <span className="min-w-0 flex-1">
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="truncate text-[12.5px] font-medium leading-4 text-tx-primary">PRAgent</span>
+                  <span className="shrink-0 font-mono text-[10.5px] leading-4 text-tx-muted">v{currentVersion}</span>
+                </span>
+                <span className={`mt-0.5 block truncate text-[10.5px] leading-4 ${updateStatusClass}`}>
+                  {updateStatusLabel}
+                  {updateStatus === "downloading" ? ` · ${downloadingVersion ? `v${downloadingVersion} · ` : ""}${updateProgressPct}%` : ""}
+                  {updateStatus === "ready" && downloadedVersion ? ` · v${downloadedVersion}` : ""}
+                </span>
+              </span>
+            </button>
             {bundle && (
-              <div
-                className="mt-2 truncate font-mono text-[10px] text-tx-muted"
-                title={bundle.agentDir}
-              >
+              <div className="mt-1.5 truncate font-mono text-[9.5px] leading-3 text-tx-muted" title={bundle.agentDir}>
                 {bundle.agentDir}
               </div>
             )}
+            <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-bd-subtle/70 pt-1.5">
+              <button
+                type="button"
+                onClick={() => openUrl(releaseUrl).catch(() => {})}
+                className="inline-flex min-w-0 items-center gap-1 rounded-md py-1 text-[10.5px] text-tx-muted transition-colors hover:text-tx-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+              >
+                <span className="truncate">{t("settings.updates.githubReleases")}</span>
+                <ExternalLink className="h-3 w-3 shrink-0" />
+              </button>
+              <button
+                type="button"
+                disabled={updateStatus === "checking" || updateStatus === "installing"}
+                onClick={() => {
+                  if (updateStatus === "available" || updateStatus === "downloading" || updateStatus === "ready") {
+                    openUpdateModal();
+                    return;
+                  }
+                  void checkForUpdates(false).then((result) => {
+                    if (result?.available) openUpdateModal();
+                  });
+                }}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[10.5px] font-medium text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+              >
+                {updateStatus === "checking" || updateStatus === "downloading" ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : updateStatus === "ready" || updateStatus === "installing" ? (
+                  <RefreshCw className={`h-3 w-3 ${updateStatus === "installing" ? "animate-spin" : ""}`} />
+                ) : updateStatus === "error" ? (
+                  <AlertCircle className="h-3 w-3" />
+                ) : (
+                  <RefreshCw className="h-3 w-3" />
+                )}
+                <span>{updateStatus === "checking" ? t("settings.updates.checking") : t("settings.updates.checkNow")}</span>
+              </button>
+            </div>
           </div>
         </aside>
 
@@ -865,156 +931,20 @@ export const SettingsModal: React.FC = () => {
                       }}
                     />
                   </SettingRow>
-                </SettingsGroup>
 
-                <SettingsGroup
-                  title={
-                    <span className="inline-flex items-center gap-2">
-                      <BrandLogo variant="badge" size={20} className="rounded-[5px]" />
-                      <span>{t("settings.section.updates")}</span>
-                      <span className="font-mono text-[11px] text-tx-muted">v{currentVersion}</span>
-                    </span>
-                  }
-                  forceOpen={Boolean(navSearch.trim())}
-                  action={
-                    <button
-                      type="button"
-                      onClick={() => openUrl(releaseUrl).catch(() => {})}
-                      className="inline-flex items-center gap-1 text-[11.5px] text-tx-muted hover:text-tx-primary transition-colors cursor-pointer"
+                    <SettingRow
+                      asLabel
+                      title={t("settings.updates.autoCheck")}
+                      status={t("settings.updates.autoCheckDesc")}
                     >
-                      <span>{t("settings.updates.githubReleases")}</span>
-                      <ExternalLink className="h-3 w-3" />
-                    </button>
-                  }
-                  collapsible
-                  defaultOpen={false}
-                >
-                  <SettingRow
-                    asLabel
-                    title={t("settings.updates.autoCheck")}
-                  >
-                    <ToggleSwitch
-                      checked={autoCheckUpdates}
-                      onChange={(checked) => setAutoCheckUpdates(checked)}
-                    />
-                  </SettingRow>
-
-                  <SettingRow
-                    title={t("settings.updates.currentVersion")}
-                    status={
-                      updateStatus === "up_to_date" ? (
-                        <span className="inline-flex items-center gap-1 text-success">
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          <span>{t("settings.updates.upToDate")}</span>
-                        </span>
-                      ) : updateStatus === "available" && availableUpdate ? (
-                        <span className="text-accent font-medium">
-                          {t("settings.updates.available", { version: availableUpdate.version })}
-                        </span>
-                      ) : updateStatus === "downloading" ? (
-                        <span className="text-accent">
-                          {t("settings.updates.downloading", { pct: updateProgressPct })}
-                          {downloadingVersion ? ` · v${downloadingVersion}` : ""}
-                        </span>
-                      ) : updateStatus === "ready" ? (
-                        updateError ? (
-                          <span className="text-danger">{updateError}</span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-success">
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                            <span>
-                              {t("settings.updates.installed")}
-                              {downloadedVersion ? ` · v${downloadedVersion}` : ""}
-                            </span>
-                          </span>
-                        )
-                      ) : updateStatus === "installing" ? (
-                        <span className="text-accent">
-                          {t("settings.updates.installing")}
-                        </span>
-                      ) : updateStatus === "error" && updateError ? (
-                        <span className="text-danger">{updateError}</span>
-                      ) : undefined
-                    }
-                  >
-                    <div className="flex items-center gap-2">
-                      {updateStatus === "ready" ? (
-                        <button
-                          type="button"
-                          onClick={() => void confirmUpdate()}
-                          className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] bg-accent px-3 py-1.5 text-[12px] font-medium text-accent-fg hover:opacity-90 transition-opacity cursor-pointer"
-                        >
-                          <RefreshCw className="h-3.5 w-3.5" />
-                          <span>{t("settings.updates.relaunch")}</span>
-                        </button>
-                      ) : updateStatus === "available" && availableUpdate ? (
-                        <button
-                          type="button"
-                          onClick={() => void downloadUpdate()}
-                          className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] bg-accent px-3 py-1.5 text-[12px] font-medium text-accent-fg hover:opacity-90 transition-opacity cursor-pointer"
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                          <span>{t("settings.updates.install")}</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={
-                            updateStatus === "checking" ||
-                            updateStatus === "downloading" ||
-                            updateStatus === "installing"
-                          }
-                          onClick={() => void checkForUpdates(false)}
-                          className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-3 py-1.5 text-[12px] text-tx-primary hover:bg-hover disabled:opacity-50 transition-colors cursor-pointer"
-                        >
-                          {updateStatus === "checking" ||
-                          updateStatus === "downloading" ||
-                          updateStatus === "installing" ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <RefreshCw className="h-3.5 w-3.5" />
-                          )}
-                          <span>
-                            {updateStatus === "checking"
-                              ? t("settings.updates.checking")
-                              : updateStatus === "downloading"
-                                ? t("settings.updates.downloading", { pct: updateProgressPct })
-                                : updateStatus === "installing"
-                                  ? t("settings.updates.installing")
-                                  : t("settings.updates.checkNow")}
-                          </span>
-                        </button>
-                      )}
-                    </div>
-                  </SettingRow>
-
-                  {updateStatus === "downloading" && (
-                    <div className="py-2">
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--ui-track)]">
-                        <div
-                          className="h-full rounded-full bg-accent transition-all duration-150"
-                          style={{ width: `${updateProgressPct}%` }}
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  {availableUpdate?.notes &&
-                    (updateStatus === "available" ||
-                      updateStatus === "downloading" ||
-                      updateStatus === "ready" ||
-                      updateStatus === "installing") && (
-                      <div className="my-2 rounded-[var(--ui-radius-card)] border border-bd-subtle bg-composer/70 px-3 py-2.5 text-[11.5px] text-tx-secondary">
-                        <div className="mb-1 font-medium text-tx-secondary">
-                          {t("settings.updates.notesLabel")}
-                        </div>
-                        <ReleaseNotes
-                          notes={availableUpdate.notes}
-                          className="max-h-56 overflow-y-auto"
-                        />
-                      </div>
-                    )}
+                      <ToggleSwitch
+                        checked={autoCheckUpdates}
+                        onChange={(checked) => setAutoCheckUpdates(checked)}
+                      />
+                    </SettingRow>
                 </SettingsGroup>
+
+
               </div>
             )}
 

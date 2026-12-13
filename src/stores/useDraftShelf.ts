@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import {
+  draftImageChars,
   MAX_DRAFT_TEXT_CHARS,
   MAX_IMAGE_BASE64_CHARS,
   type DraftSnapshot,
@@ -58,53 +59,36 @@ function readDrafts(scope: string): SavedDraft[] {
   return parsed.filter(isSavedDraft);
 }
 
-/**
- * Applies the same budget as the composer's in-progress drafts: newest first, text
- * always wins, and images are kept until the shared base64 budget is spent.
- */
+/** Keep newest text first; if aggregate images exceed the budget, shed older images before rejecting text. */
 function fitDrafts(drafts: SavedDraft[], maxDrafts = MAX_SAVED_DRAFTS): SavedDraft[] {
   let imageBudget = MAX_IMAGE_BASE64_CHARS;
   const fitted: SavedDraft[] = [];
   for (const draft of drafts.slice(0, maxDrafts)) {
     if (draft.text.length > MAX_DRAFT_TEXT_CHARS) continue;
-    const images: ImageAttachment[] = [];
-    for (const image of draft.images) {
-      if (image.data.length > imageBudget) continue;
-      imageBudget -= image.data.length;
-      images.push(image);
-    }
+    const imageChars = draftImageChars(draft);
+    const images = imageChars <= imageBudget ? draft.images : [];
+    if (images.length > 0) imageBudget -= imageChars;
     if (draft.text.trim() || images.length) fitted.push({ ...draft, images });
   }
   return fitted;
 }
 
-/**
- * Persists with degradation: first the full budgeted list, then fewer older drafts.
- * The newest draft is always first, so a quota failure never silently drops what the
- * user just tried to save. Throws instead of clearing the shelf when nothing fits.
- */
+/** Persist a bounded shelf, dropping over-budget images from older entries but retaining their text. */
 function persist(scope: string, drafts: SavedDraft[]): SavedDraft[] {
   const key = scopeKey(scope);
-  for (const candidate of [
-    fitDrafts(drafts),
-    fitDrafts(drafts, 10),
-    fitDrafts(drafts, 3),
-  ]) {
+  for (const candidate of [fitDrafts(drafts), fitDrafts(drafts, 10), fitDrafts(drafts, 3)]) {
     try {
       localStorage.setItem(key, JSON.stringify(candidate));
       return candidate;
     } catch {
-      // Quota exceeded: retry with a shorter history before giving up.
+      // Retry with a shorter history before giving up.
     }
   }
   throw new DraftShelfError("storage");
 }
 
 function snapshot(draft: DraftSnapshot): SavedDraft {
-  const imageSize = draft.images.reduce((total, image) => total + image.data.length, 0);
-  // Both saving and swapping put the new snapshot first. Reject it before writing
-  // anything if fitting the history would drop any part of the current input.
-  if (draft.text.length > MAX_DRAFT_TEXT_CHARS || imageSize > MAX_IMAGE_BASE64_CHARS) {
+  if (draft.text.length > MAX_DRAFT_TEXT_CHARS || draftImageChars(draft) > MAX_IMAGE_BASE64_CHARS) {
     throw new DraftShelfError("too-large");
   }
   return { ...draft, id: crypto.randomUUID() };

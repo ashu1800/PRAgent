@@ -3,10 +3,8 @@ import type { ImageAttachment } from "@/types/ipc";
 /**
  * Draft persistence for the composer.
  *
- * Drafts used to live only in memory, so closing the window (or reloading) threw
- * away whatever the user had typed. This module snapshots them into localStorage
- * with conservative size limits, and degrades instead of failing when the payload
- * does not fit: images are dropped first, then the least recently edited drafts.
+ * Drafts are stored in localStorage. If a snapshot exceeds the size or storage
+ * limit, keep the previous snapshot rather than writing one with missing content.
  *
  * All pure helpers are kept free of `window`/store imports so they can be unit
  * tested under Node.
@@ -15,14 +13,14 @@ import type { ImageAttachment } from "@/types/ipc";
 export const DRAFTS_STORAGE_KEY = "pragent-drafts-v1";
 export const HERO_DRAFT_KEY = "__hero__";
 
-/** A single draft never exceeds this many characters; larger ones are skipped. */
+/** Maximum text length for a draft included in a snapshot. */
 export const MAX_DRAFT_TEXT_CHARS = 400_000;
 /**
  * Total base64 budget for all attached images across drafts. Kept well under the
  * ~5 MB localStorage quota because the whole payload is re-serialized on every
  * debounced save and must leave room for other app preferences.
  */
-export const MAX_IMAGE_BASE64_CHARS = 1_500_000;
+export const MAX_IMAGE_BASE64_CHARS = 2_000_000;
 /** Upper bound on restored drafts, newest first. */
 export const MAX_PERSISTED_DRAFTS = 60;
 
@@ -88,14 +86,7 @@ export function parsePersistedDrafts(raw: string | null | undefined): Record<str
   return parsePersistedPayload(raw).drafts;
 }
 
-/**
- * Picks the drafts worth keeping and encodes them as JSON.
- *
- * Steps, in order: drop drafts beyond `maxDrafts` (oldest edit first), skip texts
- * over the per-draft cap, then shed attached images once the shared budget is
- * exhausted. Text always wins over images: losing a pasted screenshot is
- * recoverable, losing a long prompt is not.
- */
+/** Serializes newest drafts first, prioritizing text and shedding images when budgets are exceeded. */
 export function serializeDrafts(
   drafts: Record<string, DraftSnapshot>,
   updatedAt: Record<string, number>,
@@ -108,10 +99,9 @@ export function serializeDrafts(
 ): string {
   const maxDrafts = limits.maxDrafts ?? MAX_PERSISTED_DRAFTS;
   const maxTextChars = limits.maxTextChars ?? MAX_DRAFT_TEXT_CHARS;
-  let imageBudget = limits.maxImageChars ?? MAX_IMAGE_BASE64_CHARS;
+  const maxImageChars = limits.maxImageChars ?? MAX_IMAGE_BASE64_CHARS;
+  let imageBudget = maxImageChars;
 
-  // Eligibility is decided before the quota cut so empty or oversized drafts
-  // cannot displace a real one from the limited history.
   const entries = Object.entries(drafts)
     .filter(([, draft]) => draft.text.length <= maxTextChars && (draft.text.length > 0 || draft.images.length > 0))
     .map(([key, draft]) => ({ key, draft, at: updatedAt[key] ?? 0 }))
@@ -126,12 +116,14 @@ export function serializeDrafts(
       imageBudget -= image.data.length;
       images.push(image);
     }
-    // Text always wins over images, so a draft can still become empty here once
-    // the shared image budget is spent.
     if (!draft.text && images.length === 0) continue;
     payload.drafts[key] = { text: draft.text, images, updatedAt: at || now };
   }
   return JSON.stringify(payload);
+}
+
+export function draftImageChars(draft: DraftSnapshot): number {
+  return draft.images.reduce((sum, image) => sum + image.data.length, 0);
 }
 
 function storage(): Storage | null {
@@ -156,9 +148,9 @@ export function loadPersistedDrafts(): PersistedDrafts {
 }
 
 /**
- * Writes the draft snapshot, degrading rather than throwing on quota errors:
- * first the full snapshot, then without images, then with a shorter history.
- * Returns false only when nothing at all could be stored.
+ * Writes a bounded draft snapshot, degrading by dropping images and then older drafts
+ * when the browser storage quota is exceeded. Returns false if any current content
+ * could not be saved intact.
  */
 export function writePersistedDrafts(
   drafts: Record<string, DraftSnapshot>,
@@ -173,17 +165,18 @@ export function writePersistedDrafts(
     { maxDrafts: 10, maxImageChars: 0 },
   ];
   for (const limits of attempts) {
+    const serialized = serializeDrafts(drafts, updatedAt, now, limits);
     try {
-      store.setItem(DRAFTS_STORAGE_KEY, serializeDrafts(drafts, updatedAt, now, limits));
-      return true;
+      store.setItem(DRAFTS_STORAGE_KEY, serialized);
+      const persisted = parsePersistedPayload(serialized).drafts;
+      return Object.entries(drafts).every(([key, draft]) => {
+        if (!draft.text && draft.images.length === 0) return true;
+        const saved = persisted[key];
+        return Boolean(saved && saved.text === draft.text && saved.images.length === draft.images.length);
+      });
     } catch {
-      // Quota exceeded: try the next, smaller representation.
+      // Quota exceeded: try again without images and with a shorter history.
     }
-  }
-  try {
-    store.removeItem(DRAFTS_STORAGE_KEY);
-  } catch {
-    // ignore
   }
   return false;
 }
@@ -191,14 +184,19 @@ export function writePersistedDrafts(
 const SAVE_DEBOUNCE_MS = 400;
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
-let pending: { drafts: Record<string, DraftSnapshot>; updatedAt: Record<string, number> } | null = null;
+let pending: {
+  drafts: Record<string, DraftSnapshot>;
+  updatedAt: Record<string, number>;
+  onSaved: (success: boolean) => void;
+} | null = null;
 
 /** Debounced write, coalescing keystrokes into one localStorage update. */
 export function scheduleDraftSave(
   drafts: Record<string, DraftSnapshot>,
-  updatedAt: Record<string, number>
+  updatedAt: Record<string, number>,
+  onSaved: (success: boolean) => void,
 ): void {
-  pending = { drafts, updatedAt };
+  pending = { drafts, updatedAt, onSaved };
   if (saveTimer !== null) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     saveTimer = null;
@@ -213,7 +211,7 @@ export function flushDraftSave(): void {
     saveTimer = null;
   }
   if (!pending) return;
-  const { drafts, updatedAt } = pending;
+  const { drafts, updatedAt, onSaved } = pending;
   pending = null;
-  writePersistedDrafts(drafts, updatedAt, Date.now());
+  onSaved(writePersistedDrafts(drafts, updatedAt, Date.now()));
 }

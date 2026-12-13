@@ -1735,15 +1735,11 @@ html:not([data-palette]) .pragent-effort-motif-claude {
   );
 }
 
-/* Responsive centered metrics bar inside Composer bottom controls */
-.dsw-composer-metrics {
-  container-type: inline-size;
-  container-name: composer-metrics;
-}
-
 /* Soft, theme-aware capsule grouping the compact composer stats as one chip. */
 .dsw-metrics-cluster {
   display: inline-flex;
+  width: max-content;
+  flex: none;
   align-items: center;
   gap: 1px;
   padding: 1px 2px;
@@ -1762,6 +1758,31 @@ html:not([data-palette]) .pragent-effort-motif-claude {
   width: 1px;
   height: 10px;
   background: var(--ui-border-divider);
+}
+
+/* Intrinsic-size copies remain measurable but never affect the visible layout. */
+.dsw-metrics-measure {
+  position: fixed;
+  top: -10000px;
+  left: 0;
+  width: max-content;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.dsw-metrics-measure .dsw-metrics-cluster {
+  width: max-content;
+}
+
+.dsw-metrics-measure-full {
+  display: inline-flex !important;
+  flex-direction: row !important;
+  align-items: center;
+  gap: 1px;
+}
+
+.dsw-metrics-measure-usage {
+  display: inline-flex !important;
 }
 
 /* Composer attachment & permission popovers share one softer shell: hairline border,
@@ -1887,25 +1908,6 @@ html:not([data-palette]) .pragent-effort-motif-claude {
   height: 1px;
   margin: 4px 6px;
   background: var(--ui-border-divider);
-}
-
-@container composer-metrics (max-width: 290px) {
-  .dsw-metric-cache-label {
-    display: none;
-  }
-}
-
-@container composer-metrics (max-width: 220px) {
-  .dsw-metric-speed-unit {
-    display: none;
-  }
-}
-
-@container composer-metrics (max-width: 130px) {
-  .dsw-metrics-cluster,
-  .dsw-metric-group {
-    display: none;
-  }
 }
 
 .pragent-composer-input [data-composer-file] {

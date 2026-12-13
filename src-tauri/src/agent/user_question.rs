@@ -22,6 +22,8 @@ pub struct UserQuestion {
     pub question: String,
     #[serde(default)]
     pub options: Vec<QuestionOption>,
+    #[serde(default)]
+    pub multi_select: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -39,6 +41,8 @@ pub enum UserQuestionReply {
     Answer {
         #[serde(rename = "optionId")]
         option_id: Option<String>,
+        #[serde(rename = "optionIds")]
+        option_ids: Option<Vec<String>>,
         text: Option<String>,
     },
     Cancel,
@@ -47,7 +51,7 @@ pub enum UserQuestionReply {
 #[derive(Debug)]
 enum Decision {
     Answer {
-        option: Option<QuestionOption>,
+        options: Vec<QuestionOption>,
         text: Option<String>,
     },
     Cancel,
@@ -68,6 +72,7 @@ pub(crate) fn definition() -> ToolDefinition {
             "additionalProperties": false,
             "properties": {
                 "question": {"type": "string", "minLength": 1, "maxLength": MAX_QUESTION},
+                "multiSelect": {"type": "boolean", "description": "Defaults to false. Set to true when several options may apply together; leave it off for mutually exclusive choices."},
                 "options": {
                     "type": "array", "maxItems": MAX_OPTIONS,
                     "items": {
@@ -135,9 +140,31 @@ impl UserQuestion {
     fn validate_reply(&self, reply: UserQuestionReply) -> AppResult<Decision> {
         match reply {
             UserQuestionReply::Cancel => Ok(Decision::Cancel),
-            UserQuestionReply::Answer { option_id, text } => {
-                let option = option_id
+            UserQuestionReply::Answer {
+                option_id,
+                option_ids,
+                text,
+            } => {
+                if option_id.is_some() && option_ids.is_some() {
+                    return Err(AppError::InvalidArg(
+                        "Provide either optionId or optionIds, not both.".to_string(),
+                    ));
+                }
+                if option_ids.is_some() && !self.multi_select {
+                    return Err(AppError::InvalidArg(
+                        "This question does not allow selecting multiple options.".to_string(),
+                    ));
+                }
+                let selected_ids = option_ids.unwrap_or_else(|| option_id.into_iter().collect());
+                let mut seen = std::collections::HashSet::new();
+                let options = selected_ids
+                    .into_iter()
                     .map(|id| {
+                        if !seen.insert(id.clone()) {
+                            return Err(AppError::InvalidArg(
+                                "An option cannot be selected more than once.".to_string(),
+                            ));
+                        }
                         self.options
                             .iter()
                             .find(|option| option.id == id)
@@ -149,17 +176,17 @@ impl UserQuestion {
                                 )
                             })
                     })
-                    .transpose()?;
+                    .collect::<AppResult<Vec<_>>>()?;
                 let text = text
                     .filter(|value| !value.trim().is_empty())
                     .map(|value| bounded_text(value, MAX_ANSWER, "answer"))
                     .transpose()?;
-                if option.is_none() && text.is_none() {
+                if options.is_empty() && text.is_none() {
                     return Err(AppError::InvalidArg(
                         "Select an option or enter an answer.".to_string(),
                     ));
                 }
-                Ok(Decision::Answer { option, text })
+                Ok(Decision::Answer { options, text })
             }
         }
     }
@@ -257,11 +284,15 @@ pub(crate) async fn ask(
     });
 
     let (text, details) = match decision? {
-        Decision::Answer { option, text } => {
+        Decision::Answer { options, text } => {
+            let option_ids: Vec<_> = options.iter().map(|choice| &choice.id).collect();
+            let option_labels: Vec<_> = options.iter().map(|choice| &choice.label).collect();
             let details = json!({
                 "status": "answered",
-                "optionId": option.as_ref().map(|choice| &choice.id),
-                "optionLabel": option.as_ref().map(|choice| &choice.label),
+                "optionId": options.first().map(|choice| &choice.id),
+                "optionLabel": options.first().map(|choice| &choice.label),
+                "optionIds": option_ids,
+                "optionLabels": option_labels,
                 "text": text,
             });
             (format!("User's answer: {details}"), details)
@@ -301,21 +332,54 @@ mod tests {
         assert!(question
             .validate_reply(UserQuestionReply::Answer {
                 option_id: None,
+                option_ids: None,
                 text: Some(" ".to_string())
             })
             .is_err());
         assert!(question
             .validate_reply(UserQuestionReply::Answer {
                 option_id: None,
+                option_ids: None,
                 text: Some("🧪".repeat(MAX_ANSWER + 1))
             })
             .is_err());
         assert!(question
             .validate_reply(UserQuestionReply::Answer {
                 option_id: None,
+                option_ids: None,
                 text: Some("🧪".repeat(MAX_ANSWER))
             })
             .is_ok());
+        let multi_question = UserQuestion::parse(&json!({
+            "question": "Choose features",
+            "multiSelect": true,
+            "options": [
+                { "id": "stable", "label": "Stable" },
+                { "id": "preview", "label": "Preview" }
+            ]
+        }))
+        .unwrap();
+        assert!(multi_question
+            .validate_reply(UserQuestionReply::Answer {
+                option_id: None,
+                option_ids: Some(vec!["stable".to_string(), "preview".to_string()]),
+                text: None,
+            })
+            .is_ok());
+        assert!(multi_question
+            .validate_reply(UserQuestionReply::Answer {
+                option_id: None,
+                option_ids: Some(vec!["stable".to_string(), "stable".to_string()]),
+                text: None,
+            })
+            .is_err());
+        assert!(question
+            .validate_reply(UserQuestionReply::Answer {
+                option_id: None,
+                option_ids: Some(vec!["stable".to_string()]),
+                text: None,
+            })
+            .is_err());
     }
 
     async fn request_id(receiver: &mut mpsc::UnboundedReceiver<AgentStreamEvent>) -> String {
@@ -345,6 +409,7 @@ mod tests {
             &id,
             UserQuestionReply::Answer {
                 option_id: Some("not-in-options".to_string()),
+                option_ids: None,
                 text: None
             }
         )

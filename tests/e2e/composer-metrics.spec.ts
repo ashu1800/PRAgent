@@ -1,10 +1,54 @@
 import { expect, test } from "@playwright/test";
 
+test("composer metrics hide and restore groups in priority order as width changes", async ({ page }) => {
+  await page.goto("/?scenario=session&theme=dark");
+  const metrics = page.locator("[data-composer-metrics]");
+  await expect(metrics).toBeVisible();
+
+  const turns = metrics.locator(".dsw-metric-turns");
+  const usage = metrics.locator(".dsw-metric-usage");
+  const getRequiredWidths = () =>
+    metrics.evaluate((element) => ({
+      full: element.querySelector(".dsw-metrics-measure-full")!.getBoundingClientRect().width,
+      usage: element.querySelector(".dsw-metrics-measure-usage")!.getBoundingClientRect().width,
+    }));
+  const setAvailableWidth = (width: number) =>
+    metrics.evaluate((element, availableWidth) => {
+      (element.querySelector(".flex.justify-center") as HTMLElement).style.width = `${availableWidth}px`;
+    }, width);
+
+  const { full, usage: usageWidth } = await getRequiredWidths();
+  await expect(metrics).toHaveAttribute("data-metrics-layout", "full");
+  await expect(turns).toBeVisible();
+  await expect(usage).toBeVisible();
+
+  await setAvailableWidth((full + usageWidth) / 2);
+  await expect(metrics).toHaveAttribute("data-metrics-layout", "usage");
+  await expect(turns).toBeHidden();
+  await expect(usage).toBeVisible();
+
+  await setAvailableWidth(usageWidth / 2);
+  await expect(metrics).toHaveAttribute("data-metrics-layout", "none");
+  await expect(usage).toBeHidden();
+  await expect(metrics.locator(".dsw-metrics-cluster:visible")).toHaveCount(0);
+
+  await setAvailableWidth((full + usageWidth) / 2);
+  await expect(metrics).toHaveAttribute("data-metrics-layout", "usage");
+  await expect(usage).toBeVisible();
+  await expect(turns).toBeHidden();
+
+  await setAvailableWidth(full);
+  await expect(metrics).toHaveAttribute("data-metrics-layout", "full");
+  await expect(turns).toBeVisible();
+  await expect(usage).toBeVisible();
+});
+
+
 test("current-turn popover keeps the session summary on deliberate lines", async ({ page }) => {
   await page.goto("/?scenario=session&theme=dark");
   await page.locator("[data-composer-input]").waitFor();
 
-  await page.locator(".dsw-metric-group button").first().hover();
+  await page.locator(".dsw-metric-turns button").first().hover();
   const popover = page.getByRole("tooltip").filter({ hasText: "当前轮次" });
   await expect(popover).toBeVisible();
 

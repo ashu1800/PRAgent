@@ -3,7 +3,7 @@ import { useI18n } from "@/lib/i18n";
 import { Select } from "@/components/ui/Select";
 import type { ApiProtocol, ModelDefinition, ProviderConfig } from "@/types/ipc";
 import { ProviderDialog, PROVIDER_DIALOG_PRIMARY, PROVIDER_DIALOG_SECONDARY } from "./ProviderDialog";
-import { ModelCatalogEditor, validModelCompactionBudget } from "./ModelCatalogEditor";
+import { ModelCatalogEditor } from "./ModelCatalogEditor";
 import { DEFAULT_PROVIDER_PROTOCOL, PROTOCOL_OPTIONS, validProviderBaseUrl } from "./providerConfig";
 import { ProviderAdvancedFields, providerHeadersObject, validProviderHeaders, type ProviderAdvancedConfig } from "./ProviderAdvancedFields";
 
@@ -35,9 +35,8 @@ export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated,
   const cleanName = name.trim();
   const cleanUrl = baseUrl.trim();
   const cleanKey = apiKey.trim();
-  const invalidCompaction = models.some((model) => !validModelCompactionBudget(model.compactionKeepRecentTokens));
   const invalidHeaders = !validProviderHeaders(advanced.headers);
-  const canCreate = Boolean(configReady && cleanUrl && !invalidCompaction && !invalidHeaders && !creating && !recovering);
+  const canCreate = Boolean(configReady && cleanUrl && !invalidHeaders && !creating && !recovering);
 
   useEffect(() => {
     if (recovering && !creating) recoveryKeyInput.current?.focus();
@@ -116,9 +115,9 @@ export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated,
       onSubmit={handleSubmit}
       footer={(
         <>
-          {!recovering && (error || invalidCompaction || invalidHeaders) && (
+          {!recovering && (error || invalidHeaders) && (
             <p role="alert" className="mr-auto basis-full text-[12px] text-danger">
-              {error || (invalidHeaders ? t("models.invalidHeaders") : t("models.compactionInvalidDraft"))}
+              {error || t("models.invalidHeaders")}
             </p>
           )}
           {recovering ? (

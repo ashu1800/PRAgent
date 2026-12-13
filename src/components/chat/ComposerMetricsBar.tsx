@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Coins, Database, Gauge } from "lucide-react";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -82,6 +82,10 @@ function useHoverPopover() {
   return { open, setOpen, show, scheduleHide, hideNow };
 }
 
+type MetricsLayout = "full" | "usage" | "none";
+
+const metricButtonClass = "inline-flex h-6 items-center gap-1 rounded-[var(--ui-radius-pill)] px-1.5 text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer whitespace-nowrap";
+
 export interface ComposerMetricsBarProps {
   suppressed?: boolean;
   dismissSignal?: number;
@@ -101,7 +105,14 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
 
   const speedPopover = useHoverPopover();
   const usagePopover = useHoverPopover();
-  const anyOpen = speedPopover.open || usagePopover.open;
+  const hasMetrics = metrics.turns > 0 || metrics.steps > 0 || metrics.assistantCalls > 0;
+  const availableRef = useRef<HTMLDivElement>(null);
+  const fullMeasureRef = useRef<HTMLDivElement>(null);
+  const usageMeasureRef = useRef<HTMLDivElement>(null);
+  const [layout, setLayout] = useState<MetricsLayout>("none");
+  const showTurns = layout === "full";
+  const showUsage = layout !== "none";
+  const anyOpen = hasMetrics && ((showTurns && speedPopover.open) || (showUsage && usagePopover.open));
   const onPopoverOpenChangeRef = useRef(onPopoverOpenChange);
   onPopoverOpenChangeRef.current = onPopoverOpenChange;
 
@@ -110,17 +121,37 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
   }, [anyOpen]);
 
   const lastDismissRef = useRef(dismissSignal);
+  const hideSpeedPopover = speedPopover.hideNow;
+  const hideUsagePopover = usagePopover.hideNow;
   useEffect(() => {
-    if (suppressed || dismissSignal !== lastDismissRef.current) {
-      lastDismissRef.current = dismissSignal;
-      speedPopover.hideNow();
-      usagePopover.hideNow();
-    }
-  }, [suppressed, dismissSignal, speedPopover.hideNow, usagePopover.hideNow]);
+    const dismiss = suppressed || dismissSignal !== lastDismissRef.current;
+    lastDismissRef.current = dismissSignal;
+    if (dismiss || !hasMetrics || !showTurns) hideSpeedPopover();
+    if (dismiss || !hasMetrics || !showUsage) hideUsagePopover();
+  }, [suppressed, dismissSignal, hasMetrics, showTurns, showUsage, hideSpeedPopover, hideUsagePopover]);
 
-  if (metrics.turns === 0 && metrics.steps === 0 && metrics.assistantCalls === 0) {
-    return null;
-  }
+  useLayoutEffect(() => {
+    const available = availableRef.current;
+    const full = fullMeasureRef.current;
+    const usage = usageMeasureRef.current;
+    if (!available || !full || !usage) return;
+
+    const measure = () => {
+      const availableWidth = available.getBoundingClientRect().width;
+      setLayout(availableWidth >= full.getBoundingClientRect().width ? "full"
+        : availableWidth >= usage.getBoundingClientRect().width ? "usage" : "none");
+    };
+    measure();
+    // 测量节点始终保留自然宽度；字号、语言或读数变化时也能重新判断。
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(available);
+    observer.observe(full);
+    observer.observe(usage);
+    return () => observer.disconnect();
+  }, [hasMetrics]);
+
+  if (!hasMetrics) return null;
 
   const primarySpeed =
     metrics.recent20StreamTokPerSec ||
@@ -128,99 +159,120 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
     metrics.latestE2eTokPerSec ||
     metrics.avgStreamTokPerSec;
   const speedParts = splitCompactSpeed(primarySpeed);
+  const turnsContent = (
+    <>
+      <Gauge className="h-3 w-3 shrink-0 text-tx-muted" strokeWidth={1.6} />
+      <span className="tabular-nums">
+        {t("stats.turnsStepsCompact", { turns: metrics.turns, steps: metrics.steps })}
+      </span>
+      <span className="text-tx-muted">·</span>
+      <span className="font-mono tabular-nums text-tx-secondary">
+        {speedParts.value}{speedParts.unit}
+      </span>
+    </>
+  );
+  const usageContent = (
+    <>
+      <span className="inline-flex items-center gap-1 whitespace-nowrap" title={t("stats.composer.totalTokens")}>
+        <Coins className="h-3 w-3 shrink-0 text-tx-muted" strokeWidth={1.6} />
+        <span className="font-mono tabular-nums text-tx-secondary">
+          {formatContextTokens(metrics.totalTokens)}
+        </span>
+      </span>
+      <span className="text-tx-muted" aria-hidden="true">•</span>
+      <Database className="h-3 w-3 shrink-0 text-tx-muted" strokeWidth={1.6} />
+      <span className="tabular-nums text-tx-secondary">
+        {t("composer.cachePrefix")}{formatCacheHitRate(metrics.cachePct)}%
+      </span>
+    </>
+  );
 
   return (
     <div
       data-composer-metrics="true"
-      className="dsw-composer-metrics relative flex min-w-0 flex-1 flex-nowrap items-center justify-center gap-x-1.5 px-1 text-[11px] text-tx-tertiary select-none"
+      data-metrics-layout={layout}
+      className="relative min-w-0 flex-1 px-1 text-[11px] text-tx-tertiary select-none"
     >
-      {/* Themed capsule that keeps the two compact stats grouped as one chip. */}
-      <div className="dsw-metrics-cluster">
-        {/* Left Pill: Turns, Steps & Token Output Speed */}
-        <div
-          className="dsw-metric-group inline-flex shrink-0"
-          onMouseEnter={() => {
-            if (suppressed) return;
-            usagePopover.hideNow();
-            speedPopover.show();
-          }}
-          onMouseLeave={speedPopover.scheduleHide}
-        >
-          <button
-            type="button"
-            onFocus={() => {
-              if (suppressed) return;
-              usagePopover.hideNow();
-              speedPopover.show();
-            }}
-            onBlur={speedPopover.scheduleHide}
-            onClick={(e) => {
-              e.stopPropagation();
-              usagePopover.hideNow();
-              speedPopover.setOpen((v) => !v);
-            }}
-            aria-expanded={speedPopover.open}
-            className="inline-flex h-6 items-center gap-1 rounded-[var(--ui-radius-pill)] px-1.5 text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer whitespace-nowrap"
-          >
-            <Gauge className="h-3 w-3 shrink-0 text-tx-muted" strokeWidth={1.6} />
-            <span className="tabular-nums">
-              {t("stats.turnsStepsCompact", { turns: metrics.turns, steps: metrics.steps })}
-            </span>
-            <span className="text-tx-muted">·</span>
-            <span className="font-mono tabular-nums text-tx-secondary">
-              {speedParts.value}
-              <span className="dsw-metric-speed-unit">{speedParts.unit}</span>
-            </span>
-          </button>
+      <div aria-hidden="true" className="dsw-metrics-measure">
+        <div ref={fullMeasureRef} className="dsw-metrics-measure-full dsw-metrics-cluster w-max">
+          <span className={metricButtonClass}>{turnsContent}</span>
+          <span className="dsw-metrics-divider" />
+          <span className={metricButtonClass}>{usageContent}</span>
         </div>
-
-        {/* Right Pill: Cache Hit Rate */}
-        <span className="dsw-metrics-divider" aria-hidden="true" />
-        <div
-          className="dsw-metric-group inline-flex shrink-0"
-          onMouseEnter={() => {
-            if (suppressed) return;
-            speedPopover.hideNow();
-            usagePopover.show();
-          }}
-          onMouseLeave={usagePopover.scheduleHide}
-        >
-          <button
-            type="button"
-            onFocus={() => {
-              if (suppressed) return;
-              speedPopover.hideNow();
-              usagePopover.show();
-            }}
-            onBlur={usagePopover.scheduleHide}
-            onClick={(e) => {
-              e.stopPropagation();
-              speedPopover.hideNow();
-              usagePopover.setOpen((v) => !v);
-            }}
-            aria-expanded={usagePopover.open}
-            className="inline-flex h-6 items-center gap-1 rounded-[var(--ui-radius-pill)] px-1.5 text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer whitespace-nowrap"
-          >
-            <span
-              className="inline-flex items-center gap-1 whitespace-nowrap"
-              title={t("stats.composer.totalTokens")}
-            >
-              <Coins className="h-3 w-3 shrink-0 text-tx-muted" strokeWidth={1.6} />
-              <span className="font-mono tabular-nums text-tx-secondary">
-                {formatContextTokens(metrics.totalTokens)}
-              </span>
-            </span>
-            <span className="text-tx-muted" aria-hidden="true">•</span>
-            <Database className="h-3 w-3 shrink-0 text-tx-muted" strokeWidth={1.6} />
-            <span className="tabular-nums text-tx-secondary">
-              <span className="dsw-metric-cache-label">{t("composer.cachePrefix")}</span>
-              <span>{formatCacheHitRate(metrics.cachePct)}%</span>
-            </span>
-          </button>
+        <div ref={usageMeasureRef} className="dsw-metrics-measure-usage dsw-metrics-cluster w-max">
+          <span className={metricButtonClass}>{usageContent}</span>
         </div>
       </div>
 
-      {speedPopover.open && (
+      <div ref={availableRef} className="flex justify-center">
+        {showUsage && (
+          <div className="dsw-metrics-cluster">
+            {showTurns && (
+              <>
+                <div
+                  className="dsw-metric-turns inline-flex shrink-0"
+                  onMouseEnter={() => {
+                    if (suppressed) return;
+                    usagePopover.hideNow();
+                    speedPopover.show();
+                  }}
+                  onMouseLeave={speedPopover.scheduleHide}
+                >
+                  <button
+                    type="button"
+                    onFocus={() => {
+                      if (suppressed) return;
+                      usagePopover.hideNow();
+                      speedPopover.show();
+                    }}
+                    onBlur={speedPopover.scheduleHide}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      usagePopover.hideNow();
+                      speedPopover.setOpen((v) => !v);
+                    }}
+                    aria-expanded={speedPopover.open}
+                    className={metricButtonClass}
+                  >
+                    {turnsContent}
+                  </button>
+                </div>
+                <span className="dsw-metrics-divider" aria-hidden="true" />
+              </>
+            )}
+            <div
+              className="dsw-metric-usage inline-flex shrink-0"
+              onMouseEnter={() => {
+                if (suppressed) return;
+                speedPopover.hideNow();
+                usagePopover.show();
+              }}
+              onMouseLeave={usagePopover.scheduleHide}
+            >
+              <button
+                type="button"
+                onFocus={() => {
+                  if (suppressed) return;
+                  speedPopover.hideNow();
+                  usagePopover.show();
+                }}
+                onBlur={usagePopover.scheduleHide}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  speedPopover.hideNow();
+                  usagePopover.setOpen((v) => !v);
+                }}
+                aria-expanded={usagePopover.open}
+                className={metricButtonClass}
+              >
+                {usageContent}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {showTurns && speedPopover.open && (
         <div
           role="tooltip"
           onMouseEnter={speedPopover.show}
@@ -335,7 +387,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
         </div>
       )}
 
-      {usagePopover.open && (
+      {showUsage && usagePopover.open && (
         <div
           role="tooltip"
           onMouseEnter={usagePopover.show}

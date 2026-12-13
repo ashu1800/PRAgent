@@ -850,14 +850,22 @@ export interface DiffHunk {
 export interface UserQuestion {
   question: string;
   options: Array<{ id: string; label: string; description?: string }>;
+  multiSelect?: boolean;
 }
 
 export type UserQuestionReply =
-  | { type: "answer"; optionId?: string; text?: string }
+  | { type: "answer"; optionId?: string; optionIds?: string[]; text?: string }
   | { type: "cancel" };
 
 export type UserQuestionResult =
-  | { status: "answered"; optionId: string | null; optionLabel: string | null; text: string | null }
+  | {
+      status: "answered";
+      optionId: string | null;
+      optionLabel: string | null;
+      optionIds?: string[];
+      optionLabels?: string[];
+      text: string | null;
+    }
   | { status: "cancelled" };
 
 export interface ToolResultDetails {

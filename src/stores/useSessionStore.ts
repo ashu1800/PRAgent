@@ -258,6 +258,7 @@ interface SessionStoreState {
   taskAttention: Record<string, TaskAttention>;
   activeRunSessionIds: Record<string, boolean>;
   draftsBySession: Record<string, DraftState>;
+  draftAutoSaveFailed: boolean;
   composerDraft: string;
   composerImages: ImageAttachment[];
   isRunning: boolean;
@@ -448,6 +449,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   taskAttention: {},
   activeRunSessionIds: {},
   draftsBySession: restoredDrafts,
+  draftAutoSaveFailed: false,
   composerDraft: restoredHeroDraft?.text ?? "",
   composerImages: restoredHeroDraft?.images ?? [],
   isRunning: false,
@@ -1772,7 +1774,11 @@ useSessionStore.subscribe((state, previous) => {
   for (const key of Object.keys(previous.draftsBySession)) {
     if (!(key in state.draftsBySession)) delete draftUpdatedAt[key];
   }
-  scheduleDraftSave(state.draftsBySession, draftUpdatedAt);
+  scheduleDraftSave(state.draftsBySession, draftUpdatedAt, (success) => {
+    if (useSessionStore.getState().draftAutoSaveFailed !== !success) {
+      useSessionStore.setState({ draftAutoSaveFailed: !success });
+    }
+  });
 });
 
 if (typeof window !== "undefined") {

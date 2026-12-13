@@ -13,14 +13,12 @@ use crate::llm::{
     LlmStreamEvent, StopReason, ToolResultContentPart, UserContentPart,
 };
 use crate::session::manager::{
-    bash_execution_to_user_message, estimate_msg_chars, estimate_text_equiv_chars,
-    SessionContextBuild, SessionManager,
+    bash_execution_to_user_message, estimate_msg_chars, estimate_text_equiv_chars, SessionManager,
 };
 use crate::session::schema::{CompactionDetails, SessionLine, SessionPayload};
 
 /// Automatic compaction always runs; only the trigger share is configurable.
 pub(crate) const DEFAULT_AUTO_COMPACT_PERCENT: u32 = 90;
-pub(crate) const DEFAULT_SUMMARY_RESERVE_TOKENS: u32 = 2_500;
 const MAX_SUMMARY_READ_FILES: usize = 80;
 const MAX_SUMMARY_MODIFIED_FILES: usize = 60;
 
@@ -46,136 +44,11 @@ pub(crate) fn keep_recent_tokens(model: &ResolvedModel, settings: &PiSettings) -
     )
 }
 
-pub(crate) fn overflow_keep_recent_tokens(model: &ResolvedModel, keep_recent: u32) -> u32 {
-    keep_recent.min((model.context_window / 4).max(2048))
+pub(crate) fn should_auto_compact(model: &ResolvedModel, settings: &PiSettings, used: u32) -> bool {
+    model.context_window > 0
+        && u64::from(used) * 100
+            >= u64::from(model.context_window) * u64::from(auto_compact_threshold_percent(settings))
 }
-
-/// Estimates empirical `actual_tokens / raw_equiv_tokens` from the latest post-compaction
-/// assistant usage, falling back to `1.0` when no reliable sample exists yet.
-pub(crate) fn estimate_empirical_scale(
-    context_build: &SessionContextBuild,
-    fixed_overhead_tokens: u32,
-) -> f64 {
-    let Some((reported_prompt, raw_msg_tokens)) =
-        context_build.latest_post_compaction_usage_sample()
-    else {
-        return 1.0;
-    };
-    if raw_msg_tokens < 256 || reported_prompt <= fixed_overhead_tokens {
-        return 1.0;
-    }
-    let empirical_msg = reported_prompt.saturating_sub(fixed_overhead_tokens);
-    (f64::from(empirical_msg) / f64::from(raw_msg_tokens)).clamp(1.0, 4.0)
-}
-
-/// Computes the calibrated `keep_recent_tokens` budget (in 4-char equiv tokens for
-/// `compute_compaction_plan`) so a single compaction leaves generous free runway below the
-/// auto-compact trigger instead of repeatedly trimming tiny slivers across consecutive turns.
-pub(crate) fn compute_calibrated_keep_recent_tokens(
-    context_window: u32,
-    threshold_percent: u32,
-    configured_keep_recent: u32,
-    fixed_overhead_tokens: u32,
-    summary_reserve_tokens: u32,
-    empirical_scale: f64,
-) -> u32 {
-    if context_window == 0 {
-        return configured_keep_recent.max(1);
-    }
-    let trigger_tokens =
-        ((u64::from(context_window) * u64::from(threshold_percent.clamp(1, 99))) / 100) as u32;
-    let non_kept_tokens = fixed_overhead_tokens.saturating_add(summary_reserve_tokens);
-    let available_runway = trigger_tokens.saturating_sub(non_kept_tokens);
-    let forty_pct = ((u64::from(available_runway) * 40) / 100) as u32;
-    let floor = configured_keep_recent.min(2_048);
-    let min_floor = configured_keep_recent.clamp(1, 512);
-    let max_kept_real = forty_pct.max(floor).min(available_runway.max(min_floor));
-    let desired_kept_real = configured_keep_recent.min(max_kept_real);
-    let scale = if empirical_scale.is_finite() && empirical_scale >= 1.0 {
-        empirical_scale.min(4.0)
-    } else {
-        1.0
-    };
-    ((f64::from(desired_kept_real) / scale).round() as u32).max(min_floor)
-}
-
-pub(crate) fn calibrated_overflow_keep_recent_tokens(
-    model: &ResolvedModel,
-    keep_recent: u32,
-    fixed_overhead_tokens: u32,
-    empirical_scale: f64,
-) -> u32 {
-    let base = overflow_keep_recent_tokens(model, keep_recent);
-    let min_floor = base.clamp(1, 512);
-    let available = model
-        .context_window
-        .saturating_sub(fixed_overhead_tokens.saturating_add(DEFAULT_SUMMARY_RESERVE_TOKENS));
-    let third = ((u64::from(available) / 3) as u32).max(1_024);
-    let desired_real = base.min(third).min(available.max(min_floor));
-    let scale = if empirical_scale.is_finite() && empirical_scale >= 1.0 {
-        empirical_scale.min(4.0)
-    } else {
-        1.0
-    };
-    ((f64::from(desired_real) / scale).round() as u32).max(min_floor)
-}
-
-pub(crate) fn estimate_prompt_and_tools_tokens(
-    system_prompt: &str,
-    tools: &[crate::llm::ToolDefinition],
-    extra_tools: &[&crate::llm::ToolDefinition],
-) -> u32 {
-    let sys_tokens = (estimate_text_equiv_chars(system_prompt) / 4) as u32;
-    let base_bytes = serde_json::to_string(tools)
-        .map(|s| s.len())
-        .unwrap_or(2800);
-    let extra_bytes: usize = extra_tools
-        .iter()
-        .map(|tool| serde_json::to_string(tool).map(|s| s.len()).unwrap_or(256))
-        .sum();
-    // JSON schemas tokenize at ~3 bytes/token rather than 4 bytes/token.
-    let tools_tokens = (base_bytes.saturating_add(extra_bytes) / 3) as u32;
-    sys_tokens.saturating_add(tools_tokens)
-}
-
-pub(crate) fn resolve_manual_compaction_keep_recent(
-    mgr: &SessionManager,
-    built: &SessionContextBuild,
-    session_model: &ResolvedModel,
-    settings: &PiSettings,
-) -> u32 {
-    let sys_prompt = crate::agent::system_prompt::build_system_prompt(
-        std::path::Path::new(&mgr.header.cwd),
-        settings.shell_path.as_deref(),
-    );
-    let tool_defs =
-        crate::tools::tool_definitions_for_selection(settings.default_tools.as_deref(), true);
-    let fixed_overhead = estimate_prompt_and_tools_tokens(&sys_prompt, &tool_defs, &[]);
-    let scale = estimate_empirical_scale(built, fixed_overhead);
-    let configured = keep_recent_tokens(session_model, settings);
-    let threshold = auto_compact_threshold_percent(settings);
-    compute_calibrated_keep_recent_tokens(
-        session_model.context_window,
-        threshold,
-        configured,
-        fixed_overhead,
-        DEFAULT_SUMMARY_RESERVE_TOKENS,
-        scale,
-    )
-}
-
-const SPLIT_TURN_PREFIX_PROMPT: &str = r#"You are summarizing the earlier portion of an ongoing turn before the kept recent messages/tool calls.
-Provide a concise handoff of what was already tried, discovered, and decided in this turn so far:
-
-## Turn Goal So Far
-[What this turn is executing]
-
-## Completed Steps in This Turn
-- [Tool calls, files inspected, or edits made earlier in this turn]
-
-## Open State
-- [What remains or what the kept assistant/tool messages are continuing from]
-"#;
 
 const COMPACTION_PROMPT: &str = r#"You are creating a durable handoff checkpoint for an ongoing software-engineering session.
 Summarize the supplied conversation faithfully and concisely. The checkpoint must let another coding agent continue the user's latest request without repeating completed work.
@@ -234,7 +107,15 @@ pub fn compute_compaction_plan(
     path: &[SessionLine],
     keep_recent_tokens: u32,
 ) -> AppResult<CompactionPlan> {
-    if path.is_empty() {
+    // 上一轮摘要已经覆盖当前会话。仅元数据变化也不应重复发起摘要。
+    if path
+        .iter()
+        .rev()
+        .find(|e| {
+            matches!(e.payload, SessionPayload::Compaction { .. }) || estimate_entry_chars(e) > 0
+        })
+        .is_none_or(|e| matches!(e.payload, SessionPayload::Compaction { .. }))
+    {
         return Err(AppError::Session("Nothing to compact".to_string()));
     }
 
@@ -280,7 +161,10 @@ pub fn compute_compaction_plan(
     }
 
     let cut_idx = find_cut_index_in_active(&active_entries, keep_recent_tokens);
-    if cut_idx == 0 && prev_summary.is_none() {
+    if !active_entries[..cut_idx]
+        .iter()
+        .any(|e| estimate_entry_chars(e) > 0)
+    {
         return Err(AppError::Session(
             "Conversation is too short to compact".to_string(),
         ));
@@ -434,83 +318,25 @@ pub async fn execute_compaction_job(
         history_prompt.push_str(extra);
     }
 
-    let has_history_entries = !job.plan.history_entries.is_empty();
-    let has_prefix = !job.prefix_transcript.trim().is_empty();
-    let has_history_text = !job.history_transcript.trim().is_empty();
-
-    let summary = if !has_history_entries && job.plan.prev_summary.is_some() && has_prefix {
-        // Re-summarizing `prev_summary` by itself wastes a full LLM round-trip and bloats the
-        // checkpoint; merge prior summary + current turn prefix in one unified request.
-        let combined = format!(
-            "{}\n\n[Current Ongoing Turn (Earlier Steps)]\n{}",
-            job.history_transcript.trim(),
-            job.prefix_transcript.trim()
+    // 同一次请求合并旧摘要、历史和当前轮前缀，避免分别总结时重复计费或丢失进度。
+    let mut transcript = job.history_transcript;
+    if !job.prefix_transcript.trim().is_empty() {
+        history_prompt.push_str(
+            "\nInclude the ongoing turn's goal, steps already tried and open state before the retained messages.",
         );
-        summarize_transcript(
-            provider,
-            model,
-            api_key,
-            &history_prompt,
-            "conversation",
-            &combined,
-            cancel,
-        )
-        .await?
-    } else if has_history_entries && has_prefix {
-        // Summarize historical turns and current split-turn prefix concurrently in 1 RTT.
-        let history_future = summarize_transcript_with_limit(
-            provider,
-            model,
-            api_key.clone(),
-            &history_prompt,
-            "conversation",
-            &job.history_transcript,
-            3072,
-            cancel.clone(),
-        );
-        let prefix_future = summarize_transcript_with_limit(
-            provider,
-            model,
-            api_key,
-            SPLIT_TURN_PREFIX_PROMPT,
-            "turn_prefix",
-            &job.prefix_transcript,
-            1536,
-            cancel,
-        );
-        let (history_summary, prefix_summary) = tokio::join!(history_future, prefix_future);
-        match (history_summary?, prefix_summary?) {
-            (Some(h), Some(p)) => Some(format!("{h}\n\n---\n\n{p}")),
-            (Some(h), None) => Some(h),
-            (None, Some(p)) => Some(p),
-            (None, None) => None,
-        }
-    } else if has_history_text {
-        summarize_transcript(
-            provider,
-            model,
-            api_key,
-            &history_prompt,
-            "conversation",
-            &job.history_transcript,
-            cancel,
-        )
-        .await?
-    } else if has_prefix {
-        summarize_transcript_with_limit(
-            provider,
-            model,
-            api_key,
-            SPLIT_TURN_PREFIX_PROMPT,
-            "turn_prefix",
-            &job.prefix_transcript,
-            2048,
-            cancel,
-        )
-        .await?
-    } else {
-        None
-    };
+        transcript.push_str("\n\n[Current Ongoing Turn (Earlier Steps)]\n");
+        transcript.push_str(&job.prefix_transcript);
+    }
+    let summary = summarize_transcript(
+        provider,
+        model,
+        api_key,
+        &history_prompt,
+        "conversation",
+        &transcript,
+        cancel,
+    )
+    .await?;
 
     let Some(summary) = summary else {
         return Err(AppError::Session(
@@ -691,15 +517,27 @@ async fn complete_text_internal(
     Ok(output)
 }
 
-fn safe_transcript_bytes_for_model(model: &ResolvedModel) -> usize {
-    let cw = model.context_window.max(4_096);
-    let reserved = 1_500_u32.saturating_add(4_096.min(model.max_tokens));
-    let safe_tokens = cw.saturating_sub(reserved).max(cw / 2).max(1_024);
-    (safe_tokens as usize).saturating_mul(2)
+// 给统一摘要留出余量，输入预分块与请求使用同一输出预算。
+fn summary_output_limit(model: &ResolvedModel) -> u32 {
+    8_192
+        .min(model.max_tokens)
+        .min(model.context_window.max(4_096) / 2)
+        .max(1)
 }
 
-fn pre_split_transcript(transcript: &str, max_bytes: usize) -> Vec<(Vec<usize>, String)> {
-    if transcript.len() <= max_bytes || max_bytes < 1024 {
+fn transcript_token_budget(model: &ResolvedModel) -> usize {
+    let cw = model.context_window.max(4_096);
+    let reserved = 1_500_u32.saturating_add(summary_output_limit(model));
+    cw.saturating_sub(reserved) as usize
+}
+
+fn pre_split_transcript(transcript: &str, token_budget: usize) -> Vec<(Vec<usize>, String)> {
+    // 英文和代码可能超过保守分片字节数，估算能放下时仍先尝试一次完整请求。
+    // 上游实际报超限时，summarize_chunks 会按原顺序拆分重试。
+    let max_bytes = token_budget.saturating_mul(2);
+    if transcript.len() <= max_bytes
+        || estimate_text_equiv_chars(transcript).div_ceil(4) <= token_budget
+    {
         return vec![(vec![0], transcript.to_string())];
     }
     let chunk_count = transcript.len().div_ceil(max_bytes).max(2);
@@ -756,30 +594,6 @@ async fn summarize_transcript(
     transcript: &str,
     cancel: CancellationToken,
 ) -> AppResult<Option<String>> {
-    summarize_transcript_with_limit(
-        provider,
-        model,
-        api_key,
-        instructions,
-        tag,
-        transcript,
-        4096,
-        cancel,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn summarize_transcript_with_limit(
-    provider: &dyn LlmProvider,
-    model: &ResolvedModel,
-    api_key: Option<String>,
-    instructions: &str,
-    tag: &str,
-    transcript: &str,
-    final_output_limit: u32,
-    cancel: CancellationToken,
-) -> AppResult<Option<String>> {
     const MIN_CHUNK_BYTES: usize = 1024;
     const MAX_REQUESTS: usize = 128;
     const MAX_CONCURRENT_REQUESTS: usize = 6;
@@ -788,8 +602,8 @@ async fn summarize_transcript_with_limit(
     if transcript.is_empty() {
         return Ok(None);
     }
-    let safe_bytes = safe_transcript_bytes_for_model(model);
-    let mut summaries = pre_split_transcript(transcript, safe_bytes);
+    let final_output_limit = summary_output_limit(model);
+    let mut summaries = pre_split_transcript(transcript, transcript_token_budget(model));
     let request_count = AtomicUsize::new(0);
     let mut directive = String::new();
     let mut output_limit = if summaries.len() == 1 {
@@ -1023,6 +837,7 @@ fn estimate_entry_chars(entry: &SessionLine) -> usize {
         } if !*exclude_from_context => estimate_msg_chars(&bash_execution_to_user_message(
             command, output, *exit_code, *cancelled,
         )),
+        SessionPayload::BranchSummary { summary, .. } => estimate_text_equiv_chars(summary),
         _ => 0,
     }
 }
@@ -1087,58 +902,37 @@ fn has_unpaired_tool_result_from_prefix(entries: &[SessionLine], cut_idx: usize)
 }
 
 fn find_cut_index_in_active(entries: &[SessionLine], keep_recent_tokens: u32) -> usize {
-    if entries.len() <= 1 {
-        return 0;
-    }
-    let target_chars = (keep_recent_tokens as usize).saturating_mul(4);
-    let total_active_chars: usize = entries.iter().map(estimate_entry_chars).sum();
-    // When total active content is smaller than keep_recent_tokens (e.g. manual /compact,
-    // or a heavily calibrated budget), keep the newest half by character weight instead of
-    // splitting blindly by entry count.
-    let effective_target = if total_active_chars > 0 && total_active_chars < target_chars {
-        (total_active_chars / 2).max(1)
-    } else {
-        target_chars
-    };
-    let hard_cap = effective_target
-        .saturating_add(effective_target / 4)
-        .max(2_048);
-
+    // 从最近消息往前累计。预算能容纳全部历史时不强制裁掉一半。
     let mut accumulated = 0usize;
-    let mut cut = None;
-    let mut last_nonzero_idx = None;
-
-    for i in (0..entries.len()).rev() {
-        let chars = estimate_entry_chars(&entries[i]);
-        if chars > 0 {
-            if accumulated > 0 && accumulated.saturating_add(chars) > hard_cap {
-                if let Some(prev) = last_nonzero_idx {
-                    if !has_unpaired_tool_result_from_prefix(entries, prev) {
-                        cut = Some(prev);
-                        break;
-                    }
-                }
+    let mut next_cut = None;
+    for (idx, entry) in entries.iter().enumerate().rev() {
+        let chars = estimate_entry_chars(entry);
+        if chars == 0 {
+            continue;
+        }
+        accumulated = accumulated.saturating_add(chars.div_ceil(4));
+        // 工具结果不能单独作为起点。优先取其后最近的可用边界，
+        // 若结果位于会话末尾，则继续回溯至对应调用。
+        if !matches!(
+            &entry.payload,
+            SessionPayload::Message {
+                message: AgentMessage::ToolResult { .. }
+            } | SessionPayload::SubagentMessage {
+                message: AgentMessage::ToolResult { .. },
+                ..
             }
-            accumulated = accumulated.saturating_add(chars);
-            last_nonzero_idx = Some(i);
-            if accumulated >= effective_target {
-                cut = Some(i);
-                break;
+        ) {
+            next_cut = Some(idx);
+        }
+        if accumulated >= keep_recent_tokens as usize {
+            if let Some(cut) = next_cut.take() {
+                if !has_unpaired_tool_result_from_prefix(entries, cut) {
+                    return cut;
+                }
             }
         }
     }
-
-    let mut cut_idx = cut.unwrap_or_else(|| (entries.len() / 2).min(entries.len() - 1));
-
-    // Never leave an orphaned ToolResult whose ToolCall lives before cut_idx.
-    while cut_idx > 0
-        && cut_idx < entries.len()
-        && has_unpaired_tool_result_from_prefix(entries, cut_idx)
-    {
-        cut_idx -= 1;
-    }
-
-    cut_idx
+    0
 }
 
 #[cfg(test)]
@@ -1640,7 +1434,7 @@ mod retention_tests {
     use serde_json::json;
 
     #[test]
-    fn exact_model_override_precedes_effective_settings_and_preserves_overflow_cap() {
+    fn exact_model_override_precedes_effective_settings_without_rescaling() {
         let catalog: ModelsConfig = serde_json::from_value(json!({"providers": {
             "one": {"models": [
                 {"id": "same", "contextWindow": 8192, "compactionKeepRecentTokens": 3200},
@@ -1685,11 +1479,8 @@ mod retention_tests {
         assert_eq!(keep_recent_tokens(&no_override, &effective), 5000);
         assert_eq!(keep_recent_tokens(&unlisted, &effective), 5000);
         assert_eq!(keep_recent_tokens(&exact, &effective), 3200);
-        assert_eq!(overflow_keep_recent_tokens(&exact, 3200), 2048);
-        assert_eq!(
-            overflow_keep_recent_tokens(&tiny, keep_recent_tokens(&tiny, &effective)),
-            32
-        );
+        assert_eq!(keep_recent_tokens(&tiny, &effective), 32);
+        assert_eq!(keep_recent_tokens(&no_override, &settings_with_keep(0)), 0);
     }
 
     #[test]
@@ -1723,24 +1514,28 @@ mod retention_tests {
     }
 
     #[test]
-    fn calibrated_keep_recent_leaves_headroom_for_small_windows_and_dense_usage() {
-        // 64k window at 90% trigger (57.6k) with 14k system+tools and 2.5k summary -> 41.1k runway.
-        // At 1.6x empirical token density, keeping 16.44k real tokens maps to ~10.28k equiv tokens.
-        let keep_64k =
-            compute_calibrated_keep_recent_tokens(64_000, 90, 20_000, 14_000, 2_500, 1.6);
-        assert!(
-            (9_500..=10_500).contains(&keep_64k),
-            "unexpected calibrated keep for 64k dense window: {keep_64k}"
-        );
-
-        // 128k window with 30k overhead and 2.0x density caps real kept at 20k -> 10k equiv tokens.
-        let keep_128k =
-            compute_calibrated_keep_recent_tokens(128_000, 90, 20_000, 30_000, 2_500, 2.0);
-        assert_eq!(keep_128k, 10_000);
-
-        // 32k window shrinks kept budget proportionally instead of keeping 20k blindly.
-        let keep_32k = compute_calibrated_keep_recent_tokens(32_000, 90, 20_000, 8_000, 2_500, 1.0);
-        assert!(keep_32k <= 7_500, "32k window kept too much: {keep_32k}");
+    fn threshold_uses_selected_chat_model_even_when_summary_model_is_smaller() {
+        use crate::config::models::{resolve_compaction_model, resolve_session_model};
+        let catalog: ModelsConfig = serde_json::from_value(json!({"providers": {
+            "local": {"models": [{"id":"org/chat", "contextWindow":500000,
+                "compactionKeepRecentTokens":42000}]},
+            "summary": {"models": [{"id":"small", "contextWindow":32000}]}
+        }}))
+        .unwrap();
+        let providers = build_resolved_providers(&catalog);
+        let chat = resolve_session_model(&providers, "local", "org/chat").unwrap();
+        let mut settings: PiSettings = serde_json::from_value(json!({"compaction": {
+            "modelProvider":"summary", "modelId":"small", "keepRecentTokens":20000
+        }}))
+        .unwrap();
+        let summary = resolve_compaction_model(&providers, &settings, &chat).unwrap();
+        assert_eq!(summary.context_window, 32_000);
+        assert_eq!(keep_recent_tokens(&chat, &settings), 42_000);
+        assert!(!should_auto_compact(&chat, &settings, 449_999));
+        assert!(should_auto_compact(&chat, &settings, 450_000));
+        settings.compaction.as_mut().unwrap().threshold_percent = Some(81);
+        assert!(!should_auto_compact(&chat, &settings, 404_999));
+        assert!(should_auto_compact(&chat, &settings, 405_000));
     }
 
     #[test]
@@ -1751,7 +1546,7 @@ mod retention_tests {
     }
 
     #[test]
-    fn find_cut_index_stops_before_oversized_group_and_uses_weight_fallback() {
+    fn cut_respects_recent_budget_and_keeps_tool_results_paired() {
         let mk_user = |id: &str, text: String| SessionLine {
             id: id.to_string(),
             parent_id: None,
@@ -1814,8 +1609,7 @@ mod retention_tests {
         let cut = find_cut_index_in_active(&entries, 10_000);
         assert_eq!(cut, 3, "should stop at u2 instead of swallowing 50k tr1");
 
-        // 2) Total active < target_chars: weight-based fallback compacts heavy front entries instead
-        // of cutting blindly at entries.len() / 2.
+        // 预算内的短历史、刚压缩过的历史都不应再发摘要请求。
         let small_total = vec![
             mk_user("u0", "a".repeat(20_000)),
             mk_user("u1", "b".repeat(20_000)),
@@ -1824,12 +1618,28 @@ mod retention_tests {
             mk_user("u4", "e".repeat(2_000)),
             mk_user("u5", "f".repeat(2_000)),
         ];
-        // total = 48k, target = 100k (25k * 4) -> weight half = 24k -> stops at u1 (keeping u1..=u5 = 28k)
-        // whereas len/2 would have kept u3..=u5 = 6k or vice versa when weights are inverted.
-        let cut_weight = find_cut_index_in_active(&small_total, 25_000);
-        assert!(
-            cut_weight <= 1,
-            "weight fallback should cut inside heavy prefix, got {cut_weight}"
+        assert_eq!(find_cut_index_in_active(&small_total, 25_000), 0);
+        assert!(compute_compaction_plan(&small_total, 25_000).is_err());
+        assert_eq!(find_cut_index_in_active(&entries[..3], 1), 1);
+        let mut compacted = small_total.clone();
+        compacted.push(SessionLine {
+            id: "checkpoint".into(),
+            payload: SessionPayload::Compaction {
+                first_kept_entry_id: "u1".into(),
+                summary: "summary".into(),
+                tokens_before: 12_000,
+                details: None,
+            },
+            ..small_total[0].clone()
+        });
+        assert!(compute_compaction_plan(&compacted, 1).is_err());
+        compacted.push(mk_user("next", "continue".into()));
+        assert!(compute_compaction_plan(&compacted, 25_000).is_err());
+        assert_eq!(
+            compute_compaction_plan(&compacted, 1)
+                .unwrap()
+                .first_kept_entry_id,
+            "next"
         );
 
         // 3) Pre-existing orphan ToolResult must not drag cut_idx down to 0.
@@ -1969,6 +1779,47 @@ mod speed_and_reliability_tests {
         assert!(out.summary.contains("Unified summary"));
     }
 
+    #[test]
+    fn summary_budget_reserves_room_for_instructions_and_output() {
+        let mut model = test_model(8_192);
+        model.max_tokens = 128_000;
+        assert_eq!(summary_output_limit(&model), 4_096);
+        assert_eq!(transcript_token_budget(&model), 8_192 - 4_096 - 1_500);
+        model.context_window = 500_000;
+        assert_eq!(summary_output_limit(&model), 8_192);
+        assert_eq!(transcript_token_budget(&model), 500_000 - 8_192 - 1_500);
+        model.max_tokens = 512;
+        assert_eq!(summary_output_limit(&model), 512);
+    }
+
+    #[tokio::test]
+    async fn large_ascii_history_fitting_summary_window_uses_one_request() {
+        let mut model = test_model(500_000);
+        model.max_tokens = 128_000;
+        let provider = CountingSummaryProvider {
+            calls: AtomicUsize::new(0),
+            max_prompt_bytes: AtomicUsize::new(0),
+            stop_reason: StopReason::Stop,
+            reply: "Unified checkpoint".into(),
+        };
+        let transcript = "User: investigate the previous change.\n".repeat(26_000);
+        assert!(transcript.len() > transcript_token_budget(&model) * 2);
+        summarize_transcript(
+            &provider,
+            &model,
+            None,
+            "instructions",
+            "conversation",
+            &transcript,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        assert!(provider.max_prompt_bytes.load(Ordering::SeqCst) >= transcript.trim().len());
+    }
+
     #[tokio::test]
     async fn proactive_pre_split_keeps_each_chunk_within_model_safe_budget() {
         let provider = CountingSummaryProvider {
@@ -1978,7 +1829,7 @@ mod speed_and_reliability_tests {
             reply: "Concise chunk checkpoint".to_string(),
         };
         let small_model = test_model(8_192);
-        let safe_bytes = safe_transcript_bytes_for_model(&small_model);
+        let safe_bytes = transcript_token_budget(&small_model) * 2;
         let line = "User: inspecting src/session/compaction.rs and verifying output.\n";
         let transcript = line.repeat((safe_bytes * 2) / line.len() + 20);
 
@@ -2002,6 +1853,33 @@ mod speed_and_reliability_tests {
             provider.max_prompt_bytes.load(Ordering::SeqCst) <= safe_bytes + 4096,
             "prompt exceeded safe proactive chunk limit"
         );
+    }
+
+    #[tokio::test]
+    async fn empty_or_unusable_compaction_output_cannot_replace_history() {
+        for (stop_reason, reply) in [
+            (StopReason::Stop, "  "),
+            (StopReason::Length, ""),
+            (StopReason::Length, "partial"),
+        ] {
+            let provider = CountingSummaryProvider {
+                calls: AtomicUsize::new(0),
+                max_prompt_bytes: AtomicUsize::new(0),
+                stop_reason,
+                reply: reply.into(),
+            };
+            let result = call_summarizer(
+                &provider,
+                &test_model(64_000),
+                None,
+                "Summarize".into(),
+                2048,
+                CancellationToken::new(),
+            )
+            .await;
+            assert!(result.is_err());
+            assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        }
     }
 
     #[tokio::test]

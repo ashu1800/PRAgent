@@ -1,51 +1,21 @@
 import { expect, test } from "@playwright/test";
 
-test("task panel shows owned jobs, refreshes logs and stops only the selected job", async ({ page }) => {
+test("task panel omits background job and saved receipt lists", async ({ page }) => {
   await page.goto("/?scenario=session&jobs=sample", { waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
   await page.getByRole("tab", { name: "任务", exact: true }).click();
-  const jobs = page.getByRole("region", { name: "Shell 后台作业" });
-  await expect(jobs.getByText("退出码 7")).toBeVisible();
-  const running = jobs.getByRole("button", { name: /pnpm test --watch.*build-worker/ });
-  await running.click();
-  const output = jobs.getByLabel("作业输出");
-  await expect(output).toContainText("watcher ready");
-  await expect(output).toContainText("watcher still running");
-  await expect(jobs.getByText("mock-background-run")).toBeVisible();
-  await expect(jobs.getByText("工作目录")).toBeVisible();
 
-  const sidebar = page.locator("aside").first();
-  await sidebar.getByRole("button", { name: /重构侧边栏分组/ }).click();
-  await expect(jobs.getByText("本会话在当前应用进程中没有后台作业。")).toBeVisible();
-  await expect(running).toHaveCount(0);
-  await sidebar.getByRole("button", { name: /修复 formatDuration/ }).click();
-  await running.click();
-
-  const stop = jobs.getByRole("button", { name: "停止作业", exact: true });
-  await stop.click();
-  const dialog = page.getByRole("alertdialog", { name: "停止后台作业？" });
-  await dialog.getByRole("button", { name: "取消" }).click();
-  await expect(stop).toBeEnabled();
-  expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls)).not.toContain("jobs_stop");
-  await stop.click();
-  await dialog.getByRole("button", { name: "停止作业" }).click();
-  await expect(jobs.getByText("已停止", { exact: true })).toBeVisible();
-  await expect(output).toContainText("watcher stopped");
-  expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls)).not.toContain("agent_abort");
-  await jobs.getByRole("button", { name: /pnpm build/ }).click();
-  await expect(output).toContainText("build failed");
-  await expect(jobs.getByText("仅显示最近的 32 KiB 输出。")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Shell 后台作业" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "已保存的结束回执" })).toHaveCount(0);
+  await expect(page.getByText("pnpm test --watch")).toHaveCount(0);
 });
 
-test("shows an expired-job receipt without output or stop controls", async ({ page }) => {
+test("saved job receipts are omitted from the task panel", async ({ page }) => {
   await page.goto("/?scenario=session&jobs=receipts");
   await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
   await page.getByRole("tab", { name: "任务", exact: true }).click();
-  const receipts = page.getByRole("region", { name: "已保存的结束回执" });
-  await expect(receipts).toContainText("退出码 9");
-  await expect(receipts).toContainText("previous-run-id");
-  await expect(receipts.getByRole("button")).toHaveCount(0);
-  await expect(receipts.getByLabel("作业输出")).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "已保存的结束回执" })).toHaveCount(0);
+  await expect(page.getByText("previous-run-id")).toHaveCount(0);
 });
 
 test("hides background job completion notices from chat body while keeping subagent results visible", async ({ page }) => {
@@ -92,9 +62,10 @@ test("titlebar activity island lists live jobs and subagents on hover", async ({
   await expect(popover).toContainText("pnpm test --watch");
   await expect(popover).toContainText("build-worker");
 
-  // The job row leads to its output/stop controls.
-  await popover.getByRole("button", { name: /pnpm test --watch/ }).click();
-  await expect(page.getByRole("region", { name: "Shell 后台作业" })).toBeVisible();
+  // Activity rows remain informational and do not navigate to a removed task-panel list.
+  await expect(popover.getByText("pnpm test --watch")).toBeVisible();
+  await expect(popover.getByRole("button", { name: /pnpm test --watch/ })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Shell 后台作业" })).toHaveCount(0);
 });
 
 test("status pill says it is waiting for background jobs instead of calling the model silent", async ({

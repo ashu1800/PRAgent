@@ -226,6 +226,8 @@ export function buildConfig(theme: MockTheme): ConfigBundle {
             id: MOCK_MODEL,
             name: "Mock Sonnet",
             reasoning: true,
+            compactionKeepRecentTokens: 6400,
+            cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
             reasoningLevels: [
               { level: "low", apiValue: "minimal" },
               { level: "high", apiValue: "high" },

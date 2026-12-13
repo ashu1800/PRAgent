@@ -8,8 +8,8 @@ use tauri::ipc::Channel;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-/// State for consecutive identical failing tool calls within one run: (tool name, arguments, count).
-type RepeatedFailureTracker = (String, serde_json::Value, u32);
+/// State for consecutive failing tool calls within one run: (tool name, arguments, exact-call count, location failure state).
+type RepeatedFailureTracker = (String, serde_json::Value, u32, Option<(String, u32)>);
 
 use crate::agent::diagnostics::{RunErrorKind, RunRecorder};
 use crate::agent::progress_rules::{assistant_step_is_silent, is_gate_exempt, ProgressTracker};
@@ -52,10 +52,8 @@ use crate::mcp::manager::McpCatalogTool;
 use crate::mcp::resources::{self as mcp_resources, ResourceAction};
 use crate::mcp::{load_mcp_config, McpManager, McpToolExposure};
 use crate::session::compaction::{
-    auto_compact_threshold_percent, calibrated_overflow_keep_recent_tokens,
-    commit_compaction_summary, complete_text_once, compute_calibrated_keep_recent_tokens,
-    estimate_empirical_scale, estimate_prompt_and_tools_tokens, execute_compaction_job,
-    keep_recent_tokens, prepare_compaction_job, DEFAULT_SUMMARY_RESERVE_TOKENS,
+    commit_compaction_summary, complete_text_once, execute_compaction_job, keep_recent_tokens,
+    prepare_compaction_job, should_auto_compact,
 };
 use crate::session::goal::{
     advance_continuation_round, agent_create_goal, agent_update_goal, AgentUpdateGoalArgs,
@@ -1234,7 +1232,6 @@ async fn run_loop(
         }
     }
     let _report_guard = AbortOnDrop(report_cancel.clone(), report_task);
-    let mut last_empirical_scale = 1.0_f64;
 
     loop {
         if handle.cancel.is_cancelled() {
@@ -1533,73 +1530,8 @@ async fn run_loop(
         let system_prompt =
             crate::agent::purge::apply_purge(&system_prompt, &cwd, &context_build.purge);
 
-        // 2. Check Auto-Compaction before LLM call
-        let mcp_extra_tools: Vec<&crate::llm::ToolDefinition> =
-            if mcp_catalog.is_empty() || context_build.plan_mode {
-                Vec::new()
-            } else {
-                mcp_catalog
-                    .values()
-                    .filter(|tool| {
-                        matches!(
-                            tool.exposure,
-                            McpToolExposure::Direct | McpToolExposure::Deferred
-                        )
-                    })
-                    .map(|tool| tool.definition.as_ref())
-                    .collect()
-            };
-        let fixed_overhead_tokens =
-            estimate_prompt_and_tools_tokens(&system_prompt, &turn_tools, &mcp_extra_tools);
-        let has_post_usage = context_build.has_post_compaction_usage();
-        if has_post_usage {
-            last_empirical_scale = estimate_empirical_scale(&context_build, fixed_overhead_tokens);
-        }
-        let configured_keep_recent = keep_recent_tokens(&model, &settings);
-        let threshold_percent = auto_compact_threshold_percent(&settings);
-        let keep_recent = compute_calibrated_keep_recent_tokens(
-            model.context_window,
-            threshold_percent,
-            configured_keep_recent,
-            fixed_overhead_tokens,
-            DEFAULT_SUMMARY_RESERVE_TOKENS,
-            last_empirical_scale,
-        );
-        let est = if has_post_usage {
-            context_build.estimated_tokens
-        } else {
-            let trigger_tokens =
-                ((u64::from(model.context_window) * u64::from(threshold_percent)) / 100) as u32;
-            let speculative_overhead = if context_build.estimated_tokens > 0 {
-                fixed_overhead_tokens.min(trigger_tokens / 2)
-            } else {
-                0
-            };
-            ((f64::from(context_build.estimated_tokens) * last_empirical_scale).round() as u32)
-                .saturating_add(speculative_overhead)
-        };
-        if model.context_window > 0
-            && u64::from(est) * 100
-                >= u64::from(model.context_window) * u64::from(threshold_percent)
-        {
-            match run_runner_compaction(
-                session_arc,
-                channel,
-                &compaction_setup,
-                keep_recent,
-                None,
-                &settings,
-                &handle.cancel,
-            )
-            .await
-            {
-                RunnerCompactionOutcome::Aborted => return Ok(true),
-                RunnerCompactionOutcome::Compacted(updated_ctx) => {
-                    context_build = *updated_ctx;
-                }
-                RunnerCompactionOutcome::Skipped => {}
-            }
-        }
+        // 触发与保留预算都只取自对话模型。专用模型仅负责生成摘要。
+        let keep_recent = keep_recent_tokens(&model, &settings);
 
         // Progress discipline: one reminder per silent run, injected as transient
         // user context so it never pollutes the persisted conversation.
@@ -1619,7 +1551,7 @@ async fn run_loop(
 
         let pending_entry_id = crate::session::manager::short_id();
         let mut attempt = 0u32;
-        let mut overflow_recovered = false;
+        let mut compaction_attempted = false;
 
         let (
             assistant_msg,
@@ -1684,6 +1616,31 @@ async fn run_loop(
                         .filter(|tool| tool.exposure == exposure)
                         .map(|tool| (*tool.definition).clone()),
                 );
+            }
+
+            // 工具结果入库后、准备下一次响应前检查一次。仅统计实际发出的工具。
+            let used = context_build.context_tokens_with_prompt(&system_prompt, &request_tools);
+            if attempt == 1 && !compaction_attempted && should_auto_compact(&model, &settings, used)
+            {
+                compaction_attempted = true;
+                match run_runner_compaction(
+                    session_arc,
+                    channel,
+                    &compaction_setup,
+                    CompactionInput {
+                        keep_recent,
+                        tokens_before: used,
+                    },
+                    None,
+                    &settings,
+                    &handle.cancel,
+                )
+                .await
+                {
+                    RunnerCompactionOutcome::Aborted => return Ok(true),
+                    RunnerCompactionOutcome::Compacted(updated) => context_build = *updated,
+                    RunnerCompactionOutcome::Skipped => {}
+                }
             }
 
             let mut req_messages = context_build.llm_messages.clone();
@@ -1898,20 +1855,17 @@ async fn run_loop(
                     emitted_output,
                     partial,
                 } => {
-                    if !overflow_recovered && !emitted_output && is_context_overflow_error(&message)
-                    {
-                        overflow_recovered = true;
-                        let emergency_keep = calibrated_overflow_keep_recent_tokens(
-                            &model,
-                            configured_keep_recent,
-                            fixed_overhead_tokens,
-                            last_empirical_scale,
-                        );
+                    let overflow = is_context_overflow_error(&message);
+                    if !compaction_attempted && !emitted_output && overflow {
+                        compaction_attempted = true;
                         match run_runner_compaction(
                             session_arc,
                             channel,
                             &compaction_setup,
-                            emergency_keep,
+                            CompactionInput {
+                                keep_recent,
+                                tokens_before: used,
+                            },
                             Some("Emergency compaction after context window overflow error."),
                             &settings,
                             &handle.cancel,
@@ -1935,9 +1889,8 @@ async fn run_loop(
                     // dispatched from a failed stream either way, so retrying cannot run tools
                     // twice. Context overflow keeps its own path above: retrying the same
                     // oversized request would only fail again.
-                    let transport_failure = !is_context_overflow_error(&message)
-                        && is_transport_failure_message(&message);
-                    let retryable = retryable || transport_failure;
+                    let transport_failure = !overflow && is_transport_failure_message(&message);
+                    let retryable = !overflow && (retryable || transport_failure);
                     let can_replay_partial =
                         transport_failure && channel.replaces_partial_on_retry();
                     if retryable
@@ -4160,11 +4113,11 @@ fn is_valid_background_job_id(raw: &str) -> bool {
 /// deterministic argument validation, returns a blocking error instead of executing the
 /// call again. Returns `None` when the call should proceed normally.
 fn pre_execution_block(
-    tracker: &Option<(String, serde_json::Value, u32)>,
+    tracker: &Option<RepeatedFailureTracker>,
     tool_name: &str,
     args: &serde_json::Value,
 ) -> Option<ToolExecutionOutput> {
-    let (prev_name, prev_args, count) = tracker.as_ref()?;
+    let (prev_name, prev_args, count, _) = tracker.as_ref()?;
     if prev_name != tool_name || prev_args != args {
         return None;
     }
@@ -4188,7 +4141,7 @@ fn pre_execution_block(
 /// skipped here so their synthetic failure does not double-count. Queued user input
 /// (steer/follow-up) resets the tracker via [`reset_repeated_tool_failure_tracker`].
 fn intercept_repeated_tool_failure(
-    tracker: &mut Option<(String, serde_json::Value, u32)>,
+    tracker: &mut Option<RepeatedFailureTracker>,
     tool_name: &str,
     args: &serde_json::Value,
     out: &mut ToolExecutionOutput,
@@ -4204,20 +4157,43 @@ fn intercept_repeated_tool_failure(
         *tracker = None;
         return;
     }
-    let count = match tracker {
-        Some((prev_name, prev_args, n)) if prev_name == tool_name && prev_args == args => {
+    let exact_count = match tracker {
+        Some((prev_name, prev_args, n, _)) if prev_name == tool_name && prev_args == args => {
             *n = n.saturating_add(1);
             *n
         }
-        _ => {
-            *tracker = Some((tool_name.to_string(), args.clone(), 1));
-            1
-        }
+        _ => 1,
     };
-    if count >= GENERIC_ANNOTATE_THRESHOLD {
+
+    let location_failure = out.details.as_ref().and_then(|details| {
+        (tool_name == "edit" && details.get("editLocationFailure")?.as_bool() == Some(true))
+            .then(|| details.get("path")?.as_str().map(str::to_string))
+            .flatten()
+    });
+    let location_count = match (tracker.as_mut(), location_failure) {
+        (Some((_, _, _, Some((prev_path, count)))), Some(path)) if *prev_path == path => {
+            *count = count.saturating_add(1);
+            Some((path, *count))
+        }
+        (_, Some(path)) => Some((path, 1)),
+        _ => None,
+    };
+
+    *tracker = Some((
+        tool_name.to_string(),
+        args.clone(),
+        exact_count,
+        location_count.clone(),
+    ));
+
+    if location_count.is_some_and(|(_, count)| count >= 2) {
+        out.content.push(ToolResultContentPart::Text {
+            text: "[Repeated edit location failures in this file. Stop guessing line numbers; read the current file, use a unique exact text block, and retry in a smaller batch. No changes from the failed batch were written.]".to_string(),
+        });
+    } else if exact_count >= GENERIC_ANNOTATE_THRESHOLD {
         out.content.push(ToolResultContentPart::Text {
             text: format!(
-                "[Repeated identical failing tool call detected ({count}x). Change parameters or try a different approach instead of retrying unchanged.]"
+                "[Repeated identical failing tool call detected ({exact_count}x). Change parameters or try a different approach instead of retrying unchanged.]"
             ),
         });
     }
@@ -4225,7 +4201,7 @@ fn intercept_repeated_tool_failure(
 
 /// Clears the repeated-failure tracker after newly arrived user input (steer/follow-up)
 /// so the user's redirection never gets entangled with the model's previous loop.
-fn reset_repeated_tool_failure_tracker(tracker: &mut Option<(String, serde_json::Value, u32)>) {
+fn reset_repeated_tool_failure_tracker(tracker: &mut Option<RepeatedFailureTracker>) {
     *tracker = None;
 }
 
@@ -4370,6 +4346,11 @@ enum RunnerCompactionOutcome {
     Skipped,
 }
 
+struct CompactionInput {
+    keep_recent: u32,
+    tokens_before: u32,
+}
+
 async fn run_runner_compaction(
     session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
     channel: &EventSink,
@@ -4378,72 +4359,75 @@ async fn run_runner_compaction(
         Option<String>,
         Arc<dyn crate::llm::LlmProvider>,
     )>,
-    keep_recent: u32,
+    input: CompactionInput,
     custom_instructions: Option<&str>,
     settings: &PiSettings,
     cancel: &CancellationToken,
 ) -> RunnerCompactionOutcome {
-    if let Err(error) = compaction_setup {
-        tracing::warn!("Unable to resolve configured compaction model: {error}");
-    }
+    let (compaction_model, compaction_api_key, compaction_provider) = match compaction_setup {
+        Ok(route) => route,
+        Err(error) => {
+            tracing::warn!("Unable to resolve configured compaction model: {error}");
+            return RunnerCompactionOutcome::Skipped;
+        }
+    };
+    let mut job = {
+        let mgr = session_arc.lock().await;
+        match prepare_compaction_job(&mgr, input.keep_recent) {
+            Ok(job) => job,
+            Err(err) => {
+                tracing::debug!("Skipped auto-compaction preparation: {err}");
+                return RunnerCompactionOutcome::Skipped;
+            }
+        }
+    };
+    job.tokens_before = input.tokens_before;
     channel.send(AgentStreamEvent::CompactionStart {
         reason: "auto".to_string(),
     });
-    let job_res = {
-        let mgr = session_arc.lock().await;
-        prepare_compaction_job(&mgr, keep_recent)
-    };
     let mut outcome = RunnerCompactionOutcome::Skipped;
     let mut completed_ev = None;
-    match (job_res, compaction_setup) {
-        (Ok(job), Ok((compaction_model, compaction_api_key, compaction_provider))) => {
-            match execute_compaction_job(
-                job,
-                compaction_provider.as_ref(),
-                compaction_model,
-                compaction_api_key.clone(),
-                custom_instructions,
-                cancel.clone(),
-            )
-            .await
-            {
-                Ok(computed) => {
-                    let mut mgr = session_arc.lock().await;
-                    match commit_compaction_summary(&mut mgr, computed) {
-                        Ok(out) => {
-                            outcome = RunnerCompactionOutcome::Compacted(Box::new(
-                                mgr.build_llm_context(settings),
-                            ));
-                            completed_ev = Some(AgentStreamEvent::CompactionEnd {
-                                entry_id: out.entry_id,
-                                summary: out.summary,
-                                tokens_before: out.tokens_before,
-                                first_kept_entry_id: out.first_kept_entry_id,
-                            });
-                        }
-                        Err(err) => {
-                            tracing::warn!("Failed to commit compaction summary: {err}");
-                        }
-                    }
-                }
-                Err(AppError::Aborted) => {
-                    channel.send(AgentStreamEvent::CompactionEnd {
-                        entry_id: String::new(),
-                        summary: String::new(),
-                        tokens_before: 0,
-                        first_kept_entry_id: String::new(),
+    match execute_compaction_job(
+        job,
+        compaction_provider.as_ref(),
+        compaction_model,
+        compaction_api_key.clone(),
+        custom_instructions,
+        cancel.clone(),
+    )
+    .await
+    {
+        Ok(computed) => {
+            let mut mgr = session_arc.lock().await;
+            match commit_compaction_summary(&mut mgr, computed) {
+                Ok(out) => {
+                    outcome = RunnerCompactionOutcome::Compacted(Box::new(
+                        mgr.build_llm_context(settings),
+                    ));
+                    completed_ev = Some(AgentStreamEvent::CompactionEnd {
+                        entry_id: out.entry_id,
+                        summary: out.summary,
+                        tokens_before: out.tokens_before,
+                        first_kept_entry_id: out.first_kept_entry_id,
                     });
-                    return RunnerCompactionOutcome::Aborted;
                 }
                 Err(err) => {
-                    tracing::warn!("Auto-compaction summarization failed: {err}");
+                    tracing::warn!("Failed to commit compaction summary: {err}");
                 }
             }
         }
-        (Err(err), _) => {
-            tracing::debug!("Skipped auto-compaction preparation: {err}");
+        Err(AppError::Aborted) => {
+            channel.send(AgentStreamEvent::CompactionEnd {
+                entry_id: String::new(),
+                summary: String::new(),
+                tokens_before: 0,
+                first_kept_entry_id: String::new(),
+            });
+            return RunnerCompactionOutcome::Aborted;
         }
-        (_, Err(_)) => {}
+        Err(err) => {
+            tracing::warn!("Auto-compaction summarization failed: {err}");
+        }
     }
     channel.send(
         completed_ev.unwrap_or_else(|| AgentStreamEvent::CompactionEnd {
@@ -4839,6 +4823,35 @@ mod tests {
         let mut out = out;
         intercept_repeated_tool_failure(tracker, name, &args, &mut out);
         out
+    }
+
+    #[test]
+    fn repeated_edit_location_failures_are_advisory_per_file() {
+        let mut tracker = None;
+        let first_args = serde_json::json!({ "path": "src/lib.rs", "edits": [{ "oldText": "old", "newText": "new", "startLine": 4 }] });
+        let mut first = ToolExecutionOutput::error("No exact match starts on line 4");
+        first.details =
+            Some(serde_json::json!({ "editLocationFailure": true, "path": "src/lib.rs" }));
+        let first = intercept(&mut tracker, "edit", first_args, first);
+        assert!(!tracked_text(&first).contains("Repeated edit location failures"));
+
+        let changed_args = serde_json::json!({ "path": "src/lib.rs", "edits": [{ "oldText": "old", "newText": "new", "startLine": 5 }] });
+        let mut second = ToolExecutionOutput::error("No exact match starts on line 5");
+        second.details =
+            Some(serde_json::json!({ "editLocationFailure": true, "path": "src/lib.rs" }));
+        let second = intercept(&mut tracker, "edit", changed_args, second);
+        assert!(tracked_text(&second).contains("Stop guessing line numbers"));
+        assert!(
+            second.is_error,
+            "advice must not turn a failure into success"
+        );
+
+        let other_file_args = serde_json::json!({ "path": "src/other.rs", "edits": [{ "oldText": "old", "newText": "new", "startLine": 5 }] });
+        let mut other = ToolExecutionOutput::error("No exact match starts on line 5");
+        other.details =
+            Some(serde_json::json!({ "editLocationFailure": true, "path": "src/other.rs" }));
+        let other = intercept(&mut tracker, "edit", other_file_args, other);
+        assert!(!tracked_text(&other).contains("Repeated edit location failures"));
     }
 
     #[test]

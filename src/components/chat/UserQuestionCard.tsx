@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from "react";
-import { MessageCircleQuestion } from "lucide-react";
+import { Check, MessageCircleQuestion } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { taskReminderKey } from "@/lib/taskReminders";
 import { useSessionStore, type PendingUserQuestion } from "@/stores/useSessionStore";
@@ -14,16 +14,37 @@ export function UserQuestionCard() {
 
 function QuestionForm({ request }: { request: PendingUserQuestion }) {
   const { t } = useI18n();
+  const isRunningForQuestion = useSessionStore((state) =>
+    Boolean(state.isRunning && state.runningSessionId === state.current?.sessionId)
+  );
+  const abortRun = useSessionStore((state) => state.abortRun);
   const resolve = useSessionStore((state) => state.resolveUserQuestion);
   const formId = useId();
   const answerRef = useRef<HTMLTextAreaElement>(null);
   const submittingRef = useRef(false);
-  const [optionId, setOptionId] = useState<string>();
+  const [optionIds, setOptionIds] = useState<string[]>([]);
   const [text, setText] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string>();
   const answer = text.trim();
   const tooLong = [...answer].length > MAX_ANSWER_LENGTH;
+  const multiSelect = request.question.multiSelect === true;
+  const hasSelection = optionIds.length > 0;
+
+  function toggleOption(id: string) {
+    setOptionIds((current) => {
+      if (!multiSelect) return [id];
+      return current.includes(id) ? current.filter((item) => item !== id) : [...current, id];
+    });
+  }
+
+  function answerReply(): UserQuestionReply {
+    return {
+      type: "answer",
+      ...(multiSelect ? { optionIds } : { optionId: optionIds[0] }),
+      text: answer || undefined,
+    };
+  }
 
   async function submit(reply: UserQuestionReply) {
     if (submittingRef.current) return;
@@ -45,7 +66,7 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
       tabIndex={-1}
       data-task-reminder={taskReminderKey({ kind: "question", id: request.requestId })}
       onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (submitting || event.nativeEvent.isComposing || event.keyCode === 229) return;
         const target = event.target as HTMLElement | null;
         if (
           target?.tagName !== "TEXTAREA" &&
@@ -57,19 +78,19 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
           const opt = request.question.options[Number(event.key) - 1];
           if (opt) {
             event.preventDefault();
-            setOptionId(opt.id);
+            toggleOption(opt.id);
           }
           return;
         }
-        if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !tooLong && (optionId || answer)) {
+        if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !tooLong && (hasSelection || answer)) {
           event.preventDefault();
-          void submit({ type: "answer", optionId, text: answer || undefined });
+          void submit(answerReply());
         }
       }}
       onSubmit={(event) => {
         event.preventDefault();
-        if (!tooLong && (optionId || answer)) {
-          void submit({ type: "answer", optionId, text: answer || undefined });
+        if (!tooLong && (hasSelection || answer)) {
+          void submit(answerReply());
         }
       }}
       className="mb-2 overflow-hidden rounded-[14px] border border-bd-strong bg-elevated dsw-shadow-popover"
@@ -84,6 +105,20 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
         <span role="status" className="ml-auto text-[11.5px] font-normal text-tx-secondary">
           {t("session.status.awaitingAnswer")}
         </span>
+        {isRunningForQuestion && (
+          <button
+            type="button"
+            aria-label={t("composer.stop")}
+            title={t("composer.stop")}
+            disabled={submitting}
+            onClick={() => {
+              void abortRun().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
+            }}
+            className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-tx-secondary hover:bg-hover hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-bd-focus disabled:opacity-40"
+          >
+            <span aria-hidden="true" className="block h-2.5 w-2.5 rounded-[2px] bg-current" />
+          </button>
+        )}
       </h3>
 
       <div className="max-h-[min(42vh,22rem)] space-y-3 overflow-y-auto overscroll-contain px-4 py-3">
@@ -97,9 +132,11 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
             disabled={submitting}
             className="overflow-hidden rounded-xl border-[0.5px] border-bd-subtle bg-canvas divide-y-[0.5px] divide-bd-subtle"
           >
-            <legend className="sr-only">{t("question.options")}</legend>
+            <legend className={multiSelect ? "ml-3 px-1 text-[11px] text-tx-secondary" : "sr-only"}>
+              {t(multiSelect ? "question.optionsMulti" : "question.options")}
+            </legend>
             {request.question.options.map((option, idx) => {
-              const selected = optionId === option.id;
+              const selected = optionIds.includes(option.id);
               return (
                 <label
                   key={option.id}
@@ -107,23 +144,23 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
                     selected ? "bg-accent-subtle/35 text-tx-primary" : "text-tx-primary hover:bg-hover"
                   }`}
                 >
-                  {/* Custom 20px radio ring with accessible clickable radio overlay */}
-                  <span className="relative h-5 w-5 shrink-0">
-                    <span
-                      aria-hidden="true"
-                      className="block h-full w-full rounded-full transition-all duration-150"
-                      style={{
-                        border: selected
-                          ? "5px solid var(--dsh-claude-field-ring, var(--ui-accent))"
-                          : "1.5px solid var(--ui-border-strong)",
-                        backgroundColor: "var(--ui-bg-canvas)",
-                      }}
-                    />
+                  <span className="relative h-5 w-5 shrink-0 rounded focus-within:ring-2 focus-within:ring-bd-focus focus-within:ring-offset-2 focus-within:ring-offset-canvas">
+                    {multiSelect ? (
+                      <span aria-hidden="true" className={`grid h-full w-full place-items-center rounded border ${selected ? "border-accent bg-accent text-white" : "border-bd-strong bg-canvas"}`}>
+                        {selected && <Check className="size-3.5" strokeWidth={2.5} />}
+                      </span>
+                    ) : (
+                      <span
+                        aria-hidden="true"
+                        className="block h-full w-full rounded-full bg-canvas transition-all duration-150"
+                        style={{ border: selected ? "5px solid var(--dsh-claude-field-ring, var(--ui-accent))" : "1.5px solid var(--ui-border-strong)" }}
+                      />
+                    )}
                     <input
-                      type="radio"
+                      type={multiSelect ? "checkbox" : "radio"}
                       name={`${formId}-choice`}
                       checked={selected}
-                      onChange={() => setOptionId(option.id)}
+                      onChange={() => toggleOption(option.id)}
                       className="absolute inset-0 m-0 h-full w-full cursor-pointer opacity-0"
                     />
                   </span>
@@ -149,12 +186,12 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
           </fieldset>
         )}
 
-        {optionId && (
+        {hasSelection && (
           <button
             type="button"
             disabled={submitting}
             onClick={() => {
-              setOptionId(undefined);
+              setOptionIds([]);
               answerRef.current?.focus();
             }}
             className="rounded px-1 py-0.5 text-[11.5px] text-tx-secondary underline underline-offset-2 hover:text-tx-primary disabled:opacity-45 cursor-pointer"
@@ -164,7 +201,7 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
         )}
 
         <label className="block text-[12px] font-medium text-tx-secondary">
-          {t(optionId ? "question.additionalAnswer" : "question.answer")}
+          {t(hasSelection ? "question.additionalAnswer" : "question.answer")}
           <textarea
             ref={answerRef}
             rows={2}
@@ -200,7 +237,7 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
         </button>
         <button
           type="submit"
-          disabled={submitting || tooLong || (!optionId && !answer)}
+          disabled={submitting || tooLong || (!hasSelection && !answer)}
           className="h-8 cursor-pointer rounded-[var(--ui-radius-pill)] bg-accent px-4 text-[12px] font-semibold text-white hover:bg-accent-hover focus-visible:outline-2 focus-visible:outline-bd-focus disabled:opacity-40"
         >
           {t("question.submit")}

@@ -688,12 +688,6 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
       {/* DSH Expanded Card (16px radius, 0.5px border, --dsw-bg-code) */}
       {expanded && (
         <div className="my-1 ml-1 overflow-hidden rounded-2xl border-[0.5px] border-bd-strong bg-code">
-          {toolName === "bash" && details?.jobId && (
-            <button type="button" onClick={() => setActiveWorkbenchTab("tasks")}
-              className="m-2 inline-flex min-h-8 items-center gap-1.5 rounded-md px-2 text-xs text-tx-secondary hover:bg-hover hover:text-tx-primary focus-visible:ring-1 focus-visible:ring-accent">
-              <ExternalLink aria-hidden="true" className="size-3.5" />{t("jobs.open")}
-            </button>
-          )}
           {questionResult ? (
             <div className="space-y-2 px-4 py-3 text-sm text-tx-primary">
               <p className="whitespace-pre-wrap break-words font-medium">{questionTitle}</p>
@@ -701,7 +695,9 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                 <p className="text-tx-secondary">{t("question.cancelled")}</p>
               ) : (
                 <div className="space-y-1 whitespace-pre-wrap break-words text-tx-secondary">
-                  {questionResult.optionLabel && <p>{questionResult.optionLabel}</p>}
+                  {(questionResult.optionLabels ?? (questionResult.optionLabel ? [questionResult.optionLabel] : [])).map(
+                    (label, index) => <p key={`${label}-${index}`}>{label}</p>
+                  )}
                   {questionResult.text && <p>{questionResult.text}</p>}
                 </div>
               )}

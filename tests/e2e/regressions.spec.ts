@@ -658,8 +658,6 @@ test("settings modal supports nav search filtering, theme buttons, and reduced m
   await searchInput.fill("自动更新");
   await expect(settings.getByRole("button", { name: /通用|General/i })).toBeVisible();
   await searchInput.press("Enter");
-  const updates = settings.getByRole("button", { name: /关于与更新|About & Updates/i });
-  await expect(updates).toHaveAttribute("aria-expanded", "true");
   await expect(
     settings.getByText(/启动时自动检查并下载更新|Check and download updates automatically/i)
   ).toBeVisible();
@@ -709,8 +707,7 @@ test("settings keep palette presets visible while secondary options are folded",
   await expect(presets).toHaveAttribute("aria-expanded", "false");
   await expect(deepSeek).toBeVisible();
 
-  const updates = settings.getByRole("button", { name: /关于与更新|About & Updates/i });
-  await expect(updates).toHaveAttribute("aria-expanded", "false");
+  await expect(settings.getByTestId("settings-about-update-card")).toBeVisible();
 });
 
 test("reasoning levels hide redundant API values and save explicit mappings", async ({ page }) => {
@@ -778,6 +775,10 @@ test("reasoning levels hide redundant API values and save explicit mappings", as
 
 test("completed turn shows recorded file diffs and command exit code separately from repository changes", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
+
+  const completedToggle = page.locator(".pragent-task-toggle").first();
+  await expect(completedToggle).toBeVisible();
+  await expect(completedToggle.locator(".pragent-task-summary-pill")).toHaveCount(0);
 
   const receipt = page.getByRole("region", { name: "本轮变更与命令" });
   const diffBtn = receipt.getByRole("button", { name: /本轮变更与命令/ });

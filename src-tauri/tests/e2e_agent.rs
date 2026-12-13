@@ -2185,11 +2185,8 @@ async fn e2e_abort_and_overflow_compaction_recovery() {
         openai_chat_text_sse("Recovered after compaction"),
     ])
     .await;
-    let emergency_summary_srv = MockServer::start(vec![
-        openai_chat_text_sse("Emergency summary of history"),
-        openai_chat_text_sse("Emergency summary of split turn"),
-    ])
-    .await;
+    let emergency_summary_srv =
+        MockServer::start(vec![openai_chat_text_sse("Emergency summary of history")]).await;
     write_mock_provider_config(
         &agent_dir,
         "oai",
@@ -2323,12 +2320,176 @@ async fn e2e_abort_and_overflow_compaction_recovery() {
     );
     let summary_requests = emergency_summary_srv.requests.lock().await;
     let summary_auth = emergency_summary_srv.authorizations.lock().await;
-    assert_eq!(summary_requests.len(), 2);
+    assert_eq!(summary_requests.len(), 1);
+    let prompt = summary_requests[0]["messages"].to_string();
+    assert!(prompt.contains("Historical user turn 0"));
+    assert!(prompt.contains("Historical user turn 7"));
+    assert!(!prompt.contains("Historical reply 7"));
     for (request, auth) in summary_requests.iter().zip(summary_auth.iter()) {
         assert_eq!(request["model"], "summary-m");
         assert_eq!(auth.as_deref(), Some("Bearer emergency-summary-secret"));
     }
 
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
+async fn e2e_auto_compaction_unifies_split_turn_once_across_rpc_prompts() {
+    const CHAT: &str = "GPT-6.2-Sol";
+    const SUMMARY: &str = "DeepSeek-V4.1-Flash";
+    let (base, agent_dir, ws) = new_temp_env("single_compaction");
+    let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
+    let chat = MockServer::start((0..5).map(|_| openai_chat_text_sse("continued")).collect()).await;
+    let checkpoint = "Unified checkpoint with completed steps and pending work, including the latest user request.";
+    let delta = json!({"choices":[{"index":0,"delta":{"content":format!("{checkpoint}\nunfinished-line")}}]});
+    let end = json!({"choices":[{"index":0,"delta":{},"finish_reason":"length"}]});
+    let summary = MockServer::start(vec![
+        MockHttpReply::Sse {
+            chunks: vec![
+                format!("data: {delta}\n\n"),
+                format!("data: {end}\n\n"),
+                "data: [DONE]\n\n".into(),
+            ],
+            delay_per_chunk_ms: 0,
+        },
+        openai_chat_text_sse("unexpected second request"),
+    ])
+    .await;
+    write_mock_provider_config(
+        &agent_dir,
+        "oai",
+        &chat.base_url,
+        ApiProtocol::OpenaiCompletions,
+        CHAT,
+        272_000,
+    );
+    let mut models = load_models_config(&paths.models_path()).unwrap();
+    let provider = models.providers.get_mut("oai").unwrap();
+    provider.models[0].max_tokens = Some(128_000);
+    let mut dedicated = provider.clone();
+    dedicated.base_url = summary.base_url.clone();
+    dedicated.models[0].id = SUMMARY.into();
+    dedicated.models[0].name = Some(SUMMARY.into());
+    dedicated.models[0].context_window = Some(500_000);
+    models.providers.insert("summary".into(), dedicated);
+    save_models_config(&paths.models_path(), &models).unwrap();
+    let mut auth = AuthStore::load(&paths.auth_path()).unwrap();
+    auth.entries.insert(
+        "summary".into(),
+        AuthCredential::ApiKey {
+            key: "summary-test-key".into(),
+        },
+    );
+    auth.save(&paths.auth_path()).unwrap();
+    save_settings(
+        &paths.global_settings_path(),
+        &PiSettings {
+            compaction: Some(CompactionSettings {
+                threshold_percent: Some(90),
+                model_provider: Some("summary".into()),
+                model_id: Some(SUMMARY.into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut mgr =
+        SessionManager::create_in_memory(&ws, "oai", CHAT, ThinkingLevel::Off, None).unwrap();
+    // 模拟历史、被切开的当前轮以及必须保留的 20K 近期内容。
+    for i in 0..=8 {
+        let text = if i == 8 {
+            "split-turn-prefix".to_owned()
+        } else {
+            format!("old-history-{i} {}", "x".repeat(30_000))
+        };
+        mgr.append_payload(SessionPayload::Message {
+            message: AgentMessage::User {
+                content: vec![UserContentPart::Text { text }],
+                timestamp: i,
+            },
+        })
+        .unwrap();
+    }
+    let kept = mgr
+        .append_payload(SessionPayload::Message {
+            message: AgentMessage::Assistant {
+                content: vec![AssistantContentPart::Text {
+                    text: format!("retained-reply {}", "y".repeat(80_000)),
+                }],
+                api: ApiProtocol::OpenaiCompletions,
+                provider: "oai".into(),
+                model: CHAT.into(),
+                usage: Some(pragent_lib::llm::TokenUsage {
+                    input: 227_271,
+                    output: 20_000,
+                    total_tokens: 247_271,
+                    ..Default::default()
+                }),
+                stop_reason: Some(StopReason::Stop),
+                error_message: None,
+                timestamp: 9,
+            },
+        })
+        .unwrap()
+        .id;
+    let (mut writer, server_rx) = tokio::io::duplex(64 * 1024);
+    let (server_tx, client_rx) = tokio::io::duplex(64 * 1024);
+    let rpc = tokio::spawn(run_rpc_io(
+        server_rx,
+        server_tx,
+        mgr,
+        AgentRunOptions::default(),
+        Some(agent_dir),
+    ));
+    let mut reader = BufReader::new(client_rx).lines();
+    let mut commits = 0;
+    for i in 0..5 {
+        let cmd =
+            json!({"type":"prompt","id":format!("turn-{i}"),"message":format!("continue-{i}")});
+        writer
+            .write_all(format!("{cmd}\n").as_bytes())
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            loop {
+                let line = reader.next_line().await.unwrap().unwrap();
+                let event: Value = serde_json::from_str(&line).unwrap();
+                if event["type"] == "compactionEnd" {
+                    commits += 1;
+                    assert_eq!(i, 0);
+                    assert_eq!(event["firstKeptEntryId"], kept);
+                    assert!(event["tokensBefore"].as_u64().unwrap() >= 244_800);
+                }
+                if event["type"] == "runFinished" {
+                    assert_eq!(event["status"], "completed", "{event}");
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+    }
+    drop(writer);
+    rpc.await.unwrap().unwrap();
+    assert_eq!(commits, 1);
+    let requests = summary.requests.lock().await;
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["model"], SUMMARY);
+    assert_eq!(requests[0]["max_tokens"], 8192);
+    let prompt = requests[0]["messages"].to_string();
+    assert!(prompt.contains("old-history-0") && prompt.contains("split-turn-prefix"));
+    assert!(!prompt.contains("retained-reply"));
+    let chats = chat.requests.lock().await;
+    assert_eq!(chats.len(), 5);
+    for (i, request) in chats.iter().enumerate() {
+        assert_eq!(request["model"], CHAT);
+        let messages = request["messages"].to_string();
+        assert!(messages.contains(checkpoint) && messages.contains("retained-reply"));
+        assert!(messages.contains(&format!("continue-{i}")));
+        assert!(!messages.contains("old-history-") && !messages.contains("split-turn-prefix"));
+        assert!(!messages.contains("unfinished-line"));
+    }
     let _ = std::fs::remove_dir_all(base);
 }
 
@@ -2364,18 +2525,15 @@ async fn e2e_model_retention_controls_automatic_and_manual_rpc_compaction() {
             _ => Vec::new(),
         };
         let server = MockServer::start(chat_replies).await;
-        let summary_server = MockServer::start(vec![
-            openai_chat_text_sse("History summary"),
-            openai_chat_text_sse("Split-turn summary"),
-        ])
-        .await;
+        let summary_server = MockServer::start(vec![openai_chat_text_sse("History summary")]).await;
         write_mock_provider_config(
             &agent_dir,
             "oai",
             &server.base_url,
             ApiProtocol::OpenaiCompletions,
             "m",
-            12_000,
+            // 溢出场景需让首个原始请求抵达服务端，避免系统提示和工具定义先触发自动压缩。
+            if mode == "overflow" { 128_000 } else { 12_000 },
         );
         let mut config = load_models_config(&paths.models_path()).unwrap();
         config.providers.get_mut("oai").unwrap().models[0].compaction_keep_recent_tokens =
@@ -2496,6 +2654,12 @@ async fn e2e_model_retention_controls_automatic_and_manual_rpc_compaction() {
         };
         assert_eq!(chat_requests.len(), expected_chat_requests);
         assert_eq!(chat_authorizations.len(), expected_chat_requests);
+        if mode == "overflow" {
+            let original = chat_requests[0]["messages"].to_string();
+            let retry = chat_requests[1]["messages"].to_string();
+            assert!(original.contains("oldest ") && !original.contains("History summary"));
+            assert!(!retry.contains("oldest ") && retry.contains("History summary"));
+        }
         for (request, authorization) in chat_requests.iter().zip(chat_authorizations.iter()) {
             assert_eq!(request["model"], "m");
             assert_eq!(
@@ -2505,10 +2669,7 @@ async fn e2e_model_retention_controls_automatic_and_manual_rpc_compaction() {
         }
         let summary_requests = summary_server.requests.lock().await;
         let summary_authorizations = summary_server.authorizations.lock().await;
-        assert!(
-            !summary_requests.is_empty(),
-            "no compaction request for {mode}"
-        );
+        assert_eq!(summary_requests.len(), 1, "compaction requests for {mode}");
         assert_eq!(summary_requests.len(), summary_authorizations.len());
         for (request, authorization) in summary_requests.iter().zip(summary_authorizations.iter()) {
             assert_eq!(request["model"], "summary-m");
@@ -2661,6 +2822,7 @@ async fn e2e_desktop_question_round_trip_does_not_approve_or_run_sibling_tools()
                     &request_id,
                     UserQuestionReply::Answer {
                         option_id: Some("keep".to_string()),
+                        option_ids: None,
                         text: Some("  Keep the old API.  ".to_string()),
                     },
                 )

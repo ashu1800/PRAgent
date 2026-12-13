@@ -62,10 +62,6 @@ export function parseTokenCountK(raw: string, fallback: number): number {
   return Number.isFinite(num) && num > 0 ? num : fallback;
 }
 
-export function validModelCompactionBudget(value: number | undefined): boolean {
-  return value === undefined || (Number.isInteger(value) && value > 0 && value <= 4_294_967_295);
-}
-
 export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   models,
   onChange,
@@ -88,6 +84,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   const [dragArmedIdx, setDragArmedIdx] = useState<number | null>(null);
   // Keep raw text drafts while typing K-formatted numbers (e.g. "500K")
   const [tokenDrafts, setTokenDrafts] = useState<Record<string, string>>({});
+  const [pricingVisible, setPricingVisible] = useState<Record<string, boolean>>({});
 
   // Prefer a stable model `id` over object identity: the parent
   // rebuilds the whole models array after every save, which would otherwise re-key every row,
@@ -163,26 +160,24 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
     onChange(next);
   };
 
-  const removeModelAt = (idx: number) => {
+  const removeModelAt = (idx: number, rowUid: string) => {
     const target = models[idx];
     if (target) {
-      const uid = getUid(target);
-      autoReasoningUidsRef.current.delete(uid);
+      autoReasoningUidsRef.current.delete(getUid(target));
       setExpandedIds((prev) => {
-        if (!(uid in prev)) return prev;
+        if (!(rowUid in prev)) return prev;
         const copy = { ...prev };
-        delete copy[uid];
+        delete copy[rowUid];
         return copy;
       });
+      setPricingVisible(({ [rowUid]: _removed, ...rest }) => rest);
       setTokenDrafts((prev) => {
-        const ctxKey = `${uid}-ctx`;
-        const maxKey = `${uid}-max`;
-        const keepKey = `${uid}-keep`;
-        if (!(ctxKey in prev) && !(maxKey in prev) && !(keepKey in prev)) return prev;
+        const ctxKey = `${rowUid}-ctx`;
+        const maxKey = `${rowUid}-max`;
+        if (!(ctxKey in prev) && !(maxKey in prev)) return prev;
         const copy = { ...prev };
         delete copy[ctxKey];
         delete copy[maxKey];
-        delete copy[keepKey];
         return copy;
       });
     }
@@ -349,9 +344,6 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
 
               const ctxKey = `${uid}-ctx`;
               const maxKey = `${uid}-max`;
-              const keepKey = `${uid}-keep`;
-              const keepDescriptionId = `${fieldId}-${idx}-compaction`;
-              const keepInvalid = !validModelCompactionBudget(m.compactionKeepRecentTokens);
 
               return (
                 <div
@@ -423,7 +415,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                     <Tooltip content={t("models.removeModel")}>
                       <button
                         type="button"
-                        onClick={() => removeModelAt(idx)}
+                        onClick={() => removeModelAt(idx, uid)}
                         className="flex h-6 w-6 items-center justify-center rounded-md text-tx-tertiary hover:bg-danger-bg hover:text-danger cursor-pointer"
                         aria-label={t("models.removeModel")}
                       >
@@ -506,120 +498,100 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                       </div>
                     </div>
 
-                    <div className="space-y-1">
-                      <label className="block max-w-xs space-y-1 text-[11px] text-tx-secondary">
-                        <span>{t("models.compactionKeepRecent")}</span>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          value={tokenDrafts[keepKey] ?? m.compactionKeepRecentTokens ?? ""}
-                          placeholder={t("models.compactionInherit")}
-                          aria-describedby={keepDescriptionId}
-                          aria-invalid={keepInvalid}
-                          onChange={(event) => {
-                            const raw = event.target.value;
-                            const trimmed = raw.trim();
-                            const value = trimmed === "" ? undefined : /^\d+$/.test(trimmed) ? Number(trimmed) : 0;
-                            setTokenDrafts((prev) => ({ ...prev, [keepKey]: raw }));
-                            updateModelAt(idx, {
-                              compactionKeepRecentTokens: validModelCompactionBudget(value) ? value : 0,
-                            });
-                          }}
-                          onBlur={() => {
-                            if (keepInvalid) return;
-                            setTokenDrafts(({ [keepKey]: _draft, ...rest }) => rest);
-                          }}
-                          className="w-full rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 font-mono text-[12px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus aria-invalid:border-danger"
+                    {/* Input Types and Pricing Visibility */}
+                    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                      <div className="min-w-0">
+                        <div className="text-[11px] text-tx-secondary mb-1.5">
+                          {t("models.inputTypesLabel")}
+                        </div>
+                        <div className="flex items-center gap-4 text-[12px] text-tx-primary">
+                          <label className="group inline-flex items-center gap-2 cursor-pointer select-none">
+                            <Checkbox
+                              checked={hasText}
+                              onChange={(isChecked) => {
+                                const next = isChecked
+                                  ? Array.from(new Set(["text", ...inputTypes]))
+                                  : inputTypes.filter((x) => x !== "text");
+                                updateModelAt(idx, {
+                                  input: next.length > 0 ? next : ["text"],
+                                });
+                              }}
+                            />
+                            <span>{t("models.inputText")}</span>
+                          </label>
+
+                          <label className="group inline-flex items-center gap-2 cursor-pointer select-none">
+                            <Checkbox
+                              checked={hasImage}
+                              onChange={(isChecked) => {
+                                const next = isChecked
+                                  ? Array.from(new Set([...inputTypes, "image"]))
+                                  : inputTypes.filter((x) => x !== "image");
+                                updateModelAt(idx, {
+                                  input: next.length > 0 ? next : ["text"],
+                                });
+                              }}
+                            />
+                            <span>{t("models.inputImage")}</span>
+                          </label>
+                        </div>
+                      </div>
+                      <label className="group ml-auto inline-flex shrink-0 items-center gap-2 text-[12px] text-tx-primary cursor-pointer select-none">
+                        <span>{t("models.showPricing")}</span>
+                        <ToggleSwitch
+                          checked={Boolean(pricingVisible[uid])}
+                          onChange={(checked) => setPricingVisible((previous) => ({ ...previous, [uid]: checked }))}
                         />
                       </label>
-                      <p id={keepDescriptionId} className={`text-[11px] ${keepInvalid ? "text-danger" : "text-tx-muted"}`}>
-                        {t(keepInvalid ? "models.compactionInvalid" : "models.compactionHelp")}
-                      </p>
-                    </div>
-
-                    {/* Input Types */}
-                    <div>
-                      <div className="text-[11px] text-tx-secondary mb-1.5">
-                        {t("models.inputTypesLabel")}
-                      </div>
-                      <div className="flex items-center gap-4 text-[12px] text-tx-primary">
-                        <label className="group inline-flex items-center gap-2 cursor-pointer select-none">
-                          <Checkbox
-                            checked={hasText}
-                            onChange={(isChecked) => {
-                              const next = isChecked
-                                ? Array.from(new Set(["text", ...inputTypes]))
-                                : inputTypes.filter((x) => x !== "text");
-                              updateModelAt(idx, {
-                                input: next.length > 0 ? next : ["text"],
-                              });
-                            }}
-                          />
-                          <span>{t("models.inputText")}</span>
-                        </label>
-
-                        <label className="group inline-flex items-center gap-2 cursor-pointer select-none">
-                          <Checkbox
-                            checked={hasImage}
-                            onChange={(isChecked) => {
-                              const next = isChecked
-                                ? Array.from(new Set([...inputTypes, "image"]))
-                                : inputTypes.filter((x) => x !== "image");
-                              updateModelAt(idx, {
-                                input: next.length > 0 ? next : ["text"],
-                              });
-                            }}
-                          />
-                          <span>{t("models.inputImage")}</span>
-                        </label>
-                      </div>
                     </div>
 
                     {/* Optional Per-Million Cost Rates */}
-                    <div className="space-y-1.5">
-                      <div className="text-[11px] text-tx-secondary">{t("models.costTitle")}</div>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                        {(
-                          [
-                            ["input", t("models.costInput")],
-                            ["output", t("models.costOutput")],
-                            ["cacheRead", t("models.costCacheRead")],
-                            ["cacheWrite", t("models.costCacheWrite")],
-                          ] as const
-                        ).map(([field, label]) => (
-                          <label key={field} className="space-y-0.5">
-                            <span className="block text-[10px] text-tx-muted">{label}</span>
-                            <input
-                              type="number"
-                              step="any"
-                              min="0"
-                              value={m.cost ? m.cost[field] : ""}
-                              placeholder="0"
-                              onChange={(e) => {
-                                const raw = e.target.value;
-                                const parsed = raw === "" ? 0 : Number(raw);
-                                if (raw !== "" && (!Number.isFinite(parsed) || parsed < 0)) return;
-                                const nextCost = {
-                                  input: m.cost?.input ?? 0,
-                                  output: m.cost?.output ?? 0,
-                                  cacheRead: m.cost?.cacheRead ?? 0,
-                                  cacheWrite: m.cost?.cacheWrite ?? 0,
-                                  [field]: parsed,
-                                };
-                                const allZero =
-                                  raw === "" &&
-                                  nextCost.input === 0 &&
-                                  nextCost.output === 0 &&
-                                  nextCost.cacheRead === 0 &&
-                                  nextCost.cacheWrite === 0;
-                                updateModelAt(idx, { cost: allZero ? undefined : nextCost });
-                              }}
-                              className="w-full rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2 py-1 font-mono text-[11.5px] text-tx-primary focus:outline-none focus:border-bd-focus"
-                            />
-                          </label>
-                        ))}
+                    {pricingVisible[uid] && (
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] text-tx-secondary">{t("models.costTitle")}</div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                          {(
+                            [
+                              ["input", t("models.costInput")],
+                              ["output", t("models.costOutput")],
+                              ["cacheRead", t("models.costCacheRead")],
+                              ["cacheWrite", t("models.costCacheWrite")],
+                            ] as const
+                          ).map(([field, label]) => (
+                            <label key={field} className="space-y-0.5">
+                              <span className="block text-[10px] text-tx-muted">{label}</span>
+                              <input
+                                type="number"
+                                step="any"
+                                min="0"
+                                value={m.cost ? m.cost[field] : ""}
+                                placeholder="0"
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  const parsed = raw === "" ? 0 : Number(raw);
+                                  if (raw !== "" && (!Number.isFinite(parsed) || parsed < 0)) return;
+                                  const nextCost = {
+                                    input: m.cost?.input ?? 0,
+                                    output: m.cost?.output ?? 0,
+                                    cacheRead: m.cost?.cacheRead ?? 0,
+                                    cacheWrite: m.cost?.cacheWrite ?? 0,
+                                    [field]: parsed,
+                                  };
+                                  const allZero =
+                                    raw === "" &&
+                                    nextCost.input === 0 &&
+                                    nextCost.output === 0 &&
+                                    nextCost.cacheRead === 0 &&
+                                    nextCost.cacheWrite === 0;
+                                  updateModelAt(idx, { cost: allZero ? undefined : nextCost });
+                                }}
+                                className="w-full rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2 py-1 font-mono text-[11.5px] text-tx-primary focus:outline-none focus:border-bd-focus"
+                              />
+                            </label>
+                          ))}
+                        </div>
                       </div>
-                    </div>
+                    )}
 
                     {/* Reasoning Toggle & Level Mappings */}
                     {(() => {

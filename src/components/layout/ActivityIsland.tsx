@@ -4,7 +4,6 @@ import { LiveElapsedDuration } from "@/components/ui/LiveElapsedDuration";
 import { useBashJobs } from "@/hooks/useBashJobs";
 import { bashCommandTitle } from "@/lib/agentHelpers";
 import { useI18n } from "@/lib/i18n";
-import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 
 interface IslandProcess {
@@ -26,7 +25,6 @@ export const ActivityIsland: React.FC = () => {
     sessionId ? s.subagentTrees[sessionId] : undefined
   );
   const openSubagentInspector = useSessionStore((s) => s.openSubagentInspector);
-  const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
   const bashJobs = useBashJobs(sessionId, isRunning && runningSessionId === sessionId);
 
   const [open, setOpen] = useState(false);
@@ -219,19 +217,7 @@ export const ActivityIsland: React.FC = () => {
                       />
                     </>
                   );
-                  return process.jobId ? (
-                    <button
-                      key={process.id}
-                      type="button"
-                      onClick={() => {
-                        setOpen(false);
-                        setActiveWorkbenchTab("tasks");
-                      }}
-                      className="flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-hover cursor-pointer"
-                    >
-                      {body}
-                    </button>
-                  ) : (
+                  return (
                     <div
                       key={process.id}
                       className="flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5"

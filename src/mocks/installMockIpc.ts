@@ -322,6 +322,7 @@ async function streamReply(
         { id: "compat", label: "保持兼容" },
         { id: "simplify", label: "优先精简", description: "允许调整旧入口。" },
       ],
+      ...(text.includes("多选") ? { multiSelect: true } : {}),
     };
     const toolName = "ask_user";
     const timestamp = Date.now();
@@ -341,7 +342,21 @@ async function streamReply(
     const aborted = reply === "aborted";
     const userQuestion: UserQuestionResult | undefined = aborted ? undefined : reply.type === "cancel"
       ? { status: "cancelled" }
-      : { status: "answered", optionId: reply.optionId ?? null, optionLabel: question.options.find((option) => option.id === reply.optionId)?.label ?? null, text: reply.text ?? null };
+      : (() => {
+          const optionIds = reply.optionIds ?? (reply.optionId ? [reply.optionId] : []);
+          const optionLabels = optionIds.flatMap((id) => {
+            const option = question.options.find((item) => item.id === id);
+            return option ? [option.label] : [];
+          });
+          return {
+            status: "answered" as const,
+            optionId: optionIds[0] ?? null,
+            optionLabel: optionLabels[0] ?? null,
+            optionIds,
+            optionLabels,
+            text: reply.text ?? null,
+          };
+        })();
     const details = userQuestion ? { userQuestion } : undefined;
     const content = [{ type: "text" as const, text: aborted ? "Operation aborted" : JSON.stringify(userQuestion) }];
     persist([
@@ -503,6 +518,7 @@ export function installMockIpc() {
   let mockTrayTheme: "system" | "light" | "dark" = theme;
   const mockTaskArtifacts = new Map<string, TaskArtifacts>();
   const mockNavigation = new URLSearchParams(window.location.search).get("navigation");
+  const mockImagePreview = new URLSearchParams(window.location.search).has("imagePreview");
   const mockSources: Record<string, string> = mockNavigation === "go" ? {
     "main.go": "package main\nfunc main() { helper() }\n",
     "support.go": "package main\n\nfunc helper() {}\n",
@@ -1979,11 +1995,16 @@ export function installMockIpc() {
           if (mockNavigation) return [...FILE_TREE, ...Object.keys(mockSources).map((path) => ({ name: path, relPath: path, isDir: false }))];
           const isolated = Array.from(addedSessions.values()).find((item) => item.worktree && item.cwd === p.cwd);
           if (isolated) return [...FILE_TREE, { name: "isolated-only.txt", relPath: "isolated-only.txt", isDir: false }];
+          if (mockImagePreview) return [...FILE_TREE, { name: "preview.png", relPath: "preview.png", isDir: false, size: 68 }];
           return FILE_TREE;
         }
         case "workspace_search_files":
           return ["src/lib/format.ts", "tests/format.test.ts", "package.json"].filter((f) => f.includes(String(p.query ?? "")));
         case "workspace_read_file_preview":
+          if (mockImagePreview && p.path === "preview.png") {
+            const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgQIAF6JXvgAAAABJRU5ErkJggg==";
+            return { relPath: "preview.png", kind: "image", content: image, mimeType: "image/png", size: 68, truncated: false };
+          }
           if (mockNavigation && Object.prototype.hasOwnProperty.call(mockSources, p.path)) {
             return { relPath: p.path, kind: "text", content: mockSources[p.path], size: mockSources[p.path].length, truncated: false, revision: `source-${p.path}` };
           }

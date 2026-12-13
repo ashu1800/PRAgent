@@ -3,7 +3,7 @@ import { appConfirm } from "@/components/ui/AppDialog";
 import { useI18n } from "@/lib/i18n";
 import { Select } from "@/components/ui/Select";
 import type { ApiProtocol, AuthStatusEntry, ProviderConfig } from "@/types/ipc";
-import { ModelCatalogEditor, validModelCompactionBudget } from "./ModelCatalogEditor";
+import { ModelCatalogEditor } from "./ModelCatalogEditor";
 import { ProviderAdvancedFields, providerHeadersObject, readProviderAdvancedConfig, validProviderHeaders, type ProviderAdvancedConfig } from "./ProviderAdvancedFields";
 import { ProviderDialog, PROVIDER_DIALOG_PRIMARY, PROVIDER_DIALOG_SECONDARY } from "./ProviderDialog";
 import { DEFAULT_PROVIDER_PROTOCOL, PROTOCOL_OPTIONS, validProviderBaseUrl } from "./providerConfig";
@@ -35,7 +35,6 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const invalidCompaction = models.some((model) => !validModelCompactionBudget(model.compactionKeepRecentTokens));
   const invalidHeaders = !validProviderHeaders(advanced.headers);
   const apiKey = keyDraft.trim();
   const hasDraft = dirty || Boolean(apiKey);
@@ -78,7 +77,7 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
   };
 
   const saveChanges = async () => {
-    if (saving || invalidCompaction || invalidHeaders) return;
+    if (saving || invalidHeaders) return;
     const savedUrl = baseUrl.trim() || config.baseUrl;
     if (!validProviderBaseUrl(savedUrl)) {
       setError(t("models.invalidBaseUrl"));
@@ -127,9 +126,9 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
       onClose={() => void requestClose()}
       footer={(
         <>
-          {error || invalidCompaction || invalidHeaders ? (
+          {error || invalidHeaders ? (
             <p role="alert" className="mr-auto basis-full text-[12px] text-danger">
-              {error || (invalidHeaders ? t("models.invalidHeaders") : t("models.compactionInvalidDraft"))}
+              {error || t("models.invalidHeaders")}
             </p>
           ) : (hasDraft || saved) && (
             <p role="status" className={`mr-auto text-[12px] ${hasDraft ? "text-warning" : "text-success"}`}>
@@ -139,7 +138,7 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
           <button type="button" disabled={saving} onClick={() => void requestClose()} className={PROVIDER_DIALOG_SECONDARY}>
             {t("models.finishEditing")}
           </button>
-          <button type="button" disabled={saving || invalidCompaction || invalidHeaders} onClick={() => void saveChanges()} className={PROVIDER_DIALOG_PRIMARY}>
+          <button type="button" disabled={saving || invalidHeaders} onClick={() => void saveChanges()} className={PROVIDER_DIALOG_PRIMARY}>
             {t("models.saveChanges")}
           </button>
         </>
