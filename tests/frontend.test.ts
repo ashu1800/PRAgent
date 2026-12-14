@@ -100,8 +100,10 @@ import {
 } from "../src/lib/draftPersistence.ts";
 import {
   appendQueuedInputToDraft,
+  assignDraftToNewSession,
   hasUserPrompt,
   preserveDraftAsHero,
+  removeSessionDraft,
   selectDraftForNewSession,
 } from "../src/stores/sessionDraftLifecycle.ts";
 import {
@@ -466,6 +468,31 @@ describe("session draft lifecycle", () => {
       text: "queued",
       images: [],
     });
+  });
+
+  it("assigns the selected draft to a new session and consumes the hero draft", () => {
+    const heroDraft = { text: "hero", images: [] };
+    const otherDraft = { text: "other", images: [] };
+    const drafts = { [HERO_DRAFT_KEY]: heroDraft, other: otherDraft };
+    const assigned = assignDraftToNewSession(drafts, "new", heroDraft);
+    assert.deepEqual(assigned, { other: otherDraft, new: heroDraft });
+    assert.equal(drafts[HERO_DRAFT_KEY], heroDraft);
+    assert.deepEqual(assignDraftToNewSession(drafts, "new", undefined), { other: otherDraft });
+    assert.deepEqual(assignDraftToNewSession(drafts, "new", { text: "", images: [] }), { other: otherDraft });
+  });
+
+  it("removes only the deleted session draft", () => {
+    const drafts = {
+      deleted: { text: "remove", images: [] },
+      keep: { text: "keep", images: [] },
+      [HERO_DRAFT_KEY]: { text: "hero", images: [] },
+    };
+    assert.deepEqual(removeSessionDraft(drafts, "deleted"), {
+      keep: drafts.keep,
+      [HERO_DRAFT_KEY]: drafts[HERO_DRAFT_KEY],
+    });
+    assert.equal(removeSessionDraft(drafts, undefined), drafts);
+    assert.ok(drafts.deleted);
   });
 });
 

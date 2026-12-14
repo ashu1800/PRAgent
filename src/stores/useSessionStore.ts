@@ -19,8 +19,10 @@ import { installSessionDraftPersistence } from "@/stores/sessionDraftPersistence
 import { createSessionDraftActions } from "@/stores/sessionDraftActions";
 import {
   appendQueuedInputToDraft,
+  assignDraftToNewSession,
   hasUserPrompt,
   preserveDraftAsHero,
+  removeSessionDraft,
   selectDraftForNewSession,
 } from "@/stores/sessionDraftLifecycle";
 import { goalBlocker, teamBlockers, timelineBlockers, updateTaskAttention, type TaskAttention, type TaskReminderItem, type TaskReminderTarget } from "@/lib/taskReminders";
@@ -767,13 +769,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     useAppStore.getState().setLastModelChoice(loaded.activeProvider, loaded.activeModelId, loaded.thinkingLevel);
     const sid = loaded.sessionId;
     set((s) => {
-      const nextDrafts = { ...s.draftsBySession };
-      const carriedText = pendingDraft?.text ?? "";
-      const carriedImgs = pendingDraft?.images ?? [];
-      delete nextDrafts[HERO_DRAFT_KEY];
-      if (carriedText || carriedImgs.length > 0) {
-        nextDrafts[sid] = { text: carriedText, images: carriedImgs };
-      }
+      const nextDrafts = assignDraftToNewSession(s.draftsBySession, sid, pendingDraft);
       const nextUnread = s.unreadCounts[sid] ? { ...s.unreadCounts } : s.unreadCounts;
       if (nextUnread !== s.unreadCounts) delete nextUnread[sid];
       return {
@@ -921,7 +917,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       const nextUnread = { ...s.unreadCounts };
       const nextAttention = { ...s.taskAttention };
       const nextActive = { ...s.activeRunSessionIds };
-      const nextDrafts = { ...s.draftsBySession };
+      const nextDrafts = removeSessionDraft(s.draftsBySession, sid);
       const nextTrees = { ...s.subagentTrees };
       let nextThinkingDurations = s.thinkingDurationsByEntryId;
       for (const entryId of removedEntryIds) {
@@ -937,7 +933,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         delete nextUnread[sid];
         delete nextAttention[sid];
         delete nextActive[sid];
-        delete nextDrafts[sid];
         for (const [treeKey, treeSnap] of Object.entries(nextTrees)) {
           if (treeKey === sid || treeSnap.rootSessionId === sid) {
             delete nextTrees[treeKey];

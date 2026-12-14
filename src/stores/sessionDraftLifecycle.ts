@@ -65,3 +65,26 @@ export function appendQueuedInputToDraft(
   const text = queuedText ? (draft.text ? `${draft.text}\n${queuedText}` : queuedText) : draft.text;
   return { text, images: [...draft.images, ...queuedImages] };
 }
+
+/** Moves the selected draft to a new session and consumes the temporary hero slot. */
+export function assignDraftToNewSession(
+  drafts: Record<string, DraftSnapshot>,
+  sessionId: string,
+  draft: DraftSnapshot | undefined,
+): Record<string, DraftSnapshot> {
+  const next = { ...drafts };
+  delete next[HERO_DRAFT_KEY];
+  if (draft?.text || draft?.images.length) next[sessionId] = draft;
+  return next;
+}
+
+/** Removes a deleted session's draft while retaining all other session drafts. */
+export function removeSessionDraft(
+  drafts: Record<string, DraftSnapshot>,
+  sessionId: string | undefined,
+): Record<string, DraftSnapshot> {
+  if (!sessionId) return drafts;
+  const next = { ...drafts };
+  delete next[sessionId];
+  return next;
+}
