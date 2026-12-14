@@ -682,6 +682,10 @@ export function installMockIpc() {
   }
   const mockJobSummary = ({ output: _output, outputTruncated: _truncated, error: _error, ...summary }: BashJobSnapshot) => summary;
   const addedSessions = new Map<string, SessionLoadedState>();
+  const otherSessions = new Map<string, SessionLoadedState>();
+  const loadedSession = (id: string) => id === session.sessionId
+    ? session
+    : Array.from(addedSessions.values()).find((item) => item.sessionId === id) ?? otherSessions.get(id);
   /**
    * Purge state for sessions that are not materialised as loaded objects, keyed by id.
    * Mirrors the backend: each conversation owns its switch and never inherits another's.
@@ -694,10 +698,7 @@ export function installMockIpc() {
   ): { sessionId: string; purge: SessionPurgeState } | undefined => {
     const id = typeof sessionId === "string" ? sessionId.trim() : "";
     if (!id) return undefined;
-    const loaded =
-      id === session.sessionId
-        ? session
-        : Array.from(addedSessions.values()).find((item) => item.sessionId === id);
+    const loaded = loadedSession(id);
     if (loaded) {
       if (!loaded.purge) loaded.purge = offPurge();
       return { sessionId: id, purge: loaded.purge };
@@ -711,10 +712,39 @@ export function installMockIpc() {
     }
     return { sessionId: id, purge };
   };
-  const questionEntries = new Map<string, DisplayEntry[]>();
-  const withQuestions = (loaded: SessionLoadedState): SessionLoadedState => {
-    const entries = questionEntries.get(loaded.sessionId) ?? [];
-    return { ...loaded, recoveredInputs: mockRecovered.get(loaded.sessionId)?.slice(), linearEntries: [...loaded.linearEntries, ...entries], totalEntries: loaded.totalEntries + entries.length };
+  type MockLabel = { kind: "label"; id: string; timestamp: string; targetId: string; label: string | null };
+  const appendedEntries = new Map<string, (DisplayEntry | MockLabel)[]>();
+  const appendHistory = (id: string, entries: (DisplayEntry | MockLabel)[]) => {
+    appendedEntries.set(id, [...(appendedEntries.get(id) ?? []), ...entries]);
+  };
+  const rawHistoryEntries = (loaded: SessionLoadedState) => [
+    ...loaded.linearEntries,
+    ...(appendedEntries.get(loaded.sessionId) ?? []),
+  ];
+  const historyLabels = (entries: (DisplayEntry | MockLabel)[]) => {
+    const labels = new Map<string, string | undefined>();
+    for (const entry of entries) {
+      if (entry.kind === "label") labels.set(entry.targetId, entry.label ?? undefined);
+    }
+    return labels;
+  };
+  const visibleHistoryEntries = (entries: (DisplayEntry | MockLabel)[]) => {
+    const labels = historyLabels(entries);
+    // 每次加载独立投影，后续修改书签时不能改变已返回的快照。
+    return entries.map((entry) => entry.kind === "message" && labels.has(entry.id)
+      ? { ...entry, label: labels.get(entry.id) }
+      : entry);
+  };
+  const withHistory = (loaded: SessionLoadedState): SessionLoadedState => {
+    const entries = rawHistoryEntries(loaded);
+    const visible = visibleHistoryEntries(entries).filter((entry) => entry.kind !== "label");
+    return {
+      ...loaded,
+      recoveredInputs: mockRecovered.get(loaded.sessionId)?.slice(),
+      linearEntries: visible,
+      activeLeafId: entries[entries.length - 1]?.id ?? loaded.activeLeafId,
+      totalEntries: loaded.totalEntries + (appendedEntries.get(loaded.sessionId)?.length ?? 0),
+    };
   };
   /** `?sessions=many` seeds a long workspace; shared by list + load so every row is openable. */
   const bulkSessionSummaries = () =>
@@ -1431,7 +1461,7 @@ export function installMockIpc() {
           // and its "show the rest" affordance can be exercised.
           const manySessions = bulkSessionSummaries();
           return [...Array.from(addedSessions.values(), (item) => {
-            const extraEntries = questionEntries.get(item.sessionId) ?? [];
+            const extraEntries = appendedEntries.get(item.sessionId) ?? [];
             const allEntries = [...item.linearEntries, ...extraEntries];
             let firstUserText = "";
             for (const entry of allEntries) {
@@ -1480,9 +1510,9 @@ export function installMockIpc() {
           const targetPath = String(p.sessionPath ?? "");
           if (addedSessions.has(targetPath)) {
             const loaded = addedSessions.get(targetPath)!;
-            return withQuestions({ ...loaded, worktreeUnavailable: Boolean(loaded.worktree && gitScenario === "missing-worktree") });
+            return withHistory({ ...loaded, worktreeUnavailable: Boolean(loaded.worktree && gitScenario === "missing-worktree") });
           }
-          if (!targetPath || targetPath === session.sessionPath) return withQuestions(session);
+          if (!targetPath || targetPath === session.sessionPath) return withHistory(session);
           const summary = allMockSummaries().find((item) => item.sessionPath === targetPath);
           if (!summary) {
             // Never fall back to the currently open conversation: that would show its
@@ -1526,7 +1556,7 @@ export function installMockIpc() {
               },
             },
           ];
-          return withQuestions({
+          const otherSession: SessionLoadedState = {
             ...base,
             sessionId: summary.sessionId,
             sessionPath: summary.sessionPath,
@@ -1537,7 +1567,9 @@ export function installMockIpc() {
             activeLeafId: otherAssistantId,
             // Never inherit the previously open conversation's purge switch.
             purge: resolveMockPurge(summary.sessionId)?.purge ?? offPurge(),
-          });
+          };
+          otherSessions.set(summary.sessionId, otherSession);
+          return withHistory(otherSession);
         }
         case "session_switch_branch":
           if (mockSearchBranch && p.targetEntryId === oldSearchEntry.id && p.sessionId === session.sessionId) {
@@ -1546,21 +1578,25 @@ export function installMockIpc() {
             session.linearEntries = [oldSearchEntry];
             session.totalEntries = 1;
           }
-          return session;
+          return withHistory(loadedSession(p.sessionId) ?? session);
         case "session_fork": {
-          const source = Array.from(addedSessions.values()).find((item) => item.sessionId === p.sessionId) ?? session;
-          const index = source.linearEntries.findIndex((entry) => entry.id === p.entryId);
+          const source = loadedSession(p.sessionId) ?? session;
+          const entries = rawHistoryEntries(source);
+          const index = entries.findIndex((entry) => entry.id === p.entryId);
           if (index < 0) throw new Error("Entry not found");
-          const linearEntries = source.linearEntries.slice(0, index + (p.beforeUserMessage ? 0 : 1));
+          const prefix = entries.slice(0, index + (p.beforeUserMessage ? 0 : 1));
+          const linearEntries = visibleHistoryEntries(prefix).filter((entry) => entry.kind !== "label");
           const sessionId = `mock-fork-${addedSessions.size + 1}`;
           const sessionPath = `${MOCK_CWD}/.pragent/sessions/${sessionId}.jsonl`;
           const isolated = p.worktreeRevision && worktreeData(source.worktree?.projectCwd ?? source.cwd, p.worktreeRevision);
           const forked = { ...source, ...(isolated || {}), sessionId, sessionPath, linearEntries,
             name: isolated ? "派生独立会话" : undefined,
-            activeLeafId: linearEntries[linearEntries.length - 1]?.id ?? null,
+            activeLeafId: prefix[prefix.length - 1]?.id ?? null,
             totalEntries: linearEntries.length };
+          const inheritedLabels = prefix.filter((entry): entry is MockLabel => entry.kind === "label");
+          if (inheritedLabels.length) appendedEntries.set(sessionId, inheritedLabels);
           addedSessions.set(sessionPath, forked);
-          return forked;
+          return withHistory(forked);
         }
         case "session_import_scan": {
           const source = String(p.source || "zcode");
@@ -1672,17 +1708,27 @@ export function installMockIpc() {
           return created;
         }
         case "session_get_tree":
-          return session.linearEntries.map((e, i, all) => ({
+          {
+            const entries = rawHistoryEntries(loadedSession(p.sessionId) ?? session);
+            const labels = historyLabels(entries);
+            return visibleHistoryEntries(entries).filter((e) => e.kind !== "label").map((e, i, all) => ({
             id: e.id,
             parentId: i === 0 ? null : all[i - 1].id,
-            entryType: e.kind,
+            entryType: e.kind === "bashExecution" ? "bash" : e.kind,
             timestamp: e.timestamp,
             previewText: e.id,
+            label: labels.get(e.id),
             isOnActivePath: true,
-          }));
+            }));
+          }
+        case "session_set_label":
+          appendHistory(p.sessionId, [{
+            kind: "label", id: crypto.randomUUID(), timestamp: new Date().toISOString(),
+            targetId: p.targetId, label: p.label,
+          }]);
+          return null;
         case "session_rename":
         case "session_rename_by_path":
-        case "session_set_label":
         case "session_delete":
           return null;
         case "subagent_list_tree": {
@@ -1836,7 +1882,7 @@ export function installMockIpc() {
               out.send({ type: "inlineBashDelta", delta: `mock line ${i + 1}\n` });
             }
             const timestamp = Date.now();
-            return {
+            const entry: DisplayEntry = {
               kind: "bashExecution" as const,
               id: `inline-${++runSeq}`,
               timestamp: new Date(timestamp).toISOString(),
@@ -1847,6 +1893,8 @@ export function installMockIpc() {
               truncated: false,
               excludeFromContext,
             };
+            appendHistory(sessionId, [entry]);
+            return entry;
           })();
         }
         case "agent_prompt": {
@@ -1884,9 +1932,7 @@ export function installMockIpc() {
             p.sessionId,
             promptText,
             p.onEvent as ChannelRef,
-            (entries) => {
-              questionEntries.set(p.sessionId, [...(questionEntries.get(p.sessionId) ?? []), ...entries]);
-            },
+            (entries) => appendHistory(p.sessionId, entries),
             userEntry,
             // The optimistic bubble already shows this prompt.
             false
@@ -1900,7 +1946,7 @@ export function installMockIpc() {
           if (index < 0) throw new Error("Saved input not found");
           const [item] = items.splice(index, 1);
           void streamReply(p.sessionId, item.text, p.onEvent as ChannelRef, (entries) => {
-            questionEntries.set(p.sessionId, [...(questionEntries.get(p.sessionId) ?? []), ...entries]);
+            appendHistory(p.sessionId, entries);
           }, queuedEntry(item));
           return { runId: mockRuns.get(p.sessionId)?.runId, queued: false };
         }
@@ -1909,7 +1955,7 @@ export function installMockIpc() {
           if (mockRuns.has(p.sessionId)) throw new Error("Agent is running");
           const existing = [
             ...session.linearEntries,
-            ...(questionEntries.get(p.sessionId) ?? []),
+            ...(appendedEntries.get(p.sessionId) ?? []),
           ].find((entry) => entry.id === p.entryId);
           if (!existing || existing.kind !== "message" || existing.message.role !== "user") {
             throw new Error("Only a user message can be retried");
@@ -1927,10 +1973,7 @@ export function installMockIpc() {
               const fresh = entries.filter(
                 (entry) => !(entry.kind === "message" && entry.message.role === "user")
               );
-              questionEntries.set(p.sessionId, [
-                ...(questionEntries.get(p.sessionId) ?? []),
-                ...fresh,
-              ]);
+              appendHistory(p.sessionId, fresh);
             },
             existing,
             // The retried message is already in the transcript.

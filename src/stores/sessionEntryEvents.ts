@@ -20,3 +20,20 @@ export function appendLoadedSessionEntry(
     recoveredInputs: session.recoveredInputs?.filter((item) => item.id !== entry.id),
   };
 }
+
+export function setLoadedSessionEntryLabel(
+  session: SessionLoadedState,
+  entryId: string,
+  label: string | null,
+): SessionLoadedState {
+  const index = session.linearEntries.findIndex((entry) => entry.id === entryId);
+  if (index < 0) return session;
+  const entry = session.linearEntries[index];
+  if (entry.kind !== "message" || (entry.label ?? null) === label) return session;
+  const linearEntries = [...session.linearEntries];
+  const updated = { ...entry };
+  if (label === null) delete updated.label;
+  else updated.label = label;
+  linearEntries[index] = updated;
+  return { ...session, linearEntries };
+}

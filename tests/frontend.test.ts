@@ -149,8 +149,13 @@ import {
 import {
   appendLoadedSessionEntry,
   appendPendingSessionEntry,
+  setLoadedSessionEntryLabel,
 } from "../src/stores/sessionEntryEvents.ts";
 import { renameSessionInState } from "../src/stores/sessionRenameEvents.ts";
+import {
+  applySessionWorkspaceEvent,
+  sessionWorkspaceAttention,
+} from "../src/stores/sessionWorkspaceEvents.ts";
 import {
   adjustBottomSpacerForAutoCollapse,
   BOTTOM_SLACK_PX,
@@ -218,7 +223,7 @@ import {
   reportPeriods,
   validReportPeriods,
 } from "../src/lib/timeline.ts";
-import type { ResolvedModel, TimelineAnnotation, TimelineTask, TimelineTree } from "../src/types/ipc.ts";
+import type { ResolvedModel, SessionLoadedState, TimelineAnnotation, TimelineTask, TimelineTree } from "../src/types/ipc.ts";
 import { applyGithubAlertsAst, parseAlertMarker, type MdastNode } from "../src/lib/markdownAlerts.ts";
 import { applyMarkdownFileLinksAst } from "../src/lib/markdownFileLinks.ts";
 import { calculateTokenCostUsd, formatUsd, lookupBuiltinModelCost } from "../src/lib/modelPricing.ts";
@@ -982,6 +987,92 @@ describe("session interaction event transitions", () => {
   });
 });
 
+describe("session workspace event transitions", () => {
+  const session: SessionLoadedState = {
+    sessionId: "s1",
+    sessionPath: "s1.jsonl",
+    cwd: ".",
+    activeLeafId: null,
+    activeProvider: "provider",
+    activeModelId: "model",
+    thinkingLevel: "off",
+    planMode: false,
+    linearEntries: [],
+    totalEntries: 0,
+    contextStats: { estimatedTokens: 0, contextWindow: 100, usageRatio: 0, compactionCount: 0 },
+  };
+
+  it("updates and clears blocked goals without opening the task workbench", () => {
+    const goal = {
+      goalId: "goal-1",
+      revision: 1,
+      objective: "Finish deployment",
+      phase: "blocked" as const,
+      roundsUsed: 1,
+      maxGoalRounds: 4,
+      createdAt: 1,
+      updatedAt: 2,
+    };
+    const goalEvent = { type: "goalUpdated" as const, goal };
+    const withGoal = applySessionWorkspaceEvent(session, goalEvent);
+    assert.equal(withGoal.current.goalState, goal);
+    assert.equal(withGoal.tasksAppeared, false);
+    assert.deepEqual(sessionWorkspaceAttention(goalEvent), {
+      kind: "goal",
+      items: [{ target: { kind: "goal", id: "goal-1" }, title: "Finish deployment" }],
+    });
+
+    const clear = { type: "goalUpdated" as const };
+    assert.equal(applySessionWorkspaceEvent(withGoal.current, clear).current.goalState, null);
+    assert.deepEqual(sessionWorkspaceAttention(clear), { kind: "goal", items: [] });
+  });
+
+  it("detects the first timeline tree and ignores empty or subsequent updates", () => {
+    const timeline = { trees: [], annotations: [], activeTreeId: null, reports: [], error: null };
+    const emptyEvent = { type: "timelineUpdated" as const, sessionId: "s1", timeline };
+    const empty = applySessionWorkspaceEvent(session, emptyEvent);
+    assert.equal(empty.tasksAppeared, false);
+    assert.deepEqual(sessionWorkspaceAttention(emptyEvent), { kind: "timeline", items: [] });
+
+    const tree = { id: "tree", title: "Release", description: "", tasks: [], createdAt: 1 };
+    const event = { ...emptyEvent, timeline: { ...timeline, trees: [tree] } };
+    const first = applySessionWorkspaceEvent(empty.current, event);
+    assert.equal(first.current.timelineView, event.timeline);
+    assert.equal(first.tasksAppeared, true);
+    assert.equal(applySessionWorkspaceEvent(first.current, event).tasksAppeared, false);
+    assert.equal(applySessionWorkspaceEvent(first.current, emptyEvent).tasksAppeared, false);
+  });
+
+  it("detects the first team task and derives pending dependency reminders", () => {
+    const team = {
+      enabled: true,
+      tasks: [{
+        id: "task-2",
+        revision: 1,
+        subject: "Deploy release",
+        description: "",
+        status: "pending" as const,
+        blockedBy: ["task-1"],
+        writeScopes: [],
+        ready: false,
+        writeScopeWarnings: [],
+      }],
+    };
+    const teamEvent = { type: "teamUpdated" as const, sessionId: "s1", team };
+    const first = applySessionWorkspaceEvent(session, teamEvent);
+    assert.equal(first.current.teamView, team);
+    assert.equal(first.tasksAppeared, true);
+    assert.equal(applySessionWorkspaceEvent(first.current, teamEvent).tasksAppeared, false);
+    assert.deepEqual(sessionWorkspaceAttention(teamEvent), {
+      kind: "team",
+      items: [{ target: { kind: "team", taskId: "task-2" }, title: "Deploy release" }],
+    });
+    const clear = { ...teamEvent, team: { ...team, tasks: [] } };
+    assert.equal(applySessionWorkspaceEvent(first.current, clear).tasksAppeared, false);
+    assert.deepEqual(sessionWorkspaceAttention(clear), { kind: "team", items: [] });
+  });
+});
+
 describe("session run event transitions", () => {
   it("starts a run and turn without replacing the original run start time", () => {
     const state = createEmptyRunState();
@@ -1180,6 +1271,12 @@ describe("session entry events", () => {
     assert.deepEqual(loaded.linearEntries, [entry]);
     assert.deepEqual(loaded.recoveredInputs?.map((input) => input.id), ["entry-2"]);
     assert.equal(appendLoadedSessionEntry(loaded, entry), loaded);
+
+    const labeled = setLoadedSessionEntryLabel(loaded, "entry-1", "Important");
+    assert.equal(labeled.linearEntries[0]?.kind === "message" && labeled.linearEntries[0].label, "Important");
+    assert.equal(setLoadedSessionEntryLabel(labeled, "missing", "Ignored"), labeled);
+    const cleared = setLoadedSessionEntryLabel(labeled, "entry-1", null);
+    assert.equal(cleared.linearEntries[0]?.kind === "message" && cleared.linearEntries[0].label, undefined);
   });
 });
 

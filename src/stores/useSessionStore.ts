@@ -56,9 +56,17 @@ import {
   startToolCall,
   startToolExecution,
 } from "@/stores/sessionToolEvents";
-import { appendLoadedSessionEntry, appendPendingSessionEntry } from "@/stores/sessionEntryEvents";
+import {
+  appendLoadedSessionEntry,
+  appendPendingSessionEntry,
+  setLoadedSessionEntryLabel,
+} from "@/stores/sessionEntryEvents";
 import { renameSessionInState } from "@/stores/sessionRenameEvents";
 import { applySessionInteractionEvent, updatePlanMode } from "@/stores/sessionInteractionEvents";
+import {
+  applySessionWorkspaceEvent,
+  sessionWorkspaceAttention,
+} from "@/stores/sessionWorkspaceEvents";
 import {
   finishSessionRun,
   replaceSessionQueues,
@@ -71,9 +79,6 @@ import {
 } from "@/stores/sessionRunEvents";
 import { finishAssistantMessage } from "@/stores/sessionMessageEvents";
 import {
-  goalBlocker,
-  teamBlockers,
-  timelineBlockers,
   updateTaskAttention,
   type TaskAttention,
   type TaskReminderItem,
@@ -293,36 +298,39 @@ let sessionListSeq = 0;
 let modelConfigSeq = 0;
 let optimisticEntrySeq = 0;
 let historySeq = 0;
-const historySeqBySession = new Map<string, number>();
-const deletedSessionIds = new Set<string>();
+const historyBySession = new Map<string, { seq: number; needsReload: boolean }>();
+const deletedSessionIds = new Map<string, number>();
 
-function markHistoryChanged(sessionId: string) {
-  historySeqBySession.set(sessionId, ++historySeq);
+function markHistoryChanged(sessionId: string, change: "reload" | "append" = "reload") {
+  // 内联命令能直接追加到界面，仍需补齐前一轮只写入持久化历史的消息。
+  const needsReload = change === "reload" || historyBySession.get(sessionId)?.needsReload === true;
+  historyBySession.set(sessionId, { seq: ++historySeq, needsReload });
 }
 
 async function reloadCurrentSession(
   sessionId: string,
-  sessionPath: string,
   get: () => SessionStoreState,
   set: StoreSetter,
 ) {
-  const before = get().current;
-  if (before?.sessionId !== sessionId) return;
+  const { current: before, runStates } = get();
+  const revision = historyBySession.get(sessionId);
+  if (!revision?.needsReload || before?.sessionId !== sessionId || runStates[sessionId]?.isRunning) return;
   const reqSeq = openSessionSeq;
-  const revision = historySeqBySession.get(sessionId);
   const modelSeq = modelConfigSeq;
-  const loaded = await api.sessionLoad(sessionPath);
-  const { current, runStates } = get();
-  // A newer turn or inline command may already have finished while this read was in flight.
+  const loaded = await api.sessionLoad(before.sessionPath);
+  const { current, runStates: latestRuns } = get();
+  // 读取期间会话可能已切换，或已有更新的历史写入。
   if (
     deletedSessionIds.has(sessionId) ||
     reqSeq !== openSessionSeq ||
-    historySeqBySession.get(sessionId) !== revision ||
+    historyBySession.get(sessionId) !== revision ||
+    !revision.needsReload ||
     loaded.sessionId !== sessionId ||
     current?.sessionId !== sessionId ||
-    runStates[sessionId]?.isRunning
+    latestRuns[sessionId]?.isRunning
   ) return;
 
+  revision.needsReload = false;
   set({
     current: {
       ...loaded,
@@ -759,8 +767,14 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           retriedMismatch = true;
           continue;
         }
+        // 删除前发出的请求不能重新打开会话。文件恢复后仍允许用户主动打开。
+        const deletedAt = deletedSessionIds.get(loaded.sessionId);
+        if (deletedAt !== undefined && reqSeq <= deletedAt) return null;
         // A background operation can save newer history even during a retry.
-        if ((historySeqBySession.get(loaded.sessionId) ?? 0) <= startHistorySeq) break;
+        const revision = historyBySession.get(loaded.sessionId);
+        if (revision && revision.seq > startHistorySeq) continue;
+        if (revision) revision.needsReload = false;
+        break;
       }
     } catch (err) {
       if (reqSeq === openSessionSeq) {
@@ -831,12 +845,12 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     // Read current only after the await: the user may have opened another
     // session meanwhile, and that view must not be cleared.
     const cur = get().current;
-    const isCurrent = cur?.sessionPath === sessionPath;
+    const isCurrent = sid ? cur?.sessionId === sid : cur?.sessionPath === sessionPath;
     if (sid) {
-      deletedSessionIds.add(sid);
+      deletedSessionIds.set(sid, openSessionSeq);
       sessionDeltaBuffer.discard(sid);
       subagentTreeEpoch.delete(sid);
-      historySeqBySession.delete(sid);
+      historyBySession.delete(sid);
       disposeBashJobPoller(sid);
       useBashJobsStore.getState().removeSession(sid);
     }
@@ -1048,20 +1062,28 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     const cur = get().current;
     if (!cur) return;
     const reqSeq = ++openSessionSeq;
+    const revision = historyBySession.get(cur.sessionId);
     const loaded = await api.sessionSwitchBranch(
       cur.sessionId,
       targetEntryId,
       summarizeAbandoned,
       requiredEntryId,
     );
-    // Summarizing can take seconds; drop the result if the user moved on.
-    if (reqSeq !== openSessionSeq) return;
+    if (
+      reqSeq !== openSessionSeq ||
+      get().current?.sessionId !== cur.sessionId ||
+      loaded.sessionId !== cur.sessionId
+    ) return;
+    // 切换期间启动的重载也可能读到原分支。若期间还有写入，再同步新分支的历史。
+    const needsReload = historyBySession.get(cur.sessionId) !== revision;
+    historyBySession.set(cur.sessionId, { seq: ++historySeq, needsReload });
     set((s) => ({
       current: loaded,
       sessionModifiedFiles: extractModifiedFiles(loaded.linearEntries),
       ...updateSessionRun(s, cur.sessionId, () => createEmptyRunState()),
     }));
     void activateSessionWorkspace(loaded);
+    if (needsReload) void reloadCurrentSession(cur.sessionId, get, set).catch(() => {});
     return loaded;
   },
 
@@ -1099,21 +1121,24 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   async setLabel(targetId, label) {
     const cur = get().current;
     if (!cur) return;
-    const reqSeq = openSessionSeq;
     await api.sessionSetLabel(cur.sessionId, targetId, label);
     if (deletedSessionIds.has(cur.sessionId)) return;
     markHistoryChanged(cur.sessionId);
-    if (reqSeq === openSessionSeq) await reloadCurrentSession(cur.sessionId, cur.sessionPath, get, set);
+    const current = get().current;
+    if (current?.sessionId !== cur.sessionId) return;
+    // 运行中先显示书签，空闲后再同步书签记录推进的活动节点和总条目数。
+    const updated = setLoadedSessionEntryLabel(current, targetId, label);
+    if (updated !== current) set({ current: updated });
+    await reloadCurrentSession(cur.sessionId, get, set);
   },
 
   async sendPrompt(text, images, mode, onToolFileChanged, expandResources, targetSession) {
     const resolved = targetSession ?? get().current;
-    if (!resolved) return;
+    if (!resolved || deletedSessionIds.has(resolved.sessionId)) return;
 
     const originSessionId = resolved.sessionId;
     const originSessionPath = resolved.sessionPath;
     const originCwd = resolved.cwd;
-    deletedSessionIds.delete(originSessionId);
     const isOriginActive = Boolean(get().runStates[originSessionId]?.isRunning);
     const effectiveMode = isOriginActive ? (mode === "normal" ? "steer" : mode) : "normal";
 
@@ -1239,6 +1264,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       } else {
         set((s) => updateSessionRun(s, originSessionId, (rs) => ({ ...rs, lastError: msg })));
       }
+      void reloadCurrentSession(originSessionId, get, set).catch(() => {});
       throw e;
     }
   },
@@ -1308,6 +1334,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           );
         }
       }
+      void reloadCurrentSession(sessionId, get, set).catch(() => {});
       throw error;
     }
   },
@@ -1378,6 +1405,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           })
         )
       );
+      void reloadCurrentSession(originSessionId, get, set).catch(() => {});
       throw e;
     }
   },
@@ -1409,7 +1437,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         }
       );
       if (deletedSessionIds.has(originSessionId)) return;
-      markHistoryChanged(originSessionId);
+      markHistoryChanged(originSessionId, "append");
       flushSessionDeltas(originSessionId);
       set((s) =>
         updateSessionRun(
@@ -1444,6 +1472,9 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         }))
       );
       throw e;
+    } finally {
+      // 内联命令成功或取消后都没有 runFinished 事件。
+      void reloadCurrentSession(originSessionId, get, set).catch(() => {});
     }
   },
 
@@ -1519,6 +1550,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         pendingUserQuestion: null,
         lastError: msg,
       })));
+      void reloadCurrentSession(originSessionId, get, set).catch(() => {});
       throw error;
     }
   },
@@ -1580,7 +1612,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     const curRs = cur ? get().runStates[cur.sessionId] : undefined;
     if (!cur || curRs?.isRunning || curRs?.isCompacting) return;
     const originSessionId = cur.sessionId;
-    const originSessionPath = cur.sessionPath;
     set((s) =>
       updateSessionRun(s, originSessionId, (rs) => ({
         ...rs,
@@ -1600,7 +1631,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         return;
       }
       markHistoryChanged(originSessionId);
-      await reloadCurrentSession(originSessionId, originSessionPath, get, set);
+      await reloadCurrentSession(originSessionId, get, set);
       if (deletedSessionIds.has(originSessionId)) return;
       set((s) => updateSessionRun(s, originSessionId, (rs) => ({ ...rs, isCompacting: false })));
     } catch (e) {
@@ -1659,10 +1690,8 @@ function resolveSessionLabel(get: () => SessionStoreState, sessionId: string): s
   return summary?.name || summary?.previewText || "PRAgent";
 }
 
-function maybeOpenTaskWorkbench(previousCount: number, nextCount: number) {
-  // Background updates and subsequent task changes must not take focus from the chat.
+function maybeOpenTaskWorkbench() {
   if (
-    previousCount === 0 && nextCount > 0 &&
     typeof window !== "undefined" && window.innerWidth > 768 &&
     useConfigStore.getState().bundle?.effectiveSettings.timeline?.autoOpenSidebar
   ) {
@@ -1927,43 +1956,18 @@ function handleStreamEvent(
       break;
 
     case "goalUpdated":
-      set((s) =>
-        updateSessionRun(s, originSessionId, (rs) => rs, (c) => ({
-          ...c,
-          goalState: ev.goal ?? null,
-        }))
-      );
-      if (get().current?.sessionId !== originSessionId) updateAttention(["goal"], goalBlocker(ev.goal));
-      break;
-
-    case "timelineUpdated": {
-      const prevTreesCount = get().current?.timelineView?.trees.length ?? 0;
-      set((s) =>
-        updateSessionRun(s, originSessionId, (rs) => rs, (c) => ({
-          ...c,
-          timelineView: ev.timeline,
-        }))
-      );
-      if (get().current?.sessionId === originSessionId) {
-        maybeOpenTaskWorkbench(prevTreesCount, ev.timeline.trees.length);
-      } else {
-        updateAttention(["timeline"], timelineBlockers(ev.timeline));
-      }
-      break;
-    }
-
+    case "timelineUpdated":
     case "teamUpdated": {
-      const prevCount = get().current?.teamView?.tasks.length ?? 0;
-      set((s) =>
-        updateSessionRun(s, originSessionId, (rs) => rs, (c) => ({
-          ...c,
-          teamView: ev.team,
-        }))
-      );
-      if (get().current?.sessionId === originSessionId) {
-        maybeOpenTaskWorkbench(prevCount, ev.team.tasks.length);
-      } else {
-        updateAttention(["team"], teamBlockers(ev.team));
+      const current = get().current;
+      if (current?.sessionId !== originSessionId) {
+        const { kind, items } = sessionWorkspaceAttention(ev);
+        updateAttention([kind], items);
+        break;
+      }
+      const updated = applySessionWorkspaceEvent(current, ev);
+      set({ current: updated.current });
+      if (updated.tasksAppeared && get().current?.sessionId === originSessionId) {
+        maybeOpenTaskWorkbench();
       }
       break;
     }
@@ -2035,7 +2039,7 @@ function handleStreamEvent(
           detailText: ev.status === "error" ? (errMsg ?? undefined) : undefined,
         });
       }
-      void reloadCurrentSession(originSessionId, originSessionPath, get, set).catch(() => {});
+      void reloadCurrentSession(originSessionId, get, set).catch(() => {});
       {
         const ws = useWorkspaceStore.getState();
         if (normalizeWorkspacePathKey(originCwd) === normalizeWorkspacePathKey(ws.cwd)) {

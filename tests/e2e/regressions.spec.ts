@@ -426,9 +426,8 @@ test("archives many sessions in a row and keeps them archived after a reload", a
   expect(archived).toBe(names.length);
 });
 
-async function holdCompletedTurnReload(page: Page) {
-  await open(page, "scenario=session");
-  const firstReload = await page.evaluateHandle(() => {
+async function holdNextIpcResponse(page: Page, command: string) {
+  const response = await page.evaluateHandle((target) => {
     const ipc = (window as unknown as {
       __TAURI_INTERNALS__: { invoke: (cmd: string, ...args: unknown[]) => Promise<unknown> };
     }).__TAURI_INTERNALS__;
@@ -436,7 +435,7 @@ async function holdCompletedTurnReload(page: Page) {
     const gate = Promise.withResolvers<void>();
     const captured = Promise.withResolvers<void>();
     ipc.invoke = async (cmd, ...args) => {
-      if (cmd !== "session_load") return invoke.call(ipc, cmd, ...args);
+      if (cmd !== target) return invoke.call(ipc, cmd, ...args);
       ipc.invoke = invoke;
       const snapshot = await invoke.call(ipc, cmd, ...args);
       captured.resolve();
@@ -444,19 +443,54 @@ async function holdCompletedTurnReload(page: Page) {
       return snapshot;
     };
     return { captured: captured.promise, release: gate.resolve };
-  });
+  }, command);
+  return {
+    waitForCapture: () => response.evaluate((held) => held.captured),
+    release: () => response.evaluate(async (held) => {
+      held.release();
+      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    }),
+  };
+}
 
-  await composer(page).fill("测试文档预览");
+async function holdCompletedTurnReload(page: Page, prompt: string) {
+  await open(page, "scenario=session");
+  const reload = await holdNextIpcResponse(page, "session_load");
+  await composer(page).fill(prompt);
   await composer(page).press("Enter");
-  await firstReload.evaluate((reload) => reload.captured);
-  return () => firstReload.evaluate(async (reload) => {
-    reload.release();
-    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  await reload.waitForCapture();
+  return reload.release;
+}
+
+for (const command of ["session_load", "session_switch_branch"]) {
+  test(`a delayed ${command} response cannot reopen a deleted session`, async ({ page }) => {
+    await open(page, "scenario=session");
+    const currentRow = page.locator('aside [aria-current="page"]');
+    const turn = page.locator('[data-turn-id="u1"]');
+    const response = await holdNextIpcResponse(page, command);
+    if (command === "session_load") {
+      await currentRow.click();
+    } else {
+      const more = turn.getByRole("button", { name: "更多操作" }).last();
+      await more.hover();
+      await more.click();
+      await page.getByRole("menuitem", { name: "回到此分支" }).click();
+    }
+    await response.waitForCapture();
+
+    await page.locator("button.pragent-titlebar-pill").filter({ hasText: "修复 formatDuration" }).click();
+    await page.getByRole("menuitem", { name: "删除会话" }).click();
+    const dialog = page.getByRole("alertdialog", { name: "删除会话" });
+    await dialog.getByRole("button", { name: "确定", exact: true }).click();
+    await expect(turn).toHaveCount(0);
+    await response.release();
+    await expect(turn).toHaveCount(0);
+    await expect(currentRow).toHaveCount(0);
   });
 }
 
 test("a delayed session reload cannot erase a later completed turn", async ({ page }) => {
-  const releaseReload = await holdCompletedTurnReload(page);
+  const releaseReload = await holdCompletedTurnReload(page, "测试文档预览");
   await composer(page).fill("测试命令标题");
   await composer(page).press("Enter");
   // The mock only adds this final reply to the persisted snapshot.
@@ -467,7 +501,7 @@ test("a delayed session reload cannot erase a later completed turn", async ({ pa
 });
 
 test("a delayed session reload cannot erase a completed inline command", async ({ page }) => {
-  const releaseReload = await holdCompletedTurnReload(page);
+  const releaseReload = await holdCompletedTurnReload(page, "测试命令标题");
   await composer(page).fill("!echo inline-result");
   await composer(page).press("Enter");
   const result = page.getByText("exit 0", { exact: true });
@@ -475,6 +509,27 @@ test("a delayed session reload cannot erase a completed inline command", async (
   await releaseReload();
   await expect(result).toBeVisible();
   await expect(page.locator("code").filter({ hasText: "echo inline-result" })).toBeVisible();
+  await expect(page.getByText("已找到代理相关定义。", { exact: true })).toBeVisible();
+});
+
+async function bookmarkFirstReply(page: Page, label: string) {
+  const more = page.locator('[data-turn-id="u1"]').getByRole("button", { name: "更多操作" }).last();
+  await more.hover();
+  await more.click();
+  await page.getByRole("menuitem", { name: "添加书签" }).click();
+  const input = page.getByRole("textbox", { name: /书签名称/ });
+  await input.fill(label);
+  await input.press("Enter");
+}
+
+test("a delayed session reload preserves both a new bookmark and the persisted reply", async ({ page }) => {
+  const releaseReload = await holdCompletedTurnReload(page, "测试命令标题");
+  await bookmarkFirstReply(page, "修复要点");
+  const bookmark = page.getByText("修复要点", { exact: true });
+  await expect(bookmark).toBeVisible();
+  await releaseReload();
+  await expect(page.getByText("已找到代理相关定义。", { exact: true })).toBeVisible();
+  await expect(bookmark).toBeVisible();
 });
 
 test("background session completion shows unread badge in sidebar and clears on open", async ({ page }) => {
