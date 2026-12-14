@@ -114,6 +114,10 @@ import {
   type DeltaRunState,
 } from "../src/stores/sessionDeltaBuffer.ts";
 import {
+  createEmptyRunState,
+  projectRunState,
+} from "../src/stores/sessionRunState.ts";
+import {
   adjustBottomSpacerForAutoCollapse,
   BOTTOM_SLACK_PX,
   bottomScrollTop,
@@ -659,6 +663,51 @@ describe("session delta buffer", () => {
     const durations = finalizeOpenThinking(streaming, 50);
     assert.deepEqual(durations, { 0: 40, 1: 5 });
     assert.equal(finalizeOpenThinking({ ...streaming, thinkingDurationMs: durations }, 60), durations);
+  });
+});
+
+describe("session run state", () => {
+  it("creates independent empty collections for each run", () => {
+    const first = createEmptyRunState();
+    const second = createEmptyRunState();
+    assert.deepEqual(first, {
+      trace: [],
+      runId: null,
+      isRunning: false,
+      runStartedAt: null,
+      waitingForModel: false,
+      lastRunStatus: null,
+      isCompacting: false,
+      retryInfo: null,
+      lastError: null,
+      steeringQueue: [],
+      followUpQueue: [],
+      streaming: null,
+      liveTools: {},
+      liveInlineBash: null,
+      pendingPlanReview: null,
+      pendingToolApproval: null,
+      pendingUserQuestion: null,
+      pendingEntries: [],
+    });
+    assert.notEqual(first.trace, second.trace);
+    assert.notEqual(first.liveTools, second.liveTools);
+  });
+
+  it("projects the requested run fields and scopes the running session id", () => {
+    const state = createEmptyRunState();
+    state.isRunning = true;
+    state.runStartedAt = 123;
+    state.waitingForModel = true;
+    state.steeringQueue = [{ id: "q1", text: "queued", images: [], mode: "steer", createdAt: 1 }];
+    const projected = projectRunState("session-1", state);
+    assert.equal(projected.isRunning, true);
+    assert.equal(projected.runningSessionId, "session-1");
+    assert.equal(projectRunState(null, state).runningSessionId, null);
+    assert.equal(projectRunState(undefined, state).runningSessionId, null);
+    assert.equal(projected.steeringQueue, state.steeringQueue);
+    assert.equal("trace" in projected, false);
+    assert.equal("pendingEntries" in projected, false);
   });
 });
 

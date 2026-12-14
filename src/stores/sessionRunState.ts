@@ -1,0 +1,123 @@
+import type { TraceRow } from "../lib/runTrace.ts";
+import type {
+  AgentStreamEvent,
+  AssistantContentPart,
+  DisplayEntry,
+  QueuedInput,
+  ToolResultContentPart,
+  ToolResultDetails,
+} from "../types/ipc.ts";
+
+export interface LiveToolExec {
+  toolCallId: string;
+  toolName: string;
+  arguments: Record<string, unknown>;
+  status: "streamingArgs" | "running" | "done" | "error";
+  output: string;
+  startedAt?: number;
+  durationMs?: number;
+  details?: ToolResultDetails;
+  resultContent?: ToolResultContentPart[];
+}
+
+export interface LiveInlineBash {
+  command: string;
+  excludeFromContext: boolean;
+  output: string;
+  startedAt?: number;
+}
+
+export interface PendingPlanReview {
+  reviewId: string;
+  title?: string;
+  plan: string;
+}
+
+export interface PendingToolApproval {
+  approvalId: string;
+  toolCallId: string;
+  toolName: string;
+  arguments: Record<string, unknown>;
+  projectMcpUrl?: string;
+}
+
+export type PendingUserQuestion = Omit<
+  Extract<AgentStreamEvent, { type: "userQuestionRequested" }>,
+  "type"
+> & { sessionId: string };
+
+export interface StreamingAssistantState {
+  entryId: string;
+  parts: AssistantContentPart[];
+  startedAt: number;
+  firstTokenAt?: number;
+  thinkingStartedAt: Record<number, number>;
+  thinkingDurationMs: Record<number, number>;
+  toolArgsBuffers: Record<number, string>;
+}
+
+export interface SessionRunState {
+  trace: TraceRow[];
+  runId: string | null;
+  isRunning: boolean;
+  runStartedAt: number | null;
+  waitingForModel: boolean;
+  lastRunStatus: "completed" | "aborted" | "error" | null;
+  isCompacting: boolean;
+  retryInfo: { attempt: number; maxAttempts: number; seconds: number } | null;
+  lastError: string | null;
+  steeringQueue: QueuedInput[];
+  followUpQueue: QueuedInput[];
+  streaming: StreamingAssistantState | null;
+  liveTools: Record<string, LiveToolExec>;
+  liveInlineBash: LiveInlineBash | null;
+  pendingPlanReview: PendingPlanReview | null;
+  pendingToolApproval: PendingToolApproval | null;
+  pendingUserQuestion: PendingUserQuestion | null;
+  pendingEntries: DisplayEntry[];
+}
+
+export function createEmptyRunState(): SessionRunState {
+  return {
+    trace: [],
+    runId: null,
+    isRunning: false,
+    runStartedAt: null,
+    waitingForModel: false,
+    lastRunStatus: null,
+    isCompacting: false,
+    retryInfo: null,
+    lastError: null,
+    steeringQueue: [],
+    followUpQueue: [],
+    streaming: null,
+    liveTools: {},
+    liveInlineBash: null,
+    pendingPlanReview: null,
+    pendingToolApproval: null,
+    pendingUserQuestion: null,
+    pendingEntries: [],
+  };
+}
+
+export function projectRunState(sessionId: string | null | undefined, state?: SessionRunState) {
+  const active = state ?? createEmptyRunState();
+  return {
+    isRunning: active.isRunning,
+    runStartedAt: active.runStartedAt,
+    waitingForModel: active.waitingForModel,
+    lastRunStatus: active.lastRunStatus,
+    runningSessionId: active.isRunning && sessionId ? sessionId : null,
+    isCompacting: active.isCompacting,
+    retryInfo: active.retryInfo,
+    lastError: active.lastError,
+    steeringQueue: active.steeringQueue,
+    followUpQueue: active.followUpQueue,
+    streaming: active.streaming,
+    liveTools: active.liveTools,
+    liveInlineBash: active.liveInlineBash,
+    pendingPlanReview: active.pendingPlanReview,
+    pendingToolApproval: active.pendingToolApproval,
+    pendingUserQuestion: active.pendingUserQuestion,
+  };
+}

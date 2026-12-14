@@ -8,7 +8,7 @@ import { disposeBashJobPoller } from "@/hooks/useBashJobs";
 import { normalizeWorkspacePathKey, stripAttachedFilesXml } from "@/lib/agentHelpers";
 import { mergePendingEntries } from "@/lib/chatTurns";
 import { applyContextUsage } from "@/lib/contextStats";
-import { appendTraceEvent, type TraceRow } from "@/lib/runTrace";
+import { appendTraceEvent } from "@/lib/runTrace";
 import { notifySessionAttention } from "@/lib/notifications";
 import {
   HERO_DRAFT_KEY,
@@ -20,9 +20,27 @@ import { createSessionDraftActions } from "@/stores/sessionDraftActions";
 import {
   createSessionDeltaBuffer,
   finalizeOpenThinking,
-  type StreamingAssistantState,
 } from "@/stores/sessionDeltaBuffer";
-export type { StreamingAssistantState } from "@/stores/sessionDeltaBuffer";
+import {
+  createEmptyRunState,
+  projectRunState,
+  type LiveInlineBash,
+  type LiveToolExec,
+  type PendingPlanReview,
+  type PendingToolApproval,
+  type PendingUserQuestion,
+  type SessionRunState,
+  type StreamingAssistantState,
+} from "@/stores/sessionRunState";
+export type {
+  LiveInlineBash,
+  LiveToolExec,
+  PendingPlanReview,
+  PendingToolApproval,
+  PendingUserQuestion,
+  SessionRunState,
+  StreamingAssistantState,
+} from "@/stores/sessionRunState";
 import {
   appendQueuedInputToDraft,
   assignDraftToNewSession,
@@ -50,47 +68,8 @@ import type {
   TimelineControlAction,
   TimelinePriority,
   TokenUsage,
-  ToolResultContentPart,
-  ToolResultDetails,
   UserQuestionReply,
 } from "@/types/ipc";
-
-export interface LiveToolExec {
-  toolCallId: string;
-  toolName: string;
-  arguments: Record<string, unknown>;
-  status: "streamingArgs" | "running" | "done" | "error";
-  output: string;
-  startedAt?: number;
-  durationMs?: number;
-  details?: ToolResultDetails;
-  resultContent?: ToolResultContentPart[];
-}
-
-export interface LiveInlineBash {
-  command: string;
-  excludeFromContext: boolean;
-  output: string;
-  startedAt?: number;
-}
-
-export interface PendingPlanReview {
-  reviewId: string;
-  title?: string;
-  plan: string;
-}
-
-export interface PendingToolApproval {
-  approvalId: string;
-  toolCallId: string;
-  toolName: string;
-  arguments: Record<string, unknown>;
-  projectMcpUrl?: string;
-}
-
-export type PendingUserQuestion = Omit<Extract<AgentStreamEvent, { type: "userQuestionRequested" }>, "type"> & {
-  sessionId: string;
-};
 
 type MessageEndEvent = Extract<AgentStreamEvent, { type: "messageEnd" }>;
 
@@ -113,72 +92,6 @@ function buildAssistantEntry(
       stopReason: ev.stopReason,
       timestamp: Date.now(),
     },
-  };
-}
-
-export interface SessionRunState {
-  trace: TraceRow[];
-  runId: string | null;
-  isRunning: boolean;
-  runStartedAt: number | null;
-  waitingForModel: boolean;
-  lastRunStatus: "completed" | "aborted" | "error" | null;
-  isCompacting: boolean;
-  retryInfo: { attempt: number; maxAttempts: number; seconds: number } | null;
-  lastError: string | null;
-  steeringQueue: QueuedInput[];
-  followUpQueue: QueuedInput[];
-  streaming: StreamingAssistantState | null;
-  liveTools: Record<string, LiveToolExec>;
-  liveInlineBash: LiveInlineBash | null;
-  pendingPlanReview: PendingPlanReview | null;
-  pendingToolApproval: PendingToolApproval | null;
-  pendingUserQuestion: PendingUserQuestion | null;
-  pendingEntries: DisplayEntry[];
-}
-
-function createEmptyRunState(): SessionRunState {
-  return {
-    trace: [],
-    runId: null,
-    isRunning: false,
-    runStartedAt: null,
-    waitingForModel: false,
-    lastRunStatus: null,
-    isCompacting: false,
-    retryInfo: null,
-    lastError: null,
-    steeringQueue: [],
-    followUpQueue: [],
-    streaming: null,
-    liveTools: {},
-    liveInlineBash: null,
-    pendingPlanReview: null,
-    pendingToolApproval: null,
-    pendingUserQuestion: null,
-    pendingEntries: [],
-  };
-}
-
-function projectRunState(sessionId: string | null | undefined, rs?: SessionRunState) {
-  const active = rs ?? createEmptyRunState();
-  return {
-    isRunning: active.isRunning,
-    runStartedAt: active.runStartedAt,
-    waitingForModel: active.waitingForModel,
-    lastRunStatus: active.lastRunStatus,
-    runningSessionId: active.isRunning && sessionId ? sessionId : null,
-    isCompacting: active.isCompacting,
-    retryInfo: active.retryInfo,
-    lastError: active.lastError,
-    steeringQueue: active.steeringQueue,
-    followUpQueue: active.followUpQueue,
-    streaming: active.streaming,
-    liveTools: active.liveTools,
-    liveInlineBash: active.liveInlineBash,
-    pendingPlanReview: active.pendingPlanReview,
-    pendingToolApproval: active.pendingToolApproval,
-    pendingUserQuestion: active.pendingUserQuestion,
   };
 }
 

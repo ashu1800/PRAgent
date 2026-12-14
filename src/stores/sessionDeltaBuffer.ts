@@ -1,15 +1,8 @@
 import { extractPartialToolArgs } from "../lib/agentHelpers.ts";
 import type { AssistantContentPart } from "../types/ipc.ts";
+import type { StreamingAssistantState } from "./sessionRunState.ts";
 
-export interface StreamingAssistantState {
-  entryId: string;
-  parts: AssistantContentPart[];
-  startedAt: number;
-  firstTokenAt?: number;
-  thinkingStartedAt: Record<number, number>;
-  thinkingDurationMs: Record<number, number>;
-  toolArgsBuffers: Record<number, string>;
-}
+export type { StreamingAssistantState } from "./sessionRunState.ts";
 
 interface LiveToolState {
   arguments: Record<string, unknown>;
