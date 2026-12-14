@@ -16,6 +16,7 @@ import {
   type DraftSnapshot,
 } from "@/lib/draftPersistence";
 import { installSessionDraftPersistence } from "@/stores/sessionDraftPersistence";
+import { createSessionDraftActions } from "@/stores/sessionDraftActions";
 import { goalBlocker, teamBlockers, timelineBlockers, updateTaskAttention, type TaskAttention, type TaskReminderItem, type TaskReminderTarget } from "@/lib/taskReminders";
 import type {
   AgentStreamEvent,
@@ -437,6 +438,10 @@ const restoredDrafts: Record<string, DraftSnapshot> = restored.drafts;
 const restoredHeroDraft = restoredDrafts[HERO_DRAFT_KEY];
 
 export const useSessionStore = create<SessionStoreState>((set, get) => ({
+  ...createSessionDraftActions({
+    get,
+    update: (updater) => set((state) => updater(state)),
+  }),
   sessions: [],
   current: null,
   runStates: {},
@@ -702,57 +707,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       )
     );
     return view;
-  },
-
-  setComposerDraft(text) {
-    const key = get().current?.sessionId ?? HERO_DRAFT_KEY;
-    set((s) => ({
-      composerDraft: text,
-      draftsBySession: {
-        ...s.draftsBySession,
-        [key]: { text, images: s.draftsBySession[key]?.images ?? s.composerImages },
-      },
-    }));
-  },
-
-  setComposerImages(images) {
-    const key = get().current?.sessionId ?? HERO_DRAFT_KEY;
-    set((s) => ({
-      composerImages: images,
-      draftsBySession: {
-        ...s.draftsBySession,
-        [key]: { text: s.draftsBySession[key]?.text ?? s.composerDraft, images },
-      },
-    }));
-  },
-
-  // Each edit replaces the draft object, even when the user types and then deletes text.
-  // Only roll back if this submission still owns the empty draft.
-  consumeComposerDraft(sessionId, draft) {
-    const state = get();
-    if (
-      state.current?.sessionId !== sessionId ||
-      state.composerDraft !== draft.text ||
-      state.composerImages !== draft.images
-    ) return;
-
-    const key = sessionId ?? HERO_DRAFT_KEY;
-    const empty: DraftSnapshot = { text: "", images: [] };
-    set({
-      composerDraft: empty.text,
-      composerImages: empty.images,
-      draftsBySession: { ...state.draftsBySession, [key]: empty },
-    });
-    return () => {
-      const latest = get();
-      if (latest.draftsBySession[key] !== empty) return;
-      set({
-        draftsBySession: { ...latest.draftsBySession, [key]: draft },
-        ...(latest.current?.sessionId === sessionId
-          ? { composerDraft: draft.text, composerImages: draft.images }
-          : {}),
-      });
-    };
   },
 
   // Deliberately unfiltered: the sidebar groups sessions across every workspace, so the
