@@ -122,6 +122,8 @@ import {
   projectRunState,
 } from "../src/stores/sessionRunState.ts";
 import {
+  createToolResultEntry,
+  finishToolExecution,
   readyToolCall,
   startToolCall,
   startToolExecution,
@@ -798,6 +800,76 @@ describe("session tool event transitions", () => {
     const missing = startToolExecution(createEmptyRunState(), "new", "custom", 50);
     assert.equal(missing.liveTools.new.status, "running");
     assert.equal(missing.liveTools.new.startedAt, 50);
+  });
+
+  it("finishes tools, appends a result entry, and waits only when no work is active", () => {
+    const event = {
+      type: "toolExecEnd" as const,
+      toolCallId: "call-1",
+      toolName: "bash",
+      isError: false,
+      durationMs: 25,
+      result: {
+        content: [{ type: "text" as const, text: "done" }],
+        details: { path: "file.txt" },
+      },
+    };
+    const entry = createToolResultEntry(event, "entry-1", "2026-12-14T00:00:00.000Z", 50);
+    assert.deepEqual(entry, {
+      kind: "message",
+      id: "entry-1",
+      timestamp: "2026-12-14T00:00:00.000Z",
+      message: {
+        role: "toolResult",
+        toolCallId: "call-1",
+        toolName: "bash",
+        content: [{ type: "text", text: "done" }],
+        isError: false,
+        details: { path: "file.txt", durationMs: 25 },
+        timestamp: 50,
+      },
+    });
+
+    const state = createEmptyRunState();
+    state.waitingForModel = false;
+    state.liveTools["call-1"] = {
+      toolCallId: "call-1",
+      toolName: "bash",
+      arguments: { command: "pwd" },
+      status: "running",
+      output: "partial",
+    };
+    state.liveTools.other = {
+      toolCallId: "other",
+      toolName: "read",
+      arguments: {},
+      status: "running",
+      output: "",
+    };
+    const withOtherRunning = finishToolExecution(state, event, entry);
+    assert.equal(withOtherRunning.waitingForModel, false);
+    assert.equal(withOtherRunning.liveTools["call-1"].status, "done");
+    assert.deepEqual(withOtherRunning.liveTools["call-1"].resultContent, event.result.content);
+    assert.equal(withOtherRunning.pendingEntries[0], entry);
+
+    const final = finishToolExecution({ ...state, liveTools: { "call-1": state.liveTools["call-1"] } }, event, entry);
+    assert.equal(final.waitingForModel, true);
+    const whileStreaming = finishToolExecution({
+      ...state,
+      liveTools: { "call-1": state.liveTools["call-1"] },
+      streaming: {
+        entryId: "entry-active",
+        parts: [],
+        startedAt: 1,
+        thinkingStartedAt: {},
+        thinkingDurationMs: {},
+        toolArgsBuffers: {},
+      },
+    }, event, entry);
+    assert.equal(whileStreaming.waitingForModel, false);
+
+    const failed = finishToolExecution(createEmptyRunState(), { ...event, isError: true }, entry);
+    assert.equal(failed.liveTools["call-1"].status, "error");
   });
 });
 

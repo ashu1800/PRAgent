@@ -50,7 +50,13 @@ import {
   removeSessionDraft,
   selectDraftForNewSession,
 } from "@/stores/sessionDraftLifecycle";
-import { readyToolCall, startToolCall, startToolExecution } from "@/stores/sessionToolEvents";
+import {
+  createToolResultEntry,
+  finishToolExecution,
+  readyToolCall,
+  startToolCall,
+  startToolExecution,
+} from "@/stores/sessionToolEvents";
 import {
   goalBlocker,
   teamBlockers,
@@ -1804,49 +1810,12 @@ function handleStreamEvent(
           onToolFileChanged?.();
         }
       }
-      const syntheticToolResultEntry: DisplayEntry = {
-        kind: "message",
-        id: `live-tr-${ev.toolCallId}`,
-        timestamp: new Date().toISOString(),
-        message: {
-          role: "toolResult",
-          toolCallId: ev.toolCallId,
-          toolName: ev.toolName,
-          content: ev.result.content,
-          isError: ev.isError,
-          details: { ...(ev.result.details || {}), durationMs: ev.durationMs },
-          timestamp: Date.now(),
-        },
-      };
+      const syntheticToolResultEntry = createToolResultEntry(ev);
       set((s) =>
         updateSessionRun(
           s,
           originSessionId,
-          (rs) => {
-            const existing = rs.liveTools[ev.toolCallId] || {
-              toolCallId: ev.toolCallId,
-              toolName: ev.toolName,
-              arguments: {},
-              output: "",
-            };
-            const updatedTool: LiveToolExec = {
-              ...existing,
-              status: ev.isError ? "error" : "done",
-              durationMs: ev.durationMs,
-              details: { ...(ev.result.details || {}), durationMs: ev.durationMs },
-              resultContent: ev.result.content,
-            };
-            const nextTools = { ...rs.liveTools, [ev.toolCallId]: updatedTool };
-            const anyActiveTool = Object.values(nextTools).some(
-              (lt) => lt.status === "running" || lt.status === "streamingArgs"
-            );
-            return {
-              ...rs,
-              waitingForModel: !anyActiveTool && !rs.streaming,
-              liveTools: nextTools,
-              pendingEntries: [...rs.pendingEntries, syntheticToolResultEntry],
-            };
-          },
+          (rs) => finishToolExecution(rs, ev, syntheticToolResultEntry),
           (c) => ({
             ...c,
             linearEntries: [...c.linearEntries, syntheticToolResultEntry],
