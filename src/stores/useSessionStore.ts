@@ -7,7 +7,6 @@ import { useBashJobsStore } from "@/stores/useBashJobsStore";
 import { disposeBashJobPoller } from "@/hooks/useBashJobs";
 import { normalizeWorkspacePathKey, stripAttachedFilesXml } from "@/lib/agentHelpers";
 import { mergePendingEntries } from "@/lib/chatTurns";
-import { applyContextUsage } from "@/lib/contextStats";
 import { appendTraceEvent } from "@/lib/runTrace";
 import { notifySessionAttention } from "@/lib/notifications";
 import {
@@ -1826,31 +1825,23 @@ function handleStreamEvent(
       set((s) => {
         const finished = finishAssistantMessage(
           s.runStates[originSessionId] ?? createEmptyRunState(),
+          s.current?.sessionId === originSessionId ? s.current : undefined,
+          s.thinkingDurationsByEntryId,
           ev,
           Date.now(),
           new Date().toISOString(),
         );
-        const basePatch = updateSessionRun(
-          s,
-          originSessionId,
-          () => finished.runState,
-          (current) => finished.entry
-            ? {
-                ...current,
-                linearEntries: [...current.linearEntries, finished.entry],
-                contextStats: applyContextUsage(current.contextStats, finished.usage),
-              }
-            : current,
-        );
-        return finished.thinkingDurations
-          ? {
-              ...basePatch,
-              thinkingDurationsByEntryId: {
-                ...s.thinkingDurationsByEntryId,
-                [ev.entryId]: finished.thinkingDurations,
-              },
-            }
-          : basePatch;
+        return {
+          ...updateSessionRun(
+            s,
+            originSessionId,
+            () => finished.runState,
+            (current) => finished.current ?? current,
+          ),
+          ...(finished.thinkingDurationsByEntryId !== s.thinkingDurationsByEntryId && {
+            thinkingDurationsByEntryId: finished.thinkingDurationsByEntryId,
+          }),
+        };
       });
       break;
 

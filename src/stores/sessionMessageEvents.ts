@@ -1,4 +1,5 @@
-import type { AgentStreamEvent, AssistantContentPart, DisplayEntry, TokenUsage } from "../types/ipc.ts";
+import type { AgentStreamEvent, AssistantContentPart, DisplayEntry, SessionLoadedState, TokenUsage } from "../types/ipc.ts";
+import { applyContextUsage } from "../lib/contextStats.ts";
 import { finalizeOpenThinking } from "./sessionDeltaBuffer.ts";
 import type { SessionRunState } from "./sessionRunState.ts";
 
@@ -31,8 +32,8 @@ export function buildAssistantEntry(
 export interface FinishedAssistantMessage {
   runState: SessionRunState;
   entry: DisplayEntry | null;
-  usage: TokenUsage | undefined;
-  thinkingDurations: Record<number, number> | undefined;
+  current: SessionLoadedState | undefined;
+  thinkingDurationsByEntryId: Record<string, Record<number, number>>;
 }
 
 function normalizedUsage(
@@ -55,13 +56,15 @@ function normalizedUsage(
 
 export function finishAssistantMessage(
   state: SessionRunState,
+  current: SessionLoadedState | undefined,
+  thinkingDurationsByEntryId: Record<string, Record<number, number>>,
   event: MessageEndEvent,
   now: number,
   timestamp: string,
 ): FinishedAssistantMessage {
   const streaming = state.streaming;
   if (!streaming) {
-    return { runState: state, entry: null, usage: undefined, thinkingDurations: undefined };
+    return { runState: state, entry: null, current, thinkingDurationsByEntryId };
   }
 
   const usage = normalizedUsage(event, streaming, now);
@@ -70,6 +73,9 @@ export function finishAssistantMessage(
     (tool) => tool.status === "running" || tool.status === "streamingArgs",
   );
   const thinkingDurations = finalizeOpenThinking(streaming, now);
+  const nextThinkingDurations = Object.keys(thinkingDurations).length > 0
+    ? { ...thinkingDurationsByEntryId, [event.entryId]: thinkingDurations }
+    : thinkingDurationsByEntryId;
   return {
     runState: {
       ...state,
@@ -78,7 +84,13 @@ export function finishAssistantMessage(
       pendingEntries: [...state.pendingEntries, entry],
     },
     entry,
-    usage,
-    thinkingDurations: Object.keys(thinkingDurations).length > 0 ? thinkingDurations : undefined,
+    current: current
+      ? {
+          ...current,
+          linearEntries: [...current.linearEntries, entry],
+          contextStats: applyContextUsage(current.contextStats, usage),
+        }
+      : undefined,
+    thinkingDurationsByEntryId: nextThinkingDurations,
   };
 }

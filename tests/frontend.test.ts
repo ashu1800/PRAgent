@@ -1170,7 +1170,7 @@ describe("session message event transitions", () => {
       provider: "provider",
       modelId: "model",
       stopReason: "stop" as const,
-      usage: { inputTokens: 10, outputTokens: 3, totalTokens: 13 },
+      usage: { input: 10, output: 3, cacheRead: 0, cacheWrite: 0, totalTokens: 13 },
     };
     const entry = buildAssistantEntry(event, [{ type: "text", text: "answer" }], event.usage, "timestamp", 200);
     assert.deepEqual(entry, {
@@ -1189,11 +1189,40 @@ describe("session message event transitions", () => {
       },
     });
 
-    const finished = finishAssistantMessage(state, event, 200, "timestamp");
+    const current: SessionLoadedState = {
+      sessionId: "session-1",
+      sessionPath: "session.jsonl",
+      cwd: ".",
+      activeLeafId: null,
+      activeProvider: "provider",
+      activeModelId: "model",
+      thinkingLevel: "off",
+      planMode: false,
+      linearEntries: [],
+      totalEntries: 0,
+      contextStats: {
+        estimatedTokens: 0,
+        contextWindow: 100,
+        usageRatio: 0,
+        compactionCount: 0,
+      },
+    };
+    state.streaming.thinkingStartedAt[0] = 140;
+    const thinkingDurationsByEntryId = {};
+    const finished = finishAssistantMessage(
+      state,
+      current,
+      thinkingDurationsByEntryId,
+      event,
+      200,
+      "timestamp",
+    );
     assert.equal(finished.entry?.id, "entry-1");
-    assert.deepEqual(finished.usage, {
-      inputTokens: 10,
-      outputTokens: 3,
+    assert.deepEqual(finished.entry?.kind === "message" ? finished.entry.message.usage : undefined, {
+      input: 10,
+      output: 3,
+      cacheRead: 0,
+      cacheWrite: 0,
       totalTokens: 13,
       durationMs: 100,
       ttftMs: 30,
@@ -1201,6 +1230,10 @@ describe("session message event transitions", () => {
     assert.equal(finished.runState.streaming, null);
     assert.equal(finished.runState.pendingEntries[0], finished.entry);
     assert.equal(finished.runState.waitingForModel, false);
+    assert.deepEqual(finished.current?.linearEntries, [finished.entry]);
+    assert.equal(finished.current?.contextStats.estimatedTokens, 13);
+    assert.deepEqual(finished.thinkingDurationsByEntryId, { "entry-1": { 0: 60 } });
+    assert.deepEqual(thinkingDurationsByEntryId, {});
   });
 
   it("uses tool activity and stop reason to decide whether the run is waiting", () => {
@@ -1221,8 +1254,9 @@ describe("session message event transitions", () => {
       modelId: "model",
       stopReason: "toolUse" as const,
     };
-    const waiting = finishAssistantMessage(state, messageEnd, 20, "timestamp");
+    const waiting = finishAssistantMessage(state, undefined, {}, messageEnd, 20, "timestamp");
     assert.equal(waiting.runState.waitingForModel, true);
+    assert.equal(waiting.current, undefined);
 
     state.liveTools.call = {
       toolCallId: "call",
@@ -1231,12 +1265,28 @@ describe("session message event transitions", () => {
       status: "running",
       output: "",
     };
-    assert.equal(finishAssistantMessage(state, messageEnd, 20, "timestamp").runState.waitingForModel, false);
-    assert.equal(finishAssistantMessage(state, { ...messageEnd, stopReason: "stop" }, 20, "timestamp").runState.waitingForModel, false);
+    assert.equal(finishAssistantMessage(state, undefined, {}, messageEnd, 20, "timestamp").runState.waitingForModel, false);
+    assert.equal(finishAssistantMessage(state, undefined, {}, { ...messageEnd, stopReason: "stop" }, 20, "timestamp").runState.waitingForModel, false);
     const empty = createEmptyRunState();
-    const noStreaming = finishAssistantMessage(empty, messageEnd, 20, "timestamp");
+    const originalThinkingDurations = { existing: { 1: 25 } };
+    const noCurrent: SessionLoadedState = {
+      sessionId: "session-2",
+      sessionPath: "session.jsonl",
+      cwd: ".",
+      activeLeafId: null,
+      activeProvider: "provider",
+      activeModelId: "model",
+      thinkingLevel: "off",
+      planMode: false,
+      linearEntries: [],
+      totalEntries: 0,
+      contextStats: { estimatedTokens: 0, contextWindow: 100, usageRatio: 0, compactionCount: 0 },
+    };
+    const noStreaming = finishAssistantMessage(empty, noCurrent, originalThinkingDurations, messageEnd, 20, "timestamp");
     assert.equal(noStreaming.entry, null);
     assert.equal(noStreaming.runState, empty);
+    assert.equal(noStreaming.current, noCurrent);
+    assert.equal(noStreaming.thinkingDurationsByEntryId, originalThinkingDurations);
   });
 });
 
