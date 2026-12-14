@@ -426,6 +426,41 @@ test("archives many sessions in a row and keeps them archived after a reload", a
   expect(archived).toBe(names.length);
 });
 
+test("a delayed session reload cannot erase a later completed turn", async ({ page }) => {
+  await open(page, "scenario=session");
+  const firstReload = await page.evaluateHandle(() => {
+    const ipc = (window as unknown as {
+      __TAURI_INTERNALS__: { invoke: (cmd: string, ...args: unknown[]) => Promise<unknown> };
+    }).__TAURI_INTERNALS__;
+    const invoke = ipc.invoke;
+    const gate = Promise.withResolvers<void>();
+    const captured = Promise.withResolvers<void>();
+    ipc.invoke = async (cmd, ...args) => {
+      if (cmd !== "session_load") return invoke.call(ipc, cmd, ...args);
+      ipc.invoke = invoke;
+      const snapshot = await invoke.call(ipc, cmd, ...args);
+      captured.resolve();
+      await gate.promise;
+      return snapshot;
+    };
+    return { captured: captured.promise, release: gate.resolve };
+  });
+
+  await composer(page).fill("测试文档预览");
+  await composer(page).press("Enter");
+  await firstReload.evaluate((reload) => reload.captured);
+  await composer(page).fill("测试命令标题");
+  await composer(page).press("Enter");
+  // The mock only adds this final reply to the persisted snapshot.
+  const latestReply = page.getByText("已找到代理相关定义。", { exact: true });
+  await expect(latestReply).toBeVisible();
+  await firstReload.evaluate(async (reload) => {
+    reload.release();
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  });
+  await expect(latestReply).toBeVisible();
+});
+
 test("background session completion shows unread badge in sidebar and clears on open", async ({ page }) => {
   await open(page, "scenario=session&theme=dark&speed=slow");
   await composer(page).fill("后台运行一条消息");

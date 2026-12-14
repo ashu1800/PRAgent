@@ -2007,7 +2007,8 @@ function handleStreamEvent(
       break;
 
     case "runFinished": {
-      runFinishSeqBySession.set(originSessionId, ++globalRunFinishSeq);
+      const finishSeq = ++globalRunFinishSeq;
+      runFinishSeqBySession.set(originSessionId, finishSeq);
       const errMsg = ev.status === "error" ? ev.error || "Agent run failed" : null;
       const isBg = get().current?.sessionId !== originSessionId;
       set((s) => {
@@ -2042,7 +2043,13 @@ function handleStreamEvent(
         api
           .sessionLoad(originSessionPath)
           .then((loaded) => {
-            if (deletedSessionIds.has(originSessionId) || reqSeq !== openSessionSeq) return;
+            // A newer turn can already be finished by the time this snapshot arrives.
+            if (
+              deletedSessionIds.has(originSessionId) ||
+              reqSeq !== openSessionSeq ||
+              runFinishSeqBySession.get(originSessionId) !== finishSeq ||
+              loaded.sessionId !== originSessionId
+            ) return;
             const cur = get().current;
             if (cur?.sessionId === originSessionId && !get().runStates[originSessionId]?.isRunning) {
               const patched =
