@@ -5,6 +5,7 @@ import { useBashJobs } from "@/hooks/useBashJobs";
 import { bashCommandTitle } from "@/lib/agentHelpers";
 import { useI18n } from "@/lib/i18n";
 import { useSessionStore } from "@/stores/useSessionStore";
+import { useSubagentStore } from "@/stores/useSubagentStore";
 
 interface IslandProcess {
   id: string;
@@ -21,10 +22,10 @@ export const ActivityIsland: React.FC = () => {
   const liveInlineBash = useSessionStore((s) => s.liveInlineBash);
   const isRunning = useSessionStore((s) => s.isRunning);
   const runningSessionId = useSessionStore((s) => s.runningSessionId);
-  const subagentTree = useSessionStore((s) =>
+  const subagentTree = useSubagentStore((s) =>
     sessionId ? s.subagentTrees[sessionId] : undefined
   );
-  const openSubagentInspector = useSessionStore((s) => s.openSubagentInspector);
+  const openSubagentInspector = useSubagentStore((s) => s.openSubagentInspector);
   const bashJobs = useBashJobs(sessionId, isRunning && runningSessionId === sessionId);
 
   const [open, setOpen] = useState(false);

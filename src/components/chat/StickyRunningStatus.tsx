@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
+import { useSubagentStore } from "@/stores/useSubagentStore";
 import { useI18n } from "@/lib/i18n";
 import { useBashJobs } from "@/hooks/useBashJobs";
 import { isMotionReduced } from "@/lib/motion";
@@ -276,8 +277,8 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visibl
   const pendingToolApproval = useSessionStore((s) => s.pendingToolApproval);
   const pendingPlanReview = useSessionStore((s) => s.pendingPlanReview);
   const pendingUserQuestion = useSessionStore((s) => s.pendingUserQuestion);
-  const runningSubagents = useSessionStore((s) => {
-    const tree = s.current ? s.subagentTrees[s.current.sessionId] : undefined;
+  const runningSubagents = useSubagentStore((s) => {
+    const tree = sessionId ? s.subagentTrees[sessionId] : undefined;
     return tree?.subagents.filter((sub) => sub.status === "running").length ?? 0;
   });
   // The run loop deliberately stays open while background jobs finish, so their count is

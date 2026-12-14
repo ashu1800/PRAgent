@@ -29,6 +29,7 @@ import { useFocusTrap } from "@/lib/useFocusTrap";
 import { formatElapsedDuration } from "@/lib/agentHelpers";
 import { EMPTY_PROCESS_PLAN, planProcessSegments, type ProcessPlan } from "@/lib/processSegments";
 import { useSessionStore } from "@/stores/useSessionStore";
+import { useSubagentStore } from "@/stores/useSubagentStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { MarkdownRenderer } from "./MarkdownRenderer";
@@ -67,11 +68,11 @@ const TASK_CLAMP_LINES = 6;
 
 export const SubagentInspectorModal: React.FC = () => {
   const { t, locale } = useI18n();
-  const target = useSessionStore((s) => s.subagentInspectorTarget);
-  const subagentTrees = useSessionStore((s) => s.subagentTrees);
-  const closeSubagentInspector = useSessionStore((s) => s.closeSubagentInspector);
-  const interruptSubagent = useSessionStore((s) => s.interruptSubagent);
-  const sendSubagentMessage = useSessionStore((s) => s.sendSubagentMessage);
+  const target = useSubagentStore((s) => s.subagentInspectorTarget);
+  const subagentTrees = useSubagentStore((s) => s.subagentTrees);
+  const closeSubagentInspector = useSubagentStore((s) => s.closeSubagentInspector);
+  const interruptSubagent = useSubagentStore((s) => s.interruptSubagent);
+  const sendSubagentMessage = useSubagentStore((s) => s.sendSubagentMessage);
   const groupToolCalls = useAppStore((s) => s.groupToolCalls);
   const hideThinking = useConfigStore(
     (s) => s.bundle?.effectiveSettings.hideThinkingBlock ?? false

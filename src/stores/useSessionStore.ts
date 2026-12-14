@@ -78,6 +78,7 @@ import {
 } from "@/stores/sessionRunEvents";
 import { finishAssistantMessage } from "@/stores/sessionMessageEvents";
 import { createSessionTimelineActions } from "@/stores/sessionTimelineActions";
+import { useSubagentStore } from "@/stores/useSubagentStore";
 import {
   updateTaskAttention,
   type TaskAttention,
@@ -98,7 +99,6 @@ import type {
   SessionLoadedState,
   SessionSummary,
   SessionPurgeState,
-  SubagentTreeSnapshot,
   TeamView,
   ThinkingLevel,
   TimelineAnnotationTarget,
@@ -245,13 +245,6 @@ interface SessionStoreState {
   updateQueued: (queueType: "steer" | "followUp", itemId: string, text: string) => Promise<boolean>;
   compactNow: (customInstructions?: string) => Promise<void>;
   clearError: () => void;
-  subagentTrees: Record<string, SubagentTreeSnapshot>;
-  subagentInspectorTarget: { rootSessionId: string; childId: string } | null;
-  openSubagentInspector: (rootSessionId: string, childId: string) => void;
-  closeSubagentInspector: () => void;
-  refreshSubagentTree: (sessionId: string) => Promise<SubagentTreeSnapshot | null>;
-  interruptSubagent: (rootSessionId: string, childId: string) => Promise<boolean>;
-  sendSubagentMessage: (rootSessionId: string, childId: string, message: string) => Promise<string>;
   timelineUi: TimelineUiState;
   setTimelineUi: (patch: Partial<TimelineUiState>) => void;
   openTimelineTask: (treeId: string, taskId?: string) => void;
@@ -454,8 +447,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   pendingToolApproval: null,
   pendingUserQuestion: null,
   sessionModifiedFiles: [],
-  subagentTrees: {},
-  subagentInspectorTarget: null,
   timelineUi: { ...DEFAULT_TIMELINE_UI },
 
   setTimelineUi(patch) {
@@ -472,54 +463,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       },
     }));
     useAppStore.getState().setActiveWorkbenchTab("tasks");
-  },
-
-  openSubagentInspector(rootSessionId, childId) {
-    set({ subagentInspectorTarget: { rootSessionId, childId } });
-  },
-
-  closeSubagentInspector() {
-    set({ subagentInspectorTarget: null });
-  },
-
-  async refreshSubagentTree(sessionId) {
-    const epoch = bumpSubagentTreeEpoch(sessionId);
-    try {
-      const snap = await api.subagentListTree(sessionId);
-      // A newer refresh or `subagentUpdated` event landed meanwhile: this snapshot is stale.
-      if (deletedSessionIds.has(sessionId) || subagentTreeEpoch.get(sessionId) !== epoch) {
-        return snap;
-      }
-      const rootEpoch = subagentTreeEpoch.get(snap.rootSessionId) ?? 0;
-      const canWriteRoot =
-        snap.rootSessionId === sessionId ||
-        (!deletedSessionIds.has(snap.rootSessionId) && rootEpoch <= epoch);
-      if (canWriteRoot && snap.rootSessionId !== sessionId) {
-        subagentTreeEpoch.set(snap.rootSessionId, epoch);
-      }
-      set((s) => ({
-        subagentTrees: {
-          ...s.subagentTrees,
-          [sessionId]: snap,
-          ...(canWriteRoot ? { [snap.rootSessionId]: snap } : {}),
-        },
-      }));
-      return snap;
-    } catch {
-      return null;
-    }
-  },
-
-  async interruptSubagent(rootSessionId, childId) {
-    const interrupted = await api.subagentInterrupt(rootSessionId, childId);
-    void get().refreshSubagentTree(rootSessionId);
-    return interrupted;
-  },
-
-  async sendSubagentMessage(rootSessionId, childId, message) {
-    const id = await api.subagentSendMessage(rootSessionId, childId, message);
-    void get().refreshSubagentTree(rootSessionId);
-    return id;
   },
 
   async setTeamEnabled(enabled) {
@@ -661,6 +604,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     }
     const sid = loaded.sessionId;
     deletedSessionIds.delete(sid);
+    useSubagentStore.getState().restoreSession(sid);
     useAppStore
       .getState()
       .setLastModelChoice(loaded.activeProvider, loaded.activeModelId, loaded.thinkingLevel);
@@ -707,7 +651,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       };
     });
     void activateSessionWorkspace(loaded);
-    void get().refreshSubagentTree(sid);
+    void useSubagentStore.getState().refreshSubagentTree(sid);
     return loaded;
   },
 
@@ -726,7 +670,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     if (sid) {
       deletedSessionIds.set(sid, openSessionSeq);
       sessionDeltaBuffer.discard(sid);
-      subagentTreeEpoch.delete(sid);
+      useSubagentStore.getState().removeSession(sid);
       historyBySession.delete(sid);
       disposeBashJobPoller(sid);
       useBashJobsStore.getState().removeSession(sid);
@@ -745,7 +689,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       const nextAttention = { ...s.taskAttention };
       const nextActive = { ...s.activeRunSessionIds };
       const nextDrafts = removeSessionDraft(s.draftsBySession, sid);
-      const nextTrees = { ...s.subagentTrees };
       let nextThinkingDurations = s.thinkingDurationsByEntryId;
       for (const entryId of removedEntryIds) {
         if (nextThinkingDurations[entryId] !== undefined) {
@@ -760,11 +703,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         delete nextUnread[sid];
         delete nextAttention[sid];
         delete nextActive[sid];
-        for (const [treeKey, treeSnap] of Object.entries(nextTrees)) {
-          if (treeKey === sid || treeSnap.rootSessionId === sid) {
-            delete nextTrees[treeKey];
-          }
-        }
       }
       return {
         runStates: nextRuns,
@@ -772,7 +710,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         taskAttention: nextAttention,
         activeRunSessionIds: nextActive,
         draftsBySession: nextDrafts,
-        subagentTrees: nextTrees,
         ...(nextThinkingDurations !== s.thinkingDurationsByEntryId
           ? { thinkingDurationsByEntryId: nextThinkingDurations }
           : {}),
@@ -783,10 +720,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
               composerImages: hero?.images ?? [],
               sessionModifiedFiles: [],
               timelineUi: { ...DEFAULT_TIMELINE_UI },
-              subagentInspectorTarget:
-                sid && s.subagentInspectorTarget?.rootSessionId === sid
-                  ? null
-                  : s.subagentInspectorTarget,
               ...projectRunState(null, undefined),
             }
           : {}),
@@ -1842,25 +1775,12 @@ function handleStreamEvent(
     }
 
     case "subagentUpdated":
-      bumpSubagentTreeEpoch(originSessionId);
-      bumpSubagentTreeEpoch(ev.rootSessionId);
-      set((s) => ({
-        subagentTrees: {
-          ...s.subagentTrees,
-          [originSessionId]: {
-            rootSessionId: ev.rootSessionId,
-            running: ev.running,
-            limit: ev.limit,
-            subagents: ev.subagents,
-          },
-          [ev.rootSessionId]: {
-            rootSessionId: ev.rootSessionId,
-            running: ev.running,
-            limit: ev.limit,
-            subagents: ev.subagents,
-          },
-        },
-      }));
+      useSubagentStore.getState().updateSubagentTree(originSessionId, {
+        rootSessionId: ev.rootSessionId,
+        running: ev.running,
+        limit: ev.limit,
+        subagents: ev.subagents,
+      });
       break;
 
     case "subagentInboxAppended":
@@ -1917,7 +1837,7 @@ function handleStreamEvent(
         }
       }
       get().loadSessionList().catch(() => {});
-      get().refreshSubagentTree(originSessionId).catch(() => {});
+      useSubagentStore.getState().refreshSubagentTree(originSessionId).catch(() => {});
       break;
     }
   }
@@ -1938,16 +1858,6 @@ function handleStreamEvent(
       break;
     }
   }
-}
-
-// Per-session write version for `subagentTrees`; lets an in-flight refresh detect that a
-// newer snapshot (later refresh or push event) was written while it was waiting.
-let subagentTreeClock = 0;
-const subagentTreeEpoch = new Map<string, number>();
-function bumpSubagentTreeEpoch(sessionId: string): number {
-  const next = ++subagentTreeClock;
-  subagentTreeEpoch.set(sessionId, next);
-  return next;
 }
 
 function extractModifiedFiles(entries: DisplayEntry[]): string[] {

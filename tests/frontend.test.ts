@@ -154,6 +154,8 @@ import {
 import { renameSessionInState } from "../src/stores/sessionRenameEvents.ts";
 import { createSessionTimelineActions } from "../src/stores/sessionTimelineActions.ts";
 import { BUILTIN_TIMELINE_PLUGIN_ID, listBuiltinPlugins, mergeBuiltinPlugins, setBuiltinPluginEnabled } from "../src/lib/plugins.ts";
+import { createSubagentActions, type SubagentStoreState } from "../src/stores/subagentActions.ts";
+import type { SubagentTreeSnapshot } from "../src/types/ipc.ts";
 import {
   applySessionWorkspaceEvent,
   sessionWorkspaceAttention,
@@ -1445,6 +1447,110 @@ describe("built-in timeline plugin host", () => {
     await pending;
 
     assert.deepEqual(calls, [["priority", "first"], ["update", "first", view]]);
+  });
+});
+
+describe("subagent store", () => {
+  function createStoreHarness(api: Parameters<typeof createSubagentActions>[0]) {
+    let state: SubagentStoreState = {
+      subagentTrees: {},
+      subagentInspectorTarget: null,
+      openSubagentInspector: () => {},
+      closeSubagentInspector: () => {},
+      updateSubagentTree: () => {},
+      removeSession: () => {},
+      restoreSession: () => {},
+      refreshSubagentTree: async () => null,
+      interruptSubagent: async () => false,
+      sendSubagentMessage: async () => "",
+    };
+    const set = (
+      partial:
+        | Partial<SubagentStoreState>
+        | ((state: SubagentStoreState) => Partial<SubagentStoreState>)
+    ) => {
+      const next = typeof partial === "function" ? partial(state) : partial;
+      state = { ...state, ...next };
+    };
+    const get = () => state;
+    state = { ...state, ...createSubagentActions(api)(set, get) };
+    return {
+      get: () => state,
+      set,
+    };
+  }
+
+  it("does not let a delayed tree refresh overwrite a newer push update", async () => {
+    let resolveRefresh: ((snapshot: SubagentTreeSnapshot) => void) | undefined;
+    const harness = createStoreHarness({
+      subagentListTree: () => new Promise((resolve) => { resolveRefresh = resolve; }),
+      subagentInterrupt: async () => true,
+      subagentSendMessage: async () => "message-id",
+    });
+    const refresh = harness.get().refreshSubagentTree("child");
+    const latest = { rootSessionId: "root", running: 1, limit: 4, subagents: [] };
+
+    harness.get().updateSubagentTree("child", latest);
+    resolveRefresh?.({ rootSessionId: "root", running: 0, limit: 4, subagents: [] });
+    await refresh;
+
+    assert.deepEqual(harness.get().subagentTrees.root, latest);
+    assert.deepEqual(harness.get().subagentTrees.child, latest);
+  });
+
+  it("clears a deleted root tree and its inspector target", () => {
+    const harness = createStoreHarness({
+      subagentListTree: async () => ({ rootSessionId: "root", running: 0, limit: 4, subagents: [] }),
+      subagentInterrupt: async () => true,
+      subagentSendMessage: async () => "message-id",
+    });
+    const snapshot = { rootSessionId: "root", running: 1, limit: 4, subagents: [] };
+    harness.get().updateSubagentTree("root", snapshot);
+    harness.get().updateSubagentTree("child", snapshot);
+    harness.get().openSubagentInspector("root", "child");
+
+    harness.get().removeSession("root");
+
+    assert.deepEqual(harness.get().subagentTrees, {});
+    assert.equal(harness.get().subagentInspectorTarget, null);
+  });
+
+  it("does not restore a tree from a refresh that finishes after its session is deleted", async () => {
+    let resolveRefresh: ((snapshot: SubagentTreeSnapshot) => void) | undefined;
+    const harness = createStoreHarness({
+      subagentListTree: () => new Promise((resolve) => { resolveRefresh = resolve; }),
+      subagentInterrupt: async () => true,
+      subagentSendMessage: async () => "message-id",
+    });
+    const refresh = harness.get().refreshSubagentTree("root");
+
+    harness.get().removeSession("root");
+    resolveRefresh?.({ rootSessionId: "root", running: 0, limit: 4, subagents: [] });
+    await refresh;
+
+    assert.deepEqual(harness.get().subagentTrees, {});
+  });
+
+  it("does not restore a child tree after its root session is deleted", async () => {
+    let resolveRefresh: ((snapshot: SubagentTreeSnapshot) => void) | undefined;
+    const harness = createStoreHarness({
+      subagentListTree: () => new Promise((resolve) => { resolveRefresh = resolve; }),
+      subagentInterrupt: async () => true,
+      subagentSendMessage: async () => "message-id",
+    });
+    const refresh = harness.get().refreshSubagentTree("child");
+
+    harness.get().removeSession("root");
+    resolveRefresh?.({ rootSessionId: "root", running: 0, limit: 4, subagents: [] });
+    await refresh;
+    harness.get().updateSubagentTree("child", {
+      rootSessionId: "root",
+      running: 1,
+      limit: 4,
+      subagents: [],
+    });
+
+    assert.deepEqual(harness.get().subagentTrees, {});
   });
 });
 

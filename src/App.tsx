@@ -8,6 +8,7 @@ import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { usePluginStore } from "@/stores/usePluginStore";
 import { useSessionStore } from "@/stores/useSessionStore";
+import { useSubagentStore } from "@/stores/useSubagentStore";
 import { useUpdateStore } from "@/stores/useUpdateStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { api } from "@/lib/tauri";
@@ -77,7 +78,7 @@ export const App: React.FC = () => {
   const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
   const treeModalOpen = useAppStore((s) => s.treeModalOpen);
   const sessionImportOpen = useAppStore((s) => s.sessionImportOpen);
-  const subagentInspectorOpen = useSessionStore((s) => s.subagentInspectorTarget !== null);
+  const subagentInspectorOpen = useSubagentStore((s) => s.subagentInspectorTarget !== null);
   const updateModalOpen = useUpdateStore((s) => s.modalOpen);
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);

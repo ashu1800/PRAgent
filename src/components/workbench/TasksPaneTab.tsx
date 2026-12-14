@@ -1,6 +1,7 @@
 import React, { useMemo } from "react";
 import { Bot, CheckCircle2, ExternalLink, Loader2, OctagonX } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
+import { useSubagentStore } from "@/stores/useSubagentStore";
 import { useI18n } from "@/lib/i18n";
 import { appToast } from "@/lib/toast";
 import { bashCommandTitle } from "@/lib/agentHelpers";
@@ -18,11 +19,11 @@ export const TasksPaneTab: React.FC<{ visible: boolean }> = ({ visible }) => {
   const timelinePlugin = usePluginStore((s) => s.plugins.find((plugin) => plugin.id === BUILTIN_TIMELINE_PLUGIN_ID));
   const liveTools = useSessionStore((s) => s.liveTools);
   const liveInlineBash = useSessionStore((s) => s.liveInlineBash);
-  const subagentTree = useSessionStore((s) =>
-    s.current?.sessionId ? s.subagentTrees[s.current.sessionId] : undefined
+  const subagentTree = useSubagentStore((s) =>
+    sessionId ? s.subagentTrees[sessionId] : undefined
   );
-  const openSubagentInspector = useSessionStore((s) => s.openSubagentInspector);
-  const interruptSubagent = useSessionStore((s) => s.interruptSubagent);
+  const openSubagentInspector = useSubagentStore((s) => s.openSubagentInspector);
+  const interruptSubagent = useSubagentStore((s) => s.interruptSubagent);
   const { t } = useI18n();
 
   const backgroundTasks = useMemo(() => {

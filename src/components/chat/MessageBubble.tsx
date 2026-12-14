@@ -46,6 +46,7 @@ import { ProcessSegmentRow, toolCardPropsFor } from "./ProcessSegmentRow";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore, type LiveToolExec } from "@/stores/useSessionStore";
+import { useSubagentStore } from "@/stores/useSubagentStore";
 import { launchSendFlight } from "@/lib/sendFlight";
 import { useI18n } from "@/lib/i18n";
 import { appPrompt } from "@/components/ui/AppDialog";
@@ -120,7 +121,7 @@ const SubagentNoticeBubble: React.FC<SubagentNoticeBubbleProps> = ({
   sessionId,
 }) => {
   const [expanded, setExpanded] = useState(false);
-  const openSubagentInspector = useSessionStore((s) => s.openSubagentInspector);
+  const openSubagentInspector = useSubagentStore((s) => s.openSubagentInspector);
   const { t } = useI18n();
 
   return (
@@ -146,7 +147,7 @@ const SubagentNoticeBubble: React.FC<SubagentNoticeBubbleProps> = ({
               onClick={() =>
                 // The notice may render in a non-root session; inspector APIs need the root.
                 openSubagentInspector(
-                  useSessionStore.getState().subagentTrees[sessionId]?.rootSessionId ?? sessionId,
+                  useSubagentStore.getState().subagentTrees[sessionId]?.rootSessionId ?? sessionId,
                   childId
                 )
               }

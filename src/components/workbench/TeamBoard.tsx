@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, Clock, FolderLock, Link2, Users } from "lu
 import { useI18n } from "@/lib/i18n";
 import { taskReminderKey } from "@/lib/taskReminders";
 import { useSessionStore } from "@/stores/useSessionStore";
+import { useSubagentStore } from "@/stores/useSubagentStore";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { appToast } from "@/lib/toast";
 import type { TeamTaskView } from "@/types/ipc";
@@ -18,10 +19,10 @@ function statusOrder(task: TeamTaskView): number {
 export const TeamBoard: React.FC = () => {
   const current = useSessionStore((s) => s.current);
   const setTeamEnabled = useSessionStore((s) => s.setTeamEnabled);
-  const subagentTree = useSessionStore((s) =>
-    s.current?.sessionId ? s.subagentTrees[s.current.sessionId] : undefined
+  const subagentTree = useSubagentStore((s) =>
+    current?.sessionId ? s.subagentTrees[current.sessionId] : undefined
   );
-  const openSubagentInspector = useSessionStore((s) => s.openSubagentInspector);
+  const openSubagentInspector = useSubagentStore((s) => s.openSubagentInspector);
   const { t } = useI18n();
   const [toggling, setToggling] = useState(false);
   const [filter, setFilter] = useState<"all" | "active" | "blocked">("all");
