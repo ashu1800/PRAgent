@@ -108,6 +108,12 @@ import {
   selectDraftForNewSession,
 } from "../src/stores/sessionDraftLifecycle.ts";
 import {
+  appendCapped,
+  createSessionDeltaBuffer,
+  finalizeOpenThinking,
+  type DeltaRunState,
+} from "../src/stores/sessionDeltaBuffer.ts";
+import {
   adjustBottomSpacerForAutoCollapse,
   BOTTOM_SLACK_PX,
   bottomScrollTop,
@@ -508,6 +514,151 @@ describe("session draft lifecycle", () => {
       draftsBySession: drafts,
       draft: { text: "", images: [] },
     });
+  });
+});
+
+describe("session delta buffer", () => {
+  interface TestRunState extends DeltaRunState {}
+
+  function emptyRunState(): TestRunState {
+    return {
+      waitingForModel: true,
+      streaming: {
+        entryId: "entry",
+        parts: [],
+        startedAt: 0,
+        thinkingStartedAt: {},
+        thinkingDurationMs: {},
+        toolArgsBuffers: {},
+      },
+      liveTools: {},
+      liveInlineBash: null,
+    };
+  }
+
+  it("coalesces text deltas per frame and flushes sessions independently", () => {
+    const originalRequestAnimationFrame = globalThis.requestAnimationFrame;
+    const frames: FrameRequestCallback[] = [];
+    globalThis.requestAnimationFrame = (callback) => {
+      frames.push(callback);
+      return frames.length;
+    };
+    try {
+      const states: Record<string, TestRunState> = {
+        first: emptyRunState(),
+        second: emptyRunState(),
+      };
+      const buffer = createSessionDeltaBuffer<TestRunState>((sessionId, update) => {
+        states[sessionId] = update(states[sessionId]);
+      });
+
+      buffer.enqueueStreamDelta("first", "text", 0, "hel");
+      buffer.enqueueStreamDelta("first", "text", 0, "lo");
+      buffer.enqueueStreamDelta("second", "text", 0, "other");
+      assert.equal(frames.length, 1);
+      assert.deepEqual(states.first.streaming?.parts, []);
+
+      buffer.flush("first");
+      assert.deepEqual(states.first.streaming?.parts, [{ type: "text", text: "hello" }]);
+      assert.deepEqual(states.second.streaming?.parts, []);
+
+      frames[0](0);
+      assert.deepEqual(states.second.streaming?.parts, [{ type: "text", text: "other" }]);
+      assert.equal(states.first.waitingForModel, false);
+    } finally {
+      if (originalRequestAnimationFrame) {
+        globalThis.requestAnimationFrame = originalRequestAnimationFrame;
+      } else {
+        delete (globalThis as { requestAnimationFrame?: typeof requestAnimationFrame }).requestAnimationFrame;
+      }
+    }
+  });
+
+  it("discards buffered deltas and caps live output to the newest two million characters", () => {
+    const originalRequestAnimationFrame = globalThis.requestAnimationFrame;
+    const frames: FrameRequestCallback[] = [];
+    globalThis.requestAnimationFrame = (callback) => {
+      frames.push(callback);
+      return frames.length;
+    };
+    try {
+      const state = emptyRunState();
+      const buffer = createSessionDeltaBuffer<TestRunState>((_sessionId, update) => {
+        Object.assign(state, update(state));
+      });
+      buffer.enqueueStreamDelta("session", "text", 0, "discard me");
+      buffer.discard("session");
+      frames[0](0);
+      assert.deepEqual(state.streaming?.parts, []);
+      assert.equal(appendCapped("a".repeat(2_000_000), "bc"), "a".repeat(1_999_998) + "bc");
+    } finally {
+      if (originalRequestAnimationFrame) {
+        globalThis.requestAnimationFrame = originalRequestAnimationFrame;
+      } else {
+        delete (globalThis as { requestAnimationFrame?: typeof requestAnimationFrame }).requestAnimationFrame;
+      }
+    }
+  });
+
+  it("merges tool argument, tool output, and inline bash deltas", () => {
+    const originalRequestAnimationFrame = globalThis.requestAnimationFrame;
+    const frames: FrameRequestCallback[] = [];
+    globalThis.requestAnimationFrame = (callback) => {
+      frames.push(callback);
+      return frames.length;
+    };
+    try {
+      const state = emptyRunState();
+      state.streaming!.parts = [{
+        type: "toolCall",
+        id: "call-1",
+        name: "write_file",
+        arguments: {},
+      }];
+      state.liveTools["call-1"] = { arguments: {}, output: "old" };
+      state.liveInlineBash = { output: "bash" };
+      const buffer = createSessionDeltaBuffer<TestRunState>((_sessionId, update) => {
+        Object.assign(state, update(state));
+      });
+
+      buffer.enqueueStreamDelta("session", "toolArgs", 0, '{"path":"next.ts"}');
+      buffer.enqueueToolOutputDelta("session", "call-1", " output");
+      buffer.enqueueInlineBashDelta("session", " command");
+      buffer.flush("session");
+
+      assert.deepEqual(state.streaming?.parts[0], {
+        type: "toolCall",
+        id: "call-1",
+        name: "write_file",
+        arguments: { path: "next.ts" },
+      });
+      assert.deepEqual(state.liveTools["call-1"], {
+        arguments: { path: "next.ts" },
+        output: "old output",
+      });
+      assert.deepEqual(state.liveInlineBash, { output: "bash command" });
+      assert.equal(state.waitingForModel, false);
+    } finally {
+      if (originalRequestAnimationFrame) {
+        globalThis.requestAnimationFrame = originalRequestAnimationFrame;
+      } else {
+        delete (globalThis as { requestAnimationFrame?: typeof requestAnimationFrame }).requestAnimationFrame;
+      }
+    }
+  });
+
+  it("finalizes each unfinished thinking segment once", () => {
+    const streaming = {
+      entryId: "entry",
+      parts: [],
+      startedAt: 0,
+      thinkingStartedAt: { 0: 10, 1: 30 },
+      thinkingDurationMs: { 1: 5 },
+      toolArgsBuffers: {},
+    };
+    const durations = finalizeOpenThinking(streaming, 50);
+    assert.deepEqual(durations, { 0: 40, 1: 5 });
+    assert.equal(finalizeOpenThinking({ ...streaming, thinkingDurationMs: durations }, 60), durations);
   });
 });
 

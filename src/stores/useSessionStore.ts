@@ -5,7 +5,7 @@ import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useBashJobsStore } from "@/stores/useBashJobsStore";
 import { disposeBashJobPoller } from "@/hooks/useBashJobs";
-import { extractPartialToolArgs, normalizeWorkspacePathKey, stripAttachedFilesXml } from "@/lib/agentHelpers";
+import { normalizeWorkspacePathKey, stripAttachedFilesXml } from "@/lib/agentHelpers";
 import { mergePendingEntries } from "@/lib/chatTurns";
 import { applyContextUsage } from "@/lib/contextStats";
 import { appendTraceEvent, type TraceRow } from "@/lib/runTrace";
@@ -17,6 +17,12 @@ import {
 } from "@/lib/draftPersistence";
 import { installSessionDraftPersistence } from "@/stores/sessionDraftPersistence";
 import { createSessionDraftActions } from "@/stores/sessionDraftActions";
+import {
+  createSessionDeltaBuffer,
+  finalizeOpenThinking,
+  type StreamingAssistantState,
+} from "@/stores/sessionDeltaBuffer";
+export type { StreamingAssistantState } from "@/stores/sessionDeltaBuffer";
 import {
   appendQueuedInputToDraft,
   assignDraftToNewSession,
@@ -108,28 +114,6 @@ function buildAssistantEntry(
       timestamp: Date.now(),
     },
   };
-}
-
-const MAX_LIVE_OUTPUT_CHARS = 2_000_000;
-
-function appendCapped(existing: string, chunk: string): string {
-  if (chunk.length >= MAX_LIVE_OUTPUT_CHARS) {
-    return chunk.slice(-MAX_LIVE_OUTPUT_CHARS);
-  }
-  const next = existing + chunk;
-  return next.length > MAX_LIVE_OUTPUT_CHARS
-    ? next.slice(next.length - MAX_LIVE_OUTPUT_CHARS)
-    : next;
-}
-
-export interface StreamingAssistantState {
-  entryId: string;
-  parts: AssistantContentPart[];
-  startedAt: number;
-  firstTokenAt?: number;
-  thinkingStartedAt: Record<number, number>;
-  thinkingDurationMs: Record<number, number>;
-  toolArgsBuffers: Record<number, string>;
 }
 
 export interface SessionRunState {
@@ -899,7 +883,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     const isCurrent = cur?.sessionPath === sessionPath;
     if (sid) {
       deletedSessionIds.add(sid);
-      pendingDeltaBuckets.delete(sid);
+      sessionDeltaBuffer.discard(sid);
       subagentTreeEpoch.delete(sid);
       runFinishSeqBySession.delete(sid);
       disposeBashJobPoller(sid);
@@ -1274,7 +1258,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         );
       }
     } catch (e) {
-      pendingDeltaBuckets.delete(originSessionId);
+      sessionDeltaBuffer.discard(originSessionId);
       if (deletedSessionIds.has(originSessionId)) {
         throw e;
       }
@@ -1424,7 +1408,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         );
       });
     } catch (e) {
-      pendingDeltaBuckets.delete(originSessionId);
+      sessionDeltaBuffer.discard(originSessionId);
       if (deletedSessionIds.has(originSessionId)) throw e;
       const msg = e instanceof Error ? e.message : String(e);
       set((s) =>
@@ -1473,7 +1457,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         excludeFromContext,
         (ev) => {
           if (ev.type === "inlineBashDelta") {
-            enqueueInlineBashDelta(originSessionId, set, ev.delta);
+            sessionDeltaBuffer.enqueueInlineBashDelta(originSessionId, ev.delta);
           }
         }
       );
@@ -1501,7 +1485,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         ws.refreshGitDiff().catch(() => {});
       }
     } catch (e) {
-      pendingDeltaBuckets.delete(originSessionId);
+      sessionDeltaBuffer.discard(originSessionId);
       if (deletedSessionIds.has(originSessionId)) throw e;
       const msg = e instanceof Error ? e.message : String(e);
       set((s) =>
@@ -1571,7 +1555,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       })));
       return true;
     } catch (error) {
-      pendingDeltaBuckets.delete(originSessionId);
+      sessionDeltaBuffer.discard(originSessionId);
       if (deletedSessionIds.has(originSessionId)) throw error;
       const msg = error instanceof Error ? error.message : String(error);
       set((s) => updateSessionRun(s, originSessionId, (rs) => ({
@@ -1733,240 +1717,10 @@ type StoreSetter = (
   partial: Partial<SessionStoreState> | ((s: SessionStoreState) => Partial<SessionStoreState>)
 ) => void;
 
-interface PendingDeltaBucket {
-  set: StoreSetter;
-  text: Map<number, string>;
-  thinking: Map<number, string>;
-  toolArgs: Map<number, string>;
-  toolOutput: Map<string, string>;
-  inlineBashOutput: string;
-  firstTokenAt: number;
-}
-
-const pendingDeltaBuckets = new Map<string, PendingDeltaBucket>();
-let pendingDeltaRaf: number | null = null;
-
-function finalizeOpenThinking(
-  streaming: StreamingAssistantState,
-  now: number
-): Record<number, number> {
-  let nextDurations = streaming.thinkingDurationMs;
-  for (const [rawIdx, started] of Object.entries(streaming.thinkingStartedAt)) {
-    const idx = Number(rawIdx);
-    if (nextDurations[idx] === undefined) {
-      if (nextDurations === streaming.thinkingDurationMs) {
-        nextDurations = { ...streaming.thinkingDurationMs };
-      }
-      nextDurations[idx] = Math.max(0, now - started);
-    }
-  }
-  return nextDurations;
-}
-
-function flushSessionDeltas(sessionId?: string) {
-  const keys = sessionId ? [sessionId] : Array.from(pendingDeltaBuckets.keys());
-  for (const sid of keys) {
-    const bucket = pendingDeltaBuckets.get(sid);
-    if (!bucket) continue;
-    pendingDeltaBuckets.delete(sid);
-    if (
-      bucket.text.size === 0 &&
-      bucket.thinking.size === 0 &&
-      bucket.toolArgs.size === 0 &&
-      bucket.toolOutput.size === 0 &&
-      bucket.inlineBashOutput.length === 0
-    ) {
-      continue;
-    }
-    bucket.set((s) =>
-      updateSessionRun(s, sid, (rs) => {
-        let nextStreaming = rs.streaming;
-        let nextLiveTools = rs.liveTools;
-        const hasStreamDeltas =
-          bucket.text.size > 0 || bucket.thinking.size > 0 || bucket.toolArgs.size > 0;
-        if (hasStreamDeltas && rs.streaming) {
-          const now = Date.now();
-          const parts = [...rs.streaming.parts];
-          let nextThinkingStartedAt = rs.streaming.thinkingStartedAt;
-          let hasNonEmptyTextDelta = false;
-          for (const [idx, delta] of bucket.text) {
-            if (delta.length > 0) hasNonEmptyTextDelta = true;
-            const existing = parts[idx];
-            if (existing && existing.type === "text") {
-              parts[idx] = { type: "text", text: existing.text + delta };
-            } else {
-              parts[idx] = { type: "text", text: delta };
-            }
-          }
-          for (const [idx, delta] of bucket.thinking) {
-            if (nextThinkingStartedAt[idx] === undefined) {
-              if (nextThinkingStartedAt === rs.streaming.thinkingStartedAt) {
-                nextThinkingStartedAt = { ...rs.streaming.thinkingStartedAt };
-              }
-              nextThinkingStartedAt[idx] = bucket.firstTokenAt || now;
-            }
-            const existing = parts[idx];
-            if (existing && existing.type === "thinking") {
-              parts[idx] = { ...existing, thinking: existing.thinking + delta };
-            } else {
-              parts[idx] = { type: "thinking", thinking: delta };
-            }
-          }
-          let toolArgsBuffers = rs.streaming.toolArgsBuffers;
-          if (bucket.toolArgs.size > 0) {
-            toolArgsBuffers = { ...toolArgsBuffers };
-            for (const [idx, chunk] of bucket.toolArgs) {
-              const nextBuf = (toolArgsBuffers[idx] || "") + chunk;
-              toolArgsBuffers[idx] = nextBuf;
-              const part = parts[idx];
-              if (part && part.type === "toolCall") {
-                const partial = extractPartialToolArgs(nextBuf);
-                const partialKeys = Object.keys(partial);
-                if (partialKeys.length > 0) {
-                  let changed = false;
-                  for (const k of partialKeys) {
-                    if (part.arguments[k] !== partial[k]) {
-                      changed = true;
-                      break;
-                    }
-                  }
-                  if (changed) {
-                    const mergedArgs = { ...part.arguments, ...partial };
-                    parts[idx] = { ...part, arguments: mergedArgs };
-                    const existingTool = nextLiveTools[part.id];
-                    if (existingTool) {
-                      if (nextLiveTools === rs.liveTools) {
-                        nextLiveTools = { ...rs.liveTools };
-                      }
-                      nextLiveTools[part.id] = {
-                        ...existingTool,
-                        arguments: mergedArgs,
-                      };
-                    }
-                  }
-                }
-              }
-            }
-          }
-          const baseStreaming: StreamingAssistantState = {
-            ...rs.streaming,
-            parts,
-            thinkingStartedAt: nextThinkingStartedAt,
-            firstTokenAt: rs.streaming.firstTokenAt ?? bucket.firstTokenAt,
-            toolArgsBuffers,
-          };
-          const thinkingDurationMs = hasNonEmptyTextDelta
-            ? finalizeOpenThinking(baseStreaming, now)
-            : baseStreaming.thinkingDurationMs;
-          nextStreaming = {
-            ...baseStreaming,
-            thinkingDurationMs,
-          };
-        }
-
-        if (bucket.toolOutput.size > 0) {
-          for (const [toolCallId, chunk] of bucket.toolOutput) {
-            const existing = nextLiveTools[toolCallId];
-            if (!existing) continue;
-            if (nextLiveTools === rs.liveTools) {
-              nextLiveTools = { ...rs.liveTools };
-            }
-            nextLiveTools[toolCallId] = {
-              ...existing,
-              output: appendCapped(existing.output, chunk),
-            };
-          }
-        }
-
-        let nextInlineBash = rs.liveInlineBash;
-        if (bucket.inlineBashOutput.length > 0 && rs.liveInlineBash) {
-          nextInlineBash = {
-            ...rs.liveInlineBash,
-            output: appendCapped(rs.liveInlineBash.output, bucket.inlineBashOutput),
-          };
-        }
-
-        if (
-          nextStreaming === rs.streaming &&
-          nextLiveTools === rs.liveTools &&
-          nextInlineBash === rs.liveInlineBash
-        ) {
-          return rs;
-        }
-
-        return {
-          ...rs,
-          waitingForModel: hasStreamDeltas ? false : rs.waitingForModel,
-          streaming: nextStreaming,
-          liveTools: nextLiveTools,
-          liveInlineBash: nextInlineBash,
-        };
-      })
-    );
-  }
-}
-
-function getOrCreateDeltaBucket(sessionId: string, set: StoreSetter): PendingDeltaBucket {
-  let bucket = pendingDeltaBuckets.get(sessionId);
-  if (!bucket) {
-    bucket = {
-      set,
-      text: new Map(),
-      thinking: new Map(),
-      toolArgs: new Map(),
-      toolOutput: new Map(),
-      inlineBashOutput: "",
-      firstTokenAt: Date.now(),
-    };
-    pendingDeltaBuckets.set(sessionId, bucket);
-  } else {
-    bucket.set = set;
-  }
-  return bucket;
-}
-
-function scheduleDeltaFlush(sessionId: string) {
-  if (typeof requestAnimationFrame !== "function") {
-    flushSessionDeltas(sessionId);
-    return;
-  }
-  if (pendingDeltaRaf === null) {
-    pendingDeltaRaf = requestAnimationFrame(() => {
-      pendingDeltaRaf = null;
-      flushSessionDeltas();
-    });
-  }
-}
-
-function enqueueStreamDelta(
-  sessionId: string,
-  set: StoreSetter,
-  kind: "text" | "thinking" | "toolArgs",
-  contentIndex: number,
-  chunk: string
-) {
-  const bucket = getOrCreateDeltaBucket(sessionId, set);
-  const targetMap = bucket[kind];
-  targetMap.set(contentIndex, (targetMap.get(contentIndex) || "") + chunk);
-  scheduleDeltaFlush(sessionId);
-}
-
-function enqueueToolOutputDelta(
-  sessionId: string,
-  set: StoreSetter,
-  toolCallId: string,
-  chunk: string
-) {
-  const bucket = getOrCreateDeltaBucket(sessionId, set);
-  bucket.toolOutput.set(toolCallId, (bucket.toolOutput.get(toolCallId) || "") + chunk);
-  scheduleDeltaFlush(sessionId);
-}
-
-function enqueueInlineBashDelta(sessionId: string, set: StoreSetter, chunk: string) {
-  const bucket = getOrCreateDeltaBucket(sessionId, set);
-  bucket.inlineBashOutput += chunk;
-  scheduleDeltaFlush(sessionId);
-}
+const sessionDeltaBuffer = createSessionDeltaBuffer<SessionRunState>((sessionId, updater) => {
+  useSessionStore.setState((state) => updateSessionRun(state, sessionId, updater));
+});
+const { flush: flushSessionDeltas } = sessionDeltaBuffer;
 
 function resolveSessionLabel(get: () => SessionStoreState, sessionId: string): string {
   const st = get();
@@ -2000,19 +1754,19 @@ function handleStreamEvent(
     }
   }
   if (ev.type === "textDelta") {
-    enqueueStreamDelta(originSessionId, set, "text", ev.contentIndex, ev.delta);
+    sessionDeltaBuffer.enqueueStreamDelta(originSessionId, "text", ev.contentIndex, ev.delta);
     return;
   }
   if (ev.type === "thinkingDelta") {
-    enqueueStreamDelta(originSessionId, set, "thinking", ev.contentIndex, ev.delta);
+    sessionDeltaBuffer.enqueueStreamDelta(originSessionId, "thinking", ev.contentIndex, ev.delta);
     return;
   }
   if (ev.type === "toolCallArgsDelta") {
-    enqueueStreamDelta(originSessionId, set, "toolArgs", ev.contentIndex, ev.partialJson);
+    sessionDeltaBuffer.enqueueStreamDelta(originSessionId, "toolArgs", ev.contentIndex, ev.partialJson);
     return;
   }
   if (ev.type === "toolExecOutputDelta") {
-    enqueueToolOutputDelta(originSessionId, set, ev.toolCallId, ev.chunk);
+    sessionDeltaBuffer.enqueueToolOutputDelta(originSessionId, ev.toolCallId, ev.chunk);
     return;
   }
 
