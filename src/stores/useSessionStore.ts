@@ -12,11 +12,10 @@ import { appendTraceEvent, type TraceRow } from "@/lib/runTrace";
 import { notifySessionAttention } from "@/lib/notifications";
 import {
   HERO_DRAFT_KEY,
-  flushDraftSave,
   loadPersistedDrafts,
-  scheduleDraftSave,
   type DraftSnapshot,
 } from "@/lib/draftPersistence";
+import { installSessionDraftPersistence } from "@/stores/sessionDraftPersistence";
 import { goalBlocker, teamBlockers, timelineBlockers, updateTaskAttention, type TaskAttention, type TaskReminderItem, type TaskReminderTarget } from "@/lib/taskReminders";
 import type {
   AgentStreamEvent,
@@ -144,11 +143,6 @@ export interface SessionRunState {
   pendingEntries: DisplayEntry[];
 }
 
-interface DraftState {
-  text: string;
-  images: ImageAttachment[];
-}
-
 function hasUserPrompt(entries: DisplayEntry[] | undefined): boolean {
   return Boolean(
     entries?.some(
@@ -257,7 +251,7 @@ interface SessionStoreState {
   unreadCounts: Record<string, number>;
   taskAttention: Record<string, TaskAttention>;
   activeRunSessionIds: Record<string, boolean>;
-  draftsBySession: Record<string, DraftState>;
+  draftsBySession: Record<string, DraftSnapshot>;
   draftAutoSaveFailed: boolean;
   composerDraft: string;
   composerImages: ImageAttachment[];
@@ -309,7 +303,7 @@ interface SessionStoreState {
     maxGoalRounds?: number
   ) => Promise<GoalState | null>;
   switchBranch: (targetEntryId: string, summarizeAbandoned: boolean, requiredEntryId?: string) => Promise<SessionLoadedState | undefined>;
-  forkFrom: (entryId: string, draft?: DraftState, worktreeRevision?: string) => Promise<void>;
+  forkFrom: (entryId: string, draft?: DraftSnapshot, worktreeRevision?: string) => Promise<void>;
   setLabel: (targetId: string, label: string | null) => Promise<void>;
   /** Mirrors a per-session purge change made through the purge panel or `/purge`. */
   setSessionPurge: (sessionId: string, purge: SessionPurgeState) => void;
@@ -1781,43 +1775,7 @@ useSessionStore.subscribe((state, previous) => {
   if (next !== state.taskAttention) useSessionStore.setState({ taskAttention: next });
 });
 
-// --- Draft persistence -------------------------------------------------------
-// `draftsBySession` is the single source of truth for unsent text; mirror it to
-// localStorage so closing the window (or a crash) no longer discards a long prompt.
-// Restored drafts keep their persisted edit time so the maxDrafts cut in the
-// persistence layer orders them the same way after a restart.
-const draftUpdatedAt: Record<string, number> = {};
-for (const key of Object.keys(restoredDrafts)) {
-  draftUpdatedAt[key] = restored.updatedAt[key] ?? Date.now();
-}
-
-useSessionStore.subscribe((state, previous) => {
-  if (state.draftsBySession === previous.draftsBySession) return;
-  const now = Date.now();
-  for (const key of Object.keys(state.draftsBySession)) {
-    const next = state.draftsBySession[key];
-    const prev = previous.draftsBySession[key];
-    if (!prev || prev.text !== next.text || prev.images !== next.images) {
-      draftUpdatedAt[key] = now;
-    }
-  }
-  for (const key of Object.keys(previous.draftsBySession)) {
-    if (!(key in state.draftsBySession)) delete draftUpdatedAt[key];
-  }
-  scheduleDraftSave(state.draftsBySession, draftUpdatedAt, (success) => {
-    if (useSessionStore.getState().draftAutoSaveFailed !== !success) {
-      useSessionStore.setState({ draftAutoSaveFailed: !success });
-    }
-  });
-});
-
-if (typeof window !== "undefined") {
-  window.addEventListener("beforeunload", flushDraftSave);
-  window.addEventListener("pagehide", flushDraftSave);
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden") flushDraftSave();
-  });
-}
+installSessionDraftPersistence(useSessionStore, restored.updatedAt);
 
 type StoreSetter = (
   partial: Partial<SessionStoreState> | ((s: SessionStoreState) => Partial<SessionStoreState>)
