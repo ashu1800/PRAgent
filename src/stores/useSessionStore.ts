@@ -57,6 +57,7 @@ import {
   startToolExecution,
 } from "@/stores/sessionToolEvents";
 import { appendLoadedSessionEntry, appendPendingSessionEntry } from "@/stores/sessionEntryEvents";
+import { renameSessionInState } from "@/stores/sessionRenameEvents";
 import { applySessionInteractionEvent, updatePlanMode } from "@/stores/sessionInteractionEvents";
 import {
   finishSessionRun,
@@ -2002,15 +2003,7 @@ function handleStreamEvent(
       break;
 
     case "sessionRenamed":
-      set((s) => ({
-        current:
-          s.current && s.current.sessionId === ev.sessionId
-            ? { ...s.current, name: ev.name }
-            : s.current,
-        sessions: s.sessions.map((item) =>
-          item.sessionId === ev.sessionId ? { ...item, name: ev.name } : item
-        ),
-      }));
+      set((s) => renameSessionInState(s, ev.sessionId, ev.name));
       break;
 
     case "runFinished": {

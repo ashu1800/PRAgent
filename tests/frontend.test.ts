@@ -150,6 +150,7 @@ import {
   appendLoadedSessionEntry,
   appendPendingSessionEntry,
 } from "../src/stores/sessionEntryEvents.ts";
+import { renameSessionInState } from "../src/stores/sessionRenameEvents.ts";
 import {
   adjustBottomSpacerForAutoCollapse,
   BOTTOM_SLACK_PX,
@@ -1179,6 +1180,36 @@ describe("session entry events", () => {
     assert.deepEqual(loaded.linearEntries, [entry]);
     assert.deepEqual(loaded.recoveredInputs?.map((input) => input.id), ["entry-2"]);
     assert.equal(appendLoadedSessionEntry(loaded, entry), loaded);
+  });
+});
+
+describe("session rename events", () => {
+  it("updates the matching open session and list summary only", () => {
+    const current = {
+      sessionId: "session-1",
+      sessionPath: "session-1.jsonl",
+      cwd: ".",
+      activeLeafId: null,
+      activeProvider: "provider",
+      activeModelId: "model",
+      thinkingLevel: "off",
+      planMode: false,
+      linearEntries: [],
+      totalEntries: 0,
+      contextStats: { contextWindow: 100, usedTokens: 0, usage: [] },
+    };
+    const firstSummary = { sessionId: "session-1", sessionPath: "session-1.jsonl", previewText: "old" };
+    const otherSummary = { sessionId: "session-2", sessionPath: "session-2.jsonl", previewText: "other" };
+    const state = { current, sessions: [firstSummary, otherSummary] };
+    const renamed = renameSessionInState(state, "session-1", "Renamed");
+    assert.equal(renamed.current?.name, "Renamed");
+    assert.equal(renamed.sessions[0].name, "Renamed");
+    assert.equal(renamed.sessions[1], otherSummary);
+
+    const background = renameSessionInState(state, "session-2", "Background");
+    assert.equal(background.current, current);
+    assert.equal(background.sessions[1].name, "Background");
+    assert.equal(renameSessionInState(state, "missing", "No-op"), state);
   });
 });
 
