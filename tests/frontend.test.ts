@@ -99,6 +99,11 @@ import {
   writePersistedDrafts,
 } from "../src/lib/draftPersistence.ts";
 import {
+  hasUserPrompt,
+  preserveDraftAsHero,
+  selectDraftForNewSession,
+} from "../src/stores/sessionDraftLifecycle.ts";
+import {
   adjustBottomSpacerForAutoCollapse,
   BOTTOM_SLACK_PX,
   bottomScrollTop,
@@ -372,6 +377,74 @@ describe("draft persistence", () => {
     } finally {
       delete (globalThis as Record<string, unknown>).window;
     }
+  });
+});
+
+describe("session draft lifecycle", () => {
+  const message = (role: "user" | "assistant") => ({
+    kind: "message" as const,
+    id: role,
+    timestamp: "2026-12-14T00:00:00.000Z",
+    message: role === "user"
+      ? { role, content: [{ type: "text" as const, text: "prompt" }], timestamp: 0 }
+      : {
+          role,
+          content: [{ type: "text" as const, text: "reply" }],
+          api: "openai" as const,
+          provider: "test",
+          model: "test-model",
+          timestamp: 0,
+        },
+  });
+
+  it("recognizes user messages as the point where a session owns its history", () => {
+    assert.equal(hasUserPrompt([message("assistant")]), false);
+    assert.equal(hasUserPrompt([message("assistant"), message("user")]), true);
+    assert.equal(hasUserPrompt(undefined), false);
+  });
+
+  it("carries an untouched session draft before falling back to the hero draft", () => {
+    const sessionDraft = { text: "session text", images: [] };
+    const heroDraft = { text: "hero text", images: [] };
+    assert.equal(selectDraftForNewSession({
+      sessionId: "s1",
+      hasUserPrompt: false,
+      draft: sessionDraft,
+    }, heroDraft), sessionDraft);
+    assert.equal(selectDraftForNewSession({
+      sessionId: "s1",
+      hasUserPrompt: true,
+      draft: sessionDraft,
+    }, heroDraft), heroDraft);
+    assert.equal(selectDraftForNewSession({
+      sessionId: "s1",
+      hasUserPrompt: false,
+      draft: { text: "", images: [] },
+    }, heroDraft), heroDraft);
+    const imageOnlyDraft = { text: "", images: [{ data: "image", mimeType: "image/png" }] };
+    assert.equal(selectDraftForNewSession({
+      sessionId: "s1",
+      hasUserPrompt: false,
+      draft: imageOnlyDraft,
+    }, heroDraft), imageOnlyDraft);
+  });
+
+  it("preserves only a non-empty draft from a different untouched session", () => {
+    const draft = { text: "unsent", images: [] };
+    const drafts = { s1: draft };
+    const emptyDrafts = {};
+    const previous = { sessionId: "s1", entries: [] };
+    const preserved = preserveDraftAsHero(drafts, previous, "s2", "", []);
+    assert.equal(preserved[HERO_DRAFT_KEY], draft);
+    const mirroredDraft = { text: "composer mirror", images: [] };
+    const preservedMirror = preserveDraftAsHero({}, previous, "s2", mirroredDraft.text, mirroredDraft.images);
+    assert.deepEqual(preservedMirror[HERO_DRAFT_KEY], mirroredDraft);
+    assert.equal(preserveDraftAsHero(drafts, previous, "s1", "", []), drafts);
+    assert.equal(preserveDraftAsHero(drafts, {
+      sessionId: "s1",
+      entries: [message("user")],
+    }, "s2", "", []), drafts);
+    assert.equal(preserveDraftAsHero(emptyDrafts, previous, "s2", "", []), emptyDrafts);
   });
 });
 

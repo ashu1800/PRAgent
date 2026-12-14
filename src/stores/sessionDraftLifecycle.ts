@@ -1,0 +1,57 @@
+import type { DraftSnapshot } from "../lib/draftPersistence.ts";
+import { HERO_DRAFT_KEY } from "../lib/draftPersistence.ts";
+import type { DisplayEntry, ImageAttachment } from "../types/ipc.ts";
+
+interface PreviousDraftSession {
+  sessionId: string;
+  hasUserPrompt: boolean;
+  draft?: DraftSnapshot;
+}
+
+export function hasUserPrompt(entries: DisplayEntry[] | undefined): boolean {
+  return Boolean(
+    entries?.some(
+      (entry) => entry.kind === "message" && entry.message.role === "user",
+    ),
+  );
+}
+
+/** Carries an untouched new-session draft forward, falling back to the hero draft. */
+export function selectDraftForNewSession(
+  previous: PreviousDraftSession | null,
+  heroDraft: DraftSnapshot | undefined,
+): DraftSnapshot | undefined {
+  if (
+    previous &&
+    !previous.hasUserPrompt &&
+    (previous.draft?.text || previous.draft?.images.length)
+  ) {
+    return previous.draft;
+  }
+  return heroDraft;
+}
+
+/** Preserves a draft from an untouched session when navigating to another session. */
+export function preserveDraftAsHero(
+  drafts: Record<string, DraftSnapshot>,
+  previous: { sessionId: string; entries: DisplayEntry[] } | null,
+  nextSessionId: string,
+  composerDraft: string,
+  composerImages: ImageAttachment[],
+): Record<string, DraftSnapshot> {
+  if (
+    !previous ||
+    previous.sessionId === nextSessionId ||
+    hasUserPrompt(previous.entries)
+  ) {
+    return drafts;
+  }
+
+  const previousDraft = drafts[previous.sessionId] ?? {
+    text: composerDraft,
+    images: composerImages,
+  };
+  if (!previousDraft.text && previousDraft.images.length === 0) return drafts;
+
+  return { ...drafts, [HERO_DRAFT_KEY]: previousDraft };
+}

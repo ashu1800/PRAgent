@@ -17,6 +17,7 @@ import {
 } from "@/lib/draftPersistence";
 import { installSessionDraftPersistence } from "@/stores/sessionDraftPersistence";
 import { createSessionDraftActions } from "@/stores/sessionDraftActions";
+import { hasUserPrompt, preserveDraftAsHero, selectDraftForNewSession } from "@/stores/sessionDraftLifecycle";
 import { goalBlocker, teamBlockers, timelineBlockers, updateTaskAttention, type TaskAttention, type TaskReminderItem, type TaskReminderTarget } from "@/lib/taskReminders";
 import type {
   AgentStreamEvent,
@@ -142,14 +143,6 @@ export interface SessionRunState {
   pendingToolApproval: PendingToolApproval | null;
   pendingUserQuestion: PendingUserQuestion | null;
   pendingEntries: DisplayEntry[];
-}
-
-function hasUserPrompt(entries: DisplayEntry[] | undefined): boolean {
-  return Boolean(
-    entries?.some(
-      (entry) => entry.kind === "message" && entry.message.role === "user"
-    )
-  );
 }
 
 function createEmptyRunState(): SessionRunState {
@@ -742,12 +735,16 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           images: get().composerImages,
         }
       : undefined;
-    const pendingDraft =
-      previous &&
-      !hasUserPrompt(previous.linearEntries) &&
-      (previousDraft?.text || previousDraft?.images.length)
-        ? previousDraft
-        : heroDraft;
+    const pendingDraft = selectDraftForNewSession(
+      previous
+        ? {
+            sessionId: previous.sessionId,
+            hasUserPrompt: hasUserPrompt(previous.linearEntries),
+            draft: previousDraft,
+          }
+        : null,
+      heroDraft,
+    );
     const loaded = await api.sessionCreate(
       project,
       targetProvider,
@@ -850,19 +847,15 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           : { ...loaded, linearEntries: mergedEntries };
       const nextDrafts = { ...s.draftsBySession };
       const previous = s.current;
-      if (
-        previous &&
-        previous.sessionId !== sid &&
-        !hasUserPrompt(previous.linearEntries)
-      ) {
-        const previousDraft = nextDrafts[previous.sessionId] ?? {
-          text: s.composerDraft,
-          images: s.composerImages,
-        };
-        if (previousDraft.text || previousDraft.images.length) {
-          nextDrafts[HERO_DRAFT_KEY] = previousDraft;
-        }
-      }
+      const draftsWithHero = preserveDraftAsHero(
+        nextDrafts,
+        previous
+          ? { sessionId: previous.sessionId, entries: previous.linearEntries }
+          : null,
+        sid,
+        s.composerDraft,
+        s.composerImages,
+      );
       const draft = nextDrafts[sid];
       const nextUnread = s.unreadCounts[sid] ? { ...s.unreadCounts } : s.unreadCounts;
       if (nextUnread !== s.unreadCounts) delete nextUnread[sid];
@@ -876,7 +869,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       return {
         current: mergedLoaded,
         sessions: nextSessions,
-        draftsBySession: nextDrafts,
+        draftsBySession: draftsWithHero,
         unreadCounts: nextUnread,
         composerDraft: draft?.text ?? "",
         composerImages: draft?.images ?? [],
