@@ -50,6 +50,7 @@ import {
   removeSessionDraft,
   selectDraftForNewSession,
 } from "@/stores/sessionDraftLifecycle";
+import { readyToolCall, startToolCall, startToolExecution } from "@/stores/sessionToolEvents";
 import {
   goalBlocker,
   teamBlockers,
@@ -1764,83 +1765,30 @@ function handleStreamEvent(
 
     case "toolCallStart":
       set((s) =>
-        updateSessionRun(s, originSessionId, (rs) => {
-          if (!rs.streaming) return rs;
-          const parts = [...rs.streaming.parts];
-          parts[ev.contentIndex] = {
-            type: "toolCall",
-            id: ev.toolCallId,
-            name: ev.toolName,
-            arguments: {},
-          };
-          const now = Date.now();
-          return {
-            ...rs,
-            waitingForModel: false,
-            streaming: {
-              ...rs.streaming,
-              parts,
-              thinkingDurationMs: finalizeOpenThinking(rs.streaming, now),
-              firstTokenAt: rs.streaming.firstTokenAt ?? now,
-              toolArgsBuffers: { ...rs.streaming.toolArgsBuffers, [ev.contentIndex]: "" },
-            },
-            liveTools: {
-              ...rs.liveTools,
-              [ev.toolCallId]: {
-                toolCallId: ev.toolCallId,
-                toolName: ev.toolName,
-                arguments: {},
-                status: "streamingArgs",
-                output: "",
-                startedAt: now,
-              },
-            },
-          };
-        })
+        updateSessionRun(s, originSessionId, (rs) => startToolCall(
+          rs,
+          ev.contentIndex,
+          ev.toolCallId,
+          ev.toolName,
+          Date.now(),
+        ))
       );
       break;
 
     case "toolCallReady":
       set((s) =>
-        updateSessionRun(s, originSessionId, (rs) => {
-          const nextTools = { ...rs.liveTools };
-          const existing = nextTools[ev.toolCallId];
-          if (existing) {
-            nextTools[ev.toolCallId] = { ...existing, arguments: ev.arguments };
-          }
-          if (!rs.streaming) return { ...rs, liveTools: nextTools };
-          const parts = rs.streaming.parts.map((p) =>
-            p && p.type === "toolCall" && p.id === ev.toolCallId
-              ? { ...p, arguments: ev.arguments }
-              : p
-          );
-          return { ...rs, liveTools: nextTools, streaming: { ...rs.streaming, parts } };
-        })
+        updateSessionRun(s, originSessionId, (rs) => readyToolCall(rs, ev.toolCallId, ev.arguments))
       );
       break;
 
     case "toolExecStart":
       set((s) =>
-        updateSessionRun(s, originSessionId, (rs) => {
-          const existing = rs.liveTools[ev.toolCallId] || {
-            toolCallId: ev.toolCallId,
-            toolName: ev.toolName,
-            arguments: {},
-            output: "",
-          };
-          return {
-            ...rs,
-            waitingForModel: false,
-            liveTools: {
-              ...rs.liveTools,
-              [ev.toolCallId]: {
-                ...existing,
-                status: "running",
-                startedAt: existing.startedAt ?? Date.now(),
-              },
-            },
-          };
-        })
+        updateSessionRun(s, originSessionId, (rs) => startToolExecution(
+          rs,
+          ev.toolCallId,
+          ev.toolName,
+          Date.now(),
+        ))
       );
       break;
 

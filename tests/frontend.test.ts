@@ -122,6 +122,11 @@ import {
   projectRunState,
 } from "../src/stores/sessionRunState.ts";
 import {
+  readyToolCall,
+  startToolCall,
+  startToolExecution,
+} from "../src/stores/sessionToolEvents.ts";
+import {
   adjustBottomSpacerForAutoCollapse,
   BOTTOM_SLACK_PX,
   bottomScrollTop,
@@ -712,6 +717,87 @@ describe("session run state", () => {
     assert.equal(projected.steeringQueue, state.steeringQueue);
     assert.equal("trace" in projected, false);
     assert.equal("pendingEntries" in projected, false);
+  });
+});
+
+describe("session tool event transitions", () => {
+  it("starts a streamed tool call and finalizes open thinking", () => {
+    const state = createEmptyRunState();
+    state.waitingForModel = true;
+    state.streaming = {
+      entryId: "entry",
+      parts: [{ type: "thinking", thinking: "reasoning" }],
+      startedAt: 10,
+      thinkingStartedAt: { 0: 20 },
+      thinkingDurationMs: {},
+      toolArgsBuffers: {},
+    };
+
+    const next = startToolCall(state, 1, "call-1", "write_file", 45);
+    assert.equal(next.waitingForModel, false);
+    assert.equal(next.streaming?.firstTokenAt, 45);
+    assert.deepEqual(next.streaming?.thinkingDurationMs, { 0: 25 });
+    assert.deepEqual(next.streaming?.parts[1], {
+      type: "toolCall",
+      id: "call-1",
+      name: "write_file",
+      arguments: {},
+    });
+    assert.equal(next.liveTools["call-1"].status, "streamingArgs");
+    assert.equal(next.liveTools["call-1"].startedAt, 45);
+  });
+
+  it("updates ready arguments in both live tool and stream content", () => {
+    const state = createEmptyRunState();
+    state.streaming = {
+      entryId: "entry",
+      parts: [{ type: "toolCall", id: "call-1", name: "write_file", arguments: {} }],
+      startedAt: 1,
+      thinkingStartedAt: {},
+      thinkingDurationMs: {},
+      toolArgsBuffers: { 0: '{"path":"file.ts"}' },
+    };
+    state.liveTools["call-1"] = {
+      toolCallId: "call-1",
+      toolName: "write_file",
+      arguments: {},
+      status: "streamingArgs",
+      output: "",
+    };
+
+    const ready = readyToolCall(state, "call-1", { path: "file.ts" });
+    assert.deepEqual(ready.streaming?.parts[0], {
+      type: "toolCall",
+      id: "call-1",
+      name: "write_file",
+      arguments: { path: "file.ts" },
+    });
+    assert.deepEqual(ready.liveTools["call-1"].arguments, { path: "file.ts" });
+    const withoutStream = readyToolCall({ ...state, streaming: null }, "missing", { ok: true });
+    assert.equal(withoutStream.streaming, null);
+    assert.equal(withoutStream.liveTools.missing, undefined);
+  });
+
+  it("starts tool execution while preserving existing start time and output", () => {
+    const state = createEmptyRunState();
+    state.waitingForModel = true;
+    state.liveTools.call = {
+      toolCallId: "call",
+      toolName: "bash",
+      arguments: { command: "pwd" },
+      status: "streamingArgs",
+      output: "partial",
+      startedAt: 20,
+    };
+    const running = startToolExecution(state, "call", "bash", 40);
+    assert.equal(running.waitingForModel, false);
+    assert.equal(running.liveTools.call.status, "running");
+    assert.equal(running.liveTools.call.startedAt, 20);
+    assert.equal(running.liveTools.call.output, "partial");
+
+    const missing = startToolExecution(createEmptyRunState(), "new", "custom", 50);
+    assert.equal(missing.liveTools.new.status, "running");
+    assert.equal(missing.liveTools.new.startedAt, 50);
   });
 });
 
