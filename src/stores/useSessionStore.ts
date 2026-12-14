@@ -19,7 +19,6 @@ import { installSessionDraftPersistence } from "@/stores/sessionDraftPersistence
 import { createSessionDraftActions } from "@/stores/sessionDraftActions";
 import {
   createSessionDeltaBuffer,
-  finalizeOpenThinking,
 } from "@/stores/sessionDeltaBuffer";
 import {
   createEmptyRunState,
@@ -67,6 +66,7 @@ import {
   startSessionTurn,
   startThinkingSegment,
 } from "@/stores/sessionRunEvents";
+import { finishAssistantMessage } from "@/stores/sessionMessageEvents";
 import {
   goalBlocker,
   teamBlockers,
@@ -83,7 +83,6 @@ import {
 } from "@/stores/sessionTaskAttention";
 import type {
   AgentStreamEvent,
-  AssistantContentPart,
   DisplayEntry,
   GoalState,
   ImageAttachment,
@@ -97,34 +96,8 @@ import type {
   TimelineAnnotationTarget,
   TimelineControlAction,
   TimelinePriority,
-  TokenUsage,
   UserQuestionReply,
 } from "@/types/ipc";
-
-type MessageEndEvent = Extract<AgentStreamEvent, { type: "messageEnd" }>;
-
-function buildAssistantEntry(
-  ev: MessageEndEvent,
-  content: AssistantContentPart[],
-  usage: TokenUsage | undefined
-): DisplayEntry {
-  return {
-    kind: "message",
-    id: ev.entryId,
-    timestamp: new Date().toISOString(),
-    message: {
-      role: "assistant",
-      content,
-      api: ev.api,
-      provider: ev.provider,
-      model: ev.modelId,
-      usage,
-      stopReason: ev.stopReason,
-      timestamp: Date.now(),
-    },
-  };
-}
-
 /**
  * The sidebar hides sessions whose last `sessionList` snapshot has no user message yet
  * (an untouched new session). Sending the first prompt does not refresh that snapshot, so
@@ -1793,73 +1766,30 @@ function handleStreamEvent(
 
     case "messageEnd":
       set((s) => {
-        const rsStream = s.runStates[originSessionId]?.streaming;
-        const finalizedThinking = rsStream
-          ? finalizeOpenThinking(rsStream, Date.now())
-          : undefined;
-        const hasThinkingDurations =
-          finalizedThinking && Object.keys(finalizedThinking).length > 0;
+        const finished = finishAssistantMessage(
+          s.runStates[originSessionId] ?? createEmptyRunState(),
+          ev,
+          Date.now(),
+          new Date().toISOString(),
+        );
         const basePatch = updateSessionRun(
           s,
           originSessionId,
-          (rs) => {
-            if (!rs.streaming) return rs;
-            const cleanParts = rs.streaming.parts.filter(Boolean);
-            const u = ev.usage;
-            const fallbackDurMs = Math.max(0, Date.now() - rs.streaming.startedAt);
-            const fallbackTtftMs =
-              rs.streaming.firstTokenAt !== undefined
-                ? Math.max(0, rs.streaming.firstTokenAt - rs.streaming.startedAt)
-                : undefined;
-            const normalizedUsage = u
-              ? {
-                  ...u,
-                  durationMs: u.durationMs ?? fallbackDurMs,
-                  ttftMs: u.ttftMs ?? fallbackTtftMs,
-                }
-              : undefined;
-            const assistantEntry = buildAssistantEntry(ev, cleanParts, normalizedUsage);
-            const anyActiveTool = Object.values(rs.liveTools).some(
-              (lt) => lt.status === "running" || lt.status === "streamingArgs"
-            );
-            return {
-              ...rs,
-              streaming: null,
-              waitingForModel: !anyActiveTool && ev.stopReason === "toolUse",
-              pendingEntries: [...rs.pendingEntries, assistantEntry],
-            };
-          },
-          (c) => {
-            const rs = s.runStates[originSessionId];
-            if (!rs?.streaming) return c;
-            const cleanParts = rs.streaming.parts.filter(Boolean);
-            const u = ev.usage;
-            const fallbackDurMs = Math.max(0, Date.now() - rs.streaming.startedAt);
-            const fallbackTtftMs =
-              rs.streaming.firstTokenAt !== undefined
-                ? Math.max(0, rs.streaming.firstTokenAt - rs.streaming.startedAt)
-                : undefined;
-            const normalizedUsage = u
-              ? {
-                  ...u,
-                  durationMs: u.durationMs ?? fallbackDurMs,
-                  ttftMs: u.ttftMs ?? fallbackTtftMs,
-                }
-              : undefined;
-            const assistantEntry = buildAssistantEntry(ev, cleanParts, normalizedUsage);
-            return {
-              ...c,
-              linearEntries: [...c.linearEntries, assistantEntry],
-              contextStats: applyContextUsage(c.contextStats, normalizedUsage),
-            };
-          }
+          () => finished.runState,
+          (current) => finished.entry
+            ? {
+                ...current,
+                linearEntries: [...current.linearEntries, finished.entry],
+                contextStats: applyContextUsage(current.contextStats, finished.usage),
+              }
+            : current,
         );
-        return hasThinkingDurations
+        return finished.thinkingDurations
           ? {
               ...basePatch,
               thinkingDurationsByEntryId: {
                 ...s.thinkingDurationsByEntryId,
-                [ev.entryId]: finalizedThinking,
+                [ev.entryId]: finished.thinkingDurations,
               },
             }
           : basePatch;

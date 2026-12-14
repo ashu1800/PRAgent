@@ -1,0 +1,84 @@
+import type { AgentStreamEvent, AssistantContentPart, DisplayEntry, TokenUsage } from "../types/ipc.ts";
+import { finalizeOpenThinking } from "./sessionDeltaBuffer.ts";
+import type { SessionRunState } from "./sessionRunState.ts";
+
+type MessageEndEvent = Extract<AgentStreamEvent, { type: "messageEnd" }>;
+
+export function buildAssistantEntry(
+  event: MessageEndEvent,
+  content: AssistantContentPart[],
+  usage: TokenUsage | undefined,
+  timestamp = new Date().toISOString(),
+  now = Date.now(),
+): DisplayEntry {
+  return {
+    kind: "message",
+    id: event.entryId,
+    timestamp,
+    message: {
+      role: "assistant",
+      content,
+      api: event.api,
+      provider: event.provider,
+      model: event.modelId,
+      usage,
+      stopReason: event.stopReason,
+      timestamp: now,
+    },
+  };
+}
+
+export interface FinishedAssistantMessage {
+  runState: SessionRunState;
+  entry: DisplayEntry | null;
+  usage: TokenUsage | undefined;
+  thinkingDurations: Record<number, number> | undefined;
+}
+
+function normalizedUsage(
+  event: MessageEndEvent,
+  streaming: NonNullable<SessionRunState["streaming"]>,
+  now: number,
+): TokenUsage | undefined {
+  const usage = event.usage;
+  if (!usage) return undefined;
+  return {
+    ...usage,
+    durationMs: usage.durationMs ?? Math.max(0, now - streaming.startedAt),
+    ttftMs: usage.ttftMs ?? (
+      streaming.firstTokenAt !== undefined
+        ? Math.max(0, streaming.firstTokenAt - streaming.startedAt)
+        : undefined
+    ),
+  };
+}
+
+export function finishAssistantMessage(
+  state: SessionRunState,
+  event: MessageEndEvent,
+  now: number,
+  timestamp: string,
+): FinishedAssistantMessage {
+  const streaming = state.streaming;
+  if (!streaming) {
+    return { runState: state, entry: null, usage: undefined, thinkingDurations: undefined };
+  }
+
+  const usage = normalizedUsage(event, streaming, now);
+  const entry = buildAssistantEntry(event, streaming.parts.filter(Boolean), usage, timestamp, now);
+  const hasActiveTool = Object.values(state.liveTools).some(
+    (tool) => tool.status === "running" || tool.status === "streamingArgs",
+  );
+  const thinkingDurations = finalizeOpenThinking(streaming, now);
+  return {
+    runState: {
+      ...state,
+      streaming: null,
+      waitingForModel: !hasActiveTool && event.stopReason === "toolUse",
+      pendingEntries: [...state.pendingEntries, entry],
+    },
+    entry,
+    usage,
+    thinkingDurations: Object.keys(thinkingDurations).length > 0 ? thinkingDurations : undefined,
+  };
+}

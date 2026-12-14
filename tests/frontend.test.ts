@@ -142,6 +142,10 @@ import {
   startThinkingSegment,
 } from "../src/stores/sessionRunEvents.ts";
 import {
+  buildAssistantEntry,
+  finishAssistantMessage,
+} from "../src/stores/sessionMessageEvents.ts";
+import {
   adjustBottomSpacerForAutoCollapse,
   BOTTOM_SLACK_PX,
   bottomScrollTop,
@@ -1019,6 +1023,95 @@ describe("session run event transitions", () => {
     assert.deepEqual(retrying.retryInfo, { attempt: 2, maxAttempts: 4, seconds: 2 });
     assert.equal(setSessionCompacting(retrying, true).isCompacting, true);
     assert.equal(setSessionCompacting(retrying, false).isCompacting, false);
+  });
+});
+
+describe("session message event transitions", () => {
+  it("normalizes assistant usage and creates the persisted assistant entry", () => {
+    const state = createEmptyRunState();
+    state.streaming = {
+      entryId: "entry-1",
+      parts: [{ type: "text", text: "answer" }],
+      startedAt: 100,
+      firstTokenAt: 130,
+      thinkingStartedAt: {},
+      thinkingDurationMs: {},
+      toolArgsBuffers: {},
+    };
+    const event = {
+      type: "messageEnd" as const,
+      entryId: "entry-1",
+      api: "openai" as const,
+      provider: "provider",
+      modelId: "model",
+      stopReason: "stop" as const,
+      usage: { inputTokens: 10, outputTokens: 3, totalTokens: 13 },
+    };
+    const entry = buildAssistantEntry(event, [{ type: "text", text: "answer" }], event.usage, "timestamp", 200);
+    assert.deepEqual(entry, {
+      kind: "message",
+      id: "entry-1",
+      timestamp: "timestamp",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "answer" }],
+        api: "openai",
+        provider: "provider",
+        model: "model",
+        usage: event.usage,
+        stopReason: "stop",
+        timestamp: 200,
+      },
+    });
+
+    const finished = finishAssistantMessage(state, event, 200, "timestamp");
+    assert.equal(finished.entry?.id, "entry-1");
+    assert.deepEqual(finished.usage, {
+      inputTokens: 10,
+      outputTokens: 3,
+      totalTokens: 13,
+      durationMs: 100,
+      ttftMs: 30,
+    });
+    assert.equal(finished.runState.streaming, null);
+    assert.equal(finished.runState.pendingEntries[0], finished.entry);
+    assert.equal(finished.runState.waitingForModel, false);
+  });
+
+  it("uses tool activity and stop reason to decide whether the run is waiting", () => {
+    const state = createEmptyRunState();
+    state.streaming = {
+      entryId: "entry",
+      parts: [{ type: "text", text: "tool call" }],
+      startedAt: 0,
+      thinkingStartedAt: {},
+      thinkingDurationMs: {},
+      toolArgsBuffers: {},
+    };
+    const messageEnd = {
+      type: "messageEnd" as const,
+      entryId: "entry",
+      api: "openai" as const,
+      provider: "provider",
+      modelId: "model",
+      stopReason: "toolUse" as const,
+    };
+    const waiting = finishAssistantMessage(state, messageEnd, 20, "timestamp");
+    assert.equal(waiting.runState.waitingForModel, true);
+
+    state.liveTools.call = {
+      toolCallId: "call",
+      toolName: "bash",
+      arguments: {},
+      status: "running",
+      output: "",
+    };
+    assert.equal(finishAssistantMessage(state, messageEnd, 20, "timestamp").runState.waitingForModel, false);
+    assert.equal(finishAssistantMessage(state, { ...messageEnd, stopReason: "stop" }, 20, "timestamp").runState.waitingForModel, false);
+    const empty = createEmptyRunState();
+    const noStreaming = finishAssistantMessage(empty, messageEnd, 20, "timestamp");
+    assert.equal(noStreaming.entry, null);
+    assert.equal(noStreaming.runState, empty);
   });
 });
 
