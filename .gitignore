@@ -13,3 +13,6 @@ tests/visual/__out__/
 tests/visual/reference/
 test-results/
 playwright-report/
+
+# Local handoff notes
+/HANDOFF.md
