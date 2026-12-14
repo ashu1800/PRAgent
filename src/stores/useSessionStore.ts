@@ -59,7 +59,11 @@ import {
   type TaskReminderItem,
   type TaskReminderTarget,
 } from "@/lib/taskReminders";
-import { installCurrentSessionTaskAttention } from "@/stores/sessionTaskAttention";
+import {
+  installCurrentSessionTaskAttention,
+  runTaskAttentionItems,
+  RUN_TASK_KINDS,
+} from "@/stores/sessionTaskAttention";
 import type {
   AgentStreamEvent,
   AssistantContentPart,
@@ -1618,8 +1622,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   },
 }));
 
-const RUN_ATTENTION_KINDS: TaskReminderTarget["kind"][] = ["approval", "plan", "question", "failure"];
-
 installCurrentSessionTaskAttention(
   (listener) => useSessionStore.subscribe(listener),
   (taskAttention) => useSessionStore.setState({ taskAttention }),
@@ -2340,12 +2342,7 @@ function handleStreamEvent(
     case "userQuestionResolved": {
       const run = get().runStates[originSessionId];
       if (!run) break;
-      const items: TaskReminderItem[] = [];
-      if (run.pendingToolApproval) items.push({ target: { kind: "approval", id: run.pendingToolApproval.approvalId } });
-      if (run.pendingPlanReview) items.push({ target: { kind: "plan", id: run.pendingPlanReview.reviewId } });
-      if (run.pendingUserQuestion) items.push({ target: { kind: "question", id: run.pendingUserQuestion.requestId } });
-      if (run.lastError && run.lastRunStatus === "error" && run.runId) items.push({ target: { kind: "failure", id: run.runId } });
-      updateAttention(RUN_ATTENTION_KINDS, items);
+      updateAttention([...RUN_TASK_KINDS], runTaskAttentionItems(run));
       break;
     }
   }

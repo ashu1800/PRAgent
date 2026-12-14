@@ -68,7 +68,10 @@ import {
 } from "../src/lib/modelPresets.ts";
 import { appendTraceEvent } from "../src/lib/runTrace.ts";
 import { teamBlockers, updateTaskAttention, type TaskReminderItem } from "../src/lib/taskReminders.ts";
-import { installCurrentSessionTaskAttention } from "../src/stores/sessionTaskAttention.ts";
+import {
+  installCurrentSessionTaskAttention,
+  runTaskAttentionItems,
+} from "../src/stores/sessionTaskAttention.ts";
 import { advanceSmoothCursor } from "../src/lib/streamSmoothing.ts";
 import {
   shouldShowSidebarSessionFold,
@@ -883,6 +886,43 @@ describe("current session task attention subscription", () => {
 
     unsubscribe();
     assert.equal(unsubscribeCount, 1);
+  });
+
+  it("collects only active run attention targets", () => {
+    const run = {
+      ...createEmptyRunState(),
+      runId: "run-1",
+      pendingToolApproval: {
+        approvalId: "approval-1",
+        toolCallId: "call-1",
+        toolName: "write",
+        arguments: {},
+      },
+      pendingPlanReview: { reviewId: "plan-1", plan: "Plan" },
+      pendingUserQuestion: {
+        sessionId: "s1",
+        requestId: "question-1",
+        runId: "run-1",
+        question: { question: "Continue?", options: [] },
+      },
+    };
+    assert.deepEqual(runTaskAttentionItems(run).map(({ target }) => target), [
+      { kind: "approval", id: "approval-1" },
+      { kind: "plan", id: "plan-1" },
+      { kind: "question", id: "question-1" },
+    ]);
+    assert.deepEqual(runTaskAttentionItems({
+      ...createEmptyRunState(),
+      runId: "run-error",
+      lastError: "Failed",
+      lastRunStatus: "error",
+    }).map(({ target }) => target), [{ kind: "failure", id: "run-error" }]);
+    assert.deepEqual(runTaskAttentionItems({
+      ...createEmptyRunState(),
+      runId: "run-aborted",
+      lastError: "Aborted",
+      lastRunStatus: "aborted",
+    }), []);
   });
 });
 
