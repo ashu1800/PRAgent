@@ -55,3 +55,13 @@ export function preserveDraftAsHero(
 
   return { ...drafts, [HERO_DRAFT_KEY]: previousDraft };
 }
+
+/** Restores one queued item after the current draft, keeping queued image order. */
+export function appendQueuedInputToDraft(
+  draft: DraftSnapshot,
+  queuedText: string,
+  queuedImages: ImageAttachment[],
+): DraftSnapshot {
+  const text = queuedText ? (draft.text ? `${draft.text}\n${queuedText}` : queuedText) : draft.text;
+  return { text, images: [...draft.images, ...queuedImages] };
+}

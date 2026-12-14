@@ -17,7 +17,12 @@ import {
 } from "@/lib/draftPersistence";
 import { installSessionDraftPersistence } from "@/stores/sessionDraftPersistence";
 import { createSessionDraftActions } from "@/stores/sessionDraftActions";
-import { hasUserPrompt, preserveDraftAsHero, selectDraftForNewSession } from "@/stores/sessionDraftLifecycle";
+import {
+  appendQueuedInputToDraft,
+  hasUserPrompt,
+  preserveDraftAsHero,
+  selectDraftForNewSession,
+} from "@/stores/sessionDraftLifecycle";
 import { goalBlocker, teamBlockers, timelineBlockers, updateTaskAttention, type TaskAttention, type TaskReminderItem, type TaskReminderTarget } from "@/lib/taskReminders";
 import type {
   AgentStreamEvent,
@@ -1612,16 +1617,17 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       const draft = active
         ? { text: s.composerDraft, images: s.composerImages }
         : s.draftsBySession[sessionId] ?? { text: "", images: [] };
-      const text = restoredText ? (draft.text ? `${draft.text}\n${restoredText}` : restoredText) : draft.text;
-      const images = [...draft.images, ...removed.images];
+      const restoredDraft = appendQueuedInputToDraft(draft, restoredText, removed.images);
       return {
         ...updateSessionRun(s, sessionId, (rs) => ({
           ...rs,
           steeringQueue: queueType === "steer" ? rs.steeringQueue.filter((x) => x.id !== itemId) : rs.steeringQueue,
           followUpQueue: queueType === "followUp" ? rs.followUpQueue.filter((x) => x.id !== itemId) : rs.followUpQueue,
         }), (cur) => ({ ...cur, recoveredInputs: cur.recoveredInputs?.filter((item) => item.id !== itemId) })),
-        draftsBySession: { ...s.draftsBySession, [sessionId]: { text, images } },
-        ...(active ? { composerDraft: text, composerImages: images } : {}),
+        draftsBySession: { ...s.draftsBySession, [sessionId]: restoredDraft },
+        ...(active
+          ? { composerDraft: restoredDraft.text, composerImages: restoredDraft.images }
+          : {}),
       };
     });
     return true;

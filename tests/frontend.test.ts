@@ -99,6 +99,7 @@ import {
   writePersistedDrafts,
 } from "../src/lib/draftPersistence.ts";
 import {
+  appendQueuedInputToDraft,
   hasUserPrompt,
   preserveDraftAsHero,
   selectDraftForNewSession,
@@ -445,6 +446,26 @@ describe("session draft lifecycle", () => {
       entries: [message("user")],
     }, "s2", "", []), drafts);
     assert.equal(preserveDraftAsHero(emptyDrafts, previous, "s2", "", []), emptyDrafts);
+  });
+
+  it("restores queued text after the draft and appends queued images", () => {
+    const existingImage = { data: "first", mimeType: "image/png" };
+    const queuedImage = { data: "second", mimeType: "image/jpeg" };
+    assert.deepEqual(appendQueuedInputToDraft({
+      text: "existing",
+      images: [existingImage],
+    }, "queued", [queuedImage]), {
+      text: "existing\nqueued",
+      images: [existingImage, queuedImage],
+    });
+    assert.deepEqual(appendQueuedInputToDraft({ text: "existing", images: [] }, "", []), {
+      text: "existing",
+      images: [],
+    });
+    assert.deepEqual(appendQueuedInputToDraft({ text: "", images: [] }, "queued", []), {
+      text: "queued",
+      images: [],
+    });
   });
 });
 
