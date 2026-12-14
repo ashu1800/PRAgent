@@ -58,6 +58,7 @@ import {
 } from "@/stores/sessionToolEvents";
 import { applySessionInteractionEvent, updatePlanMode } from "@/stores/sessionInteractionEvents";
 import {
+  finishSessionRun,
   replaceSessionQueues,
   retrySessionRun,
   setSessionCompacting,
@@ -2030,13 +2031,9 @@ function handleStreamEvent(
       const errMsg = ev.status === "error" ? ev.error || "Agent run failed" : null;
       const isBg = get().current?.sessionId !== originSessionId;
       set((s) => {
-        const updated = updateSessionRun(s, originSessionId, (rs) => ({
-          ...createEmptyRunState(),
-          trace: rs.trace,
-          runId: ev.runId,
-          lastRunStatus: ev.status,
-          lastError: errMsg,
-        }));
+        const updated = updateSessionRun(s, originSessionId, (rs) =>
+          finishSessionRun(rs, ev.runId, ev.status, errMsg)
+        );
         if (s.current?.sessionId !== originSessionId) {
           return {
             ...updated,

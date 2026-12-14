@@ -133,6 +133,7 @@ import {
   updatePlanMode,
 } from "../src/stores/sessionInteractionEvents.ts";
 import {
+  finishSessionRun,
   replaceSessionQueues,
   retrySessionRun,
   setSessionCompacting,
@@ -993,6 +994,34 @@ describe("session run event transitions", () => {
     const turn = startSessionTurn({ ...nextRun, waitingForModel: false, retryInfo: { attempt: 1, maxAttempts: 3, seconds: 2 } });
     assert.equal(turn.waitingForModel, true);
     assert.equal(turn.retryInfo, null);
+  });
+
+  it("finishes a run while preserving its trace and clearing transient state", () => {
+    const state = createEmptyRunState();
+    state.trace = [{ phase: "start", elapsedMs: 0 }];
+    state.isRunning = true;
+    state.streaming = {
+      entryId: "entry",
+      parts: [{ type: "text", text: "partial" }],
+      startedAt: 1,
+      thinkingStartedAt: {},
+      thinkingDurationMs: {},
+      toolArgsBuffers: {},
+    };
+    state.lastError = "stale error";
+
+    const finished = finishSessionRun(state, "run-2", "error", "provider failed");
+    assert.deepEqual(finished.trace, state.trace);
+    assert.equal(finished.runId, "run-2");
+    assert.equal(finished.lastRunStatus, "error");
+    assert.equal(finished.lastError, "provider failed");
+    assert.equal(finished.isRunning, false);
+    assert.equal(finished.streaming, null);
+    assert.deepEqual(finished.pendingEntries, []);
+
+    const aborted = finishSessionRun(state, "run-3", "aborted", null);
+    assert.equal(aborted.lastRunStatus, "aborted");
+    assert.equal(aborted.lastError, null);
   });
 
   it("starts message and thinking segments while preserving existing thinking parts", () => {

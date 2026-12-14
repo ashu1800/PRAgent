@@ -1,4 +1,5 @@
 import type { QueuedInput } from "../types/ipc.ts";
+import { createEmptyRunState } from "./sessionRunState.ts";
 import type { SessionRunState } from "./sessionRunState.ts";
 
 export function startSessionRun(state: SessionRunState, runId: string, now: number): SessionRunState {
@@ -12,6 +13,21 @@ export function startSessionRun(state: SessionRunState, runId: string, now: numb
     lastRunStatus: null,
     retryInfo: null,
     lastError: null,
+  };
+}
+
+export function finishSessionRun(
+  state: SessionRunState,
+  runId: string,
+  status: NonNullable<SessionRunState["lastRunStatus"]>,
+  error: string | null,
+): SessionRunState {
+  return {
+    ...createEmptyRunState(),
+    trace: state.trace,
+    runId,
+    lastRunStatus: status,
+    lastError: error,
   };
 }
 
