@@ -102,6 +102,7 @@ import {
   appendQueuedInputToDraft,
   assignDraftToNewSession,
   hasUserPrompt,
+  installForkDraft,
   preserveDraftAsHero,
   removeSessionDraft,
   selectDraftForNewSession,
@@ -493,6 +494,20 @@ describe("session draft lifecycle", () => {
     });
     assert.equal(removeSessionDraft(drafts, undefined), drafts);
     assert.ok(drafts.deleted);
+  });
+
+  it("installs a fork prompt in the fork session while preserving other drafts", () => {
+    const existing = { text: "existing", images: [] };
+    const forkDraft = { text: "fork prompt", images: [{ data: "image", mimeType: "image/png" }] };
+    const drafts = { original: existing };
+    const installed = installForkDraft(drafts, "fork", forkDraft);
+    assert.equal(installed.draftsBySession.original, existing);
+    assert.equal(installed.draftsBySession.fork, forkDraft);
+    assert.equal(installed.draft, forkDraft);
+    assert.deepEqual(installForkDraft(drafts, "empty-fork", undefined), {
+      draftsBySession: drafts,
+      draft: { text: "", images: [] },
+    });
   });
 });
 

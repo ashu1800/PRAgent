@@ -21,6 +21,7 @@ import {
   appendQueuedInputToDraft,
   assignDraftToNewSession,
   hasUserPrompt,
+  installForkDraft,
   preserveDraftAsHero,
   removeSessionDraft,
   selectDraftForNewSession,
@@ -1135,15 +1136,18 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     const reqSeq = ++openSessionSeq;
     const loaded = await api.sessionFork(cur.sessionId, entryId, draft ? true : undefined, worktreeRevision);
     if (reqSeq === openSessionSeq) {
-      set((s) => ({
-        current: loaded,
-        sessionModifiedFiles: extractModifiedFiles(loaded.linearEntries),
-        composerDraft: draft?.text ?? "",
-        composerImages: draft?.images ?? [],
-        draftsBySession: draft ? { ...s.draftsBySession, [loaded.sessionId]: draft } : s.draftsBySession,
-        timelineUi: { ...DEFAULT_TIMELINE_UI },
-        ...projectRunState(loaded.sessionId, s.runStates[loaded.sessionId]),
-      }));
+      set((s) => {
+        const forkDraft = installForkDraft(s.draftsBySession, loaded.sessionId, draft);
+        return {
+          current: loaded,
+          sessionModifiedFiles: extractModifiedFiles(loaded.linearEntries),
+          composerDraft: forkDraft.draft.text,
+          composerImages: forkDraft.draft.images,
+          draftsBySession: forkDraft.draftsBySession,
+          timelineUi: { ...DEFAULT_TIMELINE_UI },
+          ...projectRunState(loaded.sessionId, s.runStates[loaded.sessionId]),
+        };
+      });
       void activateSessionWorkspace(loaded);
     }
     await get().loadSessionList();

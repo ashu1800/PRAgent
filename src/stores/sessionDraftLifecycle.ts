@@ -88,3 +88,16 @@ export function removeSessionDraft(
   delete next[sessionId];
   return next;
 }
+
+/** Installs the prompt used to fork a session as the new session's draft. */
+export function installForkDraft(
+  drafts: Record<string, DraftSnapshot>,
+  sessionId: string,
+  draft: DraftSnapshot | undefined,
+): { draftsBySession: Record<string, DraftSnapshot>; draft: DraftSnapshot } {
+  const nextDraft = draft ?? { text: "", images: [] };
+  return {
+    draftsBySession: draft ? { ...drafts, [sessionId]: draft } : drafts,
+    draft: nextDraft,
+  };
+}
