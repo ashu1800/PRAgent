@@ -133,6 +133,15 @@ import {
   updatePlanMode,
 } from "../src/stores/sessionInteractionEvents.ts";
 import {
+  replaceSessionQueues,
+  retrySessionRun,
+  setSessionCompacting,
+  startAssistantMessage,
+  startSessionRun,
+  startSessionTurn,
+  startThinkingSegment,
+} from "../src/stores/sessionRunEvents.ts";
+import {
   adjustBottomSpacerForAutoCollapse,
   BOTTOM_SLACK_PX,
   bottomScrollTop,
@@ -960,6 +969,56 @@ describe("session interaction event transitions", () => {
       requestId: "question-1",
     }, "s1");
     assert.equal(resolved.pendingUserQuestion, null);
+  });
+});
+
+describe("session run event transitions", () => {
+  it("starts a run and turn without replacing the original run start time", () => {
+    const state = createEmptyRunState();
+    const first = startSessionRun(state, "run-1", 100);
+    assert.equal(first.runId, "run-1");
+    assert.equal(first.isRunning, true);
+    assert.equal(first.runStartedAt, 100);
+    assert.equal(first.waitingForModel, true);
+
+    const nextRun = startSessionRun({ ...first, runStartedAt: 50, lastError: "old" }, "run-2", 200);
+    assert.equal(nextRun.runStartedAt, 50);
+    assert.equal(nextRun.lastError, null);
+    assert.equal(nextRun.pendingUserQuestion, null);
+
+    const turn = startSessionTurn({ ...nextRun, waitingForModel: false, retryInfo: { attempt: 1, maxAttempts: 3, seconds: 2 } });
+    assert.equal(turn.waitingForModel, true);
+    assert.equal(turn.retryInfo, null);
+  });
+
+  it("starts message and thinking segments while preserving existing thinking parts", () => {
+    const message = startAssistantMessage(createEmptyRunState(), "entry-1", 75);
+    assert.equal(message.streaming?.entryId, "entry-1");
+    assert.equal(message.streaming?.startedAt, 75);
+    assert.equal(message.waitingForModel, true);
+
+    const thinking = startThinkingSegment(message, 1, 90);
+    assert.deepEqual(thinking.streaming?.parts[1], { type: "thinking", thinking: "" });
+    assert.equal(thinking.streaming?.thinkingStartedAt[1], 90);
+    assert.equal(thinking.waitingForModel, false);
+    const noStreaming = createEmptyRunState();
+    assert.equal(startThinkingSegment(noStreaming, 0, 100), noStreaming);
+  });
+
+  it("replaces queue snapshots, tracks retry metadata, and toggles compaction", () => {
+    const state = createEmptyRunState();
+    const steering = [{ id: "steer-1", text: "interrupt", images: [], mode: "steer" as const, createdAt: 1 }];
+    const followUp = [{ id: "follow-1", text: "next", images: [], mode: "followUp" as const, createdAt: 2 }];
+    const queued = replaceSessionQueues(state, steering, followUp);
+    assert.equal(queued.steeringQueue, steering);
+    assert.equal(queued.followUpQueue, followUp);
+
+    const retrying = retrySessionRun(queued, 2, 4, 1_600);
+    assert.equal(retrying.waitingForModel, true);
+    assert.equal(retrying.streaming, null);
+    assert.deepEqual(retrying.retryInfo, { attempt: 2, maxAttempts: 4, seconds: 2 });
+    assert.equal(setSessionCompacting(retrying, true).isCompacting, true);
+    assert.equal(setSessionCompacting(retrying, false).isCompacting, false);
   });
 });
 

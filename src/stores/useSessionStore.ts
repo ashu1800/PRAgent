@@ -59,6 +59,15 @@ import {
 } from "@/stores/sessionToolEvents";
 import { applySessionInteractionEvent, updatePlanMode } from "@/stores/sessionInteractionEvents";
 import {
+  replaceSessionQueues,
+  retrySessionRun,
+  setSessionCompacting,
+  startAssistantMessage,
+  startSessionRun,
+  startSessionTurn,
+  startThinkingSegment,
+} from "@/stores/sessionRunEvents";
+import {
   goalBlocker,
   teamBlockers,
   timelineBlockers,
@@ -1704,69 +1713,25 @@ function handleStreamEvent(
   switch (ev.type) {
     case "runStarted":
       set((s) =>
-        updateSessionRun(s, originSessionId, (rs) => ({
-          ...rs,
-          runId: ev.runId,
-          pendingUserQuestion: null,
-          isRunning: true,
-          runStartedAt: rs.runStartedAt ?? Date.now(),
-          waitingForModel: true,
-          lastRunStatus: null,
-          retryInfo: null,
-          lastError: null,
-        }))
+        updateSessionRun(s, originSessionId, (rs) => startSessionRun(rs, ev.runId, Date.now()))
       );
       break;
 
     case "turnStarted":
       set((s) =>
-        updateSessionRun(s, originSessionId, (rs) => ({
-          ...rs,
-          waitingForModel: true,
-          retryInfo: null,
-        }))
+        updateSessionRun(s, originSessionId, startSessionTurn)
       );
       break;
 
     case "messageStart":
       set((s) =>
-        updateSessionRun(s, originSessionId, (rs) => ({
-          ...rs,
-          waitingForModel: true,
-          retryInfo: null,
-          streaming: {
-            entryId: ev.entryId,
-            parts: [],
-            startedAt: Date.now(),
-            thinkingStartedAt: {},
-            thinkingDurationMs: {},
-            toolArgsBuffers: {},
-          },
-        }))
+        updateSessionRun(s, originSessionId, (rs) => startAssistantMessage(rs, ev.entryId, Date.now()))
       );
       break;
 
     case "thinkingStart":
       set((s) =>
-        updateSessionRun(s, originSessionId, (rs) => {
-          if (!rs.streaming) return rs;
-          const parts = [...rs.streaming.parts];
-          if (!parts[ev.contentIndex]) {
-            parts[ev.contentIndex] = { type: "thinking", thinking: "" };
-          }
-          return {
-            ...rs,
-            waitingForModel: false,
-            streaming: {
-              ...rs.streaming,
-              parts,
-              thinkingStartedAt: {
-                ...rs.streaming.thinkingStartedAt,
-                [ev.contentIndex]: Date.now(),
-              },
-            },
-          };
-        })
+        updateSessionRun(s, originSessionId, (rs) => startThinkingSegment(rs, ev.contentIndex, Date.now()))
       );
       break;
 
@@ -1903,35 +1868,32 @@ function handleStreamEvent(
 
     case "queueUpdated":
       set((s) =>
-        updateSessionRun(s, originSessionId, (rs) => ({
-          ...rs,
-          steeringQueue: ev.steering,
-          followUpQueue: ev.followUp,
-        }), (cur) => ({ ...cur, recoveredInputs: ev.recovered }))
+        updateSessionRun(
+          s,
+          originSessionId,
+          (rs) => replaceSessionQueues(rs, ev.steering, ev.followUp),
+          (cur) => ({ ...cur, recoveredInputs: ev.recovered }),
+        )
       );
       break;
 
     case "retrying":
       set((s) =>
-        updateSessionRun(s, originSessionId, (rs) => ({
-          ...rs,
-          waitingForModel: true,
-          streaming: null,
-          retryInfo: {
-            attempt: ev.attempt,
-            maxAttempts: ev.maxAttempts,
-            seconds: Math.round(ev.delayMs / 1000),
-          },
-        }))
+        updateSessionRun(s, originSessionId, (rs) => retrySessionRun(
+          rs,
+          ev.attempt,
+          ev.maxAttempts,
+          ev.delayMs,
+        ))
       );
       break;
 
     case "compactionStart":
-      set((s) => updateSessionRun(s, originSessionId, (rs) => ({ ...rs, isCompacting: true })));
+      set((s) => updateSessionRun(s, originSessionId, (rs) => setSessionCompacting(rs, true)));
       break;
 
     case "compactionEnd":
-      set((s) => updateSessionRun(s, originSessionId, (rs) => ({ ...rs, isCompacting: false })));
+      set((s) => updateSessionRun(s, originSessionId, (rs) => setSessionCompacting(rs, false)));
       break;
 
     case "planModeChanged":
