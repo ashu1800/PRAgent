@@ -57,6 +57,7 @@ import {
   startToolCall,
   startToolExecution,
 } from "@/stores/sessionToolEvents";
+import { applySessionInteractionEvent, updatePlanMode } from "@/stores/sessionInteractionEvents";
 import {
   goalBlocker,
   teamBlockers,
@@ -1938,7 +1939,7 @@ function handleStreamEvent(
         updateSessionRun(
           s,
           originSessionId,
-          (rs) => (ev.planMode ? rs : { ...rs, pendingPlanReview: null }),
+          (rs) => updatePlanMode(rs, ev.planMode),
           (c) => ({ ...c, planMode: ev.planMode })
         )
       );
@@ -1946,14 +1947,7 @@ function handleStreamEvent(
 
     case "planReviewRequested":
       set((s) =>
-        updateSessionRun(s, originSessionId, (rs) => ({
-          ...rs,
-          pendingPlanReview: {
-            reviewId: ev.reviewId,
-            title: ev.title,
-            plan: ev.plan,
-          },
-        }))
+        updateSessionRun(s, originSessionId, (rs) => applySessionInteractionEvent(rs, ev, originSessionId))
       );
       void notifySessionAttention({
         kind: "plan",
@@ -1967,26 +1961,13 @@ function handleStreamEvent(
 
     case "planReviewResolved":
       set((s) =>
-        updateSessionRun(s, originSessionId, (rs) =>
-          rs.pendingPlanReview?.reviewId === ev.reviewId
-            ? { ...rs, pendingPlanReview: null }
-            : rs
-        )
+        updateSessionRun(s, originSessionId, (rs) => applySessionInteractionEvent(rs, ev, originSessionId))
       );
       break;
 
     case "toolApprovalRequested":
       set((s) =>
-        updateSessionRun(s, originSessionId, (rs) => ({
-          ...rs,
-          pendingToolApproval: {
-            approvalId: ev.approvalId,
-            toolCallId: ev.toolCallId,
-            toolName: ev.toolName,
-            arguments: ev.arguments,
-            projectMcpUrl: ev.projectMcpUrl,
-          },
-        }))
+        updateSessionRun(s, originSessionId, (rs) => applySessionInteractionEvent(rs, ev, originSessionId))
       );
       void notifySessionAttention({
         kind: "approval",
@@ -2000,34 +1981,14 @@ function handleStreamEvent(
 
     case "toolApprovalResolved":
       set((s) =>
-        updateSessionRun(s, originSessionId, (rs) =>
-          rs.pendingToolApproval?.approvalId === ev.approvalId
-            ? { ...rs, pendingToolApproval: null }
-            : rs
-        )
+        updateSessionRun(s, originSessionId, (rs) => applySessionInteractionEvent(rs, ev, originSessionId))
       );
       break;
 
     case "userQuestionRequested":
     case "userQuestionResolved":
       set((s) =>
-        updateSessionRun(s, originSessionId, (rs) => {
-          if (ev.runId !== rs.runId) return rs;
-          if (ev.type === "userQuestionRequested") {
-            return {
-              ...rs,
-              pendingUserQuestion: {
-                sessionId: originSessionId,
-                requestId: ev.requestId,
-                runId: ev.runId,
-                question: ev.question,
-              },
-            };
-          }
-          return rs.pendingUserQuestion?.requestId === ev.requestId
-            ? { ...rs, pendingUserQuestion: null }
-            : rs;
-        })
+        updateSessionRun(s, originSessionId, (rs) => applySessionInteractionEvent(rs, ev, originSessionId))
       );
       if (
         ev.type === "userQuestionRequested" &&

@@ -129,6 +129,10 @@ import {
   startToolExecution,
 } from "../src/stores/sessionToolEvents.ts";
 import {
+  applySessionInteractionEvent,
+  updatePlanMode,
+} from "../src/stores/sessionInteractionEvents.ts";
+import {
   adjustBottomSpacerForAutoCollapse,
   BOTTOM_SLACK_PX,
   bottomScrollTop,
@@ -870,6 +874,92 @@ describe("session tool event transitions", () => {
 
     const failed = finishToolExecution(createEmptyRunState(), { ...event, isError: true }, entry);
     assert.equal(failed.liveTools["call-1"].status, "error");
+  });
+});
+
+describe("session interaction event transitions", () => {
+  it("keeps a plan review while plan mode stays on and clears it when mode ends", () => {
+    const state = createEmptyRunState();
+    const requested = applySessionInteractionEvent(state, {
+      type: "planReviewRequested",
+      reviewId: "review-1",
+      title: "Review plan",
+      plan: "Steps",
+    }, "s1");
+    assert.equal(requested.pendingPlanReview?.reviewId, "review-1");
+    assert.equal(updatePlanMode(requested, true), requested);
+    assert.equal(updatePlanMode(requested, false).pendingPlanReview, null);
+    assert.equal(applySessionInteractionEvent(requested, {
+      type: "planReviewResolved",
+      reviewId: "stale-review",
+      approved: true,
+    }, "s1"), requested);
+    assert.equal(applySessionInteractionEvent(requested, {
+      type: "planReviewResolved",
+      reviewId: "review-1",
+      approved: true,
+    }, "s1").pendingPlanReview, null);
+  });
+
+  it("matches approval ids and ignores stale approval resolutions", () => {
+    const requested = applySessionInteractionEvent(createEmptyRunState(), {
+      type: "toolApprovalRequested",
+      approvalId: "approval-1",
+      toolCallId: "call-1",
+      toolName: "write",
+      arguments: { path: "file.ts" },
+      projectMcpUrl: "http://localhost/mcp",
+    }, "s1");
+    assert.equal(requested.pendingToolApproval?.approvalId, "approval-1");
+    assert.equal(requested.pendingToolApproval?.projectMcpUrl, "http://localhost/mcp");
+    assert.equal(applySessionInteractionEvent(requested, {
+      type: "toolApprovalResolved",
+      approvalId: "approval-old",
+      approved: false,
+    }, "s1"), requested);
+    assert.equal(applySessionInteractionEvent(requested, {
+      type: "toolApprovalResolved",
+      approvalId: "approval-1",
+      approved: true,
+    }, "s1").pendingToolApproval, null);
+  });
+
+  it("accepts only questions for the active run and matching request id", () => {
+    const active = { ...createEmptyRunState(), runId: "run-1" };
+    const stale = applySessionInteractionEvent(active, {
+      type: "userQuestionRequested",
+      runId: "run-old",
+      requestId: "question-old",
+      question: { question: "Old?", options: [] },
+    }, "s1");
+    assert.equal(stale, active);
+
+    const requested = applySessionInteractionEvent(active, {
+      type: "userQuestionRequested",
+      runId: "run-1",
+      requestId: "question-1",
+      question: { question: "Continue?", options: [] },
+    }, "s1");
+    assert.equal(requested.pendingUserQuestion?.sessionId, "s1");
+    assert.equal(requested.pendingUserQuestion?.requestId, "question-1");
+    const wrongRun = applySessionInteractionEvent(requested, {
+      type: "userQuestionResolved",
+      runId: "run-old",
+      requestId: "question-1",
+    }, "s1");
+    assert.equal(wrongRun, requested);
+    const wrongRequest = applySessionInteractionEvent(requested, {
+      type: "userQuestionResolved",
+      runId: "run-1",
+      requestId: "question-old",
+    }, "s1");
+    assert.equal(wrongRequest, requested);
+    const resolved = applySessionInteractionEvent(requested, {
+      type: "userQuestionResolved",
+      runId: "run-1",
+      requestId: "question-1",
+    }, "s1");
+    assert.equal(resolved.pendingUserQuestion, null);
   });
 });
 
