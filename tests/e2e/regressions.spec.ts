@@ -426,7 +426,7 @@ test("archives many sessions in a row and keeps them archived after a reload", a
   expect(archived).toBe(names.length);
 });
 
-test("a delayed session reload cannot erase a later completed turn", async ({ page }) => {
+async function holdCompletedTurnReload(page: Page) {
   await open(page, "scenario=session");
   const firstReload = await page.evaluateHandle(() => {
     const ipc = (window as unknown as {
@@ -449,16 +449,32 @@ test("a delayed session reload cannot erase a later completed turn", async ({ pa
   await composer(page).fill("测试文档预览");
   await composer(page).press("Enter");
   await firstReload.evaluate((reload) => reload.captured);
+  return () => firstReload.evaluate(async (reload) => {
+    reload.release();
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  });
+}
+
+test("a delayed session reload cannot erase a later completed turn", async ({ page }) => {
+  const releaseReload = await holdCompletedTurnReload(page);
   await composer(page).fill("测试命令标题");
   await composer(page).press("Enter");
   // The mock only adds this final reply to the persisted snapshot.
   const latestReply = page.getByText("已找到代理相关定义。", { exact: true });
   await expect(latestReply).toBeVisible();
-  await firstReload.evaluate(async (reload) => {
-    reload.release();
-    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-  });
+  await releaseReload();
   await expect(latestReply).toBeVisible();
+});
+
+test("a delayed session reload cannot erase a completed inline command", async ({ page }) => {
+  const releaseReload = await holdCompletedTurnReload(page);
+  await composer(page).fill("!echo inline-result");
+  await composer(page).press("Enter");
+  const result = page.getByText("exit 0", { exact: true });
+  await expect(result).toBeVisible();
+  await releaseReload();
+  await expect(result).toBeVisible();
+  await expect(page.locator("code").filter({ hasText: "echo inline-result" })).toBeVisible();
 });
 
 test("background session completion shows unread badge in sidebar and clears on open", async ({ page }) => {

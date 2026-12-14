@@ -292,9 +292,50 @@ function activateSessionWorkspace(session: SessionLoadedState) {
 let sessionListSeq = 0;
 let modelConfigSeq = 0;
 let optimisticEntrySeq = 0;
-let globalRunFinishSeq = 0;
-const runFinishSeqBySession = new Map<string, number>();
+let historySeq = 0;
+const historySeqBySession = new Map<string, number>();
 const deletedSessionIds = new Set<string>();
+
+function markHistoryChanged(sessionId: string) {
+  historySeqBySession.set(sessionId, ++historySeq);
+}
+
+async function reloadCurrentSession(
+  sessionId: string,
+  sessionPath: string,
+  get: () => SessionStoreState,
+  set: StoreSetter,
+) {
+  const before = get().current;
+  if (before?.sessionId !== sessionId) return;
+  const reqSeq = openSessionSeq;
+  const revision = historySeqBySession.get(sessionId);
+  const modelSeq = modelConfigSeq;
+  const loaded = await api.sessionLoad(sessionPath);
+  const { current, runStates } = get();
+  // A newer turn or inline command may already have finished while this read was in flight.
+  if (
+    deletedSessionIds.has(sessionId) ||
+    reqSeq !== openSessionSeq ||
+    historySeqBySession.get(sessionId) !== revision ||
+    loaded.sessionId !== sessionId ||
+    current?.sessionId !== sessionId ||
+    runStates[sessionId]?.isRunning
+  ) return;
+
+  set({
+    current: {
+      ...loaded,
+      ...(modelSeq !== modelConfigSeq && {
+        activeProvider: current.activeProvider,
+        activeModelId: current.activeModelId,
+        thinkingLevel: current.thinkingLevel,
+      }),
+      ...(current.recoveredInputs !== before.recoveredInputs && { recoveredInputs: current.recoveredInputs }),
+    },
+    sessionModifiedFiles: extractModifiedFiles(loaded.linearEntries),
+  });
+}
 
 function updateSessionRun(
   s: SessionStoreState,
@@ -393,9 +434,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         detail: taskId ? { kind: "task", tree: treeId, task: taskId } : null,
       },
     }));
-    const app = useAppStore.getState();
-    app.setActiveWorkbenchTab("tasks");
-    app.setWorkbenchOpen(true);
+    useAppStore.getState().setActiveWorkbenchTab("tasks");
   },
 
   async controlTimelineTask(action, treeId, taskId) {
@@ -696,7 +735,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
   async openSession(sessionPath) {
     const reqSeq = ++openSessionSeq;
-    const startFinishSeq = globalRunFinishSeq;
     const requestedPathKey = normalizeWorkspacePathKey(sessionPath);
     // Backend paths may come back canonicalized (Windows verbatim prefix), so compare the
     // unique session file name and, when listed, the session id instead of raw strings.
@@ -710,31 +748,25 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     };
     let loaded: SessionLoadedState;
     try {
-      loaded = await api.sessionLoad(sessionPath);
-      if (
-        reqSeq === openSessionSeq &&
-        (runFinishSeqBySession.get(loaded.sessionId) ?? 0) > startFinishSeq
-      ) {
-        // The background run completed while `sessionLoad` was in flight: re-read from disk so
-        // the final turn is never lost between `runFinished` and `openSession`.
+      let retriedMismatch = false;
+      while (true) {
+        const startHistorySeq = historySeq;
         loaded = await api.sessionLoad(sessionPath);
-      }
-      // Never let a mismatched payload (stale runtime cache / another workspace's session)
-      // be installed under this row: re-read from disk once, then refuse the switch.
-      if (!isSameConversation(loaded)) {
-        loaded = await api.sessionLoad(sessionPath);
-      }
-      if (!isSameConversation(loaded)) {
-        throw new Error("Session load returned a different conversation");
+        if (reqSeq !== openSessionSeq) return null;
+        // Retry a mismatched cache entry once, but never install another conversation.
+        if (!isSameConversation(loaded)) {
+          if (retriedMismatch) throw new Error("Session load returned a different conversation");
+          retriedMismatch = true;
+          continue;
+        }
+        // A background operation can save newer history even during a retry.
+        if ((historySeqBySession.get(loaded.sessionId) ?? 0) <= startHistorySeq) break;
       }
     } catch (err) {
       if (reqSeq === openSessionSeq) {
         useAppStore.getState().clearPendingHistoryPath();
       }
       throw err;
-    }
-    if (reqSeq !== openSessionSeq) {
-      return null;
     }
     const sid = loaded.sessionId;
     deletedSessionIds.delete(sid);
@@ -804,7 +836,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       deletedSessionIds.add(sid);
       sessionDeltaBuffer.discard(sid);
       subagentTreeEpoch.delete(sid);
-      runFinishSeqBySession.delete(sid);
+      historySeqBySession.delete(sid);
       disposeBashJobPoller(sid);
       useBashJobsStore.getState().removeSession(sid);
     }
@@ -1069,13 +1101,9 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     if (!cur) return;
     const reqSeq = openSessionSeq;
     await api.sessionSetLabel(cur.sessionId, targetId, label);
-    if (reqSeq !== openSessionSeq || get().current?.sessionId !== cur.sessionId) return;
-    const reloaded = await api.sessionLoad(cur.sessionPath);
-    // A concurrent switchBranch/fork bumped the sequence and installed a newer view; keep that.
-    if (reqSeq !== openSessionSeq) return;
-    set((s) =>
-      s.current && s.current.sessionId === cur.sessionId ? { current: reloaded } : {}
-    );
+    if (deletedSessionIds.has(cur.sessionId)) return;
+    markHistoryChanged(cur.sessionId);
+    if (reqSeq === openSessionSeq) await reloadCurrentSession(cur.sessionId, cur.sessionPath, get, set);
   },
 
   async sendPrompt(text, images, mode, onToolFileChanged, expandResources, targetSession) {
@@ -1380,21 +1408,21 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           }
         }
       );
+      if (deletedSessionIds.has(originSessionId)) return;
+      markHistoryChanged(originSessionId);
       flushSessionDeltas(originSessionId);
       set((s) =>
         updateSessionRun(
           s,
           originSessionId,
           (rs) => ({
-            ...rs,
+            ...appendPendingSessionEntry(rs, entry),
             isRunning: false,
             liveInlineBash: null,
-            pendingEntries: [...rs.pendingEntries, entry],
           }),
           (c) => ({
-            ...c,
+            ...appendLoadedSessionEntry(c, entry),
             activeLeafId: entry.id,
-            linearEntries: [...c.linearEntries, entry],
           })
         )
       );
@@ -1571,23 +1599,10 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       if (deletedSessionIds.has(originSessionId)) {
         return;
       }
-      if (get().current?.sessionId !== originSessionId) {
-        set((s) => updateSessionRun(s, originSessionId, (rs) => ({ ...rs, isCompacting: false })));
-        return;
-      }
-      const reloadSeq = openSessionSeq;
-      const reloaded = await api.sessionLoad(originSessionPath);
+      markHistoryChanged(originSessionId);
+      await reloadCurrentSession(originSessionId, originSessionPath, get, set);
       if (deletedSessionIds.has(originSessionId)) return;
-      const stillActive = reloadSeq === openSessionSeq && get().current?.sessionId === originSessionId;
-      set((s) => ({
-        ...(stillActive
-          ? {
-              current: reloaded,
-              sessionModifiedFiles: extractModifiedFiles(reloaded.linearEntries),
-            }
-          : {}),
-        ...updateSessionRun(s, originSessionId, (rs) => ({ ...rs, isCompacting: false })),
-      }));
+      set((s) => updateSessionRun(s, originSessionId, (rs) => ({ ...rs, isCompacting: false })));
     } catch (e) {
       if (deletedSessionIds.has(originSessionId)) throw e;
       const msg = e instanceof Error ? e.message : String(e);
@@ -1642,6 +1657,17 @@ function resolveSessionLabel(get: () => SessionStoreState, sessionId: string): s
   }
   const summary = st.sessions.find((s) => s.sessionId === sessionId);
   return summary?.name || summary?.previewText || "PRAgent";
+}
+
+function maybeOpenTaskWorkbench(previousCount: number, nextCount: number) {
+  // Background updates and subsequent task changes must not take focus from the chat.
+  if (
+    previousCount === 0 && nextCount > 0 &&
+    typeof window !== "undefined" && window.innerWidth > 768 &&
+    useConfigStore.getState().bundle?.effectiveSettings.timeline?.autoOpenSidebar
+  ) {
+    useAppStore.getState().setActiveWorkbenchTab("tasks");
+  }
 }
 
 function handleStreamEvent(
@@ -1911,59 +1937,33 @@ function handleStreamEvent(
       break;
 
     case "timelineUpdated": {
-      const prevTreesCount = get().current?.sessionId === originSessionId
-        ? (get().current?.timelineView?.trees.length ?? 0)
-        : 0;
-      const nextTreesCount = ev.timeline.trees.length;
+      const prevTreesCount = get().current?.timelineView?.trees.length ?? 0;
       set((s) =>
         updateSessionRun(s, originSessionId, (rs) => rs, (c) => ({
           ...c,
           timelineView: ev.timeline,
         }))
       );
-      if (get().current?.sessionId !== originSessionId) updateAttention(["timeline"], timelineBlockers(ev.timeline));
-      if (
-        prevTreesCount === 0 &&
-        nextTreesCount > 0 &&
-        get().current?.sessionId === originSessionId &&
-        typeof window !== "undefined" &&
-        window.innerWidth > 768 &&
-        // Task trees appear on their own during a run; only open the workbench when the
-        // user explicitly opted in. The default must never steal focus from the chat.
-        (useConfigStore.getState().bundle?.effectiveSettings.timeline?.autoOpenSidebar ?? false)
-      ) {
-        const app = useAppStore.getState();
-        app.setActiveWorkbenchTab("tasks");
-        app.setWorkbenchOpen(true);
+      if (get().current?.sessionId === originSessionId) {
+        maybeOpenTaskWorkbench(prevTreesCount, ev.timeline.trees.length);
+      } else {
+        updateAttention(["timeline"], timelineBlockers(ev.timeline));
       }
       break;
     }
 
     case "teamUpdated": {
-      const prevCount = get().current?.sessionId === originSessionId
-        ? (get().current?.teamView?.tasks.length ?? 0)
-        : 0;
-      const nextCount = ev.team.tasks.length;
+      const prevCount = get().current?.teamView?.tasks.length ?? 0;
       set((s) =>
         updateSessionRun(s, originSessionId, (rs) => rs, (c) => ({
           ...c,
           teamView: ev.team,
         }))
       );
-      if (get().current?.sessionId !== originSessionId) updateAttention(["team"], teamBlockers(ev.team));
-      if (
-        prevCount === 0 &&
-        nextCount > 0 &&
-        get().current?.sessionId === originSessionId &&
-        typeof window !== "undefined" &&
-        window.innerWidth > 768 &&
-        // Same opt-in rule as task trees: an Agent Team board appearing mid-run must not
-        // yank the workbench open over the conversation.
-        (useConfigStore.getState().bundle?.effectiveSettings.timeline?.autoOpenSidebar ?? false)
-      ) {
-        const app = useAppStore.getState();
-        app.setActiveWorkbenchTab("tasks");
-        app.setWorkbenchOpen(true);
+      if (get().current?.sessionId === originSessionId) {
+        maybeOpenTaskWorkbench(prevCount, ev.team.tasks.length);
+      } else {
+        updateAttention(["team"], teamBlockers(ev.team));
       }
       break;
     }
@@ -2007,8 +2007,7 @@ function handleStreamEvent(
       break;
 
     case "runFinished": {
-      const finishSeq = ++globalRunFinishSeq;
-      runFinishSeqBySession.set(originSessionId, finishSeq);
+      markHistoryChanged(originSessionId);
       const errMsg = ev.status === "error" ? ev.error || "Agent run failed" : null;
       const isBg = get().current?.sessionId !== originSessionId;
       set((s) => {
@@ -2036,41 +2035,7 @@ function handleStreamEvent(
           detailText: ev.status === "error" ? (errMsg ?? undefined) : undefined,
         });
       }
-      if (get().current?.sessionId === originSessionId) {
-        const reqSeq = openSessionSeq;
-        const modelSeq = modelConfigSeq;
-        const queueBeforeReload = get().current?.recoveredInputs;
-        api
-          .sessionLoad(originSessionPath)
-          .then((loaded) => {
-            // A newer turn can already be finished by the time this snapshot arrives.
-            if (
-              deletedSessionIds.has(originSessionId) ||
-              reqSeq !== openSessionSeq ||
-              runFinishSeqBySession.get(originSessionId) !== finishSeq ||
-              loaded.sessionId !== originSessionId
-            ) return;
-            const cur = get().current;
-            if (cur?.sessionId === originSessionId && !get().runStates[originSessionId]?.isRunning) {
-              const patched =
-                modelSeq !== modelConfigSeq
-                  ? {
-                      ...loaded,
-                      activeProvider: cur.activeProvider,
-                      activeModelId: cur.activeModelId,
-                      thinkingLevel: cur.thinkingLevel,
-                    }
-                  : loaded;
-              set({
-                current: cur.recoveredInputs === queueBeforeReload
-                  ? patched
-                  : { ...patched, recoveredInputs: cur.recoveredInputs },
-                sessionModifiedFiles: extractModifiedFiles(patched.linearEntries),
-              });
-            }
-          })
-          .catch(() => {});
-      }
+      void reloadCurrentSession(originSessionId, originSessionPath, get, set).catch(() => {});
       {
         const ws = useWorkspaceStore.getState();
         if (normalizeWorkspacePathKey(originCwd) === normalizeWorkspacePathKey(ws.cwd)) {
