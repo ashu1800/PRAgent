@@ -56,6 +56,7 @@ import {
   startToolCall,
   startToolExecution,
 } from "@/stores/sessionToolEvents";
+import { appendLoadedSessionEntry, appendPendingSessionEntry } from "@/stores/sessionEntryEvents";
 import { applySessionInteractionEvent, updatePlanMode } from "@/stores/sessionInteractionEvents";
 import {
   finishSessionRun,
@@ -1994,22 +1995,8 @@ function handleStreamEvent(
         updateSessionRun(
           s,
           originSessionId,
-          (rs) => ({
-            ...rs,
-            pendingEntries: rs.pendingEntries.some((e) => e.id === ev.entry.id)
-              ? rs.pendingEntries
-              : [...rs.pendingEntries, ev.entry],
-          }),
-          (c) => {
-            if (c.linearEntries.some((e) => e.id === ev.entry.id)) {
-              return c;
-            }
-            return {
-              ...c,
-              linearEntries: [...c.linearEntries, ev.entry],
-              recoveredInputs: c.recoveredInputs?.filter((item) => item.id !== ev.entry.id),
-            };
-          }
+          (rs) => appendPendingSessionEntry(rs, ev.entry),
+          (current) => appendLoadedSessionEntry(current, ev.entry),
         )
       );
       break;

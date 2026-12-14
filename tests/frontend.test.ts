@@ -147,6 +147,10 @@ import {
   finishAssistantMessage,
 } from "../src/stores/sessionMessageEvents.ts";
 import {
+  appendLoadedSessionEntry,
+  appendPendingSessionEntry,
+} from "../src/stores/sessionEntryEvents.ts";
+import {
   adjustBottomSpacerForAutoCollapse,
   BOTTOM_SLACK_PX,
   bottomScrollTop,
@@ -1141,6 +1145,40 @@ describe("session message event transitions", () => {
     const noStreaming = finishAssistantMessage(empty, messageEnd, 20, "timestamp");
     assert.equal(noStreaming.entry, null);
     assert.equal(noStreaming.runState, empty);
+  });
+});
+
+describe("session entry events", () => {
+  it("deduplicates pending and loaded entries and consumes matching recovered input", () => {
+    const entry = { kind: "message", id: "entry-1", timestamp: "now", message: {
+      role: "user", content: [{ type: "text", text: "hello" }], timestamp: 1,
+    } } as const;
+    const state = createEmptyRunState();
+    const pending = appendPendingSessionEntry(state, entry);
+    assert.deepEqual(pending.pendingEntries, [entry]);
+    assert.equal(appendPendingSessionEntry(pending, entry), pending);
+
+    const session = {
+      sessionId: "session-1",
+      sessionPath: "session.jsonl",
+      cwd: ".",
+      activeLeafId: null,
+      activeProvider: "provider",
+      activeModelId: "model",
+      thinkingLevel: "off",
+      planMode: false,
+      linearEntries: [],
+      totalEntries: 1,
+      contextStats: { contextWindow: 100, usedTokens: 0, usage: [] },
+      recoveredInputs: [
+        { id: "entry-1", text: "hello", images: [], mode: "followUp", createdAt: 1 },
+        { id: "entry-2", text: "next", images: [], mode: "followUp", createdAt: 2 },
+      ],
+    } as const;
+    const loaded = appendLoadedSessionEntry(session, entry);
+    assert.deepEqual(loaded.linearEntries, [entry]);
+    assert.deepEqual(loaded.recoveredInputs?.map((input) => input.id), ["entry-2"]);
+    assert.equal(appendLoadedSessionEntry(loaded, entry), loaded);
   });
 });
 
