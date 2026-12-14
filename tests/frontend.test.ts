@@ -68,6 +68,7 @@ import {
 } from "../src/lib/modelPresets.ts";
 import { appendTraceEvent } from "../src/lib/runTrace.ts";
 import { teamBlockers, updateTaskAttention, type TaskReminderItem } from "../src/lib/taskReminders.ts";
+import { installCurrentSessionTaskAttention } from "../src/stores/sessionTaskAttention.ts";
 import { advanceSmoothCursor } from "../src/lib/streamSmoothing.ts";
 import {
   shouldShowSidebarSessionFold,
@@ -846,6 +847,43 @@ it("does not mistake an assigned Team task for a dependency blocker", () => {
   const upstream = { ...pending, id: "upstream", status: "completed" as const, blockedBy: [] };
   assert.deepEqual(teamBlockers({ enabled: true, tasks: [pending, upstream] }), []);
   assert.equal(teamBlockers({ enabled: true, tasks: [pending] }).length, 1);
+});
+
+describe("current session task attention subscription", () => {
+  it("updates current-session blockers only when the relevant view changes", () => {
+    type State = Parameters<Parameters<typeof installCurrentSessionTaskAttention>[0]>[0];
+    let listener: ((state: State, previous: State) => void) | undefined;
+    let unsubscribeCount = 0;
+    let attention: State["taskAttention"] = {};
+    const unsubscribe = installCurrentSessionTaskAttention(
+      (subscribeListener) => {
+        listener = subscribeListener;
+        return () => { unsubscribeCount += 1; };
+      },
+      (next) => { attention = next; },
+    );
+    const current: NonNullable<State["current"]> = {
+      sessionId: "s1",
+      sessionPath: "/sessions/s1.jsonl",
+      goalState: { goalId: "g1", objective: "Deliver", phase: "blocked", round: 1, maxRounds: 3, updatedAt: 1 },
+    };
+    const initial: State = { current, taskAttention: attention };
+
+    listener?.(initial, { current: null, taskAttention: attention });
+    assert.equal(attention.s1.items[0]?.target.kind, "goal");
+    assert.equal(attention.s1.items[0]?.target.kind === "goal" ? attention.s1.items[0].target.id : "", "g1");
+
+    const unchanged: State = { current, taskAttention: attention };
+    listener?.(unchanged, unchanged);
+    assert.equal(attention.s1.items.length, 1);
+
+    const clearCurrent = { ...current, goalState: null };
+    listener?.({ current: clearCurrent, taskAttention: attention }, unchanged);
+    assert.equal(attention.s1, undefined);
+
+    unsubscribe();
+    assert.equal(unsubscribeCount, 1);
+  });
 });
 
 describe("windowTurnGroups", () => {

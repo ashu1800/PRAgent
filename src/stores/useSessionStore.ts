@@ -50,7 +50,16 @@ import {
   removeSessionDraft,
   selectDraftForNewSession,
 } from "@/stores/sessionDraftLifecycle";
-import { goalBlocker, teamBlockers, timelineBlockers, updateTaskAttention, type TaskAttention, type TaskReminderItem, type TaskReminderTarget } from "@/lib/taskReminders";
+import {
+  goalBlocker,
+  teamBlockers,
+  timelineBlockers,
+  updateTaskAttention,
+  type TaskAttention,
+  type TaskReminderItem,
+  type TaskReminderTarget,
+} from "@/lib/taskReminders";
+import { installCurrentSessionTaskAttention } from "@/stores/sessionTaskAttention";
 import type {
   AgentStreamEvent,
   AssistantContentPart,
@@ -1609,20 +1618,12 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   },
 }));
 
-const CURRENT_TASK_KINDS: TaskReminderTarget["kind"][] = ["timeline", "team", "goal"];
 const RUN_ATTENTION_KINDS: TaskReminderTarget["kind"][] = ["approval", "plan", "question", "failure"];
 
-useSessionStore.subscribe((state, previous) => {
-  const current = state.current;
-  if (!current || (current.sessionId === previous.current?.sessionId
-    && current.timelineView === previous.current.timelineView
-    && current.teamView === previous.current.teamView
-    && current.goalState === previous.current.goalState)) return;
-  const next = updateTaskAttention(state.taskAttention, current.sessionId, current.sessionPath, CURRENT_TASK_KINDS, [
-    ...timelineBlockers(current.timelineView), ...teamBlockers(current.teamView), ...goalBlocker(current.goalState),
-  ]);
-  if (next !== state.taskAttention) useSessionStore.setState({ taskAttention: next });
-});
+installCurrentSessionTaskAttention(
+  (listener) => useSessionStore.subscribe(listener),
+  (taskAttention) => useSessionStore.setState({ taskAttention }),
+);
 
 installSessionDraftPersistence(useSessionStore, restored.updatedAt);
 
