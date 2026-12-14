@@ -79,6 +79,7 @@ import {
 import { finishAssistantMessage } from "@/stores/sessionMessageEvents";
 import { createSessionTimelineActions } from "@/stores/sessionTimelineActions";
 import { useSubagentStore } from "@/stores/useSubagentStore";
+import { useTimelineUiStore } from "@/stores/useTimelineUiStore";
 import {
   updateTaskAttention,
   type TaskAttention,
@@ -134,25 +135,6 @@ function markSessionStartedInList(
   };
   return { sessions: next };
 }
-
-export interface TimelineUiState {
-  treeId: string | null;
-  tab: "tasks" | "reports";
-  detail:
-    | { kind: "task"; tree: string; task: string }
-    | { kind: "report"; report: string }
-    | null;
-  collapsed: Record<string, string[]>;
-  historyOpen: boolean;
-}
-
-const DEFAULT_TIMELINE_UI: TimelineUiState = {
-  treeId: null,
-  tab: "tasks",
-  detail: null,
-  collapsed: {},
-  historyOpen: false,
-};
 
 interface SessionStoreState {
   sessions: SessionSummary[];
@@ -245,9 +227,6 @@ interface SessionStoreState {
   updateQueued: (queueType: "steer" | "followUp", itemId: string, text: string) => Promise<boolean>;
   compactNow: (customInstructions?: string) => Promise<void>;
   clearError: () => void;
-  timelineUi: TimelineUiState;
-  setTimelineUi: (patch: Partial<TimelineUiState>) => void;
-  openTimelineTask: (treeId: string, taskId?: string) => void;
   controlTimelineTask: (
     action: TimelineControlAction,
     treeId: string,
@@ -396,22 +375,15 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           : state
       ),
     removeTimelineView: (sessionId, treeId, view) =>
-      set((state) =>
-        state.current?.sessionId === sessionId
-          ? {
-              current: { ...state.current, timelineView: view },
-              timelineUi: {
-                ...state.timelineUi,
-                treeId: state.timelineUi.treeId === treeId ? null : state.timelineUi.treeId,
-                detail:
-                  state.timelineUi.detail?.kind === "task" &&
-                  state.timelineUi.detail.tree === treeId
-                    ? null
-                    : state.timelineUi.detail,
-              },
-            }
-          : state
-      ),
+      {
+        if (get().current?.sessionId !== sessionId) return;
+        set((state) =>
+          state.current?.sessionId === sessionId
+            ? { current: { ...state.current, timelineView: view } }
+            : state
+        );
+        useTimelineUiStore.getState().removeTimelineTree(treeId);
+      },
   }),
   ...createSessionDraftActions({
     get,
@@ -447,24 +419,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   pendingToolApproval: null,
   pendingUserQuestion: null,
   sessionModifiedFiles: [],
-  timelineUi: { ...DEFAULT_TIMELINE_UI },
-
-  setTimelineUi(patch) {
-    set((s) => ({ timelineUi: { ...s.timelineUi, ...patch } }));
-  },
-
-  openTimelineTask(treeId, taskId) {
-    set((s) => ({
-      timelineUi: {
-        ...s.timelineUi,
-        treeId,
-        tab: "tasks",
-        detail: taskId ? { kind: "task", tree: treeId, task: taskId } : null,
-      },
-    }));
-    useAppStore.getState().setActiveWorkbenchTab("tasks");
-  },
-
   async setTeamEnabled(enabled) {
     const cur = get().current;
     if (!cur) return null;
@@ -552,10 +506,10 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         draftPlanMode: false,
         draftGoalObjective: null,
         sessionModifiedFiles: extractModifiedFiles(loaded.linearEntries),
-        timelineUi: { ...DEFAULT_TIMELINE_UI },
         ...projectRunState(sid, s.runStates[sid]),
       };
     });
+    useTimelineUiStore.getState().resetTimelineUi();
     void activateSessionWorkspace(loaded);
     await get().loadSessionList();
     return loaded;
@@ -646,10 +600,10 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         composerDraft: draft?.text ?? "",
         composerImages: draft?.images ?? [],
         sessionModifiedFiles: extractModifiedFiles(mergedLoaded.linearEntries),
-        timelineUi: { ...DEFAULT_TIMELINE_UI },
         ...projectRunState(sid, existingRs),
       };
     });
+    useTimelineUiStore.getState().resetTimelineUi();
     void activateSessionWorkspace(loaded);
     void useSubagentStore.getState().refreshSubagentTree(sid);
     return loaded;
@@ -719,12 +673,12 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
               composerDraft: hero?.text ?? "",
               composerImages: hero?.images ?? [],
               sessionModifiedFiles: [],
-              timelineUi: { ...DEFAULT_TIMELINE_UI },
               ...projectRunState(null, undefined),
             }
           : {}),
       };
     });
+    if (isCurrent) useTimelineUiStore.getState().resetTimelineUi();
     if (isCurrent && cur?.worktree) {
       void useWorkspaceStore.getState().setCwd(cur.worktree.projectCwd);
     }
@@ -892,6 +846,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       sessionModifiedFiles: extractModifiedFiles(loaded.linearEntries),
       ...updateSessionRun(s, cur.sessionId, () => createEmptyRunState()),
     }));
+    useTimelineUiStore.getState().resetTimelineUi();
     void activateSessionWorkspace(loaded);
     if (needsReload) void reloadCurrentSession(cur.sessionId, get, set).catch(() => {});
     return loaded;
@@ -911,10 +866,10 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           composerDraft: forkDraft.draft.text,
           composerImages: forkDraft.draft.images,
           draftsBySession: forkDraft.draftsBySession,
-          timelineUi: { ...DEFAULT_TIMELINE_UI },
           ...projectRunState(loaded.sessionId, s.runStates[loaded.sessionId]),
         };
       });
+      useTimelineUiStore.getState().resetTimelineUi();
       void activateSessionWorkspace(loaded);
     }
     await get().loadSessionList();

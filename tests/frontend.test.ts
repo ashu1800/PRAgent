@@ -155,6 +155,11 @@ import { renameSessionInState } from "../src/stores/sessionRenameEvents.ts";
 import { createSessionTimelineActions } from "../src/stores/sessionTimelineActions.ts";
 import { BUILTIN_TIMELINE_PLUGIN_ID, listBuiltinPlugins, mergeBuiltinPlugins, setBuiltinPluginEnabled } from "../src/lib/plugins.ts";
 import { createSubagentActions, type SubagentStoreState } from "../src/stores/subagentActions.ts";
+import {
+  createTimelineUiActions,
+  DEFAULT_TIMELINE_UI,
+  type TimelineUiStoreState,
+} from "../src/stores/timelineUiActions.ts";
 import type { SubagentTreeSnapshot } from "../src/types/ipc.ts";
 import {
   applySessionWorkspaceEvent,
@@ -1551,6 +1556,60 @@ describe("subagent store", () => {
     });
 
     assert.deepEqual(harness.get().subagentTrees, {});
+  });
+});
+
+describe("timeline UI store", () => {
+  function createStoreHarness() {
+    let state: TimelineUiStoreState = {
+      timelineUi: { ...DEFAULT_TIMELINE_UI },
+      setTimelineUi: () => {},
+      resetTimelineUi: () => {},
+      openTimelineTask: () => {},
+      removeTimelineTree: () => {},
+    };
+    const set = (
+      partial:
+        | Partial<TimelineUiStoreState>
+        | ((state: TimelineUiStoreState) => Partial<TimelineUiStoreState>)
+    ) => {
+      const next = typeof partial === "function" ? partial(state) : partial;
+      state = { ...state, ...next };
+    };
+    const actions = createTimelineUiActions(set, (tab) => activeTabs.push(tab));
+    const activeTabs: string[] = [];
+    state = { ...state, ...actions };
+    return {
+      get: () => state,
+      activeTabs,
+    };
+  }
+
+  it("merges patches and opens a task in the task workbench", () => {
+    const harness = createStoreHarness();
+    harness.get().setTimelineUi({ collapsed: { tree: ["task-a"] }, historyOpen: true });
+    harness.get().openTimelineTask("tree", "task-b");
+
+    assert.deepEqual(harness.get().timelineUi, {
+      ...DEFAULT_TIMELINE_UI,
+      collapsed: { tree: ["task-a"] },
+      historyOpen: true,
+      treeId: "tree",
+      detail: { kind: "task", tree: "tree", task: "task-b" },
+    });
+    assert.deepEqual(harness.activeTabs, ["tasks"]);
+  });
+
+  it("resets navigation and clears selection for a removed tree", () => {
+    const harness = createStoreHarness();
+    harness.get().openTimelineTask("tree", "task");
+    harness.get().removeTimelineTree("tree");
+    assert.equal(harness.get().timelineUi.treeId, null);
+    assert.equal(harness.get().timelineUi.detail, null);
+
+    harness.get().setTimelineUi({ tab: "reports", historyOpen: true });
+    harness.get().resetTimelineUi();
+    assert.deepEqual(harness.get().timelineUi, DEFAULT_TIMELINE_UI);
   });
 });
 

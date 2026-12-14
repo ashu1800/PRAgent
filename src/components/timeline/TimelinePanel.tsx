@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { useSessionStore } from "@/stores/useSessionStore";
+import { useTimelineUiStore } from "@/stores/useTimelineUiStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import type { TimelinePluginActions } from "@/stores/sessionTimelineActions";
 import { useI18n } from "@/lib/i18n";
@@ -18,8 +19,8 @@ export const TimelinePanel: React.FC<{ hostApi: TimelinePluginActions }> = ({ ho
   const timelineView = useSessionStore((s) => s.current?.timelineView);
   const sessionId = useSessionStore((s) => s.current?.sessionId);
   const isRunning = useSessionStore((s) => s.isRunning);
-  const timelineUi = useSessionStore((s) => s.timelineUi);
-  const setTimelineUi = useSessionStore((s) => s.setTimelineUi);
+  const timelineUi = useTimelineUiStore((s) => s.timelineUi);
+  const setTimelineUi = useTimelineUiStore((s) => s.setTimelineUi);
 
   const tlSettings = useConfigStore((s) => s.bundle?.effectiveSettings.timeline);
   const { t } = useI18n();

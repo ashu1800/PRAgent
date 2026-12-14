@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, GitBranch, X } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
+import { useTimelineUiStore } from "@/stores/useTimelineUiStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useI18n } from "@/lib/i18n";
@@ -19,8 +20,8 @@ export const TaskDock: React.FC<TaskDockProps> = ({ docked = false }) => {
   const view = useSessionStore((s) => s.current?.timelineView);
   const linearEntries = useSessionStore((s) => s.current?.linearEntries);
   const isRunning = useSessionStore((s) => s.isRunning);
-  const timelineUi = useSessionStore((s) => s.timelineUi);
-  const setTimelineUi = useSessionStore((s) => s.setTimelineUi);
+  const timelineUi = useTimelineUiStore((s) => s.timelineUi);
+  const setTimelineUi = useTimelineUiStore((s) => s.setTimelineUi);
   const removeTimelineTree = useSessionStore((s) => s.removeTimelineTree);
 
   const workbenchOpen = useAppStore((s) => s.workbenchOpen);

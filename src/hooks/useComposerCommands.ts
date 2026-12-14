@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useSessionStore } from "@/stores/useSessionStore";
+import { useTimelineUiStore } from "@/stores/useTimelineUiStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
@@ -80,7 +81,7 @@ export function useComposerCommands({
   const renameSession = useSessionStore((s) => s.renameSession);
   const forkFrom = useSessionStore((s) => s.forkFrom);
   const importTimelineFromPath = useSessionStore((s) => s.importTimelineFromPath);
-  const setTimelineUi = useSessionStore((s) => s.setTimelineUi);
+  const setTimelineUi = useTimelineUiStore((s) => s.setTimelineUi);
 
   const refreshConfig = useConfigStore((s) => s.refreshConfig);
   const refreshResources = useConfigStore((s) => s.refreshResources);

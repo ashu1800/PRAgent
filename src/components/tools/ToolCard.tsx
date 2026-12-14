@@ -25,6 +25,7 @@ import { formatProgress } from "@/lib/timeline";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useSubagentStore } from "@/stores/useSubagentStore";
+import { useTimelineUiStore } from "@/stores/useTimelineUiStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
 import { bashCommandTitle, formatCompactToolName, formatToolDuration, pickCompactToolArg } from "@/lib/agentHelpers";
@@ -135,7 +136,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     currentSessionId ? s.subagentTrees[currentSessionId] : undefined
   );
   const openSubagentInspector = useSubagentStore((s) => s.openSubagentInspector);
-  const openTimelineTask = useSessionStore((s) => s.openTimelineTask);
+  const openTimelineTask = useTimelineUiStore((s) => s.openTimelineTask);
   const [copiedField, setCopiedField] = useState<"cmd" | "out" | null>(null);
   const { t } = useI18n();
 
