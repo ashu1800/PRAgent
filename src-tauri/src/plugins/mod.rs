@@ -176,6 +176,8 @@ impl PluginManager {
     pub(crate) fn inspect(&self, source: &str) -> AppResult<PluginInfo> {
         let dir = store::canonical_source_dir(source).map_err(AppError::InvalidArg)?;
         let files = load_plugin_meta(&dir).map_err(AppError::InvalidArg)?;
+        manifest::validate_installable_plugin_id(&files.manifest.id)
+            .map_err(AppError::InvalidArg)?;
         let mut info = files.manifest.into_info();
         info.digest = Some(files.digest.clone());
 
@@ -207,6 +209,8 @@ impl PluginManager {
                 "plugin source changed since inspection; inspect the plugin again".to_string(),
             ));
         }
+        manifest::validate_installable_plugin_id(&files.manifest.id)
+            .map_err(AppError::InvalidArg)?;
         if installed_plugin_dirs(&self.root).len() >= MAX_INSTALLED_PLUGINS {
             return Err(AppError::InvalidArg(format!(
                 "at most {MAX_INSTALLED_PLUGINS} plugins can be installed"
@@ -320,6 +324,7 @@ impl PluginManager {
             ));
         }
         let id = files.manifest.id.clone();
+        manifest::validate_installable_plugin_id(&id).map_err(AppError::InvalidArg)?;
         let _lifecycle = lock(&self.generations);
         let mut state = lock(&self.state);
         if std::fs::symlink_metadata(self.root.join(&id)).is_ok() || state.plugins.contains_key(&id)

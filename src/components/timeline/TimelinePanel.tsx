@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useConfigStore } from "@/stores/useConfigStore";
+import type { TimelinePluginActions } from "@/stores/sessionTimelineActions";
 import { useI18n } from "@/lib/i18n";
 import { DEFAULT_REPORT_CADENCE } from "@/lib/timeline";
 import {
@@ -13,17 +14,12 @@ import { TaskDetailView } from "./TaskDetailView";
 import { ReportsScheduleView, type ScheduleState } from "./ReportsScheduleView";
 import { ReportDetailView } from "./ReportDetailView";
 
-export const TimelinePanel: React.FC = () => {
+export const TimelinePanel: React.FC<{ hostApi: TimelinePluginActions }> = ({ hostApi }) => {
   const timelineView = useSessionStore((s) => s.current?.timelineView);
   const sessionId = useSessionStore((s) => s.current?.sessionId);
   const isRunning = useSessionStore((s) => s.isRunning);
   const timelineUi = useSessionStore((s) => s.timelineUi);
   const setTimelineUi = useSessionStore((s) => s.setTimelineUi);
-  const controlTimelineTask = useSessionStore((s) => s.controlTimelineTask);
-  const setTimelinePriority = useSessionStore((s) => s.setTimelinePriority);
-  const annotateTimeline = useSessionStore((s) => s.annotateTimeline);
-  const importTimelineTree = useSessionStore((s) => s.importTimelineTree);
-  const removeTimelineTree = useSessionStore((s) => s.removeTimelineTree);
 
   const tlSettings = useConfigStore((s) => s.bundle?.effectiveSettings.timeline);
   const { t } = useI18n();
@@ -134,9 +130,9 @@ export const TimelinePanel: React.FC = () => {
             draft={activeDraft}
             onUpdateDraft={updateDraft}
             onBack={() => setTimelineUi({ detail: null })}
-            onControl={controlTimelineTask}
-            onSetPriority={setTimelinePriority}
-            onAnnotate={annotateTimeline}
+            onControl={hostApi.controlTimelineTask}
+            onSetPriority={hostApi.setTimelinePriority}
+            onAnnotate={hostApi.annotateTimeline}
           />
         ) : (
           <ReportDetailView
@@ -147,7 +143,7 @@ export const TimelinePanel: React.FC = () => {
             onUpdateDraft={updateDraft}
             onBack={() => setTimelineUi({ detail: null })}
             onOpenReport={(rid) => setTimelineUi({ tab: "reports", detail: { kind: "report", report: rid } })}
-            onAnnotate={annotateTimeline}
+            onAnnotate={hostApi.annotateTimeline}
           />
         )
       ) : timelineUi.tab === "tasks" ? (
@@ -183,9 +179,9 @@ export const TimelinePanel: React.FC = () => {
               detail: { kind: "task", tree, task },
             })
           }
-          onControl={controlTimelineTask}
-          onImport={importTimelineTree}
-          onRemove={removeTimelineTree}
+          onControl={hostApi.controlTimelineTask}
+          onImport={hostApi.importTimelineTree}
+          onRemove={hostApi.removeTimelineTree}
           onForgetTree={(tid) => {
             if (timelineUi.treeId === tid) setTimelineUi({ treeId: null });
           }}

@@ -12,6 +12,7 @@ use super::{PluginCommand, PluginField, PluginPanel, PluginPanelAction, PluginPr
 pub(crate) const API_VERSION: u32 = 1;
 
 const MAX_ID_LEN: usize = 64;
+const BUILTIN_TIMELINE_PLUGIN_ID: &str = "pragent.timeline";
 const MAX_NAME_CHARS: usize = 120;
 const MAX_VERSION_CHARS: usize = 64;
 const MAX_DESCRIPTION_CHARS: usize = 4096;
@@ -371,6 +372,14 @@ pub(crate) fn validate_plugin_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn validate_installable_plugin_id(id: &str) -> Result<(), String> {
+    validate_plugin_id(id)?;
+    if id == BUILTIN_TIMELINE_PLUGIN_ID {
+        return Err(format!("plugin id `{id}` is reserved by the host"));
+    }
+    Ok(())
+}
+
 /// command / prompt / panel / field ID 共用的安全命名空间规则。
 pub(crate) fn validate_contribution_id(kind: &str, id: &str) -> Result<(), String> {
     if id.is_empty() {
@@ -500,6 +509,12 @@ mod tests {
             let json = format!(r#"{{"apiVersion":1,"id":"{id}","name":"A","version":"1"}}"#);
             assert!(manifest(&json).is_err(), "id `{id}` should be rejected");
         }
+    }
+
+    #[test]
+    fn rejects_reserved_builtin_id_for_new_plugins() {
+        assert!(validate_installable_plugin_id(BUILTIN_TIMELINE_PLUGIN_ID).is_err());
+        assert!(validate_plugin_id(BUILTIN_TIMELINE_PLUGIN_ID).is_ok());
     }
 
     #[test]

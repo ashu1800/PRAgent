@@ -152,6 +152,8 @@ import {
   setLoadedSessionEntryLabel,
 } from "../src/stores/sessionEntryEvents.ts";
 import { renameSessionInState } from "../src/stores/sessionRenameEvents.ts";
+import { createSessionTimelineActions } from "../src/stores/sessionTimelineActions.ts";
+import { BUILTIN_TIMELINE_PLUGIN_ID, listBuiltinPlugins, mergeBuiltinPlugins, setBuiltinPluginEnabled } from "../src/lib/plugins.ts";
 import {
   applySessionWorkspaceEvent,
   sessionWorkspaceAttention,
@@ -1357,6 +1359,92 @@ describe("session rename events", () => {
     assert.equal(background.current, current);
     assert.equal(background.sessions[1].name, "Background");
     assert.equal(renameSessionInState(state, "missing", "No-op"), state);
+  });
+});
+
+describe("built-in timeline plugin host", () => {
+  it("registers a host-rendered timeline panel and persists its enabled state", () => {
+    const originalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    const values = new Map<string, string>();
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => values.set(key, value),
+      },
+    });
+    try {
+      const plugin = listBuiltinPlugins().find((item) => item.id === BUILTIN_TIMELINE_PLUGIN_ID);
+      assert.ok(plugin);
+      assert.equal(plugin.isBuiltin, true);
+      assert.equal(plugin.panels?.[0]?.builtinPanel, "timeline");
+      assert.equal(setBuiltinPluginEnabled(BUILTIN_TIMELINE_PLUGIN_ID, false).enabled, false);
+      assert.equal(listBuiltinPlugins().find((item) => item.id === BUILTIN_TIMELINE_PLUGIN_ID)?.enabled, false);
+      assert.equal(setBuiltinPluginEnabled(BUILTIN_TIMELINE_PLUGIN_ID, true).enabled, true);
+    } finally {
+      if (originalStorage) {
+        Object.defineProperty(globalThis, "localStorage", originalStorage);
+      } else {
+        delete (globalThis as { localStorage?: Storage }).localStorage;
+      }
+    }
+  });
+
+  it("keeps a legacy plugin using the reserved timeline ID visible until it is uninstalled", () => {
+    const legacy = {
+      apiVersion: 1,
+      id: BUILTIN_TIMELINE_PLUGIN_ID,
+      name: "Legacy extension",
+      version: "0.1.0",
+      enabled: false,
+      commands: [],
+      prompts: [],
+      panels: [],
+    };
+
+    const merged = mergeBuiltinPlugins([legacy]);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].name, "Legacy extension");
+    assert.equal(merged[0].legacyBuiltinIdConflict, true);
+    assert.equal(mergeBuiltinPlugins([])[0].isBuiltin, true);
+  });
+
+  it("keeps timeline results scoped to the session that initiated an action", async () => {
+    const firstSession = {
+      sessionId: "first",
+      sessionPath: "first.jsonl",
+      cwd: "/workspace/first",
+    } as SessionLoadedState;
+    const secondSession = {
+      ...firstSession,
+      sessionId: "second",
+      sessionPath: "second.jsonl",
+    } as SessionLoadedState;
+    let current: SessionLoadedState | null = firstSession;
+    let release: ((value: { view: SessionLoadedState["timelineView"] }) => void) | undefined;
+    let calls: unknown[][] = [];
+    const action = createSessionTimelineActions({
+      api: {
+        timelineSetPriority: (sessionId) => {
+          calls.push(["priority", sessionId]);
+          return new Promise((resolve) => {
+            release = (value) => resolve(value.view!);
+          });
+        },
+      } as never,
+      getCurrent: () => current,
+      sendPrompt: async () => {},
+      updateTimelineView: (sessionId, view) => calls.push(["update", sessionId, view]),
+      removeTimelineView: () => {},
+    });
+
+    const pending = action.setTimelinePriority("tree", "task", "P1");
+    current = secondSession;
+    const view = { trees: [], annotations: [], activeTreeId: null, reports: [], error: null };
+    release?.({ view });
+    await pending;
+
+    assert.deepEqual(calls, [["priority", "first"], ["update", "first", view]]);
   });
 });
 

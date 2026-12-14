@@ -40,6 +40,7 @@ export const PluginsTab: React.FC = () => {
   const invoke = usePluginStore((s) => s.invoke);
   const ensureLoaded = usePluginStore((s) => s.ensureLoaded);
   const openSettings = useAppStore((s) => s.openSettings);
+  const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
 
   const [commandArgs, setCommandArgs] = useState<Record<string, string>>({});
   const [commandSelection, setCommandSelection] = useState<Record<string, string>>({});
@@ -240,6 +241,8 @@ export const PluginsTab: React.FC = () => {
           </div>
         ) : (
           enabledPlugins.map((plugin) => {
+            const name = plugin.isBuiltin ? t("plugins.timelineName") : plugin.name;
+            const description = plugin.isBuiltin ? t("plugins.timelineDescription") : plugin.description;
             const commands = plugin.commands ?? [];
             const selectedCommand =
               commands.find((command) => command.id === commandSelection[plugin.id])?.id ?? commands[0]?.id ?? "";
@@ -252,13 +255,13 @@ export const PluginsTab: React.FC = () => {
             return (
               <section
                 key={plugin.id}
-                aria-label={plugin.name}
+                aria-label={name}
                 className="rounded-[var(--ui-radius-card)] border border-bd-subtle bg-surface p-3"
               >
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <div className="min-w-0">
                     <h2 className="truncate text-[13px] font-semibold text-tx-primary">
-                      {plugin.name}
+                      {name}
                     </h2>
                     {plugin.developmentPath && (
                       <p className="text-[11px] text-accent">{t("plugins.dev.label")}</p>
@@ -275,10 +278,20 @@ export const PluginsTab: React.FC = () => {
                 {resultForPlugin?.debugLog && (
                   <pre aria-label={t("plugins.dev.stderr")} className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-canvas/60 p-2 font-mono text-[11px] text-tx-secondary">{resultForPlugin.debugLog}</pre>
                 )}
-                {plugin.description && (
+                {description && (
                   <p className="mt-1 text-[11.5px] leading-relaxed text-tx-tertiary">
-                    {plugin.description}
+                    {description}
                   </p>
+                )}
+
+                {plugin.isBuiltin && plugin.panels?.some((panel) => panel.builtinPanel === "timeline") && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveWorkbenchTab("tasks")}
+                    className="mt-3 rounded-lg bg-accent px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-accent-hover cursor-pointer"
+                  >
+                    {t("plugins.openBuiltinPanel")}
+                  </button>
                 )}
 
                 {commands.length > 0 && (
@@ -337,7 +350,7 @@ export const PluginsTab: React.FC = () => {
                   </div>
                 )}
 
-                {plugin.panels?.map((panel) => {
+                {plugin.panels?.filter((panel) => !panel.builtinPanel).map((panel) => {
                   const inputs: Record<string, string> = {};
                   for (const field of panel.fields ?? []) {
                     inputs[field.id] =
@@ -441,7 +454,7 @@ export const PluginsTab: React.FC = () => {
                   </div>
                 )}
 
-                {commands.length === 0 &&
+                {!plugin.isBuiltin && commands.length === 0 &&
                   !plugin.panels?.length &&
                   !plugin.prompts?.length && (
                   <p className="mt-2 text-[11px] text-tx-tertiary">

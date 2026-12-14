@@ -7,7 +7,7 @@ import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { usePurgeStore } from "@/stores/usePurgeStore";
 import { api } from "@/lib/tauri";
-import { isPluginPromptInvocation } from "@/lib/plugins";
+import { BUILTIN_TIMELINE_PLUGIN_ID, isPluginPromptInvocation } from "@/lib/plugins";
 import { usePluginStore } from "@/stores/usePluginStore";
 import {
   computeSessionMetrics,
@@ -498,6 +498,13 @@ export function useComposerCommands({
         return;
       }
       if (raw === "/timeline" || raw.startsWith("/timeline ")) {
+        const timelinePlugin = usePluginStore
+          .getState()
+          .plugins.find((plugin) => plugin.id === BUILTIN_TIMELINE_PLUGIN_ID);
+        if (!timelinePlugin?.isBuiltin || !timelinePlugin.enabled) {
+          flashNotice(t("plugins.timelineDisabled"), true);
+          return;
+        }
         const rest = raw.slice("/timeline".length).trim();
         if (!rest) {
           setText("");

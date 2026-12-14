@@ -34,6 +34,10 @@ export const PluginsSettings: React.FC = () => {
   const linkDevelopment = usePluginStore((s) => s.linkDevelopment);
   const setEnabled = usePluginStore((s) => s.setEnabled);
   const uninstall = usePluginStore((s) => s.uninstall);
+  const pluginName = useCallback(
+    (plugin: PluginInfo) => plugin.isBuiltin ? t("plugins.timelineName") : plugin.name,
+    [t]
+  );
 
   const [preview, setPreview] = useState<PluginPreview | null>(null);
   const [inspecting, setInspecting] = useState(false);
@@ -100,23 +104,25 @@ export const PluginsSettings: React.FC = () => {
       setActionError(null);
       setNotice(null);
       if (next) {
-        const confirmed = await appConfirm({
-          title: t("plugins.enableTitle", { name: plugin.name }),
-          message: plugin.developmentPath
-            ? t("plugins.dev.enableMessage", { path: plugin.developmentPath })
-            : t("plugins.enableMessage"),
-          confirmLabel: t("plugins.enableConfirm"),
-          cancelLabel: t("plugins.cancel"),
-        });
-        if (!confirmed) return;
+        if (!plugin.isBuiltin) {
+          const confirmed = await appConfirm({
+            title: t("plugins.enableTitle", { name: pluginName(plugin) }),
+            message: plugin.developmentPath
+              ? t("plugins.dev.enableMessage", { path: plugin.developmentPath })
+              : t("plugins.enableMessage"),
+            confirmLabel: t("plugins.enableConfirm"),
+            cancelLabel: t("plugins.cancel"),
+          });
+          if (!confirmed) return;
+        }
       }
       setBusyId(plugin.id);
       try {
         const updated = await setEnabled(plugin.id, next);
         setNotice(
           next
-            ? t("plugins.statusEnabled", { name: updated.name })
-            : t("plugins.statusDisabled", { name: updated.name })
+            ? t("plugins.statusEnabled", { name: pluginName(updated) })
+            : t("plugins.statusDisabled", { name: pluginName(updated) })
         );
       } catch (e) {
         setActionError(
@@ -126,7 +132,7 @@ export const PluginsSettings: React.FC = () => {
         setBusyId(null);
       }
     },
-    [setEnabled, t]
+    [pluginName, setEnabled, t]
   );
 
   const handleUninstall = useCallback(
@@ -134,9 +140,10 @@ export const PluginsSettings: React.FC = () => {
       setActionError(null);
       setNotice(null);
       const development = Boolean(plugin.developmentPath);
+      const name = pluginName(plugin);
       const confirmed = await appConfirm({
-        title: t(development ? "plugins.dev.disconnectTitle" : "plugins.uninstallTitle", { name: plugin.name }),
-        message: t(development ? "plugins.dev.disconnectMessage" : "plugins.uninstallConfirm", { name: plugin.name }),
+        title: t(development ? "plugins.dev.disconnectTitle" : "plugins.uninstallTitle", { name }),
+        message: t(development ? "plugins.dev.disconnectMessage" : "plugins.uninstallConfirm", { name }),
         confirmLabel: t(development ? "plugins.dev.disconnect" : "plugins.uninstall"),
         cancelLabel: t("plugins.cancel"),
         destructive: true,
@@ -145,14 +152,14 @@ export const PluginsSettings: React.FC = () => {
       setBusyId(plugin.id);
       try {
         await uninstall(plugin.id);
-        setNotice(t(development ? "plugins.dev.disconnectSuccess" : "plugins.uninstallSuccess", { name: plugin.name }));
+        setNotice(t(development ? "plugins.dev.disconnectSuccess" : "plugins.uninstallSuccess", { name }));
       } catch (e) {
         setActionError(`${t(development ? "plugins.dev.disconnectFailed" : "plugins.uninstallFailed")}: ${String(e)}`);
       } finally {
         setBusyId(null);
       }
     },
-    [t, uninstall]
+    [pluginName, t, uninstall]
   );
 
   return (
@@ -312,6 +319,8 @@ export const PluginsSettings: React.FC = () => {
       ) : (
         <ul className="space-y-2">
           {plugins.map((plugin) => {
+            const name = pluginName(plugin);
+            const description = plugin.isBuiltin ? t("plugins.timelineDescription") : plugin.description;
             const busy = busyId === plugin.id;
             const counts = {
               commands: plugin.commands?.length ?? 0,
@@ -327,7 +336,7 @@ export const PluginsSettings: React.FC = () => {
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="truncate text-[13.5px] font-semibold text-tx-primary">
-                        {plugin.name}
+                        {name}
                       </h3>
                       <span className="rounded-full bg-hover px-1.5 py-0.5 font-mono text-[10px] text-tx-tertiary">
                         v{plugin.version}
@@ -335,6 +344,16 @@ export const PluginsSettings: React.FC = () => {
                       {plugin.developmentPath && (
                         <span className="rounded-full bg-accent-subtle px-1.5 py-0.5 text-[10.5px] text-accent">
                           {t("plugins.dev.label")}
+                        </span>
+                      )}
+                      {plugin.isBuiltin && (
+                        <span className="rounded-full bg-accent-subtle px-1.5 py-0.5 text-[10.5px] text-accent">
+                          {t("plugins.builtin")}
+                        </span>
+                      )}
+                      {plugin.legacyBuiltinIdConflict && (
+                        <span className="rounded-full bg-warning/15 px-1.5 py-0.5 text-[10.5px] text-warning">
+                          {t("plugins.legacyIdConflictBadge")}
                         </span>
                       )}
                       <span
@@ -353,9 +372,14 @@ export const PluginsSettings: React.FC = () => {
                     {plugin.developmentPath && (
                       <p className="break-all font-mono text-[10px] text-accent">{plugin.developmentPath}</p>
                     )}
-                    {plugin.description && (
+                    {description && (
                       <p className="mt-1 max-w-[620px] text-[12px] leading-relaxed text-tx-secondary">
-                        {plugin.description}
+                        {description}
+                      </p>
+                    )}
+                    {plugin.legacyBuiltinIdConflict && (
+                      <p className="mt-1 max-w-[620px] text-[11px] leading-relaxed text-warning">
+                        {t("plugins.legacyIdConflict")}
                       </p>
                     )}
                     <p className="mt-1 text-[11px] text-tx-tertiary">
@@ -375,23 +399,25 @@ export const PluginsSettings: React.FC = () => {
                         onChange={(next) => void handleToggle(plugin, next)}
                         ariaLabel={
                           plugin.enabled
-                            ? t("plugins.disableAria", { name: plugin.name })
-                            : t("plugins.enableAria", { name: plugin.name })
+                            ? t("plugins.disableAria", { name })
+                            : t("plugins.enableAria", { name })
                         }
                       />
                     )}
-                    <button
-                      type="button"
-                      onClick={() => void handleUninstall(plugin)}
-                      disabled={busy}
-                      aria-label={t(plugin.developmentPath ? "plugins.dev.disconnect" : "plugins.uninstallAria", { name: plugin.name })}
-                      className="inline-flex items-center gap-1 rounded-lg bg-hover px-2 py-1 text-[11px] text-tx-secondary transition-colors hover:bg-danger/10 hover:text-danger disabled:opacity-60 cursor-pointer"
-                    >
-                      {plugin.developmentPath
-                        ? <Unlink2 className="h-3 w-3" aria-hidden="true" />
-                        : <Trash2 className="h-3 w-3" aria-hidden="true" />}
-                      <span>{t(plugin.developmentPath ? "plugins.dev.disconnect" : "plugins.uninstall")}</span>
-                    </button>
+                    {!plugin.isBuiltin && (
+                      <button
+                        type="button"
+                        onClick={() => void handleUninstall(plugin)}
+                        disabled={busy}
+                        aria-label={t(plugin.developmentPath ? "plugins.dev.disconnect" : "plugins.uninstallAria", { name })}
+                        className="inline-flex items-center gap-1 rounded-lg bg-hover px-2 py-1 text-[11px] text-tx-secondary transition-colors hover:bg-danger/10 hover:text-danger disabled:opacity-60 cursor-pointer"
+                      >
+                        {plugin.developmentPath
+                          ? <Unlink2 className="h-3 w-3" aria-hidden="true" />
+                          : <Trash2 className="h-3 w-3" aria-hidden="true" />}
+                        <span>{t(plugin.developmentPath ? "plugins.dev.disconnect" : "plugins.uninstall")}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -410,7 +436,9 @@ export const PluginsSettings: React.FC = () => {
                       </span>
                     ))}
                     {plugin.panels?.map((panel) => (
-                      <span key={`panel-${panel.id}`}>{panel.title}</span>
+                      <span key={`panel-${panel.id}`}>
+                        {panel.builtinPanel === "timeline" ? t("plugins.timelineName") : panel.title}
+                      </span>
                     ))}
                   </div>
                 ) : null}

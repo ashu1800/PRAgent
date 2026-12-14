@@ -77,6 +77,7 @@ import {
   startThinkingSegment,
 } from "@/stores/sessionRunEvents";
 import { finishAssistantMessage } from "@/stores/sessionMessageEvents";
+import { createSessionTimelineActions } from "@/stores/sessionTimelineActions";
 import {
   updateTaskAttention,
   type TaskAttention,
@@ -274,12 +275,12 @@ interface SessionStoreState {
     content: string,
     copy: boolean,
     shouldContinue: boolean
-  ) => Promise<{ treeId?: string | null; notified: boolean }>;
+  ) => Promise<{ treeId: string | null | undefined; notified: boolean }>;
   importTimelineFromPath: (
     path: string,
     copy: boolean,
     shouldContinue: boolean
-  ) => Promise<{ treeId?: string | null; notified: boolean; reused: boolean }>;
+  ) => Promise<{ treeId: string | null | undefined; notified: boolean; reused: boolean }>;
   removeTimelineTree: (treeId: string) => Promise<{ notified: boolean }>;
   setTeamEnabled: (enabled: boolean) => Promise<TeamView | null>;
 }
@@ -390,6 +391,35 @@ const restoredDrafts: Record<string, DraftSnapshot> = restored.drafts;
 const restoredHeroDraft = restoredDrafts[HERO_DRAFT_KEY];
 
 export const useSessionStore = create<SessionStoreState>((set, get) => ({
+  ...createSessionTimelineActions({
+    api,
+    getCurrent: () => get().current,
+    sendPrompt: (text, target) =>
+      get().sendPrompt(text, [], "normal", undefined, undefined, target),
+    updateTimelineView: (sessionId, view) =>
+      set((state) =>
+        state.current?.sessionId === sessionId
+          ? { current: { ...state.current, timelineView: view } }
+          : state
+      ),
+    removeTimelineView: (sessionId, treeId, view) =>
+      set((state) =>
+        state.current?.sessionId === sessionId
+          ? {
+              current: { ...state.current, timelineView: view },
+              timelineUi: {
+                ...state.timelineUi,
+                treeId: state.timelineUi.treeId === treeId ? null : state.timelineUi.treeId,
+                detail:
+                  state.timelineUi.detail?.kind === "task" &&
+                  state.timelineUi.detail.tree === treeId
+                    ? null
+                    : state.timelineUi.detail,
+              },
+            }
+          : state
+      ),
+  }),
   ...createSessionDraftActions({
     get,
     update: (updater) => set((state) => updater(state)),
@@ -442,158 +472,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       },
     }));
     useAppStore.getState().setActiveWorkbenchTab("tasks");
-  },
-
-  async controlTimelineTask(action, treeId, taskId) {
-    const cur = get().current;
-    if (!cur) throw new Error("No active session");
-    const sid = cur.sessionId;
-    const targetSession = { sessionId: sid, sessionPath: cur.sessionPath, cwd: cur.cwd };
-    const res = await api.timelineControlTask(sid, action, treeId, taskId);
-    set((s) =>
-      s.current?.sessionId === sid
-        ? { current: { ...s.current, timelineView: res.view } }
-        : s
-    );
-    if (res.promptToSend) {
-      try {
-        await get().sendPrompt(res.promptToSend, [], "normal", undefined, undefined, targetSession);
-        if (res.annotationId) {
-          const updated = await api.timelineMarkDelivery(sid, res.annotationId, "accepted");
-          set((s) =>
-            s.current?.sessionId === sid
-              ? { current: { ...s.current, timelineView: updated } }
-              : s
-          );
-        }
-      } catch (err) {
-        if (res.annotationId) {
-          await api
-            .timelineMarkDelivery(sid, res.annotationId, "unknown")
-            .then((updated) =>
-              set((s) =>
-                s.current?.sessionId === sid
-                  ? { current: { ...s.current, timelineView: updated } }
-                  : s
-              )
-            )
-            .catch(() => {});
-        }
-        throw err;
-      }
-    }
-  },
-
-  async setTimelinePriority(treeId, taskId, priority) {
-    const cur = get().current;
-    if (!cur) throw new Error("No active session");
-    const sid = cur.sessionId;
-    const view = await api.timelineSetPriority(sid, treeId, taskId, priority);
-    set((s) =>
-      s.current?.sessionId === sid ? { current: { ...s.current, timelineView: view } } : s
-    );
-  },
-
-  async annotateTimeline(id, target, text) {
-    const cur = get().current;
-    if (!cur) throw new Error("No active session");
-    const sid = cur.sessionId;
-    const targetSession = { sessionId: sid, sessionPath: cur.sessionPath, cwd: cur.cwd };
-    const res = await api.timelineAnnotate(sid, id, target, text);
-    set((s) =>
-      s.current?.sessionId === sid
-        ? { current: { ...s.current, timelineView: res.view } }
-        : s
-    );
-    let notified = res.notified;
-    if (res.promptToSend) {
-      try {
-        await get().sendPrompt(res.promptToSend, [], "normal", undefined, undefined, targetSession);
-        notified = true;
-      } catch {
-        notified = false;
-      }
-    }
-    return { notified };
-  },
-
-  async importTimelineTree(callId, content, copy, shouldContinue) {
-    const cur = get().current;
-    if (!cur) throw new Error("No active session");
-    const sid = cur.sessionId;
-    const targetSession = { sessionId: sid, sessionPath: cur.sessionPath, cwd: cur.cwd };
-    const res = await api.timelineImportTree(sid, callId, content, copy, shouldContinue);
-    set((s) =>
-      s.current?.sessionId === sid
-        ? { current: { ...s.current, timelineView: res.view } }
-        : s
-    );
-    let notified = res.notified;
-    if (res.promptToSend) {
-      try {
-        await get().sendPrompt(res.promptToSend, [], "normal", undefined, undefined, targetSession);
-        notified = true;
-      } catch {
-        notified = false;
-      }
-    }
-    return { treeId: res.treeId, notified };
-  },
-
-  async importTimelineFromPath(path, copy, shouldContinue) {
-    const cur = get().current;
-    if (!cur) throw new Error("No active session");
-    const sid = cur.sessionId;
-    const targetSession = { sessionId: sid, sessionPath: cur.sessionPath, cwd: cur.cwd };
-    const res = await api.timelineImportFromPath(sid, path, copy, shouldContinue);
-    set((s) =>
-      s.current?.sessionId === sid
-        ? { current: { ...s.current, timelineView: res.view } }
-        : s
-    );
-    let notified = res.notified;
-    if (res.promptToSend) {
-      try {
-        await get().sendPrompt(res.promptToSend, [], "normal", undefined, undefined, targetSession);
-        notified = true;
-      } catch {
-        notified = false;
-      }
-    }
-    return { treeId: res.treeId, notified, reused: res.reused };
-  },
-
-  async removeTimelineTree(treeId) {
-    const cur = get().current;
-    if (!cur) throw new Error("No active session");
-    const sid = cur.sessionId;
-    const targetSession = { sessionId: sid, sessionPath: cur.sessionPath, cwd: cur.cwd };
-    const res = await api.timelineRemoveTree(sid, treeId);
-    set((s) =>
-      s.current?.sessionId === sid
-        ? {
-            current: { ...s.current, timelineView: res.view },
-            timelineUi: {
-              ...s.timelineUi,
-              treeId: s.timelineUi.treeId === treeId ? null : s.timelineUi.treeId,
-              detail:
-                s.timelineUi.detail?.kind === "task" && s.timelineUi.detail.tree === treeId
-                  ? null
-                  : s.timelineUi.detail,
-            },
-          }
-        : s
-    );
-    let notified = res.notified;
-    if (res.promptToSend) {
-      try {
-        await get().sendPrompt(res.promptToSend, [], "normal", undefined, undefined, targetSession);
-        notified = true;
-      } catch {
-        notified = false;
-      }
-    }
-    return { notified };
   },
 
   openSubagentInspector(rootSessionId, childId) {

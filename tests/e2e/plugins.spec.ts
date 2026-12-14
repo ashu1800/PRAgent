@@ -1,5 +1,48 @@
 import { expect, test } from "@playwright/test";
 
+test("built-in timeline plugin opens its host panel and controls its visibility", async ({ page }) => {
+  await page.goto("/?scenario=session&taskEvidence=sample");
+  await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
+  await page.getByRole("tab", { name: "插件", exact: true }).click();
+  await expect(page.getByRole("region", { name: "时间线", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "打开时间线工作台", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "任务", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("region", { name: "内置插件：时间线" })).toBeVisible();
+  await expect(page.getByText("团队协作任务", { exact: true })).toBeVisible();
+
+  const settings = page.getByRole("dialog", { name: "设置" });
+  await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
+  await settings.getByRole("button", { name: "插件", exact: true }).click();
+  await expect(settings.getByText("内置插件", { exact: true })).toBeVisible();
+  await expect(settings.getByRole("button", { name: /卸载插件 时间线/ })).toHaveCount(0);
+  await settings.getByRole("switch", { name: "停用插件 时间线" }).click();
+  await expect(page.getByRole("region", { name: "内置插件：时间线" })).toHaveCount(0);
+  await expect(page.getByText("团队协作任务", { exact: true })).toBeVisible();
+
+  await settings.getByRole("switch", { name: "启用插件 时间线" }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("region", { name: "内置插件：时间线" })).toBeVisible();
+});
+
+test("built-in timeline plugin follows the English locale", async ({ page }) => {
+  await page.goto("/?scenario=session&taskEvidence=sample");
+  const settings = page.getByRole("dialog");
+  await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
+  await settings.getByRole("button", { name: "通用", exact: true }).click();
+  await settings.getByRole("button", { name: "English", exact: true }).click();
+  await expect(settings).toHaveAttribute("aria-label", "Settings");
+  await settings.getByRole("button", { name: "General", exact: true }).click();
+  await settings.getByRole("button", { name: "Plugins", exact: true }).click();
+  await expect(settings.getByRole("heading", { name: "Timeline", exact: true })).toBeVisible();
+  await expect(settings.getByText("Built-in", { exact: true })).toBeVisible();
+  await settings.getByRole("button", { name: "Dismiss", exact: true }).click();
+
+  await page.getByRole("button", { name: /Right Workbench/i }).click();
+  await page.getByRole("tab", { name: "Plugins", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Timeline", exact: true })).toBeVisible();
+  await expect(page.getByText("PRAgent's built-in task trees, annotations, and progress reports.", { exact: true })).toBeVisible();
+});
+
 test("connects a development directory, shows debug output, and disconnects without deleting its source", async ({ page }) => {
   await page.goto("/?scenario=session&pluginFixture=1");
   const settings = page.getByRole("dialog", { name: "设置" });
@@ -40,16 +83,18 @@ test("connects a development directory, shows debug output, and disconnects with
   const disconnect = page.getByRole("alertdialog", { name: /断开开发插件/ });
   await expect(disconnect).toContainText("不会删除开发目录或源码");
   await disconnect.getByRole("button", { name: "断开", exact: true }).click();
-  await expect(page.getByText("未安装任何插件。", { exact: true })).toBeVisible();
+  await expect(settings.getByText("test.fixture", { exact: true })).toHaveCount(0);
+  await expect(settings.getByRole("heading", { name: "时间线", exact: true })).toBeVisible();
   expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls.includes("plugin_uninstall"))).toBe(true);
 });
 
-  test("installs, enables, invokes, and removes a local extension through its public surfaces", async ({ page }) => {
+test("installs, enables, invokes, and removes a local extension through its public surfaces", async ({ page }) => {
   await page.goto("/?scenario=session&pluginFixture=1");
   const composer = page.locator("[data-composer-input]");
   await expect(composer).toBeVisible();
 
   const settings = page.getByRole("dialog", { name: "设置" });
+  const fixturePlugin = settings.getByRole("listitem").filter({ hasText: "test.fixture" });
   const openPlugins = async () => {
     await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
     await settings.getByRole("button", { name: "插件", exact: true }).click();
@@ -68,7 +113,7 @@ test("connects a development directory, shows debug output, and disconnects with
   const enable = page.getByRole("alertdialog", { name: /启用插件/ });
   await expect(enable).toContainText(/Node\.js|当前用户|操作系统/);
   await enable.getByRole("button", { name: "启用插件", exact: true }).click();
-  await expect(settings.getByText("已启用", { exact: true })).toBeVisible();
+  await expect(fixturePlugin.getByText("已启用", { exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
 
   await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
@@ -131,5 +176,5 @@ test("connects a development directory, shows debug output, and disconnects with
   await openPlugins();
   await settings.getByRole("button", { name: "卸载插件 测试夹具" }).click();
   await page.getByRole("alertdialog", { name: /卸载插件/ }).getByRole("button", { name: "卸载", exact: true }).click();
-  await expect(settings.getByText("未安装任何插件。", { exact: true })).toBeVisible();
+  await expect(settings.getByText("test.fixture", { exact: true })).toHaveCount(0);
 });

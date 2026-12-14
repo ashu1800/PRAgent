@@ -1,6 +1,9 @@
 import { create } from "zustand";
 import {
+  listBuiltinPlugins,
+  mergeBuiltinPlugins,
   pluginApi,
+  setBuiltinPluginEnabled,
   type PluginInfo,
   type PluginInvocation,
 } from "@/lib/plugins";
@@ -114,7 +117,7 @@ async function refreshPromptResources(): Promise<void> {
 }
 
 export const usePluginStore = create<PluginStoreState>((set, get) => ({
-  plugins: [],
+  plugins: listBuiltinPlugins(),
   loading: false,
   loaded: false,
   error: null,
@@ -129,7 +132,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
         if (seq !== refreshSeq) return;
         const previous = get();
         const linkedIds = new Set(previous.plugins.filter((plugin) => plugin.developmentPath).map((plugin) => plugin.id));
-        const inventory = reconcileInventory(previous, plugins.map((plugin) => {
+        const inventory = reconcileInventory(previous, mergeBuiltinPlugins(plugins).map((plugin) => {
           const prior = previous.plugins.find((item) => item.id === plugin.id);
           if (linkedIds.has(plugin.id) && prior?.developmentPath) {
             return {
@@ -173,7 +176,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
       const previous = get();
       const linkedById = new Map(linked.map((plugin) => [plugin.id, plugin]));
       const merged = [
-        ...previous.plugins.filter((plugin) => !plugin.developmentPath && !linkedById.has(plugin.id)),
+        ...previous.plugins.filter((plugin) => !plugin.isBuiltin && !plugin.developmentPath && !linkedById.has(plugin.id)),
         ...linked.map((plugin) => {
           const prior = previous.plugins.find((item) => item.id === plugin.id);
           // Broken development bundles have no inventory digest. Keep the latest invocation error
@@ -184,7 +187,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
           return plugin;
         }),
       ];
-      const inventory = reconcileInventory(previous, merged);
+      const inventory = reconcileInventory(previous, mergeBuiltinPlugins(merged));
       if (inventory.plugins === previous.plugins) return;
       set(inventory);
       if (developmentPromptKey(previous.plugins) !== developmentPromptKey(inventory.plugins)) {
@@ -245,6 +248,16 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
   },
 
   async setEnabled(id, enabled) {
+    const currentPlugin = get().plugins.find((plugin) => plugin.id === id);
+    if (currentPlugin?.isBuiltin) {
+      const plugin = setBuiltinPluginEnabled(id, enabled);
+      set((state) => ({
+        plugins: upsert(state.plugins, plugin),
+        loaded: true,
+        loading: false,
+      }));
+      return plugin;
+    }
     set({ error: null });
     try {
       const plugin = await pluginApi.setEnabled(id, enabled);
@@ -264,12 +277,15 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
   },
 
   async uninstall(id) {
+    if (get().plugins.find((plugin) => plugin.id === id)?.isBuiltin) {
+      throw new Error("Built-in plugins cannot be uninstalled");
+    }
     set({ error: null });
     try {
       await pluginApi.uninstall(id);
       invalidateRefresh();
       set((state) => ({
-        plugins: state.plugins.filter((plugin) => plugin.id !== id),
+        plugins: mergeBuiltinPlugins(state.plugins.filter((plugin) => plugin.id !== id)),
         loading: false,
         results: discardResults(state.results, id),
       }));

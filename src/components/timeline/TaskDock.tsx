@@ -4,6 +4,8 @@ import { useSessionStore } from "@/stores/useSessionStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useI18n } from "@/lib/i18n";
+import { BUILTIN_TIMELINE_PLUGIN_ID } from "@/lib/plugins";
+import { usePluginStore } from "@/stores/usePluginStore";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { formatProgress, measureAll } from "@/lib/timeline";
 import { SegmentedProgress } from "./SegmentedProgress";
@@ -26,6 +28,14 @@ export const TaskDock: React.FC<TaskDockProps> = ({ docked = false }) => {
   const activeWorkbenchTab = useAppStore((s) => s.activeWorkbenchTab);
   const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
   const tlSettings = useConfigStore((s) => s.bundle?.effectiveSettings.timeline);
+  const timelinePluginEnabled = usePluginStore((s) =>
+    s.plugins.some(
+      (plugin) =>
+        plugin.id === BUILTIN_TIMELINE_PLUGIN_ID &&
+        plugin.isBuiltin &&
+        plugin.enabled
+    )
+  );
   const { t } = useI18n();
 
   const activeTree = view?.trees.find((tr) => tr.id === view.activeTreeId);
@@ -90,6 +100,7 @@ export const TaskDock: React.FC<TaskDockProps> = ({ docked = false }) => {
 
   if (
     tlSettings?.enabled === false ||
+    !timelinePluginEnabled ||
     !view ||
     !activeTree ||
     (isCompleted && (hiddenTreeId === activeTree.id || sawIncompleteTreeIdRef.current !== activeTree.id))
