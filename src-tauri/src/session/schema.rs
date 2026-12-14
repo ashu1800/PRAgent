@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::purge::SessionPurgeState;
 use crate::config::settings::ThinkingLevel;
-use crate::llm::{AgentMessage, UserContentPart};
+use crate::llm::{AgentMessage, TokenUsage, UserContentPart};
 use crate::session::goal::GoalState;
 use crate::session::team::TeamTaskSnapshot;
 use crate::session::timeline::{
@@ -66,6 +66,22 @@ pub enum MessageSource {
         stop_reason: String,
         summary: String,
     },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuxiliaryUsage {
+    /// Identifies non-conversational calls such as compaction, branch summaries, and auto-titles.
+    pub kind: String,
+    pub provider: String,
+    pub model: String,
+    pub usage: TokenUsage,
+    #[serde(alias = "request_count", default = "default_auxiliary_request_count")]
+    pub request_count: u32,
+}
+
+fn default_auxiliary_request_count() -> u32 {
+    1
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -282,6 +298,8 @@ pub enum SessionPayload {
     GoalUpdate {
         goal: Option<GoalState>,
     },
+    /// 非对话请求的计量信息，不加入模型上下文或聊天记录。
+    AuxiliaryUsage(AuxiliaryUsage),
     BashExecution {
         command: String,
         output: String,

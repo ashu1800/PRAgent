@@ -36,13 +36,29 @@ pub enum StopReason {
 pub struct TokenUsage {
     pub input: u64,
     pub output: u64,
+    #[serde(default)]
     pub cache_read: u64,
+    #[serde(default)]
     pub cache_write: u64,
+    #[serde(default)]
     pub total_tokens: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttft_ms: Option<u64>,
+}
+
+impl TokenUsage {
+    /// 某些服务商只返回分项；在聚合每次请求前先补齐总量。
+    pub(crate) fn effective_total(&self) -> u64 {
+        if self.total_tokens != 0 {
+            return self.total_tokens;
+        }
+        self.input
+            .saturating_add(self.cache_read)
+            .saturating_add(self.cache_write)
+            .saturating_add(self.output)
+    }
 }
 
 /// Normalizes providers whose prompt token count (`total_prompt`) includes cached tokens

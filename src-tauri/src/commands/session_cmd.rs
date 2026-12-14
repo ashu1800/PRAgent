@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tauri::ipc::Channel;
@@ -20,7 +20,7 @@ use crate::error::{AppError, AppResult};
 use crate::llm::registry::ProviderRegistry;
 use crate::session::compaction::{
     commit_compaction_summary, execute_compaction_job, keep_recent_tokens, prepare_compaction_job,
-    run_branch_summary,
+    run_branch_summary, CompactionOutput,
 };
 use crate::session::manager::{SessionLoadedState, SessionManager};
 use crate::session::path::{list_sessions, SessionSummary};
@@ -303,13 +303,24 @@ pub async fn session_load(
         .map(|entry| Arc::clone(entry.value()))
         .collect();
     for existing_arc in loaded_sessions {
-        let existing = existing_arc.lock().await;
+        let mut existing = existing_arc.lock().await;
         if existing.persist && !existing.file_path.as_os_str().is_empty() {
             if let Ok(existing_path) = std::fs::canonicalize(&existing.file_path) {
                 if existing_path == canon_path {
                     let cwd_path = PathBuf::from(&existing.header.cwd);
                     let settings = load_effective_settings_for_cwd(&cwd_path)?;
-                    return Ok(build_loaded_with_queue(&state, &existing, &settings));
+                    // Pick up entries appended by the CLI or another process since this manager
+                    // loaded. A transient read failure must not block opening the session; keep
+                    // the cached tree and surface the problem as a warning.
+                    if let Err(err) = existing.refresh_from_disk() {
+                        tracing::warn!(session = %existing.header.id, "Could not refresh the session from disk: {err}");
+                    }
+                    if let Err(err) = existing.reload_input_queue() {
+                        tracing::warn!(session = %existing.header.id, "Could not refresh the input queue from disk: {err}");
+                    }
+                    let mut loaded = build_loaded_with_queue(&state, &existing, &settings);
+                    loaded.slim_for_display();
+                    return Ok(loaded);
                 }
             }
         }
@@ -492,8 +503,8 @@ pub async fn session_switch_branch(
             "The search hit is no longer on that branch".into(),
         ));
     }
-    if let (Some(old_leaf), Some((summary, details))) = (prev_leaf, summary_res) {
-        mgr.append_payload_under(
+    if let (Some(old_leaf), Some((summary, details, usage))) = (prev_leaf, summary_res) {
+        let summary_line = mgr.append_payload_under(
             Some(target_entry_id),
             SessionPayload::BranchSummary {
                 from_id: old_leaf,
@@ -501,6 +512,13 @@ pub async fn session_switch_branch(
                 details: Some(details),
             },
         )?;
+        if let Some(usage) = usage {
+            if let Err(err) = mgr
+                .append_payload_under(Some(summary_line.id), SessionPayload::AuxiliaryUsage(usage))
+            {
+                branch_warnings.push(format!("Could not save branch summary usage: {err}"));
+            }
+        }
     } else {
         // Persist the chosen leaf even without an LLM branch summary. A SessionInfo marker
         // keeps the active path recoverable after restart without inventing a summary.
@@ -653,6 +671,27 @@ pub async fn session_rename_by_path(
     Ok(())
 }
 
+/// `CompactionStart` is emitted before the commit runs, so a failed commit must still close
+/// the stream with an empty `CompactionEnd`; otherwise the UI keeps showing the compaction
+/// indicator until another run finishes. Split out so the event contract is testable.
+fn close_manual_compaction(
+    result: AppResult<CompactionOutput>,
+    mut send: impl FnMut(AgentStreamEvent),
+) -> AppResult<CompactionOutput> {
+    match result {
+        Ok(out) => Ok(out),
+        Err(err) => {
+            send(AgentStreamEvent::CompactionEnd {
+                entry_id: String::new(),
+                summary: String::new(),
+                tokens_before: 0,
+                first_kept_entry_id: String::new(),
+            });
+            Err(err)
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn session_compact(
     state: State<'_, Arc<AppRuntimeState>>,
@@ -739,8 +778,13 @@ pub async fn session_compact(
             ));
         }
         let mut mgr = session_arc.lock().await;
-        commit_compaction_summary(&mut mgr, computed)?
+        commit_compaction_summary(&mut mgr, computed)
     };
+    // `CompactionStart` was already emitted above, so every commit failure must still
+    // close the stream with `CompactionEnd` or the UI keeps the compaction indicator.
+    let out = close_manual_compaction(out, |event| {
+        let _ = on_event.send(event);
+    })?;
     drop(lease);
 
     let _ = on_event.send(AgentStreamEvent::CompactionEnd {
@@ -782,6 +826,72 @@ pub async fn session_export_html(
     Ok(out_path)
 }
 
+/// Validates that a session transcript and its sibling input queue both live under
+/// `sessions_dir` and returns the canonical transcript (when it still exists) plus the
+/// queue path to remove. The transcript may already be gone (a partially deleted session),
+/// but its canonical parent still has to be inside the sessions tree so deleting a missing
+/// path can never remove a `.queue.json` outside it.
+fn resolve_deletable_session_paths(
+    sessions_dir: &Path,
+    session_path: &Path,
+) -> AppResult<(Option<PathBuf>, PathBuf)> {
+    let canon_sessions = std::fs::canonicalize(sessions_dir)
+        .map_err(|_| AppError::NotFound("Sessions directory not found".to_string()))?;
+    let parent = session_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let canon_parent = std::fs::canonicalize(parent).map_err(|_| {
+        AppError::NotFound(format!(
+            "Session directory not found: {}",
+            session_path.display()
+        ))
+    })?;
+    if !canon_parent.starts_with(&canon_sessions) {
+        return Err(AppError::InvalidArg(
+            "Access denied: session path is outside sessions directory".to_string(),
+        ));
+    }
+
+    // The queue file is a sibling of the transcript. Validate its parent as well instead of
+    // trusting `with_extension`, so a path trick cannot redirect the queue removal.
+    let queue = crate::session::queue_path(session_path);
+    let queue_parent = queue
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let canon_queue_parent = std::fs::canonicalize(queue_parent).map_err(|_| {
+        AppError::NotFound(format!(
+            "Session directory not found: {}",
+            session_path.display()
+        ))
+    })?;
+    if !canon_queue_parent.starts_with(&canon_sessions) {
+        return Err(AppError::InvalidArg(
+            "Access denied: session path is outside sessions directory".to_string(),
+        ));
+    }
+
+    if !session_path.exists() {
+        return Ok((None, queue));
+    }
+    let canon_target = std::fs::canonicalize(session_path).map_err(|_| {
+        AppError::NotFound(format!(
+            "Session file not found: {}",
+            session_path.display()
+        ))
+    })?;
+    if !canon_target.starts_with(&canon_sessions) || !canon_target.is_file() {
+        return Err(AppError::InvalidArg(
+            "Access denied: session path is outside sessions directory".to_string(),
+        ));
+    }
+    // Prefer the queue next to the canonical transcript: `SessionManager` writes it there
+    // even when the caller opened the session through a differently-spelled path.
+    let queue = crate::session::queue_path(&canon_target);
+    Ok((Some(canon_target), queue))
+}
+
 #[tauri::command]
 pub async fn session_delete(
     state: State<'_, Arc<AppRuntimeState>>,
@@ -795,17 +905,10 @@ pub async fn session_delete(
             "Only .jsonl session files can be deleted".to_string(),
         ));
     }
-    if p.exists() {
-        let canon_sessions = std::fs::canonicalize(&sessions_dir)
-            .map_err(|_| AppError::NotFound("Sessions directory not found".to_string()))?;
-        let canon_target = std::fs::canonicalize(&p)
-            .map_err(|_| AppError::NotFound(format!("Session file not found: {}", p.display())))?;
-        if !canon_target.starts_with(&canon_sessions) || !canon_target.is_file() {
-            return Err(AppError::InvalidArg(
-                "Access denied: session path is outside sessions directory".to_string(),
-            ));
-        }
-    }
+    // Validate the transcript's canonical parent (and the queue candidate's parent) even
+    // when the `.jsonl` is already gone, so a missing path cannot delete a sibling
+    // `.queue.json` outside the sessions directory.
+    let (canon_p, queue_to_remove) = resolve_deletable_session_paths(&sessions_dir, &p)?;
 
     let loaded_sessions: Vec<(String, Arc<tokio::sync::Mutex<SessionManager>>)> = state
         .sessions
@@ -814,7 +917,6 @@ pub async fn session_delete(
         .collect();
     // `file_path` holds the canonical (possibly verbatim `\\?\`) path written by
     // `session_load`; compare canonical forms like the other by-path commands do.
-    let canon_p = p.exists().then(|| std::fs::canonicalize(&p)).transpose()?;
     let mut keys: Vec<String> = Vec::new();
     for (sid, session_arc) in loaded_sessions {
         let matches = {
@@ -848,9 +950,7 @@ pub async fn session_delete(
         if p.exists() {
             std::fs::remove_file(&p)?;
         }
-        if let Err(err) =
-            std::fs::remove_file(crate::session::queue_path(canon_p.as_deref().unwrap_or(&p)))
-        {
+        if let Err(err) = std::fs::remove_file(&queue_to_remove) {
             if err.kind() != std::io::ErrorKind::NotFound {
                 tracing::warn!("Could not remove local input queue: {err}");
             }
@@ -873,4 +973,182 @@ pub async fn session_delete(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fixture {
+        root: PathBuf,
+        sessions: PathBuf,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let root =
+                std::env::temp_dir().join(format!("pragent-session-cmd-{}", uuid::Uuid::new_v4()));
+            let sessions = root.join("sessions");
+            std::fs::create_dir_all(sessions.join("--project--")).unwrap();
+            Self { root, sessions }
+        }
+
+        fn project_dir(&self) -> PathBuf {
+            self.sessions.join("--project--")
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn existing_transcript_inside_sessions_is_accepted_with_its_queue_sibling() {
+        let fixture = Fixture::new();
+        let transcript = fixture.project_dir().join("session.jsonl");
+        std::fs::write(&transcript, "{}\n").unwrap();
+
+        let (target, queue) =
+            resolve_deletable_session_paths(&fixture.sessions, &transcript).unwrap();
+
+        let canon_transcript = std::fs::canonicalize(&transcript).unwrap();
+        assert_eq!(target, Some(canon_transcript.clone()));
+        assert_eq!(queue, crate::session::queue_path(&canon_transcript));
+        assert!(queue
+            .parent()
+            .unwrap()
+            .canonicalize()
+            .unwrap()
+            .starts_with(std::fs::canonicalize(&fixture.sessions).unwrap()));
+    }
+
+    #[test]
+    fn missing_transcript_inside_sessions_is_still_deletable_for_its_queue() {
+        let fixture = Fixture::new();
+        let transcript = fixture.project_dir().join("removed.jsonl");
+        let queue = transcript.with_extension("queue.json");
+        std::fs::write(&queue, "{}").unwrap();
+
+        let (target, queue_to_remove) =
+            resolve_deletable_session_paths(&fixture.sessions, &transcript).unwrap();
+
+        assert!(target.is_none(), "the transcript is already gone");
+        assert_eq!(queue_to_remove, queue);
+        assert!(queue.exists(), "resolving paths must not delete anything");
+    }
+
+    #[test]
+    fn missing_transcript_outside_sessions_is_rejected_and_queue_is_untouched() {
+        let fixture = Fixture::new();
+        let outside = fixture.root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let transcript = outside.join("removed.jsonl");
+        let queue = transcript.with_extension("queue.json");
+        std::fs::write(&queue, "{}").unwrap();
+
+        let err = resolve_deletable_session_paths(&fixture.sessions, &transcript).unwrap_err();
+
+        assert!(matches!(err, AppError::InvalidArg(_)), "{err:?}");
+        assert!(
+            queue.exists(),
+            "a .queue.json outside sessions_dir must never be a deletion candidate"
+        );
+    }
+
+    #[test]
+    fn existing_transcript_outside_sessions_is_rejected() {
+        let fixture = Fixture::new();
+        let outside = fixture.root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let transcript = outside.join("session.jsonl");
+        std::fs::write(&transcript, "{}\n").unwrap();
+
+        let err = resolve_deletable_session_paths(&fixture.sessions, &transcript).unwrap_err();
+
+        assert!(matches!(err, AppError::InvalidArg(_)), "{err:?}");
+        assert!(transcript.exists());
+    }
+
+    #[test]
+    fn parent_traversal_outside_sessions_is_rejected() {
+        let fixture = Fixture::new();
+        let outside = fixture.root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let transcript = fixture
+            .project_dir()
+            .join("..")
+            .join("..")
+            .join("outside")
+            .join("session.jsonl");
+        let queue = transcript.with_extension("queue.json");
+        std::fs::write(&queue, "{}").unwrap();
+
+        let err = resolve_deletable_session_paths(&fixture.sessions, &transcript).unwrap_err();
+
+        assert!(matches!(err, AppError::InvalidArg(_)), "{err:?}");
+        assert!(queue.exists());
+    }
+
+    #[test]
+    fn directory_named_like_a_transcript_is_rejected() {
+        let fixture = Fixture::new();
+        let transcript = fixture.project_dir().join("not-a-file.jsonl");
+        std::fs::create_dir(&transcript).unwrap();
+
+        let err = resolve_deletable_session_paths(&fixture.sessions, &transcript).unwrap_err();
+
+        assert!(matches!(err, AppError::InvalidArg(_)), "{err:?}");
+        assert!(transcript.is_dir(), "only files may be deleted");
+    }
+
+    #[test]
+    fn failed_manual_compaction_commit_still_emits_compaction_end() {
+        let mut events = Vec::new();
+
+        let err =
+            match close_manual_compaction(Err(AppError::Session("commit failed".into())), |event| {
+                events.push(event)
+            }) {
+                Ok(_) => panic!("expected the commit error to be returned"),
+                Err(err) => err,
+            };
+
+        assert!(matches!(err, AppError::Session(_)));
+        assert_eq!(events.len(), 1, "start already emitted; end must follow");
+        match &events[0] {
+            AgentStreamEvent::CompactionEnd {
+                entry_id,
+                summary,
+                tokens_before,
+                first_kept_entry_id,
+            } => {
+                assert!(entry_id.is_empty());
+                assert!(summary.is_empty());
+                assert_eq!(*tokens_before, 0);
+                assert!(first_kept_entry_id.is_empty());
+            }
+            _ => panic!("expected CompactionEnd"),
+        }
+    }
+
+    #[test]
+    fn successful_manual_compaction_commit_does_not_emit_a_second_end() {
+        let mut events = Vec::new();
+
+        let out = close_manual_compaction(
+            Ok(CompactionOutput {
+                entry_id: "e1".into(),
+                summary: "summary".into(),
+                first_kept_entry_id: "k1".into(),
+                tokens_before: 42,
+            }),
+            |event| events.push(event),
+        )
+        .unwrap();
+
+        assert_eq!(out.entry_id, "e1");
+        assert!(events.is_empty());
+    }
 }

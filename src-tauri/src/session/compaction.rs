@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use futures::stream::{self, StreamExt, TryStreamExt};
 use tokio::sync::mpsc;
@@ -10,12 +11,66 @@ use crate::config::settings::{PiSettings, ThinkingBudgets, ThinkingLevel};
 use crate::error::{AppError, AppResult};
 use crate::llm::{
     is_context_overflow_error, AgentMessage, AssistantContentPart, LlmProvider, LlmRequest,
-    LlmStreamEvent, StopReason, ToolResultContentPart, UserContentPart,
+    LlmStreamEvent, StopReason, TokenUsage, ToolResultContentPart, UserContentPart,
 };
 use crate::session::manager::{
     bash_execution_to_user_message, estimate_msg_chars, estimate_text_equiv_chars, SessionManager,
 };
-use crate::session::schema::{CompactionDetails, SessionLine, SessionPayload};
+use crate::session::schema::{AuxiliaryUsage, CompactionDetails, SessionLine, SessionPayload};
+
+#[derive(Default)]
+struct AggregatedUsage {
+    usage: TokenUsage,
+    request_count: u32,
+}
+
+type SharedUsageAccumulator = Arc<Mutex<AggregatedUsage>>;
+
+fn record_usage(accumulator: &SharedUsageAccumulator, usage: Option<TokenUsage>) {
+    let Some(mut usage) = usage else {
+        return;
+    };
+    // 各服务商的 totalTokens 可能为 0，必须逐请求补齐后再累加。
+    usage.total_tokens = usage.effective_total();
+    if usage.total_tokens == 0 {
+        return;
+    }
+    let mut aggregate = accumulator
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if aggregate.request_count == 0 {
+        aggregate.usage = usage;
+    } else {
+        aggregate.usage.input = aggregate.usage.input.saturating_add(usage.input);
+        aggregate.usage.output = aggregate.usage.output.saturating_add(usage.output);
+        aggregate.usage.cache_read = aggregate.usage.cache_read.saturating_add(usage.cache_read);
+        aggregate.usage.cache_write = aggregate
+            .usage
+            .cache_write
+            .saturating_add(usage.cache_write);
+        aggregate.usage.total_tokens = aggregate
+            .usage
+            .total_tokens
+            .saturating_add(usage.total_tokens);
+        // Aggregate durations/TTFTs are not meaningful for concurrent summary requests.
+        aggregate.usage.duration_ms = None;
+        aggregate.usage.ttft_ms = None;
+    }
+    aggregate.request_count = aggregate.request_count.saturating_add(1);
+}
+
+fn take_usage(accumulator: &SharedUsageAccumulator) -> Option<(TokenUsage, u32)> {
+    let aggregate = accumulator
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let usage = &aggregate.usage;
+    let has_tokens = usage.total_tokens > 0
+        || usage.input > 0
+        || usage.output > 0
+        || usage.cache_read > 0
+        || usage.cache_write > 0;
+    has_tokens.then(|| (usage.clone(), aggregate.request_count.max(1)))
+}
 
 /// Automatic compaction always runs; only the trigger share is configurable.
 pub(crate) const DEFAULT_AUTO_COMPACT_PERCENT: u32 = 90;
@@ -32,7 +87,7 @@ pub(crate) fn auto_compact_threshold_percent(settings: &PiSettings) -> u32 {
 }
 
 pub(crate) fn keep_recent_tokens(model: &ResolvedModel, settings: &PiSettings) -> u32 {
-    model.compaction_keep_recent_tokens.map_or_else(
+    let configured = model.compaction_keep_recent_tokens.map_or_else(
         || {
             settings
                 .compaction
@@ -41,7 +96,13 @@ pub(crate) fn keep_recent_tokens(model: &ResolvedModel, settings: &PiSettings) -
                 .unwrap_or(20_000)
         },
         std::num::NonZeroU32::get,
-    )
+    );
+    // 小窗口还需给系统提示、工具、摘要和后续回复预留空间。
+    if model.context_window == 0 {
+        configured
+    } else {
+        configured.min((model.context_window / 2).max(1))
+    }
 }
 
 pub(crate) fn should_auto_compact(model: &ResolvedModel, settings: &PiSettings, used: u32) -> bool {
@@ -107,6 +168,21 @@ pub fn compute_compaction_plan(
     path: &[SessionLine],
     keep_recent_tokens: u32,
 ) -> AppResult<CompactionPlan> {
+    compute_compaction_plan_inner(path, keep_recent_tokens, false)
+}
+
+fn compute_compaction_plan_for_active_turn(
+    path: &[SessionLine],
+    keep_recent_tokens: u32,
+) -> AppResult<CompactionPlan> {
+    compute_compaction_plan_inner(path, keep_recent_tokens, true)
+}
+
+fn compute_compaction_plan_inner(
+    path: &[SessionLine],
+    keep_recent_tokens: u32,
+    preserve_current_user_prompt: bool,
+) -> AppResult<CompactionPlan> {
     // 上一轮摘要已经覆盖当前会话。仅元数据变化也不应重复发起摘要。
     if path
         .iter()
@@ -160,7 +236,11 @@ pub fn compute_compaction_plan(
         ));
     }
 
-    let cut_idx = find_cut_index_in_active(&active_entries, keep_recent_tokens);
+    let cut_idx = if preserve_current_user_prompt {
+        find_compaction_cut_index(&active_entries, keep_recent_tokens)
+    } else {
+        find_cut_index_in_active(&active_entries, keep_recent_tokens)
+    };
     if !active_entries[..cut_idx]
         .iter()
         .any(|e| estimate_entry_chars(e) > 0)
@@ -229,8 +309,6 @@ pub struct PreparedCompactionJob {
     pub prefix_transcript: String,
     pub details: CompactionDetails,
     pub tokens_before: u32,
-    /// Active leaf when the plan was computed; `commit_compaction_summary` refuses to
-    /// append if it changed, since `first_kept_entry_id` may no longer be on the path.
     pub prepared_leaf_id: Option<String>,
 }
 
@@ -240,6 +318,7 @@ pub struct ComputedCompactionSummary {
     pub tokens_before: u32,
     pub details: CompactionDetails,
     pub prepared_leaf_id: Option<String>,
+    pub usage: Option<AuxiliaryUsage>,
 }
 
 fn merge_bounded_file_lists(
@@ -262,8 +341,27 @@ pub fn prepare_compaction_job(
     mgr: &SessionManager,
     keep_recent_tokens: u32,
 ) -> AppResult<PreparedCompactionJob> {
+    prepare_compaction_job_inner(mgr, keep_recent_tokens, false)
+}
+
+pub(crate) fn prepare_compaction_job_for_active_turn(
+    mgr: &SessionManager,
+    keep_recent_tokens: u32,
+) -> AppResult<PreparedCompactionJob> {
+    prepare_compaction_job_inner(mgr, keep_recent_tokens, true)
+}
+
+fn prepare_compaction_job_inner(
+    mgr: &SessionManager,
+    keep_recent_tokens: u32,
+    preserve_current_user_prompt: bool,
+) -> AppResult<PreparedCompactionJob> {
     let path: Vec<SessionLine> = mgr.active_path_entries().into_iter().cloned().collect();
-    let plan = compute_compaction_plan(&path, keep_recent_tokens)?;
+    let plan = if preserve_current_user_prompt {
+        compute_compaction_plan_for_active_turn(&path, keep_recent_tokens)?
+    } else {
+        compute_compaction_plan(&path, keep_recent_tokens)?
+    };
 
     let (mut history_transcript, hist_details, hist_tokens) =
         serialize_segment_for_summary(&plan.history_entries);
@@ -327,7 +425,8 @@ pub async fn execute_compaction_job(
         transcript.push_str("\n\n[Current Ongoing Turn (Earlier Steps)]\n");
         transcript.push_str(&job.prefix_transcript);
     }
-    let summary = summarize_transcript(
+    let usage_accumulator = Arc::new(Mutex::new(AggregatedUsage::default()));
+    let summary = summarize_transcript_with_usage(
         provider,
         model,
         api_key,
@@ -335,6 +434,7 @@ pub async fn execute_compaction_job(
         "conversation",
         &transcript,
         cancel,
+        Some(Arc::clone(&usage_accumulator)),
     )
     .await?;
 
@@ -350,6 +450,13 @@ pub async fn execute_compaction_job(
         tokens_before: job.tokens_before,
         details: job.details,
         prepared_leaf_id: job.prepared_leaf_id,
+        usage: take_usage(&usage_accumulator).map(|(usage, request_count)| AuxiliaryUsage {
+            kind: "compaction".to_string(),
+            provider: model.provider.clone(),
+            model: model.id.clone(),
+            usage,
+            request_count,
+        }),
     })
 }
 
@@ -357,17 +464,46 @@ pub fn commit_compaction_summary(
     mgr: &mut SessionManager,
     computed: ComputedCompactionSummary,
 ) -> AppResult<CompactionOutput> {
-    if mgr.active_leaf_id != computed.prepared_leaf_id {
+    // 允许摘要生成期间的标注或改名，但不能覆盖已切换的历史或另一份摘要。
+    let path = mgr.active_path_entries();
+    let valid = path
+        .iter()
+        .position(|line| Some(&line.id) == computed.prepared_leaf_id.as_ref())
+        .is_some_and(|leaf| {
+            path[..=leaf]
+                .iter()
+                .any(|line| line.id == computed.first_kept_entry_id)
+                && path[leaf + 1..].iter().all(|line| {
+                    !matches!(
+                        line.payload,
+                        SessionPayload::Message { .. }
+                            | SessionPayload::SubagentMessage { .. }
+                            | SessionPayload::BashExecution { .. }
+                            | SessionPayload::Compaction { .. }
+                            | SessionPayload::BranchSummary { .. }
+                    )
+                })
+        });
+    if !valid {
         return Err(AppError::Session(
-            "active leaf changed during compaction; retry".to_string(),
+            "active history changed during compaction; retry".to_string(),
         ));
     }
-    let appended = mgr.append_payload(SessionPayload::Compaction {
+    // 同批写入用量和摘要，保持摘要条目为活动叶，防止只写入其中一项。
+    let mut payloads = Vec::with_capacity(2);
+    if let Some(usage) = computed.usage {
+        payloads.push(SessionPayload::AuxiliaryUsage(usage));
+    }
+    payloads.push(SessionPayload::Compaction {
         summary: computed.summary.clone(),
         first_kept_entry_id: computed.first_kept_entry_id.clone(),
         tokens_before: computed.tokens_before,
         details: Some(computed.details),
-    })?;
+    });
+    let appended = mgr
+        .append_payloads_batch(payloads)?
+        .pop()
+        .expect("compaction payload is always present");
 
     Ok(CompactionOutput {
         entry_id: appended.id,
@@ -398,20 +534,41 @@ pub async fn run_branch_summary(
     model: &ResolvedModel,
     api_key: Option<String>,
     cancel: CancellationToken,
-) -> AppResult<(String, CompactionDetails)> {
+) -> AppResult<(String, CompactionDetails, Option<AuxiliaryUsage>)> {
     let (transcript, details, _) = serialize_segment_for_summary(abandoned_entries);
     if transcript.trim().is_empty() {
         return Ok((
             "No significant context in abandoned branch.".to_string(),
             details,
+            None,
         ));
     }
     let safe_branch = transcript.replace("</abandoned_branch>", "</_abandoned_branch>");
     let prompt_text = format!(
         "Summarize what was explored, decided, and changed in this abandoned conversation branch so the active branch stays informed:\n\n{COMPACTION_PROMPT}\n\n<abandoned_branch>\n{safe_branch}\n</abandoned_branch>"
     );
-    let summary = call_summarizer(provider, model, api_key, prompt_text, 4096, cancel).await?;
-    Ok((summary, details))
+    let usage_accumulator = Arc::new(Mutex::new(AggregatedUsage::default()));
+    let summary = call_summarizer_with_usage(
+        provider,
+        model,
+        api_key,
+        prompt_text,
+        4096,
+        cancel,
+        Some(Arc::clone(&usage_accumulator)),
+    )
+    .await?;
+    Ok((
+        summary,
+        details,
+        take_usage(&usage_accumulator).map(|(usage, request_count)| AuxiliaryUsage {
+            kind: "branch_summary".to_string(),
+            provider: model.provider.clone(),
+            model: model.id.clone(),
+            usage,
+            request_count,
+        }),
+    ))
 }
 
 pub async fn complete_text_once(
@@ -422,7 +579,7 @@ pub async fn complete_text_once(
     prompt_text: String,
     max_tokens: u32,
     cancel: CancellationToken,
-) -> AppResult<String> {
+) -> AppResult<(String, Option<TokenUsage>)> {
     complete_text_internal(
         provider,
         model,
@@ -446,7 +603,7 @@ async fn complete_text_internal(
     max_tokens: u32,
     allow_length_truncation: bool,
     cancel: CancellationToken,
-) -> AppResult<String> {
+) -> AppResult<(String, Option<TokenUsage>)> {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let req = LlmRequest {
         model: model.clone(),
@@ -468,10 +625,12 @@ async fn complete_text_internal(
 
     let mut output = String::new();
     let mut stop_reason = None;
+    let mut usage = None;
     while let Some(ev) = rx.recv().await {
         match ev {
             LlmStreamEvent::TextDelta { delta, .. } => output.push_str(&delta),
             LlmStreamEvent::Error { message, .. } => return Err(AppError::Llm(message)),
+            LlmStreamEvent::Usage(current_usage) => usage = Some(current_usage),
             LlmStreamEvent::Done {
                 stop_reason: reason,
             } => {
@@ -495,10 +654,10 @@ async fn complete_text_internal(
                 if let Some(last_nl) = output.rfind('\n') {
                     let prefix = output[..last_nl].trim_end();
                     if prefix.chars().count() >= 80 {
-                        return Ok(prefix.to_string());
+                        return Ok((prefix.to_string(), usage));
                     }
                 }
-                return Ok(output.trim_end().to_string());
+                return Ok((output.trim_end().to_string(), usage));
             }
             return Err(AppError::Llm(
                 "Summarizer output was truncated at the token limit".to_string(),
@@ -514,7 +673,7 @@ async fn complete_text_internal(
     if output.trim().is_empty() {
         return Err(AppError::Llm("Summarizer returned empty text".to_string()));
     }
-    Ok(output)
+    Ok((output, usage))
 }
 
 // 给统一摘要留出余量，输入预分块与请求使用同一输出预算。
@@ -584,7 +743,7 @@ fn pre_split_transcript(transcript: &str, token_budget: usize) -> Vec<(Vec<usize
     }
 }
 
-/// 长历史按消息行预分块后并发提炼，再分层归并；单个超限分片会自适应细分重试。
+#[cfg(test)]
 async fn summarize_transcript(
     provider: &dyn LlmProvider,
     model: &ResolvedModel,
@@ -593,6 +752,30 @@ async fn summarize_transcript(
     tag: &str,
     transcript: &str,
     cancel: CancellationToken,
+) -> AppResult<Option<String>> {
+    summarize_transcript_with_usage(
+        provider,
+        model,
+        api_key,
+        instructions,
+        tag,
+        transcript,
+        cancel,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn summarize_transcript_with_usage(
+    provider: &dyn LlmProvider,
+    model: &ResolvedModel,
+    api_key: Option<String>,
+    instructions: &str,
+    tag: &str,
+    transcript: &str,
+    cancel: CancellationToken,
+    usage_accumulator: Option<SharedUsageAccumulator>,
 ) -> AppResult<Option<String>> {
     const MIN_CHUNK_BYTES: usize = 1024;
     const MAX_REQUESTS: usize = 128;
@@ -620,7 +803,7 @@ async fn summarize_transcript(
             .into_iter()
             .map(|(order, text)| SummaryChunk { order, text })
             .collect();
-        summaries = summarize_chunks(
+        summaries = summarize_chunks_with_usage(
             provider,
             model,
             api_key.clone(),
@@ -634,6 +817,7 @@ async fn summarize_transcript(
             MAX_CONCURRENT_REQUESTS,
             &request_count,
             cancel.clone(),
+            usage_accumulator.clone(),
         )
         .await?;
         summaries.sort_by(|left, right| left.0.cmp(&right.0));
@@ -676,7 +860,7 @@ struct SummaryChunk {
     text: String,
 }
 
-/// Summarizes independent chunks with bounded concurrency and retries only oversized chunks.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 async fn summarize_chunks(
     provider: &dyn LlmProvider,
@@ -693,6 +877,42 @@ async fn summarize_chunks(
     request_count: &AtomicUsize,
     cancel: CancellationToken,
 ) -> AppResult<Vec<(Vec<usize>, String)>> {
+    summarize_chunks_with_usage(
+        provider,
+        model,
+        api_key,
+        instructions,
+        tag,
+        directive,
+        chunks,
+        max_tokens,
+        min_chunk_bytes,
+        max_requests,
+        concurrency,
+        request_count,
+        cancel,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn summarize_chunks_with_usage(
+    provider: &dyn LlmProvider,
+    model: &ResolvedModel,
+    api_key: Option<String>,
+    instructions: &str,
+    tag: &str,
+    directive: &str,
+    chunks: Vec<SummaryChunk>,
+    max_tokens: u32,
+    min_chunk_bytes: usize,
+    max_requests: usize,
+    concurrency: usize,
+    request_count: &AtomicUsize,
+    cancel: CancellationToken,
+    usage_accumulator: Option<SharedUsageAccumulator>,
+) -> AppResult<Vec<(Vec<usize>, String)>> {
     let mut pending = chunks;
     let mut completed = Vec::new();
     let closing_tag = format!("</{tag}>");
@@ -708,6 +928,7 @@ async fn summarize_chunks(
             let cancel = cancel.clone();
             let closing_tag = closing_tag.clone();
             let escaped_closing_tag = escaped_closing_tag.clone();
+            let usage_accumulator = usage_accumulator.clone();
             async move {
                 if cancel.is_cancelled() {
                     return Err(AppError::Aborted);
@@ -728,7 +949,17 @@ async fn summarize_chunks(
                 } else {
                     format!("{instructions}\n\n{directive}\n\n<{tag}>\n{safe_text}\n{closing_tag}")
                 };
-                match call_summarizer(provider, model, api_key, prompt, max_tokens, cancel).await {
+                match call_summarizer_with_usage(
+                    provider,
+                    model,
+                    api_key,
+                    prompt,
+                    max_tokens,
+                    cancel,
+                    usage_accumulator,
+                )
+                .await
+                {
                     Ok(summary) => Ok(ChunkAttempt::Complete(chunk.order, summary)),
                     Err(AppError::Llm(message))
                         if chunk.text.len() > min_chunk_bytes
@@ -801,6 +1032,7 @@ fn split_chunk(text: &str) -> (&str, &str) {
     text.split_at(split)
 }
 
+#[cfg(test)]
 async fn call_summarizer(
     provider: &dyn LlmProvider,
     model: &ResolvedModel,
@@ -809,7 +1041,29 @@ async fn call_summarizer(
     max_tokens: u32,
     cancel: CancellationToken,
 ) -> AppResult<String> {
-    complete_text_internal(
+    call_summarizer_with_usage(
+        provider,
+        model,
+        api_key,
+        prompt_text,
+        max_tokens,
+        cancel,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn call_summarizer_with_usage(
+    provider: &dyn LlmProvider,
+    model: &ResolvedModel,
+    api_key: Option<String>,
+    prompt_text: String,
+    max_tokens: u32,
+    cancel: CancellationToken,
+    usage_accumulator: Option<SharedUsageAccumulator>,
+) -> AppResult<String> {
+    let (summary, usage) = complete_text_internal(
         provider,
         model,
         api_key,
@@ -819,7 +1073,11 @@ async fn call_summarizer(
         true,
         cancel,
     )
-    .await
+    .await?;
+    if let Some(accumulator) = usage_accumulator {
+        record_usage(&accumulator, usage);
+    }
+    Ok(summary)
 }
 
 fn estimate_entry_chars(entry: &SessionLine) -> usize {
@@ -899,6 +1157,34 @@ fn has_unpaired_tool_result_from_prefix(entries: &[SessionLine], cut_idx: usize)
         }
     }
     false
+}
+
+fn find_compaction_cut_index(entries: &[SessionLine], keep_recent_tokens: u32) -> usize {
+    // 当前提示不占历史保留预算，且提示后可能已写入辅助用量等元数据。
+    let Some(last) = entries
+        .iter()
+        .rposition(|entry| estimate_entry_chars(entry) > 0)
+    else {
+        return 0;
+    };
+    if !matches!(
+        entries[last].payload,
+        SessionPayload::Message {
+            message: AgentMessage::User { .. }
+        } | SessionPayload::SubagentMessage {
+            message: AgentMessage::User { .. },
+            ..
+        }
+    ) {
+        return find_cut_index_in_active(entries, keep_recent_tokens);
+    }
+    let cut = find_cut_index_in_active(&entries[..last], keep_recent_tokens);
+    // 零保留预算下，若仅有一条历史消息或一个不可拆分的工具调用组，
+    // 整段历史都可摘要，以当前提示作为重试起点。
+    if keep_recent_tokens == 0 && !entries[..cut].iter().any(|e| estimate_entry_chars(e) > 0) {
+        return last;
+    }
+    cut
 }
 
 fn find_cut_index_in_active(entries: &[SessionLine], keep_recent_tokens: u32) -> usize {
@@ -1481,6 +1767,167 @@ mod retention_tests {
         assert_eq!(keep_recent_tokens(&exact, &effective), 3200);
         assert_eq!(keep_recent_tokens(&tiny, &effective), 32);
         assert_eq!(keep_recent_tokens(&no_override, &settings_with_keep(0)), 0);
+
+        let mut small_context = no_override.clone();
+        small_context.context_window = 16_000;
+        assert_eq!(keep_recent_tokens(&small_context, &defaults), 8_000);
+        assert_eq!(keep_recent_tokens(&small_context, &global), 6000);
+        let mut uncapped = no_override.clone();
+        uncapped.context_window = 0;
+        assert_eq!(keep_recent_tokens(&uncapped, &defaults), 20_000);
+    }
+
+    #[test]
+    fn compaction_commit_allows_new_metadata_when_boundary_remains_active() {
+        let cwd = std::env::temp_dir().join(format!("pragent-compaction-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&cwd).unwrap();
+        let mut mgr =
+            SessionManager::create_in_memory(&cwd, "provider", "model", ThinkingLevel::Off, None)
+                .unwrap();
+        let kept = mgr
+            .append_payload(SessionPayload::Message {
+                message: AgentMessage::User {
+                    content: vec![UserContentPart::Text {
+                        text: "keep this recent request".to_string(),
+                    }],
+                    timestamp: 1,
+                },
+            })
+            .unwrap();
+        mgr.append_payload(SessionPayload::SessionInfo {
+            name: Some("renamed during compaction".to_string()),
+        })
+        .unwrap();
+
+        let committed = commit_compaction_summary(
+            &mut mgr,
+            ComputedCompactionSummary {
+                summary: "checkpoint".to_string(),
+                first_kept_entry_id: kept.id.clone(),
+                prepared_leaf_id: Some(kept.id.clone()),
+                tokens_before: 500,
+                details: CompactionDetails::default(),
+                usage: Some(AuxiliaryUsage {
+                    kind: "compaction".to_string(),
+                    provider: "provider".to_string(),
+                    model: "model".to_string(),
+                    usage: TokenUsage {
+                        input: 120,
+                        output: 80,
+                        total_tokens: 200,
+                        ..Default::default()
+                    },
+                    request_count: 2,
+                }),
+            },
+        );
+        assert!(committed.is_ok());
+        assert!(mgr.active_path_entries().iter().any(|entry| matches!(
+            entry.payload,
+            SessionPayload::AuxiliaryUsage(AuxiliaryUsage {
+                request_count: 2,
+                ..
+            })
+        )));
+
+        mgr.active_leaf_id = None;
+        let stale = commit_compaction_summary(
+            &mut mgr,
+            ComputedCompactionSummary {
+                summary: "stale checkpoint".to_string(),
+                prepared_leaf_id: Some(kept.id.clone()),
+                first_kept_entry_id: kept.id,
+                tokens_before: 500,
+                details: CompactionDetails::default(),
+                usage: None,
+            },
+        );
+        assert!(stale.is_err());
+        drop(mgr);
+        std::fs::remove_dir_all(cwd).unwrap();
+    }
+
+    #[test]
+    fn compaction_rejects_new_messages_or_another_compaction() {
+        let cwd =
+            std::env::temp_dir().join(format!("pragent-compact-race-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&cwd).unwrap();
+        for add_compaction in [false, true] {
+            let mut mgr = SessionManager::create_in_memory(
+                &cwd,
+                "provider",
+                "model",
+                ThinkingLevel::Off,
+                None,
+            )
+            .unwrap();
+            let kept = mgr
+                .append_payload(SessionPayload::Message {
+                    message: AgentMessage::User {
+                        content: vec![UserContentPart::Text {
+                            text: "retained".into(),
+                        }],
+                        timestamp: 1,
+                    },
+                })
+                .unwrap();
+            let computed = ComputedCompactionSummary {
+                summary: "stale".into(),
+                first_kept_entry_id: kept.id.clone(),
+                prepared_leaf_id: Some(kept.id.clone()),
+                tokens_before: 100,
+                details: CompactionDetails::default(),
+                usage: None,
+            };
+            if add_compaction {
+                mgr.append_payload(SessionPayload::Compaction {
+                    summary: "newer".into(),
+                    first_kept_entry_id: kept.id,
+                    tokens_before: 100,
+                    details: None,
+                })
+                .unwrap();
+            } else {
+                mgr.append_payload(SessionPayload::Message {
+                    message: AgentMessage::User {
+                        content: vec![UserContentPart::Text {
+                            text: "new message".into(),
+                        }],
+                        timestamp: 2,
+                    },
+                })
+                .unwrap();
+            }
+            let leaf = mgr.active_leaf_id.clone();
+            assert!(commit_compaction_summary(&mut mgr, computed).is_err());
+            assert_eq!(mgr.active_leaf_id, leaf);
+        }
+        std::fs::remove_dir_all(cwd).unwrap();
+    }
+
+    #[test]
+    fn aggregate_usage_fills_missing_totals_before_summing() {
+        let aggregate = Arc::new(Mutex::new(AggregatedUsage::default()));
+        record_usage(
+            &aggregate,
+            Some(TokenUsage {
+                input: 10,
+                output: 5,
+                total_tokens: 15,
+                ..Default::default()
+            }),
+        );
+        record_usage(
+            &aggregate,
+            Some(TokenUsage {
+                input: 20,
+                output: 5,
+                total_tokens: 0,
+                ..Default::default()
+            }),
+        );
+        let (usage, count) = take_usage(&aggregate).unwrap();
+        assert_eq!((usage.total_tokens, count), (40, 2));
     }
 
     #[test]
@@ -1609,6 +2056,16 @@ mod retention_tests {
         let cut = find_cut_index_in_active(&entries, 10_000);
         assert_eq!(cut, 3, "should stop at u2 instead of swallowing 50k tr1");
 
+        let mut active = entries.clone();
+        active.push(SessionLine {
+            id: "meta".into(),
+            payload: SessionPayload::PlanModeChange { plan_mode: true },
+            ..entries[3].clone()
+        });
+        assert_eq!(find_compaction_cut_index(&active, 0), 1);
+        assert_eq!(find_compaction_cut_index(&active[1..], 0), 2);
+        assert_eq!(find_compaction_cut_index(&active[1..], 1), 0);
+
         // 预算内的短历史、刚压缩过的历史都不应再发摘要请求。
         let small_total = vec![
             mk_user("u0", "a".repeat(20_000)),
@@ -1700,6 +2157,12 @@ mod speed_and_reliability_tests {
                 content_index: 0,
                 delta: self.reply.clone(),
             });
+            let _ = tx.send(LlmStreamEvent::Usage(TokenUsage {
+                input: 10,
+                output: 3,
+                total_tokens: 13,
+                ..Default::default()
+            }));
             let _ = tx.send(LlmStreamEvent::Done {
                 stop_reason: self.stop_reason.clone(),
             });
@@ -1777,6 +2240,9 @@ mod speed_and_reliability_tests {
 
         assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
         assert!(out.summary.contains("Unified summary"));
+        let usage = out.usage.expect("summarizer usage should be retained");
+        assert_eq!(usage.request_count, 1);
+        assert_eq!(usage.usage.total_tokens, 13);
     }
 
     #[test]

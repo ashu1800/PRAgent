@@ -2089,6 +2089,7 @@ describe("release script helpers", () => {
       noWait: true,
       noPublish: true,
       promoteTag: "",
+      verifyTag: "",
       force: false,
       message: "Add release automation",
       help: false,

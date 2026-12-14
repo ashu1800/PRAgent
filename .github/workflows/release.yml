@@ -11,10 +11,23 @@ on:
       tag:
         description: "Release tag (e.g. v0.2.0)"
         required: false
+      publish:
+        description: "Promote the Draft Release to Latest after all builds pass"
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: write
   actions: read
+
+# Serialize every release run (tag push + dispatch, and different versions) so
+# two runs cannot race Latest promotion or latest.json uploads. Queued runs keep
+# their own publish intent; the decide job skips a duplicate build when assets
+# are already complete.
+concurrency:
+  group: release-pipeline
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -25,39 +38,94 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       should_run: ${{ steps.guard.outputs.should_run }}
+      publish: ${{ steps.guard.outputs.publish }}
     steps:
-      - name: Check if already dispatched on default branch
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Verify tag provenance and manifest version
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        shell: bash
+        run: |
+          # The release script checks whichever refs are present. Fetch each
+          # branch separately so a repository using only main or master works.
+          git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main" || true
+          git fetch --no-tags origin "+refs/heads/master:refs/remotes/origin/master" || true
+          node scripts/release.mjs --verify-tag-source "$RELEASE_TAG"
+
+      - name: Determine publish intent and dedupe tag/dispatch runs
         id: guard
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          TAG_INPUT: ${{ inputs.tag }}
+          RELEASE_REF: ${{ github.ref }}
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_PUBLISH: ${{ inputs.publish }}
         shell: bash
         run: |
-          if [ "${{ github.event_name }}" != "push" ]; then
+          # `--no-publish` is carried by an annotated-tag marker. The marker is
+          # authoritative for both entries and can only force Draft, never be
+          # overridden by publish=true.
+          PUBLISH="true"
+          if [ "$EVENT_NAME" != "push" ] && [ "$DISPATCH_PUBLISH" = "false" ]; then
+            PUBLISH="false"
+          fi
+
+          # A manual run may select an existing tag as its ref while leaving
+          # the optional `tag` input blank. In that case RELEASE_TAG still names
+          # the tagged ref, so inspect its annotation to preserve Draft intent.
+          if [ "$EVENT_NAME" = "push" ] || [ -n "$TAG_INPUT" ] || [[ "$RELEASE_REF" == refs/tags/* ]]; then
+            git fetch --force --no-tags origin "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
+            TAG_CONTENTS="$(git for-each-ref "refs/tags/$RELEASE_TAG" --format='%(contents)')"
+            if printf '%s\n' "$TAG_CONTENTS" | grep -qF 'pragent-release:publish=false'; then
+              PUBLISH="false"
+            fi
+          fi
+          echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
+
+          if [ "$EVENT_NAME" != "push" ]; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # Wait briefly so a paired `gh workflow run --ref main` from scripts/release.mjs registers first.
-          sleep 6
-          FOUND="$(gh run list \
-            --repo "${{ github.repository }}" \
-            --workflow=release.yml \
-            --event=workflow_dispatch \
-            --limit=10 \
-            --json displayTitle,createdAt,conclusion \
-            | node -e '
-              const fs = require("node:fs");
-              const tag = process.env.RELEASE_TAG;
-              const cutoff = Date.now() - 10 * 60 * 1000;
-              const runs = JSON.parse(fs.readFileSync(0, "utf8"));
-              const hit = runs.some(r =>
-                r.displayTitle === `Release ${tag}` &&
-                Date.parse(r.createdAt) >= cutoff &&
-                r.conclusion !== "cancelled" &&
-                r.conclusion !== "failure"
-              );
-              process.stdout.write(hit ? "1" : "0");
-            ')"
+          # Poll briefly for the paired `gh workflow run --ref main` to register.
+          # A dispatch that failed to start (startup_failure) or was already
+          # cancelled/failed must not suppress the tag-push build.
+          FOUND="0"
+          for attempt in $(seq 1 10); do
+            FOUND="$(gh run list \
+              --repo "${{ github.repository }}" \
+              --workflow=release.yml \
+              --event=workflow_dispatch \
+              --limit=10 \
+              --json displayTitle,createdAt,conclusion \
+              | node -e '
+                const fs = require("node:fs");
+                const tag = process.env.RELEASE_TAG;
+                const cutoff = Date.now() - 10 * 60 * 1000;
+                const bad = new Set(["failure", "cancelled", "startup_failure", "timed_out", "action_required", "skipped"]);
+                const runs = JSON.parse(fs.readFileSync(0, "utf8"));
+                const hit = runs.some(r =>
+                  r.displayTitle === `Release ${tag}` &&
+                  Date.parse(r.createdAt) >= cutoff &&
+                  !bad.has(r.conclusion)
+                );
+                process.stdout.write(hit ? "1" : "0");
+              ')"
+            if [ "$FOUND" = "1" ]; then
+              break
+            fi
+            if [ "$attempt" -lt 10 ]; then
+              sleep 3
+            fi
+          done
           if [ "$FOUND" = "1" ]; then
             echo "Dispatched run on default branch already handles $RELEASE_TAG; skipping duplicate tag trigger."
             echo "should_run=false" >> "$GITHUB_OUTPUT"
@@ -75,12 +143,55 @@ jobs:
             exit 1
           fi
 
-  publish-tauri:
+  verify-source:
+    name: Verify Release Source (CI)
     needs: verify-signing-key
     if: needs.verify-signing-key.outputs.should_run == 'true'
+    uses: ./.github/workflows/ci.yml
+    with:
+      # Pin verification to the tag being released for both dispatch and push
+      # entries; the reusable CI checks out this exact ref.
+      ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+
+  decide-build:
+    name: Decide Whether a Rebuild Is Needed
+    needs: verify-signing-key
+    if: needs.verify-signing-key.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.state.outputs.build }}
+      state: ${{ steps.state.outputs.state }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Inspect existing release assets
+        id: state
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        shell: bash
+        run: |
+          STATE="$(node scripts/release.mjs --release-state "$RELEASE_TAG")"
+          echo "state=$STATE" >> "$GITHUB_OUTPUT"
+          if [ "$STATE" = "complete" ]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  publish-tauri:
+    needs: [verify-signing-key, verify-source, decide-build]
+    if: needs.verify-signing-key.outputs.should_run == 'true' && needs.decide-build.outputs.build == 'true'
     name: Build & Publish (${{ matrix.platform }})
     strategy:
       fail-fast: false
+      # tauri-action merges platform entries into latest.json; serialize matrix
+      # jobs so concurrent uploads cannot drop another platform's entry.
+      max-parallel: 1
       matrix:
         include:
           - platform: windows-latest
@@ -109,7 +220,7 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
 
       - uses: pnpm/action-setup@v4
 
@@ -156,20 +267,10 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         shell: bash
         run: |
-          TAG_REF="refs/tags/$RELEASE_TAG"
-          RAW="$(git for-each-ref "$TAG_REF" --format='%(contents)')"
-          if [ -z "$(printf '%s' "$RAW" | tr -d '[:space:]')" ] || [ "$(printf '%s' "$RAW" | head -n1)" = "Release $RELEASE_TAG" ]; then
-            RAW="$(git log -1 --format=%B HEAD)"
-          fi
-          # Keep blank lines and list markers: the release body is rendered as Markdown.
-          NOTES="$(printf '%s\n' "$RAW" | sed -E '1s/^Release v?[0-9]+\.[0-9]+\.[0-9]+:[[:space:]]*//' | sed -e 's/[[:space:]]*$//' | cat -s)"
-          if [ -z "$(printf '%s' "$NOTES" | tr -d '[:space:]')" ]; then
-            NOTES="PRAgent ${RELEASE_TAG} 更新"
-          fi
           DELIMITER="$(node -p 'require("node:crypto").randomUUID()')"
           {
             echo "body<<$DELIMITER"
-            printf '%s\n' "$NOTES"
+            node scripts/release.mjs --format-release-notes "$RELEASE_TAG"
             echo "$DELIMITER"
           } >> "$GITHUB_OUTPUT"
 
@@ -187,11 +288,31 @@ jobs:
           args: ${{ matrix.args }}
 
   publish-release:
-    needs: [verify-signing-key, publish-tauri]
-    if: success() && needs.verify-signing-key.outputs.should_run == 'true'
-    name: Publish Draft Release as Latest
+    needs: [verify-signing-key, verify-source, decide-build, publish-tauri]
+    if: |
+      !cancelled() &&
+      needs.verify-signing-key.outputs.should_run == 'true' &&
+      needs.verify-signing-key.outputs.publish == 'true' &&
+      needs.verify-source.result == 'success' &&
+      needs.decide-build.result == 'success' &&
+      (needs.decide-build.outputs.build != 'true' || needs.publish-tauri.result == 'success')
+    name: Verify Assets & Publish Draft Release as Latest
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Verify updater manifest and four platform assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: node scripts/release.mjs --verify-assets "$RELEASE_TAG"
+
       - name: Promote draft release to Latest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -201,3 +322,9 @@ jobs:
             --repo "${{ github.repository }}" \
             --draft=false \
             --latest
+
+      - name: Verify promoted release is published and actual Latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: node scripts/release.mjs --verify-published "$RELEASE_TAG"

@@ -284,6 +284,7 @@ interface SessionStoreState {
 
   setComposerDraft: (text: string) => void;
   setComposerImages: (images: ImageAttachment[]) => void;
+  consumeComposerDraft: (sessionId: string | undefined, draft: DraftSnapshot) => (() => void) | undefined;
   loadSessionList: () => Promise<void>;
   createNewSession: (
     cwd: string,
@@ -729,6 +730,35 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         [key]: { text: s.draftsBySession[key]?.text ?? s.composerDraft, images },
       },
     }));
+  },
+
+  // Each edit replaces the draft object, even when the user types and then deletes text.
+  // Only roll back if this submission still owns the empty draft.
+  consumeComposerDraft(sessionId, draft) {
+    const state = get();
+    if (
+      state.current?.sessionId !== sessionId ||
+      state.composerDraft !== draft.text ||
+      state.composerImages !== draft.images
+    ) return;
+
+    const key = sessionId ?? HERO_DRAFT_KEY;
+    const empty: DraftSnapshot = { text: "", images: [] };
+    set({
+      composerDraft: empty.text,
+      composerImages: empty.images,
+      draftsBySession: { ...state.draftsBySession, [key]: empty },
+    });
+    return () => {
+      const latest = get();
+      if (latest.draftsBySession[key] !== empty) return;
+      set({
+        draftsBySession: { ...latest.draftsBySession, [key]: draft },
+        ...(latest.current?.sessionId === sessionId
+          ? { composerDraft: draft.text, composerImages: draft.images }
+          : {}),
+      });
+    };
   },
 
   // Deliberately unfiltered: the sidebar groups sessions across every workspace, so the

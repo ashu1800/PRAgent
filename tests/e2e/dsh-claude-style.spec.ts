@@ -380,7 +380,10 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await expect(dialog.getByText("工作区备用模型", { exact: true })).toHaveCount(0);
     await page.keyboard.press("Escape");
 
-    await sidebar.getByRole("button", { name: "打开项目", exact: true }).click();
+    // The workspace header exposes "添加工作区" with a local/remote menu; picking the local
+    // entry opens the directory picker and creates a session in that workspace.
+    await sidebar.getByRole("button", { name: "添加工作区", exact: true }).click();
+    await sidebar.getByRole("menuitem", { name: "本地工作区…", exact: true }).click();
     await expect.poll(() => page.evaluate(() =>
       window.__PRAGENT_MOCK__?.calls.filter((call) =>
         call === "workspace_pick_directory" || call === "session_create"

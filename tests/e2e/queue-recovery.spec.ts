@@ -117,7 +117,11 @@ test("stopping an active run keeps both queue modes without adding conversation 
   const dock = page.getByTestId("queue-dock");
   await dock.getByTestId("queue-preview-toggle").click();
   await expect(page.getByText("中断前追问", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "停止生成", exact: true }).click();
+  // Both the pending question card and the composer expose a stop control now.
+  await page
+    .getByRole("form", { name: /Agent 提问/ })
+    .getByRole("button", { name: "停止生成", exact: true })
+    .click();
   const queue = page.getByRole("region", { name: "未发送的消息" });
   await expect(queue.getByText("中断前插队", { exact: true })).toBeVisible();
   await expect(queue.getByText("中断前追问", { exact: true })).toBeVisible();

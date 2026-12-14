@@ -8,6 +8,16 @@ export const ACCEPTED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/w
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 export const MAX_IMAGES = 10;
 
+// `FileReader` finishes asynchronously, while the draft it was pasted into may already have
+// been sent or cleared. Each paste captures the generation it started in; invalidating bumps
+// it so a late `onload` cannot re-attach an attachment that no longer belongs to the draft.
+let pasteGeneration = 0;
+
+/** Drops pending image reads, e.g. right after the draft they belong to was sent or cleared. */
+export function invalidatePendingImagePastes(): void {
+  pasteGeneration += 1;
+}
+
 interface AppendFilesOptions {
   t: (key: I18nKey, vars?: Record<string, string | number>) => string;
   onError: (msg: string) => void;
@@ -30,6 +40,9 @@ export function appendFilesToComposer(
   let imageCount = 0;
   let remainingImageSlots = Math.max(0, MAX_IMAGES - initialState.composerImages.length);
   let notifiedLimit = false;
+  // Pastes started together must all land in the same draft generation, so a second paste
+  // still appends while both readers are in flight.
+  const generation = pasteGeneration;
 
   for (const f of arr) {
     if (f.type.startsWith("image/")) {
@@ -54,6 +67,7 @@ export function appendFilesToComposer(
       imageCount += 1;
       const reader = new FileReader();
       reader.onload = () => {
+        if (generation !== pasteGeneration) return;
         const state = useSessionStore.getState();
         if (
           state.current?.sessionId !== sid ||

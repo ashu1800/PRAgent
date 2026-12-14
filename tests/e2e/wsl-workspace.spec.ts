@@ -96,7 +96,16 @@ test(`${mode.toUpperCase()} preview stays bound to the remote connection and cle
   await expect.poll(async () => (await calls.jsonValue()).at(-1)?.args?.connectionId).toBe(`${mode}-2`);
   const recorded = await calls.jsonValue();
   expect(recorded[0]?.args?.target).toEqual({
-    ...(mode === "wsl" ? { distribution: "Debian-13" } : { host: "fixture.example", user: "tester", port: 2222, hostKey: "ssh-ed25519 fixture-public-key" }),
+    ...(mode === "wsl"
+      ? { distribution: "Debian-13" }
+      : {
+          host: "fixture.example",
+          user: "tester",
+          port: 2222,
+          hostKey: "ssh-ed25519 fixture-public-key",
+          authMethod: "key",
+          os: "linux",
+        }),
     cwd: "/home/fixture/project", executable: "/usr/local/bin/pragent-cli",
   });
   expect(recorded.find((call) => (call.args?.query as { path?: string } | undefined)?.path === "remote.txt")?.args?.connectionId).toBe(`${mode}-1`);

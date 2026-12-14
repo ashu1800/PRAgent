@@ -53,14 +53,14 @@ use crate::mcp::resources::{self as mcp_resources, ResourceAction};
 use crate::mcp::{load_mcp_config, McpManager, McpToolExposure};
 use crate::session::compaction::{
     commit_compaction_summary, complete_text_once, execute_compaction_job, keep_recent_tokens,
-    prepare_compaction_job, should_auto_compact,
+    prepare_compaction_job_for_active_turn, should_auto_compact,
 };
 use crate::session::goal::{
     advance_continuation_round, agent_create_goal, agent_update_goal, AgentUpdateGoalArgs,
     GoalPhase, GoalState, DEFAULT_MAX_GOAL_ROUNDS,
 };
 use crate::session::manager::SessionManager;
-use crate::session::schema::{DisplayEntry, MessageSource, SessionPayload};
+use crate::session::schema::{AuxiliaryUsage, DisplayEntry, MessageSource, SessionPayload};
 use crate::session::team::TeamView;
 use crate::session::timeline::{TimelineView, DEFAULT_MAX_TASKS};
 use crate::subagent::executor::execute_subagent_tool;
@@ -996,9 +996,21 @@ async fn maybe_auto_title_session(
         ),
     )
     .await;
-    let Ok(Ok(raw_title)) = raw_res else {
+    let Ok(Ok((raw_title, usage))) = raw_res else {
         return;
     };
+    if let Some(usage) = usage.filter(|u| u.effective_total() > 0) {
+        let mut mgr = session_arc.lock().await;
+        if let Err(err) = mgr.append_payload(SessionPayload::AuxiliaryUsage(AuxiliaryUsage {
+            kind: "auto_title".into(),
+            provider: setup.model.provider,
+            model: setup.model.id,
+            usage,
+            request_count: 1,
+        })) {
+            tracing::warn!(session = %session_id, "Could not persist auto-title usage: {err}");
+        }
+    }
     let Some(title) = sanitize_generated_title(&raw_title) else {
         return;
     };
@@ -1622,7 +1634,6 @@ async fn run_loop(
             let used = context_build.context_tokens_with_prompt(&system_prompt, &request_tools);
             if attempt == 1 && !compaction_attempted && should_auto_compact(&model, &settings, used)
             {
-                compaction_attempted = true;
                 match run_runner_compaction(
                     session_arc,
                     channel,
@@ -1638,8 +1649,12 @@ async fn run_loop(
                 .await
                 {
                     RunnerCompactionOutcome::Aborted => return Ok(true),
-                    RunnerCompactionOutcome::Compacted(updated) => context_build = *updated,
-                    RunnerCompactionOutcome::Skipped => {}
+                    RunnerCompactionOutcome::Compacted(updated) => {
+                        compaction_attempted = true;
+                        context_build = *updated;
+                    }
+                    RunnerCompactionOutcome::NotPrepared => {}
+                    RunnerCompactionOutcome::Skipped => compaction_attempted = true,
                 }
             }
 
@@ -1857,13 +1872,13 @@ async fn run_loop(
                 } => {
                     let overflow = is_context_overflow_error(&message);
                     if !compaction_attempted && !emitted_output && overflow {
-                        compaction_attempted = true;
                         match run_runner_compaction(
                             session_arc,
                             channel,
                             &compaction_setup,
                             CompactionInput {
-                                keep_recent,
+                                // 实际溢出时，即使常规保留量大于整个历史，也要保留一次安全切分机会。
+                                keep_recent: 0,
                                 tokens_before: used,
                             },
                             Some("Emergency compaction after context window overflow error."),
@@ -1874,11 +1889,13 @@ async fn run_loop(
                         {
                             RunnerCompactionOutcome::Aborted => return Ok(true),
                             RunnerCompactionOutcome::Compacted(updated_ctx) => {
+                                compaction_attempted = true;
                                 context_build = *updated_ctx;
                                 attempt = 0;
                                 continue;
                             }
-                            RunnerCompactionOutcome::Skipped => {}
+                            RunnerCompactionOutcome::NotPrepared
+                            | RunnerCompactionOutcome::Skipped => {}
                         }
                     }
                     // A gateway or transport failure is worth another attempt. Retrying after
@@ -4343,6 +4360,7 @@ fn emit_saved_user_message(channel: &EventSink, saved: crate::session::schema::S
 enum RunnerCompactionOutcome {
     Aborted,
     Compacted(Box<crate::session::manager::SessionContextBuild>),
+    NotPrepared,
     Skipped,
 }
 
@@ -4373,11 +4391,11 @@ async fn run_runner_compaction(
     };
     let mut job = {
         let mgr = session_arc.lock().await;
-        match prepare_compaction_job(&mgr, input.keep_recent) {
+        match prepare_compaction_job_for_active_turn(&mgr, input.keep_recent) {
             Ok(job) => job,
             Err(err) => {
                 tracing::debug!("Skipped auto-compaction preparation: {err}");
-                return RunnerCompactionOutcome::Skipped;
+                return RunnerCompactionOutcome::NotPrepared;
             }
         }
     };

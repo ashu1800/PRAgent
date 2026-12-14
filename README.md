@@ -40,7 +40,7 @@
 
 ## 构建
 
-需要 Node.js ≥ 20、pnpm 10、Rust stable，以及 [Tauri v2 的系统依赖](https://v2.tauri.app/start/prerequisites/)。
+需要 Node.js ≥ 22.6（根项目测试使用 `--experimental-strip-types`，CI 使用 Node.js 24）、pnpm 10、Rust stable，以及 [Tauri v2 的系统依赖](https://v2.tauri.app/start/prerequisites/)。
 
 ```bash
 pnpm install
@@ -53,6 +53,8 @@ pnpm tauri dev
 ```bash
 pnpm tauri build
 ```
+
+运行浏览器行为测试：`pnpm exec playwright install chromium` 后执行 `pnpm test:e2e`。已安装 Chromium 时也可直接通过 `PW_CHROMIUM_PATH` 指定可执行文件。
 
 只构建 CLI：
 
@@ -76,7 +78,7 @@ PRAgent 在应用数据目录的 `worktrees/` 创建 Git linked worktree 和独�
 
 ### 按模型设置压缩保留量
 
-在 `models.json` 的模型条目中设置 `compactionKeepRecentTokens`（正整数），可以覆盖该模型的压缩保留量。删除该字段后恢复继承：可信工作区的 `compaction.keepRecentTokens` 优先于全局设置，未配置时默认 `20,000`。该值用于自动压缩、桌面和 RPC 手动压缩及溢出恢复，不改变触发阈值。保留量是估算目标而非硬限制：切分优先保持工具调用与结果配对，溢出恢复仍会下调过大的保留量；历史不足目标时，沿用原有的切分策略，不会因此跳过压缩。
+在 `models.json` 的模型条目中设置 `compactionKeepRecentTokens`（正整数），可以覆盖该模型的压缩保留量。删除该字段后恢复继承：可信工作区的 `compaction.keepRecentTokens` 优先于全局设置，未配置时默认 `20,000`。该值用于自动压缩、桌面和 RPC 手动压缩及溢出恢复，不改变触发阈值。当对话模型的上下文窗口已知时，保留目标不超过窗口的一半，以便给系统提示、工具和回复留出空间。切分优先保持工具调用与结果配对；普通历史不足目标时跳过压缩，遇到实际溢出时则尝试缩小保留量，仍保留最近的完整消息组。
 
 ### 插件系统
 

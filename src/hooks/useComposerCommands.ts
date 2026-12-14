@@ -21,13 +21,13 @@ import type { I18nKey } from "@/lib/i18n";
 import type { ImageAttachment, PurgeMode, PurgeOverview } from "@/types/ipc";
 import { getComposerOffsets, getComposerRange } from "@/lib/composerEditor";
 import { captureSendFlightSource } from "@/lib/sendFlight";
+import { invalidatePendingImagePastes } from "@/lib/imageAttachments";
 import type { AutocompleteItem } from "./useComposerAutocomplete";
 
 interface UseComposerCommandsOptions {
   text: string;
   setText: (value: string) => void;
   images: ImageAttachment[];
-  setImages: (images: ImageAttachment[]) => void;
   permissionLabel: string;
   onPickWorkspace?: () => void;
   flashNotice: (msg: string, isError?: boolean) => void;
@@ -50,7 +50,6 @@ export function useComposerCommands({
   text,
   setText,
   images,
-  setImages,
   permissionLabel,
   onPickWorkspace,
   flashNotice,
@@ -97,8 +96,7 @@ export function useComposerCommands({
 
   const [queueMode, setQueueMode] = useState<"steer" | "followUp">("steer");
   const sentHistoryRef = useRef<string[]>([]);
-  // Guards handleSubmit: several branches await (createNewSession, setPlanMode)
-  // before the draft is cleared, so a fast second Enter would resend it.
+  // Guard against repeated Enter while a command or session creation is pending.
   const submittingRef = useRef(false);
   const historyIdxRef = useRef<number>(-1);
   const draftBeforeHistoryRef = useRef<string>("");
@@ -146,13 +144,11 @@ export function useComposerCommands({
 
     const originSessionId = current?.sessionId;
     let expectedSessionId = originSessionId;
-    const savedDraft = text;
-    const savedImages = [...images];
-    let clearedDraft = false;
+    let restoreDraft: (() => void) | undefined;
     const clearDraftNow = () => {
-      clearedDraft = true;
-      setText("");
-      setImages([]);
+      restoreDraft = useSessionStore.getState().consumeComposerDraft(expectedSessionId, { text, images });
+      if (!restoreDraft) return;
+      invalidatePendingImagePastes();
       setAcTrigger(null);
     };
 
@@ -199,9 +195,7 @@ export function useComposerCommands({
           flashNotice(t("plugins.wb.invokeFailed"), true);
           return;
         }
-        if (session.composerDraft === savedDraft && session.composerImages === images) {
-          clearDraftNow();
-        }
+        clearDraftNow();
         flashNotice(t("plugins.cmdDone", { name: plugin.name, command: command.title }));
         return;
       }
@@ -454,7 +448,7 @@ export function useComposerCommands({
         if (current?.goalState) {
           const updated = await runGoalAction("resume");
           const fresh = useSessionStore.getState();
-          if (updated && fresh.current?.sessionId === originSessionId && !fresh.isRunning) {
+          if (updated?.phase === "active" && !fresh.runStates[current.sessionId]?.isRunning) {
             await sendPrompt(
               t("goal.continuePrompt", {
                 used: updated.roundsUsed,
@@ -466,7 +460,9 @@ export function useComposerCommands({
               () => {
                 refreshTree();
                 refreshGitDiff();
-              }
+              },
+              undefined,
+              current
             );
           }
         } else {
@@ -577,7 +573,7 @@ export function useComposerCommands({
       }
 
       const activeSession = current || (await createNewSession(cwd));
-      if (!activeSession) return;
+      if (!activeSession || useSessionStore.getState().current?.sessionId !== activeSession.sessionId) return;
       expectedSessionId = activeSession.sessionId;
 
       if (raw.startsWith("/goal ") && raw !== "/goal edit") {
@@ -588,12 +584,14 @@ export function useComposerCommands({
           const mode = isRunning ? modeOverride || "steer" : "normal";
           await sendPrompt(
             `Goal objective set: ${obj}\nWork persistently step-by-step until verified complete, then call update_goal(action="complete"). If blocked on user/external action, call update_goal(action="blocked").`,
-            savedImages,
+            images,
             mode,
             () => {
               refreshTree();
               refreshGitDiff();
-            }
+            },
+            undefined,
+            activeSession
           );
           return;
         }
@@ -651,14 +649,8 @@ export function useComposerCommands({
         return;
       }
 
-      let outgoing = raw;
-      if (raw.startsWith("/plan ")) {
-        const task = raw.slice(6).trim();
-        if (task) {
-          await setPlanMode(true);
-          outgoing = task;
-        }
-      }
+      const planTask = raw.startsWith("/plan ") ? raw.slice(6).trim() : "";
+      const outgoing = planTask || raw;
 
       if (raw && sentHistoryRef.current[sentHistoryRef.current.length - 1] !== raw) {
         sentHistoryRef.current.push(raw);
@@ -669,23 +661,25 @@ export function useComposerCommands({
       if (useAppStore.getState().experience.sendFlightEnabled) {
         captureSendFlightSource(outgoing);
       }
+      // Consume the submitted draft before the first IPC await. The composer may belong
+      // to a different session or contain new edits when the command completes.
       clearDraftNow();
+      if (planTask) await setPlanMode(true);
 
       const mode = isRunning ? modeOverride || queueMode : "normal";
-      await sendPrompt(outgoing, savedImages, mode, () => {
-        refreshTree();
-        refreshGitDiff();
-      }, raw.startsWith("/") && outgoing === raw);
+      await sendPrompt(
+        outgoing,
+        images,
+        mode,
+        () => {
+          refreshTree();
+          refreshGitDiff();
+        },
+        raw.startsWith("/") && outgoing === raw,
+        activeSession
+      );
     } catch (err) {
-      const storeNow = useSessionStore.getState();
-      if (clearedDraft && storeNow.current?.sessionId === expectedSessionId) {
-        if (!storeNow.composerDraft && savedDraft) {
-          setText(savedDraft);
-        }
-        if (storeNow.composerImages.length === 0 && savedImages.length > 0) {
-          setImages(savedImages);
-        }
-      }
+      restoreDraft?.();
       flashNotice(String(err), true);
     } finally {
       submittingRef.current = false;

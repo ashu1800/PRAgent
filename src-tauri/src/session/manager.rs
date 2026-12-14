@@ -1083,10 +1083,15 @@ impl SessionManager {
             } = &path[c_idx].payload
             {
                 llm_messages.push(compaction_to_user_message(summary, details.as_ref()));
-                let kept_start = path
+                let mut kept_start = path
                     .iter()
                     .position(|e| e.id == *first_kept_entry_id)
                     .unwrap_or(c_idx + 1);
+                // A boundary written by an older build or another process can point at a
+                // ToolResult whose ToolCall sits just before it. Repairing the kept half
+                // would drop that result as an orphan, so move the boundary back to the
+                // call and keep the pair together.
+                kept_start = rewind_boundary_for_tool_pair(&path, c_idx, kept_start);
                 let mut kept = Vec::new();
                 for entry in path.iter().take(c_idx).skip(kept_start) {
                     push_entry_to_llm(&mut kept, entry);
@@ -1879,6 +1884,60 @@ pub fn bash_execution_to_user_message(
     }
 }
 
+fn tool_result_call_id(payload: &SessionPayload) -> Option<&str> {
+    match payload {
+        SessionPayload::Message {
+            message: AgentMessage::ToolResult { tool_call_id, .. },
+        }
+        | SessionPayload::SubagentMessage {
+            message: AgentMessage::ToolResult { tool_call_id, .. },
+            ..
+        } => Some(tool_call_id),
+        _ => None,
+    }
+}
+
+fn assistant_has_tool_call(payload: &SessionPayload, tool_call_id: &str) -> bool {
+    let content = match payload {
+        SessionPayload::Message {
+            message: AgentMessage::Assistant { content, .. },
+        }
+        | SessionPayload::SubagentMessage {
+            message: AgentMessage::Assistant { content, .. },
+            ..
+        } => content,
+        _ => return false,
+    };
+    content
+        .iter()
+        .any(|part| matches!(part, AssistantContentPart::ToolCall { id, .. } if id == tool_call_id))
+}
+
+/// Returns the adjusted kept-start index for a compaction boundary that lands on a
+/// ToolResult. The matching ToolCall must be after the previous compaction boundary so
+/// summarized history is not pulled back into the live context.
+fn rewind_boundary_for_tool_pair(
+    path: &[&SessionLine],
+    boundary_idx: usize,
+    kept_start: usize,
+) -> usize {
+    if kept_start >= boundary_idx {
+        return kept_start;
+    }
+    let Some(tool_call_id) = tool_result_call_id(&path[kept_start].payload).map(str::to_owned)
+    else {
+        return kept_start;
+    };
+    let segment_start = path[..kept_start]
+        .iter()
+        .rposition(|entry| matches!(entry.payload, SessionPayload::Compaction { .. }))
+        .map_or(0, |idx| idx + 1);
+    path[segment_start..kept_start]
+        .iter()
+        .rposition(|entry| assistant_has_tool_call(&entry.payload, &tool_call_id))
+        .map_or(kept_start, |offset| segment_start + offset)
+}
+
 fn repair_unpaired_tool_calls(
     messages: Vec<AgentMessage>,
     seen_calls: &mut HashSet<String>,
@@ -2471,6 +2530,45 @@ mod tests {
             estimate_messages_tokens(&[assistant(vec![], Some(parts))]),
             51
         );
+    }
+
+    #[test]
+    fn compaction_boundary_on_tool_result_keeps_the_pair() {
+        let mut mgr = in_memory_mgr();
+        mgr.append_payload(SessionPayload::Message {
+            message: user("go"),
+        })
+        .unwrap();
+        mgr.append_payload(SessionPayload::Message {
+            message: assistant(vec![tool_call("x")], None),
+        })
+        .unwrap();
+        let result = mgr
+            .append_payload(SessionPayload::Message {
+                message: tool_result("x"),
+            })
+            .unwrap();
+        // An older/foreign boundary can point at the result instead of its call.
+        mgr.append_payload(SessionPayload::Compaction {
+            summary: "summary".to_string(),
+            first_kept_entry_id: result.id.clone(),
+            tokens_before: 10,
+            details: None,
+        })
+        .unwrap();
+
+        let built = mgr.build_context(&PiSettings::default());
+        let call_idx = built.llm_messages.iter().position(|m| {
+            matches!(m, AgentMessage::Assistant { content, .. }
+                if content.iter().any(|p| matches!(p, AssistantContentPart::ToolCall { id, .. } if id == "x")))
+        });
+        let result_idx = built.llm_messages.iter().position(
+            |m| matches!(m, AgentMessage::ToolResult { tool_call_id, .. } if tool_call_id == "x"),
+        );
+
+        let call_idx = call_idx.expect("the call must be kept with its result");
+        let result_idx = result_idx.expect("the unpaired result must not be dropped");
+        assert!(call_idx < result_idx, "call must precede its result");
     }
 
     #[test]

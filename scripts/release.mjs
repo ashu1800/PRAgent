@@ -11,12 +11,61 @@
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { parseReleaseMessage } from "./releaseNotes.mjs";
 
 const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)$/;
+
+/**
+ * Written into the annotated tag message by `--no-publish` so the tag-push
+ * fallback workflow keeps the GitHub Release as Draft even when the explicit
+ * `workflow_dispatch` request fails or registers late. GitHub renders this
+ * HTML comment invisibly in the release body.
+ */
+export const NO_PUBLISH_TAG_MARKER = "<!-- pragent-release:publish=false -->";
+
+/** Platform/architecture keys the updater manifest must provide. */
+export const REQUIRED_RELEASE_PLATFORMS = Object.freeze([
+  "windows-x86_64",
+  "darwin-aarch64",
+  "darwin-x86_64",
+  "linux-x86_64",
+]);
+
+/**
+ * GraphQL query for GitHub's actual Latest release. `latestRelease` is the
+ * release GitHub itself designates as Latest (same as the REST
+ * `/releases/latest` endpoint); it is not the first row of a creation-time
+ * release list and excludes drafts/prereleases.
+ */
+const LATEST_RELEASE_QUERY =
+  "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { latestRelease { tagName isDraft } } }";
+
+/** Expected installer/updater artifact shape for each matrix target. */
+const PLATFORM_ASSET_CHECKS = Object.freeze({
+  "windows-x86_64": {
+    description: "Windows x64 .exe/.msi installer",
+    test: (name) =>
+      /\.(exe|msi)$/i.test(name) && /(?:^|[_.-])(?:x64|x86_64)(?:[_.-]|$)/i.test(name),
+  },
+  "darwin-aarch64": {
+    description: "macOS aarch64 .app.tar.gz/.dmg bundle",
+    test: (name) => /aarch64[^/]*\.(?:app\.tar\.gz|dmg)$/i.test(name),
+  },
+  "darwin-x86_64": {
+    description: "macOS x86_64 .app.tar.gz/.dmg bundle",
+    test: (name) =>
+      /(?:^|[_.-])(?:x64|x86_64)[^/]*\.(?:app\.tar\.gz|dmg)$/i.test(name),
+  },
+  "linux-x86_64": {
+    description: "Linux x86_64 .AppImage/.deb bundle",
+    test: (name) =>
+      /(?:^|[_.-])(?:amd64|x86_64)[^/]*\.(?:AppImage|deb)$/i.test(name),
+  },
+});
 
 /**
  * Parses CLI arguments for the release script.
@@ -30,11 +79,16 @@ export function parseReleaseArgs(argv) {
     noWait: false,
     noPublish: false,
     promoteTag: "",
+    verifyTag: "",
     force: false,
     message: "",
     help: false,
   };
   let targetSeen = false;
+  let verifyPublishedTag = "";
+  let releaseStateTag = "";
+  let formatNotesTag = "";
+  let verifyTagSourceTag = "";
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -80,6 +134,71 @@ export function parseReleaseArgs(argv) {
       opts.promoteTag = normalizeTagName(arg.slice("--promote=".length));
       continue;
     }
+    if (arg === "--verify-assets") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("-")) {
+        throw new Error("Missing tag after --verify-assets (e.g. --verify-assets v0.3.7)");
+      }
+      opts.verifyTag = normalizeTagName(next);
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--verify-assets=")) {
+      opts.verifyTag = normalizeTagName(arg.slice("--verify-assets=".length));
+      continue;
+    }
+    if (arg === "--verify-published") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("-")) {
+        throw new Error("Missing tag after --verify-published (e.g. --verify-published v0.3.7)");
+      }
+      verifyPublishedTag = normalizeTagName(next);
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--verify-published=")) {
+      verifyPublishedTag = normalizeTagName(arg.slice("--verify-published=".length));
+      continue;
+    }
+    if (arg === "--release-state") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("-")) {
+        throw new Error("Missing tag after --release-state (e.g. --release-state v0.3.7)");
+      }
+      releaseStateTag = normalizeTagName(next);
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--release-state=")) {
+      releaseStateTag = normalizeTagName(arg.slice("--release-state=".length));
+      continue;
+    }
+    if (arg === "--format-release-notes") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("-")) {
+        throw new Error("Missing tag after --format-release-notes (e.g. --format-release-notes v0.3.7)");
+      }
+      formatNotesTag = normalizeTagName(next);
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--format-release-notes=")) {
+      formatNotesTag = normalizeTagName(arg.slice("--format-release-notes=".length));
+      continue;
+    }
+    if (arg === "--verify-tag-source") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("-")) {
+        throw new Error("Missing tag after --verify-tag-source (e.g. --verify-tag-source v0.3.7)");
+      }
+      verifyTagSourceTag = normalizeTagName(next);
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--verify-tag-source=")) {
+      verifyTagSourceTag = normalizeTagName(arg.slice("--verify-tag-source=".length));
+      continue;
+    }
     if (arg === "-m" || arg === "--message") {
       const next = argv[i + 1];
       if (!next || next.startsWith("-")) {
@@ -103,6 +222,12 @@ export function parseReleaseArgs(argv) {
     targetSeen = true;
   }
 
+  // Keep the legacy default object shape unchanged for callers/tests; only add
+  // these modes when explicitly requested.
+  if (verifyPublishedTag) opts.verifyPublishedTag = verifyPublishedTag;
+  if (releaseStateTag) opts.releaseStateTag = releaseStateTag;
+  if (formatNotesTag) opts.formatNotesTag = formatNotesTag;
+  if (verifyTagSourceTag) opts.verifyTagSourceTag = verifyTagSourceTag;
   return opts;
 }
 
@@ -115,6 +240,272 @@ export function normalizeTagName(raw) {
     throw new Error(`Invalid release tag "${raw}". Expected X.Y.Z or vX.Y.Z.`);
   }
   return `v${Number(m[1])}.${Number(m[2])}.${Number(m[3])}`;
+}
+
+/**
+ * Parses `X.Y.Z` / `vX.Y.Z` into numeric components, or returns null.
+ */
+export function parseSemver(raw) {
+  const m = SEMVER_RE.exec(String(raw ?? "").trim());
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+/**
+ * Numeric semantic-version comparison (not lexicographic), e.g.
+ * 0.4.9 < 0.4.10 and v0.4.10 == 0.4.10.
+ */
+export function compareSemver(a, b) {
+  const left = parseSemver(a);
+  const right = parseSemver(b);
+  if (!left || !right) {
+    throw new Error(`Cannot compare invalid semantic versions: "${a}" vs "${b}".`);
+  }
+  for (let i = 0; i < 3; i += 1) {
+    if (left[i] !== right[i]) return left[i] < right[i] ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * Rejects promoting a tag that would move Latest backwards.
+ */
+export function assertPromotionForward(tag, latestPublishedTag) {
+  const normalized = normalizeTagName(tag);
+  if (!latestPublishedTag) return normalized;
+  const latest = normalizeTagName(latestPublishedTag);
+  if (compareSemver(normalized, latest) < 0) {
+    throw new Error(
+      `Refusing to promote ${normalized}: ${latest} is already the latest published release.`
+    );
+  }
+  return normalized;
+}
+
+/**
+ * Confirms the checked-out source manifests match the release tag. Kept pure so
+ * the CI provenance check is covered without touching git or GitHub.
+ */
+export function assertManifestVersionMatchesTag({ tag, pkgVersion, cargoVersion, tauriVersion }) {
+  const normalized = normalizeTagName(tag);
+  const expected = normalized.slice(1);
+  const manifests = {
+    "package.json": String(pkgVersion ?? "").trim(),
+    "src-tauri/Cargo.toml": String(cargoVersion ?? "").trim(),
+    "src-tauri/tauri.conf.json": String(tauriVersion ?? "").trim(),
+  };
+  for (const [file, version] of Object.entries(manifests)) {
+    if (version !== expected) {
+      throw new Error(
+        `Tag ${normalized} expects version ${expected}, but ${file} declares ${
+          version || "(missing)"
+        }.`
+      );
+    }
+  }
+  return normalized;
+}
+
+/**
+ * Parses the GraphQL response for GitHub's actual Latest release. Returns null
+ * only when GitHub explicitly reports that no published release exists; any
+ * malformed response or GraphQL error throws so callers fail closed.
+ */
+export function parseLatestReleaseTagResponse(raw) {
+  let payload;
+  try {
+    payload = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(
+      "GitHub returned invalid JSON while querying the latest release; refusing to skip release ordering. " +
+        `${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new Error(
+      "GitHub returned an invalid latest-release payload; refusing to skip release ordering."
+    );
+  }
+  if (Array.isArray(payload.errors) && payload.errors.length > 0) {
+    const message = payload.errors
+      .map((error) => (error && typeof error.message === "string" ? error.message : ""))
+      .filter(Boolean)
+      .join("; ");
+    throw new Error(
+      `GitHub GraphQL error while querying the latest release: ${message || "unknown error"}`
+    );
+  }
+
+  const repository = payload.data?.repository;
+  if (!repository || typeof repository !== "object" || Array.isArray(repository)) {
+    throw new Error(
+      "GitHub latest-release response is missing data.repository; refusing to skip release ordering."
+    );
+  }
+
+  const latestRelease = repository.latestRelease;
+  if (latestRelease === null) return null;
+  if (latestRelease === undefined) {
+    throw new Error(
+      "GitHub latest-release response omitted latestRelease; refusing to treat a missing field as no release."
+    );
+  }
+  if (typeof latestRelease !== "object" || Array.isArray(latestRelease)) {
+    throw new Error("GitHub returned an invalid latestRelease object; refusing to skip release ordering.");
+  }
+  if (latestRelease.isDraft === true) {
+    throw new Error("GitHub reported a Draft release as Latest; refusing to continue.");
+  }
+  const tag = typeof latestRelease.tagName === "string" ? latestRelease.tagName.trim() : "";
+  if (!tag) {
+    throw new Error("GitHub latest-release response has no tagName; refusing to skip release ordering.");
+  }
+  return tag;
+}
+
+/**
+ * Confirms that a promoted release is published and is the actual GitHub
+ * Latest. Any mismatch makes the release command exit non-zero.
+ */
+export function assertPublishedAsLatest({ tag, release, latestTag }) {
+  const normalized = normalizeTagName(tag);
+  if (!release || typeof release !== "object" || Array.isArray(release)) {
+    throw new Error(`Could not read release ${normalized} after promotion.`);
+  }
+  if (release.isDraft !== false) {
+    throw new Error(`Release ${normalized} is still a Draft after promotion.`);
+  }
+  if (typeof release.tagName !== "string" || release.tagName.trim() === "") {
+    throw new Error(`Release ${normalized} did not report a tagName after promotion.`);
+  }
+  const reported = normalizeTagName(release.tagName);
+  if (reported !== normalized) {
+    throw new Error(`Release ${normalized} resolved to unexpected tag ${reported}.`);
+  }
+  if (!latestTag) {
+    throw new Error(`GitHub did not report a latest release after promoting ${normalized}.`);
+  }
+  if (compareSemver(latestTag, normalized) !== 0) {
+    throw new Error(
+      `Promotion did not make ${normalized} the actual Latest (GitHub latest is ${latestTag}).`
+    );
+  }
+  return normalized;
+}
+
+/**
+ * Bounded polling for the post-promotion state. Retries transient GitHub lag or
+ * API errors, then fails with the last error so the caller exits non-zero.
+ */
+export function pollPublishedState({ tag, attempts = 5, delayMs = 2000, read, wait = sleepSync }) {
+  const normalized = normalizeTagName(tag);
+  if (typeof read !== "function") {
+    throw new Error("pollPublishedState requires a read callback.");
+  }
+  let lastError;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      const state = read();
+      assertPublishedAsLatest({ tag: normalized, release: state?.release, latestTag: state?.latestTag });
+      return normalized;
+    } catch (err) {
+      lastError = err;
+      if (attempt < attempts - 1) wait(delayMs);
+    }
+  }
+  throw lastError instanceof Error
+    ? lastError
+    : new Error(`Release ${normalized} was not confirmed as published Latest.`);
+}
+
+/**
+ * Builds the annotated tag message. `--no-publish` appends a machine-readable
+ * marker consumed by the tag-push workflow trigger.
+ */
+export function buildReleaseTagMessage({ tag, notes = "", noPublish = false }) {
+  const normalized = normalizeTagName(tag);
+  const base = notes.trim() ? notes.trim() : `Release ${normalized}`;
+  return noPublish ? `${base}\n\n${NO_PUBLISH_TAG_MARKER}` : base;
+}
+
+/**
+ * True when an annotated tag was created with `--no-publish`.
+ */
+export function isNoPublishTagMessage(message) {
+  return String(message ?? "").includes(NO_PUBLISH_TAG_MARKER);
+}
+
+/**
+ * Cross-platform release-body extraction shared by the workflow. Chooses the
+ * annotated tag message unless it is empty or the default `Release vX.Y.Z`,
+ * strips a leading `Release vX.Y.Z:` prefix and the no-publish marker, trims
+ * trailing whitespace, collapses blank runs, and falls back to a default body.
+ */
+export function formatReleaseBody({ tag, tagContents = "", commitBody = "" }) {
+  const normalized = normalizeTagName(tag);
+  const normalizeEol = (text) => String(text ?? "").replace(/\r\n?/gu, "\n");
+
+  let raw = normalizeEol(tagContents).trim();
+  const firstLine = raw.split("\n")[0]?.trim() ?? "";
+  if (!raw || firstLine === `Release ${normalized}`) {
+    raw = normalizeEol(commitBody);
+  }
+
+  const lines = raw.split("\n");
+  if (lines.length > 0) {
+    lines[0] = lines[0].replace(/^Release v?\d+\.\d+\.\d+:\s*/u, "");
+  }
+
+  const cleaned = [];
+  for (const line of lines) {
+    if (line.includes("pragent-release:publish=false")) continue;
+    cleaned.push(line.replace(/[ \t]+$/u, ""));
+  }
+
+  const collapsed = [];
+  for (const line of cleaned) {
+    if (line === "" && collapsed[collapsed.length - 1] === "") continue;
+    collapsed.push(line);
+  }
+  while (collapsed.length > 0 && collapsed[0].trim() === "") collapsed.shift();
+  while (collapsed.length > 0 && collapsed[collapsed.length - 1].trim() === "") {
+    collapsed.pop();
+  }
+
+  const body = collapsed.join("\n");
+  return body.trim() ? body : `PRAgent ${normalized} 更新`;
+}
+
+/**
+ * `gh workflow run` arguments for the release workflow. The `publish` input is
+ * explicit so the dispatched run keeps Draft when `--no-publish` was passed.
+ */
+export function buildReleaseDispatchArgs(branch, tag, { publish = true } = {}) {
+  return [
+    "workflow",
+    "run",
+    "release.yml",
+    "--ref",
+    branch,
+    "-f",
+    `tag=${normalizeTagName(tag)}`,
+    "-f",
+    `publish=${publish ? "true" : "false"}`,
+  ];
+}
+
+/**
+ * Wait mode must fail loudly (non-zero exit) instead of silently succeeding
+ * when the triggered workflow run cannot be located.
+ */
+export function assertReleaseWorkflowRunFound(run, tag) {
+  if (!run) {
+    throw new Error(
+      `Push succeeded, but no release.yml workflow run was found for ${tag}. ` +
+        "Check `gh run list --workflow=release.yml --limit 5` before re-running the wait step."
+    );
+  }
+  return run;
 }
 
 /**
@@ -140,8 +531,9 @@ export function computeNextVersion(currentVersion, target = "patch") {
     );
   }
   const next = `${Number(explicit[1])}.${Number(explicit[2])}.${Number(explicit[3])}`;
-  if (next === `${major}.${minor}.${patch}`) {
-    throw new Error(`Target version ${next} equals current version.`);
+  const current = `${major}.${minor}.${patch}`;
+  if (compareSemver(next, current) <= 0) {
+    throw new Error(`Target version ${next} must be greater than current version ${current}.`);
   }
   return next;
 }
@@ -188,6 +580,130 @@ export function bumpJsonVersion(jsonText, nextVersion) {
   return updated;
 }
 
+function assetBasename(rawUrl) {
+  try {
+    return decodeURIComponent(new URL(rawUrl).pathname.split("/").pop() || "");
+  } catch {
+    return String(rawUrl).split("/").pop()?.split("?")[0] ?? "";
+  }
+}
+
+/**
+ * Validates a release before it becomes Latest: latest.json must exist, declare
+ * the release version, carry all four platform/arch entries with signatures,
+ * and each referenced asset plus an installer for every target must be uploaded.
+ * Pure helper so the release script and tests share exactly the same gate.
+ */
+export function validateReleaseAssetSet({ tag, assetNames, updaterManifest }) {
+  const normalizedTag = normalizeTagName(tag);
+  const version = normalizedTag.slice(1);
+  const names = Array.isArray(assetNames)
+    ? assetNames.filter((name) => typeof name === "string" && name.length > 0)
+    : [];
+  const assetSet = new Set(names);
+
+  if (names.length === 0) {
+    throw new Error(`Release ${normalizedTag} has no uploaded assets; refusing to publish an empty release.`);
+  }
+  if (!assetSet.has("latest.json")) {
+    throw new Error(
+      `Release ${normalizedTag} is missing updater manifest latest.json (found: ${names.join(", ")}).`
+    );
+  }
+  if (!updaterManifest || typeof updaterManifest !== "object" || Array.isArray(updaterManifest)) {
+    throw new Error(`Release ${normalizedTag} has an unreadable latest.json updater manifest.`);
+  }
+
+  const manifestVersion = String(updaterManifest.version ?? "")
+    .replace(/^v/, "")
+    .trim();
+  if (manifestVersion !== version) {
+    throw new Error(
+      `latest.json declares version "${manifestVersion || "(missing)"}" but release tag is ${normalizedTag}.`
+    );
+  }
+
+  const platforms = updaterManifest.platforms;
+  if (!platforms || typeof platforms !== "object" || Array.isArray(platforms)) {
+    throw new Error(`latest.json for ${normalizedTag} has no "platforms" object.`);
+  }
+  const missingPlatforms = REQUIRED_RELEASE_PLATFORMS.filter((key) => !platforms[key]);
+  if (missingPlatforms.length > 0) {
+    throw new Error(
+      `latest.json for ${normalizedTag} is missing platform entries: ${missingPlatforms.join(
+        ", "
+      )} (expected: ${REQUIRED_RELEASE_PLATFORMS.join(", ")}).`
+    );
+  }
+
+  const problems = [];
+  const claimedAssets = new Map();
+  for (const key of REQUIRED_RELEASE_PLATFORMS) {
+    const entry = platforms[key];
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      problems.push(`${key}: platform entry is not an object`);
+      continue;
+    }
+
+    const url = typeof entry.url === "string" ? entry.url.trim() : "";
+    const signature = typeof entry.signature === "string" ? entry.signature.trim() : "";
+    if (!url) problems.push(`${key}: missing url`);
+    if (!signature) problems.push(`${key}: missing signature`);
+    if (!url) continue;
+
+    const base = assetBasename(url);
+    if (!base) {
+      problems.push(`${key}: url does not name an asset`);
+      continue;
+    }
+    if (!assetSet.has(base)) {
+      problems.push(`${key}: referenced asset "${base}" is not uploaded`);
+    }
+    if (claimedAssets.has(base)) {
+      problems.push(`${key}: reuses asset "${base}" already used by ${claimedAssets.get(base)}`);
+    } else {
+      claimedAssets.set(base, key);
+    }
+
+    const check = PLATFORM_ASSET_CHECKS[key];
+    if (check && !check.test(base)) {
+      problems.push(`${key}: asset "${base}" is not a ${check.description}`);
+    }
+  }
+
+  if (problems.length > 0) {
+    throw new Error(
+      `Release ${normalizedTag} failed updater asset verification:\n- ${problems.join("\n- ")}`
+    );
+  }
+
+  return {
+    version,
+    platforms: [...REQUIRED_RELEASE_PLATFORMS],
+    assets: [...claimedAssets.keys()],
+  };
+}
+
+/**
+ * Decides whether a release already has a complete, valid asset set. Used by
+ * the release workflow so a queued duplicate run (tag push + dispatch) skips a
+ * second build only when the existing assets are known-good.
+ */
+export function classifyReleaseState({
+  tag,
+  releaseExists,
+  assetNames = [],
+  updaterManifest = null,
+}) {
+  if (!releaseExists) return "missing";
+  try {
+    validateReleaseAssetSet({ tag, assetNames, updaterManifest });
+    return "complete";
+  } catch {
+    return "incomplete";
+  }
+}
+
 function printHelp() {
   console.log(`PRAgent Release Script
 
@@ -201,9 +717,14 @@ Options:
   --skip-checks          Skip local lint/test/build/cargo verification gate
   --no-push              Commit and create local vX.Y.Z tag without pushing to origin
   --no-wait              Push without waiting for GitHub Actions to finish (stays Draft until CI promotes it)
-  --no-publish           Watch CI if enabled, but leave the GitHub Release as Draft
+  --no-publish           Build and upload, but keep the GitHub Release as Draft in both dispatch and tag-push fallback paths
   --promote <tag>        Promote an existing GitHub Draft Release (vX.Y.Z) to Latest after checking assets
-  --force                Allow promoting a Draft release even if latest.json / assets are missing
+  --verify-assets <tag>  Verify latest.json and the four platform/arch assets, then exit
+  --verify-published <tag>  Verify a release is published and is GitHub's actual Latest, then exit
+  --release-state <tag>  Report whether a release is missing/incomplete/complete, then exit
+  --format-release-notes <tag>  Print cleaned release body from the tag or commit, then exit
+  --verify-tag-source <tag>  Verify manifests match the tag and the commit is in main/master history
+  --force                Allow promoting despite missing latest.json/assets (release ordering is always enforced)
   -h, --help             Show this help message
 
 Workflow:
@@ -217,7 +738,8 @@ Workflow:
        cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
        cargo test --manifest-path src-tauri/Cargo.toml
   4. Commits changes, creates annotated tag vX.Y.Z, and pushes branch + tag atomically to origin
-  5. Waits for release.yml GitHub Actions run and ensures Draft -> Latest promotion
+  5. Verifies the tagged source through CI (including browser E2E), then waits for release.yml and
+     confirms the promoted release is published and GitHub's actual Latest
   6. Note: Do NOT manually pre-create an empty Draft Release; let release.yml (tauri-action) create it.`);
 }
 
@@ -294,7 +816,54 @@ async function runParallelChecks(tasks, cwd) {
   }
 }
 
-function findReleaseWorkflowRun(rootDir, tag, { dispatchedOnMain = false, sinceMs = 0 } = {}) {
+const INVALID_RUN_CONCLUSIONS = new Set([
+  "failure",
+  "cancelled",
+  "startup_failure",
+  "timed_out",
+  "action_required",
+  "skipped",
+]);
+
+function isUsableWorkflowRun(run) {
+  return !(run?.status === "completed" && INVALID_RUN_CONCLUSIONS.has(run.conclusion));
+}
+
+/**
+ * Chooses the run to watch. A matching dispatched run always wins, even when
+ * `gh workflow run` reported an error, because the run may still have been
+ * created. Skipped/startup_failure push runs are never selected; a failed
+ * dispatch is returned only as a last resort so its failure is surfaced.
+ */
+export function selectReleaseWorkflowRun(runs, { tag, sinceMs = 0, includePush = true } = {}) {
+  const list = Array.isArray(runs) ? runs : [];
+  const cutoff = sinceMs - 60_000;
+  const dispatchRuns = list.filter(
+    (run) =>
+      run?.event === "workflow_dispatch" &&
+      run.displayTitle === `Release ${tag}` &&
+      Date.parse(run.createdAt) >= cutoff
+  );
+  const usableDispatch = dispatchRuns.find(isUsableWorkflowRun);
+  if (usableDispatch) return usableDispatch;
+
+  if (includePush) {
+    const pushRuns = list.filter(
+      (run) => run?.headBranch === tag && (run.event === "push" || run.event === undefined)
+    );
+    const usablePush = pushRuns.find(isUsableWorkflowRun);
+    if (usablePush) return usablePush;
+  }
+
+  const failedDispatch = dispatchRuns.find(
+    (run) => typeof run.conclusion === "string" && run.conclusion !== "skipped"
+  );
+  if (failedDispatch && includePush) return failedDispatch;
+
+  return null;
+}
+
+function findReleaseWorkflowRun(rootDir, tag, { sinceMs = 0 } = {}) {
   for (let attempt = 0; attempt < 15; attempt += 1) {
     const raw = runCapture(
       "gh",
@@ -310,14 +879,13 @@ function findReleaseWorkflowRun(rootDir, tag, { dispatchedOnMain = false, sinceM
       rootDir
     );
     const runs = JSON.parse(raw);
-    const match = dispatchedOnMain
-      ? runs.find(
-          (r) =>
-            r.event === "workflow_dispatch" &&
-            r.displayTitle === `Release ${tag}` &&
-            Date.parse(r.createdAt) >= sinceMs - 60_000
-        )
-      : runs.find((r) => r.headBranch === tag);
+    // Give the paired dispatch a short grace window before trusting a queued
+    // push run, which may itself be skipped by the workflow dedupe.
+    const match = selectReleaseWorkflowRun(runs, {
+      tag,
+      sinceMs,
+      includePush: attempt >= 5,
+    });
     if (match) return match;
     if (attempt < 14) {
       sleepSync(2000);
@@ -326,54 +894,317 @@ function findReleaseWorkflowRun(rootDir, tag, { dispatchedOnMain = false, sinceM
   return null;
 }
 
-function getLatestReleaseTag(rootDir) {
+function getLatestPublishedReleaseTag(rootDir) {
+  let nameWithOwner;
   try {
-    const raw = runCapture("gh", ["release", "view", "--json", "tagName"], rootDir);
-    return JSON.parse(raw).tagName ?? null;
-  } catch {
-    return null;
+    nameWithOwner = runCapture(
+      "gh",
+      ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"],
+      rootDir
+    );
+  } catch (err) {
+    throw new Error(
+      "Could not resolve the repository while querying GitHub Latest; refusing to skip release ordering. " +
+        `${err instanceof Error ? err.message : String(err)}`
+    );
   }
+
+  const [owner, name] = nameWithOwner.split("/");
+  if (!owner || !name) {
+    throw new Error(
+      `Could not parse repository name "${nameWithOwner}" while querying GitHub Latest; refusing to skip release ordering.`
+    );
+  }
+
+  let raw;
+  try {
+    raw = runCapture(
+      "gh",
+      [
+        "api",
+        "graphql",
+        "-f",
+        `query=${LATEST_RELEASE_QUERY}`,
+        "-f",
+        `owner=${owner}`,
+        "-f",
+        `name=${name}`,
+      ],
+      rootDir
+    );
+  } catch (err) {
+    throw new Error(
+      "Could not query GitHub's actual latest release; refusing to skip release ordering. " +
+        `${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+
+  const latest = parseLatestReleaseTagResponse(raw);
+  if (latest && !parseSemver(latest)) {
+    throw new Error(
+      `GitHub Latest is "${latest}", which is not a semantic version; cannot verify release ordering.`
+    );
+  }
+  return latest;
 }
 
-function promoteDraftToLatest(rootDir, tag, { force = false } = {}) {
+function fetchRelease(rootDir, tag) {
   const raw = runCapture(
     "gh",
-    ["release", "view", tag, "--json", "isDraft,url,assets"],
+    ["release", "view", tag, "--json", "isDraft,tagName,url,assets"],
     rootDir
   );
   const rel = JSON.parse(raw);
-  const assetNames = Array.isArray(rel.assets) ? rel.assets.map((a) => a.name) : [];
+  return {
+    rel,
+    assetNames: Array.isArray(rel.assets) ? rel.assets.map((asset) => asset.name) : [],
+  };
+}
 
-  if (!force) {
-    if (assetNames.length === 0) {
+/**
+ * Like fetchRelease, but returns null only when GitHub explicitly says the
+ * release does not exist. Other API/network failures are surfaced.
+ */
+function fetchReleaseIfExists(rootDir, tag) {
+  const res = spawnSync(
+    "gh",
+    ["release", "view", tag, "--json", "isDraft,tagName,url,assets"],
+    { cwd: rootDir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }
+  );
+  if (res.error) {
+    throw new Error(`Could not query release ${tag}: ${res.error.message}`);
+  }
+  if (res.status !== 0) {
+    const stderr = String(res.stderr ?? "");
+    if (/release not found|HTTP 404|Not Found/i.test(stderr)) return null;
+    throw new Error(
+      `Could not query release ${tag}: ${stderr.trim() || `gh exited ${res.status ?? "signal"}`}`
+    );
+  }
+  try {
+    return JSON.parse(res.stdout);
+  } catch (err) {
+    throw new Error(
+      `GitHub returned invalid JSON for release ${tag}: ` +
+        `${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+}
+
+function fetchUpdaterManifest(rootDir, tag) {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pragent-release-"));
+  try {
+    try {
+      runCapture(
+        "gh",
+        ["release", "download", tag, "--pattern", "latest.json", "--dir", tempDir],
+        rootDir
+      );
+    } catch (err) {
       throw new Error(
-        `Release ${tag} has 0 uploaded assets; refusing to promote empty draft to Latest (pass --force to override).`
+        `Could not download latest.json from release ${tag}: ` +
+          `${err instanceof Error ? err.message : String(err)}`
       );
     }
-    if (!assetNames.includes("latest.json")) {
+
+    const manifestPath = path.join(tempDir, "latest.json");
+    if (!fs.existsSync(manifestPath)) {
+      throw new Error(`Release ${tag} did not provide latest.json for download.`);
+    }
+    const text = fs.readFileSync(manifestPath, "utf8");
+    try {
+      return JSON.parse(text);
+    } catch (err) {
       throw new Error(
-        `Release ${tag} is missing updater manifest latest.json (found: ${assetNames.join(", ")}); pass --force to override.`
+        `latest.json in release ${tag} is not valid JSON: ` +
+          `${err instanceof Error ? err.message : String(err)}`
       );
     }
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Downloads and verifies latest.json and the four platform artifacts for a
+ * release. Used both by `--promote` and by the CI publish job.
+ */
+function verifyReleaseAssets(rootDir, tag, { force = false, release = null, assetNames = null } = {}) {
+  const normalizedTag = normalizeTagName(tag);
+
+  // Even --force may skip the asset completeness check, never release ordering.
+  assertPromotionForward(normalizedTag, getLatestPublishedReleaseTag(rootDir));
+
+  if (force) {
+    console.warn(
+      `\nWARNING: --force skips latest.json and platform asset verification for ${normalizedTag}.`
+    );
+    return { rel: release, assetNames };
   }
 
-  if (!rel.isDraft && getLatestReleaseTag(rootDir) === tag) {
-    console.log(`\nRelease ${tag} is already published as Latest: ${rel.url}`);
+  const fetched =
+    release && Array.isArray(assetNames)
+      ? { rel: release, assetNames }
+      : fetchRelease(rootDir, normalizedTag);
+  const updaterManifest = fetchUpdaterManifest(rootDir, normalizedTag);
+  const validation = validateReleaseAssetSet({
+    tag: normalizedTag,
+    assetNames: fetched.assetNames,
+    updaterManifest,
+  });
+
+  console.log(
+    `\nVerified ${normalizedTag}: latest.json declares ${validation.platforms.length} platform(s) and all referenced assets are uploaded.`
+  );
+  return { ...fetched, updaterManifest, validation };
+}
+
+/**
+ * Verifies that a release is published and is GitHub's actual Latest. Used by
+ * the CI publish job after `gh release edit` so a stale/incorrect promotion
+ * fails the workflow instead of silently moving Latest to the wrong tag.
+ */
+function readPublishedState(rootDir, tag) {
+  const { rel } = fetchRelease(rootDir, tag);
+  const latestTag = getLatestPublishedReleaseTag(rootDir);
+  return { release: rel, latestTag };
+}
+
+function verifyPublishedState(rootDir, tag) {
+  const normalizedTag = normalizeTagName(tag);
+  pollPublishedState({
+    tag: normalizedTag,
+    read: () => readPublishedState(rootDir, normalizedTag),
+  });
+  console.log(`\nVerified ${normalizedTag}: published and GitHub reports it as Latest.`);
+}
+
+/**
+ * Classifies whether an existing release already has a complete asset set.
+ * Returns missing/incomplete/complete without ordering checks; the publish
+ * path still enforces ordering before promoting.
+ */
+function readReleaseState(rootDir, tag) {
+  const normalizedTag = normalizeTagName(tag);
+  const rel = fetchReleaseIfExists(rootDir, normalizedTag);
+  if (!rel) return "missing";
+  const assetNames = Array.isArray(rel.assets) ? rel.assets.map((asset) => asset.name) : [];
+  let updaterManifest = null;
+  try {
+    updaterManifest = fetchUpdaterManifest(rootDir, normalizedTag);
+  } catch {
+    updaterManifest = null;
+  }
+  return classifyReleaseState({
+    tag: normalizedTag,
+    releaseExists: true,
+    assetNames,
+    updaterManifest,
+  });
+}
+
+function gitRefCommit(rootDir, ref) {
+  const res = spawnSync("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
+    cwd: rootDir,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (res.error) {
+    throw new Error(`Could not run git rev-parse for ${ref}: ${res.error.message}`);
+  }
+  return res.status === 0 ? String(res.stdout ?? "").trim() : null;
+}
+
+function assertTagCommitOnMainHistory(rootDir, tag) {
+  const tagCommit = gitRefCommit(rootDir, `refs/tags/${tag}`);
+  if (!tagCommit) {
+    throw new Error(`Tag ${tag} is not present in the checkout.`);
+  }
+
+  const bases = ["origin/main", "origin/master", "main", "master"]
+    .map((ref) => ({ ref, commit: gitRefCommit(rootDir, ref) }))
+    .filter((entry) => entry.commit);
+  if (bases.length === 0) {
+    throw new Error("No main/master ref is available to verify the tag commit history.");
+  }
+
+  const failures = [];
+  for (const base of bases) {
+    const res = spawnSync("git", ["merge-base", "--is-ancestor", tagCommit, base.commit], {
+      cwd: rootDir,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    if (res.error) {
+      throw new Error(`Could not compare ${tag} with ${base.ref}: ${res.error.message}`);
+    }
+    if (res.status === 0) return;
+    if (res.status !== 1) failures.push(`${base.ref} exited ${res.status ?? "signal"}`);
+  }
+
+  if (failures.length > 0) {
+    throw new Error(`Could not verify tag ancestry: ${failures.join("; ")}`);
+  }
+  throw new Error(`Tag ${tag} commit ${tagCommit.slice(0, 12)} is not in main/master history.`);
+}
+
+function verifyTagSource(rootDir, tag) {
+  const normalizedTag = normalizeTagName(tag);
+  const manifests = readCurrentVersions(rootDir);
+  assertManifestVersionMatchesTag({
+    tag: normalizedTag,
+    pkgVersion: manifests.currentVersion,
+    cargoVersion: manifests.currentVersion,
+    tauriVersion: manifests.currentVersion,
+  });
+  assertTagCommitOnMainHistory(rootDir, normalizedTag);
+  console.log(
+    `\nVerified ${normalizedTag}: manifests match the tag and the commit is in main/master history.`
+  );
+}
+
+function promoteDraftToLatest(rootDir, tag, { force = false } = {}) {
+  const normalizedTag = normalizeTagName(tag);
+  const latestPublishedTag = getLatestPublishedReleaseTag(rootDir);
+  assertPromotionForward(normalizedTag, latestPublishedTag);
+
+  const { rel, assetNames } = fetchRelease(rootDir, normalizedTag);
+
+  if (
+    !rel.isDraft &&
+    latestPublishedTag &&
+    compareSemver(latestPublishedTag, normalizedTag) === 0
+  ) {
+    assertPublishedAsLatest({ tag: normalizedTag, release: rel, latestTag: latestPublishedTag });
+    console.log(`\nRelease ${normalizedTag} is already published as Latest: ${rel.url}`);
     return;
   }
 
-  runInherit("gh", ["release", "edit", tag, "--draft=false", "--latest"], rootDir);
-  const afterRaw = runCapture(
-    "gh",
-    ["release", "view", tag, "--json", "isDraft,url,assets"],
-    rootDir
-  );
-  const after = JSON.parse(afterRaw);
-  const isLatestNow = getLatestReleaseTag(rootDir) === tag;
+  if (!force) {
+    const updaterManifest = fetchUpdaterManifest(rootDir, normalizedTag);
+    validateReleaseAssetSet({
+      tag: normalizedTag,
+      assetNames,
+      updaterManifest,
+    });
+  } else {
+    console.warn(
+      `\nWARNING: --force skips latest.json and platform asset verification for ${normalizedTag}.`
+    );
+  }
+
+  runInherit("gh", ["release", "edit", normalizedTag, "--draft=false", "--latest"], rootDir);
+  let after;
+  pollPublishedState({
+    tag: normalizedTag,
+    read: () => {
+      after = readPublishedState(rootDir, normalizedTag);
+      return after;
+    },
+  });
   console.log(
-    `\nPromoted ${tag} -> published=${!after.isDraft}, latest=${isLatestNow}, assets=${after.assets?.length ?? 0}`
+    `\nPromoted ${normalizedTag} -> published=${!after.release.isDraft}, actual latest=${after.latestTag}, assets=${after.release.assets?.length ?? 0}`
   );
-  console.log(`Release URL: ${after.url}`);
+  console.log(`Release URL: ${after.release.url}`);
 }
 
 function ensureCleanPreconditions(rootDir) {
@@ -462,13 +1293,57 @@ async function main() {
     return;
   }
 
+  if (opts.verifyTag) {
+    if (opts.dryRun) {
+      console.log(`[dry-run] Would verify latest.json and platform assets for ${opts.verifyTag}.`);
+      return;
+    }
+    verifyReleaseAssets(rootDir, opts.verifyTag, { force: opts.force });
+    return;
+  }
+
+  if (opts.verifyPublishedTag) {
+    if (opts.dryRun) {
+      console.log(`[dry-run] Would verify ${opts.verifyPublishedTag} is published and GitHub's actual Latest.`);
+      return;
+    }
+    verifyPublishedState(rootDir, opts.verifyPublishedTag);
+    return;
+  }
+
+  if (opts.releaseStateTag) {
+    process.stdout.write(`${readReleaseState(rootDir, opts.releaseStateTag)}\n`);
+    return;
+  }
+
+  if (opts.formatNotesTag) {
+    const notesTag = normalizeTagName(opts.formatNotesTag);
+    const tagContents = runCapture(
+      "git",
+      ["for-each-ref", `refs/tags/${notesTag}`, "--format=%(contents)"],
+      rootDir
+    );
+    const commitBody = runCapture("git", ["log", "-1", "--format=%B", "HEAD"], rootDir);
+    process.stdout.write(`${formatReleaseBody({ tag: notesTag, tagContents, commitBody })}\n`);
+    return;
+  }
+
+  if (opts.verifyTagSourceTag) {
+    if (opts.dryRun) {
+      console.log(`[dry-run] Would verify ${opts.verifyTagSourceTag} manifests and main/master history.`);
+      return;
+    }
+    verifyTagSource(rootDir, opts.verifyTagSourceTag);
+    return;
+  }
+
   const branch = ensureCleanPreconditions(rootDir);
   const manifests = readCurrentVersions(rootDir);
   const nextVersion = computeNextVersion(manifests.currentVersion, opts.target);
   const tag = `v${nextVersion}`;
   const { subject, body: commitBody, notes } = parseReleaseMessage(opts.message);
   const commitMsg = subject ? `Release ${tag}: ${subject}` : `Release ${tag}`;
-  const tagMessage = notes || `Release ${tag}`;
+  const tagMessage = buildReleaseTagMessage({ tag, notes, noPublish: opts.noPublish });
 
   assertTagAvailable(rootDir, tag, opts.noPush);
 
@@ -552,41 +1427,43 @@ async function main() {
 
   if (!opts.noPush) {
     runInherit("git", ["push", "--atomic", "origin", branch, tag], rootDir);
-    let dispatchedOnMain = false;
     const dispatchStartedMs = Date.now();
     try {
-      runInherit(
-        "gh",
-        ["workflow", "run", "release.yml", "--ref", branch, "-f", `tag=${tag}`],
-        rootDir
-      );
-      dispatchedOnMain = true;
+      runInherit("gh", buildReleaseDispatchArgs(branch, tag, { publish: !opts.noPublish }), rootDir);
     } catch (err) {
+      // The run may still exist even if this call reported an error; the wait
+      // path always looks for a matching dispatch run first.
       console.warn(
-        `\nNotice: could not dispatch release.yml on ${branch} (${err instanceof Error ? err.message : String(err)}); falling back to tag push trigger.`
+        `\nNotice: could not dispatch release.yml on ${branch} (${err instanceof Error ? err.message : String(err)}); will still look for a dispatched run, then fall back to the tag push trigger.`
       );
     }
     if (opts.noWait) {
-      console.log(`\nPush succeeded. CI will build & promote ${tag} once all targets finish.`);
-      console.log(`Check status: gh run list --workflow=release.yml --limit 3`);
-      console.log(`Manual promote if needed: pnpm release -- --promote ${tag}`);
+      if (opts.noPublish) {
+        console.log(`\nPush succeeded. CI will build ${tag} and leave it as a Draft (--no-publish).`);
+        console.log(`Check status: gh run list --workflow=release.yml --limit 3`);
+        console.log(`Promote later with: pnpm release -- --promote ${tag}`);
+      } else {
+        console.log(`\nPush succeeded. CI will build & promote ${tag} once all targets finish.`);
+        console.log(`Check status: gh run list --workflow=release.yml --limit 3`);
+        console.log(`Manual promote if needed: pnpm release -- --promote ${tag}`);
+      }
       return;
     }
 
-    const run = findReleaseWorkflowRun(rootDir, tag, {
-      dispatchedOnMain,
-      sinceMs: dispatchStartedMs,
-    });
-    if (!run) {
-      console.log(`\nPush succeeded, but could not locate workflow run for ${tag} yet.`);
-      console.log(`Check status: gh run list --workflow=release.yml --limit 3`);
-      return;
-    }
+    const run = assertReleaseWorkflowRunFound(
+      findReleaseWorkflowRun(rootDir, tag, {
+        sinceMs: dispatchStartedMs,
+      }),
+      tag
+    );
 
     console.log(`\nWatching Release workflow run ${run.databaseId}: ${run.url}`);
     runInherit("gh", ["run", "watch", String(run.databaseId), "--exit-status"], rootDir);
 
-    if (!opts.noPublish) {
+    if (opts.noPublish) {
+      console.log(`\nRelease ${tag} build finished; leaving GitHub Release as Draft (--no-publish).`);
+      console.log(`Promote later with: pnpm release -- --promote ${tag}`);
+    } else {
       promoteDraftToLatest(rootDir, tag, { force: opts.force });
     }
   } else {

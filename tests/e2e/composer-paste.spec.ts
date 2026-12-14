@@ -253,3 +253,66 @@ test("copies a draft selection back as plain @-quoted references", async ({ page
   });
   expect(copied).toBe('A @"C:\\Users\\Ashu\\Desktop\\Hero.txt" @"C:\\Users\\Ashu\\Desktop\\项目 目录" ');
 });
+
+/** Defer the actual FileReader work so a send can happen while an image is still decoding. */
+async function deferImageReads(page: Page) {
+  await page.evaluate(() => {
+    const original = FileReader.prototype.readAsDataURL;
+    const pending: Array<() => void> = [];
+    (window as unknown as { __pendingImageReads?: Array<() => void> }).__pendingImageReads = pending;
+    (window as unknown as { __flushImageReads?: () => void }).__flushImageReads = () => {
+      pending.splice(0).forEach((run) => run());
+    };
+    FileReader.prototype.readAsDataURL = function (blob: Blob) {
+      pending.push(() => original.call(this, blob));
+    };
+  });
+}
+
+const pendingImageReads = (page: Page) =>
+  page.evaluate(
+    () => (window as unknown as { __pendingImageReads?: unknown[] }).__pendingImageReads?.length ?? 0
+  );
+
+test("does not re-attach a pasted image after its draft is sent while the read is pending", async ({
+  page,
+}) => {
+  await page.goto("/?scenario=session");
+  const input = page.locator("[data-composer-input]");
+  await deferImageReads(page);
+
+  await input.fill("带图草稿");
+  await pasteFile(input, "image/png");
+  await expect.poll(() => pendingImageReads(page)).toBe(1);
+
+  // Send first, let the attachment-less draft leave the composer, then finish the read.
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await expect(input).toHaveText("");
+  await page.evaluate(() =>
+    (window as unknown as { __flushImageReads: () => void }).__flushImageReads()
+  );
+
+  await expect(page.getByRole("img", { name: "clipboard-file" })).toHaveCount(0);
+  await expect(input).toHaveText("");
+});
+
+test("appends several images pasted into the same draft once their reads finish", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const input = page.locator("[data-composer-input]");
+  await expect(page.getByRole("button", { name: "修复 formatDuration", exact: true })).toBeVisible();
+  await input.fill("多图草稿");
+  await input.click();
+  await input.press("End");
+  await deferImageReads(page);
+
+  await pasteFile(input, "image/png");
+  await expect.poll(() => pendingImageReads(page)).toBe(1);
+  await pasteFile(input, "image/png");
+  await expect.poll(() => pendingImageReads(page)).toBe(2);
+
+  await page.evaluate(() =>
+    (window as unknown as { __flushImageReads: () => void }).__flushImageReads()
+  );
+  await expect(page.getByRole("img", { name: "clipboard-file" })).toHaveCount(2);
+  await expect(input).toHaveText("多图草稿");
+});

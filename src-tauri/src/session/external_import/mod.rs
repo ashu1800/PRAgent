@@ -23,7 +23,7 @@ use crate::llm::{
     UserContentPart,
 };
 use crate::session::manager::SessionManager;
-use crate::session::path::list_sessions;
+use crate::session::path::{list_sessions, SessionSummary};
 use crate::session::schema::{SessionLine, SessionPayload};
 
 /// 单次扫描最多返回的会话数，避免在超大历史目录上卡住弹窗。
@@ -291,8 +291,14 @@ fn write_imported(
 }
 
 fn imported_markers() -> HashSet<String> {
-    list_sessions(None, 5000)
-        .unwrap_or_default()
+    // Dedupe has to see every imported session. A fixed limit would silently drop the
+    // `parent_session` markers of older imports once the history grows past it and offer
+    // those sessions for import again.
+    imported_markers_from(list_sessions(None, usize::MAX).unwrap_or_default())
+}
+
+fn imported_markers_from(sessions: impl IntoIterator<Item = SessionSummary>) -> HashSet<String> {
+    sessions
         .into_iter()
         .filter_map(|session| session.parent_session)
         .collect()
@@ -553,5 +559,30 @@ mod tests {
         assert_eq!(loaded.entries.len(), 1);
         assert_eq!(loaded.entries[0].id, "entry-1");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn imported_markers_are_not_truncated_at_the_old_5000_limit() {
+        let sessions = (0..=5000).map(|i| SessionSummary {
+            session_id: format!("session-{i}"),
+            session_path: format!("/sessions/session-{i}.jsonl"),
+            cwd: "/workspace".into(),
+            project_cwd: None,
+            name: None,
+            preview_text: String::new(),
+            updated_at: String::new(),
+            entry_count: 0,
+            has_user_message: false,
+            origin: None,
+            parent_session: (i == 5000).then(|| "zcode:old-import".to_string()),
+        });
+
+        let markers = imported_markers_from(sessions);
+
+        assert_eq!(
+            markers,
+            HashSet::from(["zcode:old-import".to_string()]),
+            "a marker beyond the old 5000-session window must still block re-import"
+        );
     }
 }

@@ -15,9 +15,15 @@ const getEngine = (() => {
 
 let highlighterPromise: Promise<HighlighterCore> | null = null;
 
-// Only the languages a coding agent sees most; everything else loads on demand via
-// `loadLanguage` (first use costs one local chunk fetch, ~15-180 KB).
-const PRELOADED_LANGS = ["typescript", "tsx", "javascript", "json", "bash", "markdown"] as const;
+// 对常用语法使用静态可解析的模块路径，避免打包后留下浏览器无法解析的裸导入。
+const preloadLanguages = () => [
+  import("shiki/langs/typescript.mjs"),
+  import("shiki/langs/tsx.mjs"),
+  import("shiki/langs/javascript.mjs"),
+  import("shiki/langs/json.mjs"),
+  import("shiki/langs/bash.mjs"),
+  import("shiki/langs/markdown.mjs"),
+];
 
 // `createHighlighterCore` has no bundled-language table, so on-demand loads must map a
 // name to its chunk explicitly. Covers every language `inferLangFromPath` can produce plus
@@ -139,7 +145,7 @@ function getHighlighter(): Promise<HighlighterCore> {
   if (!highlighterPromise) {
     highlighterPromise = createHighlighterCore({
       themes: [],
-      langs: PRELOADED_LANGS.map((l) => import(`shiki/langs/${l}.mjs`)),
+      langs: preloadLanguages(),
       engine: getEngine(),
     }).catch((err) => {
       highlighterPromise = null;

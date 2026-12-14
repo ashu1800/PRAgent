@@ -44,7 +44,8 @@ test("shows sidebar badges and fires system notifications when background sessio
   await source.click();
   const form = page.getByRole("form", { name: /Agent 提问/ });
   await expect(form).toBeVisible();
-  await expect(page.locator("[data-composer-input]")).toHaveCount(0);
+  // A pending question no longer replaces the composer; queueing stays available.
+  await expect(page.locator("[data-composer-input]")).toBeVisible();
   await form.getByRole("radio", { name: "保持兼容" }).click();
   await form.getByRole("button", { name: "提交回答" }).click();
   await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns)).toBe(0);

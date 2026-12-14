@@ -6,7 +6,12 @@ import { pickOption } from "./select-helpers";
 
 type Probe = { calls: string[]; activeRuns: number; turnRenders?: Record<string, number> };
 
-const probe = (page: Page) => page.evaluate(() => window.__PRAGENT_MOCK__ as unknown as Probe);
+const probe = async (page: Page) => {
+  // The mock bridge is installed asynchronously before the first render; wait for it instead
+  // of reading `window.__PRAGENT_MOCK__` mid-initialization (or after a dev-server reload).
+  await page.waitForFunction(() => Boolean(window.__PRAGENT_MOCK__));
+  return page.evaluate(() => window.__PRAGENT_MOCK__ as unknown as Probe);
+};
 const callCount = async (page: Page, cmd: string) => (await probe(page)).calls.filter((c) => c === cmd).length;
 
 /** Distance in px between the chat scroller's viewport bottom and its content bottom. */
@@ -27,6 +32,7 @@ const composer = (page: Page) => page.locator("[data-composer-input]");
 
 async function open(page: Page, query: string) {
   await page.goto(`/?${query}`);
+  await page.waitForFunction(() => Boolean(window.__PRAGENT_MOCK__));
   await expect(page.locator("[data-turn-id]").first()).toBeVisible();
 }
 
@@ -1685,7 +1691,11 @@ test("frameless titlebar drags from empty space while controls and popovers stay
       const blank = Array.from(titlebar.querySelectorAll("div")).find(
         (el) => el.children.length === 0 && el.className.includes("flex-1")
       );
-      const titleButton = titlebar.querySelector("button[aria-haspopup='menu']");
+      // Pick the menu trigger that is actually on screen: the titlebar also renders a
+      // responsive history trigger that is hidden at desktop widths.
+      const titleButton = Array.from(
+        titlebar.querySelectorAll<HTMLButtonElement>("button[aria-haspopup='menu']")
+      ).find((el) => el.getClientRects().length > 0);
       return {
         blank: blank ? drags(blank) : null,
         titleButton: titleButton ? drags(titleButton) : null,
@@ -1698,8 +1708,9 @@ test("frameless titlebar drags from empty space while controls and popovers stay
 
   // Popovers rendered inside the titlebar must never turn their blank space into a drag handle.
   const titlebar = page.locator('[data-tauri-drag-region="deep"]');
-  await titlebar.locator("button[aria-haspopup='menu']").first().click();
-  const appMenu = page.getByRole("menu").first();
+  const titleMenuButton = titlebar.locator('button[aria-haspopup="menu"]:visible').first();
+  await titleMenuButton.click();
+  const appMenu = page.locator('[role="menu"]:visible').first();
   await expect(appMenu).toBeVisible();
   await expect(appMenu).toHaveAttribute("data-tauri-drag-region", "false");
 

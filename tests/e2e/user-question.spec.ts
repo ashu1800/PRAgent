@@ -9,7 +9,9 @@ async function ask(page: Page, message = "测试问答") {
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
   const form = questionForm(page);
   await expect(form).toBeVisible();
-  await expect(page.locator("[data-composer-input]")).toHaveCount(0);
+  // The composer stays mounted while the question is pending so steering/follow-up queueing
+  // (and its recovery) keep working.
+  await expect(page.locator("[data-composer-input]")).toBeVisible();
   await expect(form.getByRole("button", { name: "停止生成" })).toBeVisible();
   return form;
 }
@@ -101,7 +103,7 @@ test("supports text-only answers, cancelling a question, and stopping the run", 
       .first()
   ).toBeVisible();
   form = await ask(page);
-  await page.getByRole("button", { name: "停止生成", exact: true }).click();
+  await form.getByRole("button", { name: "停止生成", exact: true }).click();
   await expect(form).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns)).toBe(0);
   await expect(page.locator("[data-composer-input]")).toBeVisible();

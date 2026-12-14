@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Local, TimeZone};
@@ -112,6 +113,65 @@ fn collect_jsonl_files(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(p);
         }
     }
+}
+
+// Fork 的 parentSession 是原文件路径；原文件已删除时，同源 fork 仍应归为一组。
+// 只索引首行，不在内存中缓存整个历史，并按祖先优先归属用量。
+fn usage_sessions_in_lineage_order(files: Vec<PathBuf>) -> Vec<(PathBuf, String, String)> {
+    let mut headers = HashMap::new();
+    for path in files {
+        let Ok(file) = std::fs::File::open(&path) else {
+            continue;
+        };
+        let mut first = String::new();
+        if std::io::BufReader::new(file).read_line(&mut first).is_err() {
+            continue;
+        }
+        let Ok(header) =
+            serde_json::from_str::<SessionHeader>(first.trim_start_matches('\u{FEFF}'))
+        else {
+            continue;
+        };
+        if header.record_type != "session" {
+            continue;
+        }
+        let key = path.canonicalize().unwrap_or_else(|_| path.clone());
+        let parent = if header.origin.as_deref() == Some("subagent") {
+            None
+        } else {
+            header
+                .parent_session
+                .as_deref()
+                .map(PathBuf::from)
+                .filter(|p| p.extension().and_then(|ext| ext.to_str()) == Some("jsonl"))
+                .map(|p| p.canonicalize().unwrap_or(p))
+        };
+        headers.insert(key, (path, header.id, parent));
+    }
+    let mut sessions = Vec::with_capacity(headers.len());
+    for (key, (path, id, _)) in &headers {
+        let mut root = key.clone();
+        let mut depth = 0usize;
+        let mut visited = HashSet::new();
+        while visited.insert(root.clone()) {
+            let Some((_, _, Some(parent))) = headers.get(&root) else {
+                break;
+            };
+            root = parent.clone();
+            depth += 1;
+        }
+        sessions.push((
+            depth,
+            path.clone(),
+            id.clone(),
+            root.to_string_lossy().into_owned(),
+        ));
+    }
+    sessions.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    sessions
+        .into_iter()
+        .map(|(_, path, id, root)| (path, id, root))
+        .collect()
 }
 
 fn parse_local_date(ts_str: &str, epoch_ms: i64) -> String {
@@ -229,27 +289,20 @@ pub fn collect_usage_stats_from_dir_with_costs(
     let mut model_daily_map: BTreeMap<(String, String), ModelAcc> = BTreeMap::new();
     let mut model_map: HashMap<String, ModelAcc> = HashMap::new();
     let mut counted_sessions: HashSet<String> = HashSet::new();
+    // 先处理祖先，再处理 fork：继承的请求归于原会话，且只在同一派生谱系内去重。
+    let mut counted_usage_entries: HashSet<(String, String, String)> = HashSet::new();
     let mut breakdown = UsageTokenBreakdown::default();
     let mut total_tokens = 0u64;
     let mut total_cost_usd = 0.0f64;
     let mut total_turns = 0u32;
 
-    for path in files {
+    let sessions = usage_sessions_in_lineage_order(files);
+    for (path, session_id, lineage) in sessions {
         let Ok(content) = std::fs::read_to_string(&path) else {
             continue;
         };
         let mut lines = content.lines();
-        let Some(raw_first) = lines.next() else {
-            continue;
-        };
-        let first = raw_first.trim_start_matches('\u{FEFF}');
-        let Ok(header) = serde_json::from_str::<SessionHeader>(first) else {
-            continue;
-        };
-        if header.record_type != "session" {
-            continue;
-        }
-        let session_id = header.id;
+        lines.next(); // 首行已在索引阶段验证为 session header。
 
         // Track cumulative context byte weights within this session
         let mut ctx_user_w = 0u64;
@@ -274,6 +327,87 @@ pub fn collect_usage_stats_from_dir_with_costs(
                 }
                 SessionPayload::BranchSummary { summary, .. } => {
                     ctx_injected_w += summary.chars().count() as u64;
+                }
+                SessionPayload::AuxiliaryUsage(crate::session::schema::AuxiliaryUsage {
+                    provider,
+                    model,
+                    usage: u,
+                    request_count,
+                    ..
+                }) => {
+                    if !counted_usage_entries.insert((
+                        lineage.clone(),
+                        parsed.id.clone(),
+                        parsed.timestamp.clone(),
+                    )) {
+                        continue;
+                    }
+                    let turn_total = u.effective_total();
+                    if turn_total == 0 {
+                        continue;
+                    }
+                    let date = parse_local_date(&parsed.timestamp, 0);
+                    let prompt_in = u
+                        .input
+                        .saturating_add(u.cache_read)
+                        .saturating_add(u.cache_write);
+                    let out_tokens = turn_total.saturating_sub(prompt_in).max(u.output);
+                    let prompt_tokens = turn_total.saturating_sub(out_tokens);
+                    let model_key = format!("{provider}/{model}");
+                    let lookup_key = model_key.to_ascii_lowercase();
+                    let display_name = model_names
+                        .get(&lookup_key)
+                        .cloned()
+                        .unwrap_or_else(|| model.clone());
+                    let turn_cost_usd = model_costs
+                        .get(&lookup_key)
+                        .filter(|cost| has_positive_model_cost(cost))
+                        .cloned()
+                        .or_else(|| lookup_builtin_model_cost(&model))
+                        .map(|cost| {
+                            calculate_cost_usd(
+                                u.input,
+                                u.output,
+                                u.cache_read,
+                                u.cache_write,
+                                &cost,
+                            )
+                        })
+                        .unwrap_or(0.0);
+                    let request_count = request_count.max(1);
+
+                    total_tokens += turn_total;
+                    total_cost_usd += turn_cost_usd;
+                    total_turns += request_count;
+                    counted_sessions.insert(session_id.clone());
+                    breakdown.injected_content += prompt_tokens;
+                    breakdown.model_reply += out_tokens;
+
+                    let d_acc = daily_map.entry(date.clone()).or_default();
+                    d_acc.total_tokens += turn_total;
+                    d_acc.input_tokens += prompt_tokens;
+                    d_acc.output_tokens += out_tokens;
+                    d_acc.cache_read_tokens += u.cache_read;
+                    d_acc.cost_usd += turn_cost_usd;
+                    d_acc.turns += request_count;
+                    d_acc.sessions.insert(session_id.clone());
+
+                    let md_acc = model_daily_map
+                        .entry((date.clone(), model_key.clone()))
+                        .or_default();
+                    md_acc.model_name = display_name.clone();
+                    md_acc.provider = provider.clone();
+                    md_acc.total_tokens += turn_total;
+                    md_acc.cost_usd += turn_cost_usd;
+
+                    let m_acc = model_map.entry(model_key).or_default();
+                    m_acc.model_name = display_name;
+                    m_acc.provider = provider;
+                    m_acc.total_tokens += turn_total;
+                    m_acc.input_tokens += prompt_tokens;
+                    m_acc.output_tokens += out_tokens;
+                    m_acc.cost_usd += turn_cost_usd;
+                    m_acc.turns += request_count;
                 }
                 SessionPayload::BashExecution {
                     command,
@@ -331,14 +465,14 @@ pub fn collect_usage_stats_from_dir_with_costs(
                             timestamp,
                             ..
                         } => {
-                            let turn_total = if u.total_tokens > 0 {
-                                u.total_tokens
-                            } else {
-                                u.input
-                                    .saturating_add(u.output)
-                                    .saturating_add(u.cache_read)
-                                    .saturating_add(u.cache_write)
-                            };
+                            if !counted_usage_entries.insert((
+                                lineage.clone(),
+                                parsed.id.clone(),
+                                parsed.timestamp.clone(),
+                            )) {
+                                continue;
+                            }
+                            let turn_total = u.effective_total();
                             if turn_total == 0 {
                                 continue;
                             }
@@ -524,6 +658,137 @@ pub fn collect_usage_stats_from_dir_with_costs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deduplicates_forked_usage_entries_and_counts_auxiliary_requests() {
+        let dir = std::env::temp_dir().join(format!("pragent-usage-fork-{}", uuid::Uuid::new_v4()));
+        let workspace = dir.join("--repo--");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let inherited_assistant = serde_json::json!({
+            "id": "assistant-inherited",
+            "parentId": null,
+            "timestamp": "2026-12-13T10:00:01Z",
+            "type": "message",
+            "message": {
+                "role": "assistant",
+                "content": [{"type":"text", "text":"answer"}],
+                "api": "openai-completions",
+                "provider": "provider",
+                "model": "model",
+                "usage": {"input":10, "output":5, "cacheRead":0, "cacheWrite":0, "totalTokens":15},
+                "timestamp": 1
+            }
+        });
+        let inherited_auxiliary = serde_json::json!({
+            "id": "aux-inherited",
+            "parentId": "assistant-inherited",
+            "timestamp": "2026-12-13T10:00:02Z",
+            "type": "auxiliary_usage",
+            "kind": "compaction",
+            "provider": "provider",
+            "model": "model",
+            "usage": {"input":20, "output":5, "cacheRead":0, "cacheWrite":0, "totalTokens":25},
+            "requestCount": 2
+        });
+        let parent = workspace.join("2026-12-13T10-00-00-000Z_parent.jsonl");
+        let fork = workspace.join("2026-12-13T10-01-00-000Z_fork.jsonl");
+        let parent_lines = [
+            serde_json::json!({
+                "type":"session", "version":3, "id":"parent-session",
+                "timestamp":"2026-12-13T10:00:00Z", "cwd":"E:/PRAgent"
+            }),
+            inherited_assistant.clone(),
+            inherited_auxiliary.clone(),
+        ];
+        std::fs::write(
+            &parent,
+            parent_lines
+                .iter()
+                .map(serde_json::Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+        let fork_lines = [
+            serde_json::json!({
+                "type":"session", "version":3, "id":"fork-session",
+                "timestamp":"2026-12-13T10:01:00Z", "cwd":"E:/PRAgent",
+                "parentSession": parent.to_string_lossy()
+            }),
+            inherited_assistant,
+            inherited_auxiliary,
+            serde_json::json!({
+                "id":"assistant-fork", "parentId":"aux-inherited",
+                "timestamp":"2026-12-13T10:01:01Z", "type":"message",
+                "message": {
+                    "role":"assistant", "content":[{"type":"text", "text":"fork answer"}],
+                    "api":"openai-completions", "provider":"provider", "model":"model",
+                    "usage":{"input":30, "output":5, "cacheRead":0, "cacheWrite":0, "totalTokens":35},
+                    "timestamp":2
+                }
+            }),
+            serde_json::json!({
+                "id":"aux-fork", "parentId":"assistant-fork",
+                "timestamp":"2026-12-13T10:01:02Z", "type":"auxiliary_usage",
+                "kind":"auto_title", "provider":"provider", "model":"model",
+                "usage":{"input":5, "output":3, "cacheRead":1, "cacheWrite":1},
+                "requestCount":1
+            }),
+        ];
+        std::fs::write(
+            &fork,
+            fork_lines
+                .iter()
+                .map(serde_json::Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+
+        let report = collect_usage_stats_from_dir(&dir, &HashMap::new()).unwrap();
+        assert_eq!(report.total_tokens, 85);
+        assert_eq!(report.total_turns, 5);
+        assert_eq!(report.total_sessions, 2);
+        assert_eq!(report.models.len(), 1);
+        assert_eq!(report.models[0].turns, 5);
+        assert_eq!(report.models[0].total_tokens, 85);
+        let breakdown_total = report.breakdown.system_prompt
+            + report.breakdown.tool_definitions
+            + report.breakdown.user_messages
+            + report.breakdown.injected_content
+            + report.breakdown.skill_injections
+            + report.breakdown.tool_calls
+            + report.breakdown.model_thinking
+            + report.breakdown.model_reply;
+        assert_eq!(breakdown_total, report.total_tokens);
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn independent_sessions_with_identical_entry_ids_are_not_deduplicated() {
+        let dir =
+            std::env::temp_dir().join(format!("pragent-usage-collision-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for id in ["one", "two"] {
+            let header = serde_json::json!({"type":"session", "version":3, "id":id,
+                "timestamp":"2026-12-13T10:00:00Z", "cwd":"repo"});
+            let usage = serde_json::json!({"id":"identical", "parentId":null,
+                "timestamp":"2026-12-13T10:00:01Z", "type":"auxiliary_usage",
+                "kind":"auto_title", "provider":"p", "model":"m",
+                "usage":{"input":10,"output":2,"totalTokens":12}});
+            std::fs::write(
+                dir.join(format!("{id}.jsonl")),
+                format!("{header}\n{usage}\n"),
+            )
+            .unwrap();
+        }
+        let report = collect_usage_stats_from_dir(&dir, &HashMap::new()).unwrap();
+        assert_eq!(report.total_tokens, 24);
+        assert_eq!(report.total_turns, 2);
+        assert_eq!(report.total_sessions, 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn collects_usage_with_conservation_and_multi_model_rollup() {

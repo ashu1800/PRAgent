@@ -307,7 +307,6 @@ export const Composer: React.FC<ComposerProps> = ({
     text,
     setText,
     images,
-    setImages,
     permissionLabel,
     onPickWorkspace,
     flashNotice,
