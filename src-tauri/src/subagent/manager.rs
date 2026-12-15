@@ -544,7 +544,6 @@ impl SubagentRuntime {
             &paths,
             &settings,
             &sub_cfg,
-            spec.mode,
             &parent_provider,
             &parent_model,
             parent_thinking,
@@ -761,7 +760,6 @@ impl SubagentRuntime {
         paths: &PiPaths,
         settings: &PiSettings,
         sub_cfg: &crate::config::settings::SubagentSettings,
-        mode: SubagentMode,
         parent_provider: &str,
         parent_model: &str,
         parent_thinking: ThinkingLevel,
@@ -780,7 +778,7 @@ impl SubagentRuntime {
         }
 
         let has_model_override = p_opt.is_some();
-        if has_model_override && (mode == SubagentMode::Fork || !sub_cfg.allows_model_selection()) {
+        if has_model_override && !sub_cfg.allows_model_selection() {
             return Err(
                 "MODEL_SELECTION_DISABLED: model selection is disabled for this delegation tool"
                     .to_string(),
@@ -793,11 +791,7 @@ impl SubagentRuntime {
             );
         }
 
-        let configured_model = if mode == SubagentMode::Fork {
-            None
-        } else {
-            sub_cfg.configured_model()
-        };
+        let configured_model = sub_cfg.configured_model();
         let needs_route_validation = has_model_override || configured_model.is_some();
 
         let (chosen_provider, chosen_model) = match (p_opt, m_opt) {

@@ -259,7 +259,7 @@ pub fn subagent_tool_definitions_scoped(
             "provider".to_string(),
             serde_json::json!({
                 "type": "string",
-                "description": "Optional LLM provider id for the subagent (must be passed together with `model`). Omit both `provider` and `model` to inherit the main agent's model (or the configured subagent default). Use a provider id listed by `list_subagent_models`."
+                "description": "Optional LLM provider id for the subagent (must be passed together with `model`). Omit both `provider` and `model` to use the configured subagent default, or inherit the main agent's model when no default is set. Use a provider id listed by `list_subagent_models`."
             }),
         );
         spawn_props.insert(
@@ -273,7 +273,7 @@ pub fn subagent_tool_definitions_scoped(
             "reasoning_effort".to_string(),
             serde_json::json!({
                 "type": "string",
-                "description": "Optional reasoning effort (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`). Can be set together with `provider`+`model`, or set alone while inheriting the main agent's (or configured default) model. Omit to inherit the main agent's reasoning effort (or configured default)."
+                "description": "Optional reasoning effort (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`). Can be set together with `provider`+`model`, or set alone while using the selected model. Omit to use the configured default, or inherit the main agent's reasoning effort when unset."
             }),
         );
     }
@@ -302,10 +302,24 @@ pub fn subagent_tool_definitions_scoped(
     );
     if model_selection {
         fork_props.insert(
+            "provider".to_string(),
+            serde_json::json!({
+                "type": "string",
+                "description": "Optional LLM provider id for the subagent (must be passed together with `model`). Omit both `provider` and `model` to use the configured subagent default, or inherit the main agent's model. Use a provider id listed by `list_subagent_models`."
+            }),
+        );
+        fork_props.insert(
+            "model".to_string(),
+            serde_json::json!({
+                "type": "string",
+                "description": "Optional model id within that provider (must be passed together with `provider`)."
+            }),
+        );
+        fork_props.insert(
             "reasoning_effort".to_string(),
             serde_json::json!({
                 "type": "string",
-                "description": "Optional reasoning effort (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) while keeping the main agent's model. Omit to inherit."
+                "description": "Optional reasoning effort (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`). Can be set together with `provider`+`model`, or set alone while using the configured/inherited model. Omit to use the configured default, or inherit the main agent's reasoning effort when unset."
             }),
         );
     }
@@ -334,7 +348,14 @@ pub fn subagent_tool_definitions_scoped(
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": fork_props,
-                "required": ["description", "prompt"]
+                "required": ["description", "prompt"],
+                "oneOf": [
+                    { "required": ["provider", "model"] },
+                    { "not": { "anyOf": [
+                        { "required": ["provider"] },
+                        { "required": ["model"] }
+                    ] } }
+                ]
             }),
         });
         if model_selection {
@@ -1348,15 +1369,19 @@ mod argument_schema_contract_tests {
 
     #[test]
     fn subagent_model_override_requires_provider_and_model_together() {
-        let tool = find_tool(subagent_tool_definitions_scoped(true, true), "subagent");
-        assert_eq!(
-            tool.parameters["oneOf"][0]["required"],
-            serde_json::json!(["provider", "model"])
-        );
-        assert_eq!(
-            tool.parameters["oneOf"][1]["not"]["anyOf"][0]["required"],
-            serde_json::json!(["provider"])
-        );
+        for name in ["subagent", "subagent_fork"] {
+            let tool = find_tool(subagent_tool_definitions_scoped(true, true), name);
+            assert_eq!(
+                tool.parameters["oneOf"][0]["required"],
+                serde_json::json!(["provider", "model"]),
+                "{name} should require provider and model together"
+            );
+            assert_eq!(
+                tool.parameters["oneOf"][1]["not"]["anyOf"][0]["required"],
+                serde_json::json!(["provider"]),
+                "{name} should reject provider without model"
+            );
+        }
     }
 
     #[test]

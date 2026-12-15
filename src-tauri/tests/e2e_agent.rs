@@ -5565,6 +5565,166 @@ async fn e2e_subagent_model_and_thinking_inheritance_and_overrides() {
 }
 
 #[tokio::test]
+async fn e2e_subagent_fork_prefers_configured_and_explicit_model_overrides() {
+    use pragent_lib::config::models::{ModelDefinition, ModelsConfig, ProviderConfig};
+    use pragent_lib::config::settings::{save_settings, SubagentSettings};
+    use std::sync::{Arc, Mutex as StdMutex};
+
+    let (base, agent_dir, ws) = new_temp_env("subagent_fork_model_priority");
+    let recorded: Arc<StdMutex<Vec<(String, String)>>> = Arc::new(StdMutex::new(Vec::new()));
+    let recorded_hook = Arc::clone(&recorded);
+
+    let srv = RoutedMockServer::start(move |req, _| {
+        let model = req
+            .get("model")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let effort = req
+            .get("reasoning_effort")
+            .and_then(|v| v.as_str())
+            .unwrap_or("none")
+            .to_string();
+        let s = req.to_string();
+        if s.contains("<subagent_delegation_context>") {
+            recorded_hook
+                .lock()
+                .unwrap()
+                .push((model.clone(), effort.clone()));
+            return openai_chat_text_sse(&format!("ran {model}:{effort}"));
+        }
+        if count_subagent_notices(req, "Background subagent") == 0
+            && !s.contains("started subagent")
+        {
+            return openai_chat_tool_sse(vec![
+                (
+                    "tc_fork_default",
+                    "subagent_fork",
+                    json!({
+                        "name": "fork-default",
+                        "description": "d1",
+                        "prompt": "p1"
+                    }),
+                ),
+                (
+                    "tc_fork_override",
+                    "subagent_fork",
+                    json!({
+                        "name": "fork-override",
+                        "description": "d2",
+                        "prompt": "p2",
+                        "provider": "p-override",
+                        "model": "m-override",
+                        "reasoning_effort": "low"
+                    }),
+                ),
+            ]);
+        }
+        if count_subagent_notices(req, "Background subagent") < 2 {
+            return openai_chat_text_sse("Waiting for forked children...");
+        }
+        openai_chat_text_sse("Fork routes checked")
+    })
+    .await;
+
+    let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
+    std::fs::create_dir_all(paths.sessions_dir()).unwrap();
+    let mut cfg = ModelsConfig::default();
+    for (pid, mid) in [
+        ("p-lead", "m-lead"),
+        ("p-default", "m-default"),
+        ("p-override", "m-override"),
+    ] {
+        cfg.providers.insert(
+            pid.to_string(),
+            ProviderConfig {
+                name: Some(pid.to_string()),
+                base_url: srv.base_url.clone(),
+                api: Some(ApiProtocol::OpenaiCompletions),
+                api_key: Some("test-key".to_string()),
+                models: vec![ModelDefinition {
+                    id: mid.to_string(),
+                    name: Some(mid.to_string()),
+                    reasoning: true,
+                    context_window: Some(128_000),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+    }
+    save_models_config(&paths.models_path(), &cfg).unwrap();
+    save_settings(
+        &paths.global_settings_path(),
+        &PiSettings {
+            subagent: Some(SubagentSettings {
+                enabled: Some(true),
+                team_enabled: None,
+                max_depth: Some(1),
+                max_active_subagents: Some(4),
+                model_selection: Some(true),
+                default_provider: Some("p-default".to_string()),
+                default_model: Some("m-default".to_string()),
+                default_thinking_level: Some(ThinkingLevel::High),
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let mgr = SessionManager::create_in_memory(&ws, "p-lead", "m-lead", ThinkingLevel::Low, None)
+        .unwrap();
+    let sid = mgr.header.id.clone();
+    let state = Arc::new(AppRuntimeState::new());
+    let session_arc = Arc::new(tokio::sync::Mutex::new(mgr));
+    state.sessions.insert(sid.clone(), Arc::clone(&session_arc));
+    let handle = ActiveRunHandle::new("r_fork_route_1".to_string());
+    state.active_runs.insert(sid.clone(), handle.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    tokio::spawn(start_agent_run_with_sink(
+        Arc::clone(&state),
+        Arc::clone(&session_arc),
+        sid.clone(),
+        "r_fork_route_1".to_string(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "Check forked subagent routes".to_string(),
+            }],
+            timestamp: 1,
+        },
+        handle,
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir.clone()),
+            non_interactive: true,
+            ..Default::default()
+        },
+        EventSink::Channel(tx),
+    ));
+
+    while let Some(ev) = recv_ev(&mut rx).await {
+        if let AgentStreamEvent::RunFinished { .. } = ev {
+            break;
+        }
+    }
+
+    let seen = recorded.lock().unwrap().clone();
+    assert!(
+        seen.contains(&("m-default".to_string(), "high".to_string())),
+        "fork should prefer the configured subagent default model and thinking: {seen:?}"
+    );
+    assert!(
+        seen.contains(&("m-override".to_string(), "low".to_string())),
+        "fork should prioritize explicit provider/model/reasoning over the session model: {seen:?}"
+    );
+    assert!(
+        !seen.iter().any(|(model, _)| model == "m-lead"),
+        "fork must not fall back to the parent session model when a model is configured: {seen:?}"
+    );
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
 async fn e2e_auto_session_title_summarization() {
     let (base, agent_dir, ws) = new_temp_env("auto_session_title");
     let srv = RoutedMockServer::start(|req, _| {
