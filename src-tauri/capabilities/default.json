@@ -17,15 +17,23 @@
     "core:window:allow-is-maximized",
     "core:window:allow-is-fullscreen",
     "core:window:allow-set-fullscreen",
-    "dialog:default",
-    "opener:default",
+    "dialog:allow-open",
+    "dialog:allow-save",
     {
       "identifier": "opener:allow-open-url",
-      "allow": [{ "url": "vscode://file/*" }]
+      "allow": [
+        { "url": "mailto:*" },
+        { "url": "tel:*" },
+        { "url": "http://*" },
+        { "url": "https://*" },
+        { "url": "vscode://file/*" }
+      ]
     },
-    "clipboard-manager:default",
-    "updater:default",
-    "process:default",
-    "notification:default"
+    "clipboard-manager:allow-write-text",
+    "notification:allow-is-permission-granted",
+    "notification:allow-request-permission",
+    "notification:allow-notify",
+    "notification:allow-register-listener",
+    "notification:allow-remove-listener"
   ]
 }

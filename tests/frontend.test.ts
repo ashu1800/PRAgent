@@ -3111,6 +3111,46 @@ describe("contract checks", () => {
     }
   });
 
+  it("keeps production CSP off localhost and limits Tauri capabilities", () => {
+    const conf = JSON.parse(
+      fs.readFileSync(path.join(ROOT, "src-tauri/tauri.conf.json"), "utf8")
+    );
+    const csp = String(conf.app.security.csp);
+    assert.equal(csp.includes("ws://localhost"), false);
+    assert.equal(csp.includes("http://localhost:*"), false);
+    assert.ok(csp.includes("script-src 'self'"));
+    assert.ok(csp.includes("object-src 'none'"));
+    assert.ok(csp.includes("frame-ancestors 'none'"));
+    const devCsp = String(conf.app.security.devCsp);
+    assert.ok(devCsp.includes("ws://localhost:*"));
+
+    const capabilities = JSON.parse(
+      fs.readFileSync(path.join(ROOT, "src-tauri/capabilities/default.json"), "utf8")
+    );
+    const permissions = JSON.stringify(capabilities.permissions);
+    for (const forbidden of [
+      "updater:default",
+      "process:default",
+      "opener:default",
+      "dialog:default",
+      "clipboard-manager:default",
+      "notification:default",
+    ]) {
+      assert.equal(permissions.includes(`\"${forbidden}\"`), false, forbidden);
+    }
+    const opener = capabilities.permissions.find(
+      (permission: unknown) =>
+        typeof permission === "object" &&
+        permission !== null &&
+        (permission as { identifier?: string }).identifier === "opener:allow-open-url"
+    ) as { allow?: Array<{ url: string }> } | undefined;
+    assert.ok(opener?.allow);
+    assert.deepEqual(
+      opener.allow.map((entry) => entry.url),
+      ["mailto:*", "tel:*", "http://*", "https://*", "vscode://file/*"]
+    );
+  });
+
   it("bundles no proprietary Anthropic font binaries or @font-face declarations", () => {
     const forbiddenAsset = /Anthropic|Styrene|Tiempos|Copernicus/i;
     const forbiddenFontFace = /@font-face\s*\{[^}]*(Anthropic|Styrene|Tiempos|Copernicus)/i;
