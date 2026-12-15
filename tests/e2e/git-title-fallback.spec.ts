@@ -60,7 +60,8 @@ test("pauses automatic Git reads while hidden and catches up when the window ret
   expect(await gitReads()).toBe(readsWhileHidden);
 
   // Freeze the polling clock so only a window event can trigger the next read.
-  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 10));
+  // Leave headroom for the protocol round-trip while the installed clock still ticks.
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 2_000));
   await page.evaluate(() => {
     Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
     document.dispatchEvent(new Event("visibilitychange"));
