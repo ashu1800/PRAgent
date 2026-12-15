@@ -28,13 +28,30 @@ const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)$/;
  */
 export const NO_PUBLISH_TAG_MARKER = "<!-- pragent-release:publish=false -->";
 
-/** Platform/architecture keys the updater manifest must provide. */
+/**
+ * Written into the annotated tag message by `--macos` so the tag-push fallback
+ * keeps the opt-in macOS targets even when `gh workflow run` fails or registers late.
+ */
+export const MACOS_TAG_MARKER = "<!-- pragent-release:macos=true -->";
+
+/** Platform/architecture keys the updater manifest must provide by default. */
 export const REQUIRED_RELEASE_PLATFORMS = Object.freeze([
   "windows-x86_64",
-  "darwin-aarch64",
-  "darwin-x86_64",
   "linux-x86_64",
 ]);
+
+/** Extra platform/architecture keys included when macOS is opted in. */
+export const MACOS_RELEASE_PLATFORMS = Object.freeze([
+  "darwin-aarch64",
+  "darwin-x86_64",
+]);
+
+/** Platform set for a release; macOS is only required when explicitly enabled. */
+export function requiredReleasePlatforms({ macos = false } = {}) {
+  return macos
+    ? ["windows-x86_64", ...MACOS_RELEASE_PLATFORMS, "linux-x86_64"]
+    : [...REQUIRED_RELEASE_PLATFORMS];
+}
 
 /** SHA-256 manifest uploaded alongside every release asset set. */
 export const RELEASE_CHECKSUM_ASSET = "SHA256SUMS.txt";
@@ -82,6 +99,7 @@ export function parseReleaseArgs(argv) {
     noPush: false,
     noWait: false,
     noPublish: false,
+    macos: false,
     promoteTag: "",
     verifyTag: "",
     force: false,
@@ -121,6 +139,10 @@ export function parseReleaseArgs(argv) {
     }
     if (arg === "--no-publish") {
       opts.noPublish = true;
+      continue;
+    }
+    if (arg === "--macos") {
+      opts.macos = true;
       continue;
     }
     if (arg === "--force") {
@@ -454,10 +476,13 @@ export function pollPublishedState({ tag, attempts = 5, delayMs = 2000, read, wa
  * Builds the annotated tag message. `--no-publish` appends a machine-readable
  * marker consumed by the tag-push workflow trigger.
  */
-export function buildReleaseTagMessage({ tag, notes = "", noPublish = false }) {
+export function buildReleaseTagMessage({ tag, notes = "", noPublish = false, macos = false }) {
   const normalized = normalizeTagName(tag);
   const base = notes.trim() ? notes.trim() : `Release ${normalized}`;
-  return noPublish ? `${base}\n\n${NO_PUBLISH_TAG_MARKER}` : base;
+  const markers = [];
+  if (noPublish) markers.push(NO_PUBLISH_TAG_MARKER);
+  if (macos) markers.push(MACOS_TAG_MARKER);
+  return markers.length > 0 ? `${base}\n\n${markers.join("\n")}` : base;
 }
 
 /**
@@ -490,7 +515,7 @@ export function formatReleaseBody({ tag, tagContents = "", commitBody = "" }) {
 
   const cleaned = [];
   for (const line of lines) {
-    if (line.includes("pragent-release:publish=false")) continue;
+    if (/pragent-release:(?:publish=false|macos=true)/u.test(line)) continue;
     cleaned.push(line.replace(/[ \t]+$/u, ""));
   }
 
@@ -512,8 +537,8 @@ export function formatReleaseBody({ tag, tagContents = "", commitBody = "" }) {
  * `gh workflow run` arguments for the release workflow. The `publish` input is
  * explicit so the dispatched run keeps Draft when `--no-publish` was passed.
  */
-export function buildReleaseDispatchArgs(branch, tag, { publish = true } = {}) {
-  return [
+export function buildReleaseDispatchArgs(branch, tag, { publish = true, macos = false } = {}) {
+  const args = [
     "workflow",
     "run",
     "release.yml",
@@ -524,6 +549,8 @@ export function buildReleaseDispatchArgs(branch, tag, { publish = true } = {}) {
     "-f",
     `publish=${publish ? "true" : "false"}`,
   ];
+  if (macos) args.push("-f", "macos=true");
+  return args;
 }
 
 /**
@@ -755,11 +782,12 @@ export function validateReleaseChecksumManifest({ tag, assetNames, manifestText 
 
 /**
  * Validates a release before it becomes Latest: latest.json must exist, declare
- * the release version, carry all four platform/arch entries with signatures,
- * each referenced asset plus an installer for every target must be uploaded,
- * and SHA256SUMS.txt must cover every uploaded release asset.
+ * the release version, carry all required platform/arch entries with signatures
+ * (Windows + Linux by default, plus macOS when `macos` is enabled), each
+ * referenced asset plus an installer for every target must be uploaded, and
+ * SHA256SUMS.txt must cover every uploaded release asset.
  */
-export function validateReleaseAssetSet({ tag, assetNames, updaterManifest, checksumManifest }) {
+export function validateReleaseAssetSet({ tag, assetNames, updaterManifest, checksumManifest, macos = false }) {
   const normalizedTag = normalizeTagName(tag);
   const version = normalizedTag.slice(1);
   const names = Array.isArray(assetNames)
@@ -797,18 +825,19 @@ export function validateReleaseAssetSet({ tag, assetNames, updaterManifest, chec
   if (!platforms || typeof platforms !== "object" || Array.isArray(platforms)) {
     throw new Error(`latest.json for ${normalizedTag} has no "platforms" object.`);
   }
-  const missingPlatforms = REQUIRED_RELEASE_PLATFORMS.filter((key) => !platforms[key]);
+  const requiredPlatforms = requiredReleasePlatforms({ macos });
+  const missingPlatforms = requiredPlatforms.filter((key) => !platforms[key]);
   if (missingPlatforms.length > 0) {
     throw new Error(
       `latest.json for ${normalizedTag} is missing platform entries: ${missingPlatforms.join(
         ", "
-      )} (expected: ${REQUIRED_RELEASE_PLATFORMS.join(", ")}).`
+      )} (expected: ${requiredPlatforms.join(", ")}).`
     );
   }
 
   const problems = [];
   const claimedAssets = new Map();
-  for (const key of REQUIRED_RELEASE_PLATFORMS) {
+  for (const key of requiredPlatforms) {
     const entry = platforms[key];
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
       problems.push(`${key}: platform entry is not an object`);
@@ -864,7 +893,7 @@ export function validateReleaseAssetSet({ tag, assetNames, updaterManifest, chec
 
   return {
     version,
-    platforms: [...REQUIRED_RELEASE_PLATFORMS],
+    platforms: [...requiredPlatforms],
     assets: [...claimedAssets.keys()],
     checksums: checksumValidation.assets,
   };
@@ -881,10 +910,11 @@ export function classifyReleaseState({
   assetNames = [],
   updaterManifest = null,
   checksumManifest = null,
+  macos = false,
 }) {
   if (!releaseExists) return "missing";
   try {
-    validateReleaseAssetSet({ tag, assetNames, updaterManifest, checksumManifest });
+    validateReleaseAssetSet({ tag, assetNames, updaterManifest, checksumManifest, macos });
     return "complete";
   } catch {
     return "incomplete";
@@ -905,8 +935,9 @@ Options:
   --no-push              Commit and create local vX.Y.Z tag without pushing to origin
   --no-wait              Push without waiting for GitHub Actions to finish (stays Draft until CI promotes it)
   --no-publish           Build and upload, but keep the GitHub Release as Draft in both dispatch and tag-push fallback paths
+  --macos                Also build and publish macOS (aarch64 + x86_64); default is Windows + Linux only
   --promote <tag>        Promote an existing GitHub Draft Release (vX.Y.Z) to Latest after checking assets
-  --verify-assets <tag>  Verify latest.json, SHA256SUMS.txt and the four platform/arch assets, then exit
+  --verify-assets <tag>  Verify latest.json, SHA256SUMS.txt and required platform assets (Windows + Linux; add --macos for macOS), then exit
   --verify-published <tag>  Verify a release is published and is GitHub's actual Latest, then exit
   --release-state <tag>  Report whether a release is missing/incomplete/complete, then exit
   --format-release-notes <tag>  Print cleaned release body from the tag or commit, then exit
@@ -927,8 +958,9 @@ Workflow:
        cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
        cargo test --manifest-path src-tauri/Cargo.toml
   4. Commits changes, creates annotated tag vX.Y.Z, and pushes branch + tag atomically to origin
-  5. Waits for release.yml to build and publish all desktop targets, then confirms the
-     promoted release is published and GitHub's actual Latest
+  5. Waits for release.yml to build and publish the selected desktop targets (Windows + Linux
+     by default, macOS only with --macos), then confirms the promoted release is published
+     and GitHub's actual Latest
   6. Note: Do NOT manually pre-create an empty Draft Release; let release.yml (tauri-action) create it.`);
 }
 
@@ -1223,10 +1255,14 @@ function fetchChecksumManifest(rootDir, tag) {
 }
 
 /**
- * Downloads and verifies latest.json and the four platform artifacts for a
+ * Downloads and verifies latest.json and the required platform artifacts for a
  * release. Used both by `--promote` and by the CI publish job.
  */
-function verifyReleaseAssets(rootDir, tag, { force = false, release = null, assetNames = null } = {}) {
+function verifyReleaseAssets(
+  rootDir,
+  tag,
+  { force = false, release = null, assetNames = null, macos = false } = {}
+) {
   const normalizedTag = normalizeTagName(tag);
 
   // Even --force may skip the asset completeness check, never release ordering.
@@ -1250,6 +1286,7 @@ function verifyReleaseAssets(rootDir, tag, { force = false, release = null, asse
     assetNames: fetched.assetNames,
     updaterManifest,
     checksumManifest,
+    macos,
   });
 
   console.log(
@@ -1283,7 +1320,7 @@ function verifyPublishedState(rootDir, tag) {
  * Returns missing/incomplete/complete without ordering checks; the publish
  * path still enforces ordering before promoting.
  */
-function readReleaseState(rootDir, tag) {
+function readReleaseState(rootDir, tag, { macos = false } = {}) {
   const normalizedTag = normalizeTagName(tag);
   const rel = fetchReleaseIfExists(rootDir, normalizedTag);
   if (!rel) return "missing";
@@ -1306,6 +1343,7 @@ function readReleaseState(rootDir, tag) {
     assetNames,
     updaterManifest,
     checksumManifest,
+    macos,
   });
 }
 
@@ -1368,7 +1406,7 @@ function verifyTagSource(rootDir, tag) {
   );
 }
 
-function promoteDraftToLatest(rootDir, tag, { force = false } = {}) {
+function promoteDraftToLatest(rootDir, tag, { force = false, macos = false } = {}) {
   const normalizedTag = normalizeTagName(tag);
   const latestPublishedTag = getLatestPublishedReleaseTag(rootDir);
   assertPromotionForward(normalizedTag, latestPublishedTag);
@@ -1393,6 +1431,7 @@ function promoteDraftToLatest(rootDir, tag, { force = false } = {}) {
       assetNames,
       updaterManifest,
       checksumManifest,
+      macos,
     });
   } else {
     console.warn(
@@ -1509,7 +1548,7 @@ async function main() {
       console.log(`[dry-run] Would verify assets and promote GitHub Draft Release ${opts.promoteTag} to Latest.`);
       return;
     }
-    promoteDraftToLatest(rootDir, opts.promoteTag, { force: opts.force });
+    promoteDraftToLatest(rootDir, opts.promoteTag, { force: opts.force, macos: opts.macos });
     return;
   }
 
@@ -1518,7 +1557,7 @@ async function main() {
       console.log(`[dry-run] Would verify latest.json, ${RELEASE_CHECKSUM_ASSET} and platform assets for ${opts.verifyTag}.`);
       return;
     }
-    verifyReleaseAssets(rootDir, opts.verifyTag, { force: opts.force });
+    verifyReleaseAssets(rootDir, opts.verifyTag, { force: opts.force, macos: opts.macos });
     return;
   }
 
@@ -1532,7 +1571,7 @@ async function main() {
   }
 
   if (opts.releaseStateTag) {
-    process.stdout.write(`${readReleaseState(rootDir, opts.releaseStateTag)}\n`);
+    process.stdout.write(`${readReleaseState(rootDir, opts.releaseStateTag, { macos: opts.macos })}\n`);
     return;
   }
 
@@ -1563,13 +1602,21 @@ async function main() {
   const tag = `v${nextVersion}`;
   const { subject, body: commitBody, notes } = parseReleaseMessage(opts.message);
   const commitMsg = subject ? `Release ${tag}: ${subject}` : `Release ${tag}`;
-  const tagMessage = buildReleaseTagMessage({ tag, notes, noPublish: opts.noPublish });
+  const tagMessage = buildReleaseTagMessage({
+    tag,
+    notes,
+    noPublish: opts.noPublish,
+    macos: opts.macos,
+  });
 
   assertTagAvailable(rootDir, tag, opts.noPush);
 
   const statusOutput = runCapture("git", ["status", "--short"], rootDir);
   console.log(`Branch:  ${branch}`);
   console.log(`Version: ${manifests.currentVersion} -> ${nextVersion} (tag: ${tag})`);
+  console.log(
+    `Targets: ${opts.macos ? "Windows, Linux, macOS (aarch64 + x86_64)" : "Windows, Linux (macOS skipped; use --macos to include)"}`
+  );
   console.log(`Commit:  ${commitMsg}`);
   if (notes) {
     console.log(`Notes:   ${notes.split("\n").length} line(s) of Markdown`);
@@ -1649,7 +1696,11 @@ async function main() {
     runInherit("git", ["push", "--atomic", "origin", branch, tag], rootDir);
     const dispatchStartedMs = Date.now();
     try {
-      runInherit("gh", buildReleaseDispatchArgs(branch, tag, { publish: !opts.noPublish }), rootDir);
+      runInherit(
+        "gh",
+        buildReleaseDispatchArgs(branch, tag, { publish: !opts.noPublish, macos: opts.macos }),
+        rootDir
+      );
     } catch (err) {
       // The run may still exist even if this call reported an error; the wait
       // path always looks for a matching dispatch run first.
@@ -1684,7 +1735,7 @@ async function main() {
       console.log(`\nRelease ${tag} build finished; leaving GitHub Release as Draft (--no-publish).`);
       console.log(`Promote later with: pnpm release -- --promote ${tag}`);
     } else {
-      promoteDraftToLatest(rootDir, tag, { force: opts.force });
+      promoteDraftToLatest(rootDir, tag, { force: opts.force, macos: opts.macos });
     }
   } else {
     console.log(`\nCreated local commit and tag ${tag}. Push with: git push --atomic origin ${branch} ${tag}`);

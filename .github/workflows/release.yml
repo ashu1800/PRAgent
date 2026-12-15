@@ -16,6 +16,11 @@ on:
         type: boolean
         required: false
         default: true
+      macos:
+        description: "Also build and publish macOS (aarch64 + x86_64); Windows and Linux are always built"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
@@ -39,6 +44,7 @@ jobs:
     outputs:
       should_run: ${{ steps.guard.outputs.should_run }}
       publish: ${{ steps.guard.outputs.publish }}
+      macos: ${{ steps.guard.outputs.macos }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -69,6 +75,7 @@ jobs:
           RELEASE_REF: ${{ github.ref }}
           EVENT_NAME: ${{ github.event_name }}
           DISPATCH_PUBLISH: ${{ inputs.publish }}
+          DISPATCH_MACOS: ${{ inputs.macos }}
         shell: bash
         run: |
           # `--no-publish` is carried by an annotated-tag marker. The marker is
@@ -77,6 +84,13 @@ jobs:
           PUBLISH="true"
           if [ "$EVENT_NAME" != "push" ] && [ "$DISPATCH_PUBLISH" = "false" ]; then
             PUBLISH="false"
+          fi
+
+          # macOS is opt-in: workflow_dispatch may enable it, and a tag created
+          # with `--macos` carries the marker for the tag-push fallback path.
+          MACOS="false"
+          if [ "$EVENT_NAME" != "push" ] && [ "$DISPATCH_MACOS" = "true" ]; then
+            MACOS="true"
           fi
 
           # A manual run may select an existing tag as its ref while leaving
@@ -88,8 +102,12 @@ jobs:
             if printf '%s\n' "$TAG_CONTENTS" | grep -qF 'pragent-release:publish=false'; then
               PUBLISH="false"
             fi
+            if printf '%s\n' "$TAG_CONTENTS" | grep -qF 'pragent-release:macos=true'; then
+              MACOS="true"
+            fi
           fi
           echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
+          echo "macos=$MACOS" >> "$GITHUB_OUTPUT"
 
           if [ "$EVENT_NAME" != "push" ]; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
@@ -151,6 +169,7 @@ jobs:
     outputs:
       build: ${{ steps.state.outputs.build }}
       state: ${{ steps.state.outputs.state }}
+      matrix: ${{ steps.matrix.outputs.value }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -163,15 +182,41 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          RELEASE_MACOS: ${{ needs.verify-signing-key.outputs.macos }}
         shell: bash
         run: |
-          STATE="$(node scripts/release.mjs --release-state "$RELEASE_TAG")"
+          if [ "$RELEASE_MACOS" = "true" ]; then
+            STATE="$(node scripts/release.mjs --release-state "$RELEASE_TAG" --macos)"
+          else
+            STATE="$(node scripts/release.mjs --release-state "$RELEASE_TAG")"
+          fi
           echo "state=$STATE" >> "$GITHUB_OUTPUT"
           if [ "$STATE" = "complete" ]; then
             echo "build=false" >> "$GITHUB_OUTPUT"
           else
             echo "build=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Resolve build matrix
+        id: matrix
+        env:
+          RELEASE_MACOS: ${{ needs.verify-signing-key.outputs.macos }}
+        shell: bash
+        run: |
+          MATRIX="$(node -e '
+            const macos = process.env.RELEASE_MACOS === "true";
+            const include = [
+              { platform: "windows-latest", args: "", target: "" },
+              ...(macos
+                ? [
+                    { platform: "macos-latest", args: "--target aarch64-apple-darwin", target: "aarch64-apple-darwin" },
+                    { platform: "macos-latest", args: "--target x86_64-apple-darwin", target: "x86_64-apple-darwin" },
+                  ]
+                : []),
+              { platform: "ubuntu-latest", args: "", target: "" },
+            ];
+            process.stdout.write(JSON.stringify({ include }));
+          ')"
+          echo "value=$MATRIX" >> "$GITHUB_OUTPUT"
 
   publish-tauri:
     needs: [verify-signing-key, decide-build]
@@ -179,20 +224,7 @@ jobs:
     name: Build & Publish (${{ matrix.platform }})
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - platform: windows-latest
-            args: ""
-            target: ""
-          - platform: macos-latest
-            args: "--target aarch64-apple-darwin"
-            target: "aarch64-apple-darwin"
-          - platform: macos-latest
-            args: "--target x86_64-apple-darwin"
-            target: "x86_64-apple-darwin"
-          - platform: ubuntu-latest
-            args: ""
-            target: ""
+      matrix: ${{ fromJson(needs.decide-build.outputs.matrix) }}
     runs-on: ${{ matrix.platform }}
     steps:
       - name: Validate release tag
@@ -326,11 +358,17 @@ jobs:
         with:
           node-version: 24
 
-      - name: Verify updater manifest and four platform assets
+      - name: Verify updater manifest and required platform assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-        run: node scripts/release.mjs --verify-assets "$RELEASE_TAG"
+          RELEASE_MACOS: ${{ needs.verify-signing-key.outputs.macos }}
+        run: |
+          if [ "$RELEASE_MACOS" = "true" ]; then
+            node scripts/release.mjs --verify-assets "$RELEASE_TAG" --macos
+          else
+            node scripts/release.mjs --verify-assets "$RELEASE_TAG"
+          fi
 
       - name: Promote draft release to Latest
         env:

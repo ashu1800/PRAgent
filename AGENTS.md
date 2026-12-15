@@ -34,6 +34,9 @@ pnpm release 0.4.0 -- --message "新增 Agent Team 共享任务看板"
 # Push without blocking locally (release.yml still promotes Draft -> Latest automatically once all builds pass):
 pnpm release -- --no-wait --message "完全权限模式下内置工具不再受工作区边界限制"
 
+# Add macOS (aarch64 + x86_64) to the default Windows + Linux targets:
+pnpm release -- --macos --message "..."
+
 # Promote an already-built Draft release to Latest (verifies latest.json + assets first):
 pnpm release -- --promote v0.3.7
 
@@ -51,11 +54,11 @@ pnpm release -- --dry-run
    - `src-tauri/Cargo.lock` (updated by Cargo)
 3. Runs the full frontend + Rust verification suite (automatically rolls back manifest changes if any check fails).
 4. Commits workspace changes (`Release vX.Y.Z[: <summary>]`), creates annotated tag `vX.Y.Z`, and pushes both atomically to `origin`.
-5. Watches `.github/workflows/release.yml` (unless `--no-wait`) and ensures the GitHub Draft Release (with `latest.json` + desktop installers) is promoted to `Latest`.
+5. Watches `.github/workflows/release.yml` (unless `--no-wait`) and ensures the GitHub Draft Release (with `latest.json` + desktop installers for Windows and Linux by default, or plus macOS with `--macos`) is promoted to `Latest`.
 
 ### Important CI / GitHub Release Notes
 
 - The `--message` text (Chinese, see above) is the single source for the release summary: it lands in the commit title, the tag annotation, and the GitHub Release. Do not rewrite it into English at any of those steps.
 - **发布新版本时禁止在 GitHub Actions 上运行 E2E 测试（包括 Browser E2E 与 Windows Browser E2E Smoke）。** 发布工作流不调用可复用 CI，也不设置 GitHub 端的测试/校验门禁；发布工作流只做签名校验、构建、校验和清单生成与发布提升。前端与 Rust 检查在本地发布脚本中执行，本地仍可按需手动运行 E2E。
-- Pushing tag `v*` automatically triggers `.github/workflows/release.yml`, which builds signed desktop bundles for Windows, macOS (`aarch64` & `x86_64`), and Linux into a Draft Release (`latest.json` updater artifacts), then runs `publish-release` to promote Draft → `Latest` once all targets pass.
+- Pushing tag `v*` automatically triggers `.github/workflows/release.yml`, which builds signed desktop bundles for Windows and Linux by default into a Draft Release (`latest.json` updater artifacts), then runs `publish-release` to promote Draft → `Latest` once all selected targets pass. macOS (`aarch64` & `x86_64`) is opt-in: enable it with `pnpm release -- --macos` or the `workflow_dispatch` `macos` checkbox. The annotated tag carries the macOS opt-in marker so the tag-push fallback builds the same platform set, and `latest.json`/asset verification require only the selected platform set.
 - **Do not** manually pre-create an empty Draft Release with the same `vX.Y.Z` tag on GitHub before pushing the tag; let `tauri-action` create and populate the draft release.

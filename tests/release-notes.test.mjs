@@ -11,6 +11,8 @@ import {
   splitClauses,
 } from "../scripts/releaseNotes.mjs";
 import {
+  MACOS_RELEASE_PLATFORMS,
+  MACOS_TAG_MARKER,
   NO_PUBLISH_TAG_MARKER,
   RELEASE_CHECKSUM_ASSET,
   REQUIRED_RELEASE_PLATFORMS,
@@ -30,6 +32,7 @@ import {
   parseReleaseArgs,
   parseSha256Manifest,
   pollPublishedState,
+  requiredReleasePlatforms,
   selectReleaseWorkflowRun,
   validateReleaseAssetSet,
   validateReleaseChecksumManifest,
@@ -295,9 +298,17 @@ describe("release workflow coordination", () => {
     const normal = buildReleaseTagMessage({ tag: "v0.4.56", notes: "修复拖拽失效" });
     assert.equal(normal, "修复拖拽失效");
     assert.equal(isNoPublishTagMessage(normal), false);
+
+    const withMacos = buildReleaseTagMessage({
+      tag: "v0.4.56",
+      notes: "修复拖拽失效",
+      macos: true,
+    });
+    assert.ok(withMacos.includes(MACOS_TAG_MARKER));
+    assert.equal(isNoPublishTagMessage(withMacos), false);
   });
 
-  it("passes the publish intent to workflow_dispatch", () => {
+  it("passes the publish and macOS intents to workflow_dispatch", () => {
     assert.deepEqual(buildReleaseDispatchArgs("main", "v0.4.56", { publish: true }), [
       "workflow",
       "run",
@@ -312,6 +323,23 @@ describe("release workflow coordination", () => {
     assert.ok(
       buildReleaseDispatchArgs("main", "v0.4.56", { publish: false }).includes("publish=false")
     );
+    assert.deepEqual(buildReleaseDispatchArgs("main", "v0.4.56", { publish: true, macos: true }), [
+      "workflow",
+      "run",
+      "release.yml",
+      "--ref",
+      "main",
+      "-f",
+      "tag=v0.4.56",
+      "-f",
+      "publish=true",
+      "-f",
+      "macos=true",
+    ]);
+    assert.equal(
+      buildReleaseDispatchArgs("main", "v0.4.56", { publish: true }).includes("macos=true"),
+      false
+    );
   });
 
   it("fails wait mode when the workflow run cannot be located", () => {
@@ -320,13 +348,15 @@ describe("release workflow coordination", () => {
     assert.equal(assertReleaseWorkflowRunFound(run, "v0.4.56").databaseId, 42);
   });
 
-  it("parses --verify-assets, --verify-published and --no-publish flags", () => {
+  it("parses --verify-assets, --verify-published, --no-publish and --macos flags", () => {
     const opts = parseReleaseArgs(
-      ["--verify-assets", "v0.4.56", "--verify-published", "v0.4.57", "--no-publish"]
+      ["--verify-assets", "v0.4.56", "--verify-published", "v0.4.57", "--no-publish", "--macos"]
     );
     assert.equal(opts.verifyTag, "v0.4.56");
     assert.equal(opts.verifyPublishedTag, "v0.4.57");
     assert.equal(opts.noPublish, true);
+    assert.equal(opts.macos, true);
+    assert.equal(parseReleaseArgs([]).macos, false);
   });
 
   it("parses checksum generation and verification directories", () => {
@@ -355,6 +385,23 @@ describe("release workflow coordination", () => {
     // Promotion job requires publish=true and re-verifies assets in CI.
     assert.match(workflow, /needs\.verify-signing-key\.outputs\.publish == 'true'/);
     assert.match(workflow, /--verify-assets/);
+  });
+
+  it("builds and verifies macOS only when explicitly opted in", () => {
+    const workflow = fs.readFileSync(
+      new URL("../.github/workflows/release.yml", import.meta.url),
+      "utf8"
+    );
+    assert.match(
+      workflow,
+      /macos:\s*\n\s*description:[^\n]+\n\s*type:\s*boolean\s*\n\s*required:\s*false\s*\n\s*default:\s*false/
+    );
+    assert.match(workflow, /pragent-release:macos=true/);
+    assert.match(workflow, /macos:\s*\$\{\{ steps\.guard\.outputs\.macos \}\}/);
+    assert.ok(workflow.includes("fromJson(needs.decide-build.outputs.matrix)"));
+    assert.ok(workflow.includes('const macos = process.env.RELEASE_MACOS === "true"'));
+    assert.ok(workflow.includes('--release-state "$RELEASE_TAG" --macos'));
+    assert.ok(workflow.includes('--verify-assets "$RELEASE_TAG" --macos'));
   });
 
   it("builds directly from the tagged source without a GitHub CI release gate", () => {
@@ -521,12 +568,40 @@ describe("release state classification", () => {
       "linux-x86_64": { signature: "s", url: `${baseUrl}/PRAgent_0.4.56_amd64.AppImage` },
     },
   });
+  const baseAssets = assets.filter((name) => !name.endsWith(".app.tar.gz"));
+  const baseManifest = () => {
+    const base = manifest();
+    delete base.platforms["darwin-aarch64"];
+    delete base.platforms["darwin-x86_64"];
+    return base;
+  };
 
   it("reports missing when no release exists", () => {
     assert.equal(classifyReleaseState({ tag, releaseExists: false }), "missing");
   });
 
-  it("reports complete only for a valid four-platform asset set", () => {
+  it("reports complete for Windows/Linux and requires macOS only when enabled", () => {
+    assert.equal(
+      classifyReleaseState({
+        tag,
+        releaseExists: true,
+        assetNames: baseAssets,
+        updaterManifest: baseManifest(),
+        checksumManifest: checksumManifestFor(baseAssets),
+      }),
+      "complete"
+    );
+    assert.equal(
+      classifyReleaseState({
+        tag,
+        releaseExists: true,
+        assetNames: baseAssets,
+        updaterManifest: baseManifest(),
+        checksumManifest: checksumManifestFor(baseAssets),
+        macos: true,
+      }),
+      "incomplete"
+    );
     assert.equal(
       classifyReleaseState({
         tag,
@@ -534,6 +609,7 @@ describe("release state classification", () => {
         assetNames: assets,
         updaterManifest: manifest(),
         checksumManifest: checksumManifestFor(assets),
+        macos: true,
       }),
       "complete"
     );
@@ -588,6 +664,14 @@ describe("release body formatting", () => {
     const body = formatReleaseBody({
       tag: "v0.4.56",
       tagContents: "修复拖拽失效   \n\n<!-- pragent-release:publish=false -->",
+    });
+    assert.equal(body, "修复拖拽失效");
+  });
+
+  it("strips the macOS opt-in marker", () => {
+    const body = formatReleaseBody({
+      tag: "v0.4.56",
+      tagContents: `修复拖拽失效\n\n${MACOS_TAG_MARKER}`,
     });
     assert.equal(body, "修复拖拽失效");
   });
@@ -738,19 +822,58 @@ describe("release asset verification", () => {
       },
     },
   });
+  const baseAssetNames = [
+    "latest.json",
+    "PRAgent_0.4.56_x64-setup.exe",
+    "PRAgent_0.4.56_amd64.AppImage",
+    RELEASE_CHECKSUM_ASSET,
+  ];
+  const baseManifest = () => {
+    const base = manifest();
+    delete base.platforms["darwin-aarch64"];
+    delete base.platforms["darwin-x86_64"];
+    return base;
+  };
 
-  it("accepts latest.json plus all four platform/arch assets", () => {
+  it("accepts latest.json plus the default Windows/Linux platform assets", () => {
+    const result = validateReleaseAssetSet({
+      tag,
+      assetNames: baseAssetNames,
+      updaterManifest: baseManifest(),
+      checksumManifest: checksumManifestFor(baseAssetNames),
+    });
+    assert.equal(result.version, "0.4.56");
+    assert.deepEqual(result.platforms, [...REQUIRED_RELEASE_PLATFORMS]);
+    assert.equal(result.assets.length, 2);
+    assert.equal(result.checksums.length, baseAssetNames.length - 1);
+    assert.ok(result.checksums.includes("latest.json"));
+  });
+
+  it("requires macOS (aarch64 + x86_64) assets only when opted in", () => {
     const result = validateReleaseAssetSet({
       tag,
       assetNames,
       updaterManifest: manifest(),
       checksumManifest: checksumManifestFor(assetNames),
+      macos: true,
     });
-    assert.equal(result.version, "0.4.56");
-    assert.deepEqual(result.platforms, [...REQUIRED_RELEASE_PLATFORMS]);
+    assert.deepEqual(result.platforms, requiredReleasePlatforms({ macos: true }));
+    assert.deepEqual(
+      [...result.platforms].sort(),
+      [...REQUIRED_RELEASE_PLATFORMS, ...MACOS_RELEASE_PLATFORMS].sort()
+    );
     assert.equal(result.assets.length, 4);
-    assert.equal(result.checksums.length, assetNames.length - 1);
-    assert.ok(result.checksums.includes("latest.json"));
+    assert.throws(
+      () =>
+        validateReleaseAssetSet({
+          tag,
+          assetNames: baseAssetNames,
+          updaterManifest: baseManifest(),
+          checksumManifest: checksumManifestFor(baseAssetNames),
+          macos: true,
+        }),
+      /missing platform entries: darwin-aarch64, darwin-x86_64/
+    );
   });
 
   it("accepts the artifact naming produced by tauri-action", () => {
@@ -789,7 +912,15 @@ describe("release asset verification", () => {
       updaterManifest: realManifest,
       checksumManifest: checksumManifestFor(realNames),
     });
-    assert.equal(result.assets.length, 4);
+    assert.equal(result.assets.length, 2);
+    const withMacos = validateReleaseAssetSet({
+      tag,
+      assetNames: realNames,
+      updaterManifest: realManifest,
+      checksumManifest: checksumManifestFor(realNames),
+      macos: true,
+    });
+    assert.equal(withMacos.assets.length, 4);
   });
 
   it("ignores additional installers and signature assets", () => {
@@ -806,6 +937,7 @@ describe("release asset verification", () => {
       assetNames: withExtras,
       updaterManifest: manifest(),
       checksumManifest: checksumManifestFor(withExtras),
+      macos: true,
     });
     assert.equal(result.assets.length, 4);
   });
@@ -931,6 +1063,7 @@ describe("release asset verification", () => {
           assetNames,
           updaterManifest: duplicated,
           checksumManifest: checksumManifestFor(assetNames),
+          macos: true,
         }),
       /reuses asset "PRAgent_0\.4\.56_aarch64\.app\.tar\.gz" already used by darwin-aarch64/
     );
