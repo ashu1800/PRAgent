@@ -363,7 +363,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
         data-active={isActive ? "true" : undefined}
         className={`pragent-session-row group relative flex h-[30px] items-center rounded-[var(--ui-radius-pill)] pl-3 pr-2 text-[13.5px] transition-colors ${
           isActive
-            ? "bg-elevated text-tx-primary font-medium ring-1 ring-inset ring-bd-subtle shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_1px_2px_rgba(0,0,0,0.04)]"
+            ? "bg-elevated text-tx-primary font-medium ring-[0.5px] ring-inset ring-bd-subtle"
             : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
         }`}
         title={relTime ? `${label} · ${relTime}` : label}
@@ -371,7 +371,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
         {isActive && (
           <span
             aria-hidden="true"
-            className="pragent-sidebar-indicator pointer-events-none absolute left-1 top-1/2 h-4 w-[2.5px] -translate-y-1/2 rounded-full bg-accent"
+            className="pragent-sidebar-indicator pointer-events-none absolute left-1 top-1/2 h-3.5 w-[2px] -translate-y-1/2 rounded-full bg-accent/85"
           />
         )}
         <button
@@ -1367,14 +1367,14 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         </Tooltip>
       )}
 
-      {/* 侧栏主操作 */}
+      {/* 侧栏主操作：克制的中性描边表面按钮，仅在图标与悬停态体现主题强调色 */}
       <div data-testid="sidebar-top-actions" className="pb-2 shrink-0">
         <button
           type="button"
           onClick={() => handleNewSession()}
-          className="group flex h-9 w-full cursor-pointer items-center justify-center gap-2 rounded-[var(--ui-radius)] bg-brand px-3 text-[14px] font-semibold text-brand-fg shadow-[0_1px_2px_rgba(0,0,0,0.10)] transition-[background-color,box-shadow,opacity] hover:opacity-90 hover:shadow-[0_2px_6px_rgba(0,0,0,0.12)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 active:opacity-95"
+          className="group flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 rounded-[var(--ui-radius)] border-[0.5px] border-bd-strong/85 bg-surface px-3 text-[13.5px] font-medium text-tx-primary transition-[background-color,border-color,color] hover:border-accent/45 hover:bg-elevated focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 active:bg-hover"
         >
-          <Plus className="h-4 w-4 shrink-0" strokeWidth={2.25} />
+          <Plus className="h-3.5 w-3.5 shrink-0 text-accent transition-transform duration-150 group-hover:scale-105" strokeWidth={2.2} />
           <span className="truncate">{t("sidebar.newSession")}</span>
         </button>
       </div>

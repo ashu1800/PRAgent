@@ -518,11 +518,11 @@ export const HeroView: React.FC<HeroViewProps> = ({
 
       <div className="relative z-10 w-full max-w-[var(--dsh-composer-card-max-width)] min-w-0 flex flex-col gap-3">
         {/* Centered Headline + Responsive Logo */}
-        <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-3 text-[28px] leading-[36px] font-medium tracking-tight text-tx-primary mb-2">
+        <div className="flex flex-wrap items-center justify-center gap-x-3.5 gap-y-3 text-[28px] leading-[36px] font-medium tracking-tight text-tx-primary mb-2">
           <BrandLogo
             variant="glyph"
-            size={32}
-            className="text-tx-primary drop-shadow-[0_2px_10px_color-mix(in_srgb,var(--ui-accent)_22%,transparent)] transition-transform duration-300 hover:-rotate-6 hover:scale-105"
+            size={30}
+            className="text-tx-primary transition-transform duration-300 hover:-rotate-6 hover:scale-105"
           />
           <span style={{ fontFamily: "var(--ui-font-prose)" }}>{t("hero.headline")}</span>
         </div>

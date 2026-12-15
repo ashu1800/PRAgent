@@ -730,8 +730,8 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
       : null;
 
   return (
-    <div className="group/code md-code-block my-3 overflow-hidden rounded-[var(--ui-radius-card)] border border-bd-subtle bg-code shadow-[0_1px_3px_rgba(0,0,0,0.035)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_2px_8px_rgba(0,0,0,0.2)]">
-      <div className="pragent-code-header flex items-center justify-between gap-2 border-b border-bd-subtle/80 bg-elevated/90 px-3 py-1.5 text-[11px] text-tx-muted">
+    <div className="group/code md-code-block my-3 overflow-hidden rounded-[var(--ui-radius-card)] border-[0.5px] border-bd-subtle bg-code">
+      <div className="pragent-code-header flex items-center justify-between gap-2 border-b-[0.5px] border-bd-subtle/80 bg-elevated/75 px-3 py-1.5 text-[11px] text-tx-muted">
         <div className="flex items-center gap-2 min-w-0">
           <span aria-hidden="true" className="pragent-code-dot h-1.5 w-1.5 rounded-full bg-accent/70 shrink-0" />
           <span className="pragent-code-lang font-mono font-medium text-tx-secondary truncate">{lang}</span>

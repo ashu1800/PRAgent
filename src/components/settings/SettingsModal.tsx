@@ -122,7 +122,7 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
       {
         id: "usage",
         labelKey: "settings.nav.usage",
-        keywords: "usage statistics tokens heatmap models breakdown 用量统计 热力图 模型 分布 token",
+        keywords: "usage statistics tokens models model id breakdown cost cache 用量统计 模型 模型id 分布 花费 缓存 明细 token",
       },
     ],
   },

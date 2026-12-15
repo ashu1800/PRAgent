@@ -109,11 +109,15 @@ export const TurnUsageBadge: React.FC<{ usage: TurnUsageSummary }> = ({ usage })
           setOpen((v) => !v);
         }}
         aria-expanded={open}
-        className="pragent-usage-badge inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-mono text-tx-muted hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer tabular-nums"
+        className="pragent-usage-badge group/ub inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] px-2 py-0.5 text-[11px] font-mono text-tx-muted/85 hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer tabular-nums"
       >
-        <BarChart2 className="h-3 w-3 text-tx-tertiary" />
+        <BarChart2 className="h-3 w-3 text-tx-muted/75 group-hover/ub:text-tx-secondary" />
         <span>{formatContextTokens(totalTokens)}</span>
-        {cachePct > 0 && <span className="text-success">· {cachePct}%</span>}
+        {cachePct > 0 && (
+          <span className="text-tx-muted/80 group-hover/ub:text-success transition-colors">
+            · {cachePct}%
+          </span>
+        )}
       </button>
 
       {open &&

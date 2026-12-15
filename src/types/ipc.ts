@@ -751,19 +751,21 @@ export interface UsageDailyPoint {
 export interface UsageModelDailyPoint {
   date: string;
   modelKey: string;
+  modelId: string;
   modelName: string;
-  provider: string;
   totalTokens: number;
   costUsd: number;
 }
 
 export interface UsageModelSummary {
   modelKey: string;
+  modelId: string;
   modelName: string;
-  provider: string;
   totalTokens: number;
   inputTokens: number;
   outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
   costUsd: number;
   turns: number;
 }
@@ -782,6 +784,10 @@ export interface UsageTokenBreakdown {
 export interface UsageStatsReport {
   today: string;
   totalTokens: number;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  totalCacheReadTokens: number;
+  totalCacheWriteTokens: number;
   totalCostUsd: number;
   totalSessions: number;
   totalTurns: number;

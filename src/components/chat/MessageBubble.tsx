@@ -1154,6 +1154,31 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
 
 MessageBubble.displayName = "MessageBubble";
 
+function renderUserTextWithInlineCode(text: string, keyPrefix: number): React.ReactNode {
+  if (!text.includes("`")) return text;
+  const parts: React.ReactNode[] = [];
+  const re = /`([^`\r\n]+)`/g;
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    if (match.index > lastIdx) {
+      parts.push(text.slice(lastIdx, match.index));
+    }
+    parts.push(
+      <code
+        key={`${keyPrefix}-c-${match.index}`}
+        className="rounded-[5px] bg-[color-mix(in_srgb,var(--ui-text-primary)_6.5%,transparent)] px-1.5 py-[1px] font-mono text-[0.9em] text-tx-primary"
+      >
+        {match[1]}
+      </code>
+    );
+    lastIdx = match.index + match[0].length;
+  }
+  if (lastIdx === 0) return text;
+  if (lastIdx < text.length) parts.push(text.slice(lastIdx));
+  return parts;
+}
+
 const UserRichText: React.FC<{ text: string }> = memo(({ text }) => {
   const segments = parseUserTextSegments(text);
   return (
@@ -1174,7 +1199,7 @@ const UserRichText: React.FC<{ text: string }> = memo(({ text }) => {
             {seg.label}
           </a>
         ) : (
-          <React.Fragment key={idx}>{seg.text}</React.Fragment>
+          <React.Fragment key={idx}>{renderUserTextWithInlineCode(seg.text, idx)}</React.Fragment>
         )
       )}
     </div>

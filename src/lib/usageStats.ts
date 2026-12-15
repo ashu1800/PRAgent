@@ -2,27 +2,30 @@ import type { AppLocale, UsageDailyPoint, UsageStatsReport, UsageTokenBreakdown 
 
 export type UsageChartMode = "usage" | "cost" | "share";
 export type UsageGranularity = "day" | "week" | "month";
+export type UsageModelSort = "tokens" | "cost" | "turns";
 
+// 柔和、高区分度且兼容深浅双主题的编辑级图表色板
 export const USAGE_MODEL_PALETTE = [
-  "#d16847", // warm terracotta (matches primary highlight)
-  "#16a34a", // emerald green
-  "#f59e0b", // amber
-  "#dc2626", // crimson red
-  "#4d7c0f", // olive green
-  "#e11d48", // rose red
+  "#d47452", // 陶土暖橙（主序列，呼应默认主题强调色）
+  "#4e8f7b", // 鼠尾草青绿
+  "#5b86c5", // 雾霾钴蓝
+  "#d4a04a", // 琥珀暖金
+  "#8c78b8", // 灰薰衣草紫
+  "#c96c7d", // 烟玫瑰粉
+  "#5fa3b0", // 青石蓝
 ] as const;
 
-export const USAGE_OTHER_COLOR = "#94a3b8";
+export const USAGE_OTHER_COLOR = "#7c828c";
 
 export const BREAKDOWN_COLORS: Record<keyof UsageTokenBreakdown, string> = {
-  systemPrompt: "#9a6349",
-  toolDefinitions: "#f59e0b",
-  userMessages: "#22c55e",
-  injectedContent: "#ef4444",
-  skillInjections: "#ea580c",
-  toolCalls: "#65a30d",
-  modelThinking: "#f87171",
-  modelReply: "#991b1b",
+  toolCalls: "#4e8f7b",
+  modelThinking: "#8c78b8",
+  userMessages: "#5b86c5",
+  toolDefinitions: "#d4a04a",
+  injectedContent: "#d47452",
+  systemPrompt: "#9e8571",
+  skillInjections: "#5fa3b0",
+  modelReply: "#c96c7d",
 };
 
 export function formatUsageTokens(n: number, locale: AppLocale): string {
@@ -43,6 +46,47 @@ export function formatUsageTokens(n: number, locale: AppLocale): string {
   if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
   if (v >= 1_000) return `${(v / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
   return String(Math.round(v));
+}
+
+export function formatUsageInteger(n: number, locale: AppLocale): string {
+  const safe = Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
+  return new Intl.NumberFormat(locale).format(safe);
+}
+
+export function formatUsageUsd(usd: number, locale: AppLocale): string {
+  if (!Number.isFinite(usd) || usd <= 0) return "$0.00";
+  if (usd < 0.1) return `$${usd.toFixed(4)}`;
+  return `$${new Intl.NumberFormat(locale, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(usd)}`;
+}
+
+export function computeCacheHitRate(cacheReadTokens: number, inputTokens: number): number | null {
+  if (!Number.isFinite(inputTokens) || inputTokens <= 0) return null;
+  const safeCache = Number.isFinite(cacheReadTokens) ? Math.max(0, cacheReadTokens) : 0;
+  return Math.min(100, Math.max(0, (safeCache / inputTokens) * 100));
+}
+
+/** 计算适合 4 等分刻度（0 / 25% / 50% / 75% / 100%）的整齐纵轴上限。 */
+export function computeNiceAxisCeiling(maxValue: number, minCeiling: number): number {
+  const safe = Math.max(minCeiling, Number.isFinite(maxValue) ? maxValue : 0);
+  const exp = Math.floor(Math.log10(safe));
+  const unit = Math.pow(10, exp);
+  const scaled = safe / unit;
+  const niceFactor =
+    scaled <= 1 ? 1
+      : scaled <= 1.2 ? 1.2
+        : scaled <= 1.6 ? 1.6
+          : scaled <= 2 ? 2
+            : scaled <= 2.4 ? 2.4
+              : scaled <= 3 ? 3
+                : scaled <= 4 ? 4
+                  : scaled <= 5 ? 5
+                    : scaled <= 6 ? 6
+                      : scaled <= 8 ? 8
+                        : 10;
+  return niceFactor * unit;
 }
 
 export function parseYmdLocal(ymd: string): Date {
@@ -162,9 +206,11 @@ export function buildHeatmapGrid(
 export interface ModelSeriesMeta {
   key: string;
   label: string;
+  displayName?: string;
   color: string;
   totalTokens: number;
   totalCostUsd: number;
+  isOther?: boolean;
 }
 
 export interface ModelChartBucket {
@@ -188,6 +234,9 @@ export interface ModelChartData {
   buckets: ModelChartBucket[];
   maxBucketTokens: number;
   maxBucketCostUsd: number;
+  windowTotalTokens: number;
+  windowTotalCostUsd: number;
+  seriesColorByKey: Record<string, string>;
 }
 
 function isoWeekStartYmd(ymd: string): string {
@@ -209,24 +258,35 @@ export function buildModelChartData(
   const topModels = sortedModels.slice(0, maxNamedSeries);
   const otherModels = sortedModels.slice(maxNamedSeries);
   const topKeys = new Set(topModels.map((m) => m.modelKey));
+  const seriesColorByKey: Record<string, string> = {};
 
-  const series: ModelSeriesMeta[] = topModels.map((m, i) => ({
-    key: m.modelKey,
-    label: m.modelName || m.modelKey,
-    color: USAGE_MODEL_PALETTE[i % USAGE_MODEL_PALETTE.length],
-    totalTokens: m.totalTokens,
-    totalCostUsd: m.costUsd ?? 0,
-  }));
+  const series: ModelSeriesMeta[] = topModels.map((m, i) => {
+    const color = USAGE_MODEL_PALETTE[i % USAGE_MODEL_PALETTE.length];
+    const idLabel = m.modelId || m.modelKey;
+    seriesColorByKey[m.modelKey] = color;
+    return {
+      key: m.modelKey,
+      label: idLabel,
+      displayName: m.modelName && m.modelName.toLowerCase() !== idLabel.toLowerCase() ? m.modelName : undefined,
+      color,
+      totalTokens: m.totalTokens,
+      totalCostUsd: m.costUsd ?? 0,
+    };
+  });
 
   if (otherModels.length > 0) {
     const otherTokens = otherModels.reduce((acc, m) => acc + m.totalTokens, 0);
     const otherCostUsd = otherModels.reduce((acc, m) => acc + (m.costUsd ?? 0), 0);
+    for (const m of otherModels) {
+      seriesColorByKey[m.modelKey] = USAGE_OTHER_COLOR;
+    }
     series.push({
       key: "__other__",
       label: formatOtherLabel(otherModels.length),
       color: USAGE_OTHER_COLOR,
       totalTokens: otherTokens,
       totalCostUsd: otherCostUsd,
+      isOther: true,
     });
   }
 
@@ -289,6 +349,8 @@ export function buildModelChartData(
 
   let maxBucketTokens = 0;
   let maxBucketCostUsd = 0;
+  let windowTotalTokens = 0;
+  let windowTotalCostUsd = 0;
   const buckets: ModelChartBucket[] = bucketKeys.map(({ key, label }) => {
     const map = bucketMap.get(key) ?? new Map<string, { tokens: number; costUsd: number }>();
     let total = 0;
@@ -300,6 +362,8 @@ export function buildModelChartData(
         totalCost += item.costUsd;
       }
     }
+    windowTotalTokens += total;
+    windowTotalCostUsd += totalCost;
     if (total > maxBucketTokens) maxBucketTokens = total;
     if (totalCost > maxBucketCostUsd) maxBucketCostUsd = totalCost;
     const segments = series
@@ -319,7 +383,81 @@ export function buildModelChartData(
     return { bucketKey: key, label, totalTokens: total, totalCostUsd: totalCost, segments };
   });
 
-  return { series, buckets, maxBucketTokens, maxBucketCostUsd };
+  return {
+    series,
+    buckets,
+    maxBucketTokens,
+    maxBucketCostUsd,
+    windowTotalTokens,
+    windowTotalCostUsd,
+    seriesColorByKey,
+  };
+}
+
+export interface UsageModelTableRow {
+  modelKey: string;
+  modelId: string;
+  displayName?: string;
+  seriesKey: string;
+  color: string;
+  totalTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  costUsd: number;
+  turns: number;
+  sharePct: number;
+  cacheHitRate: number | null;
+  costPerMillionUsd: number | null;
+}
+
+export function buildUsageModelRows(
+  report: UsageStatsReport,
+  seriesColorByKey: Record<string, string>,
+  topSeriesKeys: Set<string>,
+  sortBy: UsageModelSort
+): UsageModelTableRow[] {
+  const denom = report.totalTokens > 0 ? report.totalTokens : 0;
+  const rows: UsageModelTableRow[] = report.models.map((m) => {
+    const idLabel = m.modelId || m.modelKey;
+    const hasDistinctName = Boolean(
+      m.modelName && m.modelName.trim().toLowerCase() !== idLabel.trim().toLowerCase()
+    );
+    const cacheRead = m.cacheReadTokens ?? 0;
+    const cacheWrite = m.cacheWriteTokens ?? 0;
+    return {
+      modelKey: m.modelKey,
+      modelId: idLabel,
+      displayName: hasDistinctName ? m.modelName : undefined,
+      seriesKey: topSeriesKeys.has(m.modelKey) ? m.modelKey : "__other__",
+      color: seriesColorByKey[m.modelKey] ?? USAGE_OTHER_COLOR,
+      totalTokens: m.totalTokens,
+      inputTokens: m.inputTokens,
+      outputTokens: m.outputTokens,
+      cacheReadTokens: cacheRead,
+      cacheWriteTokens: cacheWrite,
+      costUsd: m.costUsd ?? 0,
+      turns: m.turns,
+      sharePct: denom > 0 ? (m.totalTokens / denom) * 100 : 0,
+      cacheHitRate: computeCacheHitRate(cacheRead, m.inputTokens),
+      costPerMillionUsd: m.totalTokens > 0 && (m.costUsd ?? 0) > 0
+        ? (m.costUsd / m.totalTokens) * 1_000_000
+        : null,
+    };
+  });
+
+  rows.sort((a, b) => {
+    if (sortBy === "cost") {
+      return b.costUsd - a.costUsd || b.totalTokens - a.totalTokens;
+    }
+    if (sortBy === "turns") {
+      return b.turns - a.turns || b.totalTokens - a.totalTokens;
+    }
+    return b.totalTokens - a.totalTokens || b.costUsd - a.costUsd;
+  });
+
+  return rows;
 }
 
 export interface BreakdownItem {

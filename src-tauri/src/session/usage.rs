@@ -32,8 +32,8 @@ pub struct UsageDailyPoint {
 pub struct UsageModelDailyPoint {
     pub date: String,
     pub model_key: String,
+    pub model_id: String,
     pub model_name: String,
-    pub provider: String,
     pub total_tokens: u64,
     pub cost_usd: f64,
 }
@@ -42,11 +42,13 @@ pub struct UsageModelDailyPoint {
 #[serde(rename_all = "camelCase")]
 pub struct UsageModelSummary {
     pub model_key: String,
+    pub model_id: String,
     pub model_name: String,
-    pub provider: String,
     pub total_tokens: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
     pub cost_usd: f64,
     pub turns: u32,
 }
@@ -69,6 +71,10 @@ pub struct UsageTokenBreakdown {
 pub struct UsageStatsReport {
     pub today: String,
     pub total_tokens: u64,
+    pub total_input_tokens: u64,
+    pub total_output_tokens: u64,
+    pub total_cache_read_tokens: u64,
+    pub total_cache_write_tokens: u64,
     pub total_cost_usd: f64,
     pub total_sessions: u32,
     pub total_turns: u32,
@@ -92,13 +98,51 @@ struct DailyAcc {
 
 #[derive(Default)]
 struct ModelAcc {
+    model_id: String,
     model_name: String,
-    provider: String,
+    has_configured_name: bool,
     total_tokens: u64,
     input_tokens: u64,
     output_tokens: u64,
+    cache_read_tokens: u64,
+    cache_write_tokens: u64,
     cost_usd: f64,
     turns: u32,
+}
+
+/// 生成用于跨供应商聚合的规范化模型 ID：去除首尾空白、统一小写，
+/// 若模型 ID 前缀与记录自身的供应商 ID 重复（例如 `openai` + `openai/gpt-5`），则剥离该前缀。
+fn normalize_usage_model_id(provider: &str, model: &str) -> String {
+    let trimmed = model.trim();
+    if trimmed.is_empty() {
+        return "unknown".to_string();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let p = provider.trim().to_ascii_lowercase();
+    if !p.is_empty() {
+        let prefix = format!("{p}/");
+        if let Some(rest) = lower.strip_prefix(&prefix) {
+            let rest_trimmed = rest.trim();
+            if !rest_trimmed.is_empty() {
+                return rest_trimmed.to_string();
+            }
+        }
+    }
+    lower
+}
+
+fn update_model_meta(acc: &mut ModelAcc, display_id: &str, configured_name: Option<&str>) {
+    if acc.model_id.is_empty() {
+        acc.model_id = display_id.to_string();
+    }
+    if let Some(name) = configured_name.filter(|n| !n.trim().is_empty()) {
+        if !acc.has_configured_name {
+            acc.model_name = name.trim().to_string();
+            acc.has_configured_name = true;
+        }
+    } else if acc.model_name.is_empty() {
+        acc.model_name = acc.model_id.clone();
+    }
 }
 
 fn collect_jsonl_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -285,6 +329,32 @@ pub fn collect_usage_stats_from_dir_with_costs(
         collect_jsonl_files(sessions_root, &mut files);
     }
 
+    let mut model_display_ids: HashMap<String, String> = HashMap::new();
+    let mut model_names_by_id: HashMap<String, String> = HashMap::new();
+    let mut sorted_name_entries: Vec<(&String, &String)> = model_names.iter().collect();
+    sorted_name_entries.sort_by(|a, b| a.0.cmp(b.0));
+    for (k, v) in sorted_name_entries {
+        let lower_k = k.trim().to_ascii_lowercase();
+        if let Some((prov, mid)) = lower_k.split_once('/') {
+            let norm_id = normalize_usage_model_id(prov, mid);
+            if !v.trim().is_empty() {
+                model_names_by_id
+                    .entry(norm_id.clone())
+                    .or_insert_with(|| v.trim().to_string());
+            }
+            model_display_ids.entry(norm_id.clone()).or_insert(norm_id);
+        } else if !lower_k.is_empty() {
+            if !v.trim().is_empty() {
+                model_names_by_id
+                    .entry(lower_k.clone())
+                    .or_insert_with(|| v.trim().to_string());
+            }
+            model_display_ids
+                .entry(lower_k.clone())
+                .or_insert_with(|| k.trim().to_string());
+        }
+    }
+
     let mut daily_map: BTreeMap<String, DailyAcc> = BTreeMap::new();
     let mut model_daily_map: BTreeMap<(String, String), ModelAcc> = BTreeMap::new();
     let mut model_map: HashMap<String, ModelAcc> = HashMap::new();
@@ -293,6 +363,10 @@ pub fn collect_usage_stats_from_dir_with_costs(
     let mut counted_usage_entries: HashSet<(String, String, String)> = HashSet::new();
     let mut breakdown = UsageTokenBreakdown::default();
     let mut total_tokens = 0u64;
+    let mut total_input_tokens = 0u64;
+    let mut total_output_tokens = 0u64;
+    let mut total_cache_read_tokens = 0u64;
+    let mut total_cache_write_tokens = 0u64;
     let mut total_cost_usd = 0.0f64;
     let mut total_turns = 0u32;
 
@@ -353,12 +427,21 @@ pub fn collect_usage_stats_from_dir_with_costs(
                         .saturating_add(u.cache_write);
                     let out_tokens = turn_total.saturating_sub(prompt_in).max(u.output);
                     let prompt_tokens = turn_total.saturating_sub(out_tokens);
-                    let model_key = format!("{provider}/{model}");
-                    let lookup_key = model_key.to_ascii_lowercase();
-                    let display_name = model_names
-                        .get(&lookup_key)
+                    // 按模型 ID 聚合用量，但费用仍优先按原始 provider/model 查询单价以保证花费精确。
+                    let model_key = normalize_usage_model_id(&provider, &model);
+                    let display_id = model_display_ids
+                        .get(&model_key)
                         .cloned()
-                        .unwrap_or_else(|| model.clone());
+                        .unwrap_or_else(|| model_key.clone());
+                    let lookup_key = format!(
+                        "{}/{}",
+                        provider.trim().to_ascii_lowercase(),
+                        model.trim().to_ascii_lowercase()
+                    );
+                    let configured_name = model_names
+                        .get(&lookup_key)
+                        .or_else(|| model_names_by_id.get(&model_key))
+                        .map(|s| s.as_str());
                     let turn_cost_usd = model_costs
                         .get(&lookup_key)
                         .filter(|cost| has_positive_model_cost(cost))
@@ -377,6 +460,10 @@ pub fn collect_usage_stats_from_dir_with_costs(
                     let request_count = request_count.max(1);
 
                     total_tokens += turn_total;
+                    total_input_tokens += prompt_tokens;
+                    total_output_tokens += out_tokens;
+                    total_cache_read_tokens += u.cache_read;
+                    total_cache_write_tokens += u.cache_write;
                     total_cost_usd += turn_cost_usd;
                     total_turns += request_count;
                     counted_sessions.insert(session_id.clone());
@@ -395,17 +482,17 @@ pub fn collect_usage_stats_from_dir_with_costs(
                     let md_acc = model_daily_map
                         .entry((date.clone(), model_key.clone()))
                         .or_default();
-                    md_acc.model_name = display_name.clone();
-                    md_acc.provider = provider.clone();
+                    update_model_meta(md_acc, &display_id, configured_name);
                     md_acc.total_tokens += turn_total;
                     md_acc.cost_usd += turn_cost_usd;
 
                     let m_acc = model_map.entry(model_key).or_default();
-                    m_acc.model_name = display_name;
-                    m_acc.provider = provider;
+                    update_model_meta(m_acc, &display_id, configured_name);
                     m_acc.total_tokens += turn_total;
                     m_acc.input_tokens += prompt_tokens;
                     m_acc.output_tokens += out_tokens;
+                    m_acc.cache_read_tokens += u.cache_read;
+                    m_acc.cache_write_tokens += u.cache_write;
                     m_acc.cost_usd += turn_cost_usd;
                     m_acc.turns += request_count;
                 }
@@ -537,12 +624,21 @@ pub fn collect_usage_stats_from_dir_with_costs(
                             // Add assistant's generated tool calls/reply to subsequent turn history weight
                             ctx_tool_w += tool_call_w;
 
-                            let model_key = format!("{provider}/{model}");
-                            let lookup_key = model_key.to_ascii_lowercase();
-                            let display_name = model_names
-                                .get(&lookup_key)
+                            // 按模型 ID 聚合用量，但费用仍优先按原始 provider/model 查询单价以保证花费精确。
+                            let model_key = normalize_usage_model_id(&provider, &model);
+                            let display_id = model_display_ids
+                                .get(&model_key)
                                 .cloned()
-                                .unwrap_or_else(|| model.clone());
+                                .unwrap_or_else(|| model_key.clone());
+                            let lookup_key = format!(
+                                "{}/{}",
+                                provider.trim().to_ascii_lowercase(),
+                                model.trim().to_ascii_lowercase()
+                            );
+                            let configured_name = model_names
+                                .get(&lookup_key)
+                                .or_else(|| model_names_by_id.get(&model_key))
+                                .map(|s| s.as_str());
                             let turn_cost_usd = model_costs
                                 .get(&lookup_key)
                                 .filter(|cost| has_positive_model_cost(cost))
@@ -560,6 +656,10 @@ pub fn collect_usage_stats_from_dir_with_costs(
                                 .unwrap_or(0.0);
 
                             total_tokens += turn_total;
+                            total_input_tokens += prompt_tokens;
+                            total_output_tokens += out_tokens;
+                            total_cache_read_tokens += u.cache_read;
+                            total_cache_write_tokens += u.cache_write;
                             total_cost_usd += turn_cost_usd;
                             total_turns += 1;
                             counted_sessions.insert(session_id.clone());
@@ -576,17 +676,17 @@ pub fn collect_usage_stats_from_dir_with_costs(
                             let md_acc = model_daily_map
                                 .entry((date.clone(), model_key.clone()))
                                 .or_default();
-                            md_acc.model_name = display_name.clone();
-                            md_acc.provider = provider.clone();
+                            update_model_meta(md_acc, &display_id, configured_name);
                             md_acc.total_tokens += turn_total;
                             md_acc.cost_usd += turn_cost_usd;
 
                             let m_acc = model_map.entry(model_key.clone()).or_default();
-                            m_acc.model_name = display_name;
-                            m_acc.provider = provider;
+                            update_model_meta(m_acc, &display_id, configured_name);
                             m_acc.total_tokens += turn_total;
                             m_acc.input_tokens += prompt_tokens;
                             m_acc.output_tokens += out_tokens;
+                            m_acc.cache_read_tokens += u.cache_read;
+                            m_acc.cache_write_tokens += u.cache_write;
                             m_acc.cost_usd += turn_cost_usd;
                             m_acc.turns += 1;
                         }
@@ -617,8 +717,8 @@ pub fn collect_usage_stats_from_dir_with_costs(
         .map(|((date, model_key), acc)| UsageModelDailyPoint {
             date,
             model_key,
+            model_id: acc.model_id,
             model_name: acc.model_name,
-            provider: acc.provider,
             total_tokens: acc.total_tokens,
             cost_usd: acc.cost_usd,
         })
@@ -628,11 +728,13 @@ pub fn collect_usage_stats_from_dir_with_costs(
         .into_iter()
         .map(|(model_key, acc)| UsageModelSummary {
             model_key,
+            model_id: acc.model_id,
             model_name: acc.model_name,
-            provider: acc.provider,
             total_tokens: acc.total_tokens,
             input_tokens: acc.input_tokens,
             output_tokens: acc.output_tokens,
+            cache_read_tokens: acc.cache_read_tokens,
+            cache_write_tokens: acc.cache_write_tokens,
             cost_usd: acc.cost_usd,
             turns: acc.turns,
         })
@@ -644,6 +746,10 @@ pub fn collect_usage_stats_from_dir_with_costs(
     Ok(UsageStatsReport {
         today,
         total_tokens,
+        total_input_tokens,
+        total_output_tokens,
+        total_cache_read_tokens,
+        total_cache_write_tokens,
         total_cost_usd,
         total_sessions: counted_sessions.len() as u32,
         total_turns,
@@ -872,6 +978,120 @@ mod tests {
         assert_eq!(sum, report.total_tokens);
         assert!(report.breakdown.model_thinking > 0);
         assert!(report.breakdown.tool_calls > 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn aggregates_same_model_id_across_providers_and_preserves_provider_pricing() {
+        let dir =
+            std::env::temp_dir().join(format!("pragent-usage-merge-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("2026-12-10T10-00-00-000Z_merge.jsonl");
+        let lines = [
+            serde_json::json!({
+                "type": "session",
+                "version": 3,
+                "id": "sess-merge",
+                "timestamp": "2026-12-10T10:00:00Z",
+                "cwd": "E:/PRAgent"
+            }),
+            // 供应商 relay-a 使用大写模型 ID 且无名称配置，单价 $2/1M 输入
+            serde_json::json!({
+                "id": "a1",
+                "parentId": null,
+                "timestamp": "2026-12-10T10:01:00Z",
+                "type": "message",
+                "message": {
+                    "role": "assistant",
+                    "content": [{ "type": "text", "text": "one" }],
+                    "api": "openai-completions",
+                    "provider": "relay-a",
+                    "model": "GPT-6.2-Sol",
+                    "usage": { "input": 1_000_000, "output": 0, "cacheRead": 500_000, "cacheWrite": 0, "totalTokens": 1_500_000 },
+                    "timestamp": 1765360860000i64
+                }
+            }),
+            // 供应商 relay-b 使用小写模型 ID，单价 $5/1M 输入
+            serde_json::json!({
+                "id": "a2",
+                "parentId": "a1",
+                "timestamp": "2026-12-10T10:02:00Z",
+                "type": "message",
+                "message": {
+                    "role": "assistant",
+                    "content": [{ "type": "text", "text": "two" }],
+                    "api": "openai-completions",
+                    "provider": "relay-b",
+                    "model": "gpt-6.2-sol",
+                    "usage": { "input": 1_000_000, "output": 100_000, "cacheRead": 0, "cacheWrite": 200_000, "totalTokens": 1_300_000 },
+                    "timestamp": 1765360920000i64
+                }
+            }),
+            // 自身供应商前缀 `openai/gpt-6.2-sol` 也应合并至同一模型 ID
+            serde_json::json!({
+                "id": "aux1",
+                "parentId": "a2",
+                "timestamp": "2026-12-10T10:03:00Z",
+                "type": "auxiliary_usage",
+                "kind": "auto_title",
+                "provider": "openai",
+                "model": "openai/gpt-6.2-sol",
+                "usage": { "input": 100_000, "output": 50_000, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 150_000 },
+                "requestCount": 2
+            }),
+        ];
+        std::fs::write(
+            &file,
+            lines
+                .iter()
+                .map(serde_json::Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+
+        let mut names = HashMap::new();
+        names.insert("relay-b/gpt-6.2-sol".to_string(), "GPT-6.2-Sol".to_string());
+        let mut costs = HashMap::new();
+        costs.insert(
+            "relay-a/gpt-6.2-sol".to_string(),
+            ModelCost {
+                input: Some(2.0),
+                output: Some(10.0),
+                cache_read: Some(0.2),
+                cache_write: Some(0.0),
+            },
+        );
+        costs.insert(
+            "relay-b/gpt-6.2-sol".to_string(),
+            ModelCost {
+                input: Some(5.0),
+                output: Some(10.0),
+                cache_read: Some(0.0),
+                cache_write: Some(1.0),
+            },
+        );
+
+        let report = collect_usage_stats_from_dir_with_costs(&dir, &names, &costs).unwrap();
+        assert_eq!(report.models.len(), 1);
+        assert_eq!(report.model_daily.len(), 1);
+        assert_eq!(report.models[0].model_key, "gpt-6.2-sol");
+        assert_eq!(report.models[0].model_id, "gpt-6.2-sol");
+        assert_eq!(report.models[0].model_name, "GPT-6.2-Sol");
+        assert_eq!(report.models[0].total_tokens, 2_950_000);
+        assert_eq!(report.models[0].input_tokens, 2_800_000);
+        assert_eq!(report.models[0].output_tokens, 150_000);
+        assert_eq!(report.models[0].cache_read_tokens, 500_000);
+        assert_eq!(report.models[0].cache_write_tokens, 200_000);
+        assert_eq!(report.models[0].turns, 4);
+        assert_eq!(report.total_input_tokens, 2_800_000);
+        assert_eq!(report.total_output_tokens, 150_000);
+        assert_eq!(report.total_cache_read_tokens, 500_000);
+        assert_eq!(report.total_cache_write_tokens, 200_000);
+        // relay-a: 2.0 + 0.1 = 2.1; relay-b: 5.0 + 1.0 + 0.2 = 6.2; openai builtin (2.0/10.0): 0.2 + 0.5 = 0.7 -> 9.0
+        assert!((report.total_cost_usd - 9.0).abs() < 1e-9);
+        assert!((report.models[0].cost_usd - 9.0).abs() < 1e-9);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

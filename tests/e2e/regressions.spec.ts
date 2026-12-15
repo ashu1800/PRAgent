@@ -1305,31 +1305,29 @@ test("Settings usage dashboard renders activity, models, and token breakdown", a
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: /^用量$|^Usage$/i }).click();
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByText(/活跃热力图|Activity Heatmap/i)).toBeVisible();
+  await expect(dialog.getByText(/活跃热力图|Activity Heatmap/i)).toHaveCount(0);
   await expect(dialog.getByText(/^(模型分布|Model Distribution)$/i)).toBeVisible();
+  await expect(dialog.getByText(/^(模型明细|Model Ledger)$/i)).toBeVisible();
   await expect(dialog.getByText(/Token 统计|Token Breakdown/i)).toBeVisible();
   await expect(dialog.getByText("41.9 亿").first()).toBeVisible();
+  await expect(dialog.getByRole("table").getByText("deepseek-v4.1-flash")).toBeVisible();
 
   await dialog.getByRole("button", { name: /占比|Share/i }).click();
   await expect(dialog.getByText("100%")).toBeVisible();
   await dialog.getByRole("button", { name: /按日|Day/i }).click();
   await expect(dialog.getByText("11/28")).toBeVisible();
 
-  // Verify refresh button clears top-right close button and heatmap fits inside its card
+  // Verify clicking a model legend chip isolates its trend and exposes clear-filter control
+  await dialog.getByRole("button", { name: /gpt-6\.2-sol/i }).first().click();
+  await expect(dialog.getByRole("button", { name: /清除筛选|Clear filter/i })).toBeVisible();
+  await dialog.getByRole("button", { name: /清除筛选|Clear filter/i }).click();
+
+  // Verify refresh button clears top-right close button
   const refreshBox = await dialog.getByRole("button", { name: /刷新|Refresh/i }).boundingBox();
   const closeBox = await dialog.getByRole("button", { name: /关闭|Close|Dismiss/i }).boundingBox();
   expect(refreshBox).not.toBeNull();
   expect(closeBox).not.toBeNull();
   expect(refreshBox!.x + refreshBox!.width).toBeLessThanOrEqual(closeBox!.x);
-
-  const heatmapCard = dialog.locator('section[aria-label*="热力图"], section[aria-label*="Heatmap"]');
-  const heatmapCardBox = await heatmapCard.boundingBox();
-  const lastCellBox = await heatmapCard.getByRole("button").last().boundingBox();
-  expect(heatmapCardBox).not.toBeNull();
-  expect(lastCellBox).not.toBeNull();
-  expect(lastCellBox!.x + lastCellBox!.width).toBeLessThanOrEqual(
-    heatmapCardBox!.x + heatmapCardBox!.width
-  );
 });
 
 test("Settings Agent tab configures multi-engine Web Search and runs connectivity test", async ({ page }) => {

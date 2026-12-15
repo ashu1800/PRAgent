@@ -224,7 +224,11 @@ import {
   buildHeatmapGrid,
   buildModelChartData,
   buildTokenBreakdownItems,
+  buildUsageModelRows,
+  computeCacheHitRate,
+  computeNiceAxisCeiling,
   formatUsageTokens,
+  formatUsageUsd,
 } from "../src/lib/usageStats.ts";
 import {
   TimeScale,
@@ -3428,44 +3432,71 @@ describe("usageStats", () => {
     assert.equal(heatmap.weeks[51][6].level, 1);
     assert.equal(heatmap.weeks[51][6].costUsd, 0.012);
 
-    const chart = buildModelChartData(
-      {
-        today: "2026-11-28",
-        totalTokens: 700,
-        totalCostUsd: 0.35,
-        totalSessions: 2,
-        totalTurns: 7,
-        activeDays: 1,
-        daily: [],
-        modelDaily: [
-          { date: "2026-11-28", modelKey: "p/m1", modelName: "M1", provider: "p", totalTokens: 200, costUsd: 0.2 },
-          { date: "2026-11-28", modelKey: "p/m2", modelName: "M2", provider: "p", totalTokens: 100, costUsd: 0.1 },
-          { date: "2026-11-28", modelKey: "p/m3", modelName: "M3", provider: "p", totalTokens: 50, costUsd: 0.05 },
-        ],
-        models: [
-          { modelKey: "p/m1", modelName: "M1", provider: "p", totalTokens: 200, inputTokens: 150, outputTokens: 50, costUsd: 0.2, turns: 2 },
-          { modelKey: "p/m2", modelName: "M2", provider: "p", totalTokens: 100, inputTokens: 80, outputTokens: 20, costUsd: 0.1, turns: 1 },
-          { modelKey: "p/m3", modelName: "M3", provider: "p", totalTokens: 50, inputTokens: 40, outputTokens: 10, costUsd: 0.05, turns: 1 },
-        ],
-        breakdown: {
-          systemPrompt: 10,
-          toolDefinitions: 20,
-          userMessages: 5,
-          injectedContent: 5,
-          skillInjections: 10,
-          toolCalls: 30,
-          modelThinking: 15,
-          modelReply: 5,
-        },
+    const sampleReport = {
+      today: "2026-11-28",
+      totalTokens: 700,
+      totalInputTokens: 540,
+      totalOutputTokens: 160,
+      totalCacheReadTokens: 324,
+      totalCacheWriteTokens: 20,
+      totalCostUsd: 0.35,
+      totalSessions: 2,
+      totalTurns: 7,
+      activeDays: 1,
+      daily: [],
+      modelDaily: [
+        { date: "2026-11-28", modelKey: "m1", modelId: "m1", modelName: "Model One", totalTokens: 200, costUsd: 0.2 },
+        { date: "2026-11-28", modelKey: "m2", modelId: "m2", modelName: "m2", totalTokens: 100, costUsd: 0.1 },
+        { date: "2026-11-28", modelKey: "m3", modelId: "m3", modelName: "Model Three", totalTokens: 50, costUsd: 0.05 },
+      ],
+      models: [
+        { modelKey: "m1", modelId: "m1", modelName: "Model One", totalTokens: 200, inputTokens: 150, outputTokens: 50, cacheReadTokens: 120, cacheWriteTokens: 0, costUsd: 0.2, turns: 2 },
+        { modelKey: "m2", modelId: "m2", modelName: "m2", totalTokens: 100, inputTokens: 80, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.1, turns: 5 },
+        { modelKey: "m3", modelId: "m3", modelName: "Model Three", totalTokens: 50, inputTokens: 40, outputTokens: 10, cacheReadTokens: 20, cacheWriteTokens: 0, costUsd: 0.05, turns: 1 },
+      ],
+      breakdown: {
+        systemPrompt: 10,
+        toolDefinitions: 20,
+        userMessages: 5,
+        injectedContent: 5,
+        skillInjections: 10,
+        toolCalls: 30,
+        modelThinking: 15,
+        modelReply: 5,
       },
+    };
+    const chart = buildModelChartData(
+      sampleReport,
       "month",
       "zh-CN",
       2,
       (count) => `其他模型 (${count})`
     );
     assert.equal(chart.series.length, 3);
+    assert.equal(chart.series[0].label, "m1");
+    assert.equal(chart.series[0].displayName, "Model One");
+    assert.equal(chart.series[1].displayName, undefined);
     assert.equal(chart.series[2].key, "__other__");
     assert.equal(chart.series[2].label, "其他模型 (1)");
+    assert.equal(chart.windowTotalTokens, 350);
+
+    const rowsByTurns = buildUsageModelRows(
+      sampleReport,
+      chart.seriesColorByKey,
+      new Set(["m1", "m2"]),
+      "turns"
+    );
+    assert.equal(rowsByTurns[0].modelId, "m2");
+    assert.equal(rowsByTurns[1].modelId, "m1");
+    assert.equal(rowsByTurns[1].cacheHitRate, 80);
+    assert.equal(rowsByTurns[2].seriesKey, "__other__");
+    assert.equal(computeCacheHitRate(324, 540), 60);
+    assert.equal(computeCacheHitRate(10, 0), null);
+    assert.equal(computeNiceAxisCeiling(4_190_000_000, 100), 5_000_000_000);
+    assert.equal(computeNiceAxisCeiling(0.01, 0.04), 0.04);
+    assert.equal(formatUsageUsd(1216.25, "en"), "$1,216.25");
+    assert.equal(formatUsageUsd(0.0123, "zh-CN"), "$0.0123");
+    assert.equal(formatUsageUsd(0, "zh-CN"), "$0.00");
 
     const items = buildTokenBreakdownItems({
       systemPrompt: 10,

@@ -84,7 +84,7 @@ function useHoverPopover() {
 
 type MetricsLayout = "full" | "usage" | "none";
 
-const metricButtonClass = "inline-flex h-6 items-center gap-1 rounded-[var(--ui-radius-pill)] px-1.5 text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer whitespace-nowrap";
+const metricButtonClass = "inline-flex h-[22px] items-center gap-1.5 rounded-[calc(var(--ui-radius-pill)-1px)] px-2 text-tx-tertiary transition-colors hover:bg-hover/70 hover:text-tx-primary cursor-pointer whitespace-nowrap";
 
 export interface ComposerMetricsBarProps {
   suppressed?: boolean;
@@ -156,28 +156,30 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
   const speedParts = splitCompactSpeed(metrics.recent20StreamTokPerSec);
   const turnsContent = (
     <>
-      <Gauge className="h-3 w-3 shrink-0 text-tx-muted" strokeWidth={1.6} />
-      <span className="tabular-nums">
+      <Gauge className="h-3 w-3 shrink-0 text-tx-muted/80" strokeWidth={1.6} />
+      <span className="tabular-nums text-tx-secondary">
         {t("stats.turnsStepsCompact", { turns: metrics.turns, steps: metrics.steps })}
       </span>
-      <span className="text-tx-muted">·</span>
-      <span className="font-mono tabular-nums text-tx-secondary">
-        {speedParts.value}{speedParts.unit}
+      <span className="text-tx-muted/60" aria-hidden="true">·</span>
+      <span className="font-mono tabular-nums text-tx-primary/90">
+        {speedParts.value}<span className="text-tx-muted">{speedParts.unit}</span>
       </span>
     </>
   );
   const usageContent = (
     <>
       <span className="inline-flex items-center gap-1 whitespace-nowrap" title={t("stats.composer.totalTokens")}>
-        <Coins className="h-3 w-3 shrink-0 text-tx-muted" strokeWidth={1.6} />
-        <span className="font-mono tabular-nums text-tx-secondary">
+        <Coins className="h-3 w-3 shrink-0 text-tx-muted/80" strokeWidth={1.6} />
+        <span className="font-mono tabular-nums text-tx-primary/90">
           {formatContextTokens(metrics.totalTokens)}
         </span>
       </span>
-      <span className="text-tx-muted" aria-hidden="true">•</span>
-      <Database className="h-3 w-3 shrink-0 text-tx-muted" strokeWidth={1.6} />
-      <span className="tabular-nums text-tx-secondary">
-        {t("composer.cachePrefix")}{formatCacheHitRate(metrics.cachePct)}%
+      <span className="text-tx-muted/60" aria-hidden="true">·</span>
+      <span className="inline-flex items-center gap-1 whitespace-nowrap">
+        <Database className="h-3 w-3 shrink-0 text-tx-muted/80" strokeWidth={1.6} />
+        <span className="tabular-nums text-tx-secondary">
+          {t("composer.cachePrefix")}<span className="font-mono text-tx-primary/90">{formatCacheHitRate(metrics.cachePct)}%</span>
+        </span>
       </span>
     </>
   );

@@ -1,27 +1,137 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Database, Loader2, RefreshCw } from "lucide-react";
+import { BarChart3, ChevronDown, ChevronUp, Loader2, RefreshCw, X } from "lucide-react";
 import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
 import {
-  buildHeatmapGrid,
   buildModelChartData,
   buildTokenBreakdownItems,
+  buildUsageModelRows,
+  computeCacheHitRate,
+  computeNiceAxisCeiling,
+  formatUsageInteger,
   formatUsageTokens,
+  formatUsageUsd,
+  type BreakdownItem,
+  type ModelChartBucket,
   type UsageChartMode,
   type UsageGranularity,
+  type UsageModelSort,
 } from "@/lib/usageStats";
-import { formatUsd } from "@/lib/modelPricing";
 import { Tooltip } from "@/components/ui/Tooltip";
 import type { UsageStatsReport } from "@/types/ipc";
 import { SettingsPageHeader } from "./SettingsPageHeader";
 
-const HEATMAP_CELL_COLORS = [
-  "bg-[color-mix(in_srgb,var(--ui-bg-hover-solid)_65%,var(--ui-border-subtle)_35%)]",
-  "bg-[color-mix(in_srgb,var(--ui-accent)_28%,var(--ui-bg-surface))]",
-  "bg-[color-mix(in_srgb,var(--ui-accent)_50%,var(--ui-bg-surface))]",
-  "bg-[color-mix(in_srgb,var(--ui-accent)_74%,var(--ui-bg-surface))]",
-  "bg-accent",
-] as const;
+const DEFAULT_VISIBLE_MODELS = 8;
+const MAX_NAMED_SERIES = 6;
+
+const CARD_SHELL =
+  "rounded-[14px] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)]";
+const SEG_WRAP =
+  "inline-flex items-center rounded-[9px] border border-bd-subtle bg-surface p-0.5";
+
+function segBtnClass(active: boolean): string {
+  return `rounded-[7px] px-2.5 py-1 text-[11.5px] leading-none transition-colors cursor-pointer ${
+    active
+      ? "bg-elevated text-tx-primary font-medium shadow-xs"
+      : "text-tx-secondary hover:text-tx-primary"
+  }`;
+}
+
+interface KpiCardProps {
+  label: string;
+  value: string;
+  meta: string;
+  accentDot?: boolean;
+}
+
+const KpiCard: React.FC<KpiCardProps> = ({ label, value, meta, accentDot = false }) => (
+  <div className="min-w-0 rounded-[12px] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] px-4 py-3.5">
+    <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-tx-muted">
+      {accentDot && (
+        <span aria-hidden="true" className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+      )}
+      <span className="truncate">{label}</span>
+    </div>
+    <div className="mt-2 truncate text-[22px] font-semibold leading-none tracking-[-0.025em] text-tx-primary tabular-nums sm:text-[24px]">
+      {value}
+    </div>
+    <div className="mt-2 truncate text-[11px] leading-snug text-tx-muted tabular-nums">
+      {meta}
+    </div>
+  </div>
+);
+
+interface BucketPopoverProps {
+  bucket: ModelChartBucket;
+  side: "left" | "right";
+  chartMode: UsageChartMode;
+  locale: "zh-CN" | "en";
+  totalTokens: number;
+  totalCostUsd: number;
+  formatMore: (count: number) => string;
+}
+
+const BucketPopover: React.FC<BucketPopoverProps> = ({
+  bucket,
+  side,
+  chartMode,
+  locale,
+  totalTokens,
+  totalCostUsd,
+  formatMore,
+}) => {
+  const ordered = [...bucket.segments].sort((a, b) =>
+    chartMode === "cost" ? b.costUsd - a.costUsd : b.tokens - a.tokens
+  );
+  const top = ordered.slice(0, 5);
+  const hiddenCount = ordered.length - top.length;
+  const sideCls = side === "left" ? "right-full mr-2.5" : "left-full ml-2.5";
+
+  return (
+    <div
+      className={`pointer-events-none absolute top-2 z-30 w-[232px] rounded-[10px] border border-bd-strong bg-elevated px-3 py-2.5 dsw-shadow-popover ${sideCls}`}
+    >
+      <div className="mb-1.5 flex items-baseline justify-between gap-2 border-b border-bd-divider pb-1.5">
+        <span className="font-mono text-[11px] font-medium text-tx-primary">{bucket.label}</span>
+        <span className="font-mono text-[11px] text-tx-secondary tabular-nums">
+          {formatUsageTokens(totalTokens, locale)} · {formatUsageUsd(totalCostUsd, locale)}
+        </span>
+      </div>
+      <div className="space-y-1">
+        {top.map((seg) => {
+          const share =
+            chartMode === "cost"
+              ? totalCostUsd > 0 ? (seg.costUsd / totalCostUsd) * 100 : 0
+              : totalTokens > 0 ? (seg.tokens / totalTokens) * 100 : 0;
+          return (
+            <div key={seg.key} className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="inline-flex min-w-0 items-center gap-1.5">
+                <span
+                  aria-hidden="true"
+                  className="inline-block h-2 w-2 shrink-0 rounded-[2px]"
+                  style={{ backgroundColor: seg.color }}
+                />
+                <span className="truncate font-mono text-tx-secondary">{seg.label}</span>
+              </span>
+              <span className="shrink-0 font-mono text-tx-primary tabular-nums">
+                {chartMode === "cost"
+                  ? formatUsageUsd(seg.costUsd, locale)
+                  : chartMode === "share"
+                    ? `${share.toFixed(1)}%`
+                    : formatUsageTokens(seg.tokens, locale)}
+              </span>
+            </div>
+          );
+        })}
+        {hiddenCount > 0 && (
+          <div className="pt-0.5 text-right text-[10.5px] text-tx-muted">
+            {formatMore(hiddenCount)}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
 
 export const UsageSettings: React.FC = () => {
   const { locale, t } = useI18n();
@@ -30,20 +140,21 @@ export const UsageSettings: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [chartMode, setChartMode] = useState<UsageChartMode>("usage");
   const [granularity, setGranularity] = useState<UsageGranularity>("month");
-  const [hoveredCell, setHoveredCell] = useState<{
-    date: string;
-    tokens: number;
-    costUsd: number;
-    sessions: number;
-    turns: number;
-  } | null>(null);
+  const [sortBy, setSortBy] = useState<UsageModelSort>("tokens");
+  const [selectedSeriesKey, setSelectedSeriesKey] = useState<string | null>(null);
+  const [hoveredSeriesKey, setHoveredSeriesKey] = useState<string | null>(null);
   const [hoveredBucketKey, setHoveredBucketKey] = useState<string | null>(null);
+  const [hoveredBreakdownId, setHoveredBreakdownId] = useState<BreakdownItem["id"] | null>(null);
+  const [showAllModels, setShowAllModels] = useState(false);
+
   const reqSeqRef = useRef(0);
   const mountedRef = useRef(true);
 
   useEffect(() => {
     mountedRef.current = true;
-    return () => { mountedRef.current = false; };
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
   const loadUsage = useCallback(async () => {
@@ -52,13 +163,17 @@ export const UsageSettings: React.FC = () => {
     setError(null);
     try {
       const next = await api.systemGetUsageStats();
-      if (mountedRef.current && seq === reqSeqRef.current) setReport(next);
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        setReport(next);
+      }
     } catch (err) {
       if (mountedRef.current && seq === reqSeqRef.current) {
         setError(err instanceof Error ? err.message : String(err));
       }
     } finally {
-      if (mountedRef.current && seq === reqSeqRef.current) setLoading(false);
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -66,37 +181,68 @@ export const UsageSettings: React.FC = () => {
     void loadUsage();
   }, [loadUsage]);
 
-  const heatmap = useMemo(() => {
-    if (!report) return null;
-    return buildHeatmapGrid(report.daily, report.today, locale, 52);
-  }, [report, locale]);
-
   const modelChart = useMemo(() => {
     if (!report) return null;
-    return buildModelChartData(report, granularity, locale, 6, (count) =>
+    return buildModelChartData(report, granularity, locale, MAX_NAMED_SERIES, (count) =>
       t("usage.otherModels", { count })
     );
   }, [report, granularity, locale, t]);
 
+  // 刷新后若原先筛选的系列已不存在，则在派生阶段自动回退为全量视图。
+  const activeSelectedSeries = useMemo(() => {
+    if (!selectedSeriesKey || !modelChart) return null;
+    return modelChart.series.some((s) => s.key === selectedSeriesKey) ? selectedSeriesKey : null;
+  }, [selectedSeriesKey, modelChart]);
+
+  const topSeriesKeys = useMemo(() => {
+    if (!modelChart) return new Set<string>();
+    return new Set(modelChart.series.filter((s) => !s.isOther).map((s) => s.key));
+  }, [modelChart]);
+
+  const modelRows = useMemo(() => {
+    if (!report || !modelChart) return [];
+    return buildUsageModelRows(report, modelChart.seriesColorByKey, topSeriesKeys, sortBy);
+  }, [report, modelChart, topSeriesKeys, sortBy]);
+
   const breakdownItems = useMemo(() => {
     if (!report) return [];
-    return buildTokenBreakdownItems(report.breakdown);
+    return buildTokenBreakdownItems(report.breakdown).sort((a, b) => b.tokens - a.tokens);
   }, [report]);
 
-  const cardClass =
-    "rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] p-4";
-  const segWrap =
-    "inline-flex items-center rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-surface p-0.5";
-  const segBtn = (active: boolean) =>
-    `rounded-[calc(var(--ui-radius-pill)-2px)] px-2.5 py-0.5 text-[11.5px] transition-colors cursor-pointer ${
-      active
-        ? "bg-elevated text-tx-primary font-medium shadow-xs"
-        : "text-tx-secondary hover:text-tx-primary"
-    }`;
+  // 根据当前是否隔离了单个模型系列，动态计算柱状图桶值与纵轴上限。
+  const displayChart = useMemo(() => {
+    if (!modelChart) return null;
+    let maxTokens = 0;
+    let maxCost = 0;
+    let totalTokens = 0;
+    let totalCostUsd = 0;
+    const buckets = modelChart.buckets.map((bucket) => {
+      const segments = activeSelectedSeries
+        ? bucket.segments.filter((s) => s.key === activeSelectedSeries)
+        : bucket.segments;
+      const bTokens = segments.reduce((sum, s) => sum + s.tokens, 0);
+      const bCost = segments.reduce((sum, s) => sum + s.costUsd, 0);
+      totalTokens += bTokens;
+      totalCostUsd += bCost;
+      if (bTokens > maxTokens) maxTokens = bTokens;
+      if (bCost > maxCost) maxCost = bCost;
+      return {
+        ...bucket,
+        segments,
+        totalTokens: bTokens,
+        totalCostUsd: bCost,
+      };
+    });
+    return { buckets, maxTokens, maxCost, totalTokens, totalCostUsd };
+  }, [modelChart, activeSelectedSeries]);
+
+  const toggleSeriesFilter = useCallback((seriesKey: string) => {
+    setSelectedSeriesKey((prev) => (prev === seriesKey ? null : seriesKey));
+  }, []);
 
   if (loading && !report) {
     return (
-      <div className="flex h-56 items-center justify-center gap-2 text-[12.5px] text-tx-muted">
+      <div className="flex h-64 items-center justify-center gap-2 text-[12.5px] text-tx-muted">
         <Loader2 className="h-4 w-4 animate-spin" />
         <span>{t("usage.loading")}</span>
       </div>
@@ -105,12 +251,15 @@ export const UsageSettings: React.FC = () => {
 
   if (error && !report) {
     return (
-      <div className="flex items-center justify-between gap-3 rounded-[var(--ui-radius-card)] border border-danger/35 bg-danger-bg px-4 py-3 text-[12px] text-danger">
+      <div
+        role="alert"
+        className="flex items-center justify-between gap-3 rounded-[12px] border border-danger/35 bg-danger-bg px-4 py-3 text-[12px] text-danger"
+      >
         <span className="min-w-0 break-words">{error}</span>
         <button
           type="button"
           onClick={() => void loadUsage()}
-          className="inline-flex shrink-0 items-center gap-1 rounded-[var(--ui-radius-pill)] border border-danger/40 bg-elevated px-2.5 py-1 text-[11.5px] font-medium text-danger hover:bg-hover cursor-pointer"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-[8px] border border-danger/40 bg-elevated px-2.5 py-1 text-[11.5px] font-medium text-danger hover:bg-hover cursor-pointer"
         >
           <RefreshCw className="h-3 w-3" />
           <span>{t("usage.refresh")}</span>
@@ -119,442 +268,681 @@ export const UsageSettings: React.FC = () => {
     );
   }
 
-  if (!report || !heatmap || !modelChart) return null;
+  if (!report || !modelChart || !displayChart) return null;
 
-  // Nice rounded Y-axis ceiling for bar chart (tokens or USD cost)
-  const rawMax = Math.max(1, modelChart.maxBucketTokens);
-  const pow = Math.pow(10, Math.floor(Math.log10(rawMax)));
-  const niceMax = Math.ceil(rawMax / pow) * pow;
+  const totalInput = report.totalInputTokens ?? 0;
+  const totalOutput = report.totalOutputTokens ?? 0;
+  const totalCacheRead = report.totalCacheReadTokens ?? 0;
+  const totalCostUsd = report.totalCostUsd ?? 0;
+  const cacheHitRate = computeCacheHitRate(totalCacheRead, totalInput);
+  const avgCostPerMillion =
+    report.totalTokens > 0 && totalCostUsd > 0
+      ? (totalCostUsd / report.totalTokens) * 1_000_000
+      : null;
 
-  const rawMaxCost = Math.max(0.01, modelChart.maxBucketCostUsd);
-  const costPow = Math.pow(10, Math.floor(Math.log10(rawMaxCost)));
-  const niceMaxCost = Math.ceil((rawMaxCost / costPow) * 2) / 2 * costPow;
+  const ioSum = totalInput + totalOutput;
+  const inputSharePct = ioSum > 0 ? (totalInput / ioSum) * 100 : 0;
+  const outputSharePct = ioSum > 0 ? (totalOutput / ioSum) * 100 : 0;
 
+  const niceMaxTokens = computeNiceAxisCeiling(displayChart.maxTokens, 100);
+  const niceMaxCost = computeNiceAxisCeiling(displayChart.maxCost, 0.04);
   const yTicks =
     chartMode === "share"
       ? [100, 75, 50, 25, 0]
       : chartMode === "cost"
         ? [niceMaxCost, niceMaxCost * 0.75, niceMaxCost * 0.5, niceMaxCost * 0.25, 0]
-        : [niceMax, Math.round(niceMax * 0.75), Math.round(niceMax * 0.5), Math.round(niceMax * 0.25), 0];
+        : [
+            niceMaxTokens,
+            niceMaxTokens * 0.75,
+            niceMaxTokens * 0.5,
+            niceMaxTokens * 0.25,
+            0,
+          ];
 
-  // SVG Donut ring arc segments
-  const radius = 38;
-  const circumference = 2 * Math.PI * radius;
-  let cumulativeDash = 0;
-  const activeBreakdown = breakdownItems.filter((b) => b.tokens > 0);
+  const barMaxWidthClass =
+    granularity === "month"
+      ? "max-w-[52px]"
+      : granularity === "week"
+        ? "max-w-[30px]"
+        : "max-w-[24px]";
+
+  const windowLabel =
+    granularity === "day"
+      ? t("usage.window.day")
+      : granularity === "week"
+        ? t("usage.window.week")
+        : t("usage.window.month");
+
+  const activeBreakdown = breakdownItems.filter((item) => item.tokens > 0);
+  const visibleModelRows = showAllModels ? modelRows : modelRows.slice(0, DEFAULT_VISIBLE_MODELS);
+  const hasMoreModels = modelRows.length > DEFAULT_VISIBLE_MODELS;
+  const activeSeriesMeta = activeSelectedSeries
+    ? modelChart.series.find((s) => s.key === activeSelectedSeries)
+    : undefined;
 
   return (
-    <div className="max-w-[740px] space-y-6">
-      <SettingsPageHeader
-        title={t("usage.title")}
-        actions={
-          <button
-            type="button"
-            onClick={() => void loadUsage()}
-            disabled={loading}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-hover px-3 py-1.5 text-[11.5px] text-tx-secondary transition-colors hover:bg-hover-solid hover:text-tx-primary cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
-            <span>{t("usage.refresh")}</span>
-          </button>
-        }
-      />
-      <span className="block text-[11.5px] text-tx-muted tabular-nums">
-        {t("usage.summaryLine", {
-          days: String(report.activeDays),
-          sessions: String(report.totalSessions),
-          turns: String(report.totalTurns),
-        })}
-        {" · "}
-        {t("usage.costTotalLabel", { cost: formatUsd(report.totalCostUsd ?? 0) })}
-      </span>
+    <div className="w-full space-y-5">
+      {/* Header */}
+      <div>
+        <SettingsPageHeader
+          title={t("usage.title")}
+          actions={
+            <button
+              type="button"
+              onClick={() => void loadUsage()}
+              disabled={loading}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-[8px] border border-bd-subtle bg-surface px-3 py-1.5 text-[12px] font-medium text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} strokeWidth={1.6} />
+              <span>{t("usage.refresh")}</span>
+            </button>
+          }
+        />
+        <p className="mt-1.5 text-[12.5px] text-tx-muted">{t("usage.subtitle")}</p>
+      </div>
 
       {error && (
-        <div role="alert" className="rounded-[var(--ui-radius-card)] border border-danger/35 bg-danger-bg px-3 py-2 text-[12px] text-danger">
+        <div
+          role="alert"
+          className="rounded-[10px] border border-danger/35 bg-danger-bg px-3.5 py-2.5 text-[12px] text-danger"
+        >
           {error}
         </div>
       )}
 
-      {/* Card 1: Activity Heatmap */}
-      <section className={cardClass} aria-label={t("usage.heatmapTitle")}>
-        <div className="mb-2 flex items-center justify-between gap-2 text-[12px]">
-          <span className="font-medium text-tx-primary">{t("usage.heatmapTitle")}</span>
-          <span className="min-h-[16px] font-mono text-[11px] text-tx-muted tabular-nums">
-            {hoveredCell
-              ? `${hoveredCell.date} · ${formatUsageTokens(hoveredCell.tokens, locale)} tokens · ${formatUsd(hoveredCell.costUsd)} (${hoveredCell.turns} ${t("usage.turnsUnit")})`
-              : ""}
-          </span>
-        </div>
+      {/* KPI Strip */}
+      <section className="grid grid-cols-2 gap-3 sm:grid-cols-4" aria-label={t("usage.title")}>
+        <KpiCard
+          label={t("usage.kpi.totalTokens")}
+          value={formatUsageTokens(report.totalTokens, locale)}
+          meta={
+            ioSum > 0
+              ? t("usage.kpi.ioSplit", {
+                  input: formatUsageTokens(totalInput, locale),
+                  output: formatUsageTokens(totalOutput, locale),
+                })
+              : "—"
+          }
+          accentDot
+        />
+        <KpiCard
+          label={t("usage.kpi.totalCost")}
+          value={formatUsageUsd(totalCostUsd, locale)}
+          meta={
+            avgCostPerMillion !== null
+              ? t("usage.kpi.avgCostPerMillion", { rate: formatUsageUsd(avgCostPerMillion, locale) })
+              : t("usage.kpi.noPricing")
+          }
+        />
+        <KpiCard
+          label={t("usage.kpi.cacheHitRate")}
+          value={cacheHitRate !== null ? `${cacheHitRate.toFixed(1)}%` : "—"}
+          meta={
+            totalCacheRead > 0
+              ? t("usage.kpi.cacheReadSub", { tokens: formatUsageTokens(totalCacheRead, locale) })
+              : t("usage.kpi.noCacheData")
+          }
+        />
+        <KpiCard
+          label={t("usage.kpi.turns")}
+          value={formatUsageInteger(report.totalTurns, locale)}
+          meta={t("usage.kpi.sessionsAndDays", {
+            sessions: formatUsageInteger(report.totalSessions, locale),
+            days: formatUsageInteger(report.activeDays, locale),
+          })}
+        />
+      </section>
 
-        <div className="flex w-full flex-col gap-1.5">
-          <div className="flex items-stretch gap-1.5">
-            {/* Weekday labels (Mon, Wed, Fri) */}
-            <div className="grid shrink-0 grid-rows-7 gap-[2px] py-[3px] pr-1 text-[10px] leading-none text-tx-muted select-none">
-              <span />
-              <span className="flex items-center">{t("usage.weekday.mon")}</span>
-              <span />
-              <span className="flex items-center">{t("usage.weekday.wed")}</span>
-              <span />
-              <span className="flex items-center">{t("usage.weekday.fri")}</span>
-              <span />
-            </div>
-
-            {/* 52 weeks × 7 days fitting card width with breathing room for today's outline */}
-            <div
-              style={{ gridTemplateColumns: `repeat(${heatmap.weeks.length}, minmax(0, 1fr))` }}
-              className="grid min-w-0 flex-1 gap-[2px] p-[3px]"
-            >
-              {heatmap.weeks.map((col, wIdx) => (
-                <div key={wIdx} className="grid grid-rows-7 gap-[2px]">
-                  {col.map((cell) => (
-                    <Tooltip
-                      key={cell.date}
-                      disabled={cell.isFuture}
-                      delayMs={180}
-                      content={`${cell.date}: ${formatUsageTokens(cell.tokens, locale)} tokens · ${formatUsd(cell.costUsd)}`}
+      {report.totalTokens <= 0 ? (
+        <section
+          className={`${CARD_SHELL} flex flex-col items-center justify-center px-6 py-14 text-center`}
+        >
+          <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-[10px] border border-bd-subtle bg-surface text-tx-muted">
+            <BarChart3 className="h-5 w-5" strokeWidth={1.5} />
+          </div>
+          <p className="text-[13.5px] font-medium text-tx-primary">{t("usage.empty")}</p>
+          <p className="mt-1 max-w-[360px] text-[12px] text-tx-muted">{t("usage.emptyHint")}</p>
+        </section>
+      ) : (
+        <>
+          {/* Primary Hero Card: Model Distribution Stacked Trend Chart */}
+          <section className={`${CARD_SHELL} p-5 sm:p-6`} aria-label={t("usage.modelDistTitle")}>
+            <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-[14px] font-semibold text-tx-primary">
+                    {t("usage.modelDistTitle")}
+                  </h2>
+                  <span className="text-[11.5px] text-tx-muted">{windowLabel}</span>
+                  {activeSeriesMeta && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSeriesKey(null)}
+                      className="inline-flex items-center gap-1 rounded-[6px] border border-bd-subtle bg-surface px-2 py-0.5 text-[11px] text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer"
                     >
-                      <div
-                        role={cell.isFuture ? undefined : "button"}
-                        tabIndex={cell.isFuture ? -1 : 0}
-                        aria-label={cell.isFuture ? undefined : `${cell.date}: ${formatUsageTokens(cell.tokens, locale)} tokens, ${formatUsd(cell.costUsd)}`}
-                        onMouseEnter={() =>
-                          !cell.isFuture &&
-                          setHoveredCell({
-                            date: cell.date,
-                            tokens: cell.tokens,
-                            costUsd: cell.costUsd,
-                            sessions: cell.sessions,
-                            turns: cell.turns,
-                          })
-                        }
-                        onFocus={() =>
-                          !cell.isFuture &&
-                          setHoveredCell({
-                            date: cell.date,
-                            tokens: cell.tokens,
-                            costUsd: cell.costUsd,
-                            sessions: cell.sessions,
-                            turns: cell.turns,
-                          })
-                        }
-                        onMouseLeave={() => setHoveredCell(null)}
-                        onBlur={() => setHoveredCell(null)}
-                        className={`w-full aspect-square rounded-[2px] transition-opacity focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-1 focus-visible:outline-accent ${
-                          cell.isFuture
-                            ? "opacity-25 " + HEATMAP_CELL_COLORS[0]
-                            : HEATMAP_CELL_COLORS[cell.level]
-                        } ${cell.isToday ? "outline outline-1 outline-offset-1 outline-tx-primary" : ""}`}
+                      <span
+                        aria-hidden="true"
+                        className="inline-block h-1.5 w-1.5 rounded-full"
+                        style={{ backgroundColor: activeSeriesMeta.color }}
                       />
-                    </Tooltip>
+                      <span className="max-w-[140px] truncate font-mono">{activeSeriesMeta.label}</span>
+                      <X className="h-3 w-3 text-tx-muted" />
+                    </button>
+                  )}
+                </div>
+                <div className="mt-1 font-mono text-[12px] text-tx-secondary tabular-nums">
+                  {chartMode === "cost"
+                    ? `${t("usage.totalLabel")} ${formatUsageUsd(displayChart.totalCostUsd, locale)}`
+                    : `${t("usage.totalLabel")} ${formatUsageTokens(displayChart.totalTokens, locale)} · ${formatUsageUsd(displayChart.totalCostUsd, locale)}`}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className={SEG_WRAP} role="group" aria-label={t("usage.modeGroup")}>
+                  {(
+                    [
+                      { id: "usage", label: t("usage.mode.usage") },
+                      { id: "cost", label: t("usage.mode.cost") },
+                      { id: "share", label: t("usage.mode.share") },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-pressed={chartMode === item.id}
+                      onClick={() => setChartMode(item.id)}
+                      className={segBtnClass(chartMode === item.id)}
+                    >
+                      {item.label}
+                    </button>
                   ))}
                 </div>
-              ))}
-            </div>
-          </div>
 
-          {/* Month marks & intensity legend */}
-          <div className="flex items-center justify-between gap-2 pl-6 pt-0.5 text-[10.5px] text-tx-muted">
-            <div className="relative h-4 flex-1">
-              {heatmap.months.map((m) => (
-                <span
-                  key={`${m.weekIndex}-${m.label}`}
-                  style={{
-                    left: `${(m.weekIndex / heatmap.weeks.length) * 100}%`,
-                    transform: m.weekIndex >= heatmap.weeks.length - 4 ? "translateX(-100%)" : undefined,
-                  }}
-                  className="absolute top-0 whitespace-nowrap"
-                >
-                  {m.label}
-                </span>
-              ))}
-            </div>
-            <div className="flex shrink-0 items-center gap-1 text-[10.5px] text-tx-muted">
-              <span>{t("usage.less")}</span>
-              {HEATMAP_CELL_COLORS.map((cls, idx) => (
-                <span key={idx} className={`inline-block h-2.5 w-2.5 rounded-[2px] ${cls}`} />
-              ))}
-              <span>{t("usage.more")}</span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Card 2: Model Distribution */}
-      <section className={cardClass} aria-label={t("usage.modelDistTitle")}>
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-baseline gap-2.5">
-            <span className="text-[13px] font-semibold text-tx-primary">
-              {t("usage.modelDistTitle")}
-            </span>
-            <span className="text-[12px] text-tx-muted tabular-nums">
-              {chartMode === "cost"
-                ? `${t("usage.totalLabel")} ${formatUsd(report.totalCostUsd ?? 0)}`
-                : `${t("usage.totalLabel")} ${formatUsageTokens(report.totalTokens, locale)} · ${formatUsd(report.totalCostUsd ?? 0)}`}
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <div className={segWrap} role="group" aria-label={t("usage.modeGroup")}>
-              <button
-                type="button"
-                aria-pressed={chartMode === "usage"}
-                onClick={() => setChartMode("usage")}
-                className={segBtn(chartMode === "usage")}
-              >
-                {t("usage.mode.usage")}
-              </button>
-              <button
-                type="button"
-                aria-pressed={chartMode === "cost"}
-                onClick={() => setChartMode("cost")}
-                className={segBtn(chartMode === "cost")}
-              >
-                {t("usage.mode.cost")}
-              </button>
-              <button
-                type="button"
-                aria-pressed={chartMode === "share"}
-                onClick={() => setChartMode("share")}
-                className={segBtn(chartMode === "share")}
-              >
-                {t("usage.mode.share")}
-              </button>
-            </div>
-
-            <div className={segWrap} role="group" aria-label={t("usage.granularityGroup")}>
-              <button
-                type="button"
-                aria-pressed={granularity === "day"}
-                onClick={() => setGranularity("day")}
-                className={segBtn(granularity === "day")}
-              >
-                {t("usage.granularity.day")}
-              </button>
-              <button
-                type="button"
-                aria-pressed={granularity === "week"}
-                onClick={() => setGranularity("week")}
-                className={segBtn(granularity === "week")}
-              >
-                {t("usage.granularity.week")}
-              </button>
-              <button
-                type="button"
-                aria-pressed={granularity === "month"}
-                onClick={() => setGranularity("month")}
-                className={segBtn(granularity === "month")}
-              >
-                {t("usage.granularity.month")}
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Stacked bar chart with Y gridlines */}
-        <div className="relative flex gap-2.5">
-          {/* Y-axis ticks */}
-          <div className="flex h-[180px] flex-col justify-between pb-5 text-right font-mono text-[10.5px] text-tx-muted tabular-nums select-none">
-            {yTicks.map((tick, idx) => (
-              <span key={idx} className="leading-none">
-                {chartMode === "share"
-                  ? `${tick}%`
-                  : chartMode === "cost"
-                    ? tick === 0
-                      ? "$0"
-                      : formatUsd(tick)
-                    : formatUsageTokens(tick, locale)}
-              </span>
-            ))}
-          </div>
-
-          {/* Gridlines + Bars */}
-          <div className="relative flex-1">
-            <div className="relative h-[160px] border-b border-bd-subtle">
-              {[0, 25, 50, 75].map((pct) => (
-                <div
-                  key={pct}
-                  style={{ top: `${pct}%` }}
-                  className="pointer-events-none absolute inset-x-0 border-t border-bd-subtle/50"
-                />
-              ))}
-
-              <div className="relative z-10 flex h-full items-end justify-around gap-1.5 px-2">
-                {modelChart.buckets.map((bucket) => {
-                  const totalMetric =
-                    chartMode === "cost" ? bucket.totalCostUsd : bucket.totalTokens;
-                  const maxMetric = chartMode === "cost" ? niceMaxCost : niceMax;
-                  const totalHeightPct =
-                    totalMetric <= 0
-                      ? 0
-                      : chartMode === "share"
-                        ? 100
-                        : Math.max(2, (totalMetric / maxMetric) * 100);
-                  const isHovered = hoveredBucketKey === bucket.bucketKey;
-
-                  return (
-                    <div
-                      key={bucket.bucketKey}
-                      tabIndex={bucket.totalTokens > 0 || bucket.totalCostUsd > 0 ? 0 : undefined}
-                      onMouseEnter={() => setHoveredBucketKey(bucket.bucketKey)}
-                      onFocus={() => setHoveredBucketKey(bucket.bucketKey)}
-                      onMouseLeave={() => setHoveredBucketKey(null)}
-                      onBlur={() => setHoveredBucketKey(null)}
-                      className="relative flex h-full flex-1 flex-col items-center justify-end focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent"
+                <div className={SEG_WRAP} role="group" aria-label={t("usage.granularityGroup")}>
+                  {(
+                    [
+                      { id: "day", label: t("usage.granularity.day") },
+                      { id: "week", label: t("usage.granularity.week") },
+                      { id: "month", label: t("usage.granularity.month") },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-pressed={granularity === item.id}
+                      onClick={() => setGranularity(item.id)}
+                      className={segBtnClass(granularity === item.id)}
                     >
-                      {isHovered && (bucket.totalTokens > 0 || bucket.totalCostUsd > 0) && (
-                        <div className="pointer-events-none absolute -top-2 z-20 -translate-y-full whitespace-nowrap rounded-[var(--ui-radius-pill)] border border-bd-strong bg-elevated px-2.5 py-1 text-[10.5px] text-tx-primary dsw-shadow-popover">
-                          <span className="font-medium">{bucket.label}:</span>{" "}
-                          <span className="font-mono tabular-nums">
-                            {formatUsageTokens(bucket.totalTokens, locale)} · {formatUsd(bucket.totalCostUsd)}
-                          </span>
-                        </div>
-                      )}
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
 
-                      <div
-                        style={{ height: `${totalHeightPct}%` }}
-                        className={`flex w-full max-w-[34px] flex-col-reverse overflow-hidden rounded-t-[4px] transition-opacity ${
-                          isHovered ? "opacity-90" : ""
+            {/* Stacked Bar Plot */}
+            <div className="relative flex gap-3">
+              <div className="flex h-[212px] w-14 shrink-0 flex-col justify-between pb-6 text-right font-mono text-[10.5px] text-tx-muted tabular-nums select-none">
+                {yTicks.map((tick, idx) => (
+                  <span key={idx} className="leading-none">
+                    {chartMode === "share"
+                      ? `${Math.round(tick)}%`
+                      : chartMode === "cost"
+                        ? tick <= 0 ? "$0" : formatUsageUsd(tick, locale)
+                        : formatUsageTokens(tick, locale)}
+                  </span>
+                ))}
+              </div>
+
+              <div className="relative min-w-0 flex-1">
+                <div className="relative h-[188px] border-b border-bd-strong/70">
+                  {[0, 25, 50, 75].map((pct) => (
+                    <div
+                      key={pct}
+                      style={{ top: `${pct}%` }}
+                      className="pointer-events-none absolute inset-x-0 border-t border-bd-divider"
+                    />
+                  ))}
+
+                  <div className="relative z-10 flex h-full items-end justify-between gap-1.5 px-1 sm:gap-2 sm:px-2">
+                    {displayChart.buckets.map((bucket, idx) => {
+                      const totalMetric =
+                        chartMode === "cost" ? bucket.totalCostUsd : bucket.totalTokens;
+                      const maxMetric = chartMode === "cost" ? niceMaxCost : niceMaxTokens;
+                      const totalHeightPct =
+                        totalMetric <= 0
+                          ? 0
+                          : chartMode === "share"
+                            ? 100
+                            : Math.max(2, (totalMetric / maxMetric) * 100);
+                      const hasData = bucket.totalTokens > 0 || bucket.totalCostUsd > 0;
+                      const isHovered = hoveredBucketKey === bucket.bucketKey;
+                      const ratio =
+                        displayChart.buckets.length > 1
+                          ? idx / (displayChart.buckets.length - 1)
+                          : 0.5;
+                      const popoverSide = ratio >= 0.5 ? "left" : "right";
+
+                      return (
+                        <div
+                          key={bucket.bucketKey}
+                          tabIndex={hasData ? 0 : undefined}
+                          onMouseEnter={() => setHoveredBucketKey(bucket.bucketKey)}
+                          onFocus={() => setHoveredBucketKey(bucket.bucketKey)}
+                          onMouseLeave={() => setHoveredBucketKey(null)}
+                          onBlur={() => setHoveredBucketKey(null)}
+                          aria-label={
+                            hasData
+                              ? `${bucket.label}: ${formatUsageTokens(bucket.totalTokens, locale)}, ${formatUsageUsd(bucket.totalCostUsd, locale)}`
+                              : undefined
+                          }
+                          className={`relative flex h-full min-w-0 flex-1 flex-col items-center justify-end rounded-t-[6px] transition-colors focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent ${
+                            isHovered && hasData ? "z-30 bg-hover/40" : ""
+                          }`}
+                        >
+                          {isHovered && hasData && (
+                            <BucketPopover
+                              bucket={bucket}
+                              side={popoverSide}
+                              chartMode={chartMode}
+                              locale={locale}
+                              totalTokens={bucket.totalTokens}
+                              totalCostUsd={bucket.totalCostUsd}
+                              formatMore={(count) => t("usage.moreInBucket", { count })}
+                            />
+                          )}
+
+                          <div
+                            style={{ height: `${totalHeightPct}%` }}
+                            className={`flex w-full ${barMaxWidthClass} flex-col-reverse gap-[1px] overflow-hidden rounded-t-[5px]`}
+                          >
+                            {bucket.segments.map((seg) => {
+                              const segRatio =
+                                chartMode === "cost"
+                                  ? bucket.totalCostUsd > 0
+                                    ? (seg.costUsd / bucket.totalCostUsd) * 100
+                                    : 0
+                                  : bucket.totalTokens > 0
+                                    ? (seg.tokens / bucket.totalTokens) * 100
+                                    : 0;
+                              const dimmed =
+                                hoveredSeriesKey !== null && hoveredSeriesKey !== seg.key;
+                              return (
+                                <div
+                                  key={seg.key}
+                                  style={{
+                                    height: `${segRatio}%`,
+                                    backgroundColor: seg.color,
+                                  }}
+                                  className={`w-full transition-opacity duration-150 ${
+                                    dimmed ? "opacity-20" : "opacity-100"
+                                  }`}
+                                />
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* X-axis Labels */}
+                <div className="flex justify-between gap-1.5 px-1 pt-2 font-mono text-[10.5px] tabular-nums sm:gap-2 sm:px-2">
+                  {displayChart.buckets.map((bucket) => {
+                    const hasData = bucket.totalTokens > 0 || bucket.totalCostUsd > 0;
+                    return (
+                      <span
+                        key={bucket.bucketKey}
+                        className={`min-w-0 flex-1 truncate text-center ${
+                          hasData ? "text-tx-secondary" : "text-tx-muted/55"
                         }`}
                       >
-                        {bucket.segments.map((seg) => {
-                          const segRatio =
-                            chartMode === "cost"
-                              ? bucket.totalCostUsd > 0
-                                ? (seg.costUsd / bucket.totalCostUsd) * 100
-                                : 0
-                              : bucket.totalTokens > 0
-                                ? (seg.tokens / bucket.totalTokens) * 100
-                                : 0;
-                          const displayPct = chartMode === "cost" ? seg.costPct : seg.pct;
-                          return (
-                            <Tooltip
-                              key={seg.key}
-                              delayMs={180}
-                              content={`${seg.label}: ${formatUsageTokens(seg.tokens, locale)} · ${formatUsd(seg.costUsd)} (${displayPct.toFixed(1)}%)`}
-                            >
-                              <div
-                                style={{
-                                  height: `${segRatio}%`,
-                                  backgroundColor: seg.color,
-                                }}
-                                className="w-full border-t border-canvas/40 last:border-t-0"
-                              />
-                            </Tooltip>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })}
+                        {bucket.label}
+                      </span>
+                    );
+                  })}
+                </div>
               </div>
             </div>
 
-            {/* X-axis labels */}
-            <div className="flex justify-around gap-1.5 px-2 pt-1.5 text-[10.5px] text-tx-muted">
-              {modelChart.buckets.map((bucket) => (
-                <span key={bucket.bucketKey} className="flex-1 truncate text-center">
-                  {bucket.label}
-                </span>
-              ))}
-            </div>
-          </div>
-        </div>
+            {/* Interactive Model ID Legend */}
+            {modelChart.series.length > 0 && (
+              <div className="mt-5 border-t border-bd-divider pt-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  {modelChart.series.map((s) => {
+                    const isSelected = activeSelectedSeries === s.key;
+                    const isDimmed =
+                      (activeSelectedSeries !== null && !isSelected) ||
+                      (hoveredSeriesKey !== null && hoveredSeriesKey !== s.key);
+                    return (
+                      <button
+                        key={s.key}
+                        type="button"
+                        aria-pressed={isSelected}
+                        title={s.displayName ? `${s.label} (${s.displayName})` : s.label}
+                        onClick={() => toggleSeriesFilter(s.key)}
+                        onMouseEnter={() => setHoveredSeriesKey(s.key)}
+                        onFocus={() => setHoveredSeriesKey(s.key)}
+                        onMouseLeave={() => setHoveredSeriesKey(null)}
+                        onBlur={() => setHoveredSeriesKey(null)}
+                        className={`inline-flex max-w-full items-center gap-1.5 rounded-[8px] border px-2.5 py-1 text-[11.5px] transition-[background-color,border-color,opacity] duration-150 cursor-pointer ${
+                          isSelected
+                            ? "border-bd-strong bg-elevated text-tx-primary"
+                            : "border-bd-divider bg-surface/50 text-tx-secondary hover:border-bd-subtle hover:bg-hover/60 hover:text-tx-primary"
+                        } ${isDimmed ? "opacity-45" : "opacity-100"}`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="inline-block h-2 w-2 shrink-0 rounded-[2px]"
+                          style={{ backgroundColor: s.color }}
+                        />
+                        <span className={`truncate ${s.isOther ? "" : "font-mono"}`}>{s.label}</span>
+                        <span className="shrink-0 font-mono text-[11px] text-tx-muted tabular-nums">
+                          {formatUsageTokens(s.totalTokens, locale)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="mt-2.5 text-[11px] text-tx-muted">
+                  {activeSelectedSeries ? (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSeriesKey(null)}
+                      className="text-tx-secondary underline underline-offset-2 hover:text-tx-primary cursor-pointer"
+                    >
+                      {t("usage.clearFilter")}
+                    </button>
+                  ) : (
+                    t("usage.legendHint")
+                  )}
+                </p>
+              </div>
+            )}
+          </section>
 
-        {/* Model legend */}
-        {modelChart.series.length > 0 ? (
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-[11.5px]">
-            {modelChart.series.map((s) => (
-              <div key={s.key} className="inline-flex items-center gap-1.5">
-                <span
-                  style={{ backgroundColor: s.color }}
-                  className="inline-block h-2.5 w-2.5 shrink-0 rounded-[3px]"
-                />
-                <span className="text-tx-secondary">{s.label}</span>
-                <span className="font-medium text-tx-primary tabular-nums">
-                  {formatUsageTokens(s.totalTokens, locale)} · {formatUsd(s.totalCostUsd)}
+          {/* Ranked Model ID Ledger Table */}
+          <section className={`${CARD_SHELL} overflow-hidden`} aria-label={t("usage.table.title")}>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-bd-divider px-5 py-4 sm:px-6">
+              <div className="flex items-baseline gap-2.5">
+                <h2 className="text-[14px] font-semibold text-tx-primary">
+                  {t("usage.table.title")}
+                </h2>
+                <span className="text-[11.5px] text-tx-muted tabular-nums">
+                  {t("usage.table.count", { count: formatUsageInteger(modelRows.length, locale) })}
                 </span>
               </div>
-            ))}
-          </div>
-        ) : (
-          <div className="mt-3 text-center text-[11.5px] text-tx-muted">{t("usage.empty")}</div>
-        )}
-      </section>
 
-      {/* Card 3: Token Breakdown Donut */}
-      <section className={cardClass} aria-label={t("usage.tokenStatsTitle")}>
-        <div className="mb-3 flex items-center gap-2 text-[13px] font-semibold text-tx-primary">
-          <Database className="h-3.5 w-3.5 text-tx-tertiary" strokeWidth={1.6} />
-          <span>{t("usage.tokenStatsTitle")}</span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-6">
-          {/* SVG Donut Chart */}
-          <div className="relative flex h-[108px] w-[108px] shrink-0 items-center justify-center">
-            <svg viewBox="0 0 100 100" shapeRendering="geometricPrecision" className="h-full w-full">
-              <circle
-                cx="50"
-                cy="50"
-                r={radius}
-                fill="none"
-                stroke="var(--dsw-bg-active)"
-                strokeWidth="12"
-              />
-              <g transform="rotate(-90 50 50)">
-                {activeBreakdown.map((item) => {
-                  const segLen = (item.pct / 100) * circumference;
-                  const dashOffset = -cumulativeDash;
-                  cumulativeDash += segLen;
-                  return (
-                    <circle
-                      key={item.id}
-                      cx="50"
-                      cy="50"
-                      r={radius}
-                      fill="none"
-                      stroke={item.color}
-                      strokeWidth="12"
-                      strokeDasharray={`${segLen} ${circumference}`}
-                      strokeDashoffset={dashOffset}
-                    />
-                  );
-                })}
-              </g>
-            </svg>
-            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
-              <span className="text-[12.5px] font-semibold leading-tight text-tx-primary tabular-nums">
-                {formatUsageTokens(report.totalTokens, locale)}
-              </span>
-              <span className="text-[10px] text-tx-muted">{t("usage.totalLabel")}</span>
+              <div className={SEG_WRAP} role="group" aria-label={t("usage.table.sortGroup")}>
+                {(
+                  [
+                    { id: "tokens", label: t("usage.table.sort.tokens") },
+                    { id: "cost", label: t("usage.table.sort.cost") },
+                    { id: "turns", label: t("usage.table.sort.turns") },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-pressed={sortBy === item.id}
+                    onClick={() => setSortBy(item.id)}
+                    className={segBtnClass(sortBy === item.id)}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
 
-          {/* 4x2 Categories Grid */}
-          <div className="grid min-w-0 flex-1 grid-cols-2 gap-x-5 gap-y-2.5 sm:grid-cols-4">
-            {breakdownItems.map((item) => (
-              <div key={item.id} className="min-w-0">
-                <div className="flex items-center justify-between gap-1.5 text-[11.5px]">
-                  <span className="inline-flex min-w-0 items-center gap-1.5">
-                    <span
-                      style={{ backgroundColor: item.color }}
-                      className="inline-block h-2.5 w-2.5 shrink-0 rounded-[3px]"
-                    />
-                    <span className="truncate font-medium text-tx-primary">
-                      {t(item.labelKey)}
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[560px] border-collapse text-left">
+                <thead>
+                  <tr className="border-b border-bd-divider bg-surface/40 text-[11px] font-medium text-tx-muted">
+                    <th scope="col" className="py-2.5 pl-5 pr-3 sm:pl-6">
+                      {t("usage.table.colModelId")}
+                    </th>
+                    <th
+                      scope="col"
+                      aria-sort={sortBy === "tokens" ? "descending" : "none"}
+                      className="w-[200px] px-3 py-2.5"
+                    >
+                      {t("usage.table.colUsage")}
+                    </th>
+                    <th scope="col" className="px-3 py-2.5 text-right">
+                      {t("usage.table.colCacheHit")}
+                    </th>
+                    <th
+                      scope="col"
+                      aria-sort={sortBy === "turns" ? "descending" : "none"}
+                      className="px-3 py-2.5 text-right"
+                    >
+                      {t("usage.table.colTurns")}
+                    </th>
+                    <th
+                      scope="col"
+                      aria-sort={sortBy === "cost" ? "descending" : "none"}
+                      className="py-2.5 pl-3 pr-5 text-right sm:pr-6"
+                    >
+                      {t("usage.table.colCost")}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleModelRows.map((row) => {
+                    const isSelected = activeSelectedSeries === row.seriesKey;
+                    const rowTooltip = `${t("usage.kpi.ioSplit", {
+                      input: formatUsageTokens(row.inputTokens, locale),
+                      output: formatUsageTokens(row.outputTokens, locale),
+                    })}${row.cacheReadTokens > 0 ? ` · ${t("usage.kpi.cacheReadSub", { tokens: formatUsageTokens(row.cacheReadTokens, locale) })}` : ""}`;
+
+                    return (
+                      <tr
+                        key={row.modelKey}
+                        tabIndex={0}
+                        title={rowTooltip}
+                        aria-selected={isSelected}
+                        onClick={() => toggleSeriesFilter(row.seriesKey)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            toggleSeriesFilter(row.seriesKey);
+                          }
+                        }}
+                        onMouseEnter={() => setHoveredSeriesKey(row.seriesKey)}
+                        onFocus={() => setHoveredSeriesKey(row.seriesKey)}
+                        onMouseLeave={() => setHoveredSeriesKey(null)}
+                        onBlur={() => setHoveredSeriesKey(null)}
+                        className={`border-b border-bd-divider last:border-b-0 transition-colors cursor-pointer focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-accent ${
+                          isSelected ? "bg-hover/70" : "hover:bg-hover/40"
+                        }`}
+                      >
+                        <td className="py-3 pl-5 pr-3 sm:pl-6">
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <span
+                              aria-hidden="true"
+                              className="inline-block h-2.5 w-2.5 shrink-0 rounded-[3px]"
+                              style={{ backgroundColor: row.color }}
+                            />
+                            <div className="min-w-0">
+                              <div className="truncate font-mono text-[12px] font-medium text-tx-primary">
+                                {row.modelId}
+                              </div>
+                              {row.displayName && (
+                                <div className="truncate text-[11px] text-tx-muted">
+                                  {row.displayName}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-3 py-3">
+                          <div className="flex items-baseline justify-between gap-2 font-mono text-[12px] tabular-nums">
+                            <span className="font-medium text-tx-primary">
+                              {formatUsageTokens(row.totalTokens, locale)}
+                            </span>
+                            <span className="text-[11px] text-tx-muted">
+                              {row.sharePct.toFixed(1)}%
+                            </span>
+                          </div>
+                          <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--ui-track)]">
+                            <div
+                              style={{
+                                width: `${Math.max(row.totalTokens > 0 ? 1.5 : 0, row.sharePct)}%`,
+                                backgroundColor: row.color,
+                              }}
+                              className="h-full rounded-full"
+                            />
+                          </div>
+                        </td>
+                        <td className="px-3 py-3 text-right font-mono text-[12px] text-tx-secondary tabular-nums">
+                          {row.cacheHitRate !== null ? `${row.cacheHitRate.toFixed(1)}%` : "—"}
+                        </td>
+                        <td className="px-3 py-3 text-right font-mono text-[12px] text-tx-secondary tabular-nums">
+                          {formatUsageInteger(row.turns, locale)}
+                        </td>
+                        <td className="py-3 pl-3 pr-5 text-right sm:pr-6">
+                          <div className="font-mono text-[12px] font-medium text-tx-primary tabular-nums">
+                            {formatUsageUsd(row.costUsd, locale)}
+                          </div>
+                          {row.costPerMillionUsd !== null && (
+                            <div className="mt-0.5 font-mono text-[10.5px] text-tx-muted tabular-nums">
+                              {t("usage.table.ratePerMillion", {
+                                rate: formatUsageUsd(row.costPerMillionUsd, locale),
+                              })}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {hasMoreModels && (
+              <div className="border-t border-bd-divider">
+                <button
+                  type="button"
+                  onClick={() => setShowAllModels((prev) => !prev)}
+                  className="flex w-full items-center justify-center gap-1.5 py-2.5 text-[12px] font-medium text-tx-secondary transition-colors hover:bg-hover/40 hover:text-tx-primary cursor-pointer"
+                >
+                  {showAllModels ? (
+                    <>
+                      <ChevronUp className="h-3.5 w-3.5" />
+                      <span>{t("usage.table.collapse", { count: DEFAULT_VISIBLE_MODELS })}</span>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="h-3.5 w-3.5" />
+                      <span>{t("usage.table.showAll", { count: modelRows.length })}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+          </section>
+
+          {/* Token Composition Card (Horizontal Stacked Bar + Sorted Grid) */}
+          <section className={`${CARD_SHELL} p-5 sm:p-6`} aria-label={t("usage.tokenStatsTitle")}>
+            <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+              <div className="flex flex-wrap items-baseline gap-2.5">
+                <h2 className="text-[14px] font-semibold text-tx-primary">
+                  {t("usage.tokenStatsTitle")}
+                </h2>
+                <span className="font-mono text-[11.5px] text-tx-muted tabular-nums">
+                  {t("usage.totalLabel")} {formatUsageTokens(report.totalTokens, locale)}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-tx-muted tabular-nums">
+                {ioSum > 0 && (
+                  <>
+                    <span className="font-mono">
+                      {t("usage.tokenIoSummary", {
+                        input: inputSharePct.toFixed(1),
+                        output: outputSharePct.toFixed(1),
+                      })}
                     </span>
-                  </span>
-                  <span className="shrink-0 font-mono text-[11px] font-medium text-tx-primary tabular-nums">
-                    {item.pct.toFixed(1)}%
-                  </span>
-                </div>
-                <div className="mt-0.5 pl-4 font-mono text-[10.5px] text-tx-muted tabular-nums">
-                  ≈{formatUsageTokens(item.tokens, locale)}
-                </div>
+                    <span aria-hidden="true">·</span>
+                  </>
+                )}
+                <span>{t("usage.tokenBreakdownHint")}</span>
               </div>
-            ))}
-          </div>
-        </div>
-      </section>
+            </div>
+
+            {/* Proportional Stacked Bar */}
+            <div className="flex h-3.5 w-full gap-[2px] overflow-hidden rounded-[6px] bg-[var(--ui-track)]">
+              {activeBreakdown.map((item) => {
+                const dimmed =
+                  hoveredBreakdownId !== null && hoveredBreakdownId !== item.id;
+                return (
+                  <Tooltip
+                    key={item.id}
+                    delayMs={120}
+                    content={`${t(item.labelKey)}: ${formatUsageTokens(item.tokens, locale)} (${item.pct.toFixed(1)}%)`}
+                  >
+                    <div
+                      onMouseEnter={() => setHoveredBreakdownId(item.id)}
+                      onMouseLeave={() => setHoveredBreakdownId(null)}
+                      style={{
+                        flexGrow: Math.max(0.0001, item.pct),
+                        flexBasis: 0,
+                        minWidth: "3px",
+                        backgroundColor: item.color,
+                      }}
+                      className={`h-full transition-opacity duration-150 ${
+                        dimmed ? "opacity-25" : "opacity-100"
+                      }`}
+                    />
+                  </Tooltip>
+                );
+              })}
+            </div>
+
+            {/* Sorted Breakdown Tiles */}
+            <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+              {breakdownItems.map((item) => {
+                const isActive = hoveredBreakdownId === item.id;
+                const dimmed = hoveredBreakdownId !== null && !isActive;
+                return (
+                  <div
+                    key={item.id}
+                    tabIndex={0}
+                    onMouseEnter={() => setHoveredBreakdownId(item.id)}
+                    onFocus={() => setHoveredBreakdownId(item.id)}
+                    onMouseLeave={() => setHoveredBreakdownId(null)}
+                    onBlur={() => setHoveredBreakdownId(null)}
+                    className={`min-w-0 rounded-[10px] border px-3 py-2.5 transition-[background-color,border-color,opacity] duration-150 focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent ${
+                      isActive
+                        ? "border-bd-strong bg-hover/55"
+                        : "border-bd-divider bg-surface/35"
+                    } ${dimmed ? "opacity-50" : "opacity-100"}`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5 text-[11.5px]">
+                      <span className="inline-flex min-w-0 items-center gap-1.5">
+                        <span
+                          aria-hidden="true"
+                          className="inline-block h-2 w-2 shrink-0 rounded-[2px]"
+                          style={{ backgroundColor: item.color }}
+                        />
+                        <span className="truncate font-medium text-tx-primary">
+                          {t(item.labelKey)}
+                        </span>
+                      </span>
+                      <span className="shrink-0 font-mono text-[11px] font-medium text-tx-primary tabular-nums">
+                        {item.pct.toFixed(1)}%
+                      </span>
+                    </div>
+                    <div className="mt-1 pl-3.5 font-mono text-[11px] text-tx-muted tabular-nums">
+                      {formatUsageTokens(item.tokens, locale)}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        </>
+      )}
     </div>
   );
 };
