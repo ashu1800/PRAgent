@@ -82,6 +82,7 @@ import {
   createSessionModelActions,
   getSessionModelConfigSeq,
 } from "@/stores/sessionModelActions";
+import { createSessionPlanActions } from "@/stores/sessionPlanActions";
 import { useSubagentStore } from "@/stores/useSubagentStore";
 import { useTimelineUiStore } from "@/stores/useTimelineUiStore";
 import {
@@ -377,6 +378,21 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       ),
     setLastModelChoice: (provider, modelId, level) =>
       useAppStore.getState().setLastModelChoice(provider, modelId, level),
+  }),
+  ...createSessionPlanActions({
+    api,
+    getCurrent: () => get().current,
+    getDraftPlanMode: () => get().draftPlanMode,
+    setDraftPlanMode: (enabled) => set({ draftPlanMode: enabled }),
+    updatePlanMode: (sessionId, enabled) =>
+      set((state) =>
+        updateSessionRun(
+          state,
+          sessionId,
+          (rs) => updatePlanMode(rs, enabled),
+          (current) => ({ ...current, planMode: enabled })
+        )
+      ),
   }),
   ...createSessionTimelineActions({
     api,
@@ -710,30 +726,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         : {}
     );
     await get().loadSessionList();
-  },
-
-  async setPlanMode(enabled) {
-    const cur = get().current;
-    if (!cur) {
-      set({ draftPlanMode: enabled });
-      return enabled;
-    }
-    const next = await api.agentSetPlanMode(cur.sessionId, enabled);
-    set((s) =>
-      updateSessionRun(
-        s,
-        cur.sessionId,
-        (rs) => (next ? rs : { ...rs, pendingPlanReview: null }),
-        (c) => ({ ...c, planMode: next })
-      )
-    );
-    return next;
-  },
-
-  async togglePlanMode() {
-    const cur = get().current;
-    const currentFlag = cur ? cur.planMode : get().draftPlanMode;
-    return get().setPlanMode(!currentFlag);
   },
 
   async resolvePlanReview(approved, feedback) {

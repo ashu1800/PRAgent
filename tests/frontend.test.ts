@@ -156,6 +156,7 @@ import { createSessionTimelineActions } from "../src/stores/sessionTimelineActio
 import { BUILTIN_TIMELINE_PLUGIN_ID, listBuiltinPlugins, mergeBuiltinPlugins, setBuiltinPluginEnabled } from "../src/lib/plugins.ts";
 import { createSubagentActions, type SubagentStoreState } from "../src/stores/subagentActions.ts";
 import { createSessionModelActions } from "../src/stores/sessionModelActions.ts";
+import { createSessionPlanActions } from "../src/stores/sessionPlanActions.ts";
 import {
   createTimelineUiActions,
   DEFAULT_TIMELINE_UI,
@@ -1722,6 +1723,121 @@ describe("session model actions", () => {
       thinkingLevel: "xhigh",
     });
     assert.deepEqual(harness.preferences, [["provider-a", "model-a", "xhigh"]]);
+  });
+});
+
+describe("session plan actions", () => {
+  function createHarness() {
+    let current: { sessionId: string; planMode: boolean } | null = {
+      sessionId: "first",
+      planMode: false,
+    };
+    let draftPlanMode = false;
+    const calls: Array<[string, boolean]> = [];
+    const updates: Array<[string, boolean]> = [];
+    const pendingReviews: Record<string, string | null> = {
+      first: "review-1",
+      second: "review-2",
+    };
+    let resolvePlanMode: ((enabled: boolean) => void) | undefined;
+    const actions = createSessionPlanActions({
+      api: {
+        agentSetPlanMode: (sessionId, enabled) => {
+          calls.push([sessionId, enabled]);
+          return new Promise<boolean>((resolve) => { resolvePlanMode = resolve; });
+        },
+      },
+      getCurrent: () => current,
+      getDraftPlanMode: () => draftPlanMode,
+      setDraftPlanMode: (enabled) => { draftPlanMode = enabled; },
+      updatePlanMode: (sessionId, enabled) => {
+        updates.push([sessionId, enabled]);
+        if (!enabled) pendingReviews[sessionId] = null;
+        if (current?.sessionId === sessionId) current = { ...current, planMode: enabled };
+      },
+    });
+    return {
+      actions,
+      calls,
+      updates,
+      pendingReviews,
+      getCurrent: () => current,
+      getDraftPlanMode: () => draftPlanMode,
+      setCurrent: (next: typeof current) => { current = next; },
+      setDraftPlanMode: (enabled: boolean) => { draftPlanMode = enabled; },
+      resolvePlanMode: (enabled: boolean) => resolvePlanMode?.(enabled),
+    };
+  }
+
+  it("updates only the draft plan mode without a current session", async () => {
+    const harness = createHarness();
+    harness.setCurrent(null);
+
+    assert.equal(await harness.actions.setPlanMode(true), true);
+
+    assert.equal(harness.getDraftPlanMode(), true);
+    assert.deepEqual(harness.calls, []);
+    assert.deepEqual(harness.updates, []);
+  });
+
+  it("applies the plan mode returned by the RPC to the requesting session", async () => {
+    const harness = createHarness();
+
+    const pending = harness.actions.setPlanMode(true);
+    assert.deepEqual(harness.calls, [["first", true]]);
+    harness.resolvePlanMode(true);
+
+    assert.equal(await pending, true);
+    assert.deepEqual(harness.updates, [["first", true]]);
+    assert.equal(harness.getCurrent()?.planMode, true);
+    assert.equal(harness.pendingReviews.first, "review-1");
+  });
+
+  it("clears the pending plan review when the RPC returns false", async () => {
+    const harness = createHarness();
+
+    const pending = harness.actions.setPlanMode(false);
+    harness.resolvePlanMode(false);
+
+    assert.equal(await pending, false);
+    assert.deepEqual(harness.updates, [["first", false]]);
+    assert.equal(harness.pendingReviews.first, null);
+    assert.equal(harness.pendingReviews.second, "review-2");
+    assert.equal(harness.getCurrent()?.planMode, false);
+  });
+
+  it("toggles from the current session plan mode", async () => {
+    const harness = createHarness();
+    harness.setCurrent({ sessionId: "first", planMode: true });
+
+    const pending = harness.actions.togglePlanMode();
+    assert.deepEqual(harness.calls, [["first", false]]);
+    harness.resolvePlanMode(false);
+
+    assert.equal(await pending, false);
+    assert.equal(harness.getCurrent()?.planMode, false);
+  });
+
+  it("toggles the draft plan mode when there is no current session", async () => {
+    const harness = createHarness();
+    harness.setCurrent(null);
+    harness.setDraftPlanMode(true);
+
+    assert.equal(await harness.actions.togglePlanMode(), false);
+    assert.equal(harness.getDraftPlanMode(), false);
+    assert.deepEqual(harness.calls, []);
+  });
+
+  it("keeps a late response scoped to the session that started the request", async () => {
+    const harness = createHarness();
+    const pending = harness.actions.setPlanMode(true);
+    harness.setCurrent({ sessionId: "second", planMode: false });
+
+    harness.resolvePlanMode(true);
+
+    assert.equal(await pending, true);
+    assert.deepEqual(harness.updates, [["first", true]]);
+    assert.deepEqual(harness.getCurrent(), { sessionId: "second", planMode: false });
   });
 });
 
