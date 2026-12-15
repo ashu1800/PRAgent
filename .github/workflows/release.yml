@@ -152,6 +152,8 @@ jobs:
       # Pin verification to the tag being released for both dispatch and push
       # entries; the reusable CI checks out this exact ref.
       ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+      # Project rule: release gating must not run browser E2E on GitHub.
+      skip_browser_e2e: true
 
   decide-build:
     name: Decide Whether a Rebuild Is Needed

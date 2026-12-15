@@ -363,6 +363,7 @@ describe("release workflow coordination", () => {
       "utf8"
     );
     assert.match(workflow, /uses:\s*\.\/\.github\/workflows\/ci\.yml/);
+    assert.match(workflow, /verify-source:[\s\S]*?skip_browser_e2e:\s*true/);
     assert.match(
       workflow,
       /publish-tauri:[\s\S]*?needs:\s*\[verify-signing-key, verify-source, decide-build\]/
@@ -671,6 +672,21 @@ describe("CI workflow guardrails", () => {
     assert.match(ci, /pnpm exec playwright install --with-deps chromium/);
     assert.match(ci, /pnpm test:e2e/);
     assert.match(ci, /pnpm test:visual/);
+  });
+
+  it("allows release gating to skip all GitHub browser E2E jobs", () => {
+    assert.match(ci, /skip_browser_e2e:[\s\S]*?type:\s*boolean[\s\S]*?default:\s*false/);
+    const skipGuard = /if:\s*\$\{\{\s*github\.event_name != 'workflow_call' \|\| !inputs\.skip_browser_e2e\s*\}\}/;
+    assert.match(ci, /e2e:[\s\S]*?name:\s*Browser E2E \(Playwright\)[\s\S]*?if:/);
+    assert.equal((ci.match(new RegExp(skipGuard.source, "g")) ?? []).length, 2);
+
+    const workflow = fs.readFileSync(
+      new URL("../.github/workflows/release.yml", import.meta.url),
+      "utf8"
+    );
+    assert.match(workflow, /verify-source:[\s\S]*?skip_browser_e2e:\s*true/);
+    const rules = fs.readFileSync(new URL("../AGENTS.md", import.meta.url), "utf8");
+    assert.match(rules, /发布新版本时禁止在 GitHub Actions 上运行 E2E 测试/);
   });
 
   it("runs Windows-critical browser E2E smoke tests", () => {
