@@ -676,9 +676,8 @@ describe("CI workflow guardrails", () => {
 
   it("allows release gating to skip all GitHub browser E2E jobs", () => {
     assert.match(ci, /skip_browser_e2e:[\s\S]*?type:\s*boolean[\s\S]*?default:\s*false/);
-    const skipGuard = /if:\s*\$\{\{\s*github\.event_name != 'workflow_call' \|\| !inputs\.skip_browser_e2e\s*\}\}/;
-    assert.match(ci, /e2e:[\s\S]*?name:\s*Browser E2E \(Playwright\)[\s\S]*?if:/);
-    assert.equal((ci.match(new RegExp(skipGuard.source, "g")) ?? []).length, 2);
+    assert.match(ci, /e2e:[\s\S]*?name:\s*Browser E2E \(Playwright\)[\s\S]*?if:\s*\$\{\{\s*!inputs\.skip_browser_e2e\s*\}\}/);
+    assert.match(ci, /windows-e2e-smoke:[\s\S]*?name:\s*Windows Browser E2E Smoke \(Playwright\)[\s\S]*?if:\s*\$\{\{\s*!inputs\.skip_browser_e2e\s*\}\}/);
 
     const workflow = fs.readFileSync(
       new URL("../.github/workflows/release.yml", import.meta.url),
