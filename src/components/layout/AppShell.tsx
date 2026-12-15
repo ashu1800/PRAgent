@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useState } from "react";
+import React, { lazy, Suspense, useEffect, useLayoutEffect, useState } from "react";
 import { DEFAULT_HOTKEYS, type HotkeyAction, useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -62,7 +62,7 @@ export const AppShell: React.FC = () => {
     }
   }, [sessionPath, recordSessionVisit]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const resolved: Record<HotkeyAction, string> = {
       ...DEFAULT_HOTKEYS,
       ...(hotkeys as Partial<Record<HotkeyAction, string>>),

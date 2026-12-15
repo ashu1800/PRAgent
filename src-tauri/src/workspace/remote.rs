@@ -1574,7 +1574,12 @@ for line in sys.stdin:
             b"test-password"
         );
         server.await.unwrap();
-        assert!(TokioTcpStream::connect(address).await.is_err());
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), read_async_frame(&mut client, 1023),)
+                .await
+                .expect("askpass server should close the connection after one response")
+                .is_err()
+        );
     }
 
     #[test]
