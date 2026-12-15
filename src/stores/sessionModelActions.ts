@@ -17,7 +17,7 @@ interface SessionModelActionDependencies {
   getCurrent: () => SessionModelState | null;
   setCurrentModel: (
     sessionId: string,
-    model: Pick<SessionModelState, "activeProvider" | "activeModelId" | "thinkingLevel">
+    model: Partial<Pick<SessionModelState, "activeProvider" | "activeModelId" | "thinkingLevel">>
   ) => void;
   setLastModelChoice: (provider: string, modelId: string, level: ThinkingLevel) => void;
 }
@@ -61,11 +61,7 @@ export function createSessionModelActions({
       await api.agentSetThinking(current.sessionId, level);
       if (seq !== modelConfigSeq || getCurrent()?.sessionId !== current.sessionId) return;
       setLastModelChoice(current.activeProvider, current.activeModelId, level);
-      setCurrentModel(current.sessionId, {
-        activeProvider: current.activeProvider,
-        activeModelId: current.activeModelId,
-        thinkingLevel: level,
-      });
+      setCurrentModel(current.sessionId, { thinkingLevel: level });
     },
   };
 }

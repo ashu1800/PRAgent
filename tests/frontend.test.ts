@@ -1701,6 +1701,28 @@ describe("session model actions", () => {
     });
     assert.deepEqual(harness.preferences, [["provider-b", "model-b", "low"]]);
   });
+
+  it("does not overwrite a newer model while applying a thinking change", async () => {
+    const harness = createHarness();
+    const change = harness.actions.setThinkingLevel("xhigh");
+    harness.setCurrent({
+      sessionId: "first",
+      activeProvider: "provider-b",
+      activeModelId: "model-b",
+      thinkingLevel: "medium",
+    });
+
+    harness.resolveThinking();
+    await change;
+
+    assert.deepEqual(harness.getCurrent(), {
+      sessionId: "first",
+      activeProvider: "provider-b",
+      activeModelId: "model-b",
+      thinkingLevel: "xhigh",
+    });
+    assert.deepEqual(harness.preferences, [["provider-a", "model-a", "xhigh"]]);
+  });
 });
 
 describe("image clipboard data", () => {
