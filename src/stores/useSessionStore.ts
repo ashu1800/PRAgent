@@ -83,6 +83,7 @@ import {
   getSessionModelConfigSeq,
 } from "@/stores/sessionModelActions";
 import { createSessionPlanActions } from "@/stores/sessionPlanActions";
+import { createSessionGoalActions } from "@/stores/sessionGoalActions";
 import { useSubagentStore } from "@/stores/useSubagentStore";
 import { useTimelineUiStore } from "@/stores/useTimelineUiStore";
 import {
@@ -392,6 +393,17 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           (rs) => updatePlanMode(rs, enabled),
           (current) => ({ ...current, planMode: enabled })
         )
+      ),
+  }),
+  ...createSessionGoalActions({
+    api,
+    getCurrent: () => get().current,
+    setDraftGoalObjective: (objective) => set({ draftGoalObjective: objective }),
+    updateGoalState: (sessionId, goalState) =>
+      set((state) =>
+        state.current?.sessionId === sessionId
+          ? { current: { ...state.current, goalState } }
+          : {}
       ),
   }),
   ...createSessionTimelineActions({
@@ -768,30 +780,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
   async resolveUserQuestion(request, reply) {
     await api.agentResolveUserQuestion(request.sessionId, request.runId, request.requestId, reply);
-  },
-
-  async runGoalAction(action, objective, maxGoalRounds) {
-    const cur = get().current;
-    if (!cur) {
-      if (action === "set" && objective?.trim()) {
-        set({ draftGoalObjective: objective.trim() });
-      } else if (action === "clear") {
-        set({ draftGoalObjective: null });
-      }
-      return null;
-    }
-    const nextGoal = await api.agentGoalCommand(
-      cur.sessionId,
-      action,
-      objective,
-      maxGoalRounds
-    );
-    set((s) =>
-      s.current && s.current.sessionId === cur.sessionId
-        ? { current: { ...s.current, goalState: nextGoal } }
-        : {}
-    );
-    return nextGoal;
   },
 
   async switchBranch(targetEntryId, summarizeAbandoned, requiredEntryId) {

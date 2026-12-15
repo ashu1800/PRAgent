@@ -157,12 +157,13 @@ import { BUILTIN_TIMELINE_PLUGIN_ID, listBuiltinPlugins, mergeBuiltinPlugins, se
 import { createSubagentActions, type SubagentStoreState } from "../src/stores/subagentActions.ts";
 import { createSessionModelActions } from "../src/stores/sessionModelActions.ts";
 import { createSessionPlanActions } from "../src/stores/sessionPlanActions.ts";
+import { createSessionGoalActions } from "../src/stores/sessionGoalActions.ts";
 import {
   createTimelineUiActions,
   DEFAULT_TIMELINE_UI,
   type TimelineUiStoreState,
 } from "../src/stores/timelineUiActions.ts";
-import type { SubagentTreeSnapshot, ThinkingLevel } from "../src/types/ipc.ts";
+import type { GoalState, SubagentTreeSnapshot, ThinkingLevel } from "../src/types/ipc.ts";
 import {
   applySessionWorkspaceEvent,
   sessionWorkspaceAttention,
@@ -1838,6 +1839,100 @@ describe("session plan actions", () => {
     assert.equal(await pending, true);
     assert.deepEqual(harness.updates, [["first", true]]);
     assert.deepEqual(harness.getCurrent(), { sessionId: "second", planMode: false });
+  });
+});
+
+describe("session goal actions", () => {
+  function createHarness() {
+    let current: { sessionId: string; goalState: GoalState | null } | null = {
+      sessionId: "first",
+      goalState: null,
+    };
+    let draftObjective: string | null = null;
+    const calls: unknown[][] = [];
+    const updates: Array<[string, GoalState | null]> = [];
+    let resolveGoal: ((goal: GoalState | null) => void) | undefined;
+    const actions = createSessionGoalActions({
+      api: {
+        agentGoalCommand: (sessionId, action, objective, maxGoalRounds) => {
+          calls.push([sessionId, action, objective, maxGoalRounds]);
+          return new Promise<GoalState | null>((resolve) => { resolveGoal = resolve; });
+        },
+      },
+      getCurrent: () => current,
+      setDraftGoalObjective: (objective) => { draftObjective = objective; },
+      updateGoalState: (sessionId, goalState) => {
+        updates.push([sessionId, goalState]);
+        if (current?.sessionId === sessionId) current = { ...current, goalState };
+      },
+    });
+    return {
+      actions,
+      calls,
+      updates,
+      getCurrent: () => current,
+      getDraftObjective: () => draftObjective,
+      setCurrent: (next: typeof current) => { current = next; },
+      setDraftObjective: (objective: string | null) => { draftObjective = objective; },
+      resolveGoal: (goal: GoalState | null) => resolveGoal?.(goal),
+    };
+  }
+
+  const goal: GoalState = {
+    goalId: "goal-1",
+    revision: 1,
+    objective: "完成登录改造",
+    phase: "active",
+    roundsUsed: 0,
+    maxGoalRounds: 5,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  it("stores a trimmed draft objective without a current session", async () => {
+    const harness = createHarness();
+    harness.setCurrent(null);
+
+    assert.equal(await harness.actions.runGoalAction("set", "  完成登录改造  "), null);
+
+    assert.equal(harness.getDraftObjective(), "完成登录改造");
+    assert.deepEqual(harness.calls, []);
+    assert.deepEqual(harness.updates, []);
+  });
+
+  it("clears the draft objective without a current session", async () => {
+    const harness = createHarness();
+    harness.setCurrent(null);
+    harness.setDraftObjective("旧目标");
+
+    assert.equal(await harness.actions.runGoalAction("clear"), null);
+
+    assert.equal(harness.getDraftObjective(), null);
+    assert.deepEqual(harness.calls, []);
+  });
+
+  it("applies the goal state returned by the RPC to the requesting session", async () => {
+    const harness = createHarness();
+
+    const pending = harness.actions.runGoalAction("set", "完成登录改造", 5);
+    assert.deepEqual(harness.calls, [["first", "set", "完成登录改造", 5]]);
+    harness.resolveGoal(goal);
+
+    assert.equal(await pending, goal);
+    assert.deepEqual(harness.updates, [["first", goal]]);
+    assert.equal(harness.getCurrent()?.goalState, goal);
+  });
+
+  it("keeps a late goal response scoped to the session that started the request", async () => {
+    const harness = createHarness();
+    const pending = harness.actions.runGoalAction("set", "完成登录改造");
+    harness.setCurrent({ sessionId: "second", goalState: null });
+
+    harness.resolveGoal(goal);
+
+    assert.equal(await pending, goal);
+    assert.deepEqual(harness.updates, [["first", goal]]);
+    assert.deepEqual(harness.getCurrent(), { sessionId: "second", goalState: null });
   });
 });
 
