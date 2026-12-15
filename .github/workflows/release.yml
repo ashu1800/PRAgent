@@ -179,9 +179,6 @@ jobs:
     name: Build & Publish (${{ matrix.platform }})
     strategy:
       fail-fast: false
-      # tauri-action merges platform entries into latest.json; serialize matrix
-      # jobs so concurrent uploads cannot drop another platform's entry.
-      max-parallel: 1
       matrix:
         include:
           - platform: windows-latest
