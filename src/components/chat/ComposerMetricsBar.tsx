@@ -153,12 +153,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
 
   if (!hasMetrics) return null;
 
-  const primarySpeed =
-    metrics.recent20StreamTokPerSec ||
-    metrics.latestStreamTokPerSec ||
-    metrics.latestE2eTokPerSec ||
-    metrics.avgStreamTokPerSec;
-  const speedParts = splitCompactSpeed(primarySpeed);
+  const speedParts = splitCompactSpeed(metrics.recent20E2eTokPerSec);
   const turnsContent = (
     <>
       <Gauge className="h-3 w-3 shrink-0 text-tx-muted" strokeWidth={1.6} />
@@ -297,22 +292,16 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
             <div className="flex items-center justify-between gap-2">
               <span className="shrink-0 whitespace-nowrap text-tx-muted">{t("stats.composer.genSpeed")}</span>
               <span className="whitespace-nowrap text-right font-mono tabular-nums text-tx-primary">
-                {t("stats.composer.streamSpeed", {
-                  speed: formatDetailedSpeed(metrics.latestStreamTokPerSec),
+                {t("stats.composer.e2eSpeed", {
+                  speed: formatDetailedSpeed(metrics.latestE2eTokPerSec),
                 })}
-                <span className="mx-1.5 text-tx-muted">|</span>
-                <span className="text-tx-secondary">
-                  {t("stats.composer.e2eSpeed", {
-                    speed: formatDetailedSpeed(metrics.latestE2eTokPerSec),
-                  })}
-                </span>
               </span>
             </div>
 
             <div className="flex items-center justify-between gap-2">
               <span className="shrink-0 whitespace-nowrap text-tx-muted">{t("stats.composer.recent20Speed")}</span>
               <span className="whitespace-nowrap font-mono tabular-nums text-tx-primary">
-                {formatDetailedSpeed(metrics.recent20StreamTokPerSec)}
+                {formatDetailedSpeed(metrics.recent20E2eTokPerSec)}
               </span>
             </div>
 
@@ -379,7 +368,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
             <div className="mt-0.5 flex justify-end">
               <span className="whitespace-nowrap font-mono tabular-nums text-tx-muted">
                 {t("stats.composer.avgSpeed", {
-                  speed: formatDetailedSpeed(metrics.avgStreamTokPerSec),
+                  speed: formatDetailedSpeed(metrics.avgE2eTokPerSec),
                 })}
               </span>
             </div>

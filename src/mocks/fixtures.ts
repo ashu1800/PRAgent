@@ -82,7 +82,31 @@ const EDIT_HUNKS = [
   },
 ];
 
+export const LANDSCAPE_PNG = "iVBORw0KGgoAAAANSUhEUgAAAFAAAAAwCAIAAAAJh2qgAAAAU0lEQVR4nO3PAQkAIBDAQMPZzxT2NIawP1iA3drnjmp9PwAGBgYGBgYeE3A94HrA9YDrAdcDrgdcD7gecD3gesD1gOsB1wOuB1wPuB5wPeB6wPUeahQJS92qcTEAAAAASUVORK5CYII=";
+export const PORTRAIT_PNG = "iVBORw0KGgoAAAANSUhEUgAAADAAAABACAIAAADTQmMRAAAATUlEQVR4nO3OQQ0AIAwAselBDj7xiAuOR5MK6Jy9vjL5QEhISKgeCAkJCdUDISEhoXogJCQkVA+EhISE6oGQkJBQPRASEhKqB0JCQo9dknbsxJ+DfkUAAAAASUVORK5CYII=";
+
 function sessionEntries(): DisplayEntry[] {
+  if (new URLSearchParams(window.location.search).has("chatImages")) {
+    return [
+      user("u1", 0, "查看图片"),
+      assistant("a1", 1, [{ type: "toolCall", id: "c1", name: "read", arguments: { path: "shots.png" } }]),
+      { kind: "message", id: "r1", timestamp: iso(2), message: {
+        role: "toolResult", toolCallId: "c1", toolName: "read", timestamp: at(2), isError: false,
+        content: [
+          { type: "image", data: "", mimeType: "image/png" },
+          { type: "text", text: "第二张" },
+          { type: "image", data: "", mimeType: "image/png" },
+        ],
+      } },
+      assistant("a2", 3, [{ type: "text", text: [
+        "![工作区图片](./preview.png)",
+        `![内嵌图片](data:image/png;base64,${PORTRAIT_PNG})`,
+        "[![外链图片](https://example.org/example.png)](https://example.org)",
+        `![矢量图](data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="24"><rect width="32" height="24" fill="blue"/></svg>')})`,
+        "![缺失图片](missing.png)",
+      ].join("\n\n") }]),
+    ];
+  }
   return [
     user("u1", 0, "`formatDuration` 处理负数和超过一分钟的时长都不对，帮我修一下并补测试。"),
     assistant("a1", 4, [
@@ -204,9 +228,6 @@ export function buildConfig(theme: MockTheme): ConfigBundle {
     fontSize: 14,
     sidebarCollapsed: false,
     sidebarWidth: 288,
-    workbenchOpen: false,
-    workbenchWidth: 420,
-    activeWorkbenchTab: "changes",
     groupToolCalls: true,
     lastCwd: MOCK_CWD,
     recentCwds: [MOCK_CWD, "E:/demo/another-repo"],

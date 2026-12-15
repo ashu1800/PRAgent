@@ -1,10 +1,11 @@
+import { openMainView } from "./main-view-helpers";
+
 import { expect, test, type Page } from "@playwright/test";
 
 async function openReview(page: Page, scenario: string) {
   await page.goto(`/?scenario=session&pr=${scenario}`);
   await expect(page.locator("[data-turn-id]").first()).toBeVisible();
-  await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
-  await page.getByRole("tab", { name: "变更", exact: true }).click();
+  await openMainView(page, "变更");
   await page.getByRole("button", { name: "PR 检查", exact: true }).click();
   return page.getByRole("region", { name: "PR 检查" });
 }

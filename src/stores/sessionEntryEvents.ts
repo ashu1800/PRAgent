@@ -1,5 +1,13 @@
-import type { DisplayEntry, SessionLoadedState } from "../types/ipc.ts";
+import type { ContextStats, DisplayEntry, SessionLoadedState } from "../types/ipc.ts";
 import type { SessionRunState } from "./sessionRunState.ts";
+
+export function applySessionContextStats(
+  session: SessionLoadedState,
+  contextStats?: ContextStats,
+): SessionLoadedState {
+  if (!contextStats || session.contextStats === contextStats) return session;
+  return { ...session, contextStats };
+}
 
 export function appendPendingSessionEntry(
   state: SessionRunState,

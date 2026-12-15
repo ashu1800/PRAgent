@@ -200,6 +200,44 @@ impl AgentTool for ReadTool {
             return Ok(err_output("Missing required parameter: path"));
         }
 
+        let offset = match args.get("offset") {
+            None | Some(serde_json::Value::Null) => 1,
+            Some(value) => {
+                let Some(n) = value.as_u64().filter(|n| *n > 0) else {
+                    if let Some(n) = value.as_i64().filter(|n| *n < 1) {
+                        return Ok(err_output(&format!(
+                            "Invalid parameter 'offset': {n}. `offset` must be >= 1 (1-indexed line number). To inspect the end of a file, read with a positive `offset` near the end or use `bash` (`tail`)."
+                        )));
+                    }
+                    return Ok(err_output(
+                        "Invalid parameter `offset`: expected a positive integer (1-indexed).",
+                    ));
+                };
+                match usize::try_from(n) {
+                    Ok(n) => n,
+                    Err(_) => {
+                        return Ok(err_output("`offset` exceeds the supported integer range."))
+                    }
+                }
+            }
+        };
+        let limit = match args.get("limit") {
+            None | Some(serde_json::Value::Null) => MAX_TOOL_LINES,
+            Some(value) => {
+                let Some(n) = value.as_u64().filter(|n| *n > 0) else {
+                    if let Some(n) = value.as_i64().filter(|n| *n < 1) {
+                        return Ok(err_output(&format!(
+                            "Invalid parameter 'limit': {n}. `limit` must be >= 1."
+                        )));
+                    }
+                    return Ok(err_output(
+                        "Invalid parameter `limit`: expected a positive integer.",
+                    ));
+                };
+                n.min(MAX_TOOL_LINES as u64) as usize
+            }
+        };
+
         let resolved = match resolve_workspace_read_path(ctx, raw_path) {
             Ok(p) => p,
             Err(e) => return Ok(err_output(&e.to_string())),
@@ -301,25 +339,6 @@ impl AgentTool for ReadTool {
         let encoding = decoded.encoding;
         let lossy = decoded.had_errors;
         let text = decoded.text;
-
-        let offset = match args.get("offset").and_then(|v| v.as_i64()) {
-            Some(n) if n < 1 => {
-                return Ok(err_output(&format!(
-                    "Invalid parameter 'offset': {n}. `offset` must be >= 1 (1-indexed line number). To inspect the end of a file, read with a positive `offset` near the end or use `bash` (`tail`)."
-                )));
-            }
-            Some(n) => n as usize,
-            None => 1,
-        };
-        let limit = match args.get("limit").and_then(|v| v.as_i64()) {
-            Some(n) if n < 1 => {
-                return Ok(err_output(&format!(
-                    "Invalid parameter 'limit': {n}. `limit` must be >= 1."
-                )));
-            }
-            Some(n) => (n as usize).min(MAX_TOOL_LINES),
-            None => MAX_TOOL_LINES,
-        };
 
         if text.is_empty() {
             if offset > 1 {
@@ -448,4 +467,36 @@ pub fn image_mime_for_path(path: &std::path::Path) -> Option<&'static str> {
 
 fn err_output(msg: &str) -> ToolExecutionOutput {
     ToolExecutionOutput::error(msg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn rejects_wrong_types_for_offset_and_limit() {
+        let dir = std::env::temp_dir().join(format!("pragent-read-types-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("sample.txt"), "one\ntwo\nthree\n").unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+
+        for (args, parameter) in [
+            (json!({"path":"sample.txt", "offset":"2"}), "offset"),
+            (json!({"path":"sample.txt", "limit":"2"}), "limit"),
+        ] {
+            let out = ReadTool
+                .execute(args, &ctx, CancellationToken::new())
+                .await
+                .unwrap();
+            assert!(out.is_error, "{parameter} with the wrong type must fail");
+            let text = format!("{:?}", out.content);
+            assert!(text.contains(parameter), "{text}");
+            assert!(text.contains("integer"), "{text}");
+        }
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

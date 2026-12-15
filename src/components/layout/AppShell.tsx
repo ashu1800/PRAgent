@@ -3,11 +3,13 @@ import { DEFAULT_HOTKEYS, type HotkeyAction, useAppStore } from "@/stores/useApp
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
+import { focusComposer } from "@/lib/composerDraft";
 import { appToast } from "@/lib/toast";
 import { filterScopedModels } from "@/lib/agentHelpers";
 import { TitleBar } from "./TitleBar";
 import { LeftSidebar } from "./LeftSidebar";
-import { RightWorkbench } from "./RightWorkbench";
+import { MainViewHost } from "./MainViewHost";
+import { SessionSettingsDialog } from "@/components/settings/SessionSettingsDialog";
 import { ChatView } from "@/components/chat/ChatView";
 import { useBackgroundJobCallbacks } from "@/hooks/useBackgroundJobCallbacks";
 import { useFullscreenHotkey } from "@/hooks/useFullscreenHotkey";
@@ -44,17 +46,22 @@ export const AppShell: React.FC = () => {
   useFullscreenHotkey();
   const mobileDrawerOpen = useAppStore((s) => s.mobileDrawerOpen);
   const setMobileDrawerOpen = useAppStore((s) => s.setMobileDrawerOpen);
-  const workbenchOpen = useAppStore((s) => s.workbenchOpen);
-  const setWorkbenchOpen = useAppStore((s) => s.setWorkbenchOpen);
+  const activeMainView = useAppStore((s) => s.activeMainView);
+  const setCurrentSessionId = useAppStore((s) => s.setCurrentSessionId);
   const setTreeModalOpen = useAppStore((s) => s.setTreeModalOpen);
   const openSettings = useAppStore((s) => s.openSettings);
 
   const sessionPath = useSessionStore((s) => s.current?.sessionPath);
+  const currentSessionId = useSessionStore((s) => s.current?.sessionId ?? null);
   const isEmptySession = useSessionStore(
     (s) => !s.current || (s.current.linearEntries.length === 0 && !s.streaming)
   );
   const hotkeys = useAppStore((s) => s.hotkeys);
   const recordSessionVisit = useAppStore((s) => s.recordSessionVisit);
+
+  useLayoutEffect(() => {
+    setCurrentSessionId(currentSessionId);
+  }, [currentSessionId, setCurrentSessionId]);
 
   useEffect(() => {
     if (sessionPath) {
@@ -68,7 +75,7 @@ export const AppShell: React.FC = () => {
       ...(hotkeys as Partial<Record<HotkeyAction, string>>),
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       const appState = useAppStore.getState();
       const sessState = useSessionStore.getState();
       const cfgBundle = useConfigStore.getState().bundle;
@@ -80,22 +87,13 @@ export const AppShell: React.FC = () => {
           appState.treeModalOpen ||
           appState.commandPaletteOpen ||
           appState.shortcutsOpen ||
+          appState.sessionSettingsOpen ||
           document.querySelector('[aria-modal="true"]')
       );
       const inEditable = Boolean(
         targetEl?.closest("input, textarea, select, [contenteditable='true']")
       );
-      // Terminal toggle (Ctrl+`) still closes the terminal even while xterm has focus.
-      if (!hasModal && matchesHotkey(e, resolved.toggleTerminalPane)) {
-        e.preventDefault();
-        if (appState.workbenchOpen && appState.activeWorkbenchTab === "terminal") {
-          setWorkbenchOpen(false);
-        } else {
-          appState.setActiveWorkbenchTab("terminal");
-        }
-        return;
-      }
-      // The terminal owns every other key (vim, Ctrl+B in tmux, Ctrl+\ SIGQUIT, ...): never act on it.
+      // xterm 和编辑器优先处理自己的组合键。
       if (inTerminal) return;
       const inComposerInput = Boolean(targetEl?.closest("[data-composer-input]"));
       const isNonPrintablePlanHotkey =
@@ -128,11 +126,17 @@ export const AppShell: React.FC = () => {
           appState.closeSettings();
           return;
         }
+        if (appState.sessionSettingsOpen) {
+          appState.setSessionSettingsOpen(false);
+          return;
+        }
         if (appState.treeModalOpen) {
           appState.setTreeModalOpen(false);
           return;
         }
       }
+
+      if (inEditable && !targetEl?.closest("[data-composer-input]")) return;
 
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
         if (hasModal && !appState.commandPaletteOpen) return;
@@ -195,20 +199,24 @@ export const AppShell: React.FC = () => {
         return;
       }
 
-      if (matchesHotkey(e, resolved.toggleWorkbench)) {
+      if (!inEditable && matchesHotkey(e, resolved.toggleTerminalPane)) {
         e.preventDefault();
-        setWorkbenchOpen(!appState.workbenchOpen);
-      } else if (matchesHotkey(e, resolved.toggleDiffPane)) {
+        appState.setActiveMainView("terminal");
+      } else if (!inEditable && matchesHotkey(e, resolved.toggleWorkbench)) {
         e.preventDefault();
-        if (appState.workbenchOpen && appState.activeWorkbenchTab === "changes") {
-          setWorkbenchOpen(false);
-        } else {
-          appState.setActiveWorkbenchTab("changes");
-        }
-      } else if (matchesHotkey(e, resolved.toggleTranscriptView)) {
+        appState.toggleRecentToolView();
+      } else if (!inEditable && matchesHotkey(e, resolved.toggleDiffPane)) {
+        e.preventDefault();
+        appState.setActiveMainView("changes");
+      } else if (
+        !inEditable &&
+        appState.activeMainView === "chat" &&
+        matchesHotkey(e, resolved.toggleTranscriptView)
+      ) {
         e.preventDefault();
         appState.toggleTranscriptExpanded();
       } else if (
+        !inEditable &&
         !appState.settingsOpen &&
         !appState.treeModalOpen &&
         matchesHotkey(e, resolved.cycleModelBackward)
@@ -216,6 +224,7 @@ export const AppShell: React.FC = () => {
         e.preventDefault();
         cycleModel(-1);
       } else if (
+        !inEditable &&
         !appState.settingsOpen &&
         !appState.treeModalOpen &&
         matchesHotkey(e, resolved.cycleModelForward)
@@ -230,19 +239,20 @@ export const AppShell: React.FC = () => {
       ) {
         e.preventDefault();
         sessState.togglePlanMode();
-      } else if (matchesHotkey(e, resolved.toggleSidebar)) {
+      } else if (!inEditable && matchesHotkey(e, resolved.toggleSidebar)) {
         e.preventDefault();
         appState.toggleSidebar();
-      } else if (matchesHotkey(e, resolved.newSession) && cwd) {
+      } else if (!inEditable && matchesHotkey(e, resolved.newSession) && cwd) {
         e.preventDefault();
         sessState.createNewSession(cwd);
-      } else if (matchesHotkey(e, resolved.openTree) && sessState.current) {
+      } else if (!inEditable && matchesHotkey(e, resolved.openTree) && sessState.current) {
         e.preventDefault();
         setTreeModalOpen(!appState.treeModalOpen);
-      } else if (matchesHotkey(e, resolved.openSettings)) {
+      } else if (!inEditable && matchesHotkey(e, resolved.openSettings)) {
         e.preventDefault();
         openSettings("general");
       } else if (
+        !inEditable &&
         !inTerminal &&
         matchesHotkey(e, resolved.compactSession) &&
         sessState.current &&
@@ -250,20 +260,9 @@ export const AppShell: React.FC = () => {
       ) {
         e.preventDefault();
         sessState.compactNow();
-      } else if (matchesHotkey(e, resolved.focusComposer)) {
-        const composerEl = document.querySelector<HTMLElement>("[data-composer-input]");
-        if (composerEl) {
-          e.preventDefault();
-          composerEl.focus();
-          const sel = window.getSelection();
-          if (sel) {
-            const range = document.createRange();
-            range.selectNodeContents(composerEl);
-            range.collapse(false);
-            sel.removeAllRanges();
-            sel.addRange(range);
-          }
-        }
+      } else if (!inEditable && matchesHotkey(e, resolved.focusComposer)) {
+        e.preventDefault();
+        focusComposer();
       } else if (
         // Esc inside a secondary input (title rename, inline editors) means
         // "cancel that edit", not "abort the agent run". The main composer
@@ -283,7 +282,7 @@ export const AppShell: React.FC = () => {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [hotkeys, setWorkbenchOpen, setTreeModalOpen, openSettings]);
+  }, [hotkeys, setTreeModalOpen, openSettings]);
 
   const isHeroPhase = isEmptySession;
 
@@ -291,6 +290,7 @@ export const AppShell: React.FC = () => {
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-sidebar text-tx-primary">
       {/* Frameless Custom Titlebar (40px) */}
       <TitleBar />
+      <SessionSettingsDialog />
       {remoteWorkspace && (
         <Suspense fallback={null}>
           <RemoteWorkspaceDialog
@@ -328,14 +328,17 @@ export const AppShell: React.FC = () => {
         {/* Center Canvas: inset card floating on the app backdrop (gutter + rounded corners + hairline border) */}
         <div className="relative flex flex-1 min-w-0 flex-col p-2">
           <div className="relative flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden rounded-[var(--ui-radius-canvas)] border border-bd-strong bg-canvas">
-            <div className="flex min-h-0 min-w-0 flex-1">
+            {/* 保留实际尺寸，避免隐藏时滚动锚点和输入框被重新测量为零。 */}
+            <div
+              id="main-view-chat"
+              inert={activeMainView !== "chat"}
+              className={`absolute inset-0 flex min-h-0 min-w-0 ${activeMainView === "chat" ? "" : "invisible"}`}
+            >
               <ChatView isHeroPhase={isHeroPhase} />
             </div>
+            <MainViewHost activeView={activeMainView} />
           </div>
         </div>
-
-        {/* Right Multi-tab Workbench kept mounted to preserve live PTY terminals */}
-        <RightWorkbench visible={workbenchOpen} />
       </div>
     </div>
   );

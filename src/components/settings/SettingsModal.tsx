@@ -122,7 +122,7 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
       {
         id: "usage",
         labelKey: "settings.nav.usage",
-        keywords: "usage statistics tokens heatmap models breakdown 用量 统计 热力图 模型 分布 token",
+        keywords: "usage statistics tokens heatmap models breakdown 用量统计 热力图 模型 分布 token",
       },
     ],
   },
@@ -132,17 +132,17 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
       {
         id: "instructions",
         labelKey: "settings.nav.instructions",
-        keywords: "instructions custom agents.md override codex claude.md guidance rules prompt 自定义指令 全局指令 覆盖",
+        keywords: "custom instructions agents.md override codex claude.md guidance rules prompt 自定义指令 全局指令 覆盖",
       },
       {
         id: "skills",
         labelKey: "settings.nav.skills",
-        keywords: "skills skill import claude codex cursor antigravity agent prompt 技能 导入 启用 禁用 添加 删除",
+        keywords: "skills 管理 skill import claude codex cursor antigravity agent prompt 技能 导入 启用 禁用 添加 删除",
       },
       {
         id: "mcp",
         labelKey: "settings.nav.mcp",
-        keywords: "mcp servers connectors 工具 服务",
+        keywords: "mcp servers connectors 工具 MCP 服务器",
       },
       {
         id: "plugins",

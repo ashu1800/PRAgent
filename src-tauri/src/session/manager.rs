@@ -73,21 +73,13 @@ pub struct SessionLoadedState {
 }
 
 impl SessionLoadedState {
-    /// Remove data the chat view never renders but that dominates the cold-load payload.
-    ///
-    /// - Tool-result images (image `read` results, screenshots) are base64 blobs of
-    ///   several hundred KB each; a session with a dozen image reads serializes to
-    ///   several megabytes the UI immediately throws away.
-    /// - `details.diff` duplicates `details.hunks`, and only `hunks` is rendered.
-    ///
-    /// The manager keeps the originals for model context and exports; user-attached
-    /// images are untouched because the composer gallery renders them.
+    /// 首次加载时省去工具图片的原始数据和重复的 diff，用户附件保持不变。
     pub fn slim_for_display(&mut self) {
         slim_display_entries(&mut self.linear_entries);
     }
 }
 
-/// Drops image parts from tool results and the redundant `details.diff` field.
+/// 保留图片的 MIME 类型和内容下标，展开工具记录时按需从会话取回原图。
 pub(crate) fn slim_display_entries(entries: &mut [DisplayEntry]) {
     for entry in entries {
         let DisplayEntry::Message {
@@ -99,11 +91,10 @@ pub(crate) fn slim_display_entries(entries: &mut [DisplayEntry]) {
         else {
             continue;
         };
-        if content
-            .iter()
-            .any(|part| matches!(part, ToolResultContentPart::Image { .. }))
-        {
-            content.retain(|part| !matches!(part, ToolResultContentPart::Image { .. }));
+        for part in content {
+            if let ToolResultContentPart::Image { data, .. } = part {
+                *data = String::new();
+            }
         }
         if let Some(obj) = details.as_mut().and_then(|d| d.as_object_mut()) {
             obj.remove("diff");
@@ -1186,12 +1177,17 @@ impl SessionManager {
         self.loaded_state_from_context(settings, context_window, built)
     }
 
-    fn loaded_state_from_context(
+    pub fn context_stats(&self, settings: &PiSettings, context_window: u32) -> ContextStats {
+        let built = self.build_llm_context(settings);
+        self.context_stats_from_build(settings, context_window, &built)
+    }
+
+    pub(crate) fn context_stats_from_build(
         &self,
         settings: &PiSettings,
         context_window: u32,
-        built: SessionContextBuild,
-    ) -> SessionLoadedState {
+        built: &SessionContextBuild,
+    ) -> ContextStats {
         let sys_prompt = crate::agent::system_prompt::build_system_prompt(
             Path::new(&self.header.cwd),
             settings.shell_path.as_deref(),
@@ -1228,6 +1224,29 @@ impl SessionManager {
         } else {
             0.0
         };
+        ContextStats {
+            estimated_tokens,
+            context_window,
+            usage_ratio: ratio,
+            compaction_count: built.compaction_count,
+            system_tokens,
+            system_prompt_tokens,
+            tools_tokens,
+            messages_tokens,
+            uncached_input_tokens,
+            cache_read_tokens,
+            cache_write_tokens,
+            output_tokens,
+        }
+    }
+
+    fn loaded_state_from_context(
+        &self,
+        settings: &PiSettings,
+        context_window: u32,
+        built: SessionContextBuild,
+    ) -> SessionLoadedState {
+        let context_stats = self.context_stats_from_build(settings, context_window, &built);
         SessionLoadedState {
             session_id: self.header.id.clone(),
             session_path: self.file_path.to_string_lossy().to_string(),
@@ -1249,20 +1268,7 @@ impl SessionManager {
             load_warnings: self.load_warnings.clone(),
             recovered_inputs: Vec::new(),
             has_unknown_tool_outcomes: false,
-            context_stats: ContextStats {
-                estimated_tokens,
-                context_window,
-                usage_ratio: ratio,
-                compaction_count: built.compaction_count,
-                system_tokens,
-                system_prompt_tokens,
-                tools_tokens,
-                messages_tokens,
-                uncached_input_tokens,
-                cache_read_tokens,
-                cache_write_tokens,
-                output_tokens,
-            },
+            context_stats,
         }
     }
 
@@ -1382,6 +1388,24 @@ impl SessionManager {
                 })
             })
             .collect()
+    }
+
+    pub fn tool_image(&self, entry_id: &str, content_index: usize) -> AppResult<String> {
+        let image = self.index_by_id.get(entry_id).and_then(|&idx| {
+            let message = match &self.entries[idx].payload {
+                SessionPayload::Message { message }
+                | SessionPayload::SubagentMessage { message, .. } => message,
+                _ => return None,
+            };
+            let AgentMessage::ToolResult { content, .. } = message else {
+                return None;
+            };
+            content.get(content_index)
+        });
+        match image {
+            Some(ToolResultContentPart::Image { data, .. }) => Ok(data.clone()),
+            _ => Err(AppError::NotFound("未找到工具结果图片".into())),
+        }
     }
 
     pub fn fork_from(&self, entry_id: &str) -> AppResult<SessionManager> {
@@ -2279,6 +2303,15 @@ mod tests {
             },
             source: None,
         };
+        let mut mgr = in_memory_mgr();
+        let DisplayEntry::Message { message, .. } = &tool_with_image else {
+            unreachable!()
+        };
+        let entry = mgr
+            .append_payload(SessionPayload::Message {
+                message: message.clone(),
+            })
+            .unwrap();
         let mut entries = vec![user_with_image, tool_with_image];
         slim_display_entries(&mut entries);
 
@@ -2300,11 +2333,18 @@ mod tests {
         else {
             panic!("tool entry changed kind");
         };
-        assert_eq!(content.len(), 1);
+        assert_eq!(content.len(), 2);
         assert!(matches!(
             &content[0],
             ToolResultContentPart::Text { text } if text == "shot"
         ));
+        assert!(matches!(
+            &content[1],
+            ToolResultContentPart::Image { data, mime_type } if data.is_empty() && mime_type == "image/png"
+        ));
+        assert_eq!(mgr.tool_image(&entry.id, 1).unwrap(), "BBBB");
+        assert!(mgr.tool_image(&entry.id, 0).is_err());
+        assert!(mgr.tool_image(&entry.id, 2).is_err());
         let details = details.as_ref().expect("details kept");
         assert!(details.get("diff").is_none(), "redundant diff dropped");
         assert!(details.get("hunks").is_some(), "hunks kept for DiffView");

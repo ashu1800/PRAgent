@@ -6,7 +6,11 @@ import { safeCopyText } from "@/lib/clipboard";
 import { taskReminderKey } from "@/lib/taskReminders";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 
-export const PlanReviewCard: React.FC = () => {
+interface PlanReviewCardProps {
+  variant?: "chat" | "pane";
+}
+
+export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({ variant = "chat" }) => {
   const review = useSessionStore((s) => s.pendingPlanReview);
   const sessionId = useSessionStore((s) => s.current?.sessionId);
   const resolvePlanReview = useSessionStore((s) => s.resolvePlanReview);
@@ -49,6 +53,88 @@ export const PlanReviewCard: React.FC = () => {
       }
     }
   };
+
+  if (variant === "pane") {
+    // 主视图里的计划按文档阅读：正文区域滚动，反馈与审批固定在底部。
+    // 不设置 data-task-reminder / tabIndex，避免与对话里始终挂载的卡片重复。
+    const hasTopHeading = /^\s*#\s+/.test(review.plan);
+    const inputHandlers = {
+      onKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => {
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          e.currentTarget.blur();
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+          e.preventDefault();
+          void handleDecision(true);
+          return;
+        }
+        if (e.key === "Enter" && !e.shiftKey && feedback.trim()) {
+          e.preventDefault();
+          void handleDecision(false);
+        }
+      },
+    };
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <article className="mx-auto w-full max-w-[800px] px-4 py-6 @min-[760px]:px-9 @min-[760px]:py-9">
+            <div className="text-[14.5px] leading-[1.85] text-tx-secondary [&_.prose-dsh]:text-[14.5px] [&_.prose-dsh]:leading-[1.85] [&_.prose-dsh_p]:leading-[1.85] [&_.prose-dsh_li]:leading-[1.85] [&_.prose-dsh_h1]:mt-0! [&_.prose-dsh_h1]:mb-3.5! [&_.prose-dsh_h1]:text-[23px] [&_.prose-dsh_h1]:font-semibold! [&_.prose-dsh_h1]:leading-[1.45] [&_.prose-dsh_h2]:mt-6! [&_.prose-dsh_h2]:mb-2.5! [&_.prose-dsh_h2]:border-b-0! [&_.prose-dsh_h2]:pb-0! [&_.prose-dsh_h2]:text-[16.5px] [&_.prose-dsh_h2]:font-semibold! [&_.prose-dsh_h2]:leading-[1.55] [&_.prose-dsh_h3]:mt-4! [&_.prose-dsh_h3]:mb-1! [&_.prose-dsh_h3]:text-[14.5px] [&_.prose-dsh_h3]:leading-[1.6] [&_.prose-dsh_strong]:text-tx-primary">
+              {!hasTopHeading && (
+                <h1 className="mb-3.5 text-[23px] font-semibold leading-[1.45] text-tx-primary">
+                  {review.title || t("plan.reviewDefaultTitle")}
+                </h1>
+              )}
+              <MarkdownRenderer content={review.plan} />
+            </div>
+          </article>
+        </div>
+
+        <div className="shrink-0 border-t border-bd-subtle bg-sidebar/40 px-4 py-3 @min-[760px]:px-9">
+          <div className="mx-auto flex w-full max-w-[800px] flex-wrap items-center gap-2">
+            <input
+              type="text"
+              aria-label={t("plan.pane.feedbackPlaceholder")}
+              value={feedback}
+              disabled={submitting}
+              onChange={(e) => setFeedback(e.target.value)}
+              {...inputHandlers}
+              placeholder={t("plan.pane.feedbackPlaceholder")}
+              className="h-9 min-w-0 basis-full rounded-[var(--ui-radius-pill)] border-[0.5px] border-bd-strong bg-canvas px-3 text-[12.5px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus @min-[760px]:basis-0 @min-[760px]:flex-1"
+            />
+            <div className="ml-auto flex w-full flex-wrap items-center justify-end gap-2 @min-[760px]:w-auto">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void handleDecision(false)}
+                className="inline-flex h-9 items-center gap-1.5 rounded-[var(--ui-radius-pill)] border-[0.5px] border-bd-strong bg-canvas px-3 text-[12.5px] font-medium text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary disabled:opacity-40 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>{t("plan.requestRevisionBtn")}</span>
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void handleDecision(true)}
+                title={t("plan.shortcutApprove")}
+                className="inline-flex h-9 items-center gap-1.5 rounded-[var(--ui-radius-pill)] bg-brand px-4 text-[12.5px] font-medium text-brand-fg transition-opacity hover:opacity-90 disabled:opacity-40 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                <span>{t("plan.approveBtn")}</span>
+              </button>
+            </div>
+            {error && (
+              <div role="alert" className="w-full rounded-lg bg-danger-bg px-2.5 py-1.5 text-[11px] text-danger">
+                {error}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div tabIndex={-1} data-task-reminder={taskReminderKey({ kind: "plan", id: review.reviewId })} className="my-4 rounded-2xl border border-warning/40 bg-elevated dsw-shadow-popover overflow-hidden">

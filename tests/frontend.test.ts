@@ -149,6 +149,7 @@ import {
 import {
   appendLoadedSessionEntry,
   appendPendingSessionEntry,
+  applySessionContextStats,
   setLoadedSessionEntryLabel,
 } from "../src/stores/sessionEntryEvents.ts";
 import { renameSessionInState } from "../src/stores/sessionRenameEvents.ts";
@@ -1309,6 +1310,30 @@ describe("session message event transitions", () => {
 });
 
 describe("session entry events", () => {
+  it("applies fresh context statistics without replacing the transcript", () => {
+    const session: SessionLoadedState = {
+      sessionId: "session-1",
+      sessionPath: "session.jsonl",
+      cwd: ".",
+      activeLeafId: null,
+      activeProvider: "provider",
+      activeModelId: "model",
+      thinkingLevel: "off",
+      planMode: false,
+      linearEntries: [],
+      totalEntries: 0,
+      contextStats: { estimatedTokens: 25_000, contextWindow: 200_000, usageRatio: 0.125, compactionCount: 0 },
+    };
+    const compacted = { estimatedTokens: 5_700, contextWindow: 200_000, usageRatio: 0.0285, compactionCount: 1 };
+    const updated = applySessionContextStats(session, compacted);
+
+    assert.equal(updated.contextStats, compacted);
+    assert.equal(updated.linearEntries, session.linearEntries);
+    assert.equal(session.contextStats.estimatedTokens, 25_000);
+    assert.equal(applySessionContextStats(updated, compacted), updated);
+    assert.equal(applySessionContextStats(updated, undefined), updated, "failed compaction keeps the last statistics");
+  });
+
   it("deduplicates pending and loaded entries and consumes matching recovered input", () => {
     const entry = { kind: "message", id: "entry-1", timestamp: "now", message: {
       role: "user", content: [{ type: "text", text: "hello" }], timestamp: 1,
@@ -3852,9 +3877,9 @@ describe("modelPricing", () => {
     assert.equal(m.turns, 1);
     assert.equal(m.steps, 1);
     assert.equal(m.assistantCalls, 1);
-    assert.equal(m.latestStreamTokPerSec, 100); // 200 output / 2.0s stream
     assert.equal(m.latestE2eTokPerSec, 80); // 200 output / 2.5s total
-    assert.equal(m.recent20StreamTokPerSec, 100);
+    assert.equal(m.recent20E2eTokPerSec, 80);
+    assert.equal(m.avgE2eTokPerSec, 80);
     assert.equal(m.latestTtftMs, 500);
     assert.equal(m.latestStreamMs, 2000);
     assert.equal(m.cachePct, 90);
@@ -3904,7 +3929,34 @@ describe("modelPricing", () => {
     assert.equal(m.latestCacheWrite, 0);
   });
 
-  it("averages output speed over the most recent 20 assistant steps", () => {
+  it("includes the wait before a late first tool call in output speed", () => {
+    const request = {
+      kind: "message" as const,
+      id: "a1",
+      timestamp: "2026-12-01T00:00:31Z",
+      message: {
+        role: "assistant" as const,
+        content: [{ type: "toolCall" as const, id: "c1", name: "read", arguments: { path: "a.png" } }],
+        api: "openai-responses" as const,
+        provider: "mock",
+        model: "mock",
+        usage: {
+          input: 88701, output: 3099, cacheRead: 0, cacheWrite: 0, totalTokens: 91800,
+          durationMs: 31000, ttftMs: 30000,
+        },
+        stopReason: "toolUse" as const,
+        timestamp: 31000,
+      },
+    };
+    const m = summarizeComposerMetrics([request], undefined);
+    assert.equal(m.latestStreamMs, 1000);
+    assert.equal(m.latestE2eTokPerSec, 3099 / 31);
+    assert.equal(m.recent20E2eTokPerSec, 3099 / 31);
+    assert.equal(m.avgE2eTokPerSec, 3099 / 31);
+    assert.equal(m.totalTokens, 91800);
+  });
+
+  it("weights the most recent 20 assistant calls by their full durations", () => {
     const entries = Array.from({ length: 25 }, (_, i) => ({
       kind: "message" as const,
       id: `a${i}`,
@@ -3921,8 +3973,8 @@ describe("modelPricing", () => {
           cacheRead: 0,
           cacheWrite: 0,
           totalTokens: i + 11,
-          durationMs: 1000,
-          ttftMs: 0,
+          durationMs: i === 24 ? 2000 : 1000,
+          ttftMs: i === 24 ? 1999 : 0,
         },
         stopReason: "stop" as const,
         timestamp: i + 1,
@@ -3930,10 +3982,8 @@ describe("modelPricing", () => {
     }));
     const m = summarizeComposerMetrics(entries as any, undefined);
     assert.equal(m.assistantCalls, 25);
-    // All 25 steps: 325 output / 25s.
-    assert.equal(m.avgStreamTokPerSec, 13);
-    // Last 20 steps (6..25): 310 output / 20s.
-    assert.equal(m.recent20StreamTokPerSec, 15.5);
+    assert.equal(m.avgE2eTokPerSec, 325 / 26);
+    assert.equal(m.recent20E2eTokPerSec, 310 / 21);
   });
 
   it("counts only user-authored turns, not agent relays or internal continuation notices", () => {

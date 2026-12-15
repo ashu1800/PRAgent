@@ -67,6 +67,7 @@ import {
 const EMPTY_LIVE_TOOLS: Record<string, LiveToolExec> = {};
 
 export interface PairedToolResult {
+  entryId: string;
   isError: boolean;
   content: ToolResultContentPart[];
   details?: ToolResultDetails;

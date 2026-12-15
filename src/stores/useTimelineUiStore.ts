@@ -10,5 +10,5 @@ export type { TimelineUiState, TimelineUiStoreState } from "@/stores/timelineUiA
 
 export const useTimelineUiStore = create<TimelineUiStoreState>((set) => ({
   timelineUi: { ...DEFAULT_TIMELINE_UI },
-  ...createTimelineUiActions(set, (tab) => useAppStore.getState().setActiveWorkbenchTab(tab)),
+  ...createTimelineUiActions(set, (view) => useAppStore.getState().setActiveMainView(view)),
 }));

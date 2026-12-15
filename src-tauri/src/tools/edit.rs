@@ -36,6 +36,14 @@ fn parse_start_line(args: &serde_json::Value, replace_all: bool) -> Result<Optio
         .ok_or_else(|| "`startLine` must be a positive integer.".into())
 }
 
+fn parse_replace_all(args: &serde_json::Value) -> Result<bool, String> {
+    match args.get("replaceAll").or_else(|| args.get("replace_all")) {
+        None | Some(serde_json::Value::Null) => Ok(false),
+        Some(serde_json::Value::Bool(value)) => Ok(*value),
+        Some(_) => Err("`replaceAll` must be a boolean.".into()),
+    }
+}
+
 fn parse_edit_specs(args: &serde_json::Value) -> Result<Vec<EditSpec<'_>>, String> {
     if let Some(edits_val) = args.get("edits") {
         if args.get("oldText").is_some() || args.get("newText").is_some() {
@@ -68,11 +76,8 @@ fn parse_edit_specs(args: &serde_json::Value) -> Result<Vec<EditSpec<'_>>, Strin
                     "Edit #{step} parameter 'oldText' must not be empty."
                 ));
             }
-            let replace_all = item
-                .get("replaceAll")
-                .or_else(|| item.get("replace_all"))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
+            let replace_all =
+                parse_replace_all(item).map_err(|msg| format!("Edit #{step} failed: {msg}"))?;
             let start_line = parse_start_line(item, replace_all)
                 .map_err(|msg| format!("Edit #{step} failed: {msg}"))?;
             specs.push(EditSpec {
@@ -96,11 +101,7 @@ fn parse_edit_specs(args: &serde_json::Value) -> Result<Vec<EditSpec<'_>>, Strin
     if old_text.is_empty() {
         return Err("Parameter 'oldText' must not be empty.".to_string());
     }
-    let replace_all = args
-        .get("replaceAll")
-        .or_else(|| args.get("replace_all"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+    let replace_all = parse_replace_all(args)?;
     Ok(vec![EditSpec {
         old_text,
         new_text,
@@ -425,9 +426,24 @@ impl AgentTool for EditTool {
         };
 
         if updated_lf == content_lf {
-            return Ok(err_output(&format!(
-                "No changes made to {raw_path}. The replacement produced identical content."
-            )));
+            return Ok(ToolExecutionOutput {
+                content: vec![ToolResultContentPart::Text {
+                    text: format!(
+                        "No changes needed in {raw_path}; replacement produced identical content."
+                    ),
+                }],
+                is_error: false,
+                details: Some(json!({
+                    "path": raw_path,
+                    "diff": "",
+                    "hunks": [],
+                    "addedLines": 0,
+                    "removedLines": 0,
+                    "firstChangedLine": null,
+                    "replacements": replacement_count,
+                    "fileUnchanged": true,
+                })),
+            });
         }
 
         let (diff, hunks, added, removed, first_changed) =
@@ -985,5 +1001,46 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_wrong_type_for_replace_all() {
+        assert!(parse_edit_specs(&json!({
+            "path": "a",
+            "edits": [{"oldText": "old", "newText": "new", "replaceAll": "true"}]
+        }))
+        .is_err());
+        assert!(parse_edit_specs(&json!({
+            "path": "a",
+            "oldText": "old",
+            "newText": "new",
+            "replaceAll": 1
+        }))
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn replacing_text_with_itself_succeeds_without_writing() {
+        let dir = std::env::temp_dir().join(format!("pragent-edit-noop-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("same.txt");
+        std::fs::write(&file, "same content\n").unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+
+        let out = EditTool
+            .execute(
+                json!({"path":"same.txt", "edits":[{"oldText":"same content", "newText":"same content"}]}),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "a no-op replacement is a successful edit");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "same content\n");
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

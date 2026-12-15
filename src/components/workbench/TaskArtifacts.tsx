@@ -87,7 +87,7 @@ export function TaskArtifacts({ sessionId, target }: { sessionId: string; target
         }
         await openUrl(link.url);
       } else if (isWorkspace() && await useWorkspaceStore.getState().openFilePreview(link.path)) {
-        if (isCurrent() && isWorkspace()) useAppStore.getState().setActiveWorkbenchTab("files");
+        if (isCurrent() && isWorkspace()) useAppStore.getState().setActiveMainView("files");
       } else if (isCurrent()) {
         setError(t("taskArtifacts.openError"));
       }

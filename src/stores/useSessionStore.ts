@@ -2,7 +2,8 @@ import { create } from "zustand";
 import { api } from "@/lib/tauri";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
-import { useConfigStore } from "@/stores/useConfigStore";
+import { translate } from "@/lib/i18n";
+import { appToast } from "@/lib/toast";
 import { useBashJobsStore } from "@/stores/useBashJobsStore";
 import { disposeBashJobPoller } from "@/hooks/useBashJobs";
 import { normalizeWorkspacePathKey, stripAttachedFilesXml } from "@/lib/agentHelpers";
@@ -58,6 +59,7 @@ import {
 import {
   appendLoadedSessionEntry,
   appendPendingSessionEntry,
+  applySessionContextStats,
   setLoadedSessionEntryLabel,
 } from "@/stores/sessionEntryEvents";
 import { renameSessionInState } from "@/stores/sessionRenameEvents";
@@ -358,6 +360,19 @@ function updateSessionRun(
     ...(currentUpdater && nextCur !== s.current ? { current: nextCur } : {}),
     ...(isViewing && nextRs !== prev ? projectRunState(sessionId, nextRs) : {}),
   };
+}
+
+function finishCompaction(
+  state: SessionStoreState,
+  sessionId: string,
+  contextStats?: SessionLoadedState["contextStats"],
+) {
+  return updateSessionRun(
+    state,
+    sessionId,
+    (rs) => setSessionCompacting(rs, false),
+    (current) => applySessionContextStats(current, contextStats),
+  );
 }
 
 /**
@@ -1326,9 +1341,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     try {
       await api.sessionCompact(originSessionId, customInstructions, (ev) => {
         if (ev.type === "compactionEnd" && !deletedSessionIds.has(originSessionId)) {
-          set((s) =>
-            updateSessionRun(s, originSessionId, (rs) => ({ ...rs, isCompacting: false }))
-          );
+          set((s) => finishCompaction(s, originSessionId, ev.contextStats));
         }
       });
       if (deletedSessionIds.has(originSessionId)) {
@@ -1392,15 +1405,6 @@ function resolveSessionLabel(get: () => SessionStoreState, sessionId: string): s
   }
   const summary = st.sessions.find((s) => s.sessionId === sessionId);
   return summary?.name || summary?.previewText || "PRAgent";
-}
-
-function maybeOpenTaskWorkbench() {
-  if (
-    typeof window !== "undefined" && window.innerWidth > 768 &&
-    useConfigStore.getState().bundle?.effectiveSettings.timeline?.autoOpenSidebar
-  ) {
-    useAppStore.getState().setActiveWorkbenchTab("tasks");
-  }
 }
 
 function handleStreamEvent(
@@ -1577,7 +1581,7 @@ function handleStreamEvent(
       break;
 
     case "compactionEnd":
-      set((s) => updateSessionRun(s, originSessionId, (rs) => setSessionCompacting(rs, false)));
+      set((s) => finishCompaction(s, originSessionId, ev.contextStats));
       break;
 
     case "planModeChanged":
@@ -1662,8 +1666,9 @@ function handleStreamEvent(
       }
       const updated = applySessionWorkspaceEvent(current, ev);
       set({ current: updated.current });
-      if (updated.tasksAppeared && get().current?.sessionId === originSessionId) {
-        maybeOpenTaskWorkbench();
+      const { activeMainView, locale } = useAppStore.getState();
+      if (updated.tasksAppeared && activeMainView !== "tasks") {
+        appToast.info(translate(locale, "mainView.tasksAvailable"));
       }
       break;
     }

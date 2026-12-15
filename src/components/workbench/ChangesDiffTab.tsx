@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
-import { RefreshCw, GitPullRequest, Sparkles } from "lucide-react";
+import { RefreshCw, GitPullRequest, Sparkles, FolderOpen, FolderTree } from "lucide-react";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
+import { appendComposerReference } from "@/lib/composerDraft";
+import { useAppStore } from "@/stores/useAppStore";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { Select } from "@/components/ui/Select";
 import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
 import { DiffView } from "@/components/tools/DiffView";
 import { appPrompt } from "@/components/ui/AppDialog";
+import { appToast } from "@/lib/toast";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import { api } from "@/lib/tauri";
 import type { DiffHunk, GitFileDiff } from "@/types/ipc";
@@ -26,6 +29,8 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
   const gitDiffError = useWorkspaceStore((s) => s.gitDiffError);
   const refreshGitDiff = useWorkspaceStore((s) => s.refreshGitDiff);
   const sessionModifiedFiles = useSessionStore((s) => s.sessionModifiedFiles);
+  const openFilePreview = useWorkspaceStore((s) => s.openFilePreview);
+  const setActiveMainView = useAppStore((s) => s.setActiveMainView);
   const requestedChangeFile = useWorkspaceStore((s) => s.selectedChangeFile);
   const setSelectedChangeFile = useWorkspaceStore((s) => s.setSelectedChangeFile);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
@@ -54,6 +59,7 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
   const [error, setError] = useState<string | null>(null);
   const [committed, setCommitted] = useState<string | null>(null);
   const [showPullRequest, setShowPullRequest] = useState(false);
+  const [fileListOpen, setFileListOpen] = useState(false);
   const { t } = useI18n();
 
   if (!cwd) {
@@ -91,6 +97,11 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
   const activeDiff = files.find((f) => f.path === selectedFile) ?? files[0] ?? null;
   const snapshot = gitDiff?.commitSnapshot;
   const commitIssue = gitDiff?.commitIssue ?? "unavailable";
+
+  const openActiveFile = async () => {
+    if (!activeDiff || activeDiff.status === "D") return;
+    if (await openFilePreview(activeDiff.path)) setActiveMainView("files");
+  };
 
   const runAction = async (action: () => Promise<void>) => {
     if (busy) return;
@@ -137,10 +148,15 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
   };
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="pragent-changes relative flex h-full flex-col" data-has-selection={activeDiff ? "true" : "false"} data-file-list-open={fileListOpen ? "true" : "false"}>
       <div className="flex items-center justify-between border-b-[0.5px] border-bd-divider px-3 py-1.5 text-[11px] text-tx-muted">
         <span>{showPullRequest ? t("pr.remoteReview") : t("changes.gitHeader", { count: gitDiff?.files.length ?? 0 })}</span>
         <div className="flex items-center gap-1">
+          {!showPullRequest && activeDiff && (
+            <button type="button" className="pragent-changes-list-toggle rounded p-1 text-tx-secondary hover:bg-hover" aria-label={t("changes.list")} aria-expanded={fileListOpen} onClick={() => setFileListOpen((open) => !open)}>
+              <FolderTree aria-hidden="true" className="size-3.5" />
+            </button>
+          )}
           <button type="button" aria-pressed={showPullRequest} onClick={() => setShowPullRequest((previous) => !previous)}
             className={`inline-flex min-h-8 items-center gap-1.5 rounded px-2 focus-visible:ring-1 focus-visible:ring-accent ${showPullRequest ? "bg-active text-accent" : "text-tx-secondary hover:bg-hover"}`}>
             <GitPullRequest aria-hidden="true" className="size-3.5" />{t("pr.title")}
@@ -220,13 +236,13 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
           {t("changes.noChangesInView")}
         </div>
       ) : (
-        <div className="flex flex-1 min-h-0 flex-col">
-          <div className="max-h-44 overflow-y-auto border-b-[0.5px] border-bd-divider p-1.5 space-y-0.5">
+        <div className="pragent-changes-panes relative flex flex-1 min-h-0 flex-row">
+          <div data-testid="changes-file-list" className="pragent-changes-list h-full min-h-0 w-[34%] min-w-[140px] max-w-[360px] shrink-0 overflow-y-auto border-r-[0.5px] border-bd-divider p-1.5 space-y-0.5">
             {files.map((f) => (
               <button
                 key={f.path}
                 type="button"
-                onClick={() => setSelectedFile(f.path)}
+                onClick={() => { setSelectedFile(f.path); setFileListOpen(false); }}
                 className={`flex w-full items-center justify-between gap-2 rounded-[var(--ui-radius-pill)] px-2 py-1 text-left text-xs transition-colors cursor-pointer ${
                   activeDiff?.path === f.path
                     ? "bg-elevated text-tx-primary font-medium ring-1 ring-inset ring-bd-subtle shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
@@ -246,9 +262,20 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
           </div>
 
           {activeDiff && (
-            <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
+            <div data-testid="changes-diff-pane" className="pragent-changes-diff flex-1 min-w-0 min-h-0 overflow-hidden flex flex-col">
               <div className="flex items-center gap-2 px-3 py-1.5 bg-surface/75 border-b-[0.5px] border-bd-divider font-mono text-[11px] text-tx-primary">
                 <span className="truncate flex-1">{activeDiff.path} ({activeDiff.status})</span>
+                <Tooltip content={t("changes.openFile")}>
+                  <button
+                    type="button"
+                    disabled={activeDiff.status === "D"}
+                    onClick={() => void openActiveFile()}
+                    aria-label={t("changes.openFile")}
+                    className="shrink-0 rounded p-1 text-tx-secondary hover:bg-hover hover:text-accent disabled:opacity-40 focus-visible:ring-1 focus-visible:ring-accent cursor-pointer"
+                  >
+                    <FolderOpen aria-hidden="true" className="size-3.5" />
+                  </button>
+                </Tooltip>
                 {effectiveGroup === "unstaged" && (
                   <button
                     type="button"
@@ -328,9 +355,9 @@ function GitHunkReview({ cwd, group, file }: { cwd: string; group: DiffGroup; fi
     if (!canQuote || session.current?.sessionId !== sessionId || useWorkspaceStore.getState().cwd !== cwd) return;
     const path = JSON.stringify(file.path).replaceAll("@", "\\u0040");
     const reference = t(group === "staged" ? "changes.hunkReference.staged" : "changes.hunkReference.unstaged", { path, range: hunkRange(hunk) });
-    const draft = session.composerDraft;
-    session.setComposerDraft(draft ? `${draft}\n\n${reference}` : reference);
+    appendComposerReference(reference);
     setNotice(t("changes.hunkQuoted"));
+    appToast.success(t("changes.hunkQuoted"));
   };
 
   return (

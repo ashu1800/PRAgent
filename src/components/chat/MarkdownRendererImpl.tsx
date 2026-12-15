@@ -20,7 +20,8 @@ import {
 import { highlightCodeHtml, peekHighlightedHtml } from "@/lib/shiki";
 import type { PalettePreset } from "@/lib/experiencePrefs";
 import { safeCopyText } from "@/lib/clipboard";
-import { copyImageOnContextMenu } from "@/lib/imageClipboard";
+import { toImageDataUrl } from "@/lib/imageData";
+import { ChatImage } from "./ChatImage";
 import { splitStreamingMarkdownBlocks } from "@/lib/markdownBlocks";
 import { remarkGithubAlerts, type GithubAlertKind } from "@/lib/markdownAlerts";
 import { remarkMarkdownFileLinks } from "@/lib/markdownFileLinks";
@@ -78,7 +79,7 @@ function openLocalFileHref(href: string) {
     }
     void openFilePreview(relPath, fileLineRange(href)).then((ok) => {
       if (ok) {
-        useAppStore.getState().setActiveWorkbenchTab("files");
+        useAppStore.getState().setActiveMainView("files");
       } else {
         notify("chat.fileOpenFailed");
       }
@@ -232,7 +233,12 @@ function ensureKatexCss(markdown: string): void {
     }
   );
 }
-const markdownUrlTransform: UrlTransform = (url, key) => {
+const inlineImage = /^(?:data:image\/(?:png|jpe?g|gif|webp|svg\+xml)[;,]|blob:|asset:|https:\/\/asset\.localhost\/)/i;
+const markdownUrlTransform: UrlTransform = (url, key, node) => {
+  if (key === "src" && node.tagName === "img" &&
+      (inlineImage.test(url) || /^(?:file:\/\/|[a-z]:(?:[\\/]|%5C))/i.test(url))) {
+    return url;
+  }
   if (key === "href" && isLocalFileHref(url)) {
     const path = parseFileHrefPath(url);
     if (/^file:\/\//i.test(url) || !path.includes(":") || /^[a-z]:[\\/]/i.test(path)) {
@@ -241,6 +247,25 @@ const markdownUrlTransform: UrlTransform = (url, key) => {
   }
   return defaultUrlTransform(url);
 };
+
+function MarkdownImage({ src = "", alt = "", title }: React.ComponentProps<"img">) {
+  const cwd = useWorkspaceStore((s) => s.cwd);
+  const source = useMemo(() => {
+    if (!src || inlineImage.test(src)) return src;
+    if (/^https?:\/\//i.test(src)) {
+      return () => api.previewRemoteImage(src).then(toImageDataUrl);
+    }
+    if (!cwd || src.startsWith("//")) return "";
+    return async () => {
+      const path = parseFileHrefPath(src);
+      const decoded = /^file:\/\//i.test(src) ? path : decodeURIComponent(path);
+      const file = await api.workspaceReadFilePreview(cwd, decoded.replace(/\\/g, "/").replace(/^\.\//, ""));
+      if (file.kind !== "image" || !file.content || !file.mimeType) return "";
+      return toImageDataUrl({ data: file.content, mimeType: file.mimeType });
+    };
+  }, [src, cwd]);
+  return <ChatImage key={`${cwd}:${src}`} source={source} alt={alt} title={title} />;
+}
 
 const MARKDOWN_COMPONENTS: Components = {
           h1: ({ children }) => (
@@ -266,16 +291,7 @@ const MARKDOWN_COMPONENTS: Components = {
           p: ({ children }) => (
             <p className="leading-[calc(var(--dsw-font-size-base)+10px)]">{children}</p>
           ),
-          img: ({ src, alt, title }) => (
-            <img
-              src={src}
-              alt={alt ?? ""}
-              title={title ?? alt ?? undefined}
-              loading="lazy"
-              onContextMenu={src ? copyImageOnContextMenu : undefined}
-              className="my-2 max-w-full rounded-xl border-[0.5px] border-bd-strong/80 shadow-[0_2px_10px_rgba(0,0,0,0.06)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_3px_12px_rgba(0,0,0,0.28)]"
-            />
-          ),
+          img: MarkdownImage,
           ul: ({ children }) => (
             <ul className="list-disc pl-5 space-y-1 marker:text-tx-tertiary">{children}</ul>
           ),
@@ -285,7 +301,11 @@ const MARKDOWN_COMPONENTS: Components = {
           li: ({ children }) => (
             <li className="leading-[calc(var(--dsw-font-size-base)+10px)]">{children}</li>
           ),
-          a: ({ href, children, node: _node, ...props }) => {
+          a: ({ href, children, node, ...props }) => {
+            // An image-only link uses the preview button, not a nested interactive link.
+            if (node?.children.length === 1 && node.children[0].type === "element" && node.children[0].tagName === "img") {
+              return <>{children}</>;
+            }
             if (isLocalFileHref(href)) {
               const targetPath = parseFileHrefPath(href) || extractPlainText(children);
               const tone = getFileTypeTone(targetPath);

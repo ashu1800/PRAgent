@@ -6,11 +6,13 @@ import {
   Check,
   ExternalLink,
   Copy,
+  MessageSquarePlus,
 } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { safeCopyText } from "@/lib/clipboard";
 import { api } from "@/lib/tauri";
 import { appToast } from "@/lib/toast";
+import { appendComposerReference } from "@/lib/composerDraft";
 import { useTerminalStore } from "@/stores/useTerminalStore";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import { resolveToolIconKind } from "@/lib/processIcon";
@@ -55,6 +57,7 @@ export interface ToolCardProps {
   startedAt?: number;
   durationMs?: number;
   liveOutput?: string;
+  resultEntryId?: string;
   resultContent?: ToolResultContentPart[];
   details?: ToolResultDetails;
   awaitingFollowup?: boolean;
@@ -130,7 +133,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   const isError = effectiveError;
 
   const openFilePreview = useWorkspaceStore((s) => s.openFilePreview);
-  const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
+  const setActiveMainView = useAppStore((s) => s.setActiveMainView);
   const currentSessionId = useSessionStore((s) => s.current?.sessionId);
   const subagentTree = useSubagentStore((s) =>
     currentSessionId ? s.subagentTrees[currentSessionId] : undefined
@@ -150,8 +153,12 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     });
   };
 
+  const handleQuoteOutput = (value: string) => {
+    appendComposerReference(`\`\`\`text\n${value}\n\`\`\``);
+  };
+
   const handleSendToTerminal = (command: string) => {
-    setActiveWorkbenchTab("terminal");
+    setActiveMainView("terminal");
     const termState = useTerminalStore.getState();
     const activeTerm = termState.tabs.find(
       (tab) => tab.id === termState.activeTabId && !tab.exited
@@ -171,7 +178,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     if (curCwd && normCwd && normFull.startsWith(`${normCwd}/`)) {
       const rel = fullPath.replace(/\\/g, "/").slice(curCwd.replace(/\\/g, "/").replace(/\/+$/, "").length).replace(/^\/+/, "");
       void openFilePreview(rel).then((ok) => {
-        if (ok) setActiveWorkbenchTab("files");
+        if (ok) setActiveMainView("files");
       });
       return;
     }
@@ -485,7 +492,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     if (!pathArg) return;
     const opened = await openFilePreview(pathArg);
     if (opened) {
-      setActiveWorkbenchTab("files");
+      setActiveMainView("files");
     }
   };
 
@@ -866,6 +873,16 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                 <div className="min-w-0">
                   {resultText && (
                     <div className="float-right ml-2 mb-1 opacity-70 group-hover/out:opacity-100 transition-opacity">
+                      <Tooltip content={t("tool.quoteOutput")}>
+                        <button
+                          type="button"
+                          onClick={() => handleQuoteOutput(resultText)}
+                          aria-label={t("tool.quoteOutput")}
+                          className="grid h-5 w-5 place-items-center rounded bg-elevated/80 text-tx-muted hover:bg-hover hover:text-accent cursor-pointer"
+                        >
+                          <MessageSquarePlus className="h-3 w-3" />
+                        </button>
+                      </Tooltip>
                       <Tooltip content={t("tool.copyOutput")}>
                         <button
                           type="button"

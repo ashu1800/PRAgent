@@ -17,7 +17,7 @@ export const BuiltinPluginPanel: React.FC<{ plugin: PluginInfo }> = ({ plugin })
   switch (plugin.panels?.find((panel) => panel.builtinPanel)?.builtinPanel) {
     case "timeline":
       return (
-        <section aria-label={t("plugins.timelinePanel")}>
+        <section aria-label={t("plugins.timelinePanel")} className="min-w-0">
           <TimelinePanel
             hostApi={{
               controlTimelineTask,

@@ -562,8 +562,18 @@ html[data-window="tray-menu"] #root {
   color: #000000 !important;
 }
 
+/* WebView2 直接交给系统拖动，避免 tao 在拖动中断后卡住。其他平台仍用 Tauri 的 drag region。 */
+[data-titlebar-chrome="true"] {
+  app-region: drag;
+}
+
+[data-titlebar-chrome="true"] :is(button, input, [data-tauri-drag-region="false"]),
+body:has([aria-modal="true"]) [data-titlebar-chrome="true"] {
+  app-region: no-drag;
+}
+
 /* 标题栏失焦时仍保持展开的浮层不透明。 */
-[data-window-blur="true"] [data-titlebar-chrome="true"]:not(:has([role="menu"], [role="dialog"])) {
+[data-window-blur="true"] [data-titlebar-chrome="true"]:not(:has([role="menu"], [role="dialog"], [role="listbox"])) {
   opacity: 0.74;
   transition: opacity 180ms ease;
 }
@@ -3231,44 +3241,9 @@ html:not([data-palette]) .pragent-turn-nav-index,
 }
 
 /* =========================================================
- * Round 11 — Workbench Tabs, Resize Rails, Lightbox Mats,
+ * Round 11 — File Splitter, Lightbox Mats,
  * Dialogs, Tooltips, Task Summaries, Progress & Model Rows
  * ========================================================= */
-
-/* RightWorkbench active tabs & badges */
-[data-palette="deepseek"] .pragent-wb-tab[data-active="true"] {
-  background: color-mix(in srgb, var(--ui-accent) 10%, transparent);
-  box-shadow: inset 0 -1.5px 0 var(--ui-accent);
-  border-radius: var(--ui-radius-pill) var(--ui-radius-pill) 2px 2px;
-}
-[data-palette="deepseek"] .pragent-wb-badge {
-  border-radius: 4px;
-}
-[data-palette="parchment"] .pragent-wb-tab[data-active="true"] {
-  background: color-mix(in srgb, var(--ui-accent) 11%, transparent);
-  box-shadow: inset 0 -1.5px 0 color-mix(in srgb, var(--ui-accent) 70%, transparent);
-}
-[data-palette="dusk"] .pragent-wb-tab[data-active="true"] {
-  background: color-mix(in srgb, var(--ui-accent) 13%, transparent);
-  box-shadow: inset 0 1px 0 rgba(195, 175, 255, 0.16);
-}
-[data-palette="forest"] .pragent-wb-tab[data-active="true"],
-[data-palette="rose"] .pragent-wb-tab[data-active="true"] {
-  background: color-mix(in srgb, var(--ui-accent) 11%, transparent);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--ui-accent) 16%, transparent);
-}
-
-/* Vertical split resize rail laser highlights on hover */
-[data-palette="deepseek"] .group:hover > .pragent-resize-rail {
-  background: linear-gradient(180deg, transparent, var(--ui-accent) 30%, var(--ui-accent) 70%, transparent);
-}
-[data-palette="parchment"] .group:hover > .pragent-resize-rail {
-  background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--ui-accent) 65%, transparent) 25%, color-mix(in srgb, var(--ui-accent) 65%, transparent) 75%, transparent);
-}
-[data-palette="dusk"] .group:hover > .pragent-resize-rail {
-  background: linear-gradient(180deg, transparent, var(--ui-accent) 30%, #6366f1 70%, transparent);
-  box-shadow: 0 0 8px color-mix(in srgb, var(--ui-accent) 55%, transparent);
-}
 
 /* ImagePreviewModal gallery mats & backdrops */
 [data-palette="parchment"] .pragent-lightbox-backdrop {
@@ -3600,4 +3575,54 @@ html[data-chat-resizing="true"] *::after {
 
 .dsh-icon-live-halo {
   animation: dsh-icon-halo-breathe 2.2s ease-in-out infinite;
+}
+
+.pragent-file-directory-toggle,
+.pragent-changes-list-toggle {
+  display: none;
+}
+
+@container (max-width: 759px) {
+  .pragent-file-tree[data-has-selection="true"] > [data-testid="files-tree-pane"],
+  .pragent-file-tree[data-has-selection="true"] > [data-testid="files-split-handle"] {
+    display: none;
+  }
+
+  .pragent-file-tree[data-has-selection="true"] > [data-testid="files-preview-pane"] {
+    width: 100%;
+  }
+
+  .pragent-file-tree[data-has-selection="true"][data-directory-open="true"] > [data-testid="files-tree-pane"] {
+    display: flex;
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 5;
+    width: min(82%, 320px) !important;
+    background: var(--ui-bg-canvas);
+    box-shadow: 0 8px 28px rgb(0 0 0 / 18%);
+  }
+
+  .pragent-file-directory-toggle,
+  .pragent-changes-list-toggle {
+    display: inline-flex;
+  }
+
+  .pragent-changes[data-has-selection="true"] .pragent-changes-list {
+    display: none;
+  }
+
+  .pragent-changes[data-has-selection="true"][data-file-list-open="true"] .pragent-changes-list {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 5;
+    display: block;
+    width: min(82%, 320px);
+    max-width: none;
+    background: var(--ui-bg-canvas);
+    box-shadow: 0 8px 28px rgb(0 0 0 / 18%);
+  }
+
+  .pragent-changes[data-has-selection="true"] .pragent-changes-diff {
+    width: 100%;
+  }
 }

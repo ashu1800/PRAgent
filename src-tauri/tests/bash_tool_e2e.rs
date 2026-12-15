@@ -747,5 +747,56 @@ async fn auto_background_promotes_slow_command_and_wakes_inbox_on_completion() {
     assert_eq!(notices[0].job_id, job_id);
     assert_eq!(notices[0].exit_code, Some(0));
     assert!(notices[0].output_tail.contains("woke-result"));
+
     assert!(!registry.has_active_wake_jobs("session-auto-bg", "run-auto-bg"));
+}
+
+#[tokio::test]
+async fn rejects_wrong_types_for_bash_parameters_before_execution() {
+    let ctx = ctx();
+    let cases = [
+        (json!({"command":"echo must-not-run", "cwd":42}), "cwd"),
+        (
+            json!({"command":"echo must-not-run", "max_line_chars":"2000"}),
+            "max_line_chars",
+        ),
+        (
+            json!({"command":"echo must-not-run", "run_in_background":"true"}),
+            "run_in_background",
+        ),
+        (
+            json!({"command":"echo must-not-run", "notify_on_complete":1}),
+            "notify_on_complete",
+        ),
+        (
+            json!({"command":"echo must-not-run", "description":42}),
+            "description",
+        ),
+        (
+            json!({"command":"echo must-not-run", "job_id":42}),
+            "job_id",
+        ),
+        (
+            json!({"command":"echo must-not-run", "timeout":"5"}),
+            "timeout",
+        ),
+        (
+            json!({"command":"echo must-not-run", "wait_secs":"1"}),
+            "wait_secs",
+        ),
+        (
+            json!({"command":"echo must-not-run", "max_line_chars":20001}),
+            "max_line_chars",
+        ),
+    ];
+
+    for (args, parameter) in cases {
+        let out = BashTool
+            .execute(args, &ctx, CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(out.is_error, "{parameter} must fail before execution");
+        let text = text_of(&out);
+        assert!(text.contains(parameter), "{text}");
+    }
 }

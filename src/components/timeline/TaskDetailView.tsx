@@ -87,19 +87,24 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
   );
 
   return (
-    <article tabIndex={-1} data-task-reminder={taskReminderKey({ kind: "timeline", treeId, taskId, createdAt: task.createdAt })} className="flex h-full flex-col space-y-3">
+    <article
+      tabIndex={-1}
+      data-task-reminder={taskReminderKey({ kind: "timeline", treeId, taskId, createdAt: task.createdAt })}
+      className="flex min-w-0 flex-col gap-3 @min-[760px]:rounded-[var(--ui-radius-card)] @min-[760px]:border @min-[760px]:border-[var(--ui-border-card)] @min-[760px]:bg-[var(--ui-bg-card)] @min-[760px]:p-5"
+    >
       <header className="flex items-center gap-2 border-b border-bd-subtle pb-2">
         <Tooltip content={t("tl.back")} side="bottom">
           <button
             type="button"
             onClick={onBack}
             aria-label={t("tl.back")}
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
+            className="flex h-6 shrink-0 items-center gap-1 rounded-lg px-1.5 text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer @min-[760px]:w-6 @min-[760px]:justify-center @min-[760px]:px-0"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
+            <span className="text-[11.5px] @min-[760px]:hidden">{t("tl.back")}</span>
           </button>
         </Tooltip>
-        <h3 className="min-w-0 flex-1 truncate text-[12.5px] font-semibold text-tx-primary">
+        <h3 className="min-w-0 flex-1 truncate text-[13px] font-semibold text-tx-primary @min-[760px]:text-[15px]">
           {task.title}
         </h3>
         <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${STATUS_TAG_CLASS[status]}`}>

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ListTree,
   Loader2,
   Play,
   Puzzle,
@@ -10,6 +11,7 @@ import { useI18n } from "@/lib/i18n";
 import { usePluginStore } from "@/stores/usePluginStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useAppStore } from "@/stores/useAppStore";
+import { appendComposerReference } from "@/lib/composerDraft";
 import { appToast } from "@/lib/toast";
 import type { PluginInfo } from "@/lib/plugins";
 import { Select } from "@/components/ui/Select";
@@ -32,7 +34,6 @@ function fieldKey(pluginId: string, panelId: string, fieldId: string): string {
 export const PluginsTab: React.FC = () => {
   const { t } = useI18n();
   const plugins = usePluginStore((s) => s.plugins);
-  const results = usePluginStore((s) => s.results);
   const loading = usePluginStore((s) => s.loading);
   const sessionId = useSessionStore((s) => s.current?.sessionId);
   const lastResult = usePluginStore((s) => s.results.get(sessionId));
@@ -40,8 +41,9 @@ export const PluginsTab: React.FC = () => {
   const invoke = usePluginStore((s) => s.invoke);
   const ensureLoaded = usePluginStore((s) => s.ensureLoaded);
   const openSettings = useAppStore((s) => s.openSettings);
-  const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
+  const setActiveMainView = useAppStore((s) => s.setActiveMainView);
 
+  const [selectedId, setSelectedId] = useState(lastResult?.pluginId);
   const [commandArgs, setCommandArgs] = useState<Record<string, string>>({});
   const [commandSelection, setCommandSelection] = useState<Record<string, string>>({});
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
@@ -56,6 +58,10 @@ export const PluginsTab: React.FC = () => {
     () => plugins.filter((plugin) => plugin.enabled),
     [plugins]
   );
+
+  useEffect(() => {
+    if (lastResult && pendingKeys.current.size === 0) setSelectedId(lastResult.pluginId);
+  }, [lastResult]);
 
   const runCommand = useCallback(
     async (
@@ -98,14 +104,22 @@ export const PluginsTab: React.FC = () => {
         appToast.error(t("plugins.wb.appendSessionChanged"));
         return;
       }
-      const draft = session.composerDraft;
-      session.setComposerDraft(draft.trim() ? `${draft}\n\n${prompt}` : prompt);
+      appendComposerReference(prompt);
       appToast.success(t("plugins.wb.appended"));
     },
     [lastResult?.sessionId, t]
   );
 
-  const result = lastResult?.result;
+  const pluginName = (item: PluginInfo) => item.isBuiltin ? t("plugins.timelineName") : item.name;
+  const plugin = enabledPlugins.find((item) => item.id === selectedId) ?? enabledPlugins[0];
+  const commands = plugin?.commands ?? [];
+  const selectedCommand = plugin
+    ? commands.find((item) => item.id === commandSelection[plugin.id])?.id ?? commands[0]?.id ?? ""
+    : "";
+  const args = plugin ? commandArgs[plugin.id] ?? "" : "";
+  const running = plugin && busyKeys.has(`${plugin.id}\u0000${selectedCommand}`);
+  const description = plugin?.isBuiltin ? t("plugins.timelineDescription") : plugin?.description;
+  const result = lastResult && lastResult.pluginId === plugin?.id ? lastResult.result : undefined;
   const hasData = result?.data !== undefined;
   const hasResult =
     Boolean(result) &&
@@ -114,25 +128,7 @@ export const PluginsTab: React.FC = () => {
   const dataText = hasData ? formatData(result?.data) : "";
   const failed = result?.debugError !== undefined;
 
-  return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b-[0.5px] border-bd-subtle px-3">
-        <div className="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-tx-secondary">
-          <Puzzle className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-          <span>{t("plugins.title")}</span>
-        </div>
-        <button
-          type="button"
-          onClick={() => openSettings("plugins")}
-          className="inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] px-2 py-1 text-[11px] text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer"
-        >
-          <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
-          <span>{t("plugins.wb.manage")}</span>
-        </button>
-      </div>
-
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
-        {hasResult && lastResult && (
+  const resultPanel = hasResult && lastResult && (
           <section
             aria-label={t("plugins.wb.result")}
             aria-live="polite"
@@ -164,14 +160,14 @@ export const PluginsTab: React.FC = () => {
               {failed && (
                 <div className="space-y-1 text-danger">
                   <p className="text-[11px] font-medium">{t("plugins.wb.invokeFailed")}</p>
-                  <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-danger/10 p-2 font-mono text-[11px]">{result.debugError}</pre>
+                  <pre aria-label={t("plugins.wb.invokeFailed")} className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-danger/10 p-2 font-mono text-[11px]">{result.debugError}</pre>
                 </div>
               )}
 
               {result?.debugLog && (
                 <div className="space-y-1">
                   <p className="text-[11px] font-medium text-tx-tertiary">{t("plugins.dev.stderr")}</p>
-                  <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-canvas/60 p-2 font-mono text-[11px] text-tx-secondary">{result.debugLog}</pre>
+                  <pre aria-label={t("plugins.dev.stderr")} className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-canvas/60 p-2 font-mono text-[11px] text-tx-secondary">{result.debugLog}</pre>
                 </div>
               )}
 
@@ -194,13 +190,6 @@ export const PluginsTab: React.FC = () => {
                   <p className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-canvas/60 p-2 text-[12px] leading-relaxed text-tx-secondary">
                     {result.prompt}
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => appendPrompt(result.prompt ?? "")}
-                    className="mt-1.5 inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-accent-hover cursor-pointer"
-                  >
-                    {t("plugins.wb.appendDraft")}
-                  </button>
                 </div>
               )}
 
@@ -216,78 +205,111 @@ export const PluginsTab: React.FC = () => {
                   </pre>
                 </div>
               )}
+              {!failed && (result?.message || result?.prompt || dataText) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    appendPrompt(
+                      [result?.message, result?.prompt, dataText]
+                        .filter((part): part is string => Boolean(part))
+                        .join("\n\n")
+                    )
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-accent-hover cursor-pointer"
+                >
+                  {t("plugins.wb.appendDraft")}
+                </button>
+              )}
             </div>
           </section>
-        )}
+  );
 
-        {loading && enabledPlugins.length === 0 ? (
-          <div className="flex items-center gap-2 px-1 py-6 text-[12px] text-tx-tertiary">
+  return (
+    <div className="flex h-full min-w-0 text-[13px] text-tx-secondary">
+      {plugin && (
+        <nav
+          aria-label={t("plugins.wb.enabled")}
+          className="hidden w-[clamp(216px,24cqw,284px)] shrink-0 flex-col border-r border-bd-subtle bg-surface/40 @min-[760px]:flex"
+        >
+          <h2 className="flex h-12 shrink-0 items-center gap-2 border-b border-bd-subtle px-4 font-medium text-tx-primary">
+            {t("plugins.wb.enabled")}
+            <span className="text-xs tabular-nums text-tx-muted">{enabledPlugins.length}</span>
+          </h2>
+          <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
+            {enabledPlugins.map((item) => {
+              const selected = plugin.id === item.id;
+              const Icon = item.isBuiltin ? ListTree : Puzzle;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => setSelectedId(item.id)}
+                  className={`flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left focus-visible:ring-1 focus-visible:ring-accent ${
+                    selected ? "bg-accent-subtle font-medium text-accent-ink" : "hover:bg-hover hover:text-tx-primary"
+                  }`}
+                >
+                  <Icon aria-hidden="true" className="size-4 shrink-0" strokeWidth={1.6} />
+                  <span className="truncate">{pluginName(item)}</span>
+                  {!selected && item.id === lastResult?.pluginId && (
+                    <span title={t("plugins.wb.result")} className="ml-auto size-1.5 shrink-0 rounded-full bg-accent" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      )}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex h-12 shrink-0 items-center gap-2.5 border-b border-bd-subtle px-4 @min-[760px]:px-[22px]">
+          <Puzzle className="size-4 shrink-0 text-tx-muted" strokeWidth={1.65} aria-hidden="true" />
+          {plugin ? (
+            <>
+              <h1 className="hidden min-w-0 truncate font-medium text-tx-primary @min-[760px]:block">{pluginName(plugin)}</h1>
+              <div className="min-w-0 max-w-[60%] @min-[760px]:hidden">
+                <Select
+                  value={plugin.id}
+                  ariaLabel={t("plugins.wb.enabled")}
+                  onChange={setSelectedId}
+                  className="h-8 w-full min-w-0 gap-2 rounded-lg border border-bd-subtle bg-surface px-2 text-[13px] text-tx-primary"
+                >
+                  {enabledPlugins.map((item) => <option key={item.id} value={item.id}>{pluginName(item)}</option>)}
+                </Select>
+              </div>
+            </>
+          ) : <h1 className="font-medium text-tx-primary">{t("plugins.title")}</h1>}
+          <button
+            type="button"
+            onClick={() => openSettings("plugins")}
+            className="ml-auto inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs hover:bg-hover hover:text-tx-primary"
+          >
+            <SlidersHorizontal className="size-3.5" aria-hidden="true" />
+            {t("plugins.wb.manage")}
+          </button>
+        </header>
+        {loading && !plugin ? (
+          <div className="m-auto flex items-center gap-2 text-xs text-tx-tertiary">
             <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
             <span>{t("common.loading")}</span>
           </div>
-        ) : enabledPlugins.length === 0 ? (
-          <div className="rounded-[var(--ui-radius-card)] border border-dashed border-bd-subtle px-3 py-6 text-center">
+        ) : !plugin ? (
+          <div className="m-auto max-w-md px-6 text-center">
             <Puzzle className="mx-auto mb-2 h-6 w-6 text-tx-muted" aria-hidden="true" />
-            <p className="text-[12px] leading-relaxed text-tx-tertiary">
-              {t("plugins.wb.empty")}
-            </p>
-            <button
-              type="button"
-              onClick={() => openSettings("plugins")}
-              className="mt-2 rounded-lg bg-hover px-2.5 py-1 text-[11.5px] text-tx-secondary transition-colors hover:bg-hover-solid hover:text-tx-primary cursor-pointer"
-            >
-              {t("plugins.wb.manage")}
-            </button>
+            <p className="leading-relaxed text-tx-tertiary">{t("plugins.wb.empty")}</p>
           </div>
         ) : (
-          enabledPlugins.map((plugin) => {
-            const name = plugin.isBuiltin ? t("plugins.timelineName") : plugin.name;
-            const description = plugin.isBuiltin ? t("plugins.timelineDescription") : plugin.description;
-            const commands = plugin.commands ?? [];
-            const selectedCommand =
-              commands.find((command) => command.id === commandSelection[plugin.id])?.id ?? commands[0]?.id ?? "";
-            const args = commandArgs[plugin.id] ?? "";
-            const runKey = `${plugin.id}\u0000${selectedCommand}`;
-            const running = busyKeys.has(runKey);
-            const resultForPlugin = results.get(sessionId)?.pluginId === plugin.id ? results.get(sessionId)?.result : undefined;
-            const resultFailed = resultForPlugin?.debugError !== undefined;
-
-            return (
-              <section
-                key={plugin.id}
-                aria-label={name}
-                className="rounded-[var(--ui-radius-card)] border border-bd-subtle bg-surface p-3"
-              >
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <div className="min-w-0">
-                    <h2 className="truncate text-[13px] font-semibold text-tx-primary">
-                      {name}
-                    </h2>
-                    {plugin.developmentPath && (
-                      <p className="text-[11px] text-accent">{t("plugins.dev.label")}</p>
-                    )}
-                    <p className="break-all font-mono text-[10px] text-tx-muted">
-                      {plugin.id} · v{plugin.version}
-                    </p>
-                  </div>
-                </div>
-
-                {resultFailed && (
-                  <pre aria-label={t("plugins.wb.invokeFailed")} className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-danger/10 p-2 font-mono text-[11px] text-danger">{resultForPlugin?.debugError}</pre>
-                )}
-                {resultForPlugin?.debugLog && (
-                  <pre aria-label={t("plugins.dev.stderr")} className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-canvas/60 p-2 font-mono text-[11px] text-tx-secondary">{resultForPlugin.debugLog}</pre>
-                )}
-                {description && (
-                  <p className="mt-1 text-[11.5px] leading-relaxed text-tx-tertiary">
-                    {description}
-                  </p>
-                )}
+          <section key={plugin.id} aria-label={pluginName(plugin)} className="min-h-0 flex-1 overflow-y-auto">
+            <div className="mx-auto w-full max-w-[880px] px-4 py-6 @min-[760px]:px-9 @min-[760px]:py-8">
+              <div className="flex flex-wrap items-baseline gap-2">
+                <span className="break-all font-mono text-xs text-tx-muted">{plugin.id} · v{plugin.version}</span>
+                {plugin.developmentPath && <span className="text-xs text-accent">{t("plugins.dev.label")}</span>}
+              </div>
+              {description && <p className="mt-2 break-words leading-relaxed">{description}</p>}
 
                 {plugin.isBuiltin && plugin.panels?.some((panel) => panel.builtinPanel === "timeline") && (
                   <button
                     type="button"
-                    onClick={() => setActiveWorkbenchTab("tasks")}
+                    onClick={() => setActiveMainView("tasks")}
                     className="mt-3 rounded-lg bg-accent px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-accent-hover cursor-pointer"
                   >
                     {t("plugins.openBuiltinPanel")}
@@ -461,13 +483,12 @@ export const PluginsTab: React.FC = () => {
                     {t("plugins.wb.noCommands")}
                   </p>
                 )}
-              </section>
-            );
-          })
-        )}
-
-        {!hasResult && enabledPlugins.length > 0 && (
-          <p className="px-1 text-[11px] text-tx-muted">{t("plugins.wb.noResult")}</p>
+              {resultPanel}
+              {!hasResult && commands.length > 0 && (
+                <p className="mt-6 text-xs text-tx-muted">{t("plugins.wb.noResult")}</p>
+              )}
+            </div>
+          </section>
         )}
       </div>
     </div>

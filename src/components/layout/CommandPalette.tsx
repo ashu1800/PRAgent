@@ -45,10 +45,7 @@ export const CommandPalette: React.FC = () => {
   const setOpen = useAppStore((s) => s.setCommandPaletteOpen);
   const openSettings = useAppStore((s) => s.openSettings);
   const setShortcutsOpen = useAppStore((s) => s.setShortcutsOpen);
-  const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
-  const setWorkbenchOpen = useAppStore((s) => s.setWorkbenchOpen);
-  const workbenchOpen = useAppStore((s) => s.workbenchOpen);
-  const activeWorkbenchTab = useAppStore((s) => s.activeWorkbenchTab);
+  const setActiveMainView = useAppStore((s) => s.setActiveMainView);
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
   const recentCwds = useAppStore((s) => s.recentCwds);
@@ -182,16 +179,10 @@ export const CommandPalette: React.FC = () => {
         category: "action",
         title: t("palette.actionToggleTerminal"),
         subtitle: fmtHotkey(hotkeys.toggleTerminalPane || DEFAULT_HOTKEYS.toggleTerminalPane),
-        keywords: "terminal workbench",
+        keywords: "terminal",
         priorityBoost: 15,
         icon: <Terminal className="h-3.5 w-3.5 text-tx-tertiary shrink-0" />,
-        run: () => {
-          if (workbenchOpen && activeWorkbenchTab === "terminal") {
-            setWorkbenchOpen(false);
-          } else {
-            setActiveWorkbenchTab("terminal");
-          }
-        },
+        run: () => setActiveMainView("terminal"),
       },
       {
         id: "act:settings",
@@ -240,9 +231,9 @@ export const CommandPalette: React.FC = () => {
           icon: <Puzzle className="h-3.5 w-3.5 text-accent shrink-0" aria-hidden="true" />,
           run: async () => {
             const sessionId = useSessionStore.getState().current?.sessionId;
+            setActiveMainView("plugins");
             const invocation = await usePluginStore.getState().invoke(plugin.id, command.id, "", {}, sessionId);
             if (!invocation || useSessionStore.getState().current?.sessionId !== sessionId) return;
-            setActiveWorkbenchTab("plugins");
             if (invocation.result.debugError !== undefined) {
               appToast.error(t("plugins.wb.invokeFailed"));
               return;
@@ -319,15 +310,12 @@ export const CommandPalette: React.FC = () => {
     recentCwds,
     workspaceAliases,
     plugins,
-    workbenchOpen,
-    activeWorkbenchTab,
     theme,
     t,
     openSession,
     createNewSession,
     togglePlanMode,
-    setWorkbenchOpen,
-    setActiveWorkbenchTab,
+    setActiveMainView,
     openSettings,
     setTheme,
     setShortcutsOpen,

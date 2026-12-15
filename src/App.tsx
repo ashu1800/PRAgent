@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useEffect, useState } from "react";
 import { AlertTriangle, RotateCcw, X } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
+import { ChatImagePreviewProvider } from "@/components/chat/ChatImage";
 import { AppDialogHost } from "@/components/ui/AppDialog";
 import { ToastHost } from "@/components/ui/ToastHost";
 import { appToast } from "@/lib/toast";
@@ -364,7 +365,7 @@ export const App: React.FC = () => {
   }, [retryTick]);
 
   return (
-    <>
+    <ChatImagePreviewProvider>
       {bootstrapError && (
         <div className="fixed top-10 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-xl border border-danger/35 bg-danger-bg px-3.5 py-2 text-xs text-danger shadow-lg">
           <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -399,7 +400,7 @@ export const App: React.FC = () => {
       </Suspense>
       <AppDialogHost />
       <ToastHost />
-    </>
+    </ChatImagePreviewProvider>
   );
 };
 

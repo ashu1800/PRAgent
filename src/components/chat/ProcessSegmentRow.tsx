@@ -14,6 +14,7 @@ import {
 } from "@/lib/processSegments";
 import { ProcessActionIcon } from "@/components/tools/ProcessActionIcon";
 import { ToolCard, type ToolCardProps } from "@/components/tools/ToolCard";
+import { ToolResultImages } from "@/components/tools/ToolResultImages";
 import { Collapse } from "@/components/ui/Collapse";
 import { LiveFileProgress } from "@/components/tools/LiveFileProgress";
 import {
@@ -55,7 +56,7 @@ export function toolCardPropsFor(
         : "error";
   const fallbackResult =
     !paired && status === "error"
-      ? live?.resultContent ?? [{ type: "text" as const, text: live?.output || interruptedText }]
+      ? [{ type: "text" as const, text: live?.output || interruptedText }]
       : undefined;
   const liveArgs =
     live?.arguments && Object.keys(live.arguments).length > 0 ? live.arguments : undefined;
@@ -67,7 +68,8 @@ export function toolCardPropsFor(
     startedAt: live?.startedAt,
     durationMs: paired?.details?.durationMs ?? live?.durationMs,
     liveOutput: !paired && status !== "done" && status !== "error" ? live?.output : undefined,
-    resultContent: paired?.content ?? fallbackResult,
+    resultEntryId: paired?.entryId,
+    resultContent: paired?.content ?? live?.resultContent ?? fallbackResult,
     details: paired?.details ?? live?.details,
   };
 }
@@ -359,6 +361,7 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
             <CallsDiffStat diff={diffStat} />
           ))}
       </button>
+      <ToolResultImages calls={calls} />
 
       {showLiveSolo && soloLiveItem && !open && (
         <Collapse

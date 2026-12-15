@@ -137,7 +137,6 @@ export const Composer: React.FC<ComposerProps> = ({
     if (!plusMenuOpen) setAttachMenuOpen(false);
   }, [plusMenuOpen]);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
-  const [contextMeterOpen, setContextMeterOpen] = useState(false);
   const [editorExpanded, setEditorExpanded] = useState(false);
   const [hoverDismissTick, setHoverDismissTick] = useState(0);
 
@@ -197,6 +196,7 @@ export const Composer: React.FC<ComposerProps> = ({
 
   useEffect(() => {
     const onGlobalKeyDown = (event: KeyboardEvent) => {
+      if (useAppStore.getState().activeMainView !== "chat") return;
       if (event.isComposing || event.keyCode === 229) return;
       const targetEl = event.target as HTMLElement | null;
       if (targetEl?.closest(".xterm")) return;
@@ -915,9 +915,7 @@ export const Composer: React.FC<ComposerProps> = ({
           onPointerLeave={(event) => {
             delete event.currentTarget.dataset.glowActive;
           }}
-          className={`pragent-composer-shell group/composer dsw-shadow-composer relative flex flex-col bg-composer transition-[border-color,box-shadow] ${
-            contextMeterOpen ? "z-20" : ""
-          } ${
+          className={`pragent-composer-shell group/composer dsw-shadow-composer relative has-[[role=tooltip]]:z-20 flex flex-col bg-composer transition-[border-color,box-shadow] ${
             isInline
               ? "rounded-[var(--ui-radius-composer)]"
               : bottomTray
@@ -1148,7 +1146,7 @@ export const Composer: React.FC<ComposerProps> = ({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      useAppStore.getState().setActiveWorkbenchTab("purge");
+                      useAppStore.getState().setSessionSettingsOpen(true);
                     }}
                     className="inline-flex h-7 items-center gap-1 rounded-[var(--ui-radius-pill)] border-[0.5px] border-success/30 bg-success-bg/75 px-2 text-[11.5px] font-medium text-success transition-colors hover:bg-success-bg cursor-pointer"
                   >
@@ -1179,7 +1177,6 @@ export const Composer: React.FC<ComposerProps> = ({
                   suppressed={anyMenuOpen}
                   dismissSignal={hoverDismissTick}
                   onOpenChange={(open) => {
-                    setContextMeterOpen(open);
                     if (open) {
                       setPlusMenuOpen(false);
                       setPermMenuOpen(false);

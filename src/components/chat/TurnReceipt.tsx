@@ -78,7 +78,7 @@ export function TurnReceipt({ summary, turnId }: { summary: TurnDiffSummary; tur
             </button>
           )}
           <button type="button" onClick={() => {
-            useAppStore.getState().setActiveWorkbenchTab("changes");
+            useAppStore.getState().setActiveMainView("changes");
             void useWorkspaceStore.getState().refreshGitDiff();
           }} className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-2 text-xs text-tx-secondary hover:bg-hover hover:text-tx-primary focus-visible:ring-1 focus-visible:ring-accent">
             <FileDiff aria-hidden="true" className="size-3.5" />{t("turn.repositoryChanges")}
@@ -111,7 +111,7 @@ export function TurnReceipt({ summary, turnId }: { summary: TurnDiffSummary; tur
                   aria-label={`${t("turn.openFile")}: ${relPath}`}
                   onClick={() => {
                     void useWorkspaceStore.getState().openFilePreview(relPath).then((ok) => {
-                      if (ok) useAppStore.getState().setActiveWorkbenchTab("files");
+                      if (ok) useAppStore.getState().setActiveMainView("files");
                     });
                   }}
                   className="mr-1 grid h-6 w-6 shrink-0 place-items-center rounded text-tx-muted hover:bg-hover hover:text-accent cursor-pointer"

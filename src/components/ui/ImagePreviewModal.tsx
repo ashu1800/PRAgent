@@ -11,7 +11,7 @@ import type { ImageAttachment } from "@/types/ipc";
 export type PreviewImageData = ImageAttachment;
 
 interface ImagePreviewModalProps {
-  image: PreviewImageData | null;
+  image: PreviewImageData | { src: string; name?: string } | null;
   onClose: () => void;
 }
 
@@ -72,7 +72,7 @@ export function ImagePreviewModal({ image, onClose }: ImagePreviewModalProps) {
 
   if (!image || typeof document === "undefined") return null;
 
-  const srcUrl = toImageDataUrl(image);
+  const srcUrl = "src" in image ? image.src : toImageDataUrl(image);
   const resetView = () => {
     setScale(1);
     setOffset({ x: 0, y: 0 });

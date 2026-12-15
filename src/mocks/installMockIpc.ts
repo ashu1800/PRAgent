@@ -19,6 +19,7 @@ import type {
   QueuedInput,
   PurgeOverview,
   PurgeSettingsPatch,
+  ContextStats,
   SessionLoadedState,
   SessionPurgeState,
   TerminalEvent,
@@ -30,6 +31,8 @@ import type {
 import {
   FILE_TREE,
   GIT_DIFF,
+  LANDSCAPE_PNG,
+  PORTRAIT_PNG,
   MOCK_CWD,
   MOCK_MODEL,
   MOCK_PROVIDER,
@@ -46,7 +49,9 @@ interface MockProbe {
   scenario: string;
   theme: string;
   calls: string[];
+  copiedImage?: string;
   activeRuns: number;
+  afterCompaction?: Promise<void>;
   turnRenders?: Record<string, number>;
   notifications?: Array<{ title: string; body?: string; extra?: Record<string, unknown> }>;
   updateVersion?: string;
@@ -153,7 +158,8 @@ async function streamReply(
    * from the existing history, so re-announcing it renders the same message twice. Recovered
    * inputs are the exception: nothing represents them until this event arrives.
    */
-  announceInitial = true
+  announceInitial = true,
+  onAutoCompaction?: () => AgentStreamEvent,
 ) {
   const out = channelSender(ch);
   const runId = `run-${++runSeq}`;
@@ -187,6 +193,11 @@ async function streamReply(
   emit({ type: "runStarted", sessionId, runId });
   if (initial && announceInitial) emit({ type: "userMessageAppended", entry: initial });
   emit({ type: "turnStarted", turnIndex: 0 });
+  if (onAutoCompaction) {
+    emit({ type: "compactionStart", reason: "auto" });
+    emit(onAutoCompaction());
+    await probe.afterCompaction;
+  }
   emit({ type: "messageStart", entryId, role: "assistant" });
   // Raw milliseconds (not `sleep`): the stall models provider latency, not UI pacing.
   if (WAIT_STALL_MS > 0) await new Promise<void>((resolve) => setTimeout(resolve, WAIT_STALL_MS));
@@ -401,14 +412,15 @@ async function streamReply(
     await sleep(220);
     emit({ type: "thinkingDelta", contentIndex: 0, delta: piece });
   }
-  const reply = `收到：「${text.slice(0, 40)}」。这是浏览器 mock 的流式回复，用来检查滚动贴底和渲染。`;
+  const showImage = text === "测试流式图片";
+  const reply = showImage ? "![实时图片](./preview.png)" : `收到：「${text.slice(0, 40)}」。这是浏览器 mock 的流式回复，用来检查滚动贴底和渲染。`;
   for (let i = 0; i < reply.length; i += 6) {
     await sleep(25);
     emit({ type: "textDelta", contentIndex: 1, delta: reply.slice(i, i + 6) });
   }
 
   const toolName = wantsApproval ? "bash" : "read";
-  const args = wantsApproval ? { command: "pnpm test" } : { path: "src/lib/format.ts" };
+  const args = wantsApproval ? { command: "pnpm test" } : { path: showImage ? "live.png" : "src/lib/format.ts" };
   emit({ type: "toolCallStart", contentIndex: 2, toolCallId, toolName });
   emit({ type: "toolCallReady", toolCallId, toolName, arguments: args });
   emit({ type: "messageEnd", entryId, stopReason: "toolUse", api: "anthropic-messages", provider: MOCK_PROVIDER, modelId: MOCK_MODEL });
@@ -428,8 +440,11 @@ async function streamReply(
     toolName,
     isError: false,
     durationMs: 200,
-    result: { content: [{ type: "text", text: wantsApproval ? "✔ 42 tests passed" : "export function formatDuration(ms: number) { … }" }], details: wantsApproval ? { exitCode: 0 } : { path: "src/lib/format.ts" } },
+    result: showImage
+      ? { content: [{ type: "image", data: PORTRAIT_PNG, mimeType: "image/png" }], details: args }
+      : { content: [{ type: "text", text: wantsApproval ? "✔ 42 tests passed" : "export function formatDuration(ms: number) { … }" }], details: wantsApproval ? { exitCode: 0 } : { path: "src/lib/format.ts" } },
   });
+  if (showImage) await sleep(2500);
   const consumed = run.items.splice(0).map(queuedEntry);
   for (const entry of consumed) emit({ type: "userMessageAppended", entry });
   persist(consumed);
@@ -717,6 +732,25 @@ export function installMockIpc() {
   const appendHistory = (id: string, entries: (DisplayEntry | MockLabel)[]) => {
     appendedEntries.set(id, [...(appendedEntries.get(id) ?? []), ...entries]);
   };
+  const compactSession = (id: string, summary: string): AgentStreamEvent => {
+    const target = loadedSession(id)!;
+    const { estimatedTokens: tokensBefore, contextWindow, compactionCount } = target.contextStats;
+    const contextStats: ContextStats = {
+      estimatedTokens: 5_700, contextWindow, usageRatio: 5_700 / contextWindow,
+      compactionCount: compactionCount + 1,
+      systemTokens: 4_800, systemPromptTokens: 2_600, toolsTokens: 2_200, messagesTokens: 900,
+      uncachedInputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0,
+    };
+    const entryId = `mock-compaction-${contextStats.compactionCount}`;
+    const firstKeptEntryId = target.activeLeafId ?? "";
+    target.contextStats = contextStats;
+    target.activeLeafId = entryId;
+    appendHistory(id, [{
+      kind: "compaction", id: entryId, timestamp: new Date().toISOString(),
+      summary, tokensBefore, firstKeptEntryId, readFiles: [], modifiedFiles: [],
+    }]);
+    return { type: "compactionEnd", entryId, summary, tokensBefore, firstKeptEntryId, contextStats };
+  };
   const rawHistoryEntries = (loaded: SessionLoadedState) => [
     ...loaded.linearEntries,
     ...(appendedEntries.get(loaded.sessionId) ?? []),
@@ -884,7 +918,17 @@ export function installMockIpc() {
       probe.calls.push(cmd);
       const p = (payload ?? {}) as Record<string, any>;
       switch (cmd) {
+        case "session_get_tool_image":
+          if (p.sessionId === session.sessionId && p.entryId === "r1") {
+            if (p.contentIndex === 0) return LANDSCAPE_PNG;
+            if (p.contentIndex === 2) return PORTRAIT_PNG;
+          }
+          throw new Error("Image missing");
+        case "preview_remote_image":
+          if (p.url !== "https://example.org/example.png") throw new Error("Image missing");
+          return { mimeType: "image/png", data: LANDSCAPE_PNG };
         case "copy_image_to_clipboard": {
+          probe.copiedImage = p.data;
           probe.calls.push(
             p.url ? `copied-image-url:${String(p.url)}` : `copied-image:${String(p.data ?? "").length}`
           );
@@ -1506,6 +1550,13 @@ export function installMockIpc() {
         case "session_apply_file_rewind":
           if (rewindScenario === "conflict" || p.token !== "mock-rewind-preview") throw new Error("File changed or is no longer safe to restore: src/lib/format.ts");
           return 1;
+        case "session_compact": {
+          const out = channelSender(p.onEvent as ChannelRef);
+          out.send({ type: "compactionStart", reason: "manual" });
+          out.send(compactSession(p.sessionId, "手动压缩摘要"));
+          out.end();
+          return probe.afterCompaction;
+        }
         case "session_load": {
           const targetPath = String(p.sessionPath ?? "");
           if (addedSessions.has(targetPath)) {
@@ -1935,7 +1986,8 @@ export function installMockIpc() {
             (entries) => appendHistory(p.sessionId, entries),
             userEntry,
             // The optimistic bubble already shows this prompt.
-            false
+            false,
+            promptText === "测试自动压缩上下文" ? () => compactSession(p.sessionId, "自动压缩摘要") : undefined,
           );
           return { runId: mockRuns.get(p.sessionId)?.runId, queued: false };
         }
@@ -2044,6 +2096,9 @@ export function installMockIpc() {
         case "workspace_search_files":
           return ["src/lib/format.ts", "tests/format.test.ts", "package.json"].filter((f) => f.includes(String(p.query ?? "")));
         case "workspace_read_file_preview":
+          if (!mockImagePreview && p.path === "preview.png") {
+            return { relPath: p.path, kind: "image", content: LANDSCAPE_PNG, mimeType: "image/png", size: 140, truncated: false };
+          }
           if (mockImagePreview && p.path === "preview.png") {
             const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgQIAF6JXvgAAAABJRU5ErkJggg==";
             return { relPath: "preview.png", kind: "image", content: image, mimeType: "image/png", size: 68, truncated: false };

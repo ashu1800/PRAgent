@@ -146,7 +146,7 @@ export const UsageSettings: React.FC = () => {
   return (
     <div className="max-w-[740px] space-y-6">
       <SettingsPageHeader
-        title={t("settings.nav.usage")}
+        title={t("usage.title")}
         actions={
           <button
             type="button"

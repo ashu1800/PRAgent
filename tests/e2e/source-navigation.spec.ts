@@ -1,11 +1,9 @@
+import { openMainView } from "./main-view-helpers";
+
 import { expect, test, type Page } from "@playwright/test";
 
 async function openFiles(page: Page) {
-  const tab = page.getByRole("tab", { name: "文件", exact: true });
-  if (!(await tab.isVisible())) {
-    await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
-  }
-  await tab.click();
+  await openMainView(page, "文件");
 }
 
 test("workspace image previews open in a dedicated dialog and close accessibly", async ({ page }) => {

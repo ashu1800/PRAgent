@@ -1,3 +1,5 @@
+import { openMainView } from "./main-view-helpers";
+
 import { expect, test, type Page } from "@playwright/test";
 
 const projectRow = (page: Page) => page.locator("aside").first();
@@ -24,19 +26,21 @@ test("isolated sessions stay under the project while file tree, changes and term
   await expect(projectRow(page).getByRole("button", { name: "isolated-1", exact: true })).toHaveCount(0);
   await expect(page.getByText("pragent/isolated-1", { exact: true })).toBeVisible();
 
-  await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
-  await page.getByRole("tab", { name: "文件", exact: true }).click();
+  await openMainView(page, "文件");
   await expect(page.getByText("isolated-only.txt", { exact: true })).toBeVisible();
-  await page.getByRole("tab", { name: "变更", exact: true }).click();
+  await openMainView(page, "变更");
   await expect(page.getByRole("button", { name: /isolated-only\.txt/ })).toBeVisible();
-  await page.getByRole("tab", { name: "终端", exact: true }).click();
+  await openMainView(page, "终端");
   await expect(page.locator(".xterm-rows")).toContainText("worktrees/isolated-1");
 
   await original.click();
   await expect(original).toHaveAttribute("aria-current", "page");
+  await expect(page.locator("#main-view-chat")).toBeVisible();
   await expect(page.locator(".xterm-rows")).not.toContainText("worktrees/isolated-1");
   await isolated.click();
   await expect(isolated).toHaveAttribute("aria-current", "page");
+  await expect(page.locator("#main-view-chat")).toBeVisible();
+  await openMainView(page, "终端");
   await expect(page.locator(".xterm-rows")).toContainText("worktrees/isolated-1");
 });
 

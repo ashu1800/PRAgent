@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openMainView } from "./main-view-helpers";
 
 test("saved provider settings offer model catalog fetching without probes", async ({ page }) => {
   await page.goto("/?scenario=session");
@@ -18,17 +19,23 @@ test("shows the metadata-only trace after a run completes", async ({ page, conte
   await page.addInitScript(() => {
     localStorage.setItem(
       "pragent-mock-ui-prefs",
-      JSON.stringify({ workbenchOpen: true, activeWorkbenchTab: "context" })
+      JSON.stringify({ workbenchOpen: true, activeWorkbenchTab: "tasks" })
     );
   });
   await page.goto("/?scenario=session");
   await expect(page.locator("[data-turn-id]").first()).toBeVisible();
-  await expect(page.getByRole("tab", { name: "上下文", exact: true })).toHaveCount(0);
-  await expect(page.getByRole("tab", { name: "破限", exact: true })).toHaveCount(0);
+  const switcher = page.getByRole("button", { name: "切换主视图: 对话" });
+  await expect(switcher).toBeVisible();
+  await switcher.click();
+  const options = page.getByRole("listbox", { name: "切换主视图" });
+  await expect(options.getByRole("option")).toHaveCount(8);
+  await expect(options.getByRole("option", { name: "破限", exact: true })).toHaveCount(0);
+  await options.getByRole("option", { name: "对话", exact: true }).click();
   const composer = page.locator("[data-composer-input]");
   await composer.fill("这段测试请求不属于运行轨迹");
   await composer.press("Enter");
-  const trace = page.locator("section", { has: page.getByRole("heading", { name: "最近一次运行轨迹" }) });
+  await openMainView(page, "上下文");
+  const trace = page.locator("#main-view-context section").filter({ has: page.getByRole("heading", { name: "最近一次运行轨迹" }) });
   await expect(trace).toContainText("运行结束 · 完成");
   await expect(trace).toContainText("收到首次输出");
   await expect(trace).not.toContainText("这段测试请求不属于运行轨迹");

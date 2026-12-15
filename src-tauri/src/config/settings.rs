@@ -135,7 +135,6 @@ pub struct TimelineSettings {
     pub language: Option<String>,
     pub progress_decimals: Option<u8>,
     pub segmented_progress: Option<bool>,
-    pub auto_open_sidebar: Option<bool>,
     pub reminder_iterations: Option<u32>,
     pub task_prompt: Option<String>,
     pub summary_prompt: Option<String>,

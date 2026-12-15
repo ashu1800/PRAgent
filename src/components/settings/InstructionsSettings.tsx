@@ -307,7 +307,7 @@ export const InstructionsSettings: React.FC = () => {
           onClick={() => void (async () => {
             await useAppStore.getState().closeSettings();
             if (!useAppStore.getState().settingsOpen) {
-              useAppStore.getState().setActiveWorkbenchTab("purge");
+              useAppStore.getState().setSessionSettingsOpen(true);
             }
           })()}
           className="shrink-0 rounded-[var(--ui-radius-pill)] bg-accent-subtle px-3 py-1 text-[11.5px] font-medium text-accent hover:bg-accent/20 transition-colors cursor-pointer"

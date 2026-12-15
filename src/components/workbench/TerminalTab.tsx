@@ -18,11 +18,11 @@ import "@xterm/xterm/css/xterm.css";
 
 import { useTerminalStore } from "@/stores/useTerminalStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
-import { useSessionStore } from "@/stores/useSessionStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useI18n } from "@/lib/i18n";
 import { readXtermThemeFromCss } from "@/lib/xtermTheme";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { appendComposerReference } from "@/lib/composerDraft";
 import { appToast } from "@/lib/toast";
 import { api } from "@/lib/tauri";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
@@ -111,9 +111,7 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
       return;
     }
     const block = `\`\`\`text\n${snippet}\n\`\`\``;
-    const sess = useSessionStore.getState();
-    const cur = sess.composerDraft;
-    sess.setComposerDraft(cur ? `${cur}\n\n${block}` : block);
+    appendComposerReference(block);
     appToast.success(t("term.quotedOutput"));
   };
 

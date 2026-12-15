@@ -518,6 +518,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     for (const entry of linearEntries ?? []) {
       if (entry.kind === "message" && entry.message.role === "toolResult") {
         map[entry.message.toolCallId] = {
+          entryId: entry.id,
           isError: entry.message.isError,
           content: entry.message.content,
           details: entry.message.details,
@@ -1407,6 +1408,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   useEffect(() => {
     if (isHeroPhase || !sessionId) return;
     const onFindKey = (e: KeyboardEvent) => {
+      if (useAppStore.getState().activeMainView !== "chat") return;
       if (e.isComposing || e.keyCode === 229) return;
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
         const activeEl = document.activeElement as HTMLElement | null;

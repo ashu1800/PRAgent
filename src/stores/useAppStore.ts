@@ -10,7 +10,9 @@ import {
 } from "@/lib/experiencePrefs";
 import type { AppLocale, ThinkingLevel, UiPreferences } from "@/types/ipc";
 
-export type WorkbenchTab = "files" | "changes" | "terminal" | "plan" | "tasks" | "context" | "purge" | "plugins";
+export const MAIN_VIEWS = ["chat", "files", "changes", "terminal", "plan", "tasks", "context", "plugins"] as const;
+export type MainView = (typeof MAIN_VIEWS)[number];
+export type ToolMainView = Exclude<MainView, "chat">;
 export type SettingsSection =
   | "general"
   | "agent"
@@ -60,9 +62,10 @@ interface AppStoreState {
   sidebarCollapsed: boolean;
   sidebarWidth: number;
   mobileDrawerOpen: boolean;
-  workbenchOpen: boolean;
-  workbenchWidth: number;
-  activeWorkbenchTab: WorkbenchTab;
+  activeMainView: MainView;
+  currentSessionId: string | null;
+  recentToolBySession: Record<string, ToolMainView>;
+  sessionSettingsOpen: boolean;
   transcriptExpanded: boolean;
   groupToolCalls: boolean;
   settingsOpen: boolean;
@@ -104,9 +107,10 @@ interface AppStoreState {
   toggleSidebar: () => void;
   setSidebarWidth: (width: number) => void;
   setMobileDrawerOpen: (open: boolean) => void;
-  setWorkbenchOpen: (open: boolean) => void;
-  setWorkbenchWidth: (width: number) => void;
-  setActiveWorkbenchTab: (tab: WorkbenchTab) => void;
+  setCurrentSessionId: (sessionId: string | null) => void;
+  setActiveMainView: (view: MainView) => void;
+  toggleRecentToolView: () => void;
+  setSessionSettingsOpen: (open: boolean) => void;
   toggleTranscriptExpanded: () => void;
   setGroupToolCalls: (enabled: boolean) => void;
   openSettings: (section?: SettingsSection) => void;
@@ -397,9 +401,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   sidebarCollapsed: false,
   sidebarWidth: initialSidebarWidth(),
   mobileDrawerOpen: false,
-  workbenchOpen: false,
-  workbenchWidth: 420,
-  activeWorkbenchTab: "files",
+  activeMainView: "chat",
+  currentSessionId: null,
+  recentToolBySession: {},
+  sessionSettingsOpen: false,
   transcriptExpanded: false,
   groupToolCalls: true,
   settingsOpen: false,
@@ -475,13 +480,6 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       motionMode,
       sidebarCollapsed: prefs.sidebarCollapsed,
       sidebarWidth,
-      workbenchOpen: prefs.workbenchOpen,
-      workbenchWidth: Math.max(320, Math.min(900, prefs.workbenchWidth || 420)),
-      // The old per-session "rules" tab was replaced by the "purge" panel (pi-purge port).
-      activeWorkbenchTab:
-        ((prefs.activeWorkbenchTab as string | undefined) === "rules"
-          ? "purge"
-          : prefs.activeWorkbenchTab) || "files",
       groupToolCalls: prefs.groupToolCalls ?? true,
       lastCwd: prefs.lastCwd,
       recentCwds: prefs.recentCwds || [],
@@ -561,18 +559,28 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     set({ mobileDrawerOpen: open });
   },
 
-  setWorkbenchOpen(open) {
-    set({ workbenchOpen: open });
-    get().persistPrefs();
+  setCurrentSessionId(sessionId) {
+    if (get().currentSessionId === sessionId) return;
+    set({ currentSessionId: sessionId, activeMainView: "chat", sessionSettingsOpen: false });
   },
 
-  setWorkbenchWidth(width) {
-    set({ workbenchWidth: Math.max(320, Math.min(900, width)) });
+  setActiveMainView(view) {
+    set((s) => ({
+      activeMainView: view,
+      recentToolBySession:
+        view !== "chat"
+          ? { ...s.recentToolBySession, [s.currentSessionId ?? ""]: view }
+          : s.recentToolBySession,
+    }));
   },
 
-  setActiveWorkbenchTab(tab) {
-    set({ activeWorkbenchTab: tab, workbenchOpen: true });
-    get().persistPrefs();
+  toggleRecentToolView() {
+    const { activeMainView, currentSessionId, recentToolBySession, setActiveMainView } = get();
+    setActiveMainView(activeMainView === "chat" ? recentToolBySession[currentSessionId ?? ""] ?? "files" : "chat");
+  },
+
+  setSessionSettingsOpen(open) {
+    set({ sessionSettingsOpen: open });
   },
 
   toggleTranscriptExpanded() {
@@ -860,9 +868,6 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       motionMode: s.motionMode,
       sidebarCollapsed: s.sidebarCollapsed,
       sidebarWidth: s.sidebarWidth,
-      workbenchOpen: s.workbenchOpen,
-      workbenchWidth: s.workbenchWidth,
-      activeWorkbenchTab: s.activeWorkbenchTab,
       groupToolCalls: s.groupToolCalls,
       lastCwd: s.lastCwd,
       recentCwds: s.recentCwds,

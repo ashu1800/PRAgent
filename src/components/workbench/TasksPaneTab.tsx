@@ -54,7 +54,7 @@ export const TasksPaneTab: React.FC<{ visible: boolean }> = ({ visible }) => {
   const subagents = subagentTree?.subagents ?? [];
 
   return (
-    <div className="flex h-full flex-col overflow-y-auto p-3 space-y-3 text-xs">
+    <div className="mx-auto flex h-full w-full max-w-[1280px] min-w-0 flex-col space-y-3 overflow-y-auto p-3 text-xs @min-[760px]:p-5">
       <GoalBanner />
       {visible && sessionId && <RecoveredBashJobsPanel key={sessionId} sessionId={sessionId} />}
       {timelinePlugin && <BuiltinPluginPanel plugin={timelinePlugin} />}

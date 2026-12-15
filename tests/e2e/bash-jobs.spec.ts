@@ -1,9 +1,9 @@
 import { expect, test } from "@playwright/test";
+import { openMainView } from "./main-view-helpers";
 
 test("task panel omits background job and saved receipt lists", async ({ page }) => {
   await page.goto("/?scenario=session&jobs=sample", { waitUntil: "domcontentloaded" });
-  await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
-  await page.getByRole("tab", { name: "任务", exact: true }).click();
+  await openMainView(page, "任务");
 
   await expect(page.getByRole("region", { name: "Shell 后台作业" })).toHaveCount(0);
   await expect(page.getByRole("region", { name: "已保存的结束回执" })).toHaveCount(0);
@@ -12,8 +12,7 @@ test("task panel omits background job and saved receipt lists", async ({ page })
 
 test("saved job receipts are omitted from the task panel", async ({ page }) => {
   await page.goto("/?scenario=session&jobs=receipts");
-  await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
-  await page.getByRole("tab", { name: "任务", exact: true }).click();
+  await openMainView(page, "任务");
   await expect(page.getByRole("region", { name: "已保存的结束回执" })).toHaveCount(0);
   await expect(page.getByText("previous-run-id")).toHaveCount(0);
 });
@@ -35,14 +34,11 @@ test("titlebar activity island lists live jobs and subagents on hover", async ({
   await expect(island).toContainText(/子智能体|Subagents/);
   await expect(island).toContainText(/后台进程|Background processes/);
 
-  const workbench = page.getByRole("button", { name: /右侧工作台|Right Workbench/i });
+  const switcher = page.getByRole("button", { name: /切换主视图|Switch main view/ });
   const islandBox = (await island.boundingBox())!;
-  const workbenchBox = (await workbench.boundingBox())!;
   const rightEdge = islandBox.x + islandBox.width;
-  const gap = workbenchBox.x - rightEdge;
-  expect(gap).toBeGreaterThanOrEqual(0);
-  expect(gap).toBeLessThanOrEqual(12);
 
+  await expect(switcher).toBeVisible();
   const titlebar = page.locator('[data-titlebar-chrome="true"]');
   await page.evaluate(() => document.documentElement.setAttribute("data-window-blur", "true"));
   await expect(titlebar).toHaveCSS("opacity", "0.74");
@@ -170,8 +166,7 @@ test("a job finishing mid-run wakes the model silently instead of queueing a vis
 
 test("shows jobs without a recorded outcome and never offers to re-attach or stop them", async ({ page }) => {
   await page.goto("/?scenario=session&jobs=recovered");
-  await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
-  await page.getByRole("tab", { name: "任务", exact: true }).click();
+  await openMainView(page, "任务");
   const recovered = page.getByRole("region", { name: "上次未正常结束的作业" });
   await expect(recovered).toContainText("结果未知");
   await expect(recovered).toContainText("pnpm test --watch");

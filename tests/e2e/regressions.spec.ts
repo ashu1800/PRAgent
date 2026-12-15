@@ -1,3 +1,4 @@
+import { openMainView } from "./main-view-helpers";
 import { expect, test, type Page } from "@playwright/test";
 import { pickOption } from "./select-helpers";
 
@@ -40,11 +41,6 @@ async function waitForRunsToFinish(page: Page) {
   await expect.poll(async () => (await probe(page)).activeRuns, { timeout: 20_000 }).toBe(0);
 }
 
-/** The workbench tab strip only exists after the single titlebar toggle is opened. */
-async function openWorkbenchTab(page: Page, name: string | RegExp) {
-  await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
-  await page.getByRole("tab", { name }).first().click();
-}
 
 test("chat stays pinned to the bottom while a reply streams", async ({ page }) => {
   await open(page, "scenario=long&theme=dark&speed=slow");
@@ -275,20 +271,51 @@ test("edits queued text in place and safely restores the original image to the d
     .toBe("正在写的草稿\n第一条编辑后");
 });
 
-test("terminal survives switching workbench tabs", async ({ page }) => {
+test("switching main views preserves the chat reading position and draft image", async ({ page }) => {
+  await open(page, "scenario=long&theme=light");
+  await composer(page).fill("保留这张图和阅读位置");
+  await page.locator('#main-view-chat input[type="file"][accept*="image/png"]').setInputFiles({
+    name: "draft.png",
+    mimeType: "image/png",
+    buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"),
+  });
+  const image = page.getByRole("img", { name: "draft.png" });
+  await expect(image).toBeVisible();
+  await expect.poll(() => distanceFromBottom(page)).toBeLessThan(4);
+  await page.locator("[data-turn-id]").last().hover();
+  await page.mouse.wheel(0, -900);
+  await expect.poll(() => distanceFromBottom(page)).toBeGreaterThan(500);
+  const before = await scrollMetrics(page);
+
+  await openMainView(page, "上下文");
+  await expect(page.locator("#main-view-context")).toBeVisible();
+  await expect(image).toBeHidden();
+  await page.getByRole("button", { name: "返回对话", exact: true }).click();
+  await expect(image).toBeVisible();
+  await expect(composer(page)).toHaveText("保留这张图和阅读位置");
+  expect(Math.abs((await scrollMetrics(page)).scrollTop - before.scrollTop)).toBeLessThan(4);
+  expect(await callCount(page, "agent_prompt")).toBe(0);
+});
+
+test("terminal survives switching main views", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
-  await openWorkbenchTab(page, /^终端$|^Terminal$/);
+  await composer(page).fill("请看这段终端输出");
+  await openMainView(page, /^终端$|^Terminal$/);
   const term = page.locator(".xterm").first();
   await expect(term).toBeVisible();
   await expect(term).toContainText("mock");
   await term.evaluate((el) => el.setAttribute("data-regression-marker", "1"));
 
-  await page.getByRole("tab", { name: /^变更$|^Changes$/ }).click();
+  await openMainView(page, /^变更$|^Changes$/);
   await expect(term).toBeHidden();
-  await page.getByRole("tab", { name: /^终端$|^Terminal$/ }).click();
+  await openMainView(page, /^终端$|^Terminal$/);
 
   await expect(page.locator('.xterm[data-regression-marker="1"]')).toBeVisible();
   await expect(term).toContainText("mock");
+  await page.getByRole("button", { name: "引用输出到对话" }).click();
+  await expect(composer(page)).toBeFocused();
+  await expect(composer(page)).toHaveText(/^请看这段终端输出[\s\S]*```text[\s\S]*mock[\s\S]*```$/);
+  expect(await callCount(page, "agent_prompt")).toBe(0);
   expect(await callCount(page, "terminal_spawn")).toBe(1);
   expect(await callCount(page, "terminal_kill")).toBe(0);
 });
@@ -306,7 +333,7 @@ test("Ctrl+B toggles sidebar outside terminal, and Alt+Arrows navigate session h
   await expect(sidebar).toBeVisible();
 
   // Focus inside xterm: Ctrl+B and Ctrl+Shift+M must be owned by the terminal.
-  await openWorkbenchTab(page, /^终端$|^Terminal$/);
+  await openMainView(page, /^终端$|^Terminal$/);
   const termInput = page.locator(".xterm-helper-textarea").first();
   await termInput.focus();
   await page.keyboard.press("Control+b");
@@ -628,7 +655,7 @@ test("historical turns do not re-render while a reply streams", async ({ page })
 
 test("switching theme synchronizes xterm palette", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
-  await openWorkbenchTab(page, /^终端$|^Terminal$/);
+  await openMainView(page, /^终端$|^Terminal$/);
   const viewport = page.locator(".xterm-viewport").first();
   await expect(viewport).toBeVisible();
   const terminalBgValue = () =>
@@ -659,24 +686,31 @@ test("switching theme synchronizes xterm palette", async ({ page }) => {
     .toBe(await terminalBgValue());
 });
 
-test("P6 pane shortcuts Ctrl+Shift+D, Ctrl+`, Ctrl+\\, and Ctrl+O work across panes", async ({ page }) => {
+test("main view shortcuts respect editors and terminal input", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
 
   await page.keyboard.press("Control+Shift+D");
-  await expect(page.getByText("Git 变更 (1)")).toBeVisible();
+  await expect(page.locator("#main-view-changes")).toBeVisible();
 
   await page.keyboard.press("Control+Backquote");
+  const terminalView = page.locator("#main-view-terminal");
   const term = page.locator(".xterm").first();
+  await expect(terminalView).toBeVisible();
   await expect(term).toBeVisible();
 
   await page.locator(".xterm-helper-textarea").first().focus();
   await page.keyboard.press("Control+Backquote");
-  await expect(term).toBeHidden();
-
   await page.keyboard.press("Control+Shift+D");
-  await expect(page.getByText("Git 变更 (1)")).toBeVisible();
+  await expect(terminalView).toBeVisible();
+
+  await openMainView(page, /^变更$|^Changes$/);
   await page.keyboard.press("Control+Backslash");
-  await expect(page.getByText("Git 变更 (1)")).toBeHidden();
+  await expect(page.locator("#main-view-chat")).toBeVisible();
+  await expect(page.locator("#main-view-changes")).toBeHidden();
+  await page.keyboard.press("Control+Backslash");
+  await expect(page.locator("#main-view-changes")).toBeVisible();
+  await page.keyboard.press("Control+Backslash");
+  await expect(page.locator("#main-view-chat")).toBeVisible();
 
   const toggleBtn = page.locator("[data-turn-id] button[aria-expanded]").first();
   await expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
@@ -684,6 +718,12 @@ test("P6 pane shortcuts Ctrl+Shift+D, Ctrl+`, Ctrl+\\, and Ctrl+O work across pa
   await expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
   await page.keyboard.press("Control+o");
   await expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+
+  await openMainView(page, /^文件$|^Files$/);
+  await page.getByRole("textbox", { name: "过滤文件名..." }).focus();
+  await page.keyboard.press("Control+Backquote");
+  await page.keyboard.press("Control+Shift+D");
+  await expect(page.locator("#main-view-files")).toBeVisible();
 });
 
 test("Ctrl+/ opens shortcut cheatsheet and links to hotkey settings", async ({ page }) => {
@@ -784,7 +824,10 @@ test("settings pages render a single page-level heading", async ({ page }) => {
   for (const [nav, title] of [
     ["通用", "通用"],
     ["模型", "模型"],
-    ["用量统计", "用量统计"],
+    ["用量", "用量统计"],
+    ["指令", "自定义指令 (AGENTS.md)"],
+    ["Skills", "Skills 管理"],
+    ["MCP", "MCP 服务器"],
     ["快捷键", "快捷键"],
     ["时间线", "时间线"],
     ["归档会话", "归档会话"],
@@ -904,7 +947,8 @@ test("completed turn shows recorded file diffs and command exit code separately 
   await expect(receipt.getByText(/Number\.isFinite\(ms\)/)).toBeVisible();
   await expect(receipt.getByText("退出码 0")).toBeVisible();
   await receipt.getByRole("button", { name: "仓库变更" }).click();
-  const changes = page.getByRole("complementary").filter({ has: page.getByRole("tab", { name: "未暂存 (1)" }) });
+  const changes = page.locator("#main-view-changes");
+  await expect(changes.getByRole("tab", { name: "未暂存 (1)" })).toBeVisible();
   await expect(changes.getByText("Git 变更 (1)")).toBeVisible();
   await expect(changes.getByRole("button", { name: /^src\/lib\/format\.ts/ })).toBeVisible();
 });
@@ -931,7 +975,7 @@ test("double-clicking terminal tab opens inline rename input without native prom
   });
 
   await open(page, "scenario=session&theme=dark");
-  await openWorkbenchTab(page, /^终端$|^Terminal$/);
+  await openMainView(page, /^终端$|^Terminal$/);
   const termTab = page
     .getByRole("tablist", { name: /^终端$|^Terminal$/ })
     .getByRole("tab")
@@ -1039,14 +1083,16 @@ test("new session inherits previous session model and thinking level", async ({ 
 test("titlebar branch pill shows aggregate Git line counts without a per-file panel", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
   const branchPill = page.getByRole("button", {
-    name: /点击查看当前分支变更|View branch changes in workbench/i,
+    name: /点击在变更视图查看当前分支改动|View current branch changes/i,
   });
   await expect(branchPill).toBeVisible();
   await expect(branchPill).toContainText("+4");
   await expect(branchPill).toContainText("-2");
 
-  const panel = page.locator("aside:visible").last();
-  await expect(panel.getByText(/^(Git 变更|Git changes)$/i)).toHaveCount(0);
+  await expect(page.locator("#main-view-changes")).toBeHidden();
+  await branchPill.click();
+  await expect(page.getByTestId("changes-diff-pane")).toBeVisible();
+  await expect(composer(page)).toBeHidden();
 });
 
 test("GitHub updater auto-downloads, waits for confirmation, and replaces superseded versions", async ({ page }) => {
@@ -1257,7 +1303,7 @@ test("Settings usage dashboard renders activity, models, and token breakdown", a
 
   await page.getByRole("button", { name: /软件设置|App Settings/i }).first().click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: /^用量统计$|^Usage$/i }).click();
+  await dialog.getByRole("button", { name: /^用量$|^Usage$/i }).click();
   await expect(dialog).toBeVisible();
   await expect(dialog.getByText(/活跃热力图|Activity Heatmap/i)).toBeVisible();
   await expect(dialog.getByText(/^(模型分布|Model Distribution)$/i)).toBeVisible();
@@ -1810,38 +1856,49 @@ test("frameless titlebar drags from empty space while controls and popovers stay
       };
       const titlebar = document.querySelector('[data-tauri-drag-region="deep"]');
       if (!titlebar) return null;
-      const blank = Array.from(titlebar.querySelectorAll("div")).find(
-        (el) => el.children.length === 0 && el.className.includes("flex-1")
-      );
+      const spacer = titlebar.querySelector("[data-titlebar-spacer]")!.getBoundingClientRect();
+      const blank = document.elementFromPoint(spacer.x + spacer.width / 2, spacer.y + spacer.height / 2);
       // Pick the menu trigger that is actually on screen: the titlebar also renders a
       // responsive history trigger that is hidden at desktop widths.
       const titleButton = Array.from(
         titlebar.querySelectorAll<HTMLButtonElement>("button[aria-haspopup='menu']")
       ).find((el) => el.getClientRects().length > 0);
       return {
+        dragWidth: spacer.width,
         blank: blank ? drags(blank) : null,
         titleButton: titleButton ? drags(titleButton) : null,
       };
     });
 
   const first = await dragResolution();
+  expect(first?.dragWidth).toBeGreaterThanOrEqual(32);
   expect(first?.blank).toBe(true);
   expect(first?.titleButton).toBe(false);
 
-  // Popovers rendered inside the titlebar must never turn their blank space into a drag handle.
+  // WebView2 handles the native caption before a mouse event can reach Tauri's drag.js.
   const titlebar = page.locator('[data-tauri-drag-region="deep"]');
+  await expect(titlebar).toHaveCSS("app-region", "drag");
   const titleMenuButton = titlebar.locator('button[aria-haspopup="menu"]:visible').first();
+  await expect(titleMenuButton).toHaveCSS("app-region", "no-drag");
+  await expect(titlebar.getByRole("button", { name: /^(关闭|Close)$/ })).toHaveCSS("app-region", "no-drag");
+
+  // Popovers rendered inside the titlebar must never turn their blank space into a drag handle.
   await titleMenuButton.click();
   const appMenu = page.locator('[role="menu"]:visible').first();
   await expect(appMenu).toBeVisible();
   await expect(appMenu).toHaveAttribute("data-tauri-drag-region", "false");
 
-  const menuResolution = await page.evaluate(() => {
-    const menu = document.querySelector('[role="menu"]');
-    if (!menu) return null;
-    return menu.getAttribute("data-tauri-drag-region");
-  });
-  expect(menuResolution).toBe("false");
+  await expect(appMenu).toHaveCSS("app-region", "no-drag");
+  await appMenu.getByRole("menuitem", { name: /重命名|Rename/ }).click();
+  const rename = titlebar.getByRole("textbox");
+  await expect(rename).toHaveCSS("app-region", "no-drag");
+  await rename.press("Escape");
+
+  await page.keyboard.press("Control+k");
+  await expect(page.locator('[aria-modal="true"]')).toBeVisible();
+  await expect(titlebar).toHaveCSS("app-region", "no-drag");
+  await page.keyboard.press("Escape");
+  await expect(titlebar).toHaveCSS("app-region", "drag");
 });
 
 test("progress rules settings page exposes the prompt, reminder and gate controls", async ({ page }) => {

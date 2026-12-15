@@ -5,7 +5,7 @@ test("a clean Git snapshot clears the titlebar line counts instead of replaying 
 }) => {
   await page.goto("/?scenario=session&theme=dark&git=clean");
   const branchPill = page.getByRole("button", {
-    name: /点击查看当前分支变更|View branch changes in workbench/i,
+    name: /点击在变更视图查看当前分支改动|View current branch changes/i,
   });
   await expect(branchPill).toBeVisible();
   await expect(branchPill).toContainText("fix/format-duration");
@@ -19,7 +19,7 @@ test("a clean Git snapshot clears the titlebar line counts instead of replaying 
 test("refreshes the titlebar after external edits and commits without reopening the session", async ({ page }) => {
   await page.goto("/?scenario=session&git=clean");
   const branchPill = page.getByRole("button", {
-    name: /点击查看当前分支变更|View branch changes in workbench/i,
+    name: /点击在变更视图查看当前分支改动|View current branch changes/i,
   });
   await expect(branchPill).toContainText("fix/format-duration");
 
@@ -44,7 +44,7 @@ test("pauses automatic Git reads while hidden and catches up when the window ret
   await page.clock.install();
   await page.goto("/?scenario=session&git=clean");
   const branchPill = page.getByRole("button", {
-    name: /点击查看当前分支变更|View branch changes in workbench/i,
+    name: /点击在变更视图查看当前分支改动|View current branch changes/i,
   });
   await expect(branchPill).toContainText("fix/format-duration");
 

@@ -2293,8 +2293,15 @@ async fn e2e_abort_and_overflow_compaction_recovery() {
         match ev {
             AgentStreamEvent::CompactionEnd {
                 first_kept_entry_id,
+                context_stats,
                 ..
-            } => retained_entry = Some(first_kept_entry_id),
+            } => {
+                let stats = context_stats.expect("超限重试压缩成功后应立即返回新统计");
+                assert_eq!(stats.context_window, 128_000);
+                assert_eq!(stats.compaction_count, 1);
+                assert!(stats.estimated_tokens > stats.system_tokens);
+                retained_entry = Some(first_kept_entry_id);
+            }
             AgentStreamEvent::TextDelta { delta, .. } => final_text.push_str(&delta),
             AgentStreamEvent::RunFinished { status, error, .. } => {
                 assert_eq!(status, "completed", "error: {error:?}");
@@ -2459,7 +2466,15 @@ async fn e2e_auto_compaction_unifies_split_turn_once_across_rpc_prompts() {
                     commits += 1;
                     assert_eq!(i, 0);
                     assert_eq!(event["firstKeptEntryId"], kept);
-                    assert!(event["tokensBefore"].as_u64().unwrap() >= 244_800);
+                    let before = event["tokensBefore"].as_u64().unwrap();
+                    assert!(before >= 244_800);
+                    let stats = &event["contextStats"];
+                    // 分母必须用对话模型的窗口，不能用独立摘要模型的 500k 窗口。
+                    assert_eq!(stats["contextWindow"], 272_000);
+                    assert_eq!(stats["compactionCount"], 1);
+                    let after = stats["estimatedTokens"].as_u64().unwrap();
+                    assert!(after > 0 && after < before);
+                    assert_eq!(stats["uncachedInputTokens"], 0);
                 }
                 if event["type"] == "runFinished" {
                     assert_eq!(event["status"], "completed", "{event}");

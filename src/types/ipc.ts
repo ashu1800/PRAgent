@@ -113,7 +113,6 @@ export interface TimelineSettings {
   language?: TimelineLanguage;
   progressDecimals?: 0 | 1 | 2 | 3;
   segmentedProgress?: boolean;
-  autoOpenSidebar?: boolean;
   reminderIterations?: number;
   taskPrompt?: string;
   summaryPrompt?: string;
@@ -673,17 +672,6 @@ export interface UiPreferences {
   fontSize: number;
   sidebarCollapsed: boolean;
   sidebarWidth?: number;
-  workbenchOpen: boolean;
-  workbenchWidth: number;
-  activeWorkbenchTab:
-    | "files"
-    | "changes"
-    | "terminal"
-    | "plan"
-    | "tasks"
-    | "context"
-    | "purge"
-    | "plugins";
   preferLocalAnthropicFonts?: boolean;
   fontFamilySans?: string;
   fontFamilyMono?: string;
@@ -1424,7 +1412,7 @@ export type AgentStreamEvent =
   | { type: "queueUpdated"; steering: QueuedInput[]; followUp: QueuedInput[]; recovered?: QueuedInput[] }
   | { type: "retrying"; attempt: number; maxAttempts: number; delayMs: number; reason: string }
   | { type: "compactionStart"; reason: "auto" | "manual" }
-  | { type: "compactionEnd"; entryId: string; summary: string; tokensBefore: number; firstKeptEntryId: string }
+  | { type: "compactionEnd"; entryId: string; summary: string; tokensBefore: number; firstKeptEntryId: string; contextStats?: ContextStats }
   | { type: "planModeChanged"; planMode: boolean }
   | { type: "planReviewRequested"; reviewId: string; title?: string; plan: string }
   | { type: "planReviewResolved"; reviewId: string; approved: boolean }

@@ -195,6 +195,12 @@ pub enum AgentStreamEvent {
         tokens_before: u32,
         #[serde(rename = "firstKeptEntryId")]
         first_kept_entry_id: String,
+        #[serde(
+            rename = "contextStats",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        context_stats: Option<crate::session::manager::ContextStats>,
     },
     PlanModeChanged {
         #[serde(rename = "planMode")]
@@ -1641,6 +1647,7 @@ async fn run_loop(
                     CompactionInput {
                         keep_recent,
                         tokens_before: used,
+                        context_window: model.context_window,
                     },
                     None,
                     &settings,
@@ -1880,6 +1887,7 @@ async fn run_loop(
                                 // 实际溢出时，即使常规保留量大于整个历史，也要保留一次安全切分机会。
                                 keep_recent: 0,
                                 tokens_before: used,
+                                context_window: model.context_window,
                             },
                             Some("Emergency compaction after context window overflow error."),
                             &settings,
@@ -3985,9 +3993,9 @@ fn is_nonempty_str(v: Option<&serde_json::Value>) -> bool {
 /// Whether this exact failing call is provably deterministic from the arguments alone:
 /// the tool's own pure argument validation must reject these args identically on every
 /// retry, regardless of filesystem/session state, and the validator runs before any
-/// side effect. Mirrors each tool's parsing order and tolerance (wrong-typed optional
-/// params are silently defaulted, whitespace-only grep patterns are allowed, empty
-/// `newText` is valid). Returns `false` for everything not provably deterministic:
+/// side effect. Mirrors each tool's parsing order and tolerance (whitespace-only grep
+/// patterns are allowed, empty `newText` is valid). Returns `false` for everything not
+/// provably deterministic:
 /// unknown tools, MCP tools, and tools whose failures depend on external state.
 /// Never inspects error text.
 fn deterministic_validation_failure(tool_name: &str, args: &serde_json::Value) -> bool {
@@ -3998,10 +4006,13 @@ fn deterministic_validation_failure(tool_name: &str, args: &serde_json::Value) -
     let int_val = |key: &str| args.get(key).and_then(|v| v.as_i64());
     match tool_name {
         "read" => {
-            // Only a blank/non-string path is validated before the file lookup. Offset
-            // and limit are checked after existence, so their failure is not provable
-            // from the arguments if the file may appear later.
-            !is_nonempty_str(args.get("path"))
+            if !is_nonempty_str(args.get("path")) {
+                return true;
+            }
+            ["offset", "limit"].iter().any(|key| {
+                args.get(*key)
+                    .is_some_and(|value| !value.is_null() && value.as_u64().is_none_or(|n| n == 0))
+            })
         }
         "write" => {
             // content (existence + string type) is validated before path.
@@ -4019,15 +4030,15 @@ fn deterministic_validation_failure(tool_name: &str, args: &serde_json::Value) -
             let valid_edit = |item: &serde_json::Value| {
                 let old = item.get("oldText");
                 let new = item.get("newText");
-                let replace_all = item
-                    .get("replaceAll")
-                    .or_else(|| item.get("replace_all"))
+                let replace_all_arg = item.get("replaceAll").or_else(|| item.get("replace_all"));
+                let replace_all = replace_all_arg
                     .and_then(|value| value.as_bool())
                     .unwrap_or(false);
                 old.is_some_and(|value| {
                     value.is_string() && !value.as_str().unwrap_or_default().is_empty()
                 }) && new.is_some_and(|value| value.is_string())
                     && valid_start_line(item.get("startLine"))
+                    && replace_all_arg.is_none_or(|value| value.is_null() || value.is_boolean())
                     && !(replace_all && item.get("startLine").is_some())
             };
             let top_old = args.get("oldText");
@@ -4042,15 +4053,17 @@ fn deterministic_validation_failure(tool_name: &str, args: &serde_json::Value) -
                             .is_none_or(|items| items.is_empty() || !items.iter().all(valid_edit))
                 }
                 None => {
-                    let replace_all = args
-                        .get("replaceAll")
-                        .or_else(|| args.get("replace_all"))
+                    let replace_all_arg =
+                        args.get("replaceAll").or_else(|| args.get("replace_all"));
+                    let replace_all = replace_all_arg
                         .and_then(|value| value.as_bool())
                         .unwrap_or(false);
                     !top_old.is_some_and(|value| {
                         value.is_string() && !value.as_str().unwrap_or_default().is_empty()
                     }) || !top_new.is_some_and(|value| value.is_string())
                         || !valid_start_line(args.get("startLine"))
+                        || replace_all_arg
+                            .is_some_and(|value| !value.is_null() && !value.is_boolean())
                         || (replace_all && args.get("startLine").is_some())
                 }
             }
@@ -4083,6 +4096,32 @@ fn deterministic_validation_failure(tool_name: &str, args: &serde_json::Value) -
             !is_nonempty_str(args.get("pattern"))
         }
         "bash" => {
+            if ["description", "command", "cwd", "job_id"]
+                .iter()
+                .any(|key| {
+                    args.get(*key)
+                        .is_some_and(|v| !v.is_null() && !v.is_string())
+                })
+                || ["run_in_background", "notify_on_complete", "kill"]
+                    .iter()
+                    .any(|key| {
+                        args.get(*key)
+                            .is_some_and(|v| !v.is_null() && !v.is_boolean())
+                    })
+                || [
+                    ("timeout", 1, 86400),
+                    ("max_line_chars", 100, 20_000),
+                    ("wait_secs", 0, 3600),
+                ]
+                .iter()
+                .any(|(key, min, max)| {
+                    args.get(*key)
+                        .filter(|v| !v.is_null())
+                        .is_some_and(|v| v.as_u64().is_none_or(|n| n < *min || n > *max))
+                })
+            {
+                return true;
+            }
             let job = args
                 .get("job_id")
                 .and_then(|v| v.as_str())
@@ -4105,14 +4144,12 @@ fn deterministic_validation_failure(tool_name: &str, args: &serde_json::Value) -
                 // Missing required parameter: command.
                 return true;
             }
-            args.get("timeout")
-                .filter(|v| !v.is_null())
-                .is_some_and(|v| v.as_u64().is_none_or(|s| !(1..=86400).contains(&s)))
+            false
         }
         // ls has no required parameters and silently defaults bad optional values;
         // every ls failure depends on filesystem state.
-        // read/find/ls limit clamping and web/MCP tools are deliberately absent:
-        // their failures depend on network/session/filesystem state.
+        // read clamps a positive limit above its cap; find/ls and web/MCP failures
+        // depend on external state and are deliberately absent.
         _ => false,
     }
 }
@@ -4367,6 +4404,7 @@ enum RunnerCompactionOutcome {
 struct CompactionInput {
     keep_recent: u32,
     tokens_before: u32,
+    context_window: u32,
 }
 
 async fn run_runner_compaction(
@@ -4419,14 +4457,16 @@ async fn run_runner_compaction(
             let mut mgr = session_arc.lock().await;
             match commit_compaction_summary(&mut mgr, computed) {
                 Ok(out) => {
-                    outcome = RunnerCompactionOutcome::Compacted(Box::new(
-                        mgr.build_llm_context(settings),
-                    ));
+                    let context = mgr.build_llm_context(settings);
+                    let context_stats =
+                        mgr.context_stats_from_build(settings, input.context_window, &context);
+                    outcome = RunnerCompactionOutcome::Compacted(Box::new(context));
                     completed_ev = Some(AgentStreamEvent::CompactionEnd {
                         entry_id: out.entry_id,
                         summary: out.summary,
                         tokens_before: out.tokens_before,
                         first_kept_entry_id: out.first_kept_entry_id,
+                        context_stats: Some(context_stats),
                     });
                 }
                 Err(err) => {
@@ -4440,6 +4480,7 @@ async fn run_runner_compaction(
                 summary: String::new(),
                 tokens_before: 0,
                 first_kept_entry_id: String::new(),
+                context_stats: None,
             });
             return RunnerCompactionOutcome::Aborted;
         }
@@ -4453,6 +4494,7 @@ async fn run_runner_compaction(
             summary: String::new(),
             tokens_before: 0,
             first_kept_entry_id: String::new(),
+            context_stats: None,
         }),
     );
     outcome
@@ -5065,12 +5107,22 @@ mod tests {
             (
                 "read",
                 serde_json::json!({ "path": "a", "offset": 0 }),
-                false,
+                true,
             ),
             (
                 "read",
                 serde_json::json!({ "path": "a", "limit": -3 }),
-                false,
+                true,
+            ),
+            (
+                "read",
+                serde_json::json!({ "path": "a", "offset": "2" }),
+                true,
+            ),
+            (
+                "read",
+                serde_json::json!({ "path": "a", "limit": "2" }),
+                true,
             ),
             ("read", serde_json::json!({ "path": 42 }), true),
             (
@@ -5131,6 +5183,11 @@ mod tests {
             ),
             (
                 "edit",
+                serde_json::json!({ "path": "a", "edits": [{ "oldText": "o", "newText": "n", "replaceAll": "yes" }] }),
+                true,
+            ),
+            (
+                "edit",
                 serde_json::json!({ "path": "a", "edits": [{ "oldText": "o", "newText": "n", "startLine": 2, "replaceAll": true }] }),
                 true,
             ),
@@ -5167,6 +5224,26 @@ mod tests {
             ),
             ("bash", serde_json::json!({ "job_id": "bash-nope" }), true),
             ("bash", serde_json::json!({ "command": "ls" }), false),
+            (
+                "bash",
+                serde_json::json!({ "command": "ls", "cwd": 42 }),
+                true,
+            ),
+            (
+                "bash",
+                serde_json::json!({ "command": "ls", "max_line_chars": "2000" }),
+                true,
+            ),
+            (
+                "bash",
+                serde_json::json!({ "command": "ls", "run_in_background": "true" }),
+                true,
+            ),
+            (
+                "bash",
+                serde_json::json!({ "command": "ls", "max_line_chars": 20001 }),
+                true,
+            ),
             (
                 "bash",
                 serde_json::json!({ "command": "ls", "timeout": 0 }),

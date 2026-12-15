@@ -1,8 +1,9 @@
-import React, { useState } from "react";
-import { Compass } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Check, Compass, Copy } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
 import { appToast } from "@/lib/toast";
+import { safeCopyText } from "@/lib/clipboard";
 import { PlanReviewCard } from "@/components/chat/PlanReviewCard";
 
 export const PlanPaneTab: React.FC = () => {
@@ -12,8 +13,13 @@ export const PlanPaneTab: React.FC = () => {
   const pendingPlanReview = useSessionStore((s) => s.pendingPlanReview);
   const { t } = useI18n();
   const [toggling, setToggling] = useState(false);
+  const [copiedPlan, setCopiedPlan] = useState(false);
 
   const planMode = currentPlanMode ?? draftPlanMode;
+
+  useEffect(() => {
+    setCopiedPlan(false);
+  }, [pendingPlanReview?.reviewId]);
 
   const handleToggle = async () => {
     if (toggling) return;
@@ -27,44 +33,70 @@ export const PlanPaneTab: React.FC = () => {
     }
   };
 
+  const handleCopyPlan = () => {
+    if (!pendingPlanReview) return;
+    void safeCopyText(pendingPlanReview.plan).then((ok) => {
+      if (!ok) return;
+      setCopiedPlan(true);
+      window.setTimeout(() => setCopiedPlan(false), 1500);
+    });
+  };
+
   return (
-    <div className="flex h-full flex-col overflow-y-auto p-3 text-xs">
-      <div className="pragent-plan-card flex items-center justify-between gap-2 rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] px-3 py-2.5">
-        <div className="flex items-center gap-2 min-w-0">
-          <Compass className={`h-4 w-4 shrink-0 ${planMode ? "text-warning" : "text-tx-tertiary"}`} strokeWidth={1.5} />
-          <div className="min-w-0">
-            <div className="font-medium text-tx-primary">{t("plan.pane.title")}</div>
-            <div className="text-[11px] text-tx-muted">
-              {planMode ? t("plan.pane.activeDesc") : t("plan.pane.idleDesc")}
-            </div>
-          </div>
-        </div>
+    <div className="flex h-full min-h-0 w-full flex-col bg-canvas text-tx-secondary">
+      <header className="flex h-12 shrink-0 items-center gap-2 border-b border-bd-subtle px-4 @min-[760px]:gap-2.5 @min-[760px]:px-[22px]">
+        <Compass className="h-4 w-4 shrink-0 text-tx-muted" strokeWidth={1.65} />
+        <strong className="shrink-0 text-[13px] font-medium text-tx-primary">{t("wb.tab.plan")}</strong>
+        <div className="min-w-0 flex-1" />
+        {pendingPlanReview && (
+          <span className="shrink-0 rounded-md bg-accent-subtle px-2 py-0.5 text-[11px] font-medium text-accent-ink">
+            {t("plan.reviewBadge")}
+          </span>
+        )}
+        {pendingPlanReview && (
+          <button
+            type="button"
+            onClick={handleCopyPlan}
+            aria-label={t(copiedPlan ? "plan.copiedPlan" : "plan.copyPlan")}
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[var(--ui-radius-pill)] px-2 text-[12px] font-medium text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+          >
+            {copiedPlan ? <Check className="h-3.5 w-3.5 text-success" /> : <Copy className="h-3.5 w-3.5" />}
+            <span className="hidden @min-[760px]:inline">{t(copiedPlan ? "plan.copiedPlan" : "plan.copyPlan")}</span>
+          </button>
+        )}
+        {pendingPlanReview && (
+          <span aria-hidden="true" className="hidden h-4 w-px bg-bd-subtle @min-[760px]:block" />
+        )}
         <button
           type="button"
           disabled={toggling}
           onClick={() => void handleToggle()}
-          className={`shrink-0 rounded-[var(--ui-radius-pill)] px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent ${
+          className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[var(--ui-radius-pill)] px-2.5 text-[12px] font-medium transition-colors cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent ${
             planMode
-              ? "bg-warning-bg text-warning hover:opacity-90"
-              : "border border-bd-strong bg-canvas text-tx-secondary hover:bg-hover hover:text-tx-primary"
+              ? "text-tx-secondary hover:bg-hover hover:text-tx-primary"
+              : "border border-bd-strong bg-surface text-tx-secondary hover:bg-hover hover:text-tx-primary"
           }`}
         >
-          {planMode ? t("plan.pane.exitBtn") : t("plan.pane.enterBtn")}
+          <Compass className="h-3.5 w-3.5" strokeWidth={1.65} />
+          <span>{planMode ? t("plan.pane.exitBtn") : t("plan.pane.enterBtn")}</span>
         </button>
-      </div>
+      </header>
 
       {pendingPlanReview ? (
-        <div className="mt-3">
-          <PlanReviewCard />
-        </div>
+        <PlanReviewCard variant="pane" />
       ) : (
-        <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
-          <div className="pragent-plan-medallion mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-surface border border-bd-subtle text-tx-tertiary">
-            <Compass className="h-5 w-5" strokeWidth={1.5} />
-          </div>
-          <div className="text-[12px] font-medium text-tx-secondary">{t("plan.pane.empty")}</div>
-          <div className="mt-1 max-w-[240px] text-[11px] leading-relaxed text-tx-muted">
-            {t("plan.pane.emptyHint")}
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="mx-auto flex min-h-full w-full max-w-[800px] flex-col items-center justify-center px-4 py-10 text-center @min-[760px]:px-9">
+            <div className="pragent-plan-medallion mb-4 flex h-11 w-11 items-center justify-center rounded-full border border-bd-subtle bg-surface text-tx-tertiary">
+              <Compass className="h-5 w-5" strokeWidth={1.5} />
+            </div>
+            <div className="text-[15px] font-medium text-tx-primary">{t("plan.pane.empty")}</div>
+            <div className="mt-2 text-[12.5px] text-tx-secondary">
+              {t(planMode ? "plan.pane.activeDesc" : "plan.pane.idleDesc")}
+            </div>
+            <div className="mt-1 max-w-[340px] text-[12px] leading-relaxed text-tx-muted">
+              {t("plan.pane.emptyHint")}
+            </div>
           </div>
         </div>
       )}

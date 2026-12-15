@@ -362,6 +362,22 @@ pub async fn session_load(
 }
 
 #[tauri::command]
+pub async fn session_get_tool_image(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+    entry_id: String,
+    content_index: usize,
+) -> AppResult<String> {
+    let session = state
+        .sessions
+        .get(&session_id)
+        .map(|r| Arc::clone(r.value()))
+        .ok_or_else(|| AppError::NotFound(format!("Session not loaded: {session_id}")))?;
+    let mgr = session.lock().await;
+    mgr.tool_image(&entry_id, content_index)
+}
+
+#[tauri::command]
 pub async fn session_get_tree(
     state: State<'_, Arc<AppRuntimeState>>,
     session_id: String,
@@ -686,6 +702,7 @@ fn close_manual_compaction(
                 summary: String::new(),
                 tokens_before: 0,
                 first_kept_entry_id: String::new(),
+                context_stats: None,
             });
             Err(err)
         }
@@ -710,7 +727,7 @@ pub async fn session_compact(
         .map(|r| Arc::clone(r.value()))
         .ok_or_else(|| AppError::NotFound(format!("Session not loaded: {session_id}")))?;
 
-    let (lease, job, model, api_key) = {
+    let (lease, job, model, api_key, context_window, settings) = {
         let mut mgr = session_arc.lock().await;
         let lease = mgr.try_acquire_run_lease()?;
         mgr.refresh_from_disk()?;
@@ -734,8 +751,9 @@ pub async fn session_compact(
             .resolve_api_key(&model.provider, &models_cfg)
             .map(|(k, _)| k);
         let keep_recent = keep_recent_tokens(&session_model, &settings);
+        let context_window = session_model.context_window;
         let job = prepare_compaction_job(&mgr, keep_recent)?;
-        (lease, job, model, api_key)
+        (lease, job, model, api_key, context_window, settings)
     };
     let _ = on_event.send(AgentStreamEvent::CompactionStart {
         reason: "manual".to_string(),
@@ -760,25 +778,32 @@ pub async fn session_compact(
                 summary: String::new(),
                 tokens_before: 0,
                 first_kept_entry_id: String::new(),
+                context_stats: None,
             });
             return Err(e);
         }
     };
 
-    let out = {
+    let (out, context_stats) = {
         if state.is_running(&session_id) {
             let _ = on_event.send(AgentStreamEvent::CompactionEnd {
                 entry_id: String::new(),
                 summary: String::new(),
                 tokens_before: 0,
                 first_kept_entry_id: String::new(),
+                context_stats: None,
             });
             return Err(AppError::Session(
                 "Cannot commit compaction while agent is running".to_string(),
             ));
         }
         let mut mgr = session_arc.lock().await;
-        commit_compaction_summary(&mut mgr, computed)
+        let out = commit_compaction_summary(&mut mgr, computed);
+        let context_stats = out
+            .as_ref()
+            .ok()
+            .map(|_| mgr.context_stats(&settings, context_window));
+        (out, context_stats)
     };
     // `CompactionStart` was already emitted above, so every commit failure must still
     // close the stream with `CompactionEnd` or the UI keeps the compaction indicator.
@@ -792,6 +817,7 @@ pub async fn session_compact(
         summary: out.summary,
         tokens_before: out.tokens_before,
         first_kept_entry_id: out.first_kept_entry_id,
+        context_stats,
     });
     Ok(())
 }
@@ -1123,11 +1149,13 @@ mod tests {
                 summary,
                 tokens_before,
                 first_kept_entry_id,
+                context_stats,
             } => {
                 assert!(entry_id.is_empty());
                 assert!(summary.is_empty());
                 assert_eq!(*tokens_before, 0);
                 assert!(first_kept_entry_id.is_empty());
+                assert!(context_stats.is_none());
             }
             _ => panic!("expected CompactionEnd"),
         }

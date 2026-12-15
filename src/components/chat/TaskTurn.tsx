@@ -374,7 +374,7 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
 function sameToolResult(a?: PairedToolResult, b?: PairedToolResult): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
-  return a.isError === b.isError && a.content === b.content && a.details === b.details;
+  return a.entryId === b.entryId && a.isError === b.isError && a.content === b.content && a.details === b.details;
 }
 
 function sameTurnUsage(a?: TurnUsage, b?: TurnUsage): boolean {

@@ -103,6 +103,9 @@ export const api = {
   composerClipboardPaths(): Promise<string[]> {
     return invoke<string[]>("composer_clipboard_paths");
   },
+  previewRemoteImage(url: string): Promise<ImageAttachment> {
+    return invoke("preview_remote_image", { url });
+  },
   copyImageToClipboard(payload: { data?: string; url?: string }): Promise<void> {
     return invoke<void>("copy_image_to_clipboard", payload);
   },
@@ -333,6 +336,10 @@ export const api = {
 
   sessionLoad(sessionPath: string): Promise<SessionLoadedState> {
     return invoke("session_load", { sessionPath });
+  },
+
+  sessionGetToolImage(sessionId: string, entryId: string, contentIndex: number): Promise<string> {
+    return invoke("session_get_tool_image", { sessionId, entryId, contentIndex });
   },
 
   sessionGetTree(sessionId: string): Promise<SessionTreeNode[]> {

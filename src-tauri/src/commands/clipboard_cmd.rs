@@ -1,4 +1,6 @@
 use crate::error::{AppError, AppResult};
+use crate::llm::ImageAttachment;
+use crate::tools::web::{validate_public_http_url, PublicWebDns, MAX_REDIRECTS};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 
 /// Upper bound for a single clipboard image payload (~64 MiB decoded). Keeps a
@@ -15,7 +17,7 @@ const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 pub async fn copy_image_to_clipboard(data: Option<String>, url: Option<String>) -> AppResult<()> {
     let bytes = match (data, url) {
         (Some(data), _) => decode_image_payload(&data)?,
-        (None, Some(url)) => download_image(&url).await?,
+        (None, Some(url)) => download_image(&url).await?.1,
         (None, None) => return Err(AppError::InvalidArg("缺少图片数据".into())),
     };
     tokio::task::spawn_blocking(move || write_bitmap(&bytes))
@@ -23,15 +25,31 @@ pub async fn copy_image_to_clipboard(data: Option<String>, url: Option<String>) 
         .map_err(|error| AppError::Internal(error.to_string()))?
 }
 
-/// Fetches an `http(s)` image with a size cap so a hostile or oversized URL
-/// cannot exhaust memory.
-async fn download_image(url: &str) -> AppResult<Vec<u8>> {
-    let url = url.trim();
-    if !url.starts_with("https://") && !url.starts_with("http://") {
-        return Err(AppError::InvalidArg("不支持的图片地址".into()));
-    }
-    let response = reqwest::Client::builder()
+#[tauri::command]
+pub async fn preview_remote_image(url: String) -> AppResult<ImageAttachment> {
+    let (mime_type, bytes) = download_image(&url).await?;
+    Ok(ImageAttachment {
+        data: BASE64.encode(bytes),
+        mime_type,
+        name: None,
+    })
+}
+
+/// Markdown can initiate this request without a click. Apply the same public-host
+/// rules as web_fetch, including DNS resolution and each redirect.
+async fn download_image(url: &str) -> AppResult<(String, Vec<u8>)> {
+    let url = validate_public_http_url(url).map_err(AppError::InvalidArg)?;
+    let mut response = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
+        .dns_resolver(std::sync::Arc::new(PublicWebDns))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() > MAX_REDIRECTS
+                || validate_public_http_url(attempt.url().as_str()).is_err()
+            {
+                return attempt.stop();
+            }
+            attempt.follow()
+        }))
         .build()
         .map_err(AppError::Http)?
         .get(url)
@@ -52,14 +70,22 @@ async fn download_image(url: &str) -> AppResult<Vec<u8>> {
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
-        .unwrap_or("")
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
         .to_ascii_lowercase();
     if !content_type.starts_with("image/") {
         return Err(AppError::InvalidArg("该地址不是图片".into()));
     }
-    let bytes = response.bytes().await?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        ensure_image_len(bytes.len() + chunk.len())?;
+        bytes.extend_from_slice(&chunk);
+    }
     ensure_image_len(bytes.len())?;
-    Ok(bytes.to_vec())
+    Ok((content_type, bytes))
 }
 
 /// Rejects empty or oversized decoded image data on either input path.
@@ -193,6 +219,9 @@ mod image_tests {
             .await
             .is_err());
         assert!(super::download_image("  ").await.is_err());
+        assert!(super::preview_remote_image("http://127.0.0.1/a.png".into())
+            .await
+            .is_err());
     }
 
     #[test]

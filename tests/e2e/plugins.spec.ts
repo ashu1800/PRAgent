@@ -1,12 +1,14 @@
 import { expect, test } from "@playwright/test";
+import { openMainView } from "./main-view-helpers";
 
 test("built-in timeline plugin opens its host panel and controls its visibility", async ({ page }) => {
   await page.goto("/?scenario=session&taskEvidence=sample");
-  await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
-  await page.getByRole("tab", { name: "插件", exact: true }).click();
-  await expect(page.getByRole("region", { name: "时间线", exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "打开时间线工作台", exact: true }).click();
-  await expect(page.getByRole("tab", { name: "任务", exact: true })).toHaveAttribute("aria-selected", "true");
+  await openMainView(page, "插件");
+  const enabled = page.getByRole("navigation", { name: "已启用插件" });
+  await enabled.getByRole("button", { name: "时间线" }).click();
+  await expect(page.getByText("PRAgent 内置的任务树、批注与进度报告面板。", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "打开任务视图", exact: true }).click();
+  await expect(page.getByRole("button", { name: /切换主视图: 任务/ })).toBeVisible();
   await expect(page.getByRole("region", { name: "内置插件：时间线" })).toBeVisible();
   await expect(page.getByText("团队协作任务", { exact: true })).toBeVisible();
 
@@ -37,9 +39,10 @@ test("built-in timeline plugin follows the English locale", async ({ page }) => 
   await expect(settings.getByText("Built-in", { exact: true })).toBeVisible();
   await settings.getByRole("button", { name: "Dismiss", exact: true }).click();
 
-  await page.getByRole("button", { name: /Right Workbench/i }).click();
-  await page.getByRole("tab", { name: "Plugins", exact: true }).click();
-  await expect(page.getByRole("region", { name: "Timeline", exact: true })).toBeVisible();
+  await openMainView(page, "Plugins");
+  const enabled = page.getByRole("navigation", { name: "Enabled plugins" });
+  await enabled.getByRole("button", { name: "Timeline" }).click();
+  await expect(page.getByRole("heading", { name: "Timeline", exact: true })).toBeVisible();
   await expect(page.getByText("PRAgent's built-in task trees, annotations, and progress reports.", { exact: true })).toBeVisible();
 });
 
@@ -66,12 +69,14 @@ test("connects a development directory, shows debug output, and disconnects with
   await enable.getByRole("button", { name: "启用插件", exact: true }).click();
   await page.keyboard.press("Escape");
 
-  await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
-  await page.getByRole("tab", { name: "插件", exact: true }).click();
+  await openMainView(page, "插件");
+  const enabled = page.getByRole("navigation", { name: "已启用插件" });
+  await enabled.getByRole("button", { name: "测试夹具" }).click();
   await page.getByRole("button", { name: "运行夹具", exact: true }).click();
   await expect(page.getByText("开发输出", { exact: false }).first()).toBeVisible();
   await expect(page.getByLabel("插件调试输出（stderr）")).toContainText("开发输出");
 
+  await openMainView(page, "对话");
   const composer = page.locator("[data-composer-input]");
   await composer.fill("/plugin:test.fixture:verify fail");
   await composer.press("Enter");
@@ -116,13 +121,28 @@ test("installs, enables, invokes, and removes a local extension through its publ
   await expect(fixturePlugin.getByText("已启用", { exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
 
-  await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
-  await page.getByRole("tab", { name: "插件", exact: true }).click();
+  await composer.fill("已有输入");
+  await openMainView(page, "插件");
+  const enabled = page.getByRole("navigation", { name: "已启用插件" });
+  await enabled.getByRole("button", { name: "测试夹具" }).click();
   await page.getByLabel("夹具参数").fill("面板输入");
+  await page.setViewportSize({ width: 820, height: 580 });
+  await expect(enabled).toBeHidden();
+  const picker = page.getByRole("combobox", { name: "已启用插件" });
+  await picker.click();
+  await page.getByRole("option", { name: "时间线", exact: true }).click();
+  await expect(picker).toContainText("时间线");
+  await expect(page.getByText("PRAgent 内置的任务树、批注与进度报告面板。", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("夹具参数")).toHaveCount(0);
+  await picker.click();
+  await page.getByRole("option", { name: "测试夹具", exact: true }).click();
+  await expect(page.getByLabel("夹具参数")).toHaveValue("面板输入");
+  await page.setViewportSize({ width: 1347, height: 932 });
   await page.getByRole("button", { name: "运行夹具", exact: true }).click();
   await expect(page.getByText("夹具返回 面板输入", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "追加到输入框", exact: true }).click();
-  await expect(composer).toHaveText("夹具草稿 面板输入");
+  await expect(composer).toBeFocused();
+  await expect.poll(() => composer.evaluate((element) => (element as HTMLElement).innerText)).toBe("已有输入\n\n夹具返回 面板输入\n\n夹具草稿 面板输入");
   expect(await calls("agent_prompt")).toBe(0);
 
   await page.evaluate(() => {
@@ -142,8 +162,11 @@ test("installs, enables, invokes, and removes a local extension through its publ
   await expect.poll(() => calls("plugin_invoke")).toBe(2);
   await composer.fill("等待插件时写的新草稿");
   await page.evaluate(() => window.dispatchEvent(new Event("plugin-test-release")));
-  await expect(page.getByText("夹具返回 命令输入", { exact: true })).toBeVisible();
+  await expect(page.getByText(/已执行插件「测试夹具」/)).toBeVisible();
+  await expect(composer).toBeVisible();
   await expect(composer).toHaveText("等待插件时写的新草稿");
+  await openMainView(page, "插件");
+  await expect(page.getByText("夹具返回 命令输入", { exact: true })).toBeVisible();
 
   const sidebar = page.locator("aside").first();
   const originalSession = sidebar.locator('button[aria-current="page"]');
@@ -153,6 +176,9 @@ test("installs, enables, invokes, and removes a local extension through its publ
   await expect(otherSession).toHaveAttribute("aria-current", "page");
   await expect(page.getByText("夹具返回 命令输入", { exact: true })).toHaveCount(0);
   await sidebar.getByRole("button", { name: originalName, exact: true }).click();
+  await expect(composer).toBeVisible();
+  await expect(composer).toHaveText("等待插件时写的新草稿");
+  await openMainView(page, "插件");
   await expect(page.getByText("夹具返回 命令输入", { exact: true })).toBeVisible();
 
   await page.keyboard.press("Control+k");
@@ -160,7 +186,7 @@ test("installs, enables, invokes, and removes a local extension through its publ
   await palette.getByPlaceholder("搜索会话、工作区、模型或常用操作…").fill("执行夹具命令");
   await palette.getByRole("option", { name: /执行夹具命令/ }).click();
   await expect.poll(() => calls("plugin_invoke")).toBe(3);
-
+  await openMainView(page, "对话");
   await composer.fill("/plugin:test.fixture:prompt:");
   await expect(page.getByText("/plugin:test.fixture:prompt:template", { exact: true })).toBeVisible();
   await openPlugins();

@@ -191,17 +191,6 @@ export const TimelineSettings: React.FC = () => {
 
         <label className="flex items-center justify-between gap-4 py-3 cursor-pointer">
           <div>
-            <div className="font-medium text-tx-primary">{t("tl.autoOpenSidebar")}</div>
-          </div>
-          <ToggleSwitch
-            disabled={saving}
-            checked={saved.autoOpenSidebar ?? false}
-            onChange={(checked) => void patchTimeline({ autoOpenSidebar: checked })}
-          />
-        </label>
-
-        <label className="flex items-center justify-between gap-4 py-3 cursor-pointer">
-          <div>
             <div className="font-medium text-tx-primary">{t("tl.segmentedProgress")}</div>
           </div>
           <ToggleSwitch

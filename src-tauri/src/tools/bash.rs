@@ -517,6 +517,40 @@ impl AgentTool for BashTool {
         ctx: &ToolContext,
         cancel: CancellationToken,
     ) -> AppResult<ToolExecutionOutput> {
+        for key in ["description", "command", "cwd", "job_id"] {
+            if args
+                .get(key)
+                .is_some_and(|value| !value.is_null() && !value.is_string())
+            {
+                return Ok(bash_err(&format!(
+                    "Invalid parameter `{key}`: expected a string."
+                )));
+            }
+        }
+        for key in ["run_in_background", "notify_on_complete", "kill"] {
+            if args
+                .get(key)
+                .is_some_and(|value| !value.is_null() && !value.is_boolean())
+            {
+                return Ok(bash_err(&format!(
+                    "Invalid parameter `{key}`: expected a boolean."
+                )));
+            }
+        }
+        for (key, min, max) in [
+            ("timeout", 1, 86400),
+            ("max_line_chars", 100, MAX_LINE_CHARS_LIMIT as u64),
+            ("wait_secs", 0, 3600),
+        ] {
+            if let Some(value) = args.get(key).filter(|value| !value.is_null()) {
+                if value.as_u64().is_none_or(|n| n < min || n > max) {
+                    return Ok(bash_err(&format!(
+                        "Invalid parameter `{key}`: expected an integer between {min} and {max}."
+                    )));
+                }
+            }
+        }
+
         let raw_job = args
             .get("job_id")
             .and_then(|v| v.as_str())
@@ -541,11 +575,7 @@ impl AgentTool for BashTool {
                 ));
             }
             let kill = args.get("kill").and_then(|v| v.as_bool()).unwrap_or(false);
-            let wait_secs = args
-                .get("wait_secs")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0)
-                .min(3600);
+            let wait_secs = args.get("wait_secs").and_then(|v| v.as_u64()).unwrap_or(0);
             let Some(job) = ctx.jobs.as_ref().and_then(|scope| scope.find(raw_job)) else {
                 return Ok(bash_err(
                     "Unknown background job in this session or current process.",
@@ -560,20 +590,14 @@ impl AgentTool for BashTool {
                 "Missing required parameter: command (or `job_id` to poll a background job).",
             ));
         };
-        let timeout_secs = match args.get("timeout").filter(|value| !value.is_null()) {
-            None => DEFAULT_TIMEOUT_SECS,
-            Some(value) => match value
-                .as_u64()
-                .filter(|seconds| (1..=86400).contains(seconds))
-            {
-                Some(seconds) => seconds,
-                None => return Ok(bash_err("`timeout` must be between 1 and 86400 seconds.")),
-            },
-        };
+        let timeout_secs = args
+            .get("timeout")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(DEFAULT_TIMEOUT_SECS);
         let max_line_chars = args
             .get("max_line_chars")
             .and_then(|v| v.as_u64())
-            .map(|n| (n as usize).clamp(100, MAX_LINE_CHARS_LIMIT))
+            .map(|n| n as usize)
             .unwrap_or(DEFAULT_MAX_LINE_CHARS);
         let run_in_background = args
             .get("run_in_background")

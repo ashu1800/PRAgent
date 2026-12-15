@@ -3,7 +3,6 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   PanelLeft,
-  PanelRight,
   ArrowLeft,
   ArrowRight,
   Minus,
@@ -35,14 +34,13 @@ import { Tooltip } from "@/components/ui/Tooltip";
 import { appToast } from "@/lib/toast";
 import { useI18n } from "@/lib/i18n";
 import { ActivityIsland } from "./ActivityIsland";
+import { MainViewSwitcher } from "./MainViewSwitcher";
 
 export const TitleBar: React.FC = () => {
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
   const toggleSidebar = useAppStore((s) => s.toggleSidebar);
   const mobileDrawerOpen = useAppStore((s) => s.mobileDrawerOpen);
   const setMobileDrawerOpen = useAppStore((s) => s.setMobileDrawerOpen);
-  const workbenchOpen = useAppStore((s) => s.workbenchOpen);
-  const setWorkbenchOpen = useAppStore((s) => s.setWorkbenchOpen);
   const sessionHistoryLen = useAppStore((s) => s.sessionHistory.length);
   const sessionHistoryIndex = useAppStore((s) => s.sessionHistoryIndex);
   const navigateSessionHistory = useAppStore((s) => s.navigateSessionHistory);
@@ -275,10 +273,10 @@ export const TitleBar: React.FC = () => {
       data-titlebar-chrome="true"
       className="relative flex h-[var(--ui-titlebar-h)] shrink-0 items-center bg-sidebar select-none z-[45]"
     >
-      {/* Left segment matches sidebar width & the app backdrop */}
+      {/* 侧栏拉宽时也要给会话标题、拖动区和窗口按钮留出空间。 */}
       <div
         className={`flex h-full shrink-0 items-center gap-0.5 bg-sidebar pl-3 pr-2 ${
-          sidebarCollapsed ? "" : "md:w-[var(--ui-sidebar-w)]"
+          sidebarCollapsed ? "" : "md:w-[var(--ui-sidebar-w)] md:max-w-[calc(100%_-_528px)]"
         }`}
       >
         <Tooltip
@@ -428,7 +426,7 @@ export const TitleBar: React.FC = () => {
       </div>
 
       {/* Right segment sits on the app backdrop, outside the content card */}
-      <div className="flex h-full min-w-0 flex-1 items-center justify-between bg-sidebar pl-3 pr-0">
+      <div className="@container flex h-full min-w-0 flex-1 items-center bg-sidebar pl-3">
       {hasSession && (
         <div ref={titleMenuRef} className="relative min-w-0">
           {renaming ? (
@@ -465,7 +463,7 @@ export const TitleBar: React.FC = () => {
                   setTitleMenuOpen((open) => !open);
                   setOpenInOpen(false);
                 }}
-                className="pragent-titlebar-pill flex min-w-0 max-w-[300px] items-center gap-1 rounded-lg px-2 py-1 text-[13px] font-medium text-tx-primary transition-colors hover:bg-hover"
+                className="pragent-titlebar-pill flex min-w-0 max-w-[min(300px,100%)] items-center gap-1 rounded-lg px-2 py-1 text-[13px] font-medium text-tx-primary transition-colors hover:bg-hover"
                 aria-haspopup="menu"
                 aria-expanded={titleMenuOpen}
               >
@@ -568,8 +566,8 @@ export const TitleBar: React.FC = () => {
               type="button"
               data-tauri-drag-region="false"
               aria-label={branchAriaLabel}
-              onClick={() => useAppStore.getState().setActiveWorkbenchTab("changes")}
-              className="ml-1.5 hidden lg:inline-flex h-[22px] max-w-[260px] shrink-0 items-center gap-1 rounded-full border-[0.5px] border-bd-subtle bg-surface/75 px-2 text-[11px] text-tx-secondary backdrop-blur-xs shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] transition-colors hover:border-bd-strong hover:bg-hover hover:text-tx-primary cursor-pointer"
+              onClick={() => useAppStore.getState().setActiveMainView("changes")}
+              className="ml-1.5 hidden h-[22px] min-w-0 max-w-[260px] items-center gap-1 rounded-full border-[0.5px] border-bd-subtle bg-surface/75 px-2 text-[11px] text-tx-secondary backdrop-blur-xs shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] transition-colors hover:border-bd-strong hover:bg-hover hover:text-tx-primary cursor-pointer @min-[700px]:inline-flex"
             >
               {branchName && <GitBranch className="h-3 w-3 shrink-0 text-accent" strokeWidth={1.7} />}
               <span className="truncate font-mono">{branchLabel}</span>
@@ -589,9 +587,10 @@ export const TitleBar: React.FC = () => {
         );
       })()}
 
-      {/* 留出标题栏拖动空间，灵动岛贴近右侧控件。 */}
-      <div className="flex h-full min-w-0 flex-1 items-center justify-end px-2">
+      <div aria-hidden="true" data-titlebar-spacer className="h-full min-w-[32px] flex-1" />
+      <div className="flex h-full shrink-0 items-center gap-2 pr-2">
         <ActivityIsland />
+        <MainViewSwitcher />
       </div>
 
       {(updateStatus === "ready" ||
@@ -620,7 +619,7 @@ export const TitleBar: React.FC = () => {
           <button
             type="button"
             onClick={openUpdateModal}
-            className={`mr-1.5 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
+            className={`mr-1.5 inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer max-[1120px]:[&>span]:sr-only ${
               updateStatus === "ready" || updateStatus === "installing"
                 ? "bg-success-bg text-success hover:opacity-90"
                 : updateStatus === "error"
@@ -664,20 +663,6 @@ export const TitleBar: React.FC = () => {
           </button>
         </Tooltip>
       )}
-
-      <div className="flex shrink-0 items-center gap-0.5">
-        <Tooltip content={t("header.workbenchTooltip")} side="bottom">
-          <button
-            type="button"
-            onClick={() => setWorkbenchOpen(!workbenchOpen)}
-            className={`${iconButton} ${workbenchOpen ? "bg-hover text-accent" : ""}`}
-            aria-label={t("header.workbenchTooltip")}
-            aria-pressed={workbenchOpen}
-          >
-            <PanelRight className="h-[17px] w-[17px]" strokeWidth={1.5} />
-          </button>
-        </Tooltip>
-      </div>
 
       <div className="mx-1 h-4 w-[0.5px] bg-bd-subtle" />
 

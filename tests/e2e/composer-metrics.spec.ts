@@ -48,13 +48,17 @@ test("current-turn popover keeps the session summary on deliberate lines", async
   await page.goto("/?scenario=session&theme=dark");
   await page.locator("[data-composer-input]").waitFor();
 
-  await page.locator(".dsw-metric-turns button").first().hover();
+  const speed = page.locator(".dsw-metric-turns button").first();
+  // 每次请求输出 320 个 token，完整用时 4.2 秒，其中首个片段等待 0.64 秒。
+  await expect(speed).toContainText("76.2 tok/s");
+  await speed.hover();
   const popover = page.getByRole("tooltip").filter({ hasText: "当前轮次" });
   await expect(popover).toBeVisible();
 
   const label = popover.getByText("会话总计", { exact: true });
   const calls = popover.getByText(/轮提问 \/ .* 次调用/);
-  const average = popover.getByText(/^平均速度 .+ tok\/s$/);
+  await expect(popover.getByText("端到端 76.2 tok/s", { exact: true })).toBeVisible();
+  const average = popover.getByText("平均速度 76.2 tok/s", { exact: true });
   await expect(label).toBeVisible();
   await expect(calls).toBeVisible();
   await expect(average).toBeVisible();

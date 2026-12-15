@@ -24,10 +24,8 @@ export const TaskDock: React.FC<TaskDockProps> = ({ docked = false }) => {
   const setTimelineUi = useTimelineUiStore((s) => s.setTimelineUi);
   const removeTimelineTree = useSessionStore((s) => s.removeTimelineTree);
 
-  const workbenchOpen = useAppStore((s) => s.workbenchOpen);
-  const setWorkbenchOpen = useAppStore((s) => s.setWorkbenchOpen);
-  const activeWorkbenchTab = useAppStore((s) => s.activeWorkbenchTab);
-  const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
+  const activeMainView = useAppStore((s) => s.activeMainView);
+  const setActiveMainView = useAppStore((s) => s.setActiveMainView);
   const tlSettings = useConfigStore((s) => s.bundle?.effectiveSettings.timeline);
   const timelinePluginEnabled = usePluginStore((s) =>
     s.plugins.some(
@@ -116,19 +114,17 @@ export const TaskDock: React.FC<TaskDockProps> = ({ docked = false }) => {
     );
 
   const showingTree =
-    workbenchOpen &&
-    activeWorkbenchTab === "tasks" &&
+    activeMainView === "tasks" &&
     (timelineUi.treeId ?? view.activeTreeId) === activeTree.id &&
     timelineUi.tab === "tasks" &&
     timelineUi.detail === null;
 
   const handleToggle = () => {
     if (showingTree) {
-      setWorkbenchOpen(false);
+      setActiveMainView("chat");
     } else {
       setTimelineUi({ treeId: activeTree.id, tab: "tasks", detail: null });
-      setActiveWorkbenchTab("tasks");
-      setWorkbenchOpen(true);
+      setActiveMainView("tasks");
     }
   };
 

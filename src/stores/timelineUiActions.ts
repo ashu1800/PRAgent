@@ -30,7 +30,7 @@ type StoreSetter = (
 ) => void;
 export function createTimelineUiActions(
   set: StoreSetter,
-  setActiveWorkbenchTab: (tab: "tasks") => void
+  setActiveMainView: (view: "tasks") => void
 ): Omit<TimelineUiStoreState, "timelineUi"> {
   return {
     setTimelineUi(patch) {
@@ -50,7 +50,7 @@ export function createTimelineUiActions(
           detail: taskId ? { kind: "task", tree: treeId, task: taskId } : null,
         },
       }));
-      setActiveWorkbenchTab("tasks");
+      setActiveMainView("tasks");
     },
 
     removeTimelineTree(treeId) {

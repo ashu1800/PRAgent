@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Folder,
   FolderOpen,
+  FolderTree,
   RefreshCw,
   Copy,
   Eye,
@@ -12,9 +13,9 @@ import {
   Search,
   X,
   AtSign,
+  FileDiff,
 } from "lucide-react";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
-import { useSessionStore } from "@/stores/useSessionStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useI18n } from "@/lib/i18n";
 import { highlightCodeHtml, inferLangFromPath } from "@/lib/shiki";
@@ -22,6 +23,7 @@ import { safeCopyText } from "@/lib/clipboard";
 import { toImageDataUrl } from "@/lib/imageData";
 import { copyImageOnContextMenu } from "@/lib/imageClipboard";
 import { appToast } from "@/lib/toast";
+import { appendComposerReference } from "@/lib/composerDraft";
 import type { FileLineRange } from "@/lib/filePresentation";
 import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer";
 import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
@@ -66,6 +68,8 @@ export const FileTreeTab: React.FC = () => {
   const treeSplitPct = useWorkspaceStore((s) => s.treeSplitPct);
   const setTreeSplitPct = useWorkspaceStore((s) => s.setTreeSplitPct);
   const selectedFile = useWorkspaceStore((s) => s.selectedFile);
+  const gitDiff = useWorkspaceStore((s) => s.gitDiff);
+  const setSelectedChangeFile = useWorkspaceStore((s) => s.setSelectedChangeFile);
   const selectedFileRange = useWorkspaceStore((s) => s.selectedFileRange);
   const loadingTree = useWorkspaceStore((s) => s.loadingTree);
   const loadingPreview = useWorkspaceStore((s) => s.loadingPreview);
@@ -73,11 +77,13 @@ export const FileTreeTab: React.FC = () => {
   const openFilePreview = useWorkspaceStore((s) => s.openFilePreview);
   const resolvedTheme = useAppStore((s) => s.resolvedTheme);
   const palettePreset = useAppStore((s) => s.experience.palettePreset);
+  const setActiveMainView = useAppStore((s) => s.setActiveMainView);
 
   const [highlightState, setHighlightState] = useState<{ key: string; html: string } | null>(null);
   const [renderMarkdown, setRenderMarkdown] = useState(true);
   const [navigationKey, setNavigationKey] = useState<string>();
   const [previewImage, setPreviewImage] = useState<PreviewImageData | null>(null);
+  const [directoryOpen, setDirectoryOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const splitCleanupRef = useRef<(() => void) | null>(null);
   const { t } = useI18n();
@@ -137,10 +143,7 @@ export const FileTreeTab: React.FC = () => {
         : `#L${lineRange.start}`
       : "";
     const mention = `@${relPath}${suffix}`;
-    const sess = useSessionStore.getState();
-    const cur = sess.composerDraft;
-    const next = !cur ? `${mention} ` : /\s$/.test(cur) ? `${cur}${mention} ` : `${cur} ${mention} `;
-    sess.setComposerDraft(next);
+    appendComposerReference(mention);
     appToast.success(t("files.quotedToChat"));
   };
 
@@ -156,14 +159,14 @@ export const FileTreeTab: React.FC = () => {
     e.preventDefault();
     splitCleanupRef.current?.();
     const rect = containerRef.current.getBoundingClientRect();
-    if (rect.height <= 0) return;
+    if (rect.width <= 0) return;
     const prevCursor = document.body.style.cursor;
     const prevSelect = document.body.style.userSelect;
-    document.body.style.cursor = "row-resize";
+    document.body.style.cursor = "col-resize";
     document.body.style.userSelect = "none";
 
     const onMove = (ev: PointerEvent) => {
-      const pct = ((ev.clientY - rect.top) / rect.height) * 100;
+      const pct = ((ev.clientX - rect.left) / rect.width) * 100;
       setTreeSplitPct(pct);
     };
     const cleanup = () => {
@@ -189,11 +192,12 @@ export const FileTreeTab: React.FC = () => {
   }
 
   return (
-    <div ref={containerRef} className="flex h-full flex-col">
-      {/* Top File Tree */}
+    <div ref={containerRef} data-has-selection={selectedFile ? "true" : "false"} data-directory-open={directoryOpen ? "true" : "false"} className="pragent-file-tree relative flex h-full min-w-0 flex-row overflow-hidden">
+      {/* File tree */}
       <div
-        style={selectedFile ? { height: `${treeSplitPct}%` } : undefined}
-        className={`flex flex-col min-h-[110px] ${
+        data-testid="files-tree-pane"
+        style={selectedFile ? { width: `${treeSplitPct}%` } : undefined}
+        className={`flex h-full min-w-[140px] flex-col border-r border-bd-divider ${
           selectedFile ? "shrink-0" : "flex-1"
         }`}
       >
@@ -245,7 +249,7 @@ export const FileTreeTab: React.FC = () => {
                 node={node}
                 depth={0}
                 forceExpanded={Boolean(fileFilter.trim())}
-                onSelectFile={openFilePreview}
+                onSelectFile={(path) => { setDirectoryOpen(false); void openFilePreview(path); }}
                 onQuoteFile={quotePathToComposer}
               />
             ))
@@ -256,25 +260,44 @@ export const FileTreeTab: React.FC = () => {
       {/* Resizable Split Handle */}
       {selectedFile && (
         <div
+          data-testid="files-split-handle"
           role="separator"
-          aria-orientation="horizontal"
+          aria-orientation="vertical"
           title={t("files.resizeSplitTip")}
           onPointerDown={onSplitPointerDown}
           onDoubleClick={() => setTreeSplitPct(treeSplitPct < 30 ? 45 : 22)}
-          className="group relative h-1.5 shrink-0 cursor-row-resize border-y-[0.5px] border-bd-divider bg-surface/40 transition-colors hover:bg-accent/15 touch-none"
+          className="group relative w-1.5 shrink-0 cursor-col-resize border-x-[0.5px] border-bd-divider bg-surface/40 transition-colors hover:bg-accent/15 touch-none"
         >
-          <div className="mx-auto mt-[2px] h-[1.5px] w-9 rounded-full bg-bd-strong/70 group-hover:bg-accent transition-colors" />
+          <div className="my-auto ml-[2px] h-9 w-[1.5px] rounded-full bg-bd-strong/70 group-hover:bg-accent transition-colors" />
         </div>
       )}
 
-      {/* Bottom File Preview */}
+      {/* File preview */}
       {selectedFile && (
-        <div className={`flex flex-1 min-h-0 flex-col ${isMarkdown && renderMarkdown && !range ? "bg-canvas" : "bg-code"}`}>
+        <div data-testid="files-preview-pane" className={`pragent-file-preview-pane flex min-h-0 min-w-0 flex-1 flex-col ${isMarkdown && renderMarkdown && !range ? "bg-canvas" : "bg-code"}`}>
           <div className="flex items-center justify-between gap-2 border-b-[0.5px] border-bd-divider bg-surface/75 px-3 py-1.5 text-[11px]">
             <span className="font-mono text-tx-primary truncate flex-1">
               {selectedFile.relPath}
             </span>
             <div className="flex items-center gap-1 shrink-0">
+              <button type="button" className="pragent-file-directory-toggle rounded p-1 text-tx-secondary hover:bg-hover" aria-label={t("files.directory")} aria-expanded={directoryOpen} onClick={() => setDirectoryOpen((open) => !open)}>
+                 <FolderTree aria-hidden="true" className="size-3.5" />
+               </button>
+               {gitDiff?.files.some((file) => file.path.replace(/\\/g, "/").toLowerCase() === selectedFile.relPath.replace(/\\/g, "/").toLowerCase()) && (
+                <Tooltip content={t("files.openInChanges")}>
+                  <button
+                    type="button"
+                    aria-label={t("files.openInChanges")}
+                    onClick={() => {
+                      setSelectedChangeFile(selectedFile.relPath);
+                      setActiveMainView("changes");
+                    }}
+                    className="rounded p-1 text-tx-secondary hover:bg-hover hover:text-accent focus-visible:ring-1 focus-visible:ring-accent cursor-pointer"
+                  >
+                    <FileDiff aria-hidden="true" className="size-3.5" />
+                  </button>
+                </Tooltip>
+              )}
               {canNavigate && (
                 <Tooltip content={t("navigation.title")}>
                   <button type="button" aria-label={t("navigation.title")} aria-pressed={navigationOpen}

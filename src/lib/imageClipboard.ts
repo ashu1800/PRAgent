@@ -20,10 +20,27 @@ function copyMessageKey(key: "imageCopy.success" | "imageCopy.failed"): string {
  */
 async function resolveImageSource(src: string): Promise<ImageClipboardSource | null> {
   const trimmed = src.trim();
+  // Rasterize SVG and blob images via <img> without requiring fetch access in the webview.
+  if (/^(?:data:image\/svg\+xml[;,]|blob:)/i.test(trimmed)) {
+    const image = new Image();
+    image.src = trimmed;
+    try {
+      await image.decode();
+    } catch {
+      return null;
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const context = canvas.getContext("2d");
+    if (!context) return null;
+    context.drawImage(image, 0, 0);
+    return parseImageDataUrl(canvas.toDataURL("image/png"));
+  }
   const parsed = parseImageDataUrl(trimmed);
   if (parsed) return { data: parsed.data };
   if (/^https?:\/\//i.test(trimmed)) return { url: trimmed };
-  // `blob:` URLs and anything else the webview can still read directly.
+  // Other sources the webview can read directly.
   try {
     const response = await fetch(trimmed);
     if (!response.ok) return null;

@@ -72,6 +72,7 @@ impl AgentTool for WriteTool {
         const MAX_DIFF_PREV_BYTES: u64 = 2 * 1024 * 1024;
         const ENCODING_SNIFF_BYTES: usize = 64 * 1024;
         let mut oversized_existing = false;
+        let mut large_file_format = None;
         let old_snapshot = if resolved.exists() {
             let meta = tokio::fs::metadata(&resolved).await?;
             if meta.len() > MAX_DIFF_PREV_BYTES {
@@ -100,6 +101,7 @@ impl AgentTool for WriteTool {
                 if let Some(err_hint) = detect_non_utf8_overwrite_hint(&sample, &resolved) {
                     return Ok(ToolExecutionOutput::error(err_hint));
                 }
+                large_file_format = String::from_utf8(sample).ok();
                 None
             } else {
                 let raw_bytes = tokio::fs::read(&resolved).await?;
@@ -113,8 +115,12 @@ impl AgentTool for WriteTool {
         };
 
         let old_content = old_snapshot.as_deref().unwrap_or_default();
+        let format_source = old_snapshot
+            .as_deref()
+            .or(large_file_format.as_deref())
+            .unwrap_or_default();
         let existed_non_empty = oversized_existing || !old_content.is_empty();
-        let disk_content = preserve_bom_and_eol(old_content, content);
+        let disk_content = preserve_bom_and_eol(format_source, content);
         let unchanged =
             !oversized_existing && old_snapshot.as_deref() == Some(disk_content.as_str());
         let pending = ctx.file_rewind.as_ref().and_then(|_| {
@@ -221,4 +227,41 @@ fn preserve_bom_and_eol(old_content: &str, new_content: &str) -> String {
         out.push_str(new_content);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn preserves_bom_and_crlf_when_overwriting_a_large_file() {
+        let dir =
+            std::env::temp_dir().join(format!("pragent-write-large-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("large.txt");
+        let mut original = b"\xEF\xBB\xBF".to_vec();
+        original.extend("old\r\n".repeat(500_000).as_bytes());
+        assert!(original.len() > 2 * 1024 * 1024);
+        std::fs::write(&file, original).unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+
+        let out = WriteTool
+            .execute(
+                json!({"path":"large.txt", "content":"new\nnext\n"}),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{:?}", out.content);
+        assert_eq!(
+            std::fs::read(&file).unwrap(),
+            b"\xEF\xBB\xBFnew\r\nnext\r\n"
+        );
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

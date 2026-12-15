@@ -27,7 +27,7 @@ const DEFAULT_FETCH_CHARS: usize = 24_000;
 const MIN_FETCH_CHARS: usize = 500;
 const MAX_FETCH_CHARS: usize = 50_000;
 const MAX_FETCH_BYTES: usize = 2 * 1024 * 1024;
-const MAX_REDIRECTS: usize = 5;
+pub(crate) const MAX_REDIRECTS: usize = 5;
 const FETCH_CACHE_TTL_SECS: u64 = 300;
 const FETCH_CACHE_MAX_ENTRIES: usize = 32;
 const DESKTOP_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -324,7 +324,7 @@ pub fn validate_public_http_url(raw: &str) -> Result<Url, String> {
     Ok(parsed)
 }
 
-struct PublicWebDns;
+pub(crate) struct PublicWebDns;
 
 impl reqwest::dns::Resolve for PublicWebDns {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {

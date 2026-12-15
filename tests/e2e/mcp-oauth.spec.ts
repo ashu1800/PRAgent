@@ -4,7 +4,7 @@ import { pickOption } from "./select-helpers";
 test("MCP OAuth requires explicit browser authorization and can be cleared", async ({ page }) => {
   await page.goto("/?mcp=1");
   await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
-  await page.getByRole("button", { name: "MCP 服务器", exact: true }).click();
+  await page.getByRole("button", { name: "MCP", exact: true }).click();
   await page.getByRole("button", { name: "编辑", exact: true }).click();
   await page.getByRole("checkbox", { name: "使用 OAuth 登录" }).check();
   await page.getByLabel("预注册客户端 ID（可选）").fill("notes-client");
@@ -30,7 +30,7 @@ test("MCP OAuth requires explicit browser authorization and can be cleared", asy
 test("MCP confidential OAuth uses a write-only secret distinct from sign-in", async ({ page }) => {
   await page.goto("/?mcp=1");
   await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
-  await page.getByRole("button", { name: "MCP 服务器", exact: true }).click();
+  await page.getByRole("button", { name: "MCP", exact: true }).click();
   await page.getByRole("button", { name: "编辑", exact: true }).click();
   await page.getByRole("checkbox", { name: "使用 OAuth 登录" }).check();
   await pickOption(page, page.getByRole("combobox", { name: "令牌端点的客户端认证方式" }), "client_secret_basic");

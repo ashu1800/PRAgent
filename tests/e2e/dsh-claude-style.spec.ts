@@ -46,36 +46,38 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     expect(wide).toBeGreaterThanOrEqual(1100);
   });
 
-  test("context meter popover stays above the sticky running status", async ({ page }) => {
+  test("composer popovers stay above the sticky running status", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto("/?scenario=session&speed=slow");
+    await page.goto("/?scenario=session&theme=dark&speed=slow");
     const composer = page.locator("[data-composer-input]");
-    await composer.fill("检查上下文浮层层级");
+    await composer.fill("检查输入框浮层层级");
     await composer.press("Enter");
 
     const runningStatus = page.locator('[role="status"][aria-live="polite"]');
     await expect(runningStatus).toBeVisible();
-    const meter = page.locator('button[aria-label^="上下文已用"]');
-    await meter.hover();
-    const popover = page.getByRole("tooltip").filter({ hasText: "上下文窗口" });
-    await expect(popover).toBeVisible();
+    for (const [trigger, title] of [
+      [".dsw-metric-usage button", "缓存与费用"],
+      [".dsw-metric-turns button", "当前轮次"],
+      ['button[aria-label^="上下文已用"]', "上下文窗口"],
+    ]) {
+      await page.locator(trigger).hover();
+      const popover = page.getByRole("tooltip").filter({ hasText: title });
+      await expect(popover).toBeVisible();
 
-    const hitTarget = await page.evaluate(() => {
-      const status = document.querySelector<HTMLElement>('[role="status"][aria-live="polite"]');
-      const popover = Array.from(document.querySelectorAll<HTMLElement>('[role="tooltip"]'))
-        .find((element) => element.textContent?.includes("上下文窗口"));
-      if (!status || !popover) return null;
-      const statusRect = status.getBoundingClientRect();
-      const popoverRect = popover.getBoundingClientRect();
-      const left = Math.max(statusRect.left, popoverRect.left);
-      const right = Math.min(statusRect.right, popoverRect.right);
-      const top = Math.max(statusRect.top, popoverRect.top);
-      const bottom = Math.min(statusRect.bottom, popoverRect.bottom);
-      if (left >= right || top >= bottom) return null;
-      const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
-      return Boolean(hit && popover.contains(hit));
-    });
-    expect(hitTarget).toBe(true);
+      // 在实际重叠处检查最上层的元素，避免浮层可见但部分文字被状态条挡住。
+      const onTop = await popover.evaluate((panel) => {
+        const status = document.querySelector('[role="status"][aria-live="polite"]')!;
+        const a = status.getBoundingClientRect();
+        const b = panel.getBoundingClientRect();
+        const left = Math.max(a.left, b.left);
+        const right = Math.min(a.right, b.right);
+        const top = Math.max(a.top, b.top);
+        const bottom = Math.min(a.bottom, b.bottom);
+        if (left >= right || top >= bottom) return false;
+        return panel.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2));
+      });
+      expect(onTop, title).toBe(true);
+    }
   });
 
   test("context meter sits to the left of the model selector", async ({ page }) => {
@@ -266,10 +268,16 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
       // Control+Enter sends; a bare Enter would pick the highlighted slash-command suggestion instead.
       await editor.press("Control+Enter");
     };
+    const panel = page.getByRole("dialog", { name: /会话设置|Session settings/ });
     await openPurgePanel();
+    await expect(panel).toBeVisible();
     await expect(page.getByRole("tab", { name: /^破限$|^Purge$/ })).toHaveCount(0);
+    const purgeTitle = panel.getByText(/提示词重写（仅当前会话）|Session prompt rewrite/);
+    await expect(purgeTitle).toBeVisible();
+    await page.keyboard.press("Control+Shift+D");
+    await expect(page.locator("#main-view-chat")).toBeVisible();
 
-    await expect(page.getByText(/破限开关（提示词重写）|Prompt Purge \(Hot Toggle\)/)).toBeVisible();
+    await expect(purgeTitle).toBeVisible();
     // Strict is the upstream default mode; only the full built-in prompt is offered.
     await expect(page.getByRole("button", { name: /^严格$|^Strict$/ })).toHaveAttribute(
       "aria-pressed",
@@ -283,7 +291,7 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     });
     await purgeSwitch.click();
     await expect(page.getByText(/已开启 · 热生效|On · Live/)).toBeVisible();
-    await expect(page.getByRole("button", { name: /破限已开|Purge On/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /提示词已重写|Purge On/ })).toBeVisible();
 
     // Switching the composition mode keeps the switch on.
     await page.getByRole("button", { name: /^替换$|^Replace$/ }).click();
@@ -293,17 +301,21 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     );
 
     // `/purge off` affects only this session, never a global switch.
+    await page.keyboard.press("Escape");
+    await expect(panel).toBeHidden();
     const editor = page.locator("[data-composer-input]");
-    await editor.click();
     await editor.fill("/purge off");
     await editor.press("Enter");
-    await expect(page.getByText(/已关闭 · 原生提示词|Off · Native prompt/)).toBeVisible();
-    await expect(page.getByRole("button", { name: /破限已开|Purge On/ })).toHaveCount(0);
+    await expect(page.getByText(/已关闭，恢复 PRAgent 原生提示词|Disabled; native PRAgent prompt restored/)).toBeVisible();
+    await expect(page.getByRole("button", { name: /提示词已重写|Purge On/ })).toHaveCount(0);
 
     // Re-enable, then switch sessions: the other conversation must start with purge off.
     await editor.fill("/purge on");
     await editor.press("Enter");
-    await expect(page.getByText(/已开启 · 热生效|On · Live/)).toBeVisible();
+    await page.getByRole("button", { name: /提示词已重写|Purge On/ }).click();
+    await expect(panel.getByText(/已开启 · 热生效|On · Live/)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(panel).toBeHidden();
 
     await page
       .locator("aside")
@@ -314,7 +326,7 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await openPurgePanel();
     // The other conversation never inherited the switch: purge is off for it.
     await expect(page.getByText(/已关闭 · 原生提示词|Off · Native prompt/)).toBeVisible();
-    await expect(page.getByRole("button", { name: /破限已开|Purge On/ })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /提示词已重写|Purge On/ })).toHaveCount(0);
   });
 
   test("unifies GoalBanner and TaskDock in one tray with a centered compact StickyRunningStatus pill", async ({

@@ -118,14 +118,14 @@ export const ActivityIsland: React.FC = () => {
         {subagentCount > 0 && (
           <span className="flex h-5 shrink-0 items-center gap-1 rounded-full bg-accent-subtle/70 px-2 text-accent-ink">
             <Bot className="h-3 w-3" strokeWidth={1.8} aria-hidden="true" />
-            <span className="font-medium">{t("titlebar.islandSubagents")}</span>
+            <span className="hidden font-medium @min-[1000px]:inline">{t("titlebar.islandSubagents")}</span>
             <span className="font-mono font-semibold tabular-nums">{subagentCount}</span>
           </span>
         )}
         {processCount > 0 && (
           <span className="flex h-5 shrink-0 items-center gap-1 rounded-full bg-canvas px-2 text-tx-secondary">
             <Terminal className="h-3 w-3 text-tx-tertiary" strokeWidth={1.8} aria-hidden="true" />
-            <span className="font-medium">{t("titlebar.islandProcesses")}</span>
+            <span className="hidden font-medium @min-[1000px]:inline">{t("titlebar.islandProcesses")}</span>
             <span className="font-mono font-semibold tabular-nums">{processCount}</span>
           </span>
         )}

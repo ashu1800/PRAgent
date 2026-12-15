@@ -195,6 +195,7 @@ export const SubagentInspectorModal: React.FC = () => {
       // Esc while an IME is composing cancels the candidate, not the dialog.
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
+        if (document.querySelector(".pragent-lightbox-backdrop")) return;
         e.preventDefault();
         e.stopPropagation();
         closeSubagentInspector();
@@ -220,6 +221,7 @@ export const SubagentInspectorModal: React.FC = () => {
       if (e.kind !== "message") continue;
       if (e.message.role === "toolResult") {
         toolResultMap[e.message.toolCallId] = {
+          entryId: e.id,
           isError: e.message.isError,
           content: e.message.content,
           details: e.message.details,

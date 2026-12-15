@@ -345,15 +345,14 @@ test("prose markdown references open file preview and parenthesized md refs rend
   const bodyColor = await page.locator(".prose-dsh p").last().evaluate((el) => getComputedStyle(el).color);
   expect(chipColor).not.toBe(bodyColor);
 
-  // Clicking an inline `.md` chip in prose opens RightWorkbench FilesTab and renders Markdown preview.
   await parenInlineChip.click();
-  const workbench = page.locator("aside:visible").last();
-  await expect(workbench.getByText("docs/workflow.md").first()).toBeVisible();
-  await expect(workbench.getByRole("heading", { name: "7.9 节" })).toBeVisible();
+  const preview = page.getByTestId("files-preview-pane");
+  await expect(preview.getByText("docs/workflow.md").first()).toBeVisible();
+  await expect(preview.getByRole("heading", { name: "7.9 节" })).toBeVisible();
 
-  // Clicking another `.md` reference switches preview cleanly.
+  await page.getByRole("button", { name: "返回对话", exact: true }).click();
   await outerLink.click();
-  await expect(workbench.getByText("CHANGELOG.md").first()).toBeVisible();
+  await expect(preview.getByText("CHANGELOG.md").first()).toBeVisible();
 });
 
 test("adding a model auto-configures its supported reasoning levels based on model ID", async ({

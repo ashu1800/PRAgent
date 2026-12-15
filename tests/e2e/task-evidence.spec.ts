@@ -1,12 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
+import { openMainView } from "./main-view-helpers";
 import { pickOption } from "./select-helpers";
 
 async function openTasks(page: Page) {
-  const tab = page.getByRole("tab", { name: "任务", exact: true });
-  if (!(await tab.isVisible())) {
-    await page.getByRole("button", { name: /右侧工作台|Right Workbench/i }).click();
-  }
-  await tab.click();
+  await openMainView(page, "任务");
 }
 
 test("Timeline task opens its historical diff, passing test and recorded output", async ({ page }) => {
@@ -72,7 +69,7 @@ test("a task receipt response does not leak into another session", async ({ page
   await expect(page.getByText("完成代理：build-worker")).toHaveCount(0);
 });
 
-test("task artifacts are explicit, scoped to the task, and open via the workbench", async ({ page }) => {
+test("task artifacts are explicit, scoped to the task, and open in Files", async ({ page }) => {
   await page.goto("/?scenario=session&taskEvidence=sample");
   await openTasks(page);
   const team = page.getByRole("region", { name: "任务收据" }).first();
@@ -87,9 +84,9 @@ test("task artifacts are explicit, scoped to the task, and open via the workbenc
   const file = team.getByRole("button", { name: /格式化源码.*src\/lib\/format\.ts/ });
   await expect(file).toBeVisible();
   await file.click();
-  await expect(page.getByText("export function formatDuration", { exact: false }).first()).toBeVisible();
+  await expect(page.getByTestId("files-preview-pane")).toContainText("export function formatDuration");
   await openTasks(page);
-  await team.getByRole("button", { name: "任务收据" }).click();
+  await expect(team.getByRole("button", { name: "任务收据" })).toHaveAttribute("aria-expanded", "true");
   await team.getByRole("button", { name: "解除关联：格式化源码" }).click();
   await expect(team.getByText("尚未关联交付产物。")).toBeVisible();
 

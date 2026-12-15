@@ -31,9 +31,6 @@ pub struct UiPreferences {
     pub sidebar_collapsed: bool,
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: u32,
-    pub workbench_open: bool,
-    pub workbench_width: u32,
-    pub active_workbench_tab: String, // "files" | "changes" | "terminal" | "context"
     #[serde(default = "default_true")]
     pub prefer_local_anthropic_fonts: bool,
     #[serde(default)]
@@ -80,9 +77,6 @@ impl Default for UiPreferences {
             font_size: 14,
             sidebar_collapsed: false,
             sidebar_width: default_sidebar_width(),
-            workbench_open: false,
-            workbench_width: 420,
-            active_workbench_tab: "files".to_string(),
             prefer_local_anthropic_fonts: true,
             font_family_sans: String::new(),
             font_family_mono: String::new(),

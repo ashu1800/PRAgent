@@ -87,8 +87,8 @@ export function useComposerCommands({
   const refreshResources = useConfigStore((s) => s.refreshResources);
   const openSettings = useAppStore((s) => s.openSettings);
   const setTreeModalOpen = useAppStore((s) => s.setTreeModalOpen);
-  const setWorkbenchOpen = useAppStore((s) => s.setWorkbenchOpen);
-  const setActiveWorkbenchTab = useAppStore((s) => s.setActiveWorkbenchTab);
+  const setSessionSettingsOpen = useAppStore((s) => s.setSessionSettingsOpen);
+  const setActiveMainView = useAppStore((s) => s.setActiveMainView);
   const triggerSessionSearch = useAppStore((s) => s.triggerSessionSearch);
 
   const cwd = useWorkspaceStore((s) => s.cwd);
@@ -191,13 +191,15 @@ export function useComposerCommands({
           flashNotice(t("plugins.cmdStateChanged", { name: plugin.name }), true);
           return;
         }
-        setActiveWorkbenchTab("plugins");
-        if (invocation.result.debugError !== undefined) {
-          flashNotice(t("plugins.wb.invokeFailed"), true);
-          return;
-        }
-        clearDraftNow();
-        flashNotice(t("plugins.cmdDone", { name: plugin.name, command: command.title }));
+        const failed = invocation.result.debugError !== undefined;
+        const notice = failed ? t("plugins.wb.invokeFailed") : t("plugins.cmdDone", { name: plugin.name, command: command.title });
+        const showResult = useAppStore.getState().activeMainView === "chat" &&
+          session.composerDraft === text && session.composerImages === images &&
+          !document.querySelector('[aria-modal="true"]');
+        if (!failed) clearDraftNow();
+        if (showResult) setActiveMainView("plugins");
+        if (failed) appToast.error(notice);
+        else appToast.success(notice);
         return;
       }
 
@@ -221,7 +223,7 @@ export function useComposerCommands({
         };
         clearDraftNow();
         if (!arg) {
-          setActiveWorkbenchTab("purge");
+          setSessionSettingsOpen(true);
           return;
         }
         // The switch is per session: never touch another conversation's prompt.
@@ -274,7 +276,7 @@ export function useComposerCommands({
           flashNotice(t("purge.cmdModeChanged", { mode: wanted }));
           return;
         }
-        setActiveWorkbenchTab("purge");
+        setSessionSettingsOpen(true);
         return;
       }
       if (raw === "/settings") {
@@ -509,8 +511,7 @@ export function useComposerCommands({
         const rest = raw.slice("/timeline".length).trim();
         if (!rest) {
           setText("");
-          setActiveWorkbenchTab("tasks");
-          setWorkbenchOpen(true);
+          setActiveMainView("tasks");
           flashNotice(t("tl.usage"));
           return;
         }
@@ -548,8 +549,7 @@ export function useComposerCommands({
         if (res.treeId) {
           setTimelineUi({ treeId: res.treeId, tab: "tasks", detail: null });
         }
-        setActiveWorkbenchTab("tasks");
-        setWorkbenchOpen(true);
+        setActiveMainView("tasks");
         const msg = res.reused
           ? t("tl.importReused", { tree: res.treeId ?? "" })
           : t("tl.importSuccess", { tree: res.treeId ?? "" });

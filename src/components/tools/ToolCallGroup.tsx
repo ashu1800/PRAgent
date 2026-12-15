@@ -10,6 +10,7 @@ import { isToolSummaryError } from "@/lib/processSegments";
 import { useAppStore } from "@/stores/useAppStore";
 import { ProcessActionIcon } from "./ProcessActionIcon";
 import { ToolCard, type ToolCardProps } from "./ToolCard";
+import { ToolResultImages } from "./ToolResultImages";
 import { LiveFileProgress } from "./LiveFileProgress";
 import { Collapse } from "@/components/ui/Collapse";
 import {
@@ -64,22 +65,17 @@ export const CallsDiffStat: React.FC<{
 export const ToolCallGroup: React.FC<ToolCallGroupProps> = memo(({ calls, awaitingFollowup = false }) => {
   const groupToolCalls = useAppStore((s) => s.groupToolCalls);
 
-  if (!groupToolCalls) {
+  if (!groupToolCalls || calls.length === 1) {
     return (
       <>
         {calls.map((c, idx) => (
-          <ToolCard
-            key={c.toolCallId}
-            {...c}
-            awaitingFollowup={awaitingFollowup && idx === calls.length - 1}
-          />
+          <React.Fragment key={c.toolCallId}>
+            <ToolCard {...c} awaitingFollowup={awaitingFollowup && idx === calls.length - 1} />
+            <ToolResultImages calls={[c]} />
+          </React.Fragment>
         ))}
       </>
     );
-  }
-
-  if (calls.length === 1) {
-    return <ToolCard key={calls[0].toolCallId} {...calls[0]} awaitingFollowup={awaitingFollowup} />;
   }
 
   const runningCall = calls.find(
@@ -183,6 +179,7 @@ const GroupedCallsInner: React.FC<{
           <CallsDiffStat diff={diffStat} />
         )}
       </button>
+      <ToolResultImages calls={calls} />
 
       <Collapse open={open}>
         <ProcessColumnContainer

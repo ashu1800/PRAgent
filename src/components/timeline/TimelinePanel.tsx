@@ -84,9 +84,12 @@ export const TimelinePanel: React.FC<{ hostApi: TimelinePluginActions }> = ({ ho
   };
 
   const reportCount = view.reports.filter((r) => r.source !== "no-activity").length;
+  const listWidth = timelineUi.tab === "reports"
+    ? "@min-[760px]:w-[340px] @min-[1100px]:w-[400px]"
+    : "@min-[760px]:w-[264px] @min-[1100px]:w-[312px]";
 
   return (
-    <div className="space-y-3">
+    <div className="flex min-w-0 flex-col gap-3">
       {/* Sub-tabs: Task Tree | Reports */}
       <div
         role="tablist"
@@ -119,98 +122,112 @@ export const TimelinePanel: React.FC<{ hostApi: TimelinePluginActions }> = ({ ho
         })}
       </div>
 
-      {detail ? (
-        detail.kind === "task" ? (
-          <TaskDetailView
-            key={`${detail.tree}::${detail.task}`}
-            view={view}
-            treeId={detail.tree}
-            taskId={detail.task}
-            decimals={decimals}
-            playback={playback}
-            draft={activeDraft}
-            onUpdateDraft={updateDraft}
-            onBack={() => setTimelineUi({ detail: null })}
-            onControl={hostApi.controlTimelineTask}
-            onSetPriority={hostApi.setTimelinePriority}
-            onAnnotate={hostApi.annotateTimeline}
-          />
-        ) : (
-          <ReportDetailView
-            key={detail.report}
-            view={view}
-            reportId={detail.report}
-            draft={activeDraft}
-            onUpdateDraft={updateDraft}
-            onBack={() => setTimelineUi({ detail: null })}
-            onOpenReport={(rid) => setTimelineUi({ tab: "reports", detail: { kind: "report", report: rid } })}
-            onAnnotate={hostApi.annotateTimeline}
-          />
-        )
-      ) : timelineUi.tab === "tasks" ? (
-        <TaskTreeView
-          sessionId={sessionId!}
-          view={view}
-          selectedTreeId={timelineUi.treeId}
-          collapsedMap={timelineUi.collapsed}
-          now={now}
-          decimals={decimals}
-          segmented={segmented}
-          running={isRunning}
-          playback={playback}
-          onSelectTree={(treeId) => setTimelineUi({ treeId, detail: null })}
-          onToggleExpand={(treeId, taskId) => {
-            const cur = timelineUi.collapsed[treeId] ?? [];
-            const next = cur.includes(taskId)
-              ? cur.filter((id) => id !== taskId)
-              : [...cur, taskId];
-            setTimelineUi({
-              collapsed: { ...timelineUi.collapsed, [treeId]: next },
-            });
-          }}
-          onSetCollapsed={(treeId, ids) =>
-            setTimelineUi({
-              collapsed: { ...timelineUi.collapsed, [treeId]: ids },
-            })
-          }
-          onOpenTask={(tree, task) =>
-            setTimelineUi({
-              treeId: tree,
-              tab: "tasks",
-              detail: { kind: "task", tree, task },
-            })
-          }
-          onControl={hostApi.controlTimelineTask}
-          onImport={hostApi.importTimelineTree}
-          onRemove={hostApi.removeTimelineTree}
-          onForgetTree={(tid) => {
-            if (timelineUi.treeId === tid) setTimelineUi({ treeId: null });
-          }}
-        />
-      ) : (
-        <div className="space-y-2">
-          {tlSettings?.reportsEnabled === false && (
-            <p role="status" className="rounded-lg bg-surface px-2.5 py-1.5 text-[11px] text-tx-muted">
-              {t("tl.reportsDisabled")}
-            </p>
+      <div className="flex min-w-0 flex-col gap-3 @min-[760px]:flex-row @min-[760px]:items-start @min-[760px]:gap-4">
+        <div
+          className={`min-w-0 ${
+            detail
+              ? `hidden @min-[760px]:sticky @min-[760px]:top-2 @min-[760px]:block @min-[760px]:shrink-0 @min-[760px]:rounded-[var(--ui-radius-card)] @min-[760px]:border @min-[760px]:border-[var(--ui-border-card)] @min-[760px]:bg-surface/40 @min-[760px]:p-3 ${listWidth}`
+              : "flex-1"
+          }`}
+        >
+          {timelineUi.tab === "tasks" ? (
+            <TaskTreeView
+              sessionId={sessionId!}
+              view={view}
+              selectedTreeId={timelineUi.treeId}
+              collapsedMap={timelineUi.collapsed}
+              now={now}
+              decimals={decimals}
+              segmented={segmented}
+              running={isRunning}
+              playback={playback}
+              onSelectTree={(treeId) => setTimelineUi({ treeId, detail: null })}
+              onToggleExpand={(treeId, taskId) => {
+                const cur = timelineUi.collapsed[treeId] ?? [];
+                const next = cur.includes(taskId)
+                  ? cur.filter((id) => id !== taskId)
+                  : [...cur, taskId];
+                setTimelineUi({
+                  collapsed: { ...timelineUi.collapsed, [treeId]: next },
+                });
+              }}
+              onSetCollapsed={(treeId, ids) =>
+                setTimelineUi({
+                  collapsed: { ...timelineUi.collapsed, [treeId]: ids },
+                })
+              }
+              onOpenTask={(tree, task) =>
+                setTimelineUi({
+                  treeId: tree,
+                  tab: "tasks",
+                  detail: { kind: "task", tree, task },
+                })
+              }
+              onControl={hostApi.controlTimelineTask}
+              onImport={hostApi.importTimelineTree}
+              onRemove={hostApi.removeTimelineTree}
+              onForgetTree={(tid) => {
+                if (timelineUi.treeId === tid) setTimelineUi({ treeId: null });
+              }}
+            />
+          ) : (
+            <div className="space-y-2">
+              {tlSettings?.reportsEnabled === false && (
+                <p role="status" className="rounded-lg bg-surface px-2.5 py-1.5 text-[11px] text-tx-muted">
+                  {t("tl.reportsDisabled")}
+                </p>
+              )}
+              {view.error && (
+                <p role="alert" className="rounded-lg bg-danger-bg px-2.5 py-1.5 text-[11px] text-danger">
+                  {t("tl.failed")} {view.error}
+                </p>
+              )}
+              <ReportsScheduleView
+                view={view}
+                cadence={cadence}
+                schedule={schedule}
+                now={now}
+                onUpdateSchedule={(patch) => setSchedule((prev) => ({ ...prev, ...patch }))}
+                onOpenReport={(reportId) =>
+                  setTimelineUi({ tab: "reports", detail: { kind: "report", report: reportId } })
+                }
+              />
+            </div>
           )}
-          {view.error && (
-            <p role="alert" className="rounded-lg bg-danger-bg px-2.5 py-1.5 text-[11px] text-danger">
-              {t("tl.failed")} {view.error}
-            </p>
-          )}
-          <ReportsScheduleView
-            view={view}
-            cadence={cadence}
-            schedule={schedule}
-            now={now}
-            onUpdateSchedule={(patch) => setSchedule((prev) => ({ ...prev, ...patch }))}
-            onOpenReport={(reportId) =>
-              setTimelineUi({ tab: "reports", detail: { kind: "report", report: reportId } })
-            }
-          />
         </div>
-      )}
+
+        {detail && (
+          <div className="min-w-0 flex-1">
+            {detail.kind === "task" ? (
+              <TaskDetailView
+                key={`${detail.tree}::${detail.task}`}
+                view={view}
+                treeId={detail.tree}
+                taskId={detail.task}
+                decimals={decimals}
+                playback={playback}
+                draft={activeDraft}
+                onUpdateDraft={updateDraft}
+                onBack={() => setTimelineUi({ detail: null })}
+                onControl={hostApi.controlTimelineTask}
+                onSetPriority={hostApi.setTimelinePriority}
+                onAnnotate={hostApi.annotateTimeline}
+              />
+            ) : (
+              <ReportDetailView
+                key={detail.report}
+                view={view}
+                reportId={detail.report}
+                draft={activeDraft}
+                onUpdateDraft={updateDraft}
+                onBack={() => setTimelineUi({ detail: null })}
+                onOpenReport={(rid) => setTimelineUi({ tab: "reports", detail: { kind: "report", report: rid } })}
+                onAnnotate={hostApi.annotateTimeline}
+              />
+            )}
+          </div>
+        )}
+      </div>
 
       {!detail && (
         <DiscussionHistory
