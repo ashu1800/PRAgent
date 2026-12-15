@@ -1,6 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 import {
   normalizeReleaseNotes,
@@ -10,6 +12,7 @@ import {
 } from "../scripts/releaseNotes.mjs";
 import {
   NO_PUBLISH_TAG_MARKER,
+  RELEASE_CHECKSUM_ASSET,
   REQUIRED_RELEASE_PLATFORMS,
   assertManifestVersionMatchesTag,
   assertPromotionForward,
@@ -21,13 +24,28 @@ import {
   compareSemver,
   computeNextVersion,
   formatReleaseBody,
+  formatSha256Manifest,
   isNoPublishTagMessage,
   parseLatestReleaseTagResponse,
   parseReleaseArgs,
+  parseSha256Manifest,
   pollPublishedState,
   selectReleaseWorkflowRun,
   validateReleaseAssetSet,
+  validateReleaseChecksumManifest,
+  verifySha256ManifestDirectory,
+  writeSha256Manifest,
 } from "../scripts/release.mjs";
+
+function checksumManifestFor(names) {
+  const entries = new Map();
+  let index = 1;
+  for (const name of [...new Set(names)].filter((name) => name !== RELEASE_CHECKSUM_ASSET).sort()) {
+    entries.set(name, index.toString(16).padStart(64, "0"));
+    index += 1;
+  }
+  return formatSha256Manifest(entries);
+}
 
 describe("release notes formatting", () => {
   it("splits a one-line summary into bullets", () => {
@@ -311,6 +329,18 @@ describe("release workflow coordination", () => {
     assert.equal(opts.noPublish, true);
   });
 
+  it("parses checksum generation and verification directories", () => {
+    const opts = parseReleaseArgs([
+      "--write-checksums",
+      "release-assets",
+      "--verify-checksums=release-assets",
+    ]);
+    assert.equal(opts.writeChecksumsDir, "release-assets");
+    assert.equal(opts.verifyChecksumsDir, "release-assets");
+    assert.throws(() => parseReleaseArgs(["--write-checksums"]), /Missing directory/);
+    assert.throws(() => parseReleaseArgs(["--verify-checksums"]), /Missing directory/);
+  });
+
   it("keeps the release workflow gated on publish intent and asset checks", () => {
     const workflow = fs.readFileSync(
       new URL("../.github/workflows/release.yml", import.meta.url),
@@ -339,7 +369,7 @@ describe("release workflow coordination", () => {
     );
     assert.match(
       workflow,
-      /publish-release:[\s\S]*?needs:\s*\[verify-signing-key, verify-source, decide-build, publish-tauri\]/
+      /publish-release:[\s\S]*?needs:\s*\[verify-signing-key, verify-source, decide-build, publish-tauri, checksums\]/
     );
     // Verify the target tag source for both dispatch and tag entries.
     assert.match(workflow, /format\('refs\/tags\/\{0\}', inputs\.tag\)/);
@@ -348,6 +378,26 @@ describe("release workflow coordination", () => {
     const verifyAt = workflow.indexOf("--verify-published");
     assert.ok(promoteAt >= 0, "release workflow should promote with gh release edit");
     assert.ok(verifyAt > promoteAt, "release workflow must verify actual Latest after promotion");
+  });
+
+  it("generates, verifies and uploads SHA256SUMS.txt before promotion", () => {
+    const workflow = fs.readFileSync(
+      new URL("../.github/workflows/release.yml", import.meta.url),
+      "utf8"
+    );
+    assert.match(workflow, /checksums:[\s\S]*?name:\s*Generate & Upload SHA-256 Checksums/);
+    assert.match(workflow, /gh release download "\$RELEASE_TAG"/);
+    assert.match(workflow, /--write-checksums "\$ASSET_DIR"/);
+    assert.match(workflow, /--verify-checksums "\$ASSET_DIR"/);
+    assert.match(
+      workflow,
+      /gh release upload "\$RELEASE_TAG" "\$ASSET_DIR\/SHA256SUMS\.txt"[^\n]*--clobber/
+    );
+    assert.match(workflow, /needs\.checksums\.result == 'success'/);
+    const checksumAt = workflow.indexOf("--write-checksums");
+    const verifyAssetsAt = workflow.indexOf("--verify-assets");
+    assert.ok(checksumAt > 0, "release workflow should write SHA256SUMS.txt");
+    assert.ok(verifyAssetsAt > checksumAt, "checksum upload must happen before --verify-assets");
   });
 
   it("serializes release runs and skips duplicate rebuilds only when assets are complete", () => {
@@ -459,6 +509,7 @@ describe("release state classification", () => {
     "PRAgent_0.4.56_aarch64.app.tar.gz",
     "PRAgent_0.4.56_x64.app.tar.gz",
     "PRAgent_0.4.56_amd64.AppImage",
+    RELEASE_CHECKSUM_ASSET,
   ];
   const manifest = () => ({
     version: "0.4.56",
@@ -476,18 +527,25 @@ describe("release state classification", () => {
 
   it("reports complete only for a valid four-platform asset set", () => {
     assert.equal(
-      classifyReleaseState({ tag, releaseExists: true, assetNames: assets, updaterManifest: manifest() }),
+      classifyReleaseState({
+        tag,
+        releaseExists: true,
+        assetNames: assets,
+        updaterManifest: manifest(),
+        checksumManifest: checksumManifestFor(assets),
+      }),
       "complete"
     );
   });
 
-  it("reports incomplete for missing assets or manifest", () => {
+  it("reports incomplete for missing assets, updater manifest or checksum manifest", () => {
     assert.equal(
       classifyReleaseState({
         tag,
         releaseExists: true,
         assetNames: assets.filter((name) => name !== "latest.json"),
         updaterManifest: manifest(),
+        checksumManifest: checksumManifestFor(assets),
       }),
       "incomplete"
     );
@@ -497,6 +555,27 @@ describe("release state classification", () => {
         releaseExists: true,
         assetNames: assets,
         updaterManifest: null,
+        checksumManifest: checksumManifestFor(assets),
+      }),
+      "incomplete"
+    );
+    assert.equal(
+      classifyReleaseState({
+        tag,
+        releaseExists: true,
+        assetNames: assets.filter((name) => name !== RELEASE_CHECKSUM_ASSET),
+        updaterManifest: manifest(),
+        checksumManifest: checksumManifestFor(assets),
+      }),
+      "incomplete"
+    );
+    assert.equal(
+      classifyReleaseState({
+        tag,
+        releaseExists: true,
+        assetNames: assets,
+        updaterManifest: manifest(),
+        checksumManifest: checksumManifestFor(assets.filter((name) => name !== "PRAgent_0.4.56_x64-setup.exe")),
       }),
       "incomplete"
     );
@@ -591,6 +670,25 @@ describe("CI workflow guardrails", () => {
   it("includes browser E2E in the verification suite", () => {
     assert.match(ci, /pnpm exec playwright install --with-deps chromium/);
     assert.match(ci, /pnpm test:e2e/);
+    assert.match(ci, /pnpm test:visual/);
+  });
+
+  it("runs Windows-critical browser E2E smoke tests", () => {
+    assert.match(ci, /windows-e2e-smoke:/);
+    assert.match(ci, /windows-e2e-smoke:[\s\S]*?runs-on:\s*windows-latest/);
+    assert.match(ci, /composer-command-target\.spec\.ts/);
+    assert.match(ci, /background-notifications\.spec\.ts/);
+    assert.match(ci, /draft-persistence\.spec\.ts/);
+  });
+
+  it("declares the MIT license and documents the full local verification gate", () => {
+    const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    const readme = fs.readFileSync(new URL("../README.md", import.meta.url), "utf8");
+    assert.equal(pkg.license, "MIT");
+    assert.match(readme, /pnpm test:coverage/);
+    assert.match(readme, /pnpm test:bundle/);
+    assert.match(readme, /pnpm test:e2e/);
+    assert.match(readme, /node scripts\/cli-rpc-smoke\.mjs/);
   });
 });
 
@@ -602,6 +700,7 @@ describe("release asset verification", () => {
     "PRAgent_0.4.56_aarch64.app.tar.gz",
     "PRAgent_0.4.56_x64.app.tar.gz",
     "PRAgent_0.4.56_amd64.AppImage",
+    RELEASE_CHECKSUM_ASSET,
   ];
   const baseUrl = "https://github.com/ashu1800/PRAgent/releases/download/v0.4.56";
   const manifest = () => ({
@@ -631,10 +730,13 @@ describe("release asset verification", () => {
       tag,
       assetNames,
       updaterManifest: manifest(),
+      checksumManifest: checksumManifestFor(assetNames),
     });
     assert.equal(result.version, "0.4.56");
     assert.deepEqual(result.platforms, [...REQUIRED_RELEASE_PLATFORMS]);
     assert.equal(result.assets.length, 4);
+    assert.equal(result.checksums.length, assetNames.length - 1);
+    assert.ok(result.checksums.includes("latest.json"));
   });
 
   it("accepts the artifact naming produced by tauri-action", () => {
@@ -644,6 +746,7 @@ describe("release asset verification", () => {
       "PRAgent_aarch64.app.tar.gz",
       "PRAgent_x64.app.tar.gz",
       "PRAgent_0.4.56_amd64.AppImage",
+      RELEASE_CHECKSUM_ASSET,
     ];
     const realManifest = {
       version: "0.4.56",
@@ -670,6 +773,7 @@ describe("release asset verification", () => {
       tag,
       assetNames: realNames,
       updaterManifest: realManifest,
+      checksumManifest: checksumManifestFor(realNames),
     });
     assert.equal(result.assets.length, 4);
   });
@@ -687,33 +791,87 @@ describe("release asset verification", () => {
       tag,
       assetNames: withExtras,
       updaterManifest: manifest(),
+      checksumManifest: checksumManifestFor(withExtras),
     });
     assert.equal(result.assets.length, 4);
   });
 
   it("rejects an empty release", () => {
     assert.throws(
-      () => validateReleaseAssetSet({ tag, assetNames: [], updaterManifest: manifest() }),
+      () =>
+        validateReleaseAssetSet({
+          tag,
+          assetNames: [],
+          updaterManifest: manifest(),
+          checksumManifest: "",
+        }),
       /no uploaded assets/
     );
   });
 
   it("rejects a release without latest.json", () => {
+    const missingLatest = assetNames.filter((name) => name !== "latest.json");
     assert.throws(
       () =>
         validateReleaseAssetSet({
           tag,
-          assetNames: assetNames.filter((name) => name !== "latest.json"),
+          assetNames: missingLatest,
           updaterManifest: manifest(),
+          checksumManifest: checksumManifestFor(missingLatest),
         }),
       /missing updater manifest latest\.json/
+    );
+  });
+
+  it("rejects a release without SHA256SUMS.txt", () => {
+    const missingChecksums = assetNames.filter((name) => name !== RELEASE_CHECKSUM_ASSET);
+    assert.throws(
+      () =>
+        validateReleaseAssetSet({
+          tag,
+          assetNames: missingChecksums,
+          updaterManifest: manifest(),
+          checksumManifest: checksumManifestFor(missingChecksums),
+        }),
+      /missing SHA-256 checksum manifest SHA256SUMS\.txt/
+    );
+  });
+
+  it("rejects a release with an unreadable or incomplete checksum manifest", () => {
+    assert.throws(
+      () =>
+        validateReleaseAssetSet({
+          tag,
+          assetNames,
+          updaterManifest: manifest(),
+          checksumManifest: null,
+        }),
+      /failed checksum manifest verification/
+    );
+    assert.throws(
+      () =>
+        validateReleaseAssetSet({
+          tag,
+          assetNames,
+          updaterManifest: manifest(),
+          checksumManifest: checksumManifestFor(
+            assetNames.filter((name) => name !== "PRAgent_0.4.56_amd64.AppImage")
+          ),
+        }),
+      /checksum manifest is missing uploaded asset\(s\): PRAgent_0\.4\.56_amd64\.AppImage/
     );
   });
 
   it("rejects a manifest whose version does not match the tag", () => {
     const mismatched = { ...manifest(), version: "0.4.55" };
     assert.throws(
-      () => validateReleaseAssetSet({ tag, assetNames, updaterManifest: mismatched }),
+      () =>
+        validateReleaseAssetSet({
+          tag,
+          assetNames,
+          updaterManifest: mismatched,
+          checksumManifest: checksumManifestFor(assetNames),
+        }),
       /declares version "0\.4\.55"/
     );
   });
@@ -722,18 +880,28 @@ describe("release asset verification", () => {
     const partial = manifest();
     delete partial.platforms["linux-x86_64"];
     assert.throws(
-      () => validateReleaseAssetSet({ tag, assetNames, updaterManifest: partial }),
+      () =>
+        validateReleaseAssetSet({
+          tag,
+          assetNames,
+          updaterManifest: partial,
+          checksumManifest: checksumManifestFor(assetNames),
+        }),
       /missing platform entries: linux-x86_64/
     );
   });
 
   it("rejects a platform entry whose referenced asset was not uploaded", () => {
+    const missingAsset = assetNames.filter(
+      (name) => name !== "PRAgent_0.4.56_amd64.AppImage"
+    );
     assert.throws(
       () =>
         validateReleaseAssetSet({
           tag,
-          assetNames: assetNames.filter((name) => name !== "PRAgent_0.4.56_amd64.AppImage"),
+          assetNames: missingAsset,
           updaterManifest: manifest(),
+          checksumManifest: checksumManifestFor(missingAsset),
         }),
       /referenced asset "PRAgent_0\.4\.56_amd64\.AppImage" is not uploaded/
     );
@@ -743,7 +911,13 @@ describe("release asset verification", () => {
     const duplicated = manifest();
     duplicated.platforms["darwin-x86_64"].url = `${baseUrl}/PRAgent_0.4.56_aarch64.app.tar.gz`;
     assert.throws(
-      () => validateReleaseAssetSet({ tag, assetNames, updaterManifest: duplicated }),
+      () =>
+        validateReleaseAssetSet({
+          tag,
+          assetNames,
+          updaterManifest: duplicated,
+          checksumManifest: checksumManifestFor(assetNames),
+        }),
       /reuses asset "PRAgent_0\.4\.56_aarch64\.app\.tar\.gz" already used by darwin-aarch64/
     );
   });
@@ -752,15 +926,133 @@ describe("release asset verification", () => {
     const unsigned = manifest();
     unsigned.platforms["windows-x86_64"].signature = "";
     assert.throws(
-      () => validateReleaseAssetSet({ tag, assetNames, updaterManifest: unsigned }),
+      () =>
+        validateReleaseAssetSet({
+          tag,
+          assetNames,
+          updaterManifest: unsigned,
+          checksumManifest: checksumManifestFor(assetNames),
+        }),
       /windows-x86_64: missing signature/
     );
 
     const wrongType = manifest();
     wrongType.platforms["windows-x86_64"].url = `${baseUrl}/PRAgent_0.4.56_amd64.AppImage`;
     assert.throws(
-      () => validateReleaseAssetSet({ tag, assetNames, updaterManifest: wrongType }),
+      () =>
+        validateReleaseAssetSet({
+          tag,
+          assetNames,
+          updaterManifest: wrongType,
+          checksumManifest: checksumManifestFor(assetNames),
+        }),
       /windows-x86_64: asset .* is not a Windows x64/
+    );
+  });
+});
+
+describe("SHA-256 release checksum manifest", () => {
+  it("formats entries deterministically and parses them back", () => {
+    const manifest = formatSha256Manifest(
+      new Map([
+        ["b.bin", "b".repeat(64)],
+        ["a.txt", "A".repeat(64)],
+      ])
+    );
+    assert.equal(manifest, `${"a".repeat(64)}  a.txt\n${"b".repeat(64)}  b.bin\n`);
+    const parsed = parseSha256Manifest(manifest);
+    assert.equal(parsed.get("a.txt"), "a".repeat(64));
+    assert.equal(parsed.get("b.bin"), "b".repeat(64));
+  });
+
+  it("rejects malformed, duplicate, empty and path-like entries", () => {
+    assert.throws(() => parseSha256Manifest(""), /empty/);
+    assert.throws(() => parseSha256Manifest("not-a-hash  a.txt\n"), /line 1 is not a valid/);
+    assert.throws(
+      () =>
+        parseSha256Manifest(`${"a".repeat(64)}  a.txt\n${"b".repeat(64)}  a.txt\n`),
+      /duplicate entry/
+    );
+    assert.throws(
+      () => parseSha256Manifest(`${"a".repeat(64)}  ../escape.txt\n`),
+      /invalid asset name/
+    );
+    assert.throws(
+      () => parseSha256Manifest(`${"a".repeat(64)}  ${RELEASE_CHECKSUM_ASSET}\n`),
+      /invalid asset name/
+    );
+  });
+
+  it("writes and verifies a directory manifest and detects tampering", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pragent-checksums-"));
+    try {
+      fs.writeFileSync(path.join(dir, "installer.exe"), "hello\n");
+      fs.writeFileSync(path.join(dir, "latest.json"), '{"version":"0.4.56"}');
+      const { manifestPath, entries } = await writeSha256Manifest(dir);
+      assert.equal(manifestPath, path.join(dir, RELEASE_CHECKSUM_ASSET));
+      assert.equal(
+        entries.get("installer.exe"),
+        "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"
+      );
+      const verified = await verifySha256ManifestDirectory(dir);
+      assert.equal(verified.entries.size, 2);
+
+      fs.appendFileSync(path.join(dir, "installer.exe"), "tampered");
+      await assert.rejects(
+        () => verifySha256ManifestDirectory(dir),
+        /SHA-256 mismatch for "installer\.exe"/
+      );
+
+      fs.writeFileSync(path.join(dir, "installer.exe"), "hello\n");
+      fs.writeFileSync(path.join(dir, "extra.bin"), "extra");
+      await assert.rejects(
+        () => verifySha256ManifestDirectory(dir),
+        /Unlisted release asset\(s\).*extra\.bin/
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("validates release asset coverage in both directions", () => {
+    const manifestText = formatSha256Manifest(
+      new Map([
+        ["a.txt", "a".repeat(64)],
+        ["b.txt", "b".repeat(64)],
+      ])
+    );
+    const ok = validateReleaseChecksumManifest({
+      tag: "v0.4.56",
+      assetNames: ["a.txt", "b.txt", RELEASE_CHECKSUM_ASSET],
+      manifestText,
+    });
+    assert.equal(ok.count, 2);
+    assert.throws(
+      () =>
+        validateReleaseChecksumManifest({
+          tag: "v0.4.56",
+          assetNames: ["a.txt", RELEASE_CHECKSUM_ASSET],
+          manifestText,
+        }),
+      /un-uploaded asset\(s\): b\.txt/
+    );
+    assert.throws(
+      () =>
+        validateReleaseChecksumManifest({
+          tag: "v0.4.56",
+          assetNames: ["a.txt", "b.txt", "c.txt", RELEASE_CHECKSUM_ASSET],
+          manifestText,
+        }),
+      /missing uploaded asset\(s\): c\.txt/
+    );
+    assert.throws(
+      () =>
+        validateReleaseChecksumManifest({
+          tag: "v0.4.56",
+          assetNames: ["a.txt", RELEASE_CHECKSUM_ASSET],
+          manifestText: "",
+        }),
+      /unreadable/
     );
   });
 });

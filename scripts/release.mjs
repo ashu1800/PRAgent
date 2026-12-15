@@ -10,6 +10,7 @@
  */
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -34,6 +35,9 @@ export const REQUIRED_RELEASE_PLATFORMS = Object.freeze([
   "darwin-x86_64",
   "linux-x86_64",
 ]);
+
+/** SHA-256 manifest uploaded alongside every release asset set. */
+export const RELEASE_CHECKSUM_ASSET = "SHA256SUMS.txt";
 
 /**
  * GraphQL query for GitHub's actual Latest release. `latestRelease` is the
@@ -89,6 +93,8 @@ export function parseReleaseArgs(argv) {
   let releaseStateTag = "";
   let formatNotesTag = "";
   let verifyTagSourceTag = "";
+  let writeChecksumsDir = "";
+  let verifyChecksumsDir = "";
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -145,6 +151,30 @@ export function parseReleaseArgs(argv) {
     }
     if (arg.startsWith("--verify-assets=")) {
       opts.verifyTag = normalizeTagName(arg.slice("--verify-assets=".length));
+      continue;
+    }
+    if (arg === "--write-checksums") {
+      const next = argv[i + 1];
+      if (!next) throw new Error("Missing directory after --write-checksums");
+      writeChecksumsDir = next;
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--write-checksums=")) {
+      writeChecksumsDir = arg.slice("--write-checksums=".length);
+      if (!writeChecksumsDir) throw new Error("Missing directory after --write-checksums");
+      continue;
+    }
+    if (arg === "--verify-checksums") {
+      const next = argv[i + 1];
+      if (!next) throw new Error("Missing directory after --verify-checksums");
+      verifyChecksumsDir = next;
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--verify-checksums=")) {
+      verifyChecksumsDir = arg.slice("--verify-checksums=".length);
+      if (!verifyChecksumsDir) throw new Error("Missing directory after --verify-checksums");
       continue;
     }
     if (arg === "--verify-published") {
@@ -228,6 +258,8 @@ export function parseReleaseArgs(argv) {
   if (releaseStateTag) opts.releaseStateTag = releaseStateTag;
   if (formatNotesTag) opts.formatNotesTag = formatNotesTag;
   if (verifyTagSourceTag) opts.verifyTagSourceTag = verifyTagSourceTag;
+  if (writeChecksumsDir) opts.writeChecksumsDir = writeChecksumsDir;
+  if (verifyChecksumsDir) opts.verifyChecksumsDir = verifyChecksumsDir;
   return opts;
 }
 
@@ -588,13 +620,146 @@ function assetBasename(rawUrl) {
   }
 }
 
+const SHA256_LINE_RE = /^([0-9a-fA-F]{64})  (.+)$/;
+
+/**
+ * Parses sha256sum-compatible manifest text into a filename -> lowercase hash map.
+ * Rejects path separators, duplicates, self-references and malformed lines so a
+ * truncated or hand-edited checksum file cannot pass as a release gate.
+ */
+export function parseSha256Manifest(text) {
+  const entries = new Map();
+  const lines = String(text ?? "").split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (!line.trim()) continue;
+    const match = SHA256_LINE_RE.exec(line);
+    if (!match) {
+      throw new Error(`SHA256SUMS.txt line ${i + 1} is not a valid SHA-256 entry.`);
+    }
+    const hash = match[1].toLowerCase();
+    const name = match[2];
+    if (
+      name === "." ||
+      name === ".." ||
+      name.includes("/") ||
+      name.includes("\\") ||
+      name === RELEASE_CHECKSUM_ASSET
+    ) {
+      throw new Error(`SHA256SUMS.txt line ${i + 1} has an invalid asset name "${name}".`);
+    }
+    if (entries.has(name)) {
+      throw new Error(`SHA256SUMS.txt contains duplicate entry for "${name}".`);
+    }
+    entries.set(name, hash);
+  }
+  if (entries.size === 0) {
+    throw new Error("SHA256SUMS.txt is empty.");
+  }
+  return entries;
+}
+
+/** Formats checksum entries in deterministic filename order. */
+export function formatSha256Manifest(entries) {
+  const map = entries instanceof Map ? entries : new Map(entries.map((entry) => [entry.name, entry.hash]));
+  const lines = [...map.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, hash]) => `${String(hash).toLowerCase()}  ${name}`);
+  return `${lines.join("\n")}\n`;
+}
+
+function sha256File(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = createHash("sha256");
+    const stream = fs.createReadStream(filePath);
+    stream.on("error", reject);
+    stream.on("data", (chunk) => hash.update(chunk));
+    stream.on("end", () => resolve(hash.digest("hex")));
+  });
+}
+
+function listChecksumDirectoryFiles(directory) {
+  return fs
+    .readdirSync(directory, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name !== RELEASE_CHECKSUM_ASSET)
+    .map((entry) => entry.name)
+    .sort();
+}
+
+/** Hashes every file in a directory (excluding SHA256SUMS.txt) and writes the manifest. */
+export async function writeSha256Manifest(directory) {
+  const dir = path.resolve(directory);
+  const names = listChecksumDirectoryFiles(dir);
+  if (names.length === 0) {
+    throw new Error(`No release assets found in ${dir}.`);
+  }
+  const entries = new Map();
+  for (const name of names) {
+    entries.set(name, await sha256File(path.join(dir, name)));
+  }
+  const manifestPath = path.join(dir, RELEASE_CHECKSUM_ASSET);
+  fs.writeFileSync(manifestPath, formatSha256Manifest(entries), "utf8");
+  return { manifestPath, entries };
+}
+
+/** Recomputes every file hash and verifies the manifest covers the directory exactly. */
+export async function verifySha256ManifestDirectory(directory) {
+  const dir = path.resolve(directory);
+  const manifestPath = path.join(dir, RELEASE_CHECKSUM_ASSET);
+  if (!fs.existsSync(manifestPath)) {
+    throw new Error(`Missing ${RELEASE_CHECKSUM_ASSET} in ${dir}.`);
+  }
+  const entries = parseSha256Manifest(fs.readFileSync(manifestPath, "utf8"));
+  const names = listChecksumDirectoryFiles(dir);
+  const unlisted = names.filter((name) => !entries.has(name));
+  if (unlisted.length > 0) {
+    throw new Error(`Unlisted release asset(s) in ${dir}: ${unlisted.join(", ")}.`);
+  }
+  const missing = [...entries.keys()].filter((name) => !names.includes(name));
+  if (missing.length > 0) {
+    throw new Error(`Missing release asset(s) listed in ${RELEASE_CHECKSUM_ASSET}: ${missing.join(", ")}.`);
+  }
+  for (const [name, expected] of entries) {
+    const actual = await sha256File(path.join(dir, name));
+    if (actual !== expected) {
+      throw new Error(`SHA-256 mismatch for "${name}": expected ${expected}, got ${actual}.`);
+    }
+  }
+  return { manifestPath, entries };
+}
+
+/** Validates that the uploaded SHA256SUMS.txt covers the release asset set exactly. */
+export function validateReleaseChecksumManifest({ tag, assetNames, manifestText }) {
+  const normalizedTag = normalizeTagName(tag);
+  if (typeof manifestText !== "string" || !manifestText.trim()) {
+    throw new Error(`Release ${normalizedTag} has an unreadable ${RELEASE_CHECKSUM_ASSET} checksum manifest.`);
+  }
+  const entries = parseSha256Manifest(manifestText);
+  const releaseAssets = new Set(Array.isArray(assetNames) ? assetNames : []);
+  const extra = [...entries.keys()].filter((name) => !releaseAssets.has(name));
+  if (extra.length > 0) {
+    throw new Error(
+      `Release ${normalizedTag} checksum manifest lists un-uploaded asset(s): ${extra.join(", ")}.`
+    );
+  }
+  const missing = [...releaseAssets].filter(
+    (name) => name !== RELEASE_CHECKSUM_ASSET && !entries.has(name)
+  );
+  if (missing.length > 0) {
+    throw new Error(
+      `Release ${normalizedTag} checksum manifest is missing uploaded asset(s): ${missing.join(", ")}.`
+    );
+  }
+  return { assets: [...entries.keys()].sort(), count: entries.size };
+}
+
 /**
  * Validates a release before it becomes Latest: latest.json must exist, declare
  * the release version, carry all four platform/arch entries with signatures,
- * and each referenced asset plus an installer for every target must be uploaded.
- * Pure helper so the release script and tests share exactly the same gate.
+ * each referenced asset plus an installer for every target must be uploaded,
+ * and SHA256SUMS.txt must cover every uploaded release asset.
  */
-export function validateReleaseAssetSet({ tag, assetNames, updaterManifest }) {
+export function validateReleaseAssetSet({ tag, assetNames, updaterManifest, checksumManifest }) {
   const normalizedTag = normalizeTagName(tag);
   const version = normalizedTag.slice(1);
   const names = Array.isArray(assetNames)
@@ -608,6 +773,11 @@ export function validateReleaseAssetSet({ tag, assetNames, updaterManifest }) {
   if (!assetSet.has("latest.json")) {
     throw new Error(
       `Release ${normalizedTag} is missing updater manifest latest.json (found: ${names.join(", ")}).`
+    );
+  }
+  if (!assetSet.has(RELEASE_CHECKSUM_ASSET)) {
+    throw new Error(
+      `Release ${normalizedTag} is missing SHA-256 checksum manifest ${RELEASE_CHECKSUM_ASSET} (found: ${names.join(", ")}).`
     );
   }
   if (!updaterManifest || typeof updaterManifest !== "object" || Array.isArray(updaterManifest)) {
@@ -677,10 +847,26 @@ export function validateReleaseAssetSet({ tag, assetNames, updaterManifest }) {
     );
   }
 
+  let checksumValidation;
+  try {
+    checksumValidation = validateReleaseChecksumManifest({
+      tag: normalizedTag,
+      assetNames: names,
+      manifestText: checksumManifest,
+    });
+  } catch (err) {
+    throw new Error(
+      `Release ${normalizedTag} failed checksum manifest verification: ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
+  }
+
   return {
     version,
     platforms: [...REQUIRED_RELEASE_PLATFORMS],
     assets: [...claimedAssets.keys()],
+    checksums: checksumValidation.assets,
   };
 }
 
@@ -694,10 +880,11 @@ export function classifyReleaseState({
   releaseExists,
   assetNames = [],
   updaterManifest = null,
+  checksumManifest = null,
 }) {
   if (!releaseExists) return "missing";
   try {
-    validateReleaseAssetSet({ tag, assetNames, updaterManifest });
+    validateReleaseAssetSet({ tag, assetNames, updaterManifest, checksumManifest });
     return "complete";
   } catch {
     return "incomplete";
@@ -719,12 +906,14 @@ Options:
   --no-wait              Push without waiting for GitHub Actions to finish (stays Draft until CI promotes it)
   --no-publish           Build and upload, but keep the GitHub Release as Draft in both dispatch and tag-push fallback paths
   --promote <tag>        Promote an existing GitHub Draft Release (vX.Y.Z) to Latest after checking assets
-  --verify-assets <tag>  Verify latest.json and the four platform/arch assets, then exit
+  --verify-assets <tag>  Verify latest.json, SHA256SUMS.txt and the four platform/arch assets, then exit
   --verify-published <tag>  Verify a release is published and is GitHub's actual Latest, then exit
   --release-state <tag>  Report whether a release is missing/incomplete/complete, then exit
   --format-release-notes <tag>  Print cleaned release body from the tag or commit, then exit
   --verify-tag-source <tag>  Verify manifests match the tag and the commit is in main/master history
-  --force                Allow promoting despite missing latest.json/assets (release ordering is always enforced)
+  --write-checksums <dir>  Write SHA256SUMS.txt for every release asset in a directory
+  --verify-checksums <dir>  Verify SHA256SUMS.txt against every release asset in a directory
+  --force                Allow promoting despite missing latest.json/checksums/assets (release ordering is always enforced)
   -h, --help             Show this help message
 
 Workflow:
@@ -991,38 +1180,46 @@ function fetchReleaseIfExists(rootDir, tag) {
   }
 }
 
-function fetchUpdaterManifest(rootDir, tag) {
+function fetchReleaseTextFile(rootDir, tag, fileName) {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pragent-release-"));
   try {
     try {
       runCapture(
         "gh",
-        ["release", "download", tag, "--pattern", "latest.json", "--dir", tempDir],
+        ["release", "download", tag, "--pattern", fileName, "--dir", tempDir],
         rootDir
       );
     } catch (err) {
       throw new Error(
-        `Could not download latest.json from release ${tag}: ` +
+        `Could not download ${fileName} from release ${tag}: ` +
           `${err instanceof Error ? err.message : String(err)}`
       );
     }
 
-    const manifestPath = path.join(tempDir, "latest.json");
-    if (!fs.existsSync(manifestPath)) {
-      throw new Error(`Release ${tag} did not provide latest.json for download.`);
+    const filePath = path.join(tempDir, fileName);
+    if (!fs.existsSync(filePath)) {
+      throw new Error(`Release ${tag} did not provide ${fileName} for download.`);
     }
-    const text = fs.readFileSync(manifestPath, "utf8");
-    try {
-      return JSON.parse(text);
-    } catch (err) {
-      throw new Error(
-        `latest.json in release ${tag} is not valid JSON: ` +
-          `${err instanceof Error ? err.message : String(err)}`
-      );
-    }
+    return fs.readFileSync(filePath, "utf8");
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
+}
+
+function fetchUpdaterManifest(rootDir, tag) {
+  const text = fetchReleaseTextFile(rootDir, tag, "latest.json");
+  try {
+    return JSON.parse(text);
+  } catch (err) {
+    throw new Error(
+      `latest.json in release ${tag} is not valid JSON: ` +
+        `${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+}
+
+function fetchChecksumManifest(rootDir, tag) {
+  return fetchReleaseTextFile(rootDir, tag, RELEASE_CHECKSUM_ASSET);
 }
 
 /**
@@ -1037,7 +1234,7 @@ function verifyReleaseAssets(rootDir, tag, { force = false, release = null, asse
 
   if (force) {
     console.warn(
-      `\nWARNING: --force skips latest.json and platform asset verification for ${normalizedTag}.`
+      `\nWARNING: --force skips latest.json, ${RELEASE_CHECKSUM_ASSET} and platform asset verification for ${normalizedTag}.`
     );
     return { rel: release, assetNames };
   }
@@ -1047,16 +1244,18 @@ function verifyReleaseAssets(rootDir, tag, { force = false, release = null, asse
       ? { rel: release, assetNames }
       : fetchRelease(rootDir, normalizedTag);
   const updaterManifest = fetchUpdaterManifest(rootDir, normalizedTag);
+  const checksumManifest = fetchChecksumManifest(rootDir, normalizedTag);
   const validation = validateReleaseAssetSet({
     tag: normalizedTag,
     assetNames: fetched.assetNames,
     updaterManifest,
+    checksumManifest,
   });
 
   console.log(
-    `\nVerified ${normalizedTag}: latest.json declares ${validation.platforms.length} platform(s) and all referenced assets are uploaded.`
+    `\nVerified ${normalizedTag}: latest.json declares ${validation.platforms.length} platform(s), all referenced assets are uploaded, and ${RELEASE_CHECKSUM_ASSET} covers ${validation.checksums.length} asset(s).`
   );
-  return { ...fetched, updaterManifest, validation };
+  return { ...fetched, updaterManifest, checksumManifest, validation };
 }
 
 /**
@@ -1095,11 +1294,18 @@ function readReleaseState(rootDir, tag) {
   } catch {
     updaterManifest = null;
   }
+  let checksumManifest = null;
+  try {
+    checksumManifest = fetchChecksumManifest(rootDir, normalizedTag);
+  } catch {
+    checksumManifest = null;
+  }
   return classifyReleaseState({
     tag: normalizedTag,
     releaseExists: true,
     assetNames,
     updaterManifest,
+    checksumManifest,
   });
 }
 
@@ -1181,14 +1387,16 @@ function promoteDraftToLatest(rootDir, tag, { force = false } = {}) {
 
   if (!force) {
     const updaterManifest = fetchUpdaterManifest(rootDir, normalizedTag);
+    const checksumManifest = fetchChecksumManifest(rootDir, normalizedTag);
     validateReleaseAssetSet({
       tag: normalizedTag,
       assetNames,
       updaterManifest,
+      checksumManifest,
     });
   } else {
     console.warn(
-      `\nWARNING: --force skips latest.json and platform asset verification for ${normalizedTag}.`
+      `\nWARNING: --force skips latest.json, ${RELEASE_CHECKSUM_ASSET} and platform asset verification for ${normalizedTag}.`
     );
   }
 
@@ -1284,6 +1492,18 @@ async function main() {
   const scriptDir = path.dirname(fileURLToPath(import.meta.url));
   const rootDir = path.resolve(scriptDir, "..");
 
+  if (opts.writeChecksumsDir) {
+    const { manifestPath, entries } = await writeSha256Manifest(opts.writeChecksumsDir);
+    console.log(`Wrote ${manifestPath} with ${entries.size} asset(s).`);
+    return;
+  }
+
+  if (opts.verifyChecksumsDir) {
+    const { manifestPath, entries } = await verifySha256ManifestDirectory(opts.verifyChecksumsDir);
+    console.log(`Verified ${manifestPath} (${entries.size} asset(s)).`);
+    return;
+  }
+
   if (opts.promoteTag) {
     if (opts.dryRun) {
       console.log(`[dry-run] Would verify assets and promote GitHub Draft Release ${opts.promoteTag} to Latest.`);
@@ -1295,7 +1515,7 @@ async function main() {
 
   if (opts.verifyTag) {
     if (opts.dryRun) {
-      console.log(`[dry-run] Would verify latest.json and platform assets for ${opts.verifyTag}.`);
+      console.log(`[dry-run] Would verify latest.json, ${RELEASE_CHECKSUM_ASSET} and platform assets for ${opts.verifyTag}.`);
       return;
     }
     verifyReleaseAssets(rootDir, opts.verifyTag, { force: opts.force });

@@ -287,14 +287,48 @@ jobs:
           prerelease: false
           args: ${{ matrix.args }}
 
-  publish-release:
+  checksums:
+    name: Generate & Upload SHA-256 Checksums
     needs: [verify-signing-key, verify-source, decide-build, publish-tauri]
+    if: |
+      !cancelled() &&
+      needs.verify-signing-key.outputs.should_run == 'true' &&
+      needs.verify-source.result == 'success' &&
+      needs.decide-build.result == 'success' &&
+      (needs.decide-build.outputs.build != 'true' || needs.publish-tauri.result == 'success')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Download assets, generate, verify and upload SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        shell: bash
+        run: |
+          ASSET_DIR="$RUNNER_TEMP/release-assets"
+          rm -rf "$ASSET_DIR"
+          mkdir -p "$ASSET_DIR"
+          gh release download "$RELEASE_TAG" --repo "${{ github.repository }}" --dir "$ASSET_DIR"
+          node scripts/release.mjs --write-checksums "$ASSET_DIR"
+          node scripts/release.mjs --verify-checksums "$ASSET_DIR"
+          gh release upload "$RELEASE_TAG" "$ASSET_DIR/SHA256SUMS.txt" --repo "${{ github.repository }}" --clobber
+
+  publish-release:
+    needs: [verify-signing-key, verify-source, decide-build, publish-tauri, checksums]
     if: |
       !cancelled() &&
       needs.verify-signing-key.outputs.should_run == 'true' &&
       needs.verify-signing-key.outputs.publish == 'true' &&
       needs.verify-source.result == 'success' &&
       needs.decide-build.result == 'success' &&
+      needs.checksums.result == 'success' &&
       (needs.decide-build.outputs.build != 'true' || needs.publish-tauri.result == 'success')
     name: Verify Assets & Publish Draft Release as Latest
     runs-on: ubuntu-latest

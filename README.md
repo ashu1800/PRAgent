@@ -146,19 +146,38 @@ pragent-cli mcp project revoke --cwd <工作区>
 
 ## 测试
 
+提交前请运行与 CI 对齐的本地验证门禁（Node.js ≥ 22.6，CI 使用 Node.js 24）：
+
 ```bash
-pnpm lint && pnpm test
+pnpm lint
+pnpm test
+pnpm test:coverage
+pnpm build
+pnpm test:bundle
 ```
 
 ```bash
+cargo fmt --manifest-path src-tauri/Cargo.toml --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-```
-
-```bash
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-MCP 端到端测试需要本机有 Python 3。
+浏览器 E2E（含可访问性扫描）与视觉冒烟需要先安装 Chromium：
+
+```bash
+pnpm exec playwright install chromium
+pnpm test:e2e
+pnpm test:visual
+```
+
+只读 CLI JSONL RPC 冒烟：
+
+```bash
+cargo build --manifest-path src-tauri/Cargo.toml --bin pragent-cli
+node scripts/cli-rpc-smoke.mjs
+```
+
+首个浏览器用例在冷启动 Vite 时可能较慢；Playwright 已设置 120 秒全局超时。MCP 端到端测试需要本机有 Python 3。
 
 ## 配置
 

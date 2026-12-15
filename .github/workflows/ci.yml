@@ -60,6 +60,25 @@ jobs:
       - run: pnpm test:e2e
       - run: pnpm test:visual
 
+  windows-e2e-smoke:
+    name: Windows Browser E2E Smoke (Playwright)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install chromium
+      - name: Run Windows-critical browser E2E smoke
+        run: pnpm exec playwright test tests/e2e/composer-command-target.spec.ts tests/e2e/background-notifications.spec.ts tests/e2e/draft-persistence.spec.ts
+
   security:
     name: Dependency Audit
     runs-on: ubuntu-latest

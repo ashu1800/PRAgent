@@ -7,7 +7,7 @@ export default defineConfig({
   // tests/visual: screenshot capture; tests/e2e: behaviour regressions (docs/06 §5.3).
   testDir: "tests",
   testMatch: "**/*.spec.ts",
-  timeout: 60_000,
+  timeout: 120_000,
   fullyParallel: false,
   workers: 1,
   reporter: [["list"]],
