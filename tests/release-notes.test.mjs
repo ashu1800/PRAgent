@@ -357,20 +357,20 @@ describe("release workflow coordination", () => {
     assert.match(workflow, /--verify-assets/);
   });
 
-  it("verifies the tagged source through reusable CI before building and promoting", () => {
+  it("builds directly from the tagged source without a GitHub CI release gate", () => {
     const workflow = fs.readFileSync(
       new URL("../.github/workflows/release.yml", import.meta.url),
       "utf8"
     );
-    assert.match(workflow, /uses:\s*\.\/\.github\/workflows\/ci\.yml/);
-    assert.match(workflow, /verify-source:[\s\S]*?skip_browser_e2e:\s*true/);
+    assert.doesNotMatch(workflow, /verify-source:/);
+    assert.doesNotMatch(workflow, /uses:\s*\.\/\.github\/workflows\/ci\.yml/);
     assert.match(
       workflow,
-      /publish-tauri:[\s\S]*?needs:\s*\[verify-signing-key, verify-source, decide-build\]/
+      /publish-tauri:[\s\S]*?needs:\s*\[verify-signing-key, decide-build\]/
     );
     assert.match(
       workflow,
-      /publish-release:[\s\S]*?needs:\s*\[verify-signing-key, verify-source, decide-build, publish-tauri, checksums\]/
+      /publish-release:[\s\S]*?needs:\s*\[verify-signing-key, decide-build, publish-tauri, checksums\]/
     );
     // Verify the target tag source for both dispatch and tag entries.
     assert.match(workflow, /format\('refs\/tags\/\{0\}', inputs\.tag\)/);
@@ -674,18 +674,17 @@ describe("CI workflow guardrails", () => {
     assert.match(ci, /pnpm test:visual/);
   });
 
-  it("allows release gating to skip all GitHub browser E2E jobs", () => {
-    assert.match(ci, /skip_browser_e2e:[\s\S]*?type:\s*boolean[\s\S]*?default:\s*false/);
-    assert.match(ci, /e2e:[\s\S]*?name:\s*Browser E2E \(Playwright\)[\s\S]*?if:\s*\$\{\{\s*!inputs\.skip_browser_e2e\s*\}\}/);
-    assert.match(ci, /windows-e2e-smoke:[\s\S]*?name:\s*Windows Browser E2E Smoke \(Playwright\)[\s\S]*?if:\s*\$\{\{\s*!inputs\.skip_browser_e2e\s*\}\}/);
-
+  it("keeps release workflows free of browser E2E and records the project rule", () => {
     const workflow = fs.readFileSync(
       new URL("../.github/workflows/release.yml", import.meta.url),
       "utf8"
     );
-    assert.match(workflow, /verify-source:[\s\S]*?skip_browser_e2e:\s*true/);
+    assert.doesNotMatch(ci, /skip_browser_e2e/);
+    assert.doesNotMatch(workflow, /playwright|test:e2e|test:visual/i);
+    assert.doesNotMatch(workflow, /verify-source:/);
     const rules = fs.readFileSync(new URL("../AGENTS.md", import.meta.url), "utf8");
     assert.match(rules, /发布新版本时禁止在 GitHub Actions 上运行 E2E 测试/);
+    assert.match(rules, /发布工作流不调用可复用 CI/);
   });
 
   it("runs Windows-critical browser E2E smoke tests", () => {

@@ -927,8 +927,8 @@ Workflow:
        cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
        cargo test --manifest-path src-tauri/Cargo.toml
   4. Commits changes, creates annotated tag vX.Y.Z, and pushes branch + tag atomically to origin
-  5. Verifies the tagged source through CI (including browser E2E), then waits for release.yml and
-     confirms the promoted release is published and GitHub's actual Latest
+  5. Waits for release.yml to build and publish all desktop targets, then confirms the
+     promoted release is published and GitHub's actual Latest
   6. Note: Do NOT manually pre-create an empty Draft Release; let release.yml (tauri-action) create it.`);
 }
 

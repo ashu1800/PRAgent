@@ -56,6 +56,6 @@ pnpm release -- --dry-run
 ### Important CI / GitHub Release Notes
 
 - The `--message` text (Chinese, see above) is the single source for the release summary: it lands in the commit title, the tag annotation, and the GitHub Release. Do not rewrite it into English at any of those steps.
-- **发布新版本时禁止在 GitHub Actions 上运行 E2E 测试（包括 Browser E2E 与 Windows Browser E2E Smoke）。** `.github/workflows/release.yml` 调用可复用 CI 时必须传入 `skip_browser_e2e: true`，让 GitHub 发布门禁只做前端、Rust、依赖审计与构建校验，避免 E2E 拖慢或阻塞发布；本地仍可按需手动运行 E2E。
+- **发布新版本时禁止在 GitHub Actions 上运行 E2E 测试（包括 Browser E2E 与 Windows Browser E2E Smoke）。** 发布工作流不调用可复用 CI，也不设置 GitHub 端的测试/校验门禁；发布工作流只做签名校验、构建、校验和清单生成与发布提升。前端与 Rust 检查在本地发布脚本中执行，本地仍可按需手动运行 E2E。
 - Pushing tag `v*` automatically triggers `.github/workflows/release.yml`, which builds signed desktop bundles for Windows, macOS (`aarch64` & `x86_64`), and Linux into a Draft Release (`latest.json` updater artifacts), then runs `publish-release` to promote Draft → `Latest` once all targets pass.
 - **Do not** manually pre-create an empty Draft Release with the same `vX.Y.Z` tag on GitHub before pushing the tag; let `tauri-action` create and populate the draft release.
