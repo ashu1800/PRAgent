@@ -14,6 +14,7 @@
     "build:vite": "vite build",
     "lint": "tsc --noEmit",
     "test": "node --experimental-strip-types --test tests/frontend.test.ts tests/release-notes.test.mjs packages/extension-sdk/test/sdk.test.mjs",
+    "test:coverage": "node --experimental-strip-types --experimental-test-coverage --test-coverage-include=\"src/**\" --test-coverage-lines=85 --test-coverage-branches=80 --test-coverage-functions=80 --test tests/frontend.test.ts",
     "test:e2e": "playwright test tests/e2e",
     "test:visual": "playwright test",
     "preview": "vite preview",

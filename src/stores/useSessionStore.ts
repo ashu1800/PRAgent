@@ -84,6 +84,7 @@ import {
 } from "@/stores/sessionModelActions";
 import { createSessionPlanActions } from "@/stores/sessionPlanActions";
 import { createSessionGoalActions } from "@/stores/sessionGoalActions";
+import { createSessionReviewActions } from "@/stores/sessionReviewActions";
 import { useSubagentStore } from "@/stores/useSubagentStore";
 import { useTimelineUiStore } from "@/stores/useTimelineUiStore";
 import {
@@ -404,6 +405,26 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         state.current?.sessionId === sessionId
           ? { current: { ...state.current, goalState } }
           : {}
+      ),
+  }),
+  ...createSessionReviewActions({
+    api,
+    getCurrent: () => get().current,
+    getPendingPlanReview: (sessionId) =>
+      get().runStates[sessionId]?.pendingPlanReview ?? get().pendingPlanReview,
+    getPendingToolApproval: (sessionId) =>
+      get().runStates[sessionId]?.pendingToolApproval ?? get().pendingToolApproval,
+    clearPendingPlanReview: (sessionId) =>
+      set((state) =>
+        updateSessionRun(state, sessionId, (rs) => ({ ...rs, pendingPlanReview: null }))
+      ),
+    clearPendingToolApproval: (sessionId) =>
+      set((state) =>
+        updateSessionRun(state, sessionId, (rs) => ({ ...rs, pendingToolApproval: null }))
+      ),
+    setLastError: (sessionId, message) =>
+      set((state) =>
+        updateSessionRun(state, sessionId, (rs) => ({ ...rs, lastError: message }))
       ),
   }),
   ...createSessionTimelineActions({
@@ -738,48 +759,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         : {}
     );
     await get().loadSessionList();
-  },
-
-  async resolvePlanReview(approved, feedback) {
-    const cur = get().current;
-    if (!cur) return;
-    const rev = get().runStates[cur.sessionId]?.pendingPlanReview ?? get().pendingPlanReview;
-    if (!rev) return;
-    try {
-      await api.agentResolvePlanReview(cur.sessionId, rev.reviewId, approved, feedback);
-      set((s) => updateSessionRun(s, cur.sessionId, (rs) => ({ ...rs, pendingPlanReview: null })));
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      set((s) => updateSessionRun(s, cur.sessionId, (rs) => ({ ...rs, lastError: msg })));
-      throw e;
-    }
-  },
-
-  async resolveToolApproval(approved, allowForSession = false, feedback) {
-    const cur = get().current;
-    if (!cur) return;
-    const req = get().runStates[cur.sessionId]?.pendingToolApproval ?? get().pendingToolApproval;
-    if (!req) return;
-    try {
-      await api.agentResolveToolApproval(
-        cur.sessionId,
-        req.approvalId,
-        approved,
-        allowForSession,
-        feedback
-      );
-      set((s) =>
-        updateSessionRun(s, cur.sessionId, (rs) => ({ ...rs, pendingToolApproval: null }))
-      );
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      set((s) => updateSessionRun(s, cur.sessionId, (rs) => ({ ...rs, lastError: msg })));
-      throw e;
-    }
-  },
-
-  async resolveUserQuestion(request, reply) {
-    await api.agentResolveUserQuestion(request.sessionId, request.runId, request.requestId, reply);
   },
 
   async switchBranch(targetEntryId, summarizeAbandoned, requiredEntryId) {

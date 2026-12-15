@@ -153,11 +153,12 @@ import {
 } from "../src/stores/sessionEntryEvents.ts";
 import { renameSessionInState } from "../src/stores/sessionRenameEvents.ts";
 import { createSessionTimelineActions } from "../src/stores/sessionTimelineActions.ts";
-import { BUILTIN_TIMELINE_PLUGIN_ID, listBuiltinPlugins, mergeBuiltinPlugins, setBuiltinPluginEnabled } from "../src/lib/plugins.ts";
+import { BUILTIN_TIMELINE_PLUGIN_ID, listBuiltinPlugins, mergeBuiltinPlugins, setBuiltinPluginEnabled, pluginCommandSyntax, pluginPromptSyntax, isPluginPromptInvocation } from "../src/lib/plugins.ts";
 import { createSubagentActions, type SubagentStoreState } from "../src/stores/subagentActions.ts";
 import { createSessionModelActions } from "../src/stores/sessionModelActions.ts";
 import { createSessionPlanActions } from "../src/stores/sessionPlanActions.ts";
 import { createSessionGoalActions } from "../src/stores/sessionGoalActions.ts";
+import { createSessionReviewActions } from "../src/stores/sessionReviewActions.ts";
 import {
   createTimelineUiActions,
   DEFAULT_TIMELINE_UI,
@@ -194,7 +195,7 @@ import {
 } from "../src/lib/layoutIntent.ts";
 import { filterAndRankPaletteItems } from "../src/lib/commandPalette.ts";
 import { appToast, useToastStore } from "../src/lib/toast.ts";
-import { peekHighlightedHtml, resolveShikiThemeName } from "../src/lib/shiki.ts";
+import { highlightCodeHtml, inferLangFromPath, peekHighlightedHtml, resolveShikiThemeName } from "../src/lib/shiki.ts";
 import {
   resolveSidebarSessionBadge,
   shouldSendSystemNotification,
@@ -205,6 +206,7 @@ import {
   groupUserMessageContent,
   isSafeUserLinkUrl,
   parseUserTextSegments,
+  splitAttachedFiles,
 } from "../src/lib/userMessageLayout.ts";
 
 import {
@@ -242,9 +244,13 @@ import { calculateTokenCostUsd, formatUsd, lookupBuiltinModelCost } from "../src
 import { summarizeComposerMetrics, summarizeSessionPanelMetrics } from "../src/lib/sessionMetrics.ts";
 import { mergeFileToolCalls } from "../src/lib/fileRowMerge.ts";
 import {
+  applyDomChatContentWidth,
+  applyDomExperiencePrefs,
   clampChatContentWidth,
   DEFAULT_EXPERIENCE_PREFS,
+  loadExperiencePrefs,
   sanitizeExperiencePrefs,
+  saveExperiencePrefs,
 } from "../src/lib/experiencePrefs.ts";
 import { getRevisionChain, isSupersededSessionPath, recordRevision } from "../src/lib/revisionHistory.ts";
 import {
@@ -1456,6 +1462,136 @@ describe("built-in timeline plugin host", () => {
 
     assert.deepEqual(calls, [["priority", "first"], ["update", "first", view]]);
   });
+
+  it("delivers timeline action prompts and marks delivery for controls", async () => {
+    const session = {
+      sessionId: "first",
+      sessionPath: "first.jsonl",
+      cwd: "/workspace/first",
+    } as SessionLoadedState;
+    const view = { trees: [], annotations: [], activeTreeId: null, reports: [], error: null };
+    const deliveredView = { ...view, activeTreeId: "delivered" };
+    const calls: unknown[][] = [];
+    const action = createSessionTimelineActions({
+      api: {
+        timelineControlTask: async (...args: unknown[]) => {
+          calls.push(["control", ...args]);
+          return { view, promptToSend: "next prompt", annotationId: "ann-1", reused: false, notified: true };
+        },
+        timelineMarkDelivery: async (...args: unknown[]) => {
+          calls.push(["mark", ...args]);
+          return deliveredView;
+        },
+      } as never,
+      getCurrent: () => session,
+      sendPrompt: async (text, target) => { calls.push(["send", text, target]); },
+      updateTimelineView: (sessionId, next) => calls.push(["update", sessionId, next]),
+      removeTimelineView: () => {},
+    });
+
+    await action.controlTimelineTask("pause", "tree-1", "task-1");
+
+    assert.deepEqual(calls, [
+      ["control", "first", "pause", "tree-1", "task-1"],
+      ["update", "first", view],
+      ["send", "next prompt", { sessionId: "first", sessionPath: "first.jsonl", cwd: "/workspace/first" }],
+      ["mark", "first", "ann-1", "accepted"],
+      ["update", "first", deliveredView],
+    ]);
+  });
+
+  it("rejects when there is no current session and reports failed prompt delivery", async () => {
+    const view = { trees: [], annotations: [], activeTreeId: null, reports: [], error: null };
+    const unknownView = { ...view, activeTreeId: "unknown" };
+    const calls: unknown[][] = [];
+    const noSession = createSessionTimelineActions({
+      api: {} as never,
+      getCurrent: () => null,
+      sendPrompt: async () => {},
+      updateTimelineView: () => {},
+      removeTimelineView: () => {},
+    });
+    await assert.rejects(noSession.controlTimelineTask("resume", "tree-1"), /No active session/);
+
+    const failing = createSessionTimelineActions({
+      api: {
+        timelineControlTask: async () => ({
+          view,
+          promptToSend: "next prompt",
+          annotationId: "ann-1",
+          reused: false,
+          notified: false,
+        }),
+        timelineMarkDelivery: async (...args: unknown[]) => {
+          calls.push(["mark", ...args]);
+          return unknownView;
+        },
+      } as never,
+      getCurrent: () => ({ sessionId: "first", sessionPath: "first.jsonl", cwd: "/workspace/first" } as SessionLoadedState),
+      sendPrompt: async () => { throw new Error("send failed"); },
+      updateTimelineView: (sessionId, next) => calls.push(["update", sessionId, next]),
+      removeTimelineView: () => {},
+    });
+
+    await assert.rejects(failing.controlTimelineTask("resume", "tree-1"), /send failed/);
+    assert.deepEqual(calls, [
+      ["update", "first", view],
+      ["mark", "first", "ann-1", "unknown"],
+      ["update", "first", unknownView],
+    ]);
+  });
+
+  it("runs annotation, import and removal actions with isolated prompt delivery", async () => {
+    const session = {
+      sessionId: "first",
+      sessionPath: "first.jsonl",
+      cwd: "/workspace/first",
+    } as SessionLoadedState;
+    const view = { trees: [], annotations: [], activeTreeId: null, reports: [], error: null };
+    const calls: unknown[][] = [];
+    const action = createSessionTimelineActions({
+      api: {
+        timelineAnnotate: async (...args: unknown[]) => {
+          calls.push(["annotate", ...args]);
+          return { view, promptToSend: "annotation prompt", reused: false, notified: true };
+        },
+        timelineImportTree: async (...args: unknown[]) => {
+          calls.push(["import", ...args]);
+          return { view, treeId: "tree-1", promptToSend: "tree prompt", reused: false, notified: false };
+        },
+        timelineImportFromPath: async (...args: unknown[]) => {
+          calls.push(["importPath", ...args]);
+          return { view, treeId: "tree-2", promptToSend: null, reused: true, notified: true };
+        },
+        timelineRemoveTree: async (...args: unknown[]) => {
+          calls.push(["remove", ...args]);
+          return { view, reused: false, notified: true };
+        },
+      } as never,
+      getCurrent: () => session,
+      sendPrompt: async (text, target) => { calls.push(["send", text, target]); },
+      updateTimelineView: (sessionId, next) => calls.push(["update", sessionId, next]),
+      removeTimelineView: (sessionId, treeId, next) => calls.push(["removeView", sessionId, treeId, next]),
+    });
+
+    assert.deepEqual(await action.annotateTimeline("entry-1", { kind: "tree", tree: "tree-1" }, "note"), {
+      notified: true,
+    });
+    assert.deepEqual(await action.importTimelineTree("call-1", "content", true, false), {
+      treeId: "tree-1",
+      notified: true,
+    });
+    assert.deepEqual(await action.importTimelineFromPath("tree.json", false, true), {
+      treeId: "tree-2",
+      notified: true,
+      reused: true,
+    });
+    assert.deepEqual(await action.removeTimelineTree("tree-1"), { notified: true });
+
+    assert.equal(calls.filter(([kind]) => kind === "send").length, 2);
+    assert.deepEqual(calls[calls.length - 1], ["removeView", "first", "tree-1", view]);
+    assert.ok(calls.some(([kind]) => kind === "removeView"));
+  });
 });
 
 describe("subagent store", () => {
@@ -1933,6 +2069,104 @@ describe("session goal actions", () => {
     assert.equal(await pending, goal);
     assert.deepEqual(harness.updates, [["first", goal]]);
     assert.deepEqual(harness.getCurrent(), { sessionId: "second", goalState: null });
+  });
+});
+
+describe("session review actions", () => {
+  function createHarness() {
+    let current: { sessionId: string } | null = { sessionId: "first" };
+    let planReview: { reviewId: string } | null = { reviewId: "review-1" };
+    let toolApproval: { approvalId: string } | null = { approvalId: "approval-1" };
+    const calls: unknown[][] = [];
+    const cleared: string[] = [];
+    const errors: Array<[string, string]> = [];
+    let failPlan: unknown;
+    let failTool: unknown;
+    const actions = createSessionReviewActions({
+      api: {
+        agentResolvePlanReview: async (...args) => {
+          calls.push(["plan", ...args]);
+          if (failPlan) throw failPlan;
+        },
+        agentResolveToolApproval: async (...args) => {
+          calls.push(["tool", ...args]);
+          if (failTool) throw failTool;
+        },
+        agentResolveUserQuestion: async (...args) => { calls.push(["question", ...args]); },
+      },
+      getCurrent: () => current,
+      getPendingPlanReview: () => planReview,
+      getPendingToolApproval: () => toolApproval,
+      clearPendingPlanReview: (sessionId) => {
+        cleared.push(`plan:${sessionId}`);
+        planReview = null;
+      },
+      clearPendingToolApproval: (sessionId) => {
+        cleared.push(`tool:${sessionId}`);
+        toolApproval = null;
+      },
+      setLastError: (sessionId, message) => { errors.push([sessionId, message]); },
+    });
+    return {
+      actions,
+      calls,
+      cleared,
+      errors,
+      setCurrent: (next: typeof current) => { current = next; },
+      setPlanReview: (next: typeof planReview) => { planReview = next; },
+      setToolApproval: (next: typeof toolApproval) => { toolApproval = next; },
+      failPlan: (error: unknown) => { failPlan = error; },
+      failTool: (error: unknown) => { failTool = error; },
+    };
+  }
+
+  it("ignores resolutions without a current session or pending request", async () => {
+    const harness = createHarness();
+    harness.setCurrent(null);
+    await harness.actions.resolvePlanReview(true);
+    await harness.actions.resolveToolApproval(true);
+
+    harness.setCurrent({ sessionId: "first" });
+    harness.setPlanReview(null);
+    harness.setToolApproval(null);
+    await harness.actions.resolvePlanReview(true);
+    await harness.actions.resolveToolApproval(true);
+
+    assert.deepEqual(harness.calls, []);
+    assert.deepEqual(harness.cleared, []);
+  });
+
+  it("resolves plan reviews and tool approvals with feedback and clears pending state", async () => {
+    const harness = createHarness();
+
+    await harness.actions.resolvePlanReview(false, "需要调整");
+    await harness.actions.resolveToolApproval(true, true, "允许本会话");
+    await harness.actions.resolveUserQuestion(
+      { sessionId: "second", runId: "run-2", requestId: "req-2" },
+      { type: "answer", optionId: "compat" }
+    );
+
+    assert.deepEqual(harness.calls, [
+      ["plan", "first", "review-1", false, "需要调整"],
+      ["tool", "first", "approval-1", true, true, "允许本会话"],
+      ["question", "second", "run-2", "req-2", { type: "answer", optionId: "compat" }],
+    ]);
+    assert.deepEqual(harness.cleared, ["plan:first", "tool:first"]);
+  });
+
+  it("records errors and rethrows failed plan or approval resolutions", async () => {
+    const harness = createHarness();
+    harness.failPlan(new Error("plan failed"));
+    harness.failTool("tool failed");
+
+    await assert.rejects(harness.actions.resolvePlanReview(true), /plan failed/);
+    await assert.rejects(harness.actions.resolveToolApproval(false), /tool failed/);
+
+    assert.deepEqual(harness.errors, [
+      ["first", "plan failed"],
+      ["first", "tool failed"],
+    ]);
+    assert.deepEqual(harness.cleared, []);
   });
 });
 
@@ -4233,6 +4467,214 @@ describe("userMessageLayout", () => {
     assert.equal(imageOnly.length, 1);
     assert.equal(imageOnly[0].kind, "images");
   });
+
+  it("splits attached file metadata and ignores malformed markers", () => {
+    const parsed = splitAttachedFiles(
+      '请检查\n\n<attached_files>\n<file path="src/main.rs" note="kind&quot;主入口&quot;">\nfn main() {}\n</file>\n</attached_files>',
+    );
+    assert.equal(parsed.prompt, "请检查");
+    assert.deepEqual(parsed.files, [
+      {
+        path: "src/main.rs",
+        note: 'kind"主入口"',
+        body: "fn main() {}",
+      },
+    ]);
+    assert.deepEqual(splitAttachedFiles("plain text"), { prompt: "plain text", files: [] });
+    assert.deepEqual(splitAttachedFiles("prompt\n\n<attached_files>\nno files\n</attached_files>"), {
+      prompt: "prompt\n\n<attached_files>\nno files\n</attached_files>",
+      files: [],
+    });
+  });
+});
+
+describe("experience preferences", () => {
+  it("formats plugin command and prompt syntax", () => {
+    assert.equal(pluginCommandSyntax("demo", "run"), "/plugin:demo:run");
+    assert.equal(pluginPromptSyntax("demo", "review"), "/plugin:demo:prompt:review");
+    assert.equal(isPluginPromptInvocation("/plugin:demo:prompt:review"), true);
+    assert.equal(isPluginPromptInvocation("/plugin:demo:prompt:review arg"), true);
+    assert.equal(isPluginPromptInvocation("/plugin:demo:run"), false);
+  });
+  function withGlobal<T>(name: string, value: unknown, run: () => T): T {
+    const original = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+    try {
+      return run();
+    } finally {
+      if (original) Object.defineProperty(globalThis, name, original);
+      else delete (globalThis as Record<string, unknown>)[name];
+    }
+  }
+
+  it("sanitizes invalid values and clamps custom chat width", () => {
+    assert.deepEqual(sanitizeExperiencePrefs(null), DEFAULT_EXPERIENCE_PREFS);
+    const sanitized = sanitizeExperiencePrefs({
+      palettePreset: "rose",
+      homeLayout: "studio",
+      processLayout: "flat",
+      collapseTiming: "next-input",
+      turnNavPosition: "right-center",
+      proseFont: "serif",
+      codeLigatures: false,
+      chatContentWidth: 99999,
+      homeRipple: false,
+    });
+    assert.equal(sanitized.palettePreset, "rose");
+    assert.equal(sanitized.homeLayout, "studio");
+    assert.equal(sanitized.processLayout, "flat");
+    assert.equal(sanitized.collapseTiming, "next-input");
+    assert.equal(sanitized.turnNavPosition, "right-center");
+    assert.equal(sanitized.proseFont, "serif");
+    assert.equal(sanitized.codeLigatures, false);
+    assert.equal(sanitized.homeRipple, false);
+    assert.equal(sanitized.chatContentWidth, 1600);
+    assert.equal(clampChatContentWidth(100), 520);
+    assert.equal(clampChatContentWidth(900), 900);
+  });
+
+  it("loads and saves preferences with fallback on absent or corrupt storage", () => {
+    const values = new Map<string, string>();
+    withGlobal("localStorage", {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+    }, () => {
+      assert.deepEqual(loadExperiencePrefs(), DEFAULT_EXPERIENCE_PREFS);
+      const prefs = { ...DEFAULT_EXPERIENCE_PREFS, palettePreset: "forest" as const, chatContentWidth: 900 };
+      saveExperiencePrefs(prefs);
+      assert.deepEqual(loadExperiencePrefs(), prefs);
+      values.set("pragent-experience-prefs-v1", "{bad json");
+      assert.deepEqual(loadExperiencePrefs(), DEFAULT_EXPERIENCE_PREFS);
+    });
+    withGlobal("localStorage", undefined, () => {
+      assert.deepEqual(loadExperiencePrefs(), DEFAULT_EXPERIENCE_PREFS);
+      saveExperiencePrefs(DEFAULT_EXPERIENCE_PREFS);
+    });
+  });
+
+  it("applies chat width and experience attributes to the document root", () => {
+    const attributes = new Map<string, string>();
+    const properties = new Map<string, string>();
+    const root = {
+      style: {
+        setProperty: (key: string, value: string) => properties.set(key, value),
+        removeProperty: (key: string) => properties.delete(key),
+      },
+      setAttribute: (key: string, value: string) => attributes.set(key, value),
+    };
+    withGlobal("document", { documentElement: root }, () => {
+      applyDomChatContentWidth(900);
+      assert.equal(attributes.get("data-chat-width-mode"), "custom");
+      assert.equal(properties.get("--dsh-chat-content-width"), "900px");
+      assert.equal(properties.get("--dsh-composer-card-max-width"), "932px");
+
+      applyDomChatContentWidth(null);
+      assert.equal(attributes.get("data-chat-width-mode"), "auto");
+      assert.equal(properties.has("--dsh-chat-content-width"), false);
+
+      applyDomExperiencePrefs({
+        ...DEFAULT_EXPERIENCE_PREFS,
+        palettePreset: "forest",
+        homeLayout: "studio",
+        processLayout: "flat",
+        turnNavPosition: "right-center",
+        proseFont: "sans",
+        codeLigatures: false,
+      });
+      assert.equal(attributes.get("data-palette"), "forest");
+      assert.equal(attributes.get("data-home-layout"), "studio");
+      assert.equal(attributes.get("data-process-layout"), "flat");
+      assert.equal(attributes.get("data-turn-nav-position"), "right-center");
+      assert.equal(attributes.get("data-prose-font"), "sans");
+      assert.equal(attributes.get("data-code-ligatures"), "false");
+    });
+    withGlobal("document", undefined, () => {
+      applyDomChatContentWidth(900);
+      applyDomExperiencePrefs(DEFAULT_EXPERIENCE_PREFS);
+    });
+  });
+});
+
+describe("tool summary coverage", () => {
+  const t = (key: string) => key;
+
+  it("maps every built-in tool verb and falls back for unknown tools", () => {
+    const expected = new Map<string, string>([
+      ["bash", "tool.verb.bash"],
+      ["read", "tool.verb.read"],
+      ["edit", "tool.verb.edit"],
+      ["write", "tool.verb.write"],
+      ["grep", "tool.verb.grep"],
+      ["find", "tool.verb.find"],
+      ["ls", "tool.verb.ls"],
+      ["web_search", "tool.verb.webSearch"],
+      ["web_fetch", "tool.verb.webFetch"],
+      ["record_verification", "tool.verb.recordVerification"],
+      ["exit_plan_mode", "tool.verb.plan"],
+      ["ask_user", "question.title"],
+      ["get_goal", "tool.verb.goal"],
+      ["create_goal", "tool.verb.goal"],
+      ["update_goal", "tool.verb.goal"],
+      ["timeline_tree", "tl.tool.verb.tree"],
+      ["timeline_task_create", "tl.tool.verb.taskCreate"],
+      ["timeline_task_update", "tl.tool.verb.taskUpdate"],
+      ["timeline_pull", "tl.tool.verb.pull"],
+      ["timeline_read", "tl.tool.verb.read"],
+      ["timeline_reply", "tl.tool.verb.reply"],
+      ["subagent", "tool.subagent.spawn"],
+      ["subagent_fork", "tool.subagent.fork"],
+      ["list_subagent_models", "tool.subagent.listModels"],
+      ["list_agents", "tool.subagent.listAgents"],
+      ["send_message", "tool.subagent.sendMessage"],
+      ["wait_agent", "tool.subagent.waitAgent"],
+      ["interrupt_agent", "tool.subagent.interrupt"],
+    ]);
+    for (const [toolName, key] of expected) {
+      assert.equal(summarizeCompletedCalls([{ toolName }], t, "en"), key, toolName);
+    }
+    const otherCalls = [
+      { toolName: "unknown_one" },
+      { toolName: "unknown_two" },
+      { toolName: "unknown_three" },
+    ];
+    assert.equal(summarizeCompletedCalls([otherCalls[0]], t, "en"), "tool.verb.other");
+    assert.equal(summarizeCompletedCalls(otherCalls.slice(0, 2), t, "en"), "tool.verb.other");
+    assert.equal(summarizeCompletedCalls(otherCalls, t, "zh-CN"), "tool.verb.otherMany");
+  });
+
+  it("describes running calls across argument sources and collapses long output", () => {
+    const cases: Array<[Record<string, unknown>, string]> = [
+      [{ toolName: "ask_user" }, "question.title"],
+      [{ toolName: "bash", argumentsObj: { job_id: "job-9" } }, "tool.running.bash · job:job-9"],
+      [{ toolName: "bash", argumentsObj: { command: "echo hi" } }, "tool.running.bash · echo hi"],
+      [{ toolName: "grep", argumentsObj: { pattern: "needle" } }, "tool.running.grep · needle"],
+      [{ toolName: "find", argumentsObj: { pattern: "*.ts" } }, "tool.running.find · *.ts"],
+      [{ toolName: "exit_plan_mode", argumentsObj: { title: "Ship it" } }, "tool.running.plan · Ship it"],
+      [{ toolName: "create_goal", argumentsObj: { objective: "Finish" } }, "tool.running.goal · Finish"],
+      [{ toolName: "web_search", argumentsObj: { query: "docs" } }, "tool.running.webSearch · docs"],
+      [{ toolName: "web_fetch", argumentsObj: { url: "https://example.com" } }, "tool.running.webFetch · https://example.com"],
+      [{ toolName: "unknown_tool", argumentsObj: { cmd: "x" } }, "tool.running.other · x"],
+      [{ toolName: "read", argumentsObj: {} }, "tool.running.read"],
+      [{ toolName: "edit", argumentsObj: {} }, "tool.running.edit"],
+      [{ toolName: "write", argumentsObj: {} }, "tool.running.write"],
+      [{ toolName: "ls", argumentsObj: {} }, "tool.running.ls"],
+      [{ toolName: "record_verification", argumentsObj: {} }, "tool.running.recordVerification"],
+      [{ toolName: "get_goal", argumentsObj: {} }, "tool.running.goal"],
+      [{ toolName: "timeline_tree", argumentsObj: {} }, "tl.tool.running.tree"],
+      [{ toolName: "timeline_task_create", argumentsObj: {} }, "tl.tool.running.taskCreate"],
+      [{ toolName: "timeline_task_update", argumentsObj: {} }, "tl.tool.running.taskUpdate"],
+      [{ toolName: "timeline_pull", argumentsObj: {} }, "tl.tool.running.pull"],
+      [{ toolName: "timeline_read", argumentsObj: {} }, "tl.tool.running.read"],
+      [{ toolName: "timeline_reply", argumentsObj: {} }, "tl.tool.running.reply"],
+    ];
+    for (const [call, expected] of cases) {
+      assert.equal(describeRunningCall({ status: "running", ...call } as never, t), expected);
+    }
+    const long = "x".repeat(120);
+    const described = describeRunningCall({ toolName: "bash", argumentsObj: { command: long }, status: "running" }, t);
+    assert.ok(described.endsWith("…"));
+    assert.ok(described.length < 120);
+  });
 });
 
 describe("UX polish, layout hysteresis, command palette, and toast queue", () => {
@@ -4293,6 +4735,21 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
     assert.equal(resolveShikiThemeName("dark", "dusk"), "catppuccin-mocha");
     assert.equal(resolveShikiThemeName("light", "rose"), "rose-pine-dawn");
     assert.equal(resolveShikiThemeName("dark", "rose"), "rose-pine-moon");
+  });
+
+  it("infers languages and reuses cached Shiki highlight output", async () => {
+    assert.equal(inferLangFromPath("src/App.tsx"), "tsx");
+    assert.equal(inferLangFromPath("src/main.rs"), "rust");
+    assert.equal(inferLangFromPath("Dockerfile"), "dockerfile");
+    assert.equal(inferLangFromPath("Makefile"), "make");
+    assert.equal(inferLangFromPath("CMakeLists.txt"), "cmake");
+    assert.equal(inferLangFromPath("notes.unknown"), "text");
+
+    const html = await highlightCodeHtml("const cachedValue = 42;", "typescript", "dark");
+    assert.ok(html?.includes("<pre"));
+    assert.equal(peekHighlightedHtml("const cachedValue = 42;", "typescript", "dark"), html);
+    assert.equal(await highlightCodeHtml("plain", "plain", "dark"), null);
+    assert.equal(await highlightCodeHtml("unknown", "no-such-lang", "dark"), null);
   });
 
   it("extracts normalized bashCommandTitle from description/title and streaming args", () => {
@@ -4836,6 +5293,36 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
     );
     assert.equal(resolveSummaryIconKind({ toolNames: [], hasThinking: true }), "thinking");
     assert.equal(resolveSummaryIconKind({ errorCount: 1, toolNames: ["edit"] }), "error");
+    assert.equal(resolveSummaryIconKind({ awaitingFollowup: true }), "thinking");
+    assert.equal(resolveSummaryIconKind({ hasThinking: true }), "thinking");
+    assert.equal(resolveSummaryIconKind({ toolNames: ["unknown_tool"] }), "bash");
+    assert.equal(resolveSummaryIconKind({ toolNames: ["read", "grep"] }), "read");
+
+    const mappings: Record<string, string> = {
+      ask_user: "question",
+      timeline_read: "read",
+      exit_plan_mode: "plan",
+      get_goal: "goal",
+      create_goal: "goal",
+      update_goal: "goal",
+      subagent: "subagent",
+      subagent_fork: "fork",
+      list_subagent_models: "cpu",
+      list_agents: "users",
+      send_message: "send",
+      wait_agent: "clock",
+      interrupt_agent: "interrupt",
+      web_search: "web",
+      web_fetch: "web",
+      record_verification: "verify",
+      timeline_tree: "timeline",
+      unknown_tool: "bash",
+      find: "find",
+      ls: "ls",
+    };
+    for (const [toolName, kind] of Object.entries(mappings)) {
+      assert.equal(resolveToolIconKind(toolName), kind, toolName);
+    }
   });
 
   it("never triggers a downward slide when restoring clamped scrollTop after an auto-collapse spacer swap", () => {
