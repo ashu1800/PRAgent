@@ -410,7 +410,7 @@ describe("release workflow coordination", () => {
       workflow,
       /concurrency:\s*\n\s*group:\s*release-pipeline\s*\n\s*cancel-in-progress:\s*false/
     );
-    assert.match(workflow, /max-parallel:\s*1/);
+    assert.doesNotMatch(workflow, /max-parallel:\s*1/);
     assert.match(workflow, /--release-state/);
     assert.match(workflow, /needs\.decide-build\.outputs\.build != 'true' \|\| needs\.publish-tauri\.result == 'success'/);
   });
