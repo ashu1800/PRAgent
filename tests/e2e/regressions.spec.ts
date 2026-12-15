@@ -290,7 +290,7 @@ test("switching main views preserves the chat reading position and draft image",
   await openMainView(page, "上下文");
   await expect(page.locator("#main-view-context")).toBeVisible();
   await expect(image).toBeHidden();
-  await page.getByRole("button", { name: "返回对话", exact: true }).click();
+  await openMainView(page, /^对话$|^Chat$/);
   await expect(image).toBeVisible();
   await expect(composer(page)).toHaveText("保留这张图和阅读位置");
   expect(Math.abs((await scrollMetrics(page)).scrollTop - before.scrollTop)).toBeLessThan(4);
@@ -2046,4 +2046,33 @@ test("streaming thinking block keeps clearance above StickyRunningStatus and com
 
   expect(await distanceFromBottom(page)).toBeLessThan(4);
   await expect.poll(async () => (await probe(page)).activeRuns, { timeout: 60_000 }).toBe(0);
+});
+
+test("open in app shows a hover submenu of installed IDEs and launches the selected IDE", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  const sidebar = page.locator("aside").first();
+  const row = sidebar.locator("[data-session-row]").filter({ hasText: "长会话压力测试" }).first();
+  await expect(row).toBeVisible();
+  await row.hover();
+  await row.getByRole("button", { name: "更多会话操作", exact: true }).click();
+  const callsBefore = (await probe(page)).calls.length;
+
+  const openInApp = page.getByRole("menuitem", { name: "在应用中打开", exact: true });
+  await expect(openInApp).toBeVisible();
+  await openInApp.hover();
+
+  const submenu = page.getByRole("menu", { name: "在应用中打开", exact: true });
+  await expect(submenu).toBeVisible();
+  await expect(submenu.getByRole("menuitem", { name: "VS Code", exact: true })).toBeVisible();
+  await expect(submenu.getByRole("menuitem", { name: "IntelliJ IDEA", exact: true })).toBeVisible();
+  await expect(submenu.getByRole("menuitem", { name: "PyCharm", exact: true })).toBeVisible();
+
+  await submenu.getByRole("menuitem", { name: "PyCharm", exact: true }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.openedInIde ?? null))
+    .toMatchObject({ ideId: "pycharm" });
+  const callsAfter = (await probe(page)).calls.slice(callsBefore);
+  expect(callsAfter).toContain("workspace_open_in_ide");
+  expect(callsAfter).not.toContain("workspace_open_dir");
+  await expect(page.locator('[role="menu"]:visible')).toHaveCount(0);
 });

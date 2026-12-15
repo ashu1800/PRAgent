@@ -18,6 +18,7 @@ import type {
   GitWorkspaceDiff,
   GoalState,
   ImageAttachment,
+  InstalledIde,
   ImportSkillsParams,
   ImportSkillsResult,
   InstructionsOverview,
@@ -691,6 +692,14 @@ export const api = {
 
   workspaceOpenDir(path: string): Promise<void> {
     return invoke("workspace_open_dir", { path });
+  },
+
+  workspaceDetectIdes(): Promise<InstalledIde[]> {
+    return invoke("workspace_detect_ides");
+  },
+
+  workspaceOpenInIde(path: string, ideId: string): Promise<void> {
+    return invoke("workspace_open_in_ide", { path, ideId });
   },
 
   workspaceReadFilePreview(cwd: string, path: string): Promise<FilePreviewPayload> {

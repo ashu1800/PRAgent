@@ -51,6 +51,7 @@ import { ComposerCommandMenu } from "./ComposerCommandMenu";
 import { ComposerDraftShelf } from "./ComposerDraftShelf";
 import { ComposerInput } from "./ComposerInput";
 import { ComposerMetricsBar } from "./ComposerMetricsBar";
+import { ComposerWidthResizeHandles } from "./ComposerWidthResizeHandles";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import type { ThinkingLevel } from "@/types/ipc";
 
@@ -1228,6 +1229,7 @@ export const Composer: React.FC<ComposerProps> = ({
               {actionControls}
             </div>
           </div>
+          <ComposerWidthResizeHandles rootRef={composerRootRef} shellRef={composerShellRef} />
         </div>
         {!isInline && bottomTray}
       </div>

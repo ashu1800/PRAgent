@@ -32,7 +32,7 @@ import { useGitChangeTotals } from "@/hooks/useGitChangeTotals";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { appToast } from "@/lib/toast";
-import { useI18n } from "@/lib/i18n";
+import { useI18n, fileManagerLabelKey } from "@/lib/i18n";
 import { ActivityIsland } from "./ActivityIsland";
 import { MainViewSwitcher } from "./MainViewSwitcher";
 
@@ -512,7 +512,7 @@ export const TitleBar: React.FC = () => {
                       className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
                     >
                       <FolderOpen className="h-3.5 w-3.5 text-tx-tertiary" />
-                      <span>{t("session.menu.explorer")}</span>
+                      <span>{t(fileManagerLabelKey())}</span>
                     </button>
                     <button
                       type="button"

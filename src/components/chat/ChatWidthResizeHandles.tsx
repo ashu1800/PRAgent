@@ -115,7 +115,7 @@ function sameGeometry(a: HandleGeometry | null, b: HandleGeometry | null): boole
 /**
  * Symmetric center-anchored drag-resize handles flanking the chat reading column
  * (DeepSeek Harness pattern). Dragging either edge updates `--dsh-chat-content-width`
- * and `--dsh-composer-card-max-width` in rAF and commits once on pointer release.
+ * in rAF and commits once on pointer release.
  */
 export const ChatWidthResizeHandles: React.FC<ChatWidthResizeHandlesProps> = memo(
   ({ containerRef, scrollRef, contentRef, footerRef }) => {

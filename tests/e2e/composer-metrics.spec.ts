@@ -49,29 +49,26 @@ test("current-turn popover keeps the session summary on deliberate lines", async
   await page.locator("[data-composer-input]").waitFor();
 
   const speed = page.locator(".dsw-metric-turns button").first();
-  // 每次请求输出 320 个 token，完整用时 4.2 秒，其中首个片段等待 0.64 秒。
-  await expect(speed).toContainText("76.2 tok/s");
+  // 每次请求输出 320 个 token，生成耗时 3.56 秒（总用时 4.2 秒减去首字等待 0.64 秒）。
+  await expect(speed).toContainText("89.9 tok/s");
   await speed.hover();
   const popover = page.getByRole("tooltip").filter({ hasText: "当前轮次" });
   await expect(popover).toBeVisible();
 
   const label = popover.getByText("会话总计", { exact: true });
   const calls = popover.getByText(/轮提问 \/ .* 次调用/);
-  await expect(popover.getByText("端到端 76.2 tok/s", { exact: true })).toBeVisible();
-  const average = popover.getByText("平均速度 76.2 tok/s", { exact: true });
+  await expect(popover.getByText("平均速度", { exact: true })).toBeVisible();
+  await expect(popover.getByText("89.9 tok/s", { exact: true })).toBeVisible();
+  await expect(popover.getByText("上次输出速度")).toHaveCount(0);
   await expect(label).toBeVisible();
   await expect(calls).toBeVisible();
-  await expect(average).toBeVisible();
 
-  const [labelBox, callsBox, averageBox] = await Promise.all([
+  const [labelBox, callsBox] = await Promise.all([
     label.boundingBox(),
     calls.boundingBox(),
-    average.boundingBox(),
   ]);
   expect(labelBox).not.toBeNull();
   expect(callsBox).not.toBeNull();
-  expect(averageBox).not.toBeNull();
-  // The label and counters share one row; the average gets its own row below.
+  // The label and counters share one row.
   expect(Math.abs(labelBox!.y - callsBox!.y)).toBeLessThan(4);
-  expect(averageBox!.y).toBeGreaterThan(callsBox!.y + 10);
 });

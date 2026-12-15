@@ -16,8 +16,8 @@
   --ui-control-h-sm: 28px;
   --ui-control-h-xs: 24px;
   --ui-radius: 10px;
-  --ui-radius-composer: 16px;
-  --ui-radius-hero-composer: 18px;
+  --ui-radius-composer: 22px;
+  --ui-radius-hero-composer: 26px;
   --ui-radius-card: 10px;
   --ui-radius-dialog: 16px;
   --ui-radius-popover: 12px;
@@ -100,7 +100,7 @@
   --dsh-composer-fade-h: 40px;
   /* Chat column grows with the window, but stays readable on ultrawide screens. */
   --dsh-chat-content-width: clamp(740px, 70vw, 1120px);
-  --dsh-composer-card-max-width: clamp(772px, 74vw, 1200px);
+  --dsh-composer-card-max-width: clamp(640px, 62vw, 960px);
   --dsh-composer-side-clearance: 16px;
   --dsh-claude-footer-control-height: 26px;
   --dsh-claude-footer-ink-opacity: 0.68;
@@ -1121,8 +1121,8 @@
 [data-palette="deepseek"] {
   --ui-font-prose: var(--ui-font-sans);
   --ui-radius: 6px;
-  --ui-radius-composer: 10px;
-  --ui-radius-hero-composer: 12px;
+  --ui-radius-composer: 14px;
+  --ui-radius-hero-composer: 16px;
   --ui-radius-card: 6px;
   --ui-radius-dialog: 10px;
   --ui-radius-popover: 8px;
@@ -1148,8 +1148,8 @@
 [data-palette="parchment"] {
   --ui-font-prose: var(--ui-font-serif);
   --ui-radius: 6px;
-  --ui-radius-composer: 10px;
-  --ui-radius-hero-composer: 12px;
+  --ui-radius-composer: 14px;
+  --ui-radius-hero-composer: 16px;
   --ui-radius-card: 6px;
   --ui-radius-dialog: 10px;
   --ui-radius-popover: 8px;
@@ -1175,8 +1175,8 @@
 [data-palette="forest"] {
   --ui-font-prose: var(--ui-font-serif);
   --ui-radius: 12px;
-  --ui-radius-composer: 18px;
-  --ui-radius-hero-composer: 22px;
+  --ui-radius-composer: 22px;
+  --ui-radius-hero-composer: 26px;
   --ui-radius-card: 12px;
   --ui-radius-dialog: 18px;
   --ui-radius-popover: 14px;
@@ -1202,8 +1202,8 @@
 [data-palette="dusk"] {
   --ui-font-prose: var(--ui-font-sans);
   --ui-radius: 10px;
-  --ui-radius-composer: 16px;
-  --ui-radius-hero-composer: 18px;
+  --ui-radius-composer: 20px;
+  --ui-radius-hero-composer: 24px;
   --ui-radius-card: 10px;
   --ui-radius-dialog: 16px;
   --ui-radius-popover: 14px;
@@ -1230,8 +1230,8 @@
 [data-palette="rose"] {
   --ui-font-prose: var(--ui-font-serif);
   --ui-radius: 14px;
-  --ui-radius-composer: 20px;
-  --ui-radius-hero-composer: 24px;
+  --ui-radius-composer: 24px;
+  --ui-radius-hero-composer: 28px;
   --ui-radius-card: 14px;
   --ui-radius-dialog: 20px;
   --ui-radius-popover: 16px;

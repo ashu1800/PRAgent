@@ -41,9 +41,9 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     expect(narrow).toBeGreaterThan(600);
 
     await page.setViewportSize({ width: 1920, height: 1000 });
-    await expect.poll(composerWidth).toBeGreaterThan(narrow + 200);
+    await expect.poll(composerWidth).toBeGreaterThan(narrow + 100);
     const wide = await composerWidth();
-    expect(wide).toBeGreaterThanOrEqual(1100);
+    expect(wide).toBeGreaterThanOrEqual(940);
   });
 
   test("composer popovers stay above the sticky running status", async ({ page }) => {
@@ -433,7 +433,7 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await expect(slider).toHaveAttribute("aria-valuetext", "XHigh");
   });
 
-  test("resizes chat reading column symmetrically by dragging left or right edge and persists across reload", async ({
+  test("resizes chat reading column symmetrically without changing the composer, and persists across reload", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -472,9 +472,8 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await page.mouse.up();
 
     const narrowedW = await measureContentWidth();
-    const narrowedComposerW = await measureComposerWidth();
     expect(narrowedW).toBeLessThan(initialContentW - 120);
-    expect(narrowedComposerW).toBeLessThan(initialComposerW - 120);
+    expect(Math.abs((await measureComposerWidth()) - initialComposerW)).toBeLessThanOrEqual(2);
     await expect(page.locator("html")).toHaveAttribute("data-chat-width-mode", "custom");
 
     // Reload and verify width persists across sessions.
@@ -501,5 +500,48 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await leftHandle.dblclick();
     await expect(page.locator("html")).toHaveAttribute("data-chat-width-mode", "auto");
     await expect.poll(measureContentWidth).toBeGreaterThanOrEqual(initialContentW - 2);
+  });
+
+  test("resizes composer width by dragging its borders and persists across reload", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/?scenario=session");
+    await page.locator("[data-turn-id]").first().waitFor();
+
+    const measureComposerWidth = () =>
+      page.evaluate(() => {
+        const box = document
+          .querySelector('[data-composer-box="true"]')
+          ?.closest(".dsw-shadow-composer");
+        return box ? Math.round(box.getBoundingClientRect().width) : 0;
+      });
+
+    const initialW = await measureComposerWidth();
+    expect(initialW).toBeGreaterThan(600);
+    await expect(page.locator("html")).toHaveAttribute("data-composer-width-mode", "auto");
+
+    const rightHandle = page.locator('[data-composer-width-handle="right"]');
+    await expect(rightHandle).toBeVisible();
+    const rightBox = (await rightHandle.boundingBox())!;
+    const startX = rightBox.x + rightBox.width / 2;
+    const startY = rightBox.y + rightBox.height / 2;
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(startX + 60, startY, { steps: 5 });
+    await expect(page.locator("[data-composer-width-hud]")).toBeVisible();
+    await page.mouse.up();
+
+    const widenedW = await measureComposerWidth();
+    expect(widenedW).toBeGreaterThan(initialW + 80);
+    await expect(page.locator("html")).toHaveAttribute("data-composer-width-mode", "custom");
+
+    await page.reload();
+    await page.locator("[data-turn-id]").first().waitFor();
+    await expect(page.locator("html")).toHaveAttribute("data-composer-width-mode", "custom");
+    expect(Math.abs((await measureComposerWidth()) - widenedW)).toBeLessThanOrEqual(2);
+
+    const leftHandle = page.locator('[data-composer-width-handle="left"]');
+    await leftHandle.dblclick();
+    await expect(page.locator("html")).toHaveAttribute("data-composer-width-mode", "auto");
+    await expect.poll(measureComposerWidth).toBeLessThanOrEqual(initialW + 2);
   });
 });

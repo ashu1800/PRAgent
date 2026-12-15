@@ -60,6 +60,7 @@ interface MockProbe {
   downloadFailureVersion?: string;
   failAuthSaveOnce?: boolean;
   externalGitDiff?: GitWorkspaceDiff;
+  openedInIde?: { path: string; ideId: string };
 }
 
 declare global {
@@ -2190,6 +2191,15 @@ export function installMockIpc() {
         case "workspace_pick_directory":
           return MOCK_CWD;
         case "workspace_open_dir":
+          return null;
+        case "workspace_detect_ides":
+          return [
+            { id: "vscode", name: "VS Code" },
+            { id: "idea", name: "IntelliJ IDEA" },
+            { id: "pycharm", name: "PyCharm" },
+          ];
+        case "workspace_open_in_ide":
+          probe.openedInIde = { path: p.path, ideId: p.ideId };
           return null;
 
         // Terminal

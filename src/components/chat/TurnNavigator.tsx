@@ -18,7 +18,7 @@ interface TurnNavItem {
   reply: string;
 }
 
-const ITEM_PITCH_PX = 26;
+const ITEM_PITCH_PX = 10;
 const RAIL_PADDING_Y_PX = 6;
 const REPLY_PREVIEW_MAX_CHARS = 140;
 const PREVIEW_HEIGHT_PX = 100;
@@ -257,7 +257,7 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
                     jumpWithLanding(turn.id);
                   }}
                   style={{ height: `${ITEM_PITCH_PX}px` }}
-                  className={`relative flex h-[24px] w-[24px] shrink-0 items-center cursor-pointer ${
+                  className={`relative flex w-[24px] shrink-0 items-center cursor-pointer ${
                     isRight ? "justify-end" : "justify-start"
                   }`}
                   aria-label={`${t("turn.jumpTo", { index: turn.index })}: ${turn.preview}`}

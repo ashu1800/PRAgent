@@ -14,10 +14,15 @@ export type ProseFontMode = "auto" | "serif" | "sans";
 
 export const MIN_CHAT_CONTENT_WIDTH = 520;
 export const MAX_CHAT_CONTENT_WIDTH = 1600;
-export const COMPOSER_WIDTH_OFFSET_PX = 32;
+export const MIN_COMPOSER_WIDTH = 520;
+export const MAX_COMPOSER_WIDTH = 1600;
 
 export function clampChatContentWidth(width: number): number {
   return Math.max(MIN_CHAT_CONTENT_WIDTH, Math.min(MAX_CHAT_CONTENT_WIDTH, Math.round(width)));
+}
+
+export function clampComposerWidth(width: number): number {
+  return Math.max(MIN_COMPOSER_WIDTH, Math.min(MAX_COMPOSER_WIDTH, Math.round(width)));
 }
 
 export interface ExperiencePrefs {
@@ -37,6 +42,8 @@ export interface ExperiencePrefs {
   codeLigatures?: boolean;
   /** Custom centered chat column width in px, or `null` for responsive window-scaled default. */
   chatContentWidth?: number | null;
+  /** Custom centered composer width in px, or `null` for responsive default. */
+  composerWidth?: number | null;
 }
 
 export const DEFAULT_EXPERIENCE_PREFS: ExperiencePrefs = {
@@ -55,6 +62,7 @@ export const DEFAULT_EXPERIENCE_PREFS: ExperiencePrefs = {
   proseFont: "auto",
   codeLigatures: true,
   chatContentWidth: null,
+  composerWidth: null,
 };
 
 const STORAGE_KEY = "pragent-experience-prefs-v1";
@@ -115,6 +123,10 @@ export function sanitizeExperiencePrefs(raw: unknown): ExperiencePrefs {
       typeof obj.chatContentWidth === "number" && Number.isFinite(obj.chatContentWidth)
         ? clampChatContentWidth(obj.chatContentWidth)
         : null,
+    composerWidth:
+      typeof obj.composerWidth === "number" && Number.isFinite(obj.composerWidth)
+        ? clampComposerWidth(obj.composerWidth)
+        : null,
   };
 }
 
@@ -144,15 +156,23 @@ export function applyDomChatContentWidth(width: number | null | undefined): void
   if (typeof width === "number" && Number.isFinite(width)) {
     const clamped = clampChatContentWidth(width);
     root.style.setProperty("--dsh-chat-content-width", `${clamped}px`);
-    root.style.setProperty(
-      "--dsh-composer-card-max-width",
-      `${clamped + COMPOSER_WIDTH_OFFSET_PX}px`
-    );
     root.setAttribute("data-chat-width-mode", "custom");
   } else {
     root.style.removeProperty("--dsh-chat-content-width");
-    root.style.removeProperty("--dsh-composer-card-max-width");
     root.setAttribute("data-chat-width-mode", "auto");
+  }
+}
+
+export function applyDomComposerWidth(width: number | null | undefined): void {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  if (typeof width === "number" && Number.isFinite(width)) {
+    const clamped = clampComposerWidth(width);
+    root.style.setProperty("--dsh-composer-card-max-width", `${clamped}px`);
+    root.setAttribute("data-composer-width-mode", "custom");
+  } else {
+    root.style.removeProperty("--dsh-composer-card-max-width");
+    root.setAttribute("data-composer-width-mode", "auto");
   }
 }
 
@@ -166,4 +186,5 @@ export function applyDomExperiencePrefs(prefs: ExperiencePrefs): void {
   root.setAttribute("data-prose-font", prefs.proseFont ?? "auto");
   root.setAttribute("data-code-ligatures", prefs.codeLigatures === false ? "false" : "true");
   applyDomChatContentWidth(prefs.chatContentWidth);
+  applyDomComposerWidth(prefs.composerWidth);
 }

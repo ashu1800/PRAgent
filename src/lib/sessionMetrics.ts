@@ -33,10 +33,8 @@ export interface ComposerSessionMetrics extends SessionPanelMetrics {
   latestTtftMs?: number;
   latestStreamMs?: number;
   latestDurationMs?: number;
-  latestE2eTokPerSec: number;
-  /** 最近 20 次有输出和计时的模型调用：总输出量 / 总请求耗时。 */
-  recent20E2eTokPerSec: number;
-  avgE2eTokPerSec: number;
+  /** 最近 20 次有输出和计时的模型调用：总输出量 / 总生成耗时（扣除首字等待）。 */
+  recent20StreamTokPerSec: number;
   latestThinkingPct: number;
   latestContentPct: number;
 }
@@ -44,6 +42,14 @@ export interface ComposerSessionMetrics extends SessionPanelMetrics {
 function calcTokPerSec(output: number, durationMs: number | undefined): number {
   if (!Number.isFinite(output) || output <= 0 || !durationMs || durationMs <= 0) return 0;
   return output / (durationMs / 1000);
+}
+
+function generationMs(durationMs: number | undefined, ttftMs: number | undefined): number | undefined {
+  if (durationMs === undefined || !Number.isFinite(durationMs) || durationMs <= 0) return undefined;
+  if (ttftMs !== undefined && Number.isFinite(ttftMs) && ttftMs >= 0 && ttftMs < durationMs) {
+    return durationMs - ttftMs;
+  }
+  return durationMs;
 }
 
 function measureAssistantOutputChars(content: readonly unknown[]): {
@@ -127,9 +133,7 @@ export function summarizeComposerMetrics(
   let latestStreamMs: number | undefined;
   let latestDurationMs: number | undefined;
 
-  let timedOutput = 0;
-  let timedDurationMs = 0;
-  const recentSpeedWindow: Array<{ output: number; durationMs: number }> = [];
+  const recentSpeedWindow: Array<{ output: number; generationMs: number }> = [];
   let recentSpeedOutput = 0;
   let recentSpeedMs = 0;
 
@@ -183,25 +187,24 @@ export function summarizeComposerMetrics(
     }
 
     const { output, durationMs, ttftMs } = usage;
-    latestDurationMs = durationMs;
-    latestTtftMs = ttftMs;
-    latestStreamMs = durationMs !== undefined && ttftMs !== undefined && ttftMs >= 0 && ttftMs <= durationMs
+    const streamMs = durationMs !== undefined && durationMs > 0 && ttftMs !== undefined && ttftMs >= 0 && ttftMs < durationMs
       ? durationMs - ttftMs
       : undefined;
+    const measuredMs = generationMs(durationMs, ttftMs);
+    latestDurationMs = durationMs;
+    latestTtftMs = ttftMs;
+    latestStreamMs = streamMs;
 
-    // 输出量可能包含首个可见片段之前的推理 token，测速不能扣除 TTFT。
-    if (durationMs !== undefined && durationMs > 0) {
-      latestTurnDurationMs += durationMs;
+    if (measuredMs !== undefined) {
+      latestTurnDurationMs += durationMs!;
       if (output > 0) {
-        timedOutput += output;
-        timedDurationMs += durationMs;
-        recentSpeedWindow.push({ output, durationMs });
+        recentSpeedWindow.push({ output, generationMs: measuredMs });
         recentSpeedOutput += output;
-        recentSpeedMs += durationMs;
+        recentSpeedMs += measuredMs;
         if (recentSpeedWindow.length > 20) {
           const dropped = recentSpeedWindow.shift()!;
           recentSpeedOutput -= dropped.output;
-          recentSpeedMs -= dropped.durationMs;
+          recentSpeedMs -= dropped.generationMs;
         }
       }
     }
@@ -249,9 +252,7 @@ export function summarizeComposerMetrics(
     latestTtftMs,
     latestStreamMs,
     latestDurationMs,
-    latestE2eTokPerSec: calcTokPerSec(latestOutput, latestDurationMs),
-    recent20E2eTokPerSec: calcTokPerSec(recentSpeedOutput, recentSpeedMs),
-    avgE2eTokPerSec: calcTokPerSec(timedOutput, timedDurationMs),
+    recent20StreamTokPerSec: calcTokPerSec(recentSpeedOutput, recentSpeedMs),
     latestThinkingPct,
     latestContentPct,
   };

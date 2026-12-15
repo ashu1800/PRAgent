@@ -201,6 +201,8 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::workspace_cmd::workspace_list_tree,
             commands::workspace_cmd::workspace_search_files,
             commands::workspace_cmd::workspace_open_dir,
+            commands::workspace_cmd::workspace_detect_ides,
+            commands::workspace_cmd::workspace_open_in_ide,
             commands::workspace_cmd::workspace_read_file_preview,
             commands::workspace_cmd::workspace_navigate,
             commands::workspace_cmd::workspace_git_status_and_diff,

@@ -153,7 +153,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
 
   if (!hasMetrics) return null;
 
-  const speedParts = splitCompactSpeed(metrics.recent20E2eTokPerSec);
+  const speedParts = splitCompactSpeed(metrics.recent20StreamTokPerSec);
   const turnsContent = (
     <>
       <Gauge className="h-3 w-3 shrink-0 text-tx-muted" strokeWidth={1.6} />
@@ -290,18 +290,9 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
 
           <div className="mt-2.5 space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="shrink-0 whitespace-nowrap text-tx-muted">{t("stats.composer.genSpeed")}</span>
-              <span className="whitespace-nowrap text-right font-mono tabular-nums text-tx-primary">
-                {t("stats.composer.e2eSpeed", {
-                  speed: formatDetailedSpeed(metrics.latestE2eTokPerSec),
-                })}
-              </span>
-            </div>
-
-            <div className="flex items-center justify-between gap-2">
               <span className="shrink-0 whitespace-nowrap text-tx-muted">{t("stats.composer.recent20Speed")}</span>
               <span className="whitespace-nowrap font-mono tabular-nums text-tx-primary">
-                {formatDetailedSpeed(metrics.recent20E2eTokPerSec)}
+                {formatDetailedSpeed(metrics.recent20StreamTokPerSec)}
               </span>
             </div>
 
@@ -362,13 +353,6 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
                 {t("stats.composer.turnsCalls", {
                   turns: metrics.turns,
                   calls: metrics.assistantCalls,
-                })}
-              </span>
-            </div>
-            <div className="mt-0.5 flex justify-end">
-              <span className="whitespace-nowrap font-mono tabular-nums text-tx-muted">
-                {t("stats.composer.avgSpeed", {
-                  speed: formatDetailedSpeed(metrics.avgE2eTokPerSec),
                 })}
               </span>
             </div>

@@ -5,6 +5,7 @@ import {
   parseMcpToolName,
   pickCompactToolArg,
 } from "./agentHelpers.ts";
+import { extractToolFilePath } from "./fileRowMerge.ts";
 
 export type ToolSummaryTranslateFn = (
   key: I18nKey,
@@ -186,7 +187,11 @@ export function describeRunningCall(
 ): string {
   if (c.toolName === "ask_user") return t("question.title");
   const rawArg =
-    c.toolName === "bash"
+    c.toolName === "read" || c.toolName === "write" || c.toolName === "edit"
+      ? // File tools must never preview body fields (`content`/`oldText`/`newText`)
+        // while streaming; show only the target path once that argument arrives.
+        (extractToolFilePath(c.argumentsObj ?? {}) ?? "")
+      : c.toolName === "bash"
       ? bashCommandTitle(c.argumentsObj) ||
         // Wait for `description`/`title` while args are still streaming so multi-line scripts don't flash before switching.
         (c.status === "streamingArgs"

@@ -203,15 +203,6 @@ export const PluginsSettings: React.FC = () => {
         }
       />
 
-      <p className="max-w-[640px] text-[12px] leading-relaxed text-tx-tertiary">
-        {t("plugins.description")}
-      </p>
-
-      <p className="flex max-w-[640px] items-start gap-1.5 rounded-lg border border-warning/30 bg-warning/5 px-2.5 py-2 text-[11.5px] leading-relaxed text-tx-secondary">
-        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
-        <span>{t("plugins.permissionNotice")}</span>
-      </p>
-
       {error && (
         <div
           role="alert"

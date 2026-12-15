@@ -1,4 +1,5 @@
 pub mod git;
+pub mod ides;
 pub mod navigation;
 pub mod pull_request;
 pub mod remote;

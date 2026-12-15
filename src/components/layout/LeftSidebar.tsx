@@ -18,7 +18,7 @@ import {
   Pin,
   PinOff,
   Pencil,
-  ExternalLink,
+  Code2,
   Archive,
   Trash2,
   Download,
@@ -49,14 +49,13 @@ import {
 } from "@/lib/sessionNotifications";
 import { isSupersededSessionPath } from "@/lib/revisionHistory";
 import { shouldShowSidebarSessionFold, splitSidebarSessions } from "@/lib/sidebarSessions";
-import { useI18n, type I18nKey } from "@/lib/i18n";
+import { useI18n, fileManagerLabelKey, type I18nKey } from "@/lib/i18n";
 import { appAlert, appConfirm, appPrompt } from "@/components/ui/AppDialog";
 import { appToast } from "@/lib/toast";
 import { BrandLogo } from "@/components/ui/BrandLogo";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { Select } from "@/components/ui/Select";
-import { useWorktreeAction } from "@/components/layout/useWorktreeAction";
-import type { SessionSearchFilters, SessionSearchHit, SessionSearchResult, SessionSummary } from "@/types/ipc";
+import type { InstalledIde, SessionSearchFilters, SessionSearchHit, SessionSearchResult, SessionSummary } from "@/types/ipc";
 
 interface LeftSidebarProps {
   forceExpanded?: boolean;
@@ -248,7 +247,7 @@ interface SessionRowProps {
   onToggleMenu: (sessionPath: string) => void;
   onTogglePin: (sessionId: string, nextPinned: boolean) => void;
   onRename: (sessionId: string, sessionPath: string, name: string) => void;
-  onOpenInApp: (cwd: string) => void;
+  onOpenInIde: (cwd: string, ideId: string) => void;
   onArchive: (sessionId: string, anchorRect: DOMRect) => void;
 }
 
@@ -271,12 +270,93 @@ const SessionRow: React.FC<SessionRowProps> = memo(
     onToggleMenu,
     onTogglePin,
     onRename,
-    onOpenInApp,
+    onOpenInIde,
     onArchive,
   }) => {
     const { t } = useI18n();
     const menuTriggerRef = useRef<HTMLButtonElement>(null);
     const [menuStyle, setMenuStyle] = useState<AnchoredMenuStyle | null>(null);
+    const appMenuButtonRef = useRef<HTMLButtonElement>(null);
+    const appSubmenuRef = useRef<HTMLDivElement>(null);
+    const submenuCloseTimerRef = useRef<number | null>(null);
+    const [appSubmenuOpen, setAppSubmenuOpen] = useState(false);
+    const [appSubmenuStyle, setAppSubmenuStyle] = useState<AnchoredMenuStyle | null>(null);
+    const [installedIdes, setInstalledIdes] = useState<InstalledIde[] | null>(null);
+    const [idesLoading, setIdesLoading] = useState(false);
+    const [idesError, setIdesError] = useState(false);
+
+    useEffect(() => {
+      if (!menuOpen) {
+        setAppSubmenuOpen(false);
+        setAppSubmenuStyle(null);
+        return;
+      }
+      let cancelled = false;
+      setInstalledIdes(null);
+      setIdesLoading(true);
+      setIdesError(false);
+      api
+        .workspaceDetectIdes()
+        .then((ides) => {
+          if (!cancelled) setInstalledIdes(ides);
+        })
+        .catch(() => {
+          if (!cancelled) setIdesError(true);
+        })
+        .finally(() => {
+          if (!cancelled) setIdesLoading(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }, [menuOpen]);
+
+    useEffect(() => {
+      return () => {
+        if (submenuCloseTimerRef.current !== null) {
+          window.clearTimeout(submenuCloseTimerRef.current);
+        }
+      };
+    }, []);
+
+    const clearSubmenuCloseTimer = () => {
+      if (submenuCloseTimerRef.current !== null) {
+        window.clearTimeout(submenuCloseTimerRef.current);
+        submenuCloseTimerRef.current = null;
+      }
+    };
+
+    const openAppSubmenu = (anchor: HTMLElement) => {
+      clearSubmenuCloseTimer();
+      const rect = anchor.getBoundingClientRect();
+      const width = 188;
+      const margin = 8;
+      const viewportWidth = window.innerWidth;
+      const viewportHeight = window.innerHeight;
+      const rightLeft = rect.right + 4;
+      const left =
+        rightLeft + width <= viewportWidth - margin
+          ? rightLeft
+          : Math.max(margin, rect.left - width - 4);
+      const estimatedHeight = Math.min(280, 16 + Math.max(1, installedIdes?.length ?? 3) * 30);
+      const maxHeight = Math.max(96, viewportHeight - margin * 2);
+      const height = Math.min(estimatedHeight, maxHeight);
+      const top = Math.min(
+        Math.max(margin, rect.top),
+        Math.max(margin, viewportHeight - margin - height)
+      );
+      setAppSubmenuStyle({ left, top, maxHeight });
+      setAppSubmenuOpen(true);
+    };
+
+    const scheduleCloseAppSubmenu = () => {
+      clearSubmenuCloseTimer();
+      submenuCloseTimerRef.current = window.setTimeout(() => {
+        setAppSubmenuOpen(false);
+        submenuCloseTimerRef.current = null;
+      }, 140);
+    };
+
     return (
       <div
         data-session-row={sessionPath}
@@ -359,46 +439,130 @@ const SessionRow: React.FC<SessionRowProps> = memo(
         </Tooltip>
 
         {menuOpen && menuStyle && typeof document !== "undefined" && createPortal(
-          <div
-            data-sidebar-menu="true"
-            role="menu"
-            style={{
-              top: menuStyle.top,
-              bottom: menuStyle.bottom,
-              left: menuStyle.left,
-              maxHeight: menuStyle.maxHeight,
-            }}
-            className="pragent-animate-popover fixed z-50 w-44 overflow-y-auto rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover p-1.5 text-[13px]"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => onTogglePin(sessionId, !isPinned)}
-              className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
+          <>
+            <div
+              data-sidebar-menu="true"
+              role="menu"
+              style={{
+                top: menuStyle.top,
+                bottom: menuStyle.bottom,
+                left: menuStyle.left,
+                maxHeight: menuStyle.maxHeight,
+              }}
+              className="pragent-animate-popover fixed z-50 w-44 overflow-y-auto rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover p-1.5 text-[13px]"
+              onClick={(e) => e.stopPropagation()}
             >
-              {isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
-              <span>{isPinned ? t("sidebar.unpinSession") : t("sidebar.pinSession")}</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => onRename(sessionId, sessionPath, name)}
-              className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
-            >
-              <Pencil className="w-3.5 h-3.5" />
-              <span>{t("sidebar.renameSession")}</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => onOpenInApp(cwd)}
-              className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span>{t("sidebar.openInApp")}</span>
-            </button>
-          </div>,
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => onTogglePin(sessionId, !isPinned)}
+                className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
+              >
+                {isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+                <span>{isPinned ? t("sidebar.unpinSession") : t("sidebar.pinSession")}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => onRename(sessionId, sessionPath, name)}
+                className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>{t("sidebar.renameSession")}</span>
+              </button>
+              <button
+                ref={appMenuButtonRef}
+                type="button"
+                role="menuitem"
+                aria-haspopup="menu"
+                aria-expanded={appSubmenuOpen}
+                onMouseEnter={(e) => openAppSubmenu(e.currentTarget)}
+                onMouseLeave={scheduleCloseAppSubmenu}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (appSubmenuOpen) {
+                    setAppSubmenuOpen(false);
+                  } else {
+                    openAppSubmenu(e.currentTarget);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowRight") {
+                    e.preventDefault();
+                    openAppSubmenu(e.currentTarget);
+                    window.requestAnimationFrame(() => {
+                      appSubmenuRef.current
+                        ?.querySelector<HTMLButtonElement>('[role="menuitem"]')
+                        ?.focus();
+                    });
+                  }
+                }}
+                className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left transition-colors cursor-pointer ${
+                  appSubmenuOpen
+                    ? "bg-hover text-tx-primary"
+                    : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
+                }`}
+              >
+                <Code2 className="w-3.5 h-3.5" />
+                <span className="flex-1">{t("sidebar.openInApp")}</span>
+                <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+              </button>
+            </div>
+            {appSubmenuOpen && appSubmenuStyle && (
+              <div
+                ref={appSubmenuRef}
+                data-sidebar-menu="true"
+                role="menu"
+                aria-label={t("sidebar.openInApp")}
+                style={{
+                  top: appSubmenuStyle.top,
+                  left: appSubmenuStyle.left,
+                  maxHeight: appSubmenuStyle.maxHeight,
+                }}
+                className="pragent-animate-popover fixed z-50 w-[188px] overflow-y-auto rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover p-1.5 text-[13px]"
+                onClick={(e) => e.stopPropagation()}
+                onMouseEnter={clearSubmenuCloseTimer}
+                onMouseLeave={scheduleCloseAppSubmenu}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowLeft") {
+                    e.preventDefault();
+                    setAppSubmenuOpen(false);
+                    appMenuButtonRef.current?.focus();
+                  }
+                }}
+              >
+                {idesLoading && (
+                  <div className="flex items-center gap-2 px-2.5 py-1.5 text-tx-tertiary">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>{t("sidebar.openInAppLoading")}</span>
+                  </div>
+                )}
+                {!idesLoading && (idesError || installedIdes?.length === 0) && (
+                  <div className="px-2.5 py-1.5 text-tx-tertiary">
+                    {idesError ? t("sidebar.openInAppError") : t("sidebar.openInAppEmpty")}
+                  </div>
+                )}
+                {!idesLoading &&
+                  !idesError &&
+                  installedIdes?.map((ide) => (
+                    <button
+                      key={ide.id}
+                      type="button"
+                      role="menuitem"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setAppSubmenuOpen(false);
+                        onOpenInIde(cwd, ide.id);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
+                    >
+                      <Code2 className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{ide.name}</span>
+                    </button>
+                  ))}
+              </div>
+            )}
+          </>,
           document.body
         )}
       </div>
@@ -477,7 +641,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const cwd = useWorkspaceStore((s) => s.projectCwd);
   const setCwd = useWorkspaceStore((s) => s.setCwd);
   const bundle = useConfigStore((s) => s.bundle);
-  const worktree = useWorktreeAction();
 
   const activeProviderId =
     currentProvider ||
@@ -978,13 +1141,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     onOpenRemoteWorkspace(mode);
   };
 
-  const handleNewWorktree = async (project: string) => {
-    setMenuWorkspaceKey(null);
-    if (await worktree.run(project, (revision) => createNewSession(project, undefined, undefined, undefined, revision))) {
-      onCloseDrawer?.();
-    }
-  };
-
   const handleOpenSession = useCallback(
     async (sessionPath: string) => {
       try {
@@ -1150,11 +1306,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     [t, currentSessionId, archiveSession]
   );
 
-  const handleOpenInApp = useCallback(async (dir: string) => {
+  const handleOpenInIde = useCallback(async (dir: string, ideId: string) => {
     setMenuSessionPath(null);
     if (!dir) return;
     try {
-      await api.workspaceOpenDir(dir);
+      await api.workspaceOpenInIde(dir, ideId);
     } catch (err) {
       appToast.error(err instanceof Error ? err.message : String(err));
     }
@@ -1661,13 +1817,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                         className="pragent-animate-popover fixed z-50 w-44 overflow-y-auto rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover p-1.5 text-[13px]"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        {group.wsKey !== "__default__" && (
-                          <button type="button" role="menuitem" disabled={worktree.busy} onClick={() => void handleNewWorktree(group.wsPath)}
-                            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary hover:bg-hover hover:text-tx-primary disabled:opacity-50 cursor-pointer">
-                            <GitBranch aria-hidden="true" className="size-3.5 shrink-0" />
-                            <span>{t("worktree.new")}</span>
-                          </button>
-                        )}
                         <button
                           type="button"
                           role="menuitem"
@@ -1684,8 +1833,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                             onClick={() => handleRevealWorkspace(group.wsPath)}
                             className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer"
                           >
-                            <ExternalLink className="w-3.5 h-3.5" />
-                            <span>{t("sidebar.revealWorkspace")}</span>
+                            <FolderOpen className="w-3.5 h-3.5" />
+                            <span>{t(fileManagerLabelKey())}</span>
                           </button>
                         )}
                         <div className="my-1 h-[0.5px] bg-bd-subtle" />
@@ -1740,7 +1889,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                               onToggleMenu={handleToggleSessionMenu}
                               onTogglePin={handleTogglePin}
                               onRename={handleRenameFromMenu}
-                              onOpenInApp={handleOpenInApp}
+                              onOpenInIde={handleOpenInIde}
                               onArchive={handleArchiveSession}
                             />
                           );

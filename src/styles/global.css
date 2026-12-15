@@ -3470,7 +3470,10 @@ html:not([data-palette]) .pragent-turn-nav-index,
 
 html[data-chat-resizing="true"] *,
 html[data-chat-resizing="true"] *::before,
-html[data-chat-resizing="true"] *::after {
+html[data-chat-resizing="true"] *::after,
+html[data-composer-resizing="true"] *,
+html[data-composer-resizing="true"] *::before,
+html[data-composer-resizing="true"] *::after {
   transition-property: none !important;
 }
 

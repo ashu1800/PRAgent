@@ -8,6 +8,7 @@ use crate::workspace::git::{
     git_commit_snapshot, git_stage_file, git_status_and_diff, git_unstage_file, GitCommitError,
     GitReviewIssue, GitWorkspaceDiff,
 };
+use crate::workspace::ides::{list_installed, open_in_ide, InstalledIde};
 use crate::workspace::navigation::{navigate, NavigationRequest, NavigationResult};
 use crate::workspace::pull_request::{lookup_pull_request, PullRequestLookup};
 use crate::workspace::{
@@ -69,6 +70,20 @@ pub async fn workspace_open_dir(app: tauri::AppHandle, path: String) -> AppResul
     app.opener()
         .open_path(dir.to_string_lossy(), None::<&str>)
         .map_err(|e| AppError::InvalidArg(format!("Failed to open {path}: {e}")))
+}
+
+#[tauri::command]
+pub async fn workspace_detect_ides() -> AppResult<Vec<InstalledIde>> {
+    tokio::task::spawn_blocking(list_installed)
+        .await
+        .map_err(|e| AppError::Tool(format!("IDE detection task failed: {e}")))
+}
+
+#[tauri::command]
+pub async fn workspace_open_in_ide(path: String, ide_id: String) -> AppResult<()> {
+    tokio::task::spawn_blocking(move || open_in_ide(&PathBuf::from(path), &ide_id))
+        .await
+        .map_err(|e| AppError::Tool(format!("IDE launch task failed: {e}")))?
 }
 
 #[tauri::command]

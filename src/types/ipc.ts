@@ -1284,6 +1284,11 @@ export interface RemoteGitStatus {
   omitted?: boolean;
 }
 
+export interface InstalledIde {
+  id: string;
+  name: string;
+}
+
 export interface FileTreeNode {
   name: string;
   relPath: string;

@@ -246,8 +246,10 @@ import { summarizeComposerMetrics, summarizeSessionPanelMetrics } from "../src/l
 import { mergeFileToolCalls } from "../src/lib/fileRowMerge.ts";
 import {
   applyDomChatContentWidth,
+  applyDomComposerWidth,
   applyDomExperiencePrefs,
   clampChatContentWidth,
+  clampComposerWidth,
   DEFAULT_EXPERIENCE_PREFS,
   loadExperiencePrefs,
   sanitizeExperiencePrefs,
@@ -3877,9 +3879,7 @@ describe("modelPricing", () => {
     assert.equal(m.turns, 1);
     assert.equal(m.steps, 1);
     assert.equal(m.assistantCalls, 1);
-    assert.equal(m.latestE2eTokPerSec, 80); // 200 output / 2.5s total
-    assert.equal(m.recent20E2eTokPerSec, 80);
-    assert.equal(m.avgE2eTokPerSec, 80);
+    assert.equal(m.recent20StreamTokPerSec, 100); // 200 output / 2.0s generation
     assert.equal(m.latestTtftMs, 500);
     assert.equal(m.latestStreamMs, 2000);
     assert.equal(m.cachePct, 90);
@@ -3929,7 +3929,7 @@ describe("modelPricing", () => {
     assert.equal(m.latestCacheWrite, 0);
   });
 
-  it("includes the wait before a late first tool call in output speed", () => {
+  it("excludes first-token wait from output speed", () => {
     const request = {
       kind: "message" as const,
       id: "a1",
@@ -3950,13 +3950,11 @@ describe("modelPricing", () => {
     };
     const m = summarizeComposerMetrics([request], undefined);
     assert.equal(m.latestStreamMs, 1000);
-    assert.equal(m.latestE2eTokPerSec, 3099 / 31);
-    assert.equal(m.recent20E2eTokPerSec, 3099 / 31);
-    assert.equal(m.avgE2eTokPerSec, 3099 / 31);
+    assert.equal(m.recent20StreamTokPerSec, 3099);
     assert.equal(m.totalTokens, 91800);
   });
 
-  it("weights the most recent 20 assistant calls by their full durations", () => {
+  it("weights the most recent 20 assistant calls by their generation durations", () => {
     const entries = Array.from({ length: 25 }, (_, i) => ({
       kind: "message" as const,
       id: `a${i}`,
@@ -3974,7 +3972,7 @@ describe("modelPricing", () => {
           cacheWrite: 0,
           totalTokens: i + 11,
           durationMs: i === 24 ? 2000 : 1000,
-          ttftMs: i === 24 ? 1999 : 0,
+          ttftMs: i === 24 ? 1500 : 0,
         },
         stopReason: "stop" as const,
         timestamp: i + 1,
@@ -3982,8 +3980,7 @@ describe("modelPricing", () => {
     }));
     const m = summarizeComposerMetrics(entries as any, undefined);
     assert.equal(m.assistantCalls, 25);
-    assert.equal(m.avgE2eTokPerSec, 325 / 26);
-    assert.equal(m.recent20E2eTokPerSec, 310 / 21);
+    assert.equal(m.recent20StreamTokPerSec, 310 / 19.5);
   });
 
   it("counts only user-authored turns, not agent relays or internal continuation notices", () => {
@@ -4609,6 +4606,7 @@ describe("experience preferences", () => {
       proseFont: "serif",
       codeLigatures: false,
       chatContentWidth: 99999,
+      composerWidth: 99999,
       homeRipple: false,
     });
     assert.equal(sanitized.palettePreset, "rose");
@@ -4620,8 +4618,11 @@ describe("experience preferences", () => {
     assert.equal(sanitized.codeLigatures, false);
     assert.equal(sanitized.homeRipple, false);
     assert.equal(sanitized.chatContentWidth, 1600);
+    assert.equal(sanitized.composerWidth, 1600);
     assert.equal(clampChatContentWidth(100), 520);
     assert.equal(clampChatContentWidth(900), 900);
+    assert.equal(clampComposerWidth(100), 520);
+    assert.equal(clampComposerWidth(900), 900);
   });
 
   it("loads and saves preferences with fallback on absent or corrupt storage", () => {
@@ -4657,11 +4658,19 @@ describe("experience preferences", () => {
       applyDomChatContentWidth(900);
       assert.equal(attributes.get("data-chat-width-mode"), "custom");
       assert.equal(properties.get("--dsh-chat-content-width"), "900px");
-      assert.equal(properties.get("--dsh-composer-card-max-width"), "932px");
+      assert.equal(properties.has("--dsh-composer-card-max-width"), false);
 
       applyDomChatContentWidth(null);
       assert.equal(attributes.get("data-chat-width-mode"), "auto");
       assert.equal(properties.has("--dsh-chat-content-width"), false);
+
+      applyDomComposerWidth(860);
+      assert.equal(attributes.get("data-composer-width-mode"), "custom");
+      assert.equal(properties.get("--dsh-composer-card-max-width"), "860px");
+
+      applyDomComposerWidth(null);
+      assert.equal(attributes.get("data-composer-width-mode"), "auto");
+      assert.equal(properties.has("--dsh-composer-card-max-width"), false);
 
       applyDomExperiencePrefs({
         ...DEFAULT_EXPERIENCE_PREFS,
@@ -4748,6 +4757,22 @@ describe("tool summary coverage", () => {
       [{ toolName: "read", argumentsObj: {} }, "tool.running.read"],
       [{ toolName: "edit", argumentsObj: {} }, "tool.running.edit"],
       [{ toolName: "write", argumentsObj: {} }, "tool.running.write"],
+      [
+        { toolName: "write", argumentsObj: { path: "src/app.ts", content: "secret body" } },
+        "tool.running.write · src/app.ts",
+      ],
+      [
+        { toolName: "write", argumentsObj: { content: "streamed body before path" } },
+        "tool.running.write",
+      ],
+      [
+        { toolName: "edit", argumentsObj: { oldText: "old body", newText: "new body" } },
+        "tool.running.edit",
+      ],
+      [
+        { toolName: "read", argumentsObj: { file_path: "src/read.ts" } },
+        "tool.running.read · src/read.ts",
+      ],
       [{ toolName: "ls", argumentsObj: {} }, "tool.running.ls"],
       [{ toolName: "record_verification", argumentsObj: {} }, "tool.running.recordVerification"],
       [{ toolName: "get_goal", argumentsObj: {} }, "tool.running.goal"],

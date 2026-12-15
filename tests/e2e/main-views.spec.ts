@@ -40,6 +40,19 @@ test("the main view switcher has eight views and preserves the chat draft", asyn
   await expect(page.locator(".pragent-wb-tab, [id^='wb-panel-']")).toHaveCount(0);
 });
 
+test("the main view switcher opens on hover and closes when the pointer leaves", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const switcher = page.getByRole("button", { name: "切换主视图: 对话" });
+  const options = page.getByRole("listbox", { name: "切换主视图" });
+  await expect(options).toBeHidden();
+  await switcher.hover();
+  await expect(options).toBeVisible();
+  await options.getByRole("option", { name: "文件", exact: true }).hover();
+  await expect(options).toBeVisible();
+  await page.mouse.move(10, 600);
+  await expect(options).toBeHidden();
+});
+
 test("the main view switcher is keyboard navigable and recent tools stay session-scoped", async ({ page }) => {
   await page.goto("/?scenario=session");
   const switcher = page.getByRole("button", { name: "切换主视图: 对话" });
