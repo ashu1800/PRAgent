@@ -78,6 +78,10 @@ import {
 } from "@/stores/sessionRunEvents";
 import { finishAssistantMessage } from "@/stores/sessionMessageEvents";
 import { createSessionTimelineActions } from "@/stores/sessionTimelineActions";
+import {
+  createSessionModelActions,
+  getSessionModelConfigSeq,
+} from "@/stores/sessionModelActions";
 import { useSubagentStore } from "@/stores/useSubagentStore";
 import { useTimelineUiStore } from "@/stores/useTimelineUiStore";
 import {
@@ -267,7 +271,6 @@ function activateSessionWorkspace(session: SessionLoadedState) {
   return useWorkspaceStore.getState().setCwd(session.worktreeUnavailable ? "" : session.cwd, project);
 }
 let sessionListSeq = 0;
-let modelConfigSeq = 0;
 let optimisticEntrySeq = 0;
 let historySeq = 0;
 const historyBySession = new Map<string, { seq: number; needsReload: boolean }>();
@@ -288,7 +291,7 @@ async function reloadCurrentSession(
   const revision = historyBySession.get(sessionId);
   if (!revision?.needsReload || before?.sessionId !== sessionId || runStates[sessionId]?.isRunning) return;
   const reqSeq = openSessionSeq;
-  const modelSeq = modelConfigSeq;
+  const modelSeq = getSessionModelConfigSeq();
   const loaded = await api.sessionLoad(before.sessionPath);
   const { current, runStates: latestRuns } = get();
   // 读取期间会话可能已切换，或已有更新的历史写入。
@@ -306,7 +309,7 @@ async function reloadCurrentSession(
   set({
     current: {
       ...loaded,
-      ...(modelSeq !== modelConfigSeq && {
+      ...(modelSeq !== getSessionModelConfigSeq() && {
         activeProvider: current.activeProvider,
         activeModelId: current.activeModelId,
         thinkingLevel: current.thinkingLevel,
@@ -363,6 +366,18 @@ const restoredDrafts: Record<string, DraftSnapshot> = restored.drafts;
 const restoredHeroDraft = restoredDrafts[HERO_DRAFT_KEY];
 
 export const useSessionStore = create<SessionStoreState>((set, get) => ({
+  ...createSessionModelActions({
+    api,
+    getCurrent: () => get().current,
+    setCurrentModel: (sessionId, model) =>
+      set((state) =>
+        state.current?.sessionId === sessionId
+          ? { current: { ...state.current, ...model } }
+          : {}
+      ),
+    setLastModelChoice: (provider, modelId, level) =>
+      useAppStore.getState().setLastModelChoice(provider, modelId, level),
+  }),
   ...createSessionTimelineActions({
     api,
     getCurrent: () => get().current,
@@ -695,41 +710,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         : {}
     );
     await get().loadSessionList();
-  },
-
-  async setModel(provider, modelId) {
-    const cur = get().current;
-    if (!cur) return;
-    const seq = ++modelConfigSeq;
-    const thinkingLevel = await api.agentSetModel(cur.sessionId, provider, modelId);
-    if (seq !== modelConfigSeq || get().current?.sessionId !== cur.sessionId) return;
-    useAppStore.getState().setLastModelChoice(provider, modelId, thinkingLevel);
-    set((s) =>
-      s.current && s.current.sessionId === cur.sessionId
-        ? {
-            current: {
-              ...s.current,
-              activeProvider: provider,
-              activeModelId: modelId,
-              thinkingLevel,
-            },
-          }
-        : {}
-    );
-  },
-
-  async setThinkingLevel(level) {
-    const cur = get().current;
-    if (!cur) return;
-    const seq = ++modelConfigSeq;
-    await api.agentSetThinking(cur.sessionId, level);
-    if (seq !== modelConfigSeq || get().current?.sessionId !== cur.sessionId) return;
-    useAppStore.getState().setLastModelChoice(cur.activeProvider, cur.activeModelId, level);
-    set((s) =>
-      s.current && s.current.sessionId === cur.sessionId
-        ? { current: { ...s.current, thinkingLevel: level } }
-        : {}
-    );
   },
 
   async setPlanMode(enabled) {

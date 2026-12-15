@@ -155,12 +155,13 @@ import { renameSessionInState } from "../src/stores/sessionRenameEvents.ts";
 import { createSessionTimelineActions } from "../src/stores/sessionTimelineActions.ts";
 import { BUILTIN_TIMELINE_PLUGIN_ID, listBuiltinPlugins, mergeBuiltinPlugins, setBuiltinPluginEnabled } from "../src/lib/plugins.ts";
 import { createSubagentActions, type SubagentStoreState } from "../src/stores/subagentActions.ts";
+import { createSessionModelActions } from "../src/stores/sessionModelActions.ts";
 import {
   createTimelineUiActions,
   DEFAULT_TIMELINE_UI,
   type TimelineUiStoreState,
 } from "../src/stores/timelineUiActions.ts";
-import type { SubagentTreeSnapshot } from "../src/types/ipc.ts";
+import type { SubagentTreeSnapshot, ThinkingLevel } from "../src/types/ipc.ts";
 import {
   applySessionWorkspaceEvent,
   sessionWorkspaceAttention,
@@ -1610,6 +1611,95 @@ describe("timeline UI store", () => {
     harness.get().setTimelineUi({ tab: "reports", historyOpen: true });
     harness.get().resetTimelineUi();
     assert.deepEqual(harness.get().timelineUi, DEFAULT_TIMELINE_UI);
+  });
+});
+
+describe("session model actions", () => {
+  function createHarness() {
+    let current = {
+      sessionId: "first",
+      activeProvider: "provider-a",
+      activeModelId: "model-a",
+      thinkingLevel: "medium" as ThinkingLevel,
+    };
+    const preferences: Array<[string, string, ThinkingLevel]> = [];
+    let resolveModel: ((level: ThinkingLevel) => void) | undefined;
+    let resolveThinking: (() => void) | undefined;
+    const actions = createSessionModelActions({
+      api: {
+        agentSetModel: async () => new Promise<ThinkingLevel>((resolve) => { resolveModel = resolve; }),
+        agentSetThinking: async () => new Promise<void>((resolve) => { resolveThinking = resolve; }),
+      },
+      getCurrent: () => current,
+      setCurrentModel(sessionId, model) {
+        if (current.sessionId === sessionId) current = { ...current, ...model };
+      },
+      setLastModelChoice: (provider, modelId, level) => preferences.push([provider, modelId, level]),
+    });
+    return {
+      actions,
+      preferences,
+      getCurrent: () => current,
+      setCurrent: (next: typeof current) => { current = next; },
+      resolveModel: (level: ThinkingLevel) => resolveModel?.(level),
+      resolveThinking: () => resolveThinking?.(),
+    };
+  }
+
+  it("lets a newer thinking choice supersede a delayed model response", async () => {
+    const harness = createHarness();
+    const modelChange = harness.actions.setModel("provider-b", "model-b");
+    const thinkingChange = harness.actions.setThinkingLevel("xhigh");
+
+    harness.resolveThinking();
+    await thinkingChange;
+    harness.resolveModel("low");
+    await modelChange;
+
+    assert.deepEqual(harness.getCurrent(), {
+      sessionId: "first",
+      activeProvider: "provider-a",
+      activeModelId: "model-a",
+      thinkingLevel: "xhigh",
+    });
+    assert.deepEqual(harness.preferences, [["provider-a", "model-a", "xhigh"]]);
+  });
+
+  it("does not apply a response after switching sessions", async () => {
+    const harness = createHarness();
+    const change = harness.actions.setModel("provider-b", "model-b");
+    harness.setCurrent({
+      sessionId: "second",
+      activeProvider: "provider-c",
+      activeModelId: "model-c",
+      thinkingLevel: "medium",
+    });
+
+    harness.resolveModel("high");
+    await change;
+
+    assert.deepEqual(harness.getCurrent(), {
+      sessionId: "second",
+      activeProvider: "provider-c",
+      activeModelId: "model-c",
+      thinkingLevel: "medium",
+    });
+    assert.deepEqual(harness.preferences, []);
+  });
+
+  it("applies the returned thinking level when the model change succeeds", async () => {
+    const harness = createHarness();
+    const change = harness.actions.setModel("provider-b", "model-b");
+    harness.resolveModel("low");
+    await change;
+
+    assert.deepEqual(harness.getCurrent(), {
+      sessionId: "first",
+      activeProvider: "provider-b",
+      activeModelId: "model-b",
+      thinkingLevel: "low",
+    });
+    assert.deepEqual(harness.preferences, [["provider-b", "model-b", "low"]]);
   });
 });
 

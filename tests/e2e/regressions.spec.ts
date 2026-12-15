@@ -981,6 +981,22 @@ test("in-app prompt and confirm dialogs replace native window.prompt/confirm", a
   expect(nativeDialogFired).toBe(false);
 });
 
+test("a delayed session reload keeps the newer thinking level", async ({ page }) => {
+  const releaseReload = await holdCompletedTurnReload(page, "测试命令标题");
+  const modelBtn = page.getByRole("button", { name: /Mock Sonnet/i }).first();
+  await expect(modelBtn).toContainText("Medium");
+  await expect(page.getByText("已找到代理相关定义。", { exact: true })).toHaveCount(0);
+
+  await page.keyboard.press("Control+Shift+E");
+  const effortMenu = page.getByRole("menu").last();
+  await effortMenu.getByRole("menuitemradio", { name: /XHigh/i }).click();
+  await expect(modelBtn).toContainText("XHigh");
+
+  await releaseReload();
+  await expect(page.getByText("已找到代理相关定义。", { exact: true })).toBeVisible();
+  await expect(modelBtn).toContainText("XHigh");
+});
+
 test("clicking a collapsed non-active workspace expands it on the first click", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
   const sidebar = page.locator("aside.bg-sidebar").first();
