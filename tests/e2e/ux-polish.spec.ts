@@ -390,6 +390,7 @@ test("multi-step MCP tool calls merge live streaming step into one single row an
   await page.goto("/?scenario=long");
   const composer = page.locator("[data-composer-input]");
   await expect(composer).toBeVisible();
+  await expect(page.locator(".prose-dsh p").last()).toBeVisible();
   await composer.fill("测试多步MCP合并");
 
   // Record visual top of existing prose across every rAF from thinking start through tool-call merge

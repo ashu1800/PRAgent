@@ -39,6 +39,7 @@ jobs:
       - run: pnpm test
       - run: pnpm test:coverage
       - run: pnpm build
+      - run: pnpm test:bundle
 
   e2e:
     name: Browser E2E (Playwright)

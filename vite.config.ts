@@ -28,6 +28,12 @@ function trimKatexFontFormats(): Plugin {
 const MARKDOWN_FAMILY =
   /[/\\](?:katex|react-markdown|remark-|rehype-|micromark|mdast-util-|hast-util-|unist-util-|vfile|unified|hastscript|parse5|character-entities|property-information|space-separated-tokens|comma-separated-tokens|web-namespaces|zwitch|html-void-elements|html-url-attributes|ccount|escape-string-regexp|markdown-table|longest-streak|estree-|devlop|trim-lines|decode-named-character-reference|bail|is-plain-obj|trough|@ungap[\\/]structured-clone|extend|inline-style-parser|style-to-js|style-to-object|stringify-entities)[^/\\]*[/\\]/;
 
+// Shiki serializes HAST via hast-util-to-html, which shares these packages with
+// react-markdown. Keep them in a small shared chunk so vendor-shiki does not
+// statically pull the larger vendor-markdown chunk onto the initial preload.
+const SHIKI_SHARED_HAST =
+  /[/\\](?:hast-util-to-html|hast-util-whitespace|property-information|space-separated-tokens|comma-separated-tokens|html-void-elements|stringify-entities|character-entities|ccount|zwitch)[^/\\]*[/\\]/;
+
 const pkg = JSON.parse(readFileSync(path.resolve(__dirname, "package.json"), "utf8")) as {
   version: string;
 };
@@ -59,6 +65,7 @@ export default defineConfig(async () => ({
           // standalone lazy chunk (a shared name would get it preloaded with whatever else
           // lands there).
           if (id.includes("material-file-icons")) return;
+          if (SHIKI_SHARED_HAST.test(id)) return "vendor-hast";
           if (MARKDOWN_FAMILY.test(id)) return "vendor-markdown";
           // Language/theme grammar files and the oniguruma wasm: return undefined so Rollup
           // keeps each as its own lazy chunk. A fixed name here would merge all grammars into
