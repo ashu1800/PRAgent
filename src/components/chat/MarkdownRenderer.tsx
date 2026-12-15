@@ -10,7 +10,8 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(
     <Suspense
       fallback={
         <div
-          className="prose-dsh text-tx-primary text-[length:var(--dsw-font-size-base)] leading-[calc(var(--dsw-font-size-base)+9px)] break-words whitespace-pre-wrap"
+          className="prose-dsh text-tx-primary text-[length:var(--dsw-font-size-base)] break-words whitespace-pre-wrap"
+          style={{ lineHeight: "calc(var(--dsw-font-size-base) + 10px)" }}
           data-markdown-pending
         >
           {content}

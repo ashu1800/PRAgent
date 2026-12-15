@@ -824,7 +824,7 @@ test("settings keep palette presets visible while secondary options are folded",
 
 test("reasoning levels hide redundant API values and save explicit mappings", async ({ page }) => {
   await open(page, "scenario=session&theme=light");
-  await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
+  await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
   const editor = page.getByRole("dialog", { name: "编辑提供商 Mock", exact: true });
   await settings.getByRole("button", { name: "模型", exact: true }).click();

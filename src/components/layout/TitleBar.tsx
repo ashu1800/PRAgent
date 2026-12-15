@@ -556,19 +556,23 @@ export const TitleBar: React.FC = () => {
         const wsName = wsPath ? wsPath.split(/[\\/]/).filter(Boolean).pop() || wsPath : "";
         const branchName = worktree?.branch || gitBranch || "";
         if (!wsName && !branchName) return null;
+        const branchLabel = branchName ? `${wsName ? `${wsName} · ` : ""}${branchName}` : wsName;
+        const diffLabel = [
+          gitTotals.added > 0 ? `+${gitTotals.added}` : "",
+          gitTotals.removed > 0 ? `-${gitTotals.removed}` : "",
+        ].filter(Boolean).join(" ");
+        const branchAriaLabel = `${t("titlebar.branchTip")}: ${branchLabel}${diffLabel ? ` ${diffLabel}` : ""}`;
         return (
           <Tooltip content={t("titlebar.branchTip")} side="bottom">
             <button
               type="button"
               data-tauri-drag-region="false"
-              aria-label={t("titlebar.branchTip")}
+              aria-label={branchAriaLabel}
               onClick={() => useAppStore.getState().setActiveWorkbenchTab("changes")}
               className="ml-1.5 hidden lg:inline-flex h-[22px] max-w-[260px] shrink-0 items-center gap-1 rounded-full border-[0.5px] border-bd-subtle bg-surface/75 px-2 text-[11px] text-tx-secondary backdrop-blur-xs shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] transition-colors hover:border-bd-strong hover:bg-hover hover:text-tx-primary cursor-pointer"
             >
               {branchName && <GitBranch className="h-3 w-3 shrink-0 text-accent" strokeWidth={1.7} />}
-              <span className="truncate font-mono">
-                {branchName ? `${wsName ? `${wsName} · ` : ""}${branchName}` : wsName}
-              </span>
+              <span className="truncate font-mono">{branchLabel}</span>
               {(gitTotals.added > 0 || gitTotals.removed > 0) && (
                 <span className="ml-0.5 flex shrink-0 items-center gap-1 font-mono text-[10px] tabular-nums">
                   {gitTotals.added > 0 ? (

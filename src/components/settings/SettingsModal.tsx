@@ -622,7 +622,7 @@ export const SettingsModal: React.FC = () => {
               data-testid="settings-about-update-card"
               onClick={openUpdateModal}
               className="flex w-full min-w-0 items-center gap-2.5 rounded-lg text-left transition-colors hover:bg-hover/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-              aria-label={`${t("settings.section.updates")} v${currentVersion}`}
+              title={t("settings.section.updates")}
             >
               <BrandLogo variant="badge" size={28} className="rounded-[7px]" />
               <span className="min-w-0 flex-1">

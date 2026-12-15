@@ -4763,7 +4763,7 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
   });
 
   it("maps each of the 6 palette presets to curated light/dark Shiki themes", () => {
-    assert.equal(resolveShikiThemeName("light", "claude"), "vitesse-light");
+    assert.equal(resolveShikiThemeName("light", "claude"), "github-light-default");
     assert.equal(resolveShikiThemeName("dark", "claude"), "vesper");
     assert.equal(resolveShikiThemeName("light", "deepseek"), "github-light-default");
     assert.equal(resolveShikiThemeName("dark", "deepseek"), "tokyo-night");

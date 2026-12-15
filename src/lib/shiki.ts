@@ -87,7 +87,7 @@ const highlightCache = new Map<string, { html: string; bytes: number }>();
 let highlightCacheBytes = 0;
 
 const PALETTE_SHIKI_THEMES: Record<PalettePreset, { light: string; dark: string }> = {
-  claude: { light: "vitesse-light", dark: "vesper" },
+  claude: { light: "github-light-default", dark: "vesper" },
   deepseek: { light: "github-light-default", dark: "tokyo-night" },
   parchment: { light: "gruvbox-light-soft", dark: "gruvbox-dark-soft" },
   forest: { light: "everforest-light", dark: "everforest-dark" },
@@ -96,7 +96,6 @@ const PALETTE_SHIKI_THEMES: Record<PalettePreset, { light: string; dark: string 
 };
 
 const THEME_LOADERS: Record<string, () => Promise<{ default: unknown }>> = {
-  "vitesse-light": () => import("shiki/themes/vitesse-light.mjs"),
   vesper: () => import("shiki/themes/vesper.mjs"),
   "github-light-default": () => import("shiki/themes/github-light-default.mjs"),
   "tokyo-night": () => import("shiki/themes/tokyo-night.mjs"),
@@ -108,6 +107,11 @@ const THEME_LOADERS: Record<string, () => Promise<{ default: unknown }>> = {
   "catppuccin-mocha": () => import("shiki/themes/catppuccin-mocha.mjs"),
   "rose-pine-dawn": () => import("shiki/themes/rose-pine-dawn.mjs"),
   "rose-pine-moon": () => import("shiki/themes/rose-pine-moon.mjs"),
+};
+
+const SHIKI_COLOR_REPLACEMENTS: Record<string, Record<string, string>> = {
+  "github-light-default": { "#6e7781": "#57606a" },
+  vesper: { "#8b8b8b94": "#9a9a9a" },
 };
 
 const inFlightThemes = new Map<string, Promise<void>>();
@@ -327,6 +331,7 @@ export async function highlightCodeHtml(
       hl.codeToHtml(code, {
         lang: normalized,
         theme: shikiTheme,
+        colorReplacements: SHIKI_COLOR_REPLACEMENTS[shikiTheme],
       })
     );
     const entryBytes = html.length * 2;

@@ -1216,7 +1216,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         <button
           type="button"
           onClick={() => handleNewSession()}
-          className="group flex h-9 w-full cursor-pointer items-center justify-center gap-2 rounded-[var(--ui-radius)] bg-accent px-3 text-[14px] font-semibold text-brand-fg shadow-[0_1px_2px_rgba(0,0,0,0.10)] transition-[background-color,box-shadow] hover:bg-accent-hover hover:shadow-[0_2px_6px_rgba(0,0,0,0.12)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 active:bg-accent-hover"
+          className="group flex h-9 w-full cursor-pointer items-center justify-center gap-2 rounded-[var(--ui-radius)] bg-brand px-3 text-[14px] font-semibold text-brand-fg shadow-[0_1px_2px_rgba(0,0,0,0.10)] transition-[background-color,box-shadow,opacity] hover:opacity-90 hover:shadow-[0_2px_6px_rgba(0,0,0,0.12)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 active:opacity-95"
         >
           <Plus className="h-4 w-4 shrink-0" strokeWidth={2.25} />
           <span className="truncate">{t("sidebar.newSession")}</span>
@@ -1235,7 +1235,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               data-testid="sidebar-import-session"
               onClick={() => setSessionImportOpen(true)}
               aria-label={t("sidebar.importSession")}
-              className="flex h-6 w-6 items-center justify-center rounded-md text-tx-tertiary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
+              className="flex h-[24px] w-[24px] items-center justify-center rounded-md text-tx-tertiary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
             >
               <ImportIcon className="w-4 h-4" strokeWidth={1.5} />
             </button>
@@ -1260,7 +1260,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 aria-label={t("sidebar.addWorkspace")}
                 aria-haspopup="menu"
                 aria-expanded={addWorkspaceMenuOpen}
-                className="flex h-6 w-6 items-center justify-center rounded-md text-tx-tertiary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
+                className="flex h-[24px] w-[24px] items-center justify-center rounded-md text-tx-tertiary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
               >
                 <Plus aria-hidden="true" className="w-4 h-4" strokeWidth={1.7} />
               </button>
@@ -1796,8 +1796,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             type="button"
             onClick={() => openSettings("general")}
             className="flex flex-1 items-center gap-2 rounded-[var(--ui-radius-pill)] px-1.5 py-1.5 text-[13.5px] font-medium text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors min-w-0 cursor-pointer"
-            aria-label={t("sidebar.appSettings")}
-            aria-description={activeProviderLabel}
+            aria-label={`${t("sidebar.appSettings")}: ${activeProviderLabel}`}
           >
             <BrandLogo variant="badge" size={23} className="rounded-[6px]" />
             <span className="truncate">{activeProviderLabel}</span>

@@ -728,7 +728,7 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
             title={t("code.lineNumbers")}
             aria-label={t("code.lineNumbers")}
             aria-pressed={lineNumbers}
-            className={`inline-flex h-5 w-5 items-center justify-center rounded-md transition-all cursor-pointer ${
+            className={`inline-flex h-[24px] w-[24px] items-center justify-center rounded-md transition-all cursor-pointer ${
               lineNumbers
                 ? "bg-active text-tx-primary opacity-100"
                 : "opacity-35 group-hover/code:opacity-100 focus-visible:opacity-100 hover:bg-hover hover:text-tx-primary"
@@ -742,7 +742,7 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
             title={t(wrapLines ? "code.unwrap" : "code.wrap")}
             aria-label={t(wrapLines ? "code.unwrap" : "code.wrap")}
             aria-pressed={wrapLines}
-            className={`inline-flex h-5 w-5 items-center justify-center rounded-md transition-all cursor-pointer ${
+            className={`inline-flex h-[24px] w-[24px] items-center justify-center rounded-md transition-all cursor-pointer ${
               wrapLines
                 ? "bg-active text-tx-primary opacity-100"
                 : "opacity-35 group-hover/code:opacity-100 focus-visible:opacity-100 hover:bg-hover hover:text-tx-primary"
@@ -757,7 +757,7 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
               title={collapsed ? t("code.expand", { count: lineCount }) : t("code.collapse")}
               aria-label={collapsed ? t("code.expand", { count: lineCount }) : t("code.collapse")}
               aria-expanded={!collapsed}
-              className="inline-flex h-5 items-center gap-0.5 rounded-md px-1 opacity-45 group-hover/code:opacity-100 focus-visible:opacity-100 hover:bg-hover hover:text-tx-primary transition-all cursor-pointer"
+              className="inline-flex h-[24px] items-center gap-0.5 rounded-md px-1 opacity-45 group-hover/code:opacity-100 focus-visible:opacity-100 hover:bg-hover hover:text-tx-primary transition-all cursor-pointer"
             >
               {collapsed ? <ChevronDown className="w-3 h-3" /> : <ChevronUp className="w-3 h-3" />}
             </button>
@@ -765,7 +765,7 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
           <button
             type="button"
             onClick={handleCopy}
-            className="inline-flex h-5 items-center gap-1 rounded-md px-1.5 text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
+            className="inline-flex h-[24px] items-center gap-1 rounded-md px-1.5 text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
           >
             {copied ? <Check className="w-3 h-3 text-success" /> : <Copy className="w-3 h-3" />}
             <span>{copied ? t("code.copied") : t("code.copy")}</span>

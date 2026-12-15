@@ -3,7 +3,7 @@ import { pickOptionByName } from "./select-helpers";
 
 test("model editor hides compaction retention and keeps pricing behind a switch", async ({ page }) => {
   await page.goto("/?scenario=session");
-  await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
+  await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
   const settings = page.getByRole("dialog", { name: "设置" });
   await settings.getByRole("button", { name: "模型", exact: true }).click();
   await settings.getByRole("button", { name: "编辑", exact: true }).click();
@@ -43,7 +43,7 @@ test("model editor hides compaction retention and keeps pricing behind a switch"
 
 test("dedicated compaction model can be set and reset without changing other settings", async ({ page }) => {
   await page.goto("/?scenario=session");
-  await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
+  await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
   await settings.getByRole("button", { name: "Agent", exact: true }).click();
 

@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 async function openProviderDraft(page: import("@playwright/test").Page) {
   await page.goto("/?scenario=session");
-  await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
+  await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
   const settings = page.getByRole("dialog", { name: "设置" });
   await settings.getByRole("button", { name: "模型", exact: true }).click();
   await settings.getByRole("button", { name: /添加.*服务商|添加.*提供商/ }).click();

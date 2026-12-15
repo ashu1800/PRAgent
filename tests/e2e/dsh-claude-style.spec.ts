@@ -372,7 +372,7 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await expect(sidebar.getByRole("button", { name: "搜索工作区或会话...", exact: true })).toHaveCount(0);
     await expect(sidebar.getByRole("button", { name: /^(全部展开|全部折叠)$/ })).toHaveCount(0);
 
-    await sidebar.getByRole("button", { name: "软件设置", exact: true }).click();
+    await sidebar.getByRole("button", { name: /^软件设置/ }).click();
     const dialog = page.getByRole("dialog", { name: "设置", exact: true });
     await expect(dialog.getByRole("button", { name: "通用", exact: true })).toHaveAttribute("aria-current", "page");
     await dialog.getByRole("button", { name: "模型", exact: true }).click();

@@ -130,12 +130,12 @@
 [data-theme="light"] {
   color-scheme: light;
 
-  --ui-accent: #d97757;
-  --ui-accent-hover: #c46343;
+  --ui-accent: #b45332;
+  --ui-accent-hover: #a44728;
   --ui-accent-subtle: rgba(217, 119, 87, 0.14);
   --ui-accent-border: rgba(217, 119, 87, 0.28);
   --ui-accent-tint: #f6ded7;
-  --ui-accent-ink: #bf6446;
+  --ui-accent-ink: #9a4126;
 
   --ui-bg-sidebar: #fafafa;
   --ui-bg-canvas: #ffffff;
@@ -162,22 +162,22 @@
   --ui-data-gray: #898781;
 
   --ui-text-primary: #161616;
-  --ui-text-secondary: #70696b;
-  --ui-text-tertiary: #91888b;
-  --ui-text-muted: #b2acae;
+  --ui-text-secondary: #5c5557;
+  --ui-text-tertiary: #625b5d;
+  --ui-text-muted: #675f61;
 
   --ui-border-subtle: #e9e9e9;
   --ui-border-strong: #dedede;
   --ui-border-divider: rgba(22, 22, 22, 0.05);
   --ui-border-l3: #cfcfcf;
 
-  --ui-brand: #d97757;
+  --ui-brand: #b45332;
   --ui-brand-fg: #ffffff;
   --ui-state-done: #5437b8;
 
   --ui-success: #3d7550;
   --ui-success-bg: rgba(37, 160, 107, 0.14);
-  --ui-warning: #a4621d;
+  --ui-warning: #8a4d12;
   --ui-warning-bg: rgba(250, 178, 25, 0.14);
   --ui-danger: #ba2723;
   --ui-danger-bg: rgba(220, 60, 61, 0.12);
@@ -262,7 +262,7 @@
   --ui-bg-user-bubble: rgba(255, 255, 255, 0.06);
   --ui-bg-hover: rgba(255, 255, 255, 0.08);
   --ui-bg-hover-solid: #323232;
-  --ui-bg-active: rgba(217, 119, 87, 0.3);
+  --ui-bg-active: rgba(217, 119, 87, 0.2);
   --ui-bg-code: #212121;
   --ui-bg-card: #232323;
   --ui-border-card: rgba(255, 255, 255, 0.09);
@@ -277,22 +277,22 @@
   --ui-data-gray: #9c9395;
 
   --ui-text-primary: #fdfdfd;
-  --ui-text-secondary: #beb6b8;
-  --ui-text-tertiary: #9c9395;
-  --ui-text-muted: #776f71;
+  --ui-text-secondary: #d0c8ca;
+  --ui-text-tertiary: #b8b0b2;
+  --ui-text-muted: #a49c9e;
 
   --ui-border-subtle: rgba(255, 255, 255, 0.09);
   --ui-border-strong: rgba(255, 255, 255, 0.18);
   --ui-border-divider: rgba(255, 255, 255, 0.06);
   --ui-border-l3: rgba(255, 255, 255, 0.3);
 
-  --ui-brand: #d97757;
-  --ui-brand-fg: #fbfbfb;
+  --ui-brand: #b45332;
+  --ui-brand-fg: #ffffff;
   --ui-state-done: #a89af0;
 
   --ui-success: #8cbf96;
   --ui-success-bg: rgba(69, 201, 140, 0.14);
-  --ui-warning: #e2a45f;
+  --ui-warning: #efb674;
   --ui-warning-bg: rgba(250, 178, 25, 0.1);
   --ui-danger: #fa8080;
   --ui-danger-bg: rgba(220, 60, 61, 0.2);

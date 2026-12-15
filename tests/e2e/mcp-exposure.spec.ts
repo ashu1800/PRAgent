@@ -4,7 +4,7 @@ import { pickOption, pickOptionByName } from "./select-helpers";
 test("MCP tools can override or inherit the server exposure policy", async ({ page }) => {
   await page.goto("/?mcp=1");
   const openMcp = async () => {
-    await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
+    await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
     await page.getByRole("button", { name: "MCP 服务器", exact: true }).click();
     await page.getByText("2 个工具", { exact: true }).click();
   };

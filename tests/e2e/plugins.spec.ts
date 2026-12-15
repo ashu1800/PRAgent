@@ -11,7 +11,7 @@ test("built-in timeline plugin opens its host panel and controls its visibility"
   await expect(page.getByText("团队协作任务", { exact: true })).toBeVisible();
 
   const settings = page.getByRole("dialog", { name: "设置" });
-  await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
+  await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
   await settings.getByRole("button", { name: "插件", exact: true }).click();
   await expect(settings.getByText("内置插件", { exact: true })).toBeVisible();
   await expect(settings.getByRole("button", { name: /卸载插件 时间线/ })).toHaveCount(0);
@@ -27,7 +27,7 @@ test("built-in timeline plugin opens its host panel and controls its visibility"
 test("built-in timeline plugin follows the English locale", async ({ page }) => {
   await page.goto("/?scenario=session&taskEvidence=sample");
   const settings = page.getByRole("dialog");
-  await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
+  await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
   await settings.getByRole("button", { name: "通用", exact: true }).click();
   await settings.getByRole("button", { name: "English", exact: true }).click();
   await expect(settings).toHaveAttribute("aria-label", "Settings");
@@ -47,7 +47,7 @@ test("connects a development directory, shows debug output, and disconnects with
   await page.goto("/?scenario=session&pluginFixture=1");
   const settings = page.getByRole("dialog", { name: "设置" });
   const openPlugins = async () => {
-    await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
+    await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
     await settings.getByRole("button", { name: "插件", exact: true }).click();
   };
 
@@ -96,7 +96,7 @@ test("installs, enables, invokes, and removes a local extension through its publ
   const settings = page.getByRole("dialog", { name: "设置" });
   const fixturePlugin = settings.getByRole("listitem").filter({ hasText: "test.fixture" });
   const openPlugins = async () => {
-    await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
+    await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
     await settings.getByRole("button", { name: "插件", exact: true }).click();
   };
   const calls = (command: string) => page.evaluate((id) =>

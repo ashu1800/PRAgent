@@ -507,7 +507,11 @@ export const CommandPalette: React.FC = () => {
                       </span>
                     )}
                     {item.subtitle && (
-                      <span className="max-w-[160px] shrink-0 truncate font-mono text-[11px] text-tx-muted">
+                      <span
+                        className={`max-w-[160px] shrink-0 truncate font-mono text-[11px] ${
+                          selected ? "text-tx-secondary" : "text-tx-muted"
+                        }`}
+                      >
                         {item.subtitle}
                       </span>
                     )}

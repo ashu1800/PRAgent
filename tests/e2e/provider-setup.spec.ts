@@ -3,7 +3,7 @@ import { pickOption } from "./select-helpers";
 
 test("lists enabled providers first and reorders them after switching their status", async ({ page }) => {
   await page.goto("/?scenario=session");
-  await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
+  await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
   await settings.getByRole("button", { name: "模型", exact: true }).click();
 
@@ -39,7 +39,7 @@ test("lists enabled providers first and reorders them after switching their stat
 
 test("manual provider setup supports model catalog import and creation", async ({ page }) => {
   await page.goto("/?scenario=session");
-  await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
+  await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
   const settings = page.getByRole("dialog", { name: "设置" });
   await settings.getByRole("button", { name: "模型", exact: true }).click();
   await settings.getByRole("button", { name: /添加.*服务商|添加.*提供商/ }).click();
@@ -100,7 +100,7 @@ for (const theme of ["light", "dark"] as const) {
     await page.setViewportSize({ width: 800, height: 500 });
     await page.goto(`/?scenario=session&theme=${theme}`);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-    await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
+    await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
     const settings = page.getByRole("dialog", { name: "设置", exact: true });
     await settings.getByRole("button", { name: "模型", exact: true }).click();
     const addButton = settings.getByRole("button", { name: "添加自定义提供商", exact: true });
@@ -140,7 +140,7 @@ for (const theme of ["light", "dark"] as const) {
 test("edit provider keeps its draft until it is saved or explicitly discarded", async ({ page }) => {
   await page.setViewportSize({ width: 800, height: 500 });
   await page.goto("/?scenario=session&theme=light");
-  await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
+  await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
   await settings.getByRole("button", { name: "模型", exact: true }).click();
   const edit = settings.getByRole("button", { name: "编辑", exact: true });
@@ -188,7 +188,7 @@ test("edit provider keeps its draft until it is saved or explicitly discarded", 
 test("provider switch saves independently of edits and updates the model picker", async ({ page }) => {
   await page.goto("/?scenario=session");
   await expect(page.locator("[data-turn-id]").first()).toBeVisible();
-  const openSettings = () => page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
+  const openSettings = () => page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
   await openSettings();
   const settings = page.getByRole("dialog", { name: "设置" });
   await settings.getByRole("button", { name: "模型", exact: true }).click();
@@ -232,7 +232,7 @@ test("providers created at the same timestamp get distinct hidden IDs", async ({
   const now = new Date("2026-01-15T00:00:00Z");
   await page.clock.setFixedTime(now);
   await page.goto("/?scenario=session");
-  await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
+  await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
   await settings.getByRole("button", { name: "模型", exact: true }).click();
 
@@ -261,7 +261,7 @@ test("providers created at the same timestamp get distinct hidden IDs", async ({
 
 test("advanced provider options save headers and protocol compatibility", async ({ page }) => {
   await page.goto("/?scenario=session");
-  await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
+  await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
   await settings.getByRole("button", { name: "模型", exact: true }).click();
   await settings.getByRole("button", { name: /添加.*提供商/ }).click();
@@ -312,7 +312,7 @@ test("advanced provider options save headers and protocol compatibility", async 
 
 test("key storage failure can be retried without recreating provider settings", async ({ page }) => {
   await page.goto("/?scenario=session");
-  await page.locator("aside").first().getByRole("button", { name: "软件设置", exact: true }).click();
+  await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
   await settings.getByRole("button", { name: "模型", exact: true }).click();
   await settings.getByRole("button", { name: /添加.*提供商/ }).click();
